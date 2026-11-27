@@ -668,7 +668,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             XCTAssertEqual(detail.0, "Notes")
             XCTAssertTrue(detail.2, "The native HTML AST must preserve the open attribute")
             XCTAssertTrue(detail.1.contains {
-                if case .emphasis(_, tag: "em") = $0 { return true }
+                if case .format(_, .italic) = $0 { return true }
                 return false
             }, "Inline emphasis nested inside details must remain in the native AST")
         }

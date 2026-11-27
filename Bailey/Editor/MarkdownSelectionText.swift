@@ -80,27 +80,24 @@ nonisolated enum MarkdownSelectionText {
         return output
     }
 
+    static func plainHTMLText(_ nodes: [MarkdownHTML]) -> String {
+        visible(nodes, grouped: true, path: [], details: [:]).map(\.text).joined()
+    }
+
     private static func visible(_ inline: [MarkdownInline]) -> [Piece] {
-        let (tags, matched) = MarkdownInlineHTML.scan(inline)
-        return inline.enumerated().flatMap { index, item -> [Piece] in
-            if let tag = tags[index] {
-                if tag.name == "br", !tag.closing {
-                    return [Piece(text: "\n", source: nil)]
-                }
-                if matched.contains(index) { return [] }
-            }
+        inline.flatMap { item -> [Piece] in
             switch item {
             case .text(let value, let source), .code(let value, let source):
                 return [Piece(text: value, source: source)]
             case .strong(let children), .emphasis(let children), .strike(let children),
-                 .link(_, let children):
+                 .format(_, let children), .link(_, let children):
                 return visible(children)
             case .image(_, let alt, let source):
                 return [Piece(text: alt, source: source)]
             case .math(let latex, _, let source):
                 return [Piece(text: latex, source: source)]
-            case .html(let raw):
-                return [Piece(text: raw, source: nil)]
+            case .html(let nodes):
+                return visible(nodes, grouped: true, path: [], details: [:])
             case .lineBreak:
                 return [Piece(text: "\n", source: nil)]
             }
@@ -182,10 +179,12 @@ nonisolated enum MarkdownSelectionText {
             switch item {
             case .text(let text, let source):
                 return [Piece(text: text, source: source)]
+            case .inline(let children):
+                return visible(children)
             case .quote(let children):
                 return visible(children, grouped: true, path: childPath, details: details)
             case .paragraph(let children), .heading(_, let children),
-                 .emphasis(let children, _), .link(_, let children):
+                 .format(let children, _), .link(_, let children):
                 return visible(children, grouped: !MarkdownHTML.isInline(children),
                                path: childPath, details: details)
             case .details(let label, let children, let open):

@@ -13,6 +13,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
     }
 
     case text(String, source: NSRange? = nil)
+    case inline([MarkdownInline])
     case paragraph([Self])
     case quote([Self])
     case lineBreak
@@ -21,7 +22,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
     case table([TableRow])
     case media(URL, video: Bool)
     case details(String, [Self], open: Bool)
-    case emphasis([Self], tag: String)
+    case format([Self], MarkdownInline.Format)
     case link(URL, [Self])
     case heading(Int, [Self])
     case list(ordered: Bool, start: Int, items: [[Self]])
@@ -60,8 +61,8 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
     static func isInline(_ nodes: [Self]) -> Bool {
         nodes.allSatisfy {
             switch $0 {
-            case .text, .lineBreak: return true
-            case .emphasis(let children, _), .link(_, let children): return isInline(children)
+            case .text, .lineBreak, .inline: return true
+            case .format(let children, _), .link(_, let children): return isInline(children)
             default: return false
             }
         }
@@ -69,9 +70,43 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
 
     static let byteLimit = 256 << 10
     private enum ProjectionError: Error { case unsupportedMarkup }
-    private typealias TextProjection = (String, Range<Int>) -> [Self]
+    private typealias TextProjection = (String, Range<Int>?) throws -> [Self]
 
-    static func parse(_ source: String, mapText: ((String, Range<Int>) -> [Self])? = nil) -> [Self]? {
+    static func nativeInline(_ nodes: [Self]) -> [MarkdownInline]? {
+        var result: [MarkdownInline] = []
+        for node in nodes {
+            switch node {
+            case .text(let text, let source): result.append(.text(text, source: source))
+            case .lineBreak: result.append(.lineBreak)
+            case .inline(let children): result.append(contentsOf: children)
+            case .format(let children, let style):
+                guard let inline = nativeInline(children) else { return nil }
+                result.append(style.wrap(inline))
+            case .link(let url, let children):
+                guard let inline = nativeInline(children) else { return nil }
+                result.append(.link(url.relativeString, inline))
+            default: return nil
+            }
+        }
+        return result
+    }
+
+    static func parseInline(_ source: String, opaque: [Int: [MarkdownInline]]) -> [MarkdownInline]? {
+        guard let nodes = parse(source, mapText: { text, bytes in
+            guard !text.isEmpty else { return [] }
+            guard let bytes, bytes.count == text.utf8.count,
+                  text.utf8.allSatisfy({ $0 == 120 }) else { throw ProjectionError.unsupportedMarkup }
+            var inline: [MarkdownInline] = []
+            for offset in bytes {
+                guard let values = opaque[offset] else { throw ProjectionError.unsupportedMarkup }
+                inline.append(contentsOf: values)
+            }
+            return [.inline(inline)]
+        }) else { return nil }
+        return nativeInline(nodes) ?? [.html(nodes)]
+    }
+
+    static func parse(_ source: String, mapText: ((String, Range<Int>?) throws -> [Self])? = nil) -> [Self]? {
         guard source.utf8.count <= byteLimit else { return nil }
         do {
             let parser = Parser.htmlParser().settings(.preserveCase)
@@ -86,8 +121,11 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
 
     private static func render(_ node: SwiftSoup.Node, depth: Int, mapText: TextProjection?) throws -> [Self] {
         if let text = node as? TextNode {
-            if let mapText, let segments = text.originalTextSegments() {
-                return segments.flatMap { mapText($0.text, $0.bytes) }
+            if let mapText {
+                if let segments = text.originalTextSegments() {
+                    return try segments.flatMap { try mapText($0.text, $0.bytes) }
+                }
+                return try mapText(text.getWholeText(), nil)
             }
             return [.text(text.getWholeText())]
         }
@@ -97,6 +135,9 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             try container.getChildNodes().flatMap { try render($0, depth: depth + 1, mapText: mapText) }
         }
         let tag = element.tagNameNormal()
+        if let style = MarkdownInline.Format(htmlTag: tag) {
+            return [.format(try children(of: element), style)]
+        }
         switch tag {
         case "script", "style", "iframe":
             return []
@@ -165,14 +206,13 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             return [.horizontalRule]
         case "li":
             return [.paragraph(try children(of: element))]
-        case "b", "strong", "em", "i", "s", "del", "code", "kbd":
-            let children = try children(of: element)
-            return [.emphasis(children, tag: tag)]
+        case "pre":
+            return [.paragraph([.format(try children(of: element), .monospaced)])]
         case "p", "div":
             return [.paragraph(try children(of: element))]
         case "blockquote":
             return [.quote(try children(of: element))]
-        case "span", "summary":
+        case "span", "summary", "abbr", "time":
             return try children(of: element)
         case "br":
             return [.lineBreak]

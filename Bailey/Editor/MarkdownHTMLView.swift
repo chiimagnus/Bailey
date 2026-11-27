@@ -32,6 +32,8 @@ struct MarkdownHTMLContent: View {
                 if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     inlineText([layoutNodes[index]]).pointerStyle(.horizontalText)
                 }
+            case .inline(let children):
+                nativeInline(children).pointerStyle(.horizontalText)
             case .paragraph(let children):
                 if MarkdownHTML.isInline(children) {
                     inlineText(children).pointerStyle(.horizontalText)
@@ -158,54 +160,34 @@ struct MarkdownHTMLContent: View {
                     .pointerStyle(.link)
                     .foregroundStyle(MarkdownReaderColors.link(dark: colorScheme == .dark))
                 }
-            case .emphasis(let children, let tag):
+            case .format(let children, let style):
                 if MarkdownHTML.isInline(children) {
-                    styledText(inlineText(children), tag: tag).pointerStyle(.horizontalText)
+                    inlineText([layoutNodes[index]]).pointerStyle(.horizontalText)
                 } else {
                     MarkdownHTMLContent(nodes: children, resource: resource,
                                         assetRefresh: assetRefresh, selectionPath: selectionPath + [index])
-                        .fontWeight(["b", "strong"].contains(tag) ? .bold : nil)
-                        .italic(["em", "i"].contains(tag))
-                        .strikethrough(["s", "del"].contains(tag))
-                        .fontDesign(["code", "kbd"].contains(tag) ? .monospaced : nil)
+                        .fontWeight(style == .bold ? .bold : nil)
+                        .italic(style == .italic)
+                        .strikethrough(style == .strikethrough)
+                        .fontDesign(style == .monospaced ? .monospaced : nil)
                 }
             }
         }
     }
 
-    private func inlineText(_ nodes: [MarkdownHTML], link: URL? = nil) -> Text {
-        nodes.reduce(Text(verbatim: "")) { result, node in
-            switch node {
-            case .text(let value, let source):
-                let text: Text
-                if let link {
-                    var attributed = AttributedString(value)
-                    attributed.link = link
-                    text = Text(attributed).customAttribute(MarkdownLinkGlyph())
-                } else {
-                    text = Text(verbatim: value)
-                }
-                guard let source else { return result + text }
-                return result + text.customAttribute(
-                    MarkdownSourceGlyph(source: source, displayLength: value.utf16.count)
-                )
-            case .lineBreak: return result + Text(verbatim: "\n")
-            case .emphasis(let children, let tag):
-                return result + styledText(inlineText(children, link: link), tag: tag)
-            case .link(let destination, let children):
-                return result + inlineText(children, link: destination)
-            default: return result
-            }
+    @ViewBuilder
+    private func inlineText(_ nodes: [MarkdownHTML]) -> some View {
+        if let inline = MarkdownHTML.nativeInline(nodes) {
+            nativeInline(inline)
         }
     }
 
-    private func styledText(_ text: Text, tag: String) -> Text {
-        switch tag {
-        case "b", "strong": text.bold()
-        case "em", "i": text.italic()
-        case "s", "del": text.strikethrough()
-        case "code", "kbd": text.font(.system(size: 13.6 * fontScale, design: .monospaced))
-        default: text
+    @ViewBuilder
+    private func nativeInline(_ inline: [MarkdownInline]) -> some View {
+        if MarkdownMixedParagraph.containsEmbedded(inline) {
+            MarkdownMixedParagraph(inline: inline, resource: resource, assetRefresh: assetRefresh)
+        } else {
+            MarkdownNativeText.make(inline, fontScale: fontScale)
         }
     }
 }

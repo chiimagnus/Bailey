@@ -269,6 +269,45 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
                        "- [x] 完成 🧪\n  - [ ] Nested\n- [ ] Pending\n- [x] Literal\n- [x] Entity\n- [x]unseparated")
     }
 
+    func testInlineAndBlockHTMLShareVisibleFormattingAndSourceCoordinates() async throws {
+        let source = """
+            # Stress <sup>2</sup>
+
+            Before <ins>**Bold** &amp; `code`</ins> and <sub>重复 🧪</sub>.
+
+            <p>Block <ins>underlined</ins> and <sup>重复 🧪</sup>.</p>
+            """
+        let document = try await MarkdownDocument.parse(source)
+        XCTAssertEqual(document.headingOutline.first?.title, "Stress 2")
+        let range = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
+        XCTAssertEqual(MarkdownSelectionText.copy(range, from: document),
+                       "Stress 2\n\nBefore Bold & code and 重复 🧪.\n\nBlock underlined and 重复 🧪.")
+        let original = source as NSString
+        for selected in [original.range(of: "重复 🧪"), original.range(of: "重复 🧪", options: .backwards)] {
+            XCTAssertEqual(MarkdownSelectionText.copy(selected, from: document), "重复 🧪")
+        }
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "&amp;"), from: document), "&")
+    }
+
+    func testInlineHTMLRetainsMarkdownChildrenAndHidesExecutableNodes() async throws {
+        let source = """
+            Before <a href="Guide.md"><strong>**Nested** `code`</strong></a> after.
+            Inline <script>not visible</script> and <style>not visible either</style> text.
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let range = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
+        XCTAssertEqual(MarkdownSelectionText.copy(range, from: document),
+                       "Before Nested code after. Inline  and  text.")
+    }
+
+    func testLongInlineHTMLAttributeDoesNotDisableValidFormatting() async throws {
+        let source = "Before <span title=\"" + String(repeating: "a", count: 9_000)
+            + "\">Visible</span> after."
+        let document = try await MarkdownDocument.parse(source)
+        let range = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
+        XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), "Before Visible after.")
+    }
+
     func testInlineHTMLCopyMatchesRenderedTagsAndLineBreaks() async throws {
         let source = "Before <strong>Bold</strong> and <br> after <em>italic</em>."
         let document = try await MarkdownDocument.parse(source)

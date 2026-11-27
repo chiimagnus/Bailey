@@ -1325,12 +1325,13 @@ private struct MarkdownNativeBlockView: View {
 }
 
 
-private struct MarkdownMixedParagraph: View {
+struct MarkdownMixedParagraph: View {
     @Environment(\.panelFontScale) private var fontScale
     private enum Segment {
         case text([MarkdownInline])
         case image(String, String, source: NSRange?)
         case math(String, display: Bool, source: NSRange?)
+        case html([MarkdownHTML])
     }
 
     let inline: [MarkdownInline]
@@ -1341,9 +1342,9 @@ private struct MarkdownMixedParagraph: View {
     static func containsEmbedded(_ nodes: [MarkdownInline]) -> Bool {
         nodes.contains { node in
             switch node {
-            case .math, .image: true
+            case .math, .image, .html: true
             case .strong(let children), .emphasis(let children), .strike(let children),
-                 .link(_, let children): containsEmbedded(children)
+                 .format(_, let children), .link(_, let children): containsEmbedded(children)
             default: false
             }
         }
@@ -1365,6 +1366,11 @@ private struct MarkdownMixedParagraph: View {
                 case .math(let latex, let display, let source):
                     flush()
                     result.append(.math(latex, display: display, source: source))
+                case .html(let nodes):
+                    flush()
+                    result.append(.html(nodes))
+                case .format(let style, let children):
+                    collect(children) { decorated(.format(style, [$0])) }
                 case .strong(let children):
                     collect(children) { decorated(.strong([$0])) }
                 case .emphasis(let children):
@@ -1417,6 +1423,8 @@ private struct MarkdownMixedParagraph: View {
         case .math(let latex, let display, let source):
             MarkdownFormulaView(latex: latex, display: display,
                                 fontSize: formulaFontSize, source: source)
+        case .html(let nodes):
+            MarkdownHTMLContent(nodes: nodes, resource: resource, assetRefresh: assetRefresh)
         }
     }
 }
@@ -1561,57 +1569,21 @@ struct MarkdownCodeText: View {
 
 /// Compose adjacent AST inline fragments as one Text so selection remains native.
 enum MarkdownNativeText {
-    private struct ActiveHTML {
-        let name: String
-        let href: URL?
-    }
-
     static func make(_ nodes: [MarkdownInline], fontScale: CGFloat = 1) -> Text {
-        let (tags, matched) = MarkdownInlineHTML.scan(nodes)
-
-        var active: [ActiveHTML] = []
-        var result = Text(verbatim: "")
-        for (index, node) in nodes.enumerated() {
-            if let tag = tags[index] {
-                if tag.name == "br", !tag.closing {
-                    result = result + Text(verbatim: "\n")
-                    continue
-                }
-                if matched.contains(index) {
-                    if tag.closing {
-                        active.removeLast()
-                    } else {
-                        active.append(ActiveHTML(
-                            name: tag.name,
-                            href: tag.name == "a" ? validLink(in: tag.raw) : nil
-                        ))
-                    }
-                    continue
-                }
-            }
-            var text = part(node, fontScale: fontScale)
-            for tag in active {
-                switch tag.name {
-                case "b", "strong": text = text.bold()
-                case "i", "em": text = text.italic()
-                case "s", "del": text = text.strikethrough()
-                case "code", "kbd": text = text.font(.system(size: 13.5 * fontScale, design: .monospaced))
-                case "a":
-                    if let url = tag.href {
-                        text = linkedText([node], url: url, fontScale: fontScale)
-                    }
-                default: break
-                }
-            }
-            result = result + text
-        }
-        return result
+        nodes.reduce(Text(verbatim: "")) { $0 + part($1, fontScale: fontScale) }
     }
 
-    private static func validLink(in openTag: String) -> URL? {
-        guard let elements = MarkdownHTML.parse(openTag + "link</a>"),
-              case let .link(url, _) = elements.first else { return nil }
-        return url
+    private static func formatted(_ text: Text, style: MarkdownInline.Format, fontScale: CGFloat) -> Text {
+        switch style {
+        case .bold: text.bold()
+        case .italic: text.italic()
+        case .strikethrough: text.strikethrough()
+        case .monospaced: text.font(.system(size: 13.5 * fontScale, design: .monospaced))
+        case .underline: text.underline()
+        case .superscript: text.font(.system(size: 10.5 * fontScale)).baselineOffset(5 * fontScale)
+        case .subscriptText: text.font(.system(size: 10.5 * fontScale)).baselineOffset(-3 * fontScale)
+        case .small: text.font(.system(size: 12 * fontScale))
+        }
     }
 
     private static func part(_ node: MarkdownInline, fontScale: CGFloat) -> Text {
@@ -1646,8 +1618,10 @@ enum MarkdownNativeText {
             ))
         case .math(let latex, let display, _):
             return Text(verbatim: display ? "$$\(latex)$$" : "$\(latex)$")
-        case .html(let source):
-            return Text(verbatim: source)
+        case .format(let style, let children):
+            return formatted(make(children, fontScale: fontScale), style: style, fontScale: fontScale)
+        case .html(let nodes):
+            return Text(verbatim: MarkdownSelectionText.plainHTMLText(nodes))
         case .lineBreak:
             return Text(verbatim: "\n")
         }
@@ -1680,14 +1654,14 @@ enum MarkdownNativeText {
                 }
                 position += length
             case .strong(let children), .emphasis(let children), .strike(let children),
-                 .link(_, let children):
+                 .format(_, let children), .link(_, let children):
                 collectSourceRuns(children, position: &position, runs: &runs)
             case .image(_, let alt, _):
                 position += alt.utf16.count
             case .math(let latex, let display, _):
                 position += latex.utf16.count + (display ? 4 : 2)
-            case .html(let raw):
-                position += raw.utf16.count
+            case .html(let nodes):
+                position += MarkdownSelectionText.plainHTMLText(nodes).utf16.count
             case .lineBreak:
                 position += 1
             }
@@ -1698,8 +1672,10 @@ enum MarkdownNativeText {
         nodes.reduce(into: AttributedString()) { result, node in
             var part: AttributedString
             switch node {
-            case .text(let value, _), .html(let value):
+            case .text(let value, _):
                 part = AttributedString(value)
+            case .html(let nodes):
+                part = AttributedString(MarkdownSelectionText.plainHTMLText(nodes))
             case .code(let value, _):
                 part = AttributedString(value)
                 add(.code, to: &part)
@@ -1713,6 +1689,23 @@ enum MarkdownNativeText {
             case .strike(let children):
                 part = attributed(children, fontScale: fontScale)
                 add(.strikethrough, to: &part)
+            case .format(let style, let children):
+                part = attributed(children, fontScale: fontScale)
+                switch style {
+                case .bold: add(.stronglyEmphasized, to: &part)
+                case .italic: add(.emphasized, to: &part)
+                case .strikethrough: add(.strikethrough, to: &part)
+                case .monospaced: add(.code, to: &part)
+                case .underline: part.underlineStyle = .single
+                case .superscript:
+                    part.font = .system(size: 10.5 * fontScale)
+                    part.baselineOffset = 5 * fontScale
+                case .subscriptText:
+                    part.font = .system(size: 10.5 * fontScale)
+                    part.baselineOffset = -3 * fontScale
+                case .small:
+                    part.font = .system(size: 12 * fontScale)
+                }
             case .link(let destination, let children):
                 part = attributed(children, fontScale: fontScale)
                 part.link = URL(string: destination)
