@@ -1327,11 +1327,12 @@ private struct MarkdownNativeBlockView: View {
 
 struct MarkdownMixedParagraph: View {
     @Environment(\.panelFontScale) private var fontScale
+    @Environment(\.openURL) private var openURL
     private enum Segment {
         case text([MarkdownInline])
-        case image(String, String, source: NSRange?)
-        case math(String, display: Bool, source: NSRange?)
-        case html([MarkdownHTML])
+        case image(String, String, source: NSRange?, link: URL?)
+        case math(String, display: Bool, source: NSRange?, link: URL?)
+        case html([MarkdownHTML], link: URL?)
     }
 
     let inline: [MarkdownInline]
@@ -1356,29 +1357,29 @@ struct MarkdownMixedParagraph: View {
         func flush() {
             if !text.isEmpty { result.append(.text(text)); text.removeAll() }
         }
-        func collect(_ nodes: [MarkdownInline],
+        func collect(_ nodes: [MarkdownInline], link: URL? = nil,
                      decorated: @escaping (MarkdownInline) -> MarkdownInline) {
             for node in nodes {
                 switch node {
                 case .image(let source, let alt, let range):
                     flush()
-                    result.append(.image(source, alt, source: range))
+                    result.append(.image(source, alt, source: range, link: link))
                 case .math(let latex, let display, let source):
                     flush()
-                    result.append(.math(latex, display: display, source: source))
+                    result.append(.math(latex, display: display, source: source, link: link))
                 case .html(let nodes):
                     flush()
-                    result.append(.html(nodes))
+                    result.append(.html(nodes, link: link))
                 case .format(let style, let children):
-                    collect(children) { decorated(.format(style, [$0])) }
+                    collect(children, link: link) { decorated(.format(style, [$0])) }
                 case .strong(let children):
-                    collect(children) { decorated(.strong([$0])) }
+                    collect(children, link: link) { decorated(.strong([$0])) }
                 case .emphasis(let children):
-                    collect(children) { decorated(.emphasis([$0])) }
+                    collect(children, link: link) { decorated(.emphasis([$0])) }
                 case .strike(let children):
-                    collect(children) { decorated(.strike([$0])) }
+                    collect(children, link: link) { decorated(.strike([$0])) }
                 case .link(let destination, let children, let source):
-                    collect(children) { decorated(.link(destination, [$0], source: source)) }
+                    collect(children, link: URL(string: destination) ?? link) { decorated(.link(destination, [$0], source: source)) }
                 default:
                     text.append(decorated(node))
                 }
@@ -1412,19 +1413,26 @@ struct MarkdownMixedParagraph: View {
             MarkdownNativeText.make(inlines, fontScale: fontScale)
                 .fixedSize(horizontal: inline, vertical: true)
                 .pointerStyle(.horizontalText)
-        case .image(let source, let alt, let range):
+        case .image(let source, let alt, let range, let link):
             if let url = URL(string: source) {
                 MarkdownResourceImage(url: url, alt: alt, resource: resource, refresh: assetRefresh,
-                                      sourceRange: range)
+                                      sourceRange: range, link: link)
                     .fixedSize(horizontal: inline, vertical: false)
             } else {
-                Text(verbatim: alt).foregroundStyle(.secondary)
+                MarkdownNativeImage(picture: nil, alt: alt, url: nil, link: link)
             }
-        case .math(let latex, let display, let source):
-            MarkdownFormulaView(latex: latex, display: display,
-                                fontSize: formulaFontSize, source: source)
-        case .html(let nodes):
-            MarkdownHTMLContent(nodes: nodes, resource: resource, assetRefresh: assetRefresh)
+        case .math(let latex, let display, let source, let link):
+            let formula = MarkdownFormulaView(latex: latex, display: display,
+                                              fontSize: formulaFontSize, source: source)
+            if let link {
+                Button { openURL(link) } label: { formula }
+                    .buttonStyle(.plain)
+                    .pointerStyle(.link)
+            } else {
+                formula
+            }
+        case .html(let nodes, let link):
+            MarkdownHTMLContent(nodes: nodes, resource: resource, assetRefresh: assetRefresh, linkTarget: link)
         }
     }
 }

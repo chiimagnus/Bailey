@@ -3,14 +3,31 @@ import SwiftUI
 
 nonisolated extension PreviewResource {
     @concurrent func picture(_ url: URL) async throws -> MarkdownPicture {
-        let svg = url.pathExtension.lowercased() == "svg"
-        let data = try await read(url, maxBytes: svg ? SVGArtwork.byteLimit : 16 << 20)
-        try Task.checkCancellation()
-        if svg {
-            let raster = try SVGArtwork.render(data)
-            return MarkdownPicture(poster: raster.image, pointSize: raster.pointSize)
+        let data: Data
+        if MarkdownPicture.isOnline(url) {
+            data = try await MarkdownPicture.download(url)
+        } else {
+            data = try await read(url, maxBytes: MarkdownPicture.byteLimit)
         }
+        try Task.checkCancellation()
         return try MarkdownPicture.decode(data)
+    }
+}
+
+private nonisolated final class MarkdownPictureRedirect: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        guard let url = request.url, MarkdownPicture.permitsOnline(url) else {
+            completionHandler(nil)
+            return
+        }
+        var request = request
+        for header in ["Authorization", "Cookie", "Referer"] {
+            request.setValue(nil, forHTTPHeaderField: header)
+        }
+        completionHandler(request)
     }
 }
 
@@ -19,9 +36,54 @@ nonisolated struct MarkdownPicture: Hashable, Sendable {
     var pointSize: CGSize? = nil
     var animation: [RasterPreview.GIFFrame] = []
 
+    static let byteLimit = 16 << 20
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.httpShouldSetCookies = false
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.timeoutIntervalForRequest = 25
+        configuration.timeoutIntervalForResource = 60
+        return URLSession(configuration: configuration)
+    }()
+
+    static func isOnline(_ url: URL) -> Bool {
+        ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+    }
+
+    fileprivate static func permitsOnline(_ url: URL) -> Bool {
+        isOnline(url) && url.host != nil && url.user == nil && url.password == nil
+    }
+
+    static func download(_ url: URL) async throws -> Data {
+        guard permitsOnline(url) else { throw URLError(.badURL) }
+        let (bytes, response) = try await session.bytes(from: url, delegate: MarkdownPictureRedirect())
+        defer { bytes.task.cancel() }
+        guard let response = response as? HTTPURLResponse,
+              (200..<300).contains(response.statusCode),
+              let finalURL = response.url, permitsOnline(finalURL) else {
+            throw URLError(.badServerResponse)
+        }
+        guard response.expectedContentLength <= byteLimit else { throw WorkspaceError.tooLarge }
+        var data = Data()
+        if response.expectedContentLength > 0 {
+            data.reserveCapacity(Int(response.expectedContentLength))
+        }
+        for try await byte in bytes {
+            guard data.count < byteLimit else { throw WorkspaceError.tooLarge }
+            data.append(byte)
+        }
+        try Task.checkCancellation()
+        return data
+    }
+
     static func decode(_ data: Data) throws -> Self {
-        guard let source = try RasterPreview.source(data),
-              let poster = RasterPreview.decode(source, maximumDimension: 2048)?.poster else {
+        guard data.count <= byteLimit else { throw WorkspaceError.tooLarge }
+        guard let source = try RasterPreview.source(data) else {
+            let raster = try SVGArtwork.render(data)
+            return Self(poster: raster.image, pointSize: raster.pointSize)
+        }
+        guard let poster = RasterPreview.decode(source, maximumDimension: 2048)?.poster else {
             throw CocoaError(.fileReadCorruptFile)
         }
         let count = RasterPreview.gifFrameCount(source)
@@ -45,43 +107,67 @@ nonisolated struct MarkdownPicture: Hashable, Sendable {
 }
 
 
-/// SwiftUI owns displayed images; bytes always come from the file's backend.
+/// SwiftUI owns displayed images; the picture boundary chooses file or HTTP(S) bytes.
 struct MarkdownNativeImage: View {
     let picture: MarkdownPicture?
     let alt: String
     let url: URL?
     var width: CGFloat? = nil
     var height: CGFloat? = nil
+    var link: URL? = nil
+    var failure: String? = nil
+    var retry: (() -> Void)? = nil
     @Environment(\.openURL) private var openURL
     @State private var inspecting = false
+
+    private var primaryURL: URL? {
+        link ?? url.flatMap { MarkdownPicture.isOnline($0) ? nil : $0 }
+    }
 
     var body: some View {
         Group {
             if let picture {
-                if let url {
-                    Button { openURL(url) } label: { frames(picture) }
-                        .buttonStyle(.plain)
-                        .pointerStyle(.link)
-                } else {
-                    Button { inspecting = true } label: { frames(picture) }
-                        .buttonStyle(.plain)
-                        .pointerStyle(.link)
-                        .help("Inspect image")
-                        .sheet(isPresented: $inspecting) {
-                            ImageInspector(image: RasterPreview(
-                                poster: picture.poster,
-                                pixelSize: CGSize(width: picture.poster.width, height: picture.poster.height)
-                            ), showsCloseButton: true)
-                            .frame(minWidth: 360, minHeight: 280)
-                        }
-                }
+                Button {
+                    if let primaryURL { openURL(primaryURL) }
+                    else { inspecting = true }
+                } label: { frames(picture) }
+                    .buttonStyle(.plain)
+                    .pointerStyle(.link)
+            } else if let link {
+                Button { openURL(link) } label: { failedImage }
+                    .buttonStyle(.plain)
+                    .pointerStyle(.link)
             } else {
-                Label(alt.isEmpty ? String(localized: "Image") : alt, systemImage: "photo")
-                    .foregroundStyle(.secondary)
-                    .help(Text("Image is missing, invalid, or outside the project."))
+                failedImage
             }
         }
         .accessibilityLabel(alt)
+        .contextMenu {
+            if picture != nil {
+                Button(String(localized: "Inspect image", table: "Editor")) { inspecting = true }
+            }
+            if let url {
+                Button(String(localized: "Open Image Link", table: "Editor")) { openURL(url) }
+            }
+            if picture == nil, let retry {
+                Button(String(localized: "Retry", table: "Editor"), action: retry)
+            }
+        }
+        .sheet(isPresented: $inspecting) {
+            if let picture {
+                ImageInspector(image: RasterPreview(
+                    poster: picture.poster,
+                    pixelSize: CGSize(width: picture.poster.width, height: picture.poster.height)
+                ), showsCloseButton: true)
+                    .frame(minWidth: 360, minHeight: 280)
+            }
+        }
+    }
+
+    private var failedImage: some View {
+        Label(alt.isEmpty ? String(localized: "Image", table: "Editor") : alt, systemImage: "photo")
+            .foregroundStyle(.secondary)
+            .help(failure ?? String(localized: "Image is missing, invalid, or outside the project.", table: "Editor"))
     }
 
     @ViewBuilder
@@ -135,10 +221,9 @@ private struct MarkdownAnimatedImage<Content: View>: View {
 }
 
 struct MarkdownResourceImage: View {
-    private struct Request: Hashable {
-        let url: URL
-        let refresh: UInt
-        let path: String
+    private enum Request: Hashable {
+        case online(URL, retry: UInt)
+        case file(URL, path: String, directory: String?, backend: ObjectIdentifier, refresh: UInt, retry: UInt)
     }
 
     let url: URL
@@ -148,26 +233,43 @@ struct MarkdownResourceImage: View {
     var width: CGFloat? = nil
     var height: CGFloat? = nil
     var sourceRange: NSRange? = nil
-    @State private var picture: MarkdownPicture?
-    @State private var loaded = false
+    var link: URL? = nil
+    @State private var retryRevision: UInt = 0
+    @State private var loaded: (request: Request, result: Result<MarkdownPicture, Error>)?
 
     var body: some View {
+        let request = MarkdownPicture.isOnline(url)
+            ? Request.online(url, retry: retryRevision)
+            : .file(url, path: resource.path, directory: resource.directory,
+                    backend: ObjectIdentifier(resource.backend as AnyObject), refresh: refresh, retry: retryRevision)
         Group {
-            if loaded {
-                MarkdownNativeImage(picture: picture, alt: alt, url: url, width: width, height: height)
+            if let loaded, loaded.request == request {
+                switch loaded.result {
+                case .success(let picture):
+                    MarkdownNativeImage(picture: picture, alt: alt, url: url,
+                                        width: width, height: height, link: link)
+                case .failure(let error):
+                    MarkdownNativeImage(picture: nil, alt: alt, url: url,
+                                        width: width, height: height, link: link,
+                                        failure: error.localizedDescription, retry: { retryRevision &+= 1 })
+                }
             } else {
                 ProgressView().controlSize(.small)
-                    .accessibilityLabel(alt.isEmpty ? "Image" : alt)
+                    .accessibilityLabel(alt.isEmpty ? String(localized: "Image", table: "Editor") : alt)
             }
         }
         .modifier(MarkdownEmbeddedSourceMapping(source: sourceRange))
-        .task(id: Request(url: url, refresh: refresh, path: resource.path)) {
-            loaded = false
-            picture = nil
-            let result = try? await resource.picture(url)
+        .task(id: request) {
+            guard loaded?.request != request else { return }
+            loaded = nil
+            let result: Result<MarkdownPicture, Error>
+            do {
+                result = .success(try await resource.picture(url))
+            } catch {
+                result = .failure(error)
+            }
             guard !Task.isCancelled else { return }
-            picture = result
-            loaded = true
+            loaded = (request, result)
         }
     }
 }

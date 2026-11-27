@@ -11,6 +11,7 @@ import XCTest
 final class HTMLFilePreviewTests: XCTestCase {
     @MainActor private final class ConnectionProbe {
         var count = 0
+        var request = ""
     }
 
     private actor SuspendedAssetRunner: RemoteCommandRunner {
@@ -840,6 +841,115 @@ final class HTMLFilePreviewTests: XCTestCase {
         positiveControl.start(queue: .main)
         defer { positiveControl.cancel() }
         try await waitUntil { probe.count == 1 }
+    }
+
+    func testMarkdownOnlinePicturesDecodeActualBytesWithoutExpandingFileScope() async throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let resource = PreviewResource(path: root.appendingPathComponent("README.md").path,
+                                       directory: root.path, backend: LocalWorkspaceBackend.shared)
+        let png = try solidPNG(width: 11, height: 7)
+        let svg = Data(#"<svg xmlns="http://www.w3.org/2000/svg" width="31" height="19"><rect width="31" height="19" fill="green"/></svg>"#.utf8)
+        for (path, bytes, expectedWidth) in [("badge?style=flat", svg, 62), ("wrong.svg", png, 11)] {
+            let response = Data("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: \(bytes.count)\r\nConnection: close\r\n\r\n".utf8) + bytes
+            let (listener, endpoint, probe) = try await serveImageResponse(response)
+            defer { listener.cancel() }
+            let url = try XCTUnwrap(URL(string: endpoint + "/" + path))
+            do {
+                _ = try await resource.read(url, maxBytes: 16 << 20)
+                XCTFail("General file reads must not fetch online images")
+            } catch {}
+            XCTAssertEqual(probe.count, 0)
+            let image = try await resource.picture(url)
+            XCTAssertEqual(image.poster.width, expectedWidth)
+            XCTAssertEqual(probe.count, 1)
+        }
+        try png.write(to: root.appendingPathComponent("misleading.svg"))
+        try svg.write(to: root.appendingPathComponent("badge"))
+        let localPNG = try await resource.picture(XCTUnwrap(URL(string: "misleading.svg")))
+        let localSVG = try await resource.picture(XCTUnwrap(URL(string: "badge")))
+        XCTAssertEqual(localPNG.poster.width, 11)
+        XCTAssertEqual(localSVG.poster.width, 62)
+    }
+
+    func testMarkdownOnlinePictureRedirectsAndLimits() async throws {
+        let png = try solidPNG(width: 17, height: 9)
+        let (target, endpoint, targetProbe) = try await serveImageResponse(
+            Data("HTTP/1.1 200 OK\r\nContent-Length: \(png.count)\r\nConnection: close\r\n\r\n".utf8) + png
+        )
+        defer { target.cancel() }
+        let (redirect, redirectEndpoint, _) = try await serveImageResponse(Data(
+            "HTTP/1.1 302 Found\r\nLocation: \(endpoint)/image\r\nSet-Cookie: private=not-forwarded; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8
+        ))
+        defer { redirect.cancel() }
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let resource = PreviewResource(path: root.appendingPathComponent("README.md").path,
+                                       directory: root.path, backend: LocalWorkspaceBackend.shared)
+        let image = try await resource.picture(XCTUnwrap(URL(string: redirectEndpoint + "/redirect")))
+        XCTAssertEqual(image.poster.width, 17)
+        try await waitUntil { targetProbe.count == 1 }
+        let request = targetProbe.request.lowercased()
+        XCTAssertTrue(request.hasPrefix("get /image "))
+        XCTAssertTrue(request.contains("\r\n\r\n"))
+        for field in ["cookie:", "authorization:", "referer:"] {
+            XCTAssertFalse(request.contains("\r\n" + field))
+        }
+        var userInfo = try XCTUnwrap(URLComponents(string: endpoint))
+        userInfo.user = "not-allowed"
+        do {
+            _ = try await resource.picture(XCTUnwrap(userInfo.url))
+            XCTFail("URL credentials must not reach the server")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .badURL)
+        }
+        XCTAssertEqual(targetProbe.count, 1)
+
+        let oversized = Data(repeating: 0x20, count: (16 << 20) + 1)
+        let responses: [(Data, Bool)] = [
+            (Data("HTTP/1.1 404 Not Found\r\nContent-Length: \(png.count)\r\nConnection: close\r\n\r\n".utf8) + png, false),
+            (Data("HTTP/1.1 200 OK\r\nContent-Length: \(oversized.count)\r\nConnection: close\r\n\r\n".utf8) + oversized, true),
+            (Data("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".utf8) + oversized, true),
+        ]
+        for (response, tooLarge) in responses {
+            let (server, address, _) = try await serveImageResponse(response)
+            defer { server.cancel() }
+            do {
+                _ = try await resource.picture(XCTUnwrap(URL(string: address + "/invalid")))
+                XCTFail("Invalid HTTP response must not publish a picture")
+            } catch WorkspaceError.tooLarge {
+                XCTAssertTrue(tooLarge)
+            } catch let error as URLError {
+                XCTAssertFalse(tooLarge)
+                XCTAssertEqual(error.code, .badServerResponse)
+            }
+        }
+    }
+
+    private func serveImageResponse(_ response: Data) async throws -> (NWListener, String, ConnectionProbe) {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: parameters)
+        let probe = ConnectionProbe()
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .main)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { bytes, _, _, _ in
+                let request = String(decoding: bytes ?? Data(), as: UTF8.self)
+                Task { @MainActor in
+                    probe.count += 1
+                    probe.request = request
+                }
+                connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+        listener.start(queue: .main)
+        do {
+            try await waitUntil { (listener.port?.rawValue ?? 0) != 0 }
+            return (listener, "http://127.0.0.1:\(try XCTUnwrap(listener.port).rawValue)", probe)
+        } catch {
+            listener.cancel()
+            throw error
+        }
     }
 
     func testSharedSVGSubresourcesCannotReachOutsideFileOrNetwork() async throws {
