@@ -181,6 +181,8 @@ nonisolated enum MarkdownSelectionText {
                 return [Piece(text: text, source: source)]
             case .inline(let children):
                 return visible(children)
+            case .preformatted(let children):
+                return visible(children, grouped: false, path: childPath, details: details)
             case .quote(let children):
                 return visible(children, grouped: true, path: childPath, details: details)
             case .paragraph(let children), .heading(_, let children),

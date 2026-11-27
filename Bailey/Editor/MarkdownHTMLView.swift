@@ -43,6 +43,19 @@ struct MarkdownHTMLContent: View {
                                             assetRefresh: assetRefresh, selectionPath: selectionPath + [index])
                     }
                 }
+            case .preformatted(let children):
+                ScrollView(.horizontal) {
+                    if MarkdownHTML.isInline(children) {
+                        inlineText(children)
+                            .fontDesign(.monospaced)
+                            .fixedSize(horizontal: true, vertical: false)
+                    } else {
+                        MarkdownHTMLContent(nodes: children, resource: resource,
+                                            assetRefresh: assetRefresh, selectionPath: selectionPath + [index])
+                            .fontDesign(.monospaced)
+                    }
+                }
+                .pointerStyle(.horizontalText)
             case .quote(let children):
                 HStack(alignment: .top, spacing: 0) {
                     MarkdownReaderColors.border(dark: colorScheme == .dark).frame(width: 4)

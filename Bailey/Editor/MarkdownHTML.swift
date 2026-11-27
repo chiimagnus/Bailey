@@ -15,6 +15,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
     case text(String, source: NSRange? = nil)
     case inline([MarkdownInline])
     case paragraph([Self])
+    case preformatted([Self])
     case quote([Self])
     case lineBreak
     case image(URL, alt: String, width: Int?, height: Int?, source: NSRange? = nil)
@@ -115,7 +116,9 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             let document = try parser.parseInput(source, "")
             _ = document.outputSettings().prettyPrint(pretty: false)
             guard let body = document.body() else { return nil }
-            return try body.getChildNodes().flatMap { try render($0, depth: 0, mapText: mapText, mapElement: mapElement) }
+            return normalizeWhitespace(try body.getChildNodes().flatMap {
+                try render($0, depth: 0, mapText: mapText, mapElement: mapElement)
+            })
         } catch {
             return nil
         }
@@ -211,7 +214,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
         case "li":
             return [.paragraph(try children(of: element))]
         case "pre":
-            return [.paragraph([.format(try children(of: element), .monospaced)])]
+            return [.preformatted(try children(of: element))]
         case "p", "div":
             return [.paragraph(try children(of: element))]
         case "blockquote":
@@ -225,6 +228,112 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             // Let the document projection retain the complete original fragment.
             throw ProjectionError.unsupportedMarkup
         }
+    }
+
+    /// Normalize only HTML text, preserving opaque Markdown AST children and preformatted blocks.
+    /// A pending space is emitted only between actual inline content, not at block edges.
+    private static func normalizeWhitespace(_ nodes: [Self]) -> [Self] {
+        var hasContent = false
+        var pending: Self?
+        func reset() {
+            hasContent = false
+            pending = nil
+        }
+        func flush(into result: inout [Self]) {
+            if let space = pending {
+                result.append(space)
+                pending = nil
+            }
+        }
+        func isWhitespace(_ unit: UInt16) -> Bool {
+            unit == 0x20 || unit == 0x09 || unit == 0x0A || unit == 0x0C || unit == 0x0D
+        }
+        func textNodes(_ text: String, source: NSRange?) -> [Self] {
+            let value = text as NSString
+            var result: [Self] = []
+            var cursor = 0
+            func original(_ range: NSRange) -> NSRange? {
+                guard let source else { return nil }
+                if source.length == value.length {
+                    return NSRange(location: source.location + range.location, length: range.length)
+                }
+                return range.length == value.length ? source : nil
+            }
+            while cursor < value.length {
+                let start = cursor
+                if isWhitespace(value.character(at: cursor)) {
+                    repeat { cursor += 1 } while cursor < value.length && isWhitespace(value.character(at: cursor))
+                    guard hasContent else { continue }
+                    let range = original(NSRange(location: start, length: cursor - start))
+                    if case .text(_, let previous?) = pending, let range,
+                       NSMaxRange(previous) == range.location {
+                        pending = .text(" ", source: NSUnionRange(previous, range))
+                    } else if pending == nil {
+                        pending = .text(" ", source: range)
+                    }
+                } else {
+                    // Keep ordinary single spaces inside a contiguous, unchanged text run.
+                    repeat {
+                        cursor += 1
+                        if cursor < value.length, value.character(at: cursor) == 0x20,
+                           cursor + 1 < value.length, !isWhitespace(value.character(at: cursor + 1)) {
+                            cursor += 1
+                        }
+                    } while cursor < value.length && !isWhitespace(value.character(at: cursor))
+                    flush(into: &result)
+                    let range = NSRange(location: start, length: cursor - start)
+                    result.append(.text(value.substring(with: range), source: original(range)))
+                    hasContent = true
+                }
+            }
+            return result
+        }
+        func walk(_ items: [Self]) -> [Self] {
+            var result: [Self] = []
+            for item in items {
+                switch item {
+                case .text(let text, let source):
+                    result.append(contentsOf: textNodes(text, source: source))
+                case .format(let children, let style):
+                    let normalized = walk(children)
+                    if !normalized.isEmpty { result.append(.format(normalized, style)) }
+                case .link(let url, let children, let source):
+                    let normalized = walk(children)
+                    if !normalized.isEmpty { result.append(.link(url, normalized, source: source)) }
+                case .inline:
+                    flush(into: &result)
+                    result.append(item)
+                    hasContent = true
+                case .paragraph(let children):
+                    reset()
+                    result.append(.paragraph(normalizeWhitespace(children)))
+                case .quote(let children):
+                    reset()
+                    result.append(.quote(normalizeWhitespace(children)))
+                case .heading(let level, let children):
+                    reset()
+                    result.append(.heading(level, normalizeWhitespace(children)))
+                case .details(let label, let children, let open):
+                    reset()
+                    result.append(.details(label, normalizeWhitespace(children), open: open))
+                case .list(let ordered, let start, let items):
+                    reset()
+                    result.append(.list(ordered: ordered, start: start, items: items.map(normalizeWhitespace)))
+                case .table(let rows):
+                    reset()
+                    result.append(.table(rows.map { row in
+                        TableRow(cells: row.cells.map { cell in
+                            TableCell(nodes: normalizeWhitespace(cell.nodes), isHeader: cell.isHeader)
+                        }, shaded: row.shaded)
+                    }))
+                case .lineBreak, .preformatted, .image, .svg, .media, .horizontalRule:
+                    reset()
+                    result.append(item)
+                }
+            }
+            return result
+        }
+        return walk(nodes)
     }
 
     private static func dimension(_ value: String) -> Int? {

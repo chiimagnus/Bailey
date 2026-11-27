@@ -74,6 +74,17 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
                        "First paragraph\n\nSecond paragraph\nnext line")
     }
 
+    func testHTMLCollapsesOrdinaryWhitespaceAcrossFormatsButPreservesPreformattedText() async throws {
+        let source = "<p>  First \t \r\n <strong>  second  </strong>  third<br>  fourth &nbsp; fifth </p>\n\n<pre>  a\t b\n    c &amp; d  </pre>"
+        let document = try await MarkdownDocument.parse(source)
+        let range = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
+        XCTAssertEqual(MarkdownSelectionText.copy(range, from: document),
+                       "First second third\nfourth \u{00a0} fifth\n\n  a\t b\n    c & d  ")
+        let original = source as NSString
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: " \t \r\n "), from: document), " ")
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "&nbsp;"), from: document), "\u{00a0}")
+    }
+
     func testHTMLImageAltCopyUsesOriginalTokenRanges() async throws {
         let source = "\u{FEFF}---\r\nname: 中文 🧪\r\n---\r\n\r\n前文 <img src=\"one.png\" alt=\"First\"> 中间 <img src=\"two.svg\" alt=\"Second\"> 后文。\r\n\r\n> <div>文字 <img src=\"three.png\" alt=\"Third\"> 尾</div>"
         let document = try await MarkdownDocument.parse(source)
