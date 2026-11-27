@@ -641,8 +641,8 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         })
         // Neither the parser nor renderer may turn MDX into executable components.
         let renderText = document.blocks.map(describe).joined(separator: "\n")
-        XCTAssertTrue(renderText.contains("Chart"))
-        XCTAssertTrue(renderText.contains("score + 1"))
+        XCTAssertTrue(renderText.contains("Chart"), renderText)
+        XCTAssertTrue(renderText.contains("score + 1"), renderText)
     }
 
     func testInlineHTMLDetailsOpenStateSurvivesNativeASTProjection() async throws {

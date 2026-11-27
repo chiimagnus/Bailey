@@ -35,6 +35,37 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
         }
     }
 
+    func testHTMLCommentsAndExecutableContentAreNotReadableBlocks() async throws {
+        let source = """
+            Before <!-- inline secret --> after.
+
+            <!-- block secret -->
+
+            <script>script secret</script>
+
+            <style>style secret</style>
+
+            <div><p>Visible</p><!-- nested secret --><script>nested script</script></div>
+
+            End.
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let range = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
+        XCTAssertEqual(MarkdownSelectionText.copy(range, from: document),
+                       "Before  after.\n\nVisible\n\nEnd.")
+        XCTAssertEqual(document.blocks.count, 3, "Hidden HTML must not leave empty reader rows")
+    }
+
+    func testDeepHTMLDoesNotSilentlyLoseVisibleContent() async throws {
+        let source = String(repeating: "<div>", count: 40) + "Deep visible text"
+            + String(repeating: "</div>", count: 40) + "\n\nAfter."
+        let document = try await MarkdownDocument.parse(source)
+        let range = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
+        let copied = MarkdownSelectionText.copy(range, from: document)
+        XCTAssertTrue(copied.contains("Deep visible text"), copied)
+        XCTAssertTrue(copied.contains("After."), copied)
+    }
+
     func testHTMLCopySeparatesVisibleParagraphsWithoutCopyingMarkup() async throws {
         let source = "<div><p>First paragraph</p><p>Second paragraph<br>next line</p></div>"
         let document = try await MarkdownDocument.parse(source)

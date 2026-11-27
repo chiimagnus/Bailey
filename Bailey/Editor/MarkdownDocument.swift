@@ -136,7 +136,7 @@ nonisolated struct MarkdownDocument: Sendable {
         func originalRange(_ range: Markdown.SourceRange) -> NSRange? {
             renderedCoordinates.bytes(range).flatMap(originalByteRange)
         }
-        func projectHTML(_ node: Markdown.HTMLBlock) -> MarkdownNativeBlock {
+        func projectHTML(_ node: Markdown.HTMLBlock) -> MarkdownNativeBlock? {
             let raw = node.rawHTML
             let positions = node.range.flatMap { renderedCoordinates.htmlByteMapping(raw, at: $0) }
             let nodes = MarkdownHTML.parse(raw, mapText: positions.map { positions in
@@ -144,7 +144,8 @@ nonisolated struct MarkdownDocument: Sendable {
                     positions.textNodes(text, bytes: bytes, remap: originalByteRange)
                 }
             })
-            return nodes.map(MarkdownNativeBlock.html) ?? .rawHTML(raw)
+            guard let nodes else { return .rawHTML(raw) }
+            return MarkdownHTML.groupedForPresentation(nodes).isEmpty ? nil : .html(nodes)
         }
         func projectText(_ node: Markdown.Text) -> [MarkdownInline] {
             let value = node.string
@@ -315,7 +316,7 @@ nonisolated struct MarkdownDocument: Sendable {
     private typealias CodeProjection = (Markdown.InlineCode) -> [MarkdownInline]
     private typealias ImageRangeProjection = (Markdown.Image) -> NSRange?
     private typealias BlockCodeProjection = (Markdown.CodeBlock) -> MarkdownNativeBlock
-    private typealias HTMLProjection = (Markdown.HTMLBlock) -> MarkdownNativeBlock
+    private typealias HTMLProjection = (Markdown.HTMLBlock) -> MarkdownNativeBlock?
 
     private static func project(_ node: any Markdown.Markup,
                                 math: MarkdownMath.Source,
@@ -487,7 +488,9 @@ nonisolated struct MarkdownDocument: Sendable {
                                                         projectCode: projectCode, imageRange: imageRange))
                 return [.image(image.source ?? "", alt, source: imageRange(image))]
             }
-            if let html = node as? Markdown.InlineHTML { return [.html(html.rawHTML)] }
+            if let html = node as? Markdown.InlineHTML {
+                return html.rawHTML.hasPrefix("<!--") ? [] : [.html(html.rawHTML)]
+            }
             if node is Markdown.LineBreak { return [.lineBreak] }
             if node is Markdown.SoftBreak { return [.text(" ")] }
             return [.text(node.format())]

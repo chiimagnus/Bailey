@@ -67,13 +67,8 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
         }
     }
 
-    private static let supported: Set<String> = [
-        "img", "details", "b", "strong", "em", "i", "s", "del", "code", "kbd", "a",
-        "div", "p", "span", "summary", "blockquote", "br", "svg", "table", "video", "audio",
-        "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "hr",
-    ]
-
     static let byteLimit = 256 << 10
+    private enum ProjectionError: Error { case unsupportedMarkup }
     private typealias TextProjection = (String, Range<Int>) -> [Self]
 
     static func parse(_ source: String, mapText: ((String, Range<Int>) -> [Self])? = nil) -> [Self]? {
@@ -82,8 +77,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             let parser = Parser.htmlParser().settings(.preserveCase)
             let document = try parser.parseInput(source, "")
             _ = document.outputSettings().prettyPrint(pretty: false)
-            guard let body = document.body(),
-                  body.children().contains(where: { supported.contains($0.tagNameNormal()) }) else { return nil }
+            guard let body = document.body() else { return nil }
             return try body.getChildNodes().flatMap { try render($0, depth: 0, mapText: mapText) }
         } catch {
             return nil
@@ -97,12 +91,15 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             }
             return [.text(text.getWholeText())]
         }
-        guard let element = node as? Element, depth < 32 else { return [] }
+        guard let element = node as? Element else { return [] }
+        guard depth < 32 else { throw WorkspaceError.tooLarge }
         func children(of container: Element) throws -> [Self] {
             try container.getChildNodes().flatMap { try render($0, depth: depth + 1, mapText: mapText) }
         }
         let tag = element.tagNameNormal()
         switch tag {
+        case "script", "style", "iframe":
+            return []
         case "img":
             let alt = try element.attr("alt")
             guard let url = try reference(element.attr("src")) else {
@@ -140,7 +137,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
                let url = candidates.compactMap(reference).first(where: { NativeMedia.candidate($0.pathExtension) == kind }) {
                 return [.media(url, video: kind == .video)]
             }
-            return [.text(try element.outerHtml())]
+            throw ProjectionError.unsupportedMarkup
         case "details":
             let summary = element.children().first { $0.tagNameNormal() == "summary" }
             let label = try summary?.text() ?? String(localized: "Details")
@@ -180,7 +177,9 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
         case "br":
             return [.lineBreak]
         default:
-            return [.text(try element.outerHtml())]
+            // A repaired HTML DOM is not the original MDX or unsupported markup.
+            // Let the document projection retain the complete original fragment.
+            throw ProjectionError.unsupportedMarkup
         }
     }
 
