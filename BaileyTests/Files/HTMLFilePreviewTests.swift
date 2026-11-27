@@ -872,6 +872,80 @@ final class HTMLFilePreviewTests: XCTestCase {
         XCTAssertEqual(localSVG.poster.width, 62)
     }
 
+    func testMarkdownPictureMountRequestsOnlyTheEffectiveThemeCandidate() async throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let resource = PreviewResource(path: root.appendingPathComponent("README.md").path,
+                                       directory: root.path, backend: LocalWorkspaceBackend.shared)
+        func response(_ png: Data) -> Data {
+            Data("HTTP/1.1 200 OK\r\nContent-Length: \(png.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".utf8) + png
+        }
+        let (darkServer, darkEndpoint, darkProbe) = try await serveImageResponse(
+            response(solidPNG(width: 24, height: 24, red: 1, green: 0, blue: 0)))
+        defer { darkServer.cancel() }
+        let (lightServer, lightEndpoint, lightProbe) = try await serveImageResponse(
+            response(solidPNG(width: 24, height: 24, red: 0, green: 1, blue: 0)))
+        defer { lightServer.cancel() }
+        let (fallbackServer, fallbackEndpoint, fallbackProbe) = try await serveImageResponse(
+            response(solidPNG(width: 24, height: 24, red: 0, green: 0, blue: 1)))
+        defer { fallbackServer.cancel() }
+        let nodes = try XCTUnwrap(MarkdownHTML.parse("""
+            <picture>
+              <source media="(prefers-color-scheme: dark)" srcset="\(darkEndpoint)/dark">
+              <source media="(prefers-color-scheme: light)" srcset="\(lightEndpoint)/light">
+              <img src="\(fallbackEndpoint)/fallback" alt="Theme badge" width="96" height="96">
+            </picture>
+            """))
+        let bounds = NSRect(x: 0, y: 0, width: 96, height: 96)
+        func view(dark: Bool, refresh: UInt) -> some View {
+            MarkdownHTMLContent(nodes: nodes, resource: resource, assetRefresh: refresh)
+                .frame(width: bounds.width, height: bounds.height)
+                .environment(\.colorScheme, dark ? .dark : .light)
+        }
+        let window = NSWindow(contentRect: bounds.offsetBy(dx: -2000, dy: -2000),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: view(dark: true, refresh: 0))
+        host.sizingOptions = []
+        let container = NSView(frame: bounds)
+        host.frame = bounds
+        host.autoresizingMask = [.width, .height]
+        container.addSubview(host)
+        window.contentView = container
+        window.setContentSize(bounds.size)
+        window.orderFront(nil)
+        func centerColor() -> NSColor? {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return nil }
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            return bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB)
+        }
+        try await waitUntil {
+            guard let color = centerColor() else { return false }
+            return color.alphaComponent > 0.9 && color.redComponent > 0.7
+                && color.redComponent - color.greenComponent > 0.35
+                && color.redComponent - color.blueComponent > 0.35
+        }
+        XCTAssertEqual(darkProbe.count, 1)
+        XCTAssertEqual(lightProbe.count, 0)
+        XCTAssertEqual(fallbackProbe.count, 0)
+        host.rootView = view(dark: false, refresh: 0)
+        try await waitUntil {
+            guard let color = centerColor() else { return false }
+            return color.alphaComponent > 0.9 && color.greenComponent > 0.7
+                && color.greenComponent - color.redComponent > 0.35
+                && color.greenComponent - color.blueComponent > 0.35
+        }
+        XCTAssertEqual(darkProbe.count, 1)
+        XCTAssertEqual(lightProbe.count, 1)
+        XCTAssertEqual(fallbackProbe.count, 0)
+        host.rootView = view(dark: false, refresh: 1)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(lightProbe.count, 1, "Window refresh must not refetch the same online candidate")
+    }
+
     func testMarkdownOnlinePictureRedirectsAndLimits() async throws {
         let png = try solidPNG(width: 17, height: 9)
         let (target, endpoint, targetProbe) = try await serveImageResponse(

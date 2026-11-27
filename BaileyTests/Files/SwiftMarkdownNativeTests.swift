@@ -694,6 +694,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             "<details><summary>Notes</summary><p>Editable content</p></details>",
             "<p><img src=\"badge.svg\" alt=\"Small badge\" width=\"48\" height=\"32\"></p>",
             "<img src=\"badge.svg\" alt=\"Responsive badge\">",
+            "<picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"dark.svg\"><img src=\"light.svg\" alt=\"Theme badge\"></picture>",
         ]
         for html in cases {
             let document = try await MarkdownDocument.parse("# Heading\n\n" + html + "\n")
@@ -718,6 +719,32 @@ final class SwiftMarkdownNativeTests: XCTestCase {
                 }, "HTML image must reach native image view: \(nodes)")
             }
         }
+    }
+
+    func testHTMLPictureSourceOrderAndFallbackKeepOriginalTokens() async throws {
+        let source = """
+            <picture>
+              <source media="(min-width: 1000px)" srcset="unsupported.svg">
+              <source media="(prefers-color-scheme: dark)" srcset="first.svg">
+              <source media="(prefers-color-scheme: dark)" srcset="second.svg">
+              <img src="fallback.svg" alt="Badge" width="48">
+            </picture>
+            """
+        let document = try await MarkdownDocument.parse(source)
+        guard case .html(let nodes) = document.blocks.first?.content,
+              case .image(let image) = nodes.first else {
+            return XCTFail("Expected a native picture")
+        }
+        XCTAssertEqual(image.url(dark: true)?.relativeString, "first.svg")
+        XCTAssertEqual(image.url(dark: false)?.relativeString, "fallback.svg")
+        XCTAssertEqual(image.alt, "Badge")
+        XCTAssertEqual(image.width, 48)
+        XCTAssertEqual(image.candidates.count, 2)
+        let original = source as NSString
+        XCTAssertEqual(original.substring(with: try XCTUnwrap(image.candidates.first?.source)),
+                       "<source media=\"(prefers-color-scheme: dark)\" srcset=\"first.svg\">")
+        XCTAssertEqual(original.substring(with: try XCTUnwrap(image.source)),
+                       "<img src=\"fallback.svg\" alt=\"Badge\" width=\"48\">")
     }
 
     func testStandaloneInlineAudioUsesNativeMediaInsteadOfRawHTML() async throws {

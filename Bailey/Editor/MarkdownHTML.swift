@@ -12,13 +12,32 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
         let shaded: Bool
     }
 
+    struct ImageReference: Sendable, Equatable {
+        struct Candidate: Sendable, Equatable {
+            let url: URL
+            let dark: Bool?
+            let source: NSRange?
+        }
+
+        let fallback: URL?
+        let candidates: [Candidate]
+        let alt: String
+        let width: Int?
+        let height: Int?
+        let source: NSRange?
+
+        func url(dark: Bool) -> URL? {
+            candidates.first { $0.dark == nil || $0.dark == dark }?.url ?? fallback
+        }
+    }
+
     case text(String, source: NSRange? = nil)
     case inline([MarkdownInline])
     case paragraph([Self])
     case preformatted([Self])
     case quote([Self])
     case lineBreak
-    case image(URL, alt: String, width: Int?, height: Int?, source: NSRange? = nil)
+    case image(ImageReference)
     case svg(String, alt: String, source: NSRange? = nil)
     case table([TableRow])
     case media(URL, video: Bool, source: NSRange? = nil)
@@ -148,14 +167,43 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
         switch tag {
         case "script", "style", "iframe":
             return []
-        case "img":
-            let alt = try element.attr("alt")
-            guard let url = try reference(element.attr("src")) else {
-                return [.text(alt)]
+        case "img", "picture":
+            let image: Element
+            let candidates: [ImageReference.Candidate]
+            if tag == "picture" {
+                guard let fallback = element.children().first(where: { $0.tagNameNormal() == "img" }) else {
+                    throw ProjectionError.unsupportedMarkup
+                }
+                image = fallback
+                candidates = try element.children().prefix { $0 !== fallback }.compactMap { child in
+                    guard child.tagNameNormal() == "source" else { return nil }
+                    let media = try child.attr("media").lowercased().filter { !$0.isWhitespace }
+                    let dark: Bool?
+                    switch media {
+                    case "": dark = nil
+                    case "(prefers-color-scheme:dark)": dark = true
+                    case "(prefers-color-scheme:light)": dark = false
+                    default: return nil
+                    }
+                    // Static GitHub pictures select by appearance; do not guess
+                    // a responsive width/density from a multi-candidate srcset.
+                    let entries = try child.attr("srcset").split(whereSeparator: \.isWhitespace)
+                    guard let first = entries.first, entries.count == 1
+                            || (entries.count == 2 && entries[1] == "1x"),
+                          let url = reference(String(first)) else { return nil }
+                    return ImageReference.Candidate(url: url, dark: dark,
+                        source: child.originalSourceBytes().flatMap { mapElement?($0) })
+                }
+            } else {
+                image = element
+                candidates = []
             }
-            return [.image(url, alt: alt,
-                           width: dimension(try element.attr("width")),
-                           height: dimension(try element.attr("height")), source: source)]
+            return [.image(ImageReference(
+                fallback: try reference(image.attr("src")), candidates: candidates,
+                alt: try image.attr("alt"), width: dimension(try image.attr("width")),
+                height: dimension(try image.attr("height")),
+                source: image.originalSourceBytes().flatMap { mapElement?($0) }
+            ))]
         case "svg":
             let title = element.children().first { $0.tagNameNormal() == "title" }
             let alt = try title?.text() ?? String(localized: "SVG image")

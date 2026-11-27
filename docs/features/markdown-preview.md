@@ -17,7 +17,7 @@
 货币美元符及代码／链接不被当作公式；代码围栏复用 [Tree-sitter 高亮](syntax-highlighting.md)。
 资源遵循[共享预览权限](file-viewer.md#预览资源权限)，内容不执行 WebKit 或 JavaScript。
 SVG 共用[矢量解析与预算](svg-preview.md)，图片、GIF 与 Mermaid 放大使用[共享图形视口](image-preview.md#缩放与平移)。
-Markdown 图片和 HTML img 共用原生图片入口；阅读面自动读取实际挂载的 HTTP(S) 图片，按内容识别栅格和 SVG，不依赖后缀。
+Markdown 图片、HTML img 和 picture 共用原生图片入口；阅读面自动读取实际挂载的 HTTP(S) 图片，按内容识别栅格和 SVG，不依赖后缀。picture 按当前深浅主题及 source 顺序选择单 URL（或 1x）候选，未匹配时使用 img，不预取其余候选；不解释响应式宽度或多候选 srcset。
 网络图片走独立的临时 URLSession，使用系统代理和 TLS，不携带浏览器 Cookie、凭据或 Referer；服务器可见请求地址与网络地址。
 下载受 16 MiB 输入限制，SVG 仍受原有净化和字节预算；失败显示替代文字，右键可重试或打开原链接。
 独立在线图片可原生查看，包裹图片的链接仍由外层目标决定点击动作。

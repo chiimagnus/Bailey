@@ -197,7 +197,9 @@ nonisolated enum MarkdownSelectionText {
                     + visible(children, grouped: true, path: childPath, details: details)
             case .lineBreak:
                 return [Piece(text: "\n", source: nil)]
-            case .image(_, let alt, _, _, let source), .svg(_, let alt, let source):
+            case .image(let image):
+                return [Piece(text: image.alt, source: image.source)]
+            case .svg(_, let alt, let source):
                 return [Piece(text: alt, source: source)]
             case .table(let rows):
                 return separated(rows.enumerated().map { rowIndex, row in
