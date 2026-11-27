@@ -36,8 +36,8 @@ SVG 共用 [本地 SwiftDraw](../Vendor/SwiftDraw/README.md)；版本、许可�
 
 ### Markdown HTML 源码映射
 
-块 HTML 复用 [本地 SwiftSoup](../Vendor/SwiftSoup/README.md) 的分词和节点原文区间；
-补丁只负责保留并公开文字和实体的字节位置，不替换 HTML 解析规则。
+行内与块 HTML 复用 [本地 SwiftSoup](../Vendor/SwiftSoup/README.md) 的分词和节点原文区间；
+补丁只负责保留并公开文字、实体及未修改节点的字节位置，不替换 HTML 解析规则。
 
 ### Neon
 

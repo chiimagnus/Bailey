@@ -144,8 +144,14 @@ nonisolated struct MarkdownDocument: Sendable {
                     guard let bytes else { return [.text(text)] }
                     return positions.textNodes(text, bytes: bytes, remap: originalByteRange)
                 }
+            }, mapElement: positions.map { positions in
+                { bytes in positions.sourceBytes(bytes).flatMap(originalByteRange) }
             })
-            guard let nodes else { return .rawHTML(raw) }
+            guard let nodes else {
+                return .rawHTML(node.range.flatMap(originalRange).map {
+                    (source as NSString).substring(with: $0)
+                } ?? raw)
+            }
             return MarkdownHTML.groupedForPresentation(nodes).isEmpty ? nil : .html(nodes)
         }
         func projectText(_ node: Markdown.Text) -> [MarkdownInline] {
@@ -478,7 +484,7 @@ nonisolated struct MarkdownDocument: Sendable {
             if let link = node as? Markdown.Link {
                 let children = projectInline(link.children, projectText: projectText,
                                              projectCode: projectCode, markupRange: markupRange)
-                return [.link(link.destination ?? "", children)]
+                return [.link(link.destination ?? "", children, source: markupRange(link))]
             }
             if let image = node as? Markdown.Image {
                 let alt = inlinePlainText(projectInline(image.children, projectText: projectText,
@@ -497,6 +503,7 @@ nonisolated struct MarkdownDocument: Sendable {
         var fragment: String?
         var byteOffset = 0
         var opaque: [Int: [MarkdownInline]] = [:]
+        var tagRanges: [Int: NSRange] = [:]
         func appendOpaque(_ values: [MarkdownInline]) {
             guard !values.isEmpty else { return }
             opaque[byteOffset] = values
@@ -510,6 +517,7 @@ nonisolated struct MarkdownDocument: Sendable {
                     appendOpaque(result)
                 }
                 let raw = html.rawHTML
+                tagRanges[byteOffset] = markupRange(html)
                 fragment?.append(raw)
                 byteOffset += raw.utf8.count
                 if !raw.hasPrefix("<!--") {
@@ -522,7 +530,7 @@ nonisolated struct MarkdownDocument: Sendable {
             }
         }
         guard let fragment else { return result }
-        return MarkdownHTML.parseInline(fragment, opaque: opaque) ?? result
+        return MarkdownHTML.parseInline(fragment, opaque: opaque, tagRanges: tagRanges) ?? result
     }
 
     private static func inlinePlainText(_ inline: [MarkdownInline]) -> String {
@@ -530,7 +538,7 @@ nonisolated struct MarkdownDocument: Sendable {
             switch node {
             case .text(let source, _), .code(let source, _): source
             case .strong(let children), .emphasis(let children), .strike(let children),
-                 .format(_, let children), .link(_, let children):
+                 .format(_, let children), .link(_, let children, _):
                 inlinePlainText(children)
             case .html(let nodes): MarkdownSelectionText.plainHTMLText(nodes)
             case .image(_, let alt, _): alt
@@ -902,16 +910,39 @@ private nonisolated struct MarkdownHTMLByteMapping {
 
     let runs: [Run]
 
-    func textNodes(_ text: String, bytes: Range<Int>,
-                   remap: (Range<Int>) -> NSRange?) -> [MarkdownHTML] {
-        let rendered = text.utf8
+    private func firstRun(at offset: Int) -> Int {
         var lower = 0
         var upper = runs.count
         while lower < upper {
             let middle = lower + (upper - lower) / 2
-            if runs[middle].rendered.upperBound <= bytes.lowerBound { lower = middle + 1 }
+            if runs[middle].rendered.upperBound <= offset { lower = middle + 1 }
             else { upper = middle }
         }
+        return lower
+    }
+
+    func sourceBytes(_ bytes: Range<Int>) -> Range<Int>? {
+        guard !bytes.isEmpty else { return nil }
+        let lower = firstRun(at: bytes.lowerBound)
+        let upper = firstRun(at: bytes.upperBound - 1)
+        guard runs.indices.contains(lower), runs.indices.contains(upper) else { return nil }
+        let first = runs[lower]
+        let last = runs[upper]
+        guard first.rendered.contains(bytes.lowerBound),
+              last.rendered.contains(bytes.upperBound - 1) else { return nil }
+        let start = first.rendered.count == first.source.count
+            ? first.source.lowerBound + bytes.lowerBound - first.rendered.lowerBound
+            : first.source.lowerBound
+        let end = last.rendered.count == last.source.count
+            ? last.source.lowerBound + bytes.upperBound - last.rendered.lowerBound
+            : last.source.upperBound
+        return start..<end
+    }
+
+    func textNodes(_ text: String, bytes: Range<Int>,
+                   remap: (Range<Int>) -> NSRange?) -> [MarkdownHTML] {
+        let rendered = text.utf8
+        let lower = firstRun(at: bytes.lowerBound)
         var result: [MarkdownHTML] = []
         var cursor = bytes.lowerBound
         for run in runs[lower...] where run.rendered.lowerBound < bytes.upperBound {
@@ -1108,7 +1139,7 @@ nonisolated indirect enum MarkdownInline: Sendable, Equatable {
     case emphasis([Self])
     case strong([Self])
     case strike([Self])
-    case link(String, [Self])
+    case link(String, [Self], source: NSRange? = nil)
     case image(String, String, source: NSRange? = nil)
     case math(String, display: Bool, source: NSRange? = nil)
     case format(Format, [Self])

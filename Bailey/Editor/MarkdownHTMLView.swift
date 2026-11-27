@@ -54,11 +54,13 @@ struct MarkdownHTMLContent: View {
                 .fixedSize(horizontal: false, vertical: true)
             case .lineBreak:
                 Text(verbatim: "\n")
-            case .image(let url, let alt, let width, let height):
+            case .image(let url, let alt, let width, let height, let source):
                 MarkdownHTMLImage(source: .file(url), alt: alt, resource: resource,
                                   width: width, height: height, assetRefresh: assetRefresh)
-            case .svg(let source, let alt):
-                MarkdownHTMLImage(source: .svg(source), alt: alt, resource: resource)
+                    .modifier(MarkdownEmbeddedSourceMapping(source: source))
+            case .svg(let xml, let alt, let source):
+                MarkdownHTMLImage(source: .svg(xml), alt: alt, resource: resource)
+                    .modifier(MarkdownEmbeddedSourceMapping(source: source))
             case .table(let rows):
                 ScrollView(.horizontal) {
                     Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
@@ -140,15 +142,16 @@ struct MarkdownHTMLContent: View {
                 .padding(.leading, 8)
             case .horizontalRule:
                 Divider().overlay(MarkdownReaderColors.border(dark: colorScheme == .dark))
-            case .media(let url, let video):
+            case .media(let url, let video, let source):
                 MarkdownMediaView(url: url, video: video, resource: resource).id(url)
+                    .modifier(MarkdownEmbeddedSourceMapping(source: source))
             case .details(let label, let children, let open):
                 MarkdownHTMLDetails(label: label, children: children, initiallyOpen: open,
                                     resource: resource, assetRefresh: assetRefresh,
                                     selectionPath: selectionPath + [index])
-            case .link(let url, let children):
+            case .link(let url, let children, let source):
                 if MarkdownHTML.isInline(children) {
-                    inlineText([.link(url, children)])
+                    inlineText([.link(url, children, source: source)])
                         .tint(MarkdownReaderColors.link(dark: colorScheme == .dark))
                         .pointerStyle(.horizontalText)
                 } else {

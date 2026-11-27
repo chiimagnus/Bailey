@@ -74,6 +74,17 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
                        "First paragraph\n\nSecond paragraph\nnext line")
     }
 
+    func testHTMLImageAltCopyUsesOriginalTokenRanges() async throws {
+        let source = "\u{FEFF}---\r\nname: 中文 🧪\r\n---\r\n\r\n前文 <img src=\"one.png\" alt=\"First\"> 中间 <img src=\"two.svg\" alt=\"Second\"> 后文。\r\n\r\n> <div>文字 <img src=\"three.png\" alt=\"Third\"> 尾</div>"
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        for (token, alt) in [("<img src=\"one.png\" alt=\"First\">", "First"),
+                             ("<img src=\"two.svg\" alt=\"Second\">", "Second"),
+                             ("<img src=\"three.png\" alt=\"Third\">", "Third")] {
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: token), from: document), alt, token)
+        }
+    }
+
     func testImageAltCopyUsesOriginalImageTokenRanges() async throws {
         let source = "# Images\n\n中文 🧪 before ![First](first.png) then ![Second](second.svg) end.\n"
         let document = try await MarkdownDocument.parse(source)

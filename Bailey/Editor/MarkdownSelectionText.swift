@@ -90,7 +90,7 @@ nonisolated enum MarkdownSelectionText {
             case .text(let value, let source), .code(let value, let source):
                 return [Piece(text: value, source: source)]
             case .strong(let children), .emphasis(let children), .strike(let children),
-                 .format(_, let children), .link(_, let children):
+                 .format(_, let children), .link(_, let children, _):
                 return visible(children)
             case .image(_, let alt, let source):
                 return [Piece(text: alt, source: source)]
@@ -184,7 +184,7 @@ nonisolated enum MarkdownSelectionText {
             case .quote(let children):
                 return visible(children, grouped: true, path: childPath, details: details)
             case .paragraph(let children), .heading(_, let children),
-                 .format(let children, _), .link(_, let children):
+                 .format(let children, _), .link(_, let children, _):
                 return visible(children, grouped: !MarkdownHTML.isInline(children),
                                path: childPath, details: details)
             case .details(let label, let children, let open):
@@ -195,8 +195,8 @@ nonisolated enum MarkdownSelectionText {
                     + visible(children, grouped: true, path: childPath, details: details)
             case .lineBreak:
                 return [Piece(text: "\n", source: nil)]
-            case .image(_, let alt, _, _), .svg(_, let alt):
-                return [Piece(text: alt, source: nil)]
+            case .image(_, let alt, _, _, let source), .svg(_, let alt, let source):
+                return [Piece(text: alt, source: source)]
             case .table(let rows):
                 return separated(rows.enumerated().map { rowIndex, row in
                     separated(row.cells.enumerated().map { column, cell in
@@ -204,8 +204,8 @@ nonisolated enum MarkdownSelectionText {
                                 path: childPath + [rowIndex, column], details: details)
                     }, by: "\t")
                 }, by: "\n")
-            case .media(_, let video):
-                return [Piece(text: video ? "Video" : "Audio", source: nil)]
+            case .media(_, let video, let source):
+                return [Piece(text: video ? "Video" : "Audio", source: source)]
             case .list(let ordered, let start, let items):
                 return separated(items.enumerated().map { itemIndex, children in
                     [Piece(text: ordered ? "\(start + itemIndex). " : "- ", source: nil)]

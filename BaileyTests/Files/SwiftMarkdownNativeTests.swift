@@ -9,6 +9,21 @@ import XCTest
 
 @MainActor
 final class SwiftMarkdownNativeTests: XCTestCase {
+    func testLinkNodesRetainOriginalMarkdownAndHTMLTokens() async throws {
+        let source = "\u{FEFF}---\r\ntitle: 中文 🧪\r\n---\r\n\r\n前 [same](one.md) <a href=\"two.md\">same</a> [same][ref]\r\n\r\n[ref]: three.md"
+        let document = try await MarkdownDocument.parse(source)
+        guard case .paragraph(let inline) = document.blocks.first?.content else {
+            return XCTFail("Missing link paragraph")
+        }
+        let links = inline.compactMap { item -> (String, NSRange)? in
+            guard case .link(let target, _, source: let range?) = item else { return nil }
+            return (target, range)
+        }
+        XCTAssertEqual(links.map(\.0), ["one.md", "two.md", "three.md"])
+        XCTAssertEqual(links.map { (source as NSString).substring(with: $0.1) },
+                       ["[same](one.md)", "<a href=\"two.md\">", "[same][ref]"])
+    }
+
     func testImageNodesRetainDistinctOriginalUTF16RangesInsideOneParagraph() async throws {
         let source = "\u{FEFF}# Images\r\n\r\n前文 🧪 ![First](one.png) 中间 ![Second](two.svg) 末尾。\r\n"
         let document = try await MarkdownDocument.parse(source)
@@ -96,7 +111,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         let document = try await MarkdownDocument.parse(source)
         let footnote = try XCTUnwrap(document.blocks.first { $0.anchor == "bailey-note:ref" })
         guard case .paragraph(let inlines) = footnote.content,
-              case .link(let target, let label) = inlines.last else {
+              case .link(let target, let label, _) = inlines.last else {
             return XCTFail("Footnote definitions need a native return link")
         }
         let offset = (source as NSString).range(of: "[^ref]").location
@@ -269,7 +284,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         XCTAssertTrue(inline.contains { if case .emphasis = $0 { true } else { false } })
         XCTAssertTrue(inline.contains { if case .strike = $0 { true } else { false } })
         XCTAssertTrue(inline.contains {
-            if case .link("Guide.md", _) = $0 { true } else { false }
+            if case .link("Guide.md", _, _) = $0 { true } else { false }
         })
 
         guard case let .list(ordered: false, start: _, items) = document.blocks[3].content else {
@@ -359,7 +374,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         XCTAssertTrue(inlines.contains { if case .text(let text, _) = $0 { text.contains("前文 before") } else { false } })
         XCTAssertTrue(inlines.contains { if case .image("assets/plot%20one.svg", "示意图", source: _) = $0 { true } else { false } })
         XCTAssertTrue(inlines.contains { if case .text(let text, _) = $0 { text.contains("后文 after") } else { false } })
-        XCTAssertTrue(inlines.contains { if case .link("docs/a.md", _) = $0 { true } else { false } })
+        XCTAssertTrue(inlines.contains { if case .link("docs/a.md", _, _) = $0 { true } else { false } })
     }
 
     func testFencedCodeUsesExistingNativeSyntaxHighlighting() async throws {
@@ -504,7 +519,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             return false
         }, "Inline code must survive math tokenization")
         XCTAssertTrue(inline.contains {
-            if case .link("guide.md", _) = $0 { return true }
+            if case .link("guide.md", _, _) = $0 { return true }
             return false
         }, "Links inside a rejected formula candidate must remain interactive Markdown")
     }
@@ -710,7 +725,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         let document = try await MarkdownDocument.parse(source)
         XCTAssertEqual(document.blocks.count, 2)
         guard case let .html(nodes) = document.blocks[1].content,
-              case let .media(url, video) = nodes.first else {
+              case let .media(url, video, _) = nodes.first else {
             return XCTFail("Expected native audio from inline HTML, got \(document.blocks[1].content)")
         }
         XCTAssertFalse(video)
@@ -1639,7 +1654,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         guard case let .paragraph(inline) = document.blocks.first?.content else {
             return XCTFail("Expected a paragraph")
         }
-        let links = inline.filter { if case .link("#bailey-note:same", _) = $0 { true } else { false } }
+        let links = inline.filter { if case .link("#bailey-note:same", _, _) = $0 { true } else { false } }
         XCTAssertEqual(links.count, 1, "Only the unescaped reference is a footnote")
         XCTAssertTrue(String(describing: inline).contains("[^same]"),
                       "Escaped reference must remain visible as literal text")
@@ -1672,7 +1687,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             return XCTFail("Missing reference paragraph")
         }
         let links = inline.compactMap { node -> String? in
-            guard case let .link(target, _) = node else { return nil }
+            guard case let .link(target, _, _) = node else { return nil }
             return target
         }
         XCTAssertEqual(links, ["#bailey-note:ref", "#bailey-note:ref", "#bailey-note:second"])

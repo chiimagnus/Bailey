@@ -1170,6 +1170,14 @@ open class Node: Equatable, Hashable {
         return source[range.start..<range.end]
     }
 
+    /// The original token or element bytes, when still backed by unchanged input.
+    public func originalSourceBytes() -> Range<Int>? {
+        guard !sourceRangeDirty, let range = sourceRange, sourceSliceUTF8() != nil else {
+            return nil
+        }
+        return range.start..<range.end
+    }
+
     private struct SerializationFrame {
         let node: Node
         let children: [Node]

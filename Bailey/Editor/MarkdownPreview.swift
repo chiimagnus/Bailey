@@ -1344,7 +1344,7 @@ struct MarkdownMixedParagraph: View {
             switch node {
             case .math, .image, .html: true
             case .strong(let children), .emphasis(let children), .strike(let children),
-                 .format(_, let children), .link(_, let children): containsEmbedded(children)
+                 .format(_, let children), .link(_, let children, _): containsEmbedded(children)
             default: false
             }
         }
@@ -1377,8 +1377,8 @@ struct MarkdownMixedParagraph: View {
                     collect(children) { decorated(.emphasis([$0])) }
                 case .strike(let children):
                     collect(children) { decorated(.strike([$0])) }
-                case .link(let destination, let children):
-                    collect(children) { decorated(.link(destination, [$0])) }
+                case .link(let destination, let children, let source):
+                    collect(children) { decorated(.link(destination, [$0], source: source)) }
                 default:
                     text.append(decorated(node))
                 }
@@ -1607,7 +1607,7 @@ enum MarkdownNativeText {
             return make(children, fontScale: fontScale).bold()
         case .strike(let children):
             return make(children, fontScale: fontScale).strikethrough()
-        case .link(let destination, let children):
+        case .link(let destination, let children, _):
             guard let url = URL(string: destination) else { return make(children, fontScale: fontScale) }
             return linkedText(children, url: url, fontScale: fontScale)
         case .image(_, let alt, let source):
@@ -1654,7 +1654,7 @@ enum MarkdownNativeText {
                 }
                 position += length
             case .strong(let children), .emphasis(let children), .strike(let children),
-                 .format(_, let children), .link(_, let children):
+                 .format(_, let children), .link(_, let children, _):
                 collectSourceRuns(children, position: &position, runs: &runs)
             case .image(_, let alt, _):
                 position += alt.utf16.count
@@ -1706,7 +1706,7 @@ enum MarkdownNativeText {
                 case .small:
                     part.font = .system(size: 12 * fontScale)
                 }
-            case .link(let destination, let children):
+            case .link(let destination, let children, _):
                 part = attributed(children, fontScale: fontScale)
                 part.link = URL(string: destination)
                 if destination.hasPrefix("#bailey-note:"), !part.characters.isEmpty,

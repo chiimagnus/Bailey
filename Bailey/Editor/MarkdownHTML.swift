@@ -17,13 +17,13 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
     case paragraph([Self])
     case quote([Self])
     case lineBreak
-    case image(URL, alt: String, width: Int?, height: Int?)
-    case svg(String, alt: String)
+    case image(URL, alt: String, width: Int?, height: Int?, source: NSRange? = nil)
+    case svg(String, alt: String, source: NSRange? = nil)
     case table([TableRow])
-    case media(URL, video: Bool)
+    case media(URL, video: Bool, source: NSRange? = nil)
     case details(String, [Self], open: Bool)
     case format([Self], MarkdownInline.Format)
-    case link(URL, [Self])
+    case link(URL, [Self], source: NSRange? = nil)
     case heading(Int, [Self])
     case list(ordered: Bool, start: Int, items: [[Self]])
     case horizontalRule
@@ -62,7 +62,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
         nodes.allSatisfy {
             switch $0 {
             case .text, .lineBreak, .inline: return true
-            case .format(let children, _), .link(_, let children): return isInline(children)
+            case .format(let children, _), .link(_, let children, _): return isInline(children)
             default: return false
             }
         }
@@ -82,16 +82,17 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             case .format(let children, let style):
                 guard let inline = nativeInline(children) else { return nil }
                 result.append(style.wrap(inline))
-            case .link(let url, let children):
+            case .link(let url, let children, let source):
                 guard let inline = nativeInline(children) else { return nil }
-                result.append(.link(url.relativeString, inline))
+                result.append(.link(url.relativeString, inline, source: source))
             default: return nil
             }
         }
         return result
     }
 
-    static func parseInline(_ source: String, opaque: [Int: [MarkdownInline]]) -> [MarkdownInline]? {
+    static func parseInline(_ source: String, opaque: [Int: [MarkdownInline]],
+                            tagRanges: [Int: NSRange]) -> [MarkdownInline]? {
         guard let nodes = parse(source, mapText: { text, bytes in
             guard !text.isEmpty else { return [] }
             guard let bytes, bytes.count == text.utf8.count,
@@ -102,24 +103,26 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
                 inline.append(contentsOf: values)
             }
             return [.inline(inline)]
-        }) else { return nil }
+        }, mapElement: { tagRanges[$0.lowerBound] }) else { return nil }
         return nativeInline(nodes) ?? [.html(nodes)]
     }
 
-    static func parse(_ source: String, mapText: ((String, Range<Int>?) throws -> [Self])? = nil) -> [Self]? {
+    static func parse(_ source: String, mapText: ((String, Range<Int>?) throws -> [Self])? = nil,
+                      mapElement: ((Range<Int>) -> NSRange?)? = nil) -> [Self]? {
         guard source.utf8.count <= byteLimit else { return nil }
         do {
             let parser = Parser.htmlParser().settings(.preserveCase)
             let document = try parser.parseInput(source, "")
             _ = document.outputSettings().prettyPrint(pretty: false)
             guard let body = document.body() else { return nil }
-            return try body.getChildNodes().flatMap { try render($0, depth: 0, mapText: mapText) }
+            return try body.getChildNodes().flatMap { try render($0, depth: 0, mapText: mapText, mapElement: mapElement) }
         } catch {
             return nil
         }
     }
 
-    private static func render(_ node: SwiftSoup.Node, depth: Int, mapText: TextProjection?) throws -> [Self] {
+    private static func render(_ node: SwiftSoup.Node, depth: Int, mapText: TextProjection?,
+                               mapElement: ((Range<Int>) -> NSRange?)?) throws -> [Self] {
         if let text = node as? TextNode {
             if let mapText {
                 if let segments = text.originalTextSegments() {
@@ -132,9 +135,10 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
         guard let element = node as? Element else { return [] }
         guard depth < 32 else { throw WorkspaceError.tooLarge }
         func children(of container: Element) throws -> [Self] {
-            try container.getChildNodes().flatMap { try render($0, depth: depth + 1, mapText: mapText) }
+            try container.getChildNodes().flatMap { try render($0, depth: depth + 1, mapText: mapText, mapElement: mapElement) }
         }
         let tag = element.tagNameNormal()
+        let source = element.originalSourceBytes().flatMap { mapElement?($0) }
         if let style = MarkdownInline.Format(htmlTag: tag) {
             return [.format(try children(of: element), style)]
         }
@@ -148,11 +152,11 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             }
             return [.image(url, alt: alt,
                            width: dimension(try element.attr("width")),
-                           height: dimension(try element.attr("height")))]
+                           height: dimension(try element.attr("height")), source: source)]
         case "svg":
             let title = element.children().first { $0.tagNameNormal() == "title" }
             let alt = try title?.text() ?? String(localized: "SVG image")
-            return [.svg(try element.outerHtml(), alt: alt)]
+            return [.svg(try element.outerHtml(), alt: alt, source: source)]
         case "table":
             let rows = try element.select("tr").filter { row in
                 var ancestor = row.parent()
@@ -176,21 +180,21 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             let kind: NativeMedia.Kind = tag == "video" ? .video : .audio
             if element.hasAttr("controls"),
                let url = candidates.compactMap(reference).first(where: { NativeMedia.candidate($0.pathExtension) == kind }) {
-                return [.media(url, video: kind == .video)]
+                return [.media(url, video: kind == .video, source: source)]
             }
             throw ProjectionError.unsupportedMarkup
         case "details":
             let summary = element.children().first { $0.tagNameNormal() == "summary" }
             let label = try summary?.text() ?? String(localized: "Details")
             let children = try element.getChildNodes().filter { $0 !== summary }
-                .flatMap { try render($0, depth: depth + 1, mapText: mapText) }
+                .flatMap { try render($0, depth: depth + 1, mapText: mapText, mapElement: mapElement) }
             return [.details(label, children, open: element.hasAttr("open"))]
         case "a":
             let children = try children(of: element)
             guard let url = try reference(element.attr("href")),
                   url.scheme == nil || (["http", "https"].contains(url.scheme?.lowercased() ?? "")
                                         && url.host != nil) else { return children }
-            return [.link(url, children)]
+            return [.link(url, children, source: source)]
         case "h1", "h2", "h3", "h4", "h5", "h6":
             let children = try children(of: element)
             return [.heading(Int(String(tag.suffix(1))) ?? 6, children)]
