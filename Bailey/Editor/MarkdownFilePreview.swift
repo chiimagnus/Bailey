@@ -32,15 +32,6 @@ struct MarkdownFilePreview: View {
                         guard file.currentMarkdownSnapshot === parsed else { return }
                         file.markdownCollapsedHeadings.remove(heading)
                     },
-                    restoredBlock: parsed.request == request
-                        ? file.markdownReadingOffset.flatMap {
-                            parsed.document.sourceIndex.block(atUTF16Offset: $0)
-                        }
-                        : nil,
-                    sourceBlock: file.markdownScrollSyncEnabled && parsed.request == request
-                        ? file.markdownSourceOffset.flatMap {
-                            parsed.document.sourceIndex.block(atUTF16Offset: $0)
-                        } : nil,
                     restoredSourceOffset: parsed.request == request ? file.markdownReadingOffset : nil,
                     synchronizedSourceOffset: file.markdownScrollSyncEnabled && parsed.request == request
                         ? file.markdownSourceOffset : nil,

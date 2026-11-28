@@ -12,8 +12,6 @@ struct MarkdownPreview: View {
     var collapsedHeadings: Set<MarkdownDocument.HeadingIdentity> = []
     var onToggleHeading: (MarkdownDocument.HeadingIdentity) -> Void = { _ in }
     var onRevealHeading: (MarkdownDocument.HeadingIdentity) -> Void = { _ in }
-    var restoredBlock: Int? = nil
-    var sourceBlock: Int? = nil
     var restoredSourceOffset: Int? = nil
     var synchronizedSourceOffset: Int? = nil
     var restoredViewportY: CGFloat = 0
@@ -183,9 +181,9 @@ struct MarkdownPreview: View {
                 }
                 .onChange(of: revision, initial: true) { _, _ in
                     sourceCoordinates.pendingSource = nil
-                    guard !readerIsScrolling, let block = restoredBlock ?? sourceBlock else { return }
-                    scroll(to: block, sourceOffset: restoredSourceOffset ?? synchronizedSourceOffset,
-                           viewportY: restoredViewportY, rows: rows)
+                    guard !readerIsScrolling, let offset = restoredSourceOffset ?? synchronizedSourceOffset,
+                          let block = document.sourceIndex.block(atUTF16Offset: offset) else { return }
+                    scroll(to: block, sourceOffset: offset, viewportY: restoredViewportY, rows: rows)
                 }
                 .onChange(of: fontScale) { _, _ in
                     let anchor = restoredSourceOffset.map { (offset: $0, viewportY: restoredViewportY) }
@@ -195,13 +193,9 @@ struct MarkdownPreview: View {
                     scroll(to: block, sourceOffset: anchor.offset, viewportY: anchor.viewportY, rows: rows)
                 }
                 .onChange(of: synchronizedSourceOffset) { _, offset in
-                    guard !readerIsScrolling, let offset, let block = sourceBlock else { return }
+                    guard !readerIsScrolling, let offset,
+                          let block = document.sourceIndex.block(atUTF16Offset: offset) else { return }
                     scroll(to: block, sourceOffset: offset, rows: rows)
-                }
-                .onChange(of: sourceBlock) { _, block in
-                    guard !readerIsScrolling, synchronizedSourceOffset == nil,
-                          let block else { return }
-                    scroll(to: block, rows: rows)
                 }
                 .task(id: navigation.wrappedValue) {
                     guard isCurrent?() != false, let fragment = navigation.wrappedValue else { return }

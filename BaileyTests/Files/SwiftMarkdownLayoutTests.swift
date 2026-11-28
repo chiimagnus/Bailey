@@ -673,7 +673,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         XCTAssertEqual(firstPicture.poster.width, 320)
         func view(synced: Int?) -> MarkdownPreview {
             MarkdownPreview(document: document, revision: "image-same", resource: resource, assetRefresh: 0,
-                            restoredBlock: 0, sourceBlock: 0, restoredSourceOffset: first,
+                            restoredSourceOffset: first,
                             synchronizedSourceOffset: synced)
         }
 
@@ -727,7 +727,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
                                         backend: LocalWorkspaceBackend.shared)
         func view(synced: Int?) -> MarkdownPreview {
             MarkdownPreview(document: document, revision: "same", resource: resource, assetRefresh: 0,
-                            restoredBlock: 0, sourceBlock: 0, restoredSourceOffset: first,
+                            restoredSourceOffset: first,
                             synchronizedSourceOffset: synced)
         }
 
@@ -777,7 +777,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
                                         backend: LocalWorkspaceBackend.shared)
         func view(sourceOffset: Int?) -> MarkdownPreview {
             MarkdownPreview(document: parsed, revision: "same", resource: resource, assetRefresh: 0,
-                            restoredBlock: 0, sourceBlock: 0, restoredSourceOffset: first,
+                            restoredSourceOffset: first,
                             synchronizedSourceOffset: sourceOffset,
                             onLocateSource: { _ in })
         }
@@ -2240,7 +2240,6 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
             let endHeading = try XCTUnwrap(document.headingOutline.last)
             host.rootView = MarkdownPreview(document: document, revision: "0",
                                             resource: resource, assetRefresh: 0,
-                                            sourceBlock: endHeading.blockIndex,
                                             synchronizedSourceOffset: endHeading.identity.offset)
                 .environment(\.colorScheme, .dark)
             host.layoutSubtreeIfNeeded()
