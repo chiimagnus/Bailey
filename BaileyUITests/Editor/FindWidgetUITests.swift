@@ -155,6 +155,85 @@ final class FindWidgetUITests: XCTestCase {
         add(attachment)
     }
 
+    func testSideBySideReaderFindTracksSourceTypingAndUndoWithoutTakingFocus() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        // Source Find would count the link destination too: 3→4→3, never the reader's 2→3→2.
+        let original = "# First needle\n\n> Second needle\n\n[Guide](hidden-needle.md)\n\n## Tail needl"
+        let file = try fixture.file("LiveFind.md", text: original)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                     clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        let editor = window.textViews.matching(NSPredicate(format: "value BEGINSWITH %@", "# First needle")).firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        WorkspaceUITestSupport.fileTab(file, in: window).rightClick()
+        let sideBySide = app.menuItems["Show Side by Side"]
+        XCTAssertTrue(sideBySide.waitForExistence(timeout: 5))
+        sideBySide.click()
+        let reader = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
+        XCTAssertTrue(reader.waitForExistence(timeout: 10))
+        // The compact Find layout hides its result count below 326pt of reader width.
+        // Make room in this fixture with the same Dock dividers the user can drag.
+        if reader.frame.width < 326 {
+            func dragDivider(nextTo x: CGFloat, to targetX: CGFloat) throws {
+                let divider = try XCTUnwrap(window.otherElements.matching(identifier: "bailey.dock.divider")
+                    .allElementsBoundByIndex.min { abs($0.frame.midX - x) < abs($1.frame.midX - x) })
+                let frame = divider.frame
+                XCTAssertEqual(frame.midX, x, accuracy: 3, "Resize the divider bordering the reader")
+                let target = window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+                    dx: targetX - window.frame.minX, dy: frame.midY - window.frame.minY))
+                divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                    .click(forDuration: 0.1, thenDragTo: target)
+            }
+            try dragDivider(nextTo: reader.frame.maxX, to: window.frame.maxX - 158)
+            try dragDivider(nextTo: reader.frame.minX, to: reader.frame.maxX - 344)
+        }
+        XCTAssertGreaterThanOrEqual(reader.frame.width, 326, "The real reader must show its Find count")
+        func heading(_ slug: String) -> XCUIElement {
+            reader.descendants(matching: .any).matching(identifier: "bailey.markdown.heading." + slug).firstMatch
+        }
+        let first = heading("first-needle")
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        first.click()
+        app.typeKey("f", modifierFlags: .command)
+        let query = window.textFields["bailey.find.query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 5))
+        try WorkspaceUITestSupport.selectASCIIInputSource()
+        query.click()
+        query.typeKey("a", modifierFlags: .command)
+        query.typeText("needle")
+        let count = window.staticTexts["bailey.find.count"]
+        func expect(_ total: Int, tail: String, text: String, line: UInt = #line) throws {
+            let parsed = heading("tail-" + tail)
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                count.exists && (count.value as? String ?? count.label) == "1 of \(total)"
+                    && query.value as? String == "needle" && editor.value as? String == text
+                    && parsed.exists && parsed.frame.intersects(reader.frame)
+            }, object: nil)
+            guard XCTWaiter.wait(for: [ready], timeout: 12) == .completed else {
+                let actualCount = count.exists ? (count.value as? String ?? count.label) : "<missing>"
+                let actualHeading = parsed.exists ? String(describing: parsed.frame) : "<missing>"
+                return XCTFail("Expected reader 1 of \(total), got \(actualCount); query=\(query.value ?? "<missing>"); "
+                    + "source=\(editor.value ?? "<missing>"); heading tail-\(tail)=\(actualHeading); viewport=\(reader.frame)",
+                    line: line)
+            }
+            XCTAssertTrue(reader.frame.contains(CGPoint(x: count.frame.midX, y: count.frame.midY)), line: line)
+            XCTAssertFalse(window.buttons["bailey.find.replace-toggle"].exists, line: line)
+            XCTAssertEqual(try Data(contentsOf: file), Data(original.utf8), line: line)
+        }
+        try expect(2, tail: "needl", text: original)
+        editor.click()
+        app.typeKey(.downArrow, modifierFlags: .command)
+        app.typeKey("e", modifierFlags: [])
+        try expect(3, tail: "needle", text: original + "e")
+        // Read-only AX checks above cannot re-focus the editor to make Undo pass.
+        app.typeKey("z", modifierFlags: .command)
+        try expect(2, tail: "needl", text: original)
+    }
+
     func testChineseFindOptionsKeepCompactAlignedControlsAndLocalizedActions() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
