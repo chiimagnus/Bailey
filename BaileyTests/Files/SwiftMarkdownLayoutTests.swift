@@ -827,6 +827,122 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
                              "Source offsets changing inside the same block must move the reader viewport")
     }
 
+    func testMarkdownEncodingLineEndingEditUndoAndReviewedSavePreserveMappedBytes() async throws {
+        let samples: [(TextFileEncoding, String)] = [
+            (.utf8, "中文🧪"), (.utf8BOM, "中文🧪"),
+            (.utf16LEBOM, "中文🧪"), (.utf16BEBOM, "中文🧪"),
+            (.gbk, "模型装配件"), (.gb18030, "字符𠮷😀"),
+            (.shiftJIS, "日本語かな"), (.windows1252, "Café résumé"), (.latin1, "café"),
+        ]
+        XCTAssertEqual(Set(samples.map { $0.0 }), Set(TextFileEncoding.choices))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for (encoding, word) in samples {
+            for endings in [["\n"], ["\r"], ["\r\n"], ["\r\n", "\n", "\r"]] {
+                let context = "\(encoding.name) / \(endings.map { Array($0.utf8) })"
+                let lines = ["---", "title: hiddenneedle", "---", "", "# \(word) section", "",
+                             "Read **\(word)** &amp; [visible](hiddenneedle.md).", "",
+                             "See [^note].", "", "[^note]: \(word) footnote"]
+                let source = lines.enumerated().map { index, line in
+                    line + (index == lines.count - 1 ? "" : endings[index % endings.count])
+                }.joined()
+                let original = try XCTUnwrap(encoding.encoded(source), context)
+                let edited = source.replacingOccurrences(of: "section", with: "updated section")
+                let draftBytes = try XCTUnwrap(encoding.encoded(edited), context)
+                let externalBytes = try XCTUnwrap(encoding.encoded(source + "\nexternal"), context)
+                let path = root.appendingPathComponent(UUID().uuidString + ".md")
+                try original.write(to: path)
+                let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+                defer { file.retireContent() }
+                file.reopen(using: encoding)
+                try await file.waitForText()
+                file.autoSaveSuspendedForClose = true
+                XCTAssertEqual(file.fileEncoding, encoding, context)
+                XCTAssertFalse(file.showsFilePreview, context)
+                let consumer = UUID()
+                await file.retainMarkdown(consumer)?.value
+                defer { file.releaseMarkdown(consumer) }
+
+                func verify(_ expected: String, title: String) async throws {
+                    XCTAssertTrue(TextFileEncoding.hasIdenticalCodeUnits(file.text, expected), context)
+                    await file.refreshMarkdown(for: consumer)?.value
+                    let document = try XCTUnwrap(file.currentMarkdownSnapshot?.document, context)
+                    XCTAssertEqual(document.headingOutline.first?.title, title, context)
+                    let found = await MarkdownSelectionText.find(word, in: document)
+                    let matches = try XCTUnwrap(found, context)
+                    XCTAssertEqual(matches.count, 3, context)
+                    let raw = expected as NSString
+                    var start = 0
+                    for index in 0..<matches.count {
+                        let range = raw.range(of: word, options: .literal,
+                                              range: NSRange(location: start, length: raw.length - start))
+                        XCTAssertNotEqual(range.location, NSNotFound, context)
+                        guard range.location != NSNotFound else { break }
+                        XCTAssertEqual(matches.location(at: index)?.sourceOffset, range.location, context)
+                        let ranges = matches.sourceRanges(at: index)
+                        var position = range.location
+                        for mapped in ranges {
+                            XCTAssertEqual(mapped.location, position, context)
+                            position = NSMaxRange(mapped)
+                        }
+                        XCTAssertEqual(position, NSMaxRange(range), context)
+                        start = NSMaxRange(range)
+                    }
+                    let hidden = await MarkdownSelectionText.find("hiddenneedle", in: document)
+                    XCTAssertEqual(hidden?.count, 0, context)
+                    let entity = await MarkdownSelectionText.find("&", in: document)
+                    XCTAssertEqual(entity?.sourceRanges(at: 0), [raw.range(of: "&amp;")], context)
+                }
+
+                try await verify(source, title: word + " section")
+                XCTAssertEqual(try Data(contentsOf: path), original, context)
+                XCTAssertFalse(file.isDirty, context)
+                let host = NSHostingView(rootView: FileViewerView(file: file))
+                let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 600, height: 400),
+                                      styleMask: [.titled], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                defer { window.close() }
+                window.contentView = host
+                window.orderBack(nil)
+                host.layoutSubtreeIfNeeded()
+                let editor = try XCTUnwrap((file.editorView as? NSScrollView)?.documentView as? NativeCodeTextView, context)
+                let undo = file.documentUndoManager
+                XCTAssertTrue(editor.undoManager === undo, context)
+                editor.insertText("updated section", replacementRange: (source as NSString).range(of: "section"))
+                editor.breakUndoCoalescing()
+                XCTAssertNil(file.currentMarkdownSnapshot, context)
+                try await verify(edited, title: word + " updated section")
+                undo.undo()
+                try await verify(source, title: word + " section")
+                XCTAssertFalse(file.isDirty, context)
+                undo.redo()
+                try await verify(edited, title: word + " updated section")
+                XCTAssertTrue(file.isDirty, context)
+                XCTAssertEqual(try Data(contentsOf: path), original, context)
+
+                try externalBytes.write(to: path, options: .atomic)
+                await file.save()
+                XCTAssertTrue(file.canCompareSaveConflict, context)
+                XCTAssertTrue(file.isDirty, context)
+                XCTAssertEqual(try Data(contentsOf: path), externalBytes, context)
+                let review = try await file.compareSaveConflict()
+                XCTAssertEqual(review.diskVersion, WorkspaceFileVersion(data: externalBytes), context)
+                XCTAssertEqual(review.draftVersion, WorkspaceFileVersion(data: draftBytes), context)
+                try await file.resolveSaveConflict(review)
+                XCTAssertEqual(try Data(contentsOf: path), draftBytes, context)
+                XCTAssertFalse(file.isDirty, context)
+                undo.undo()
+                try await verify(source, title: word + " section")
+                await file.save()
+                XCTAssertEqual(try Data(contentsOf: path), original, context)
+                XCTAssertFalse(file.isDirty, context)
+                XCTAssertNil(file.saveError, context)
+                print("MARKDOWN_ENCODING_MATRIX \(context) passed")
+            }
+        }
+    }
+
     func testFileTabSharesMarkdownRequestsAndReleasesLastConsumer() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
         let original = "# Original 中文\n\n[link](guide.md)\n"
