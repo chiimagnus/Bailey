@@ -1839,6 +1839,152 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         }
     }
 
+    func testFindRevealsActualGlyphsInsideHorizontalReaderViewports() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Markdown-Find-Horizontal-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let needle = "farneedle"
+        let wide = String(repeating: "W", count: 180)
+        let cases: [(String, String, String?)] = [
+            ("gfm-table", "| Left | Right |\n| --- | --- |\n| \(wide) | \(needle) |", nil),
+            ("html-table", "<table><tr><td>\(wide)</td><td>\(needle)</td></tr></table>", nil),
+            ("code", "~~~text\n\(wide) \(needle)\n~~~", nil),
+            ("pre", "<pre>\(wide) \(needle)</pre>", nil),
+            ("mermaid", "~~~mermaid\ninvalid \(wide) \(needle)\n~~~", "invalid \(wide) \(needle)\n"),
+            ("nested-pre", "<table><tr><td>\(wide)</td><td><pre>\(wide) \(needle)</pre></td></tr></table>", nil)
+        ]
+        func scrollViews(in view: NSView) -> [NSScrollView] {
+            let own = (view as? NSScrollView).map { [$0] } ?? []
+            return own + view.subviews.flatMap(scrollViews(in:))
+        }
+        for (name, body, fallback) in cases {
+            let source = "# Find\n\n\(needle)\n\n" + (0..<8).map { "Spacer paragraph \($0)" }.joined(separator: "\n\n") + "\n\n# Horizontal content\n\n" + body + "\n\nEnd"
+            let path = root.appendingPathComponent(name + ".md")
+            try Data(source.utf8).write(to: path)
+            let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+            try await file.waitForText()
+            XCTAssertTrue(file.setFilePreview(true))
+            let window = try visibleRenderingWindow(width: 390, height: 510)
+            window.isReleasedWhenClosed = false
+            var reports: [MarkdownFindFallback] = []
+            let host = NSHostingView(rootView: FileViewerView(file: file, canFocus: { false }, resourceDirectory: root.path)
+                .onPreferenceChange(MarkdownFindFallbackPreference.self) { reports = $0 })
+            host.sizingOptions = []
+            window.contentView = host
+            window.orderFront(nil)
+            defer { window.contentView = nil; window.close(); file.retireContent() }
+            func settle(_ condition: () -> Bool) async throws -> Bool {
+                let deadline = ContinuousClock.now + .seconds(4)
+                repeat {
+                    host.layoutSubtreeIfNeeded()
+                    window.displayIfNeeded()
+                    if condition() { return true }
+                    try await Task.sleep(for: .milliseconds(20))
+                } while ContinuousClock.now < deadline
+                return false
+            }
+            let mounted = try await settle { file.currentMarkdownSnapshot != nil && file.markdownFind?.window === window }
+            XCTAssertTrue(mounted, name)
+            guard let find = file.markdownFind else { continue }
+            let fallbackRange = (source as NSString).range(of: body)
+            let fallbacks = fallback.map { [fallbackRange: $0] } ?? [:]
+            func request() -> MarkdownReaderFind.Request {
+                .init(revision: file.textPreviewRequestID, query: find.query, presented: find.isPresented,
+                      expanded: file.markdownDetailsState.expanded, collapsed: file.markdownCollapsedHeadings,
+                      fallbacks: fallbacks)
+            }
+            if let fallback {
+                // A resource that has never mounted is not a known failure.
+                file.pendingMarkdownFragment = "horizontal-content"
+                let resolved = try await settle {
+                    reports.contains { $0.revision == file.textPreviewRequestID && $0.source == fallbackRange && $0.text == fallback }
+                }
+                XCTAssertTrue(resolved, "\(name) must first render a real failure")
+                guard resolved else { continue }
+            }
+            find.present()
+            find.query = needle
+            let found = try await settle { find.result(for: request())?.count == 2 }
+            XCTAssertTrue(found, "\(name) must have exactly two visible semantic matches")
+            guard found else { continue }
+            find.navigate(forward: true, request: request())
+            func horizontal() -> [NSScrollView] {
+                scrollViews(in: host).filter {
+                    guard let document = $0.documentView else { return false }
+                    return document.frame.width > $0.contentView.bounds.width + 100
+                }
+            }
+            let revealed = try await settle {
+                find.current == 1 && horizontal().contains { $0.contentView.bounds.minX > 100 }
+            }
+            XCTAssertFalse(horizontal().isEmpty, "\(name) must have a real overflowing native horizontal viewport")
+            XCTAssertTrue(revealed, "\(name) must scroll the actual horizontal viewport to reveal the active far-right glyph")
+            XCTAssertEqual(find.result(for: request())?.location(at: 1)?.sourceOffset,
+                           fallback == nil ? (source as NSString).range(of: needle, options: .backwards).location : fallbackRange.location)
+            XCTAssertEqual(try Data(contentsOf: path), Data(source.utf8))
+            XCTAssertFalse(file.isDirty)
+            if revealed, let scroll = horizontal().first(where: { $0.contentView.bounds.minX > 100 }) {
+                // Verify the reader canvas, not just the scrollbar position. Cache only the
+                // actual native content viewport, avoiding the floating Find controls.
+                let clip = scroll.contentView
+                let rect = host.convert(clip.bounds, from: clip).intersection(host.bounds).insetBy(dx: 2, dy: 2)
+                XCTAssertGreaterThan(rect.width, 20)
+                XCTAssertGreaterThan(rect.height, 10)
+                let horizontalOrigin = clip.bounds.minX
+                func capture() throws -> NSBitmapImageRep {
+                    host.layoutSubtreeIfNeeded()
+                    window.displayIfNeeded()
+                    let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: rect))
+                    host.cacheDisplay(in: rect, to: image)
+                    return image
+                }
+                try await Task.sleep(for: .milliseconds(100))
+                let active = try capture()
+                // Move the same already-revealed native clip, without issuing a new Find request.
+                clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY))
+                scroll.reflectScrolledClipView(clip)
+                XCTAssertEqual(clip.bounds.minX, 0, accuracy: 1, name)
+                let size = host.bounds.size
+                window.setContentSize(NSSize(width: size.width + 20, height: size.height))
+                let resized = try await settle { host.bounds.width > size.width + 10 }
+                XCTAssertTrue(resized, name)
+                await Task.yield()
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                XCTAssertEqual(clip.bounds.minX, 0, accuracy: 1, name)
+                XCTAssertEqual(find.current, 1, name)
+                XCTAssertEqual(find.result(for: request())?.count, 2, name)
+                window.setContentSize(size)
+                let restored = try await settle { abs(host.bounds.width - size.width) < 1 }
+                XCTAssertTrue(restored, name)
+                clip.scroll(to: NSPoint(x: horizontalOrigin, y: clip.bounds.minY))
+                scroll.reflectScrolledClipView(clip)
+                find.query = ""
+                try await Task.sleep(for: .milliseconds(100))
+                let cleared = try capture()
+                XCTAssertEqual(clip.bounds.minX, horizontalOrigin, accuracy: 1)
+                XCTAssertEqual(active.pixelsWide, cleared.pixelsWide)
+                XCTAssertEqual(active.pixelsHigh, cleared.pixelsHigh)
+                var highlightedPixels = 0
+                var highlightedColumns = Set<Int>()
+                for y in 0..<min(active.pixelsHigh, cleared.pixelsHigh) {
+                    for x in 0..<min(active.pixelsWide, cleared.pixelsWide) {
+                        guard let a = active.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                              let b = cleared.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                        if (a.redComponent - a.blueComponent) - (b.redComponent - b.blueComponent) > 0.12 {
+                            highlightedPixels += 1
+                            highlightedColumns.insert(x)
+                        }
+                    }
+                }
+                XCTAssertGreaterThan(highlightedPixels, 10, "An active Find hit must paint real pixels in the native horizontal clip")
+                let highlightedWidth = CGFloat(highlightedColumns.count) * rect.width / CGFloat(active.pixelsWide)
+                XCTAssertGreaterThan(highlightedWidth, 30, "\(name) must reveal the word, not only its first glyph")
+
+            }
+        }
+    }
+
     func testWideGFMTableScrollsHorizontallyWithoutExpandingTheDocument() async throws {
         func scrollViews(in view: NSView) -> [NSScrollView] {
             let own = (view as? NSScrollView).map { [$0] } ?? []

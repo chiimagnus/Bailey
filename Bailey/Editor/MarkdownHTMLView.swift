@@ -91,7 +91,7 @@ struct MarkdownHTMLContent: View {
                     }
                 }
             case .preformatted(let children):
-                ScrollView(.horizontal) {
+                MarkdownHorizontalScroll {
                     if MarkdownHTML.isInline(children) {
                         inlineText(children)
                             .fontDesign(.monospaced)
@@ -142,7 +142,7 @@ struct MarkdownHTMLContent: View {
                 MarkdownInlineSVG(xml: xml, alt: alt, link: linkTarget, sourceRange: source)
                     .modifier(MarkdownEmbeddedSourceMapping(source: source))
             case .table(let caption, let rows):
-                ScrollView(.horizontal) {
+                MarkdownHorizontalScroll {
                     VStack(alignment: .center, spacing: 6) {
                         if !caption.isEmpty {
                             if MarkdownHTML.isInline(caption) {

@@ -277,7 +277,7 @@ struct MarkdownPreview: View {
             let height = sourceCoordinates.scrollView?.contentView.bounds.height ?? 0
             scroll(to: target.blockIndex, sourceOffset: target.sourceOffset,
                    presentation: result.presentation(at: find.current), viewportY: height / 3,
-                   fromFind: true, rows: rows)
+                   findTarget: .init(result: result, index: find.current, blockIndex: target.blockIndex), rows: rows)
         }
         .environment(\.markdownSourceLocation, onLocateSource)
         .onChange(of: revision) { _, _ in
@@ -343,17 +343,18 @@ struct MarkdownPreview: View {
 
     private func scroll(to block: Int, sourceOffset: Int? = nil,
                         presentation: MarkdownDisplaySpan? = nil, viewportY: CGFloat = 0,
-                        fromFind: Bool = false, rows: [RenderRow]) {
+                        findTarget: MarkdownReaderCoordinates.FindTarget? = nil, rows: [RenderRow]) {
         guard let row = rows.first(where: { $0.start <= block && block < $0.end }) else { return }
         if let sourceOffset {
             // Keep the requested anchor through subsequent text and image re-layout.
             // Only a new navigation target or explicit user scrolling supersedes it.
             let visible = sourceCoordinates.visibleRows.contains(row.start)
-            sourceCoordinates.pendingSource = (sourceOffset, viewportY, visible ? nil : row.start, presentation, fromFind)
+            sourceCoordinates.pendingSource = (sourceOffset, viewportY, visible ? nil : row.start, presentation,
+                                               findTarget != nil, findTarget)
             onReadingSourceAnchor(sourceOffset, viewportY)
             // A lazy stack can retain layout preferences for offscreen rows.
             // Mount the requested row before trusting its glyph coordinates.
-            if visible, sourceCoordinates.scroll(to: sourceOffset, atViewportY: viewportY, presentation: presentation) { return }
+            if visible, sourceCoordinates.scrollPending() { return }
         } else {
             sourceCoordinates.pendingSource = nil
             onReadingPosition(block)
@@ -499,7 +500,12 @@ private final class MarkdownReaderCoordinates {
     var hits: [MarkdownGlyphHit] { layout.hits }
     @ObservationIgnored var embeddedHits: [MarkdownEmbeddedSourceHit] = []
     @ObservationIgnored var lastReportedOffset: Int?
-    @ObservationIgnored var pendingSource: (offset: Int, viewportY: CGFloat, waitingForRow: Int?, presentation: MarkdownDisplaySpan?, fromFind: Bool)?
+    struct FindTarget {
+        let result: MarkdownSelectionText.FindResults
+        let index: Int
+        let blockIndex: Int
+    }
+    @ObservationIgnored var pendingSource: (offset: Int, viewportY: CGFloat, waitingForRow: Int?, presentation: MarkdownDisplaySpan?, fromFind: Bool, horizontalTarget: FindTarget?)?
     var visibleRows: Set<Int> { layout.visibleRows }
     @ObservationIgnored var document: MarkdownDocument?
     @ObservationIgnored var selection: MarkdownReadingSelection?
@@ -569,6 +575,7 @@ private final class MarkdownReaderCoordinates {
         var nearestDistance = CGFloat.infinity
         for hit in hits {
             let rect = hit.viewportFrame
+            guard !rect.isNull, !rect.isEmpty else { continue }
             let dx = max(rect.minX - point.x, 0, point.x - rect.maxX)
             let dy = max(rect.minY - point.y, 0, point.y - rect.maxY)
             let distance = dy * dy * 4 + dx * dx
@@ -580,7 +587,7 @@ private final class MarkdownReaderCoordinates {
         guard let hit = nearest else { return nil }
         var closest: MarkdownSelectionGlyph?
         var closestDistance = CGFloat.infinity
-        for glyph in hit.selectionGlyphs() {
+        for glyph in hit.selectionGlyphs(visibleOnly: true) {
             let rect = glyph.frame
             let dx = max(rect.minX - point.x, 0, point.x - rect.maxX)
             let dy = max(rect.minY - point.y, 0, point.y - rect.maxY)
@@ -601,16 +608,18 @@ private final class MarkdownReaderCoordinates {
         )
     }
 
-    func scrollPending() {
-        guard var pendingSource else { return }
-        if let row = pendingSource.waitingForRow {
-            guard visibleRows.contains(row),
-                  scroll(to: pendingSource.offset, atViewportY: pendingSource.viewportY, presentation: pendingSource.presentation) else { return }
-            pendingSource.waitingForRow = nil
-            self.pendingSource = pendingSource
-        } else {
-            _ = scroll(to: pendingSource.offset, atViewportY: pendingSource.viewportY, presentation: pendingSource.presentation)
-        }
+    @discardableResult
+    func scrollPending() -> Bool {
+        guard var pendingSource else { return false }
+        if let row = pendingSource.waitingForRow, !visibleRows.contains(row) { return false }
+        guard scroll(to: pendingSource.offset, atViewportY: pendingSource.viewportY,
+                     presentation: pendingSource.presentation, horizontalTarget: pendingSource.horizontalTarget) else { return false }
+        pendingSource.waitingForRow = nil
+        // Horizontal navigation belongs to the explicit Find request, not subsequent
+        // layout restores. Do not undo a reader's manual horizontal scrolling.
+        pendingSource.horizontalTarget = nil
+        self.pendingSource = pendingSource
+        return true
     }
 
     func firstVisibleSource() -> (offset: Int, viewportY: CGFloat)? {
@@ -634,13 +643,28 @@ private final class MarkdownReaderCoordinates {
         return first.map { ($0.offset, $0.frame.minY) }
     }
 
-    @discardableResult
-    func scroll(to offset: Int, atViewportY viewportY: CGFloat, presentation: MarkdownDisplaySpan? = nil) -> Bool {
+    private func scroll(to offset: Int, atViewportY viewportY: CGFloat, presentation: MarkdownDisplaySpan?,
+                        horizontalTarget: FindTarget?) -> Bool {
         for hit in hits where NSLocationInRange(offset, hit.mark.source) {
-            let frame = presentation.map { hit.documentFrame(forPresentation: $0) }
-                ?? hit.documentFrame(forSourceOffset: offset)
+            let frame = presentation.map { hit.viewportFrame(forPresentation: $0) }
+                ?? hit.viewportFrame(forSourceOffset: offset)
             if let frame {
-                return align(frame, atViewportY: viewportY)
+                if let target = horizontalTarget, !hit.horizontalScopes.isEmpty {
+                    var extent = frame
+                    if let active = target.result.matches.range(at: target.index) {
+                        let sources = target.result.sourceRanges(at: target.index)
+                        for candidate in hits where candidate.horizontalScopes == hit.horizontalScopes {
+                            guard candidate.layoutFrame.minY < frame.maxY,
+                                  candidate.layoutFrame.maxY > frame.minY,
+                                  sources.contains(where: { NSIntersectionRange($0, candidate.mark.source).length > 0 }) else { continue }
+                            if let matched = candidate.activeFindFrame(target.result, blockIndex: target.blockIndex, active: active) {
+                                extent = extent.union(matched)
+                            }
+                        }
+                    }
+                    if !hit.revealHorizontally(extent, firstGlyph: frame, in: scrollView) { return false }
+                }
+                return align(hit.documentFrame(for: frame), atViewportY: viewportY)
             }
         }
         guard presentation == nil else { return false }
@@ -1049,19 +1073,66 @@ private struct MarkdownGlyphHit: Equatable {
     let documentOrigin: CGPoint
     let isLink: Bool
     let displayedLineStart: Int
+    let horizontalScopes: [MarkdownHorizontalScope]
 
-    var viewportFrame: CGRect {
+    private func clipped(_ frame: CGRect) -> CGRect {
+        horizontalScopes.reduce(frame) { $0.intersection($1.frame) }
+    }
+
+    var layoutFrame: CGRect {
         run.typographicBounds.rect.offsetBy(dx: viewportOrigin.x, dy: viewportOrigin.y)
     }
 
-    func selectionGlyphs() -> [MarkdownSelectionGlyph] {
+    var viewportFrame: CGRect { clipped(layoutFrame) }
+
+    func selectionGlyphs(visibleOnly: Bool = false) -> [MarkdownSelectionGlyph] {
         run.compactMap { glyph in
             guard let mapped = source(for: glyph), mapped.length > 0 else { return nil }
-            return MarkdownSelectionGlyph(source: mapped,
-                                          frame: glyph.typographicBounds.rect.offsetBy(
-                                            dx: viewportOrigin.x, dy: viewportOrigin.y
-                                          ))
+            let frame = glyph.typographicBounds.rect.offsetBy(dx: viewportOrigin.x, dy: viewportOrigin.y)
+            if visibleOnly {
+                let visible = clipped(frame)
+                guard !visible.isNull, !visible.isEmpty else { return nil }
+            }
+            return MarkdownSelectionGlyph(source: mapped, frame: frame)
         }
+    }
+
+    func revealHorizontally(_ frame: CGRect, firstGlyph: CGRect, in reader: NSScrollView?) -> Bool {
+        guard !horizontalScopes.isEmpty else { return true }
+        guard let reader else { return false }
+        // Resolve every scope before moving any clip; a stale/unmounted scope must
+        // not partially scroll an unrelated native container.
+        let scrolls = horizontalScopes.compactMap { scope -> NSScrollView? in
+            guard !scope.frame.isNull, !scope.frame.isEmpty,
+                  let scroll = scope.anchor.enclosingScrollView, scroll !== reader,
+                  scroll.window === reader.window, scroll.isDescendant(of: reader),
+                  scroll.documentView != nil else { return nil }
+            return scroll
+        }
+        guard scrolls.count == horizontalScopes.count else { return false }
+        var target = frame
+        var focus = firstGlyph
+        for (scope, scroll) in zip(horizontalScopes, scrolls).reversed() {
+            let clip = scroll.contentView
+            guard let content = scroll.documentView else { return false }
+            // A complete match that fits must be visible. For an overlong match,
+            // reveal its first reading glyph and as much following text as fits.
+            let dx = target.width > scope.frame.width ? focus.minX - scope.frame.minX
+                : target.minX < scope.frame.minX ? target.minX - scope.frame.minX
+                : max(0, target.maxX - scope.frame.maxX)
+            let previous = clip.bounds.minX
+            let x = min(max(0, previous + dx), max(0, content.frame.width - clip.bounds.width))
+            if abs(x - previous) > 0.5 {
+                clip.scroll(to: NSPoint(x: x, y: clip.bounds.minY))
+                scroll.reflectScrolledClipView(clip)
+                let displacement = previous - clip.bounds.minX
+                target = target.offsetBy(dx: displacement, dy: 0)
+                focus = focus.offsetBy(dx: displacement, dy: 0)
+            }
+            target = target.intersection(scope.frame)
+            if target.isNull || target.isEmpty { return false }
+        }
+        return true
     }
 
     private func display(for glyph: Text.Layout.RunSlice) -> NSRange? {
@@ -1085,6 +1156,7 @@ private struct MarkdownGlyphHit: Equatable {
         var selected = Path()
         for glyph in glyphs { selected.addRect(glyph.typographicBounds.rect) }
         var local = context
+        for scope in horizontalScopes { local.clip(to: Path(scope.frame)) }
         local.translateBy(x: viewportOrigin.x, y: viewportOrigin.y)
         local.fill(selected, with: .color(background))
         local.clipToLayer { mask in
@@ -1093,19 +1165,34 @@ private struct MarkdownGlyphHit: Equatable {
         local.fill(selected, with: .color(foreground))
     }
 
+    private func findHighlight(for glyph: Text.Layout.RunSlice, result: MarkdownSelectionText.FindResults,
+                               blockIndex: Int, active: NSRange?) -> Bool? {
+        guard let display = display(for: glyph), let mapped = mark.original(for: display) else { return nil }
+        return result.highlight(blockIndex: blockIndex, source: mapped,
+                                presentation: mark.transformedSpan(for: display), active: active)
+    }
+
+    func activeFindFrame(_ result: MarkdownSelectionText.FindResults, blockIndex: Int, active: NSRange) -> CGRect? {
+        var extent = CGRect.null
+        for glyph in run where findHighlight(for: glyph, result: result, blockIndex: blockIndex, active: active) == true {
+            extent = extent.union(glyph.typographicBounds.rect)
+        }
+        return extent.isNull ? nil : extent.offsetBy(dx: viewportOrigin.x, dy: viewportOrigin.y)
+    }
+
     func drawFind(_ result: MarkdownSelectionText.FindResults, blockIndex: Int, active: NSRange?,
                   viewport: CGRect, in context: GraphicsContext) {
         var normal = Path(), current = Path()
+        let visible = clipped(viewport)
+        guard !visible.isNull, !visible.isEmpty else { return }
         for glyph in run {
             let frame = glyph.typographicBounds.rect
-            guard frame.offsetBy(dx: viewportOrigin.x, dy: viewportOrigin.y).intersects(viewport),
-                  let display = display(for: glyph), let mapped = mark.original(for: display),
-                  let isActive = result.highlight(blockIndex: blockIndex, source: mapped,
-                                                   presentation: mark.transformedSpan(for: display),
-                                                   active: active) else { continue }
+            guard frame.offsetBy(dx: viewportOrigin.x, dy: viewportOrigin.y).intersects(visible),
+                  let isActive = findHighlight(for: glyph, result: result, blockIndex: blockIndex, active: active) else { continue }
             if isActive { current.addRect(frame) } else { normal.addRect(frame) }
         }
         var local = context
+        local.clip(to: Path(visible))
         local.translateBy(x: viewportOrigin.x, y: viewportOrigin.y)
         local.fill(normal, with: .color(.yellow.opacity(0.28)))
         local.fill(current, with: .color(.orange.opacity(0.52)))
@@ -1132,21 +1219,18 @@ private struct MarkdownGlyphHit: Equatable {
         return nil
     }
 
-    func documentFrame(forPresentation target: MarkdownDisplaySpan) -> CGRect? {
+    func viewportFrame(forPresentation target: MarkdownDisplaySpan) -> CGRect? {
         for glyph in run {
             guard let display = display(for: glyph), let span = mark.transformedSpan(for: display),
                   span.source == target.source, span.length == target.length,
                   NSIntersectionRange(span.range, target.range).length > 0 else { continue }
-            return glyph.typographicBounds.rect.offsetBy(dx: documentOrigin.x, dy: documentOrigin.y)
+            return glyph.typographicBounds.rect.offsetBy(dx: viewportOrigin.x, dy: viewportOrigin.y)
         }
         return nil
     }
 
-    func documentFrame(forSourceOffset target: Int) -> CGRect? {
-        viewportFrame(forSourceOffset: target)?.offsetBy(
-            dx: documentOrigin.x - viewportOrigin.x,
-            dy: documentOrigin.y - viewportOrigin.y
-        )
+    func documentFrame(for frame: CGRect) -> CGRect {
+        frame.offsetBy(dx: documentOrigin.x - viewportOrigin.x, dy: documentOrigin.y - viewportOrigin.y)
     }
 
     func sourceOffset(atViewportPoint point: CGPoint) -> Int? {
@@ -1178,9 +1262,54 @@ private struct MarkdownReaderLayoutPreference: PreferenceKey {
     }
 }
 
+private struct MarkdownHorizontalScope: Equatable {
+    let anchor: NSView
+    let frame: CGRect
+}
+
+private struct MarkdownHorizontalScopesKey: EnvironmentKey {
+    static let defaultValue: [MarkdownHorizontalScope] = []
+}
+
+private extension EnvironmentValues {
+    var markdownHorizontalScopes: [MarkdownHorizontalScope] {
+        get { self[MarkdownHorizontalScopesKey.self] }
+        set { self[MarkdownHorizontalScopesKey.self] = newValue }
+    }
+}
+
+/// The same layout that paints a horizontally clipped text block identifies its
+/// actual native scroll container for selection and explicit Find navigation.
+struct MarkdownHorizontalScroll<Content: View>: View {
+    @Environment(\.markdownHorizontalScopes) private var parents
+    @State private var anchor = NSView()
+    @State private var frame = CGRect.null
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        let scopes = parents + [MarkdownHorizontalScope(anchor: anchor, frame: frame)]
+        ScrollView(.horizontal) {
+            content()
+                .background { MarkdownHorizontalAnchor(view: anchor).frame(width: 0, height: 0) }
+                .modifier(MarkdownLinkCursor())
+                .modifier(MarkdownGlyphMapping(row: nil, viewportSize: .zero, horizontalScopes: scopes))
+                .transformPreference(Text.LayoutKey.self) { $0.removeAll() }
+                .environment(\.markdownHorizontalScopes, scopes)
+        }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("bailey.markdown.reader")) } action: { frame = $0 }
+    }
+}
+
+private struct MarkdownHorizontalAnchor: NSViewRepresentable {
+    let view: NSView
+    func makeNSView(context: Context) -> NSView { view }
+    func updateNSView(_ view: NSView, context: Context) {}
+}
+
 private struct MarkdownGlyphMapping: ViewModifier {
-    let row: Int
+    let row: Int?
     let viewportSize: CGSize
+    var horizontalScopes: [MarkdownHorizontalScope] = []
 
     func body(content: Content) -> some View {
         content
@@ -1225,14 +1354,15 @@ private struct MarkdownGlyphMapping: ViewModifier {
                                         viewportOrigin: viewportOrigin,
                                         documentOrigin: documentOrigin,
                                         isLink: run[MarkdownLinkGlyph.self] != nil,
-                                        displayedLineStart: isCode ? mark.displayedLineStarts[lineIndex] : 0
+                                        displayedLineStart: isCode ? mark.displayedLineStarts[lineIndex] : 0,
+                                        horizontalScopes: horizontalScopes
                                     )
                                 }
                             }
                         }
                         Color.clear.preference(
                             key: MarkdownReaderLayoutPreference.self,
-                            value: MarkdownReaderLayout(visibleRows: visible ? [row] : [], hits: mapped)
+                            value: MarkdownReaderLayout(visibleRows: visible ? Set(row.map { [$0] } ?? []) : [], hits: mapped)
                         )
                     }
                     .allowsHitTesting(false)
@@ -1540,7 +1670,7 @@ struct MarkdownNativeBlockView: View {
             }
             .padding(.leading, 16)
         case .table(let head, let rows, let alignments):
-            ScrollView(.horizontal) {
+            MarkdownHorizontalScroll {
                 Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
                     GridRow {
                         ForEach(head.indices, id: \.self) { index in
@@ -1856,7 +1986,7 @@ private struct MarkdownCodeBlockView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        ScrollView(.horizontal) {
+        MarkdownHorizontalScroll {
             MarkdownCodeText(source: source, language: language, sourceRuns: sourceRuns)
                 .padding(16)
         }
