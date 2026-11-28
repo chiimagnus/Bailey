@@ -1069,7 +1069,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             let source = try String(contentsOf: file, encoding: .utf8)
             let markdown = "```mermaid\n\(source)\n```"
             let document = try await MarkdownDocument.parse(markdown)
-            guard case let .mermaid(code, _) = document.blocks.first?.content else {
+            guard case let .mermaid(code, _, _) = document.blocks.first?.content else {
                 return XCTFail("Mermaid must remain a native AST block: \(file.lastPathComponent)")
             }
             XCTAssertEqual(code.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1137,12 +1137,12 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         let source = "\u{FEFF}---\r\ntitle: 中文\r\n---\r\n\r\nA note[^ref].\r\n\r\n[^ref]: Definition.\r\n\r\n```mermaid\r\ninvalid\r\n```\r\n\r\n> ```mermaid\r\n> invalid\r\n> ```\r\n\r\n```math\r\nx^2+y^2\r\n```"
         let doc = try await MarkdownDocument.parse(source)
         let mermaid = try XCTUnwrap(doc.blocks.first { if case .mermaid = $0.content { return true }; return false })
-        guard case let .mermaid(_, line) = mermaid.content else { return XCTFail("Missing Mermaid block") }
+        guard case let .mermaid(_, line, _) = mermaid.content else { return XCTFail("Missing Mermaid block") }
         XCTAssertEqual(line, 9)
         XCTAssertEqual(mermaid.line, line)
         let quote = try XCTUnwrap(doc.blocks.first { if case .quote = $0.content { return true }; return false })
         guard case .quote(let children) = quote.content,
-              case .mermaid(_, let nestedLine) = children.first else { return XCTFail("Missing nested Mermaid") }
+              case .mermaid(_, let nestedLine, _) = children.first else { return XCTFail("Missing nested Mermaid") }
         XCTAssertEqual(nestedLine, 13)
         guard case .mathBlock(let latex, _) = doc.blocks.first(where: {
             if case .mathBlock = $0.content { return true }; return false
@@ -1166,7 +1166,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         XCTAssertEqual(language, "swift")
         XCTAssertTrue(code.contains("let literal"))
         XCTAssertTrue(code.contains("<script>must not run</script>"))
-        guard case let .mermaid(source, line) = doc.blocks[1].content else {
+        guard case let .mermaid(source, line, _) = doc.blocks[1].content else {
             return XCTFail("Missing Mermaid source node")
         }
         XCTAssertTrue(source.contains("Start --> Done"))
@@ -3052,7 +3052,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
 
     private func describe(_ block: MarkdownDocument.Block) -> String {
         switch block.content {
-        case .rawHTML(let source): source
+        case .rawHTML(let text, _): text
         case .html(let nodes): String(describing: nodes)
         case .paragraph(let inline), .heading(_, let inline, _): String(describing: inline)
         default: String(describing: block.content)

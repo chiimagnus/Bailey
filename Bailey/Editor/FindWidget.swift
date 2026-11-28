@@ -21,6 +21,7 @@ struct FindWidget<Options: View, Replacement: View>: View {
     let navigate: (Bool) -> Void
     let dismiss: () -> Void
     let restoreFocus: () -> Void
+    var reportFrame: ((CGRect) -> Void)? = nil
     @ViewBuilder let options: () -> Options
     @ViewBuilder let replacement: (CGFloat, Bool) -> Replacement
     @FocusState private var focused: Bool
@@ -144,10 +145,14 @@ struct FindWidget<Options: View, Replacement: View>: View {
                     .onTapGesture(count: 2) { preferredWidth = 350 }
                     .accessibilityHidden(true)
             }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("bailey.find.container")) } action: {
+                reportFrame?($0)
+            }
             .padding(.top, 4)
             .padding(.trailing, 8)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         }
+        .coordinateSpace(name: "bailey.find.container")
         .onKeyPress(.escape) { dismiss(); return .handled }
         .onAppear { focusQuery() }
         .onChange(of: focusRequest) { focusQuery() }

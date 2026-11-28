@@ -56,12 +56,19 @@ struct MarkdownFormulaView: View {
     var source: NSRange? = nil
     @Environment(\.markdownSourceLocation) private var locateSource
     @Environment(\.panelFontScale) private var fontScale
-    @State private var cannotTypeset = false
+    private nonisolated struct LayoutResult: Equatable, Sendable {
+        let latex: String
+        let hasLayout: Bool
+    }
+
+    @State private var layout: LayoutResult?
+    private var fallbackText: String { display ? "$$\n\(latex)\n$$" : "$\(latex)$" }
 
     var body: some View {
+        let typeset = layout?.latex == latex ? layout?.hasLayout : nil
         Group {
-            if cannotTypeset {
-                MarkdownNativeText.make([.text(display ? "$$\n\(latex)\n$$" : "$\(latex)$", source: source)])
+            if typeset == false {
+                MarkdownFindFallbackText(text: fallbackText, source: source)
                     .font(.system(size: (fontSize ?? (display ? 18 : 16)) * fontScale, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .pointerStyle(.horizontalText)
@@ -70,21 +77,22 @@ struct MarkdownFormulaView: View {
                     .mathFont(SwiftUIMath.Math.Font(name: .latinModern,
                                                    size: (fontSize ?? (display ? 22 : 16)) * fontScale))
                     .mathTypesettingStyle(display ? .display : .text)
-                    .onGeometryChange(for: Bool.self) { proxy in
-                        proxy.size.width <= 0 || proxy.size.height <= 0
-                    } action: { hasNoLayout in
+                    .onGeometryChange(for: LayoutResult.self) { proxy in
+                        .init(latex: latex, hasLayout: proxy.size.width > 0 && proxy.size.height > 0)
+                    } action: { result in
                         // SwiftUIMath reports zero intrinsic size if parsing fails.
-                        // Swap the entire view; merely not placing a sibling still draws it.
-                        if hasNoLayout { cannotTypeset = true }
+                        // Associate the outcome with the expression actually measured.
+                        layout = result
                     }
             }
         }
+        .modifier(MarkdownFindFallbackReport(source: source, text: typeset == false ? fallbackText : nil,
+                                             resolved: typeset != nil))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Math: \(latex)")
         .modifier(MarkdownEmbeddedSourceMapping(source: source))
         .onTapGesture(count: 2) {
             if let source { locateSource?(source.location) }
         }
-        .onChange(of: latex) { _, _ in cannotTypeset = false }
     }
 }

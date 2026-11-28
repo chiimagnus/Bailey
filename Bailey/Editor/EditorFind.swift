@@ -13,6 +13,23 @@ nonisolated struct TextFindOptions: Hashable, Sendable {
         return try NSRegularExpression(pattern: bounded, options: matchCase ? [.anchorsMatchLines] : [.anchorsMatchLines, .caseInsensitive])
     }
 
+    /// Read-only literal search retains canonical Unicode equivalence and original UTF-16 positions.
+    func enumerateLiteralMatches(in text: String, query: String, range: NSRange,
+                                 visit: (NSRange) -> Void) -> Bool {
+        let source = text as NSString
+        guard !query.isEmpty, NSMaxRange(range) <= source.length else { return false }
+        var cursor = range.location
+        let comparison: String.CompareOptions = matchCase ? [] : [.caseInsensitive]
+        while cursor < NSMaxRange(range), !Task.isCancelled {
+            let match = source.range(of: query, options: comparison,
+                range: NSRange(location: cursor, length: NSMaxRange(range) - cursor))
+            guard match.location != NSNotFound, match.length > 0 else { break }
+            visit(match)
+            cursor = NSMaxRange(match)
+        }
+        return !Task.isCancelled
+    }
+
     /// Preserve case for the whole word, initial letter, or matching
     /// hyphen/underscore-separated segments, as in the VS Code replace widget.
     static func preserveCase(of match: String, in replacement: String) -> String {

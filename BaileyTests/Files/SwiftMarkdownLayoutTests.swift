@@ -25,6 +25,529 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
             + "bridges=\(bridgeCount(host))"
     }
 
+    func testFindMenuTargetsMountedMarkdownAndNavigatesWithoutEditing() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Markdown-Find-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("find.md")
+        let needle = "Visible & 中文 🧪"
+        let filler = (0..<80).map { "Ordinary paragraph \($0)" }.joined(separator: "\n\n")
+        let source = "# Before\n\n**Visible** &amp; 中文 🧪\n\n" + filler + "\n\nVisible &amp; 中文 🧪\n\n[link](invisible-target)"
+        try Data(source.utf8).write(to: path)
+        let application = WorkspaceApplication()
+        let manager = application.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([root])
+        manager.openFile(path.path)
+        let project = try XCTUnwrap(manager.selectedProject)
+        let tab = try XCTUnwrap(project.selectedTab)
+        guard case .file(let file) = tab.content else { return XCTFail("Expected Markdown file") }
+        try await file.waitForText()
+        XCTAssertTrue(manager.canFind)
+        project.setFilePreviewMode(.preview, for: tab)
+        XCTAssertFalse(manager.canFind)
+        manager.showFind()
+        XCTAssertFalse(file.textFind.isPresented)
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 500, height: 320),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: AnyView(FileViewerView(file: file, canFocus: { false }, resourceDirectory: root.path)))
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderBack(nil)
+        func wait(line: UInt = #line, _ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !condition() {
+                if ContinuousClock.now >= deadline { XCTFail("Timed out waiting for reader find: fileRevision=\(file.textPreviewRequestID), snapshot=\(file.currentMarkdownSnapshot?.request ?? "none"), query=\(file.markdownFind?.query ?? "none"), textLength=\(file.text.utf16.count), current=\(String(describing: file.markdownFind?.current))", line: line); throw CancellationError() }
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        func scrollViews(_ view: NSView) -> [NSScrollView] {
+            (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews)
+        }
+        try await wait { manager.canFind && file.markdownFind?.window === window }
+        let find = try XCTUnwrap(file.markdownFind)
+        let scroll = try XCTUnwrap(scrollViews(host).first)
+        manager.showFind()
+        XCTAssertTrue(find.isPresented)
+        XCTAssertFalse(file.textFind.isPresented)
+        find.query = needle
+        func request(_ find: MarkdownReaderFind) -> MarkdownReaderFind.Request {
+            .init(revision: file.currentMarkdownSnapshot?.request ?? "", query: find.query,
+                  presented: find.isPresented, expanded: file.markdownDetailsState.expanded,
+                  collapsed: file.markdownCollapsedHeadings)
+        }
+        try await wait { find.result(for: request(find))?.count == 2 }
+        let firstOffset = (source as NSString).range(of: "Visible").location
+        XCTAssertEqual(find.result(for: request(find))?.location(at: 0)?.sourceOffset, firstOffset)
+        find.navigate(forward: true, request: request(find))
+        try await wait { find.current == 1 && scroll.contentView.bounds.minY > 500 }
+        find.navigate(forward: true, request: request(find))
+        try await wait { find.current == 0 && scroll.contentView.bounds.minY < 100 }
+        find.navigate(forward: false, request: request(find))
+        try await wait { find.current == 1 && scroll.contentView.bounds.minY > 500 }
+        find.query = "invisible-target"
+        try await wait { find.result(for: request(find))?.count == 0 }
+        find.query = ""
+        XCTAssertNil(find.result(for: request(find)))
+        find.dismiss()
+        XCTAssertFalse(find.isPresented)
+        XCTAssertFalse(file.isDirty)
+        XCTAssertEqual(try Data(contentsOf: path), Data(source.utf8))
+        project.setFilePreviewMode(.sideBySide, for: tab)
+        host.rootView = AnyView(HStack(spacing: 0) {
+            FileViewerView(file: file, canFocus: { false }, resourceDirectory: root.path)
+            FileViewerView(file: file, canFocus: { false }, resourceDirectory: root.path, rendersOnlyPreview: true)
+        })
+        try await wait { file.textView?.window === window && file.markdownFind?.window === window }
+        let companion = try XCTUnwrap(file.markdownFind)
+        project.selectPanel(.tab(tab.id))
+        manager.showFind()
+        try await wait { file.textFind.isPresented }
+        XCTAssertFalse(companion.isPresented)
+        project.selectPanel(.filePreview(tab.id))
+        XCTAssertTrue(manager.canFind)
+        manager.showFind()
+        XCTAssertTrue(companion.isPresented)
+        companion.query = needle
+        try await wait { companion.result(for: request(companion))?.count == 2 }
+        XCTAssertNotEqual(file.textFind.query, companion.query)
+        // Native editing changes the accepted preview version, not the query owner.
+        let editor = try XCTUnwrap(file.textView)
+        file.autoSaveSuspendedForClose = true
+        let insertion = "\n\nVisible &amp; 中文 🧪"
+        editor.breakUndoCoalescing()
+        editor.insertText(insertion, replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
+        editor.breakUndoCoalescing()
+        XCTAssertEqual(editor.string, source + insertion)
+        try await wait { companion.result(for: request(companion))?.count == 3 }
+        let edited = editor.string
+        let caret = editor.selectedRange()
+        companion.navigate(forward: true, request: request(companion))
+        XCTAssertEqual(editor.selectedRange(), caret)
+        XCTAssertEqual(editor.string, edited)
+        editor.undoManager?.undo()
+        try await wait { editor.string == source && companion.result(for: request(companion))?.count == 2 }
+        XCTAssertFalse(file.isDirty)
+        XCTAssertEqual(try Data(contentsOf: path), Data(source.utf8))
+        project.close(tab)
+        host.rootView = AnyView(EmptyView())
+        try await wait { file.markdownFind == nil }
+        XCTAssertFalse(companion.isPresented)
+    }
+
+    func testMarkdownFindNativeFieldEditorCompositionIsIndependentAcrossWindows() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Markdown-Find-Windows-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let application = WorkspaceApplication()
+        let sources = ["中文 needle 中文", "Independent needle"]
+        var managers: [WorkspaceWindowModel] = []
+        var windows: [NSWindow] = []
+        var files: [FileTab] = []
+        var paths: [URL] = []
+        defer {
+            for (window, manager) in zip(windows, managers) {
+                window.contentView = nil
+                window.close()
+                manager.windowClosed()
+            }
+        }
+        func wait(line: UInt = #line, _ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(8)
+            while true {
+                for window in windows { window.contentView?.layoutSubtreeIfNeeded() }
+                if condition() { return }
+                guard ContinuousClock.now < deadline else {
+                    XCTFail("Native reader find did not settle", line: line)
+                    throw CancellationError()
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        for (index, source) in sources.enumerated() {
+            let directory = root.appendingPathComponent(String(index), isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let path = directory.appendingPathComponent("find.md")
+            try Data(source.utf8).write(to: path)
+            let manager = application.makeWindow()
+            manager.addLocalFolders([directory])
+            manager.openFile(path.path)
+            let project = try XCTUnwrap(manager.selectedProject)
+            let tab = try XCTUnwrap(project.selectedTab)
+            guard case .file(let file) = tab.content else { return XCTFail("Expected file") }
+            try await file.waitForText()
+            project.setFilePreviewMode(.preview, for: tab)
+            let window = try visibleRenderingWindow(width: 550, height: 320)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: FileViewerView(file: file, canFocus: { false }, resourceDirectory: directory.path))
+            manager.attach(to: window)
+            managers.append(manager)
+            windows.append(window)
+            files.append(file)
+            paths.append(path)
+            window.orderFront(nil)
+            try await wait { manager.canFind && file.markdownFind?.window === window }
+        }
+        let first = try XCTUnwrap(files[0].markdownFind)
+        let second = try XCTUnwrap(files[1].markdownFind)
+        XCTAssertFalse(first === second)
+        func result(_ index: Int) -> Int? {
+            let file = files[index]
+            guard let find = file.markdownFind else { return nil }
+            return find.result(for: .init(revision: file.textPreviewRequestID, query: find.query,
+                                         presented: find.isPresented, expanded: [:], collapsed: []))?.count
+        }
+        windows[0].makeKeyAndOrderFront(nil)
+        managers[0].showFind()
+        XCTAssertFalse(second.isPresented)
+        func field(in view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.isEditable, !field.isHiddenOrHasHiddenAncestor { return field }
+            return view.subviews.lazy.compactMap { field(in: $0) }.first
+        }
+        try await wait { windows[0].contentView.flatMap(field(in:)) != nil }
+        let input = try XCTUnwrap(windows[0].contentView.flatMap(field(in:)))
+        input.selectText(nil)
+        let editor = try XCTUnwrap(windows[0].firstResponder as? NSTextView)
+        XCTAssertTrue(editor.isFieldEditor)
+        editor.setMarkedText("zhongwen", selectedRange: NSRange(location: 8, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(editor.hasMarkedText())
+        editor.insertText("中文", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertFalse(editor.hasMarkedText())
+        try await wait { first.query == "中文" && result(0) == 2 }
+        windows[1].makeKeyAndOrderFront(nil)
+        managers[1].showFind()
+        second.query = "needle"
+        try await wait { result(1) == 1 }
+        XCTAssertEqual(first.query, "中文")
+        XCTAssertEqual(result(0), 2)
+        first.dismiss()
+        XCTAssertTrue(second.isPresented)
+        XCTAssertEqual(second.query, "needle")
+        XCTAssertEqual(result(1), 1)
+        for (index, file) in files.enumerated() {
+            XCTAssertFalse(file.isDirty)
+            XCTAssertEqual(try Data(contentsOf: paths[index]), Data(sources[index].utf8))
+        }
+    }
+
+    func testFindKeepsMountedFailureMatchesWhileNavigatingAcrossLongDocument() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Markdown-Find-Scroll-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("find.md")
+        let filler = (0..<500).map { "Ordinary paragraph \($0)" }.joined(separator: "\n\n")
+        let source = "![needle](missing.svg)\n\n" + filler + "\n\nneedle"
+        try Data(source.utf8).write(to: path)
+        let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        XCTAssertTrue(file.setFilePreview(true))
+        let window = try visibleRenderingWindow(width: 560, height: 320)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: FileViewerView(file: file, canFocus: { false }, resourceDirectory: root.path))
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.contentView = nil; window.close(); file.retireContent() }
+        func wait(line: UInt = #line, _ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(10)
+            while true {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if condition() { return }
+                guard ContinuousClock.now < deadline else {
+                    XCTFail("Long reader find did not settle", line: line)
+                    throw CancellationError()
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        func scrollViews(_ view: NSView) -> [NSScrollView] {
+            (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews)
+        }
+        try await wait { file.currentMarkdownSnapshot != nil && file.markdownFind?.window === window }
+        let find = try XCTUnwrap(file.markdownFind)
+        let document = try XCTUnwrap(file.currentMarkdownSnapshot?.document)
+        let image = try XCTUnwrap(document.blocks.compactMap { block -> NSRange? in
+            if case .image(_, _, let source) = block.content { return source }
+            return nil
+        }.first)
+        let scroll = try XCTUnwrap(scrollViews(host).first)
+        find.present()
+        find.query = "needle"
+        let request = MarkdownReaderFind.Request(revision: file.textPreviewRequestID, query: "needle",
+                                                 presented: true, expanded: [:], collapsed: [],
+                                                 fallbacks: [image: "needle"])
+        try await wait { find.result(for: request)?.count == 2 && scroll.contentView.bounds.minY < 100 }
+        find.navigate(forward: true, request: request)
+        try await wait { scroll.contentView.bounds.minY > 5_000 }
+        for _ in 0..<10 {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(30))
+            XCTAssertEqual(find.result(for: request)?.count, 2, "Scrolling alone must not change known resource fallback matches")
+        }
+        XCTAssertEqual(find.current, 1)
+        find.navigate(forward: true, request: request)
+        try await wait { find.current == 0 && scroll.contentView.bounds.minY < 100 }
+        XCTAssertEqual(find.result(for: request)?.count, 2)
+        XCTAssertEqual(try Data(contentsOf: path), Data(source.utf8))
+    }
+
+    func testFormulaFallbackReportFollowsActualLayoutAcrossSameMountedView() async throws {
+        let window = try visibleRenderingWindow(width: 460, height: 180)
+        window.isReleasedWhenClosed = false
+        let source = NSRange(location: 0, length: 32)
+        var reports: [MarkdownFindFallback] = []
+        func view(_ latex: String) -> some View {
+            MarkdownFormulaView(latex: latex, display: true, source: source)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .environment(\.markdownFindRevision, latex)
+                .onPreferenceChange(MarkdownFindFallbackPreference.self) { reports = $0 }
+        }
+        let host = NSHostingView(rootView: view("x^2"))
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.contentView = nil; window.close() }
+        for (latex, failure) in [("x^2", false), ("y^2", false), ("\\unknowncommand", true),
+                                 ("\\frac{", true), ("z^2", false), ("\\unknowncommand", true)] {
+            host.rootView = view(latex)
+            let deadline = ContinuousClock.now + .seconds(3)
+            let expected = failure ? "$$\n\(latex)\n$$" : nil
+            while reports.first?.revision != latex || reports.first?.source != source || reports.first?.text != expected {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                guard ContinuousClock.now < deadline else {
+                    XCTFail("Expected actual formula outcome for \(latex): \(reports)")
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertEqual(reports.first?.revision, latex)
+            XCTAssertEqual(reports.first?.text, expected)
+        }
+    }
+
+    func testFindTracksRenderedNestedDiagramsAndFormulaAcrossLiveSourceChanges() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Markdown-Find-Render-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("find.md")
+        let broken = "invalid diagramneedle"
+        let valid = "flowchart TD\nA[diagramneedle] --> B[Done]"
+        func source(diagram: String, latex: String) -> String {
+            func fenced(_ prefix: String, _ continuation: String) -> String {
+                prefix + "~~~mermaid\n" + diagram.components(separatedBy: "\n").map {
+                    continuation + $0
+                }.joined(separator: "\n") + "\n" + continuation + "~~~"
+            }
+            return ["# Diagram One", fenced("", ""), "# Diagram Two", fenced("> ", "> "),
+                    "# Diagram Three", fenced("- ", "  "), "# Diagram Four",
+                    "<details open><summary>Summary</summary>\n\n" + fenced("", "") + "\n\n</details>",
+                    "# Formula", "~~~math\n" + latex + "\n~~~", "Plain text"].joined(separator: "\n\n")
+        }
+        let original = source(diagram: broken, latex: "\\unknowncommand")
+        let recovered = source(diagram: valid, latex: "x^2+y^2")
+        try Data(original.utf8).write(to: path)
+        let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        XCTAssertTrue(file.setFilePreview(true))
+        file.autoSaveSuspendedForClose = true
+        var reports: [MarkdownFindFallback] = []
+        let window = try visibleRenderingWindow(width: 740, height: 850)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: FileViewerView(file: file, canFocus: { false }, resourceDirectory: root.path)
+            .onPreferenceChange(MarkdownFindFallbackPreference.self) { reports = $0 })
+        host.sizingOptions = []
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.contentView = nil; window.close(); file.retireContent() }
+        func wait(line: UInt = #line, _ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(12)
+            while true {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if condition() { return }
+                guard ContinuousClock.now < deadline else {
+                    XCTFail("Render find did not settle: \(reports), query=\(file.markdownFind?.query ?? "")", line: line)
+                    throw CancellationError()
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        try await wait { file.currentMarkdownSnapshot != nil && file.markdownFind?.window === window }
+        let find = try XCTUnwrap(file.markdownFind)
+        let formulaFallback = "$$\n\\unknowncommand\n$$"
+        // Independently derive ranges from each actual fenced source token.
+        func diagramRanges(in text: String, diagram: String) -> [NSRange] {
+            let raw = text as NSString
+            let openings = ["", "> ", "  "].map { prefix in
+                "~~~mermaid\n" + diagram.components(separatedBy: "\n").map { prefix + $0 }.joined(separator: "\n") + "\n" + prefix + "~~~"
+            }
+            return openings.map { raw.range(of: $0) } + [raw.range(of: openings[0], options: .backwards)]
+        }
+        let ranges = diagramRanges(in: original, diagram: broken)
+        let recoveredRanges = diagramRanges(in: recovered, diagram: valid)
+        XCTAssertEqual(Set(ranges).count, 4)
+        XCTAssertEqual(Set(recoveredRanges).count, 4)
+        let formula = (original as NSString).range(of: "~~~math\n\\unknowncommand\n~~~")
+        let recoveredFormula = (recovered as NSString).range(of: "~~~math\nx^2+y^2\n~~~")
+        // Resource views are lazy. Observe actual outcomes by navigating the reader to
+        // each section instead of requiring all five views to be mounted at once.
+        let anchors = ["diagram-one", "diagram-two", "diagram-three", "diagram-four", "formula"]
+        func visit(_ ranges: [NSRange], expected: (NSRange) -> String?) async throws {
+            try await wait { file.currentMarkdownSnapshot != nil }
+            for (anchor, range) in zip(anchors, ranges) {
+                XCTAssertNotEqual(range.location, NSNotFound)
+                file.pendingMarkdownFragment = anchor
+                try await wait {
+                    file.pendingMarkdownFragment == nil && reports.contains {
+                        $0.revision == file.textPreviewRequestID && $0.source == range && $0.text == expected(range)
+                    }
+                }
+            }
+        }
+        var fallbacks = Dictionary(uniqueKeysWithValues: ranges.map { ($0, broken + "\n") })
+        fallbacks[formula] = formulaFallback
+        func request(_ fallbacks: [NSRange: String]) -> MarkdownReaderFind.Request {
+            .init(revision: file.textPreviewRequestID, query: find.query, presented: true,
+                  expanded: file.markdownDetailsState.expanded, collapsed: file.markdownCollapsedHeadings,
+                  fallbacks: fallbacks)
+        }
+        find.present()
+        find.query = "diagramneedle"
+        try await visit(ranges + [formula]) { fallbacks[$0] }
+        try await wait { find.result(for: request(fallbacks))?.count == 4 }
+        let match = try XCTUnwrap(find.result(for: request(fallbacks)))
+        XCTAssertEqual((0..<match.count).flatMap { match.sourceRanges(at: $0) }, ranges)
+        find.query = "unknowncommand"
+        try await wait { find.result(for: request(fallbacks))?.count == 1 }
+        XCTAssertEqual(find.result(for: request(fallbacks))?.sourceRanges(at: 0), [formula])
+        find.query = "diagramneedle"
+        try await wait { find.result(for: request(fallbacks))?.count == 4 }
+        file.nativeTextStorage.replaceCharacters(in: NSRange(location: 0, length: original.utf16.count), with: recovered)
+        try await wait {
+            file.currentMarkdownSnapshot != nil && find.result(for: request([:]))?.count == 0
+        }
+        // A zero count alone could still be loading; require actual resolved successes.
+        try await visit(recoveredRanges + [recoveredFormula]) { _ in nil }
+        XCTAssertEqual(file.text, recovered)
+        file.nativeTextStorage.replaceCharacters(in: NSRange(location: 0, length: recovered.utf16.count), with: original)
+        try await visit(ranges + [formula]) { fallbacks[$0] }
+        try await wait { find.result(for: request(fallbacks))?.count == 4 }
+        find.query = "unknowncommand"
+        try await wait { find.result(for: request(fallbacks))?.count == 1 }
+        XCTAssertEqual(find.result(for: request(fallbacks))?.sourceRanges(at: 0), [formula])
+        try await wait { !file.isDirty }
+        XCTAssertEqual(try Data(contentsOf: path), Data(original.utf8))
+    }
+
+    func testFindTracksActualImageFailureRecoveryAndDisclosureWithoutChangingBytes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Markdown-Find-Assets-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("find.md")
+        let asset = root.appendingPathComponent("asset.svg")
+        let svg = Data("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"90\" height=\"36\"><rect width=\"90\" height=\"36\" fill=\"#ff00ff\"/></svg>".utf8)
+        let source = "needle\n\n![needle needle](asset.svg)\n\n# Section\n\nneedle\n\n<details><summary>Summary</summary><p>needle</p></details>"
+        try Data(source.utf8).write(to: path)
+        let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        XCTAssertTrue(file.setFilePreview(true))
+        let window = try visibleRenderingWindow(width: 650, height: 500)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: FileViewerView(file: file, canFocus: { false }, resourceDirectory: root.path))
+        host.sizingOptions = []
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.contentView = nil; window.close(); file.retireContent() }
+        func wait(line: UInt = #line, _ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(10)
+            while true {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if condition() { return }
+                if ContinuousClock.now >= deadline { XCTFail("Timed out awaiting actual resource or find state: query=\(file.markdownFind?.query ?? "none"), current=\(String(describing: file.markdownFind?.current)), assetRevision=\(file.previewAssetRevision), folded=\(file.markdownCollapsedHeadings.count), expanded=\(file.markdownDetailsState.expanded)", line: line); throw CancellationError() }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        try await wait { file.currentMarkdownSnapshot != nil && file.markdownFind?.window === window }
+        let document = try XCTUnwrap(file.currentMarkdownSnapshot?.document)
+        let find = try XCTUnwrap(file.markdownFind)
+        let image = try XCTUnwrap(document.blocks.compactMap { block -> NSRange? in
+            if case .image(_, _, let source) = block.content { return source }
+            return nil
+        }.first)
+        let heading = try XCTUnwrap(document.headingOutline.first)
+        let detail = try XCTUnwrap(document.detailIdentities.first)
+        func request(failed: Bool) -> MarkdownReaderFind.Request {
+            .init(revision: file.textPreviewRequestID, query: find.query, presented: true,
+                  expanded: file.markdownDetailsState.expanded, collapsed: file.markdownCollapsedHeadings,
+                  fallbacks: failed ? [image: "needle needle"] : [:])
+        }
+        func imageIsDrawn() -> Bool {
+            guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return false }
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            var pixels = 0
+            for y in stride(from: 0, to: bitmap.pixelsHigh, by: 4) {
+                for x in stride(from: 0, to: bitmap.pixelsWide, by: 4) {
+                    guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                          min(color.redComponent, color.blueComponent) > 0.6,
+                          min(color.redComponent, color.blueComponent) - color.greenComponent > 0.35 else { continue }
+                    pixels += 1
+                    if pixels >= 24 { return true }
+                }
+            }
+            return false
+        }
+        find.present()
+        find.query = "needle"
+        try await wait { find.result(for: request(failed: true))?.count == 4 }
+        XCTAssertFalse(imageIsDrawn())
+        // A real failed attachment, not an injected fallback, supplies both matches.
+        find.navigate(forward: true, request: request(failed: true))
+        let first = try XCTUnwrap(find.result(for: request(failed: true))?.presentation(at: find.current))
+        XCTAssertEqual(first.range.location, 0)
+        find.navigate(forward: true, request: request(failed: true))
+        XCTAssertEqual(find.result(for: request(failed: true))?.presentation(at: find.current)?.range.location, 7)
+        try svg.write(to: asset, options: .atomic)
+        file.refreshPreviewAssets()
+        try await wait { find.result(for: request(failed: false))?.count == 2 }
+        XCTAssertNil(find.result(for: request(failed: true)))
+        if find.current != 0 { find.navigate(forward: true, request: request(failed: false)) }
+        let actual = try await file.previewResource(in: root.path).picture(try XCTUnwrap(URL(string: "asset.svg")))
+        XCTAssertEqual(actual.pointSize, CGSize(width: 90, height: 36))
+        do { try await wait { imageIsDrawn() } } catch {
+            if let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                if let data = bitmap.representation(using: .png, properties: [:]) {
+                    let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
+                    attachment.name = "FindAssetRecovery"
+                    attachment.lifetime = .keepAlways
+                    add(attachment)
+                }
+            }
+            throw error
+        }
+        file.markdownDetailsState.toggle(detail, initiallyOpen: false)
+        try await wait { find.result(for: request(failed: false))?.count == 3 }
+        file.markdownCollapsedHeadings.insert(heading.identity)
+        try await wait { find.result(for: request(failed: false))?.count == 1 }
+        file.markdownCollapsedHeadings.remove(heading.identity)
+        try await wait { find.result(for: request(failed: false))?.count == 3 }
+        try FileManager.default.removeItem(at: asset)
+        file.refreshPreviewAssets()
+        try await wait { !imageIsDrawn() && find.result(for: request(failed: true))?.count == 5 }
+        XCTAssertFalse(file.isDirty)
+        XCTAssertEqual(try Data(contentsOf: path), Data(source.utf8))
+        find.dismiss()
+        XCTAssertNil(find.result(for: request(failed: true)))
+    }
+
     func testCodeBlockLayoutDoesNotDrawItsTerminatingLineEndingAsAnExtraRow() async throws {
         let code = "make build\nmake test\nmake run"
         let cases: [(markdown: String, visible: String)] = [
@@ -302,6 +825,122 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         await fulfillment(of: [advanced], timeout: 4)
         XCTAssertGreaterThan(scroll.contentView.bounds.minY, initialY + 75,
                              "Source offsets changing inside the same block must move the reader viewport")
+    }
+
+    func testMarkdownEncodingLineEndingEditUndoAndReviewedSavePreserveMappedBytes() async throws {
+        let samples: [(TextFileEncoding, String)] = [
+            (.utf8, "中文🧪"), (.utf8BOM, "中文🧪"),
+            (.utf16LEBOM, "中文🧪"), (.utf16BEBOM, "中文🧪"),
+            (.gbk, "模型装配件"), (.gb18030, "字符𠮷😀"),
+            (.shiftJIS, "日本語かな"), (.windows1252, "Café résumé"), (.latin1, "café"),
+        ]
+        XCTAssertEqual(Set(samples.map { $0.0 }), Set(TextFileEncoding.choices))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for (encoding, word) in samples {
+            for endings in [["\n"], ["\r"], ["\r\n"], ["\r\n", "\n", "\r"]] {
+                let context = "\(encoding.name) / \(endings.map { Array($0.utf8) })"
+                let lines = ["---", "title: hiddenneedle", "---", "", "# \(word) section", "",
+                             "Read **\(word)** &amp; [visible](hiddenneedle.md).", "",
+                             "See [^note].", "", "[^note]: \(word) footnote"]
+                let source = lines.enumerated().map { index, line in
+                    line + (index == lines.count - 1 ? "" : endings[index % endings.count])
+                }.joined()
+                let original = try XCTUnwrap(encoding.encoded(source), context)
+                let edited = source.replacingOccurrences(of: "section", with: "updated section")
+                let draftBytes = try XCTUnwrap(encoding.encoded(edited), context)
+                let externalBytes = try XCTUnwrap(encoding.encoded(source + "\nexternal"), context)
+                let path = root.appendingPathComponent(UUID().uuidString + ".md")
+                try original.write(to: path)
+                let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+                defer { file.retireContent() }
+                file.reopen(using: encoding)
+                try await file.waitForText()
+                file.autoSaveSuspendedForClose = true
+                XCTAssertEqual(file.fileEncoding, encoding, context)
+                XCTAssertFalse(file.showsFilePreview, context)
+                let consumer = UUID()
+                await file.retainMarkdown(consumer)?.value
+                defer { file.releaseMarkdown(consumer) }
+
+                func verify(_ expected: String, title: String) async throws {
+                    XCTAssertTrue(TextFileEncoding.hasIdenticalCodeUnits(file.text, expected), context)
+                    await file.refreshMarkdown(for: consumer)?.value
+                    let document = try XCTUnwrap(file.currentMarkdownSnapshot?.document, context)
+                    XCTAssertEqual(document.headingOutline.first?.title, title, context)
+                    let found = await MarkdownSelectionText.find(word, in: document)
+                    let matches = try XCTUnwrap(found, context)
+                    XCTAssertEqual(matches.count, 3, context)
+                    let raw = expected as NSString
+                    var start = 0
+                    for index in 0..<matches.count {
+                        let range = raw.range(of: word, options: .literal,
+                                              range: NSRange(location: start, length: raw.length - start))
+                        XCTAssertNotEqual(range.location, NSNotFound, context)
+                        guard range.location != NSNotFound else { break }
+                        XCTAssertEqual(matches.location(at: index)?.sourceOffset, range.location, context)
+                        let ranges = matches.sourceRanges(at: index)
+                        var position = range.location
+                        for mapped in ranges {
+                            XCTAssertEqual(mapped.location, position, context)
+                            position = NSMaxRange(mapped)
+                        }
+                        XCTAssertEqual(position, NSMaxRange(range), context)
+                        start = NSMaxRange(range)
+                    }
+                    let hidden = await MarkdownSelectionText.find("hiddenneedle", in: document)
+                    XCTAssertEqual(hidden?.count, 0, context)
+                    let entity = await MarkdownSelectionText.find("&", in: document)
+                    XCTAssertEqual(entity?.sourceRanges(at: 0), [raw.range(of: "&amp;")], context)
+                }
+
+                try await verify(source, title: word + " section")
+                XCTAssertEqual(try Data(contentsOf: path), original, context)
+                XCTAssertFalse(file.isDirty, context)
+                let host = NSHostingView(rootView: FileViewerView(file: file))
+                let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 600, height: 400),
+                                      styleMask: [.titled], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                defer { window.close() }
+                window.contentView = host
+                window.orderBack(nil)
+                host.layoutSubtreeIfNeeded()
+                let editor = try XCTUnwrap((file.editorView as? NSScrollView)?.documentView as? NativeCodeTextView, context)
+                let undo = file.documentUndoManager
+                XCTAssertTrue(editor.undoManager === undo, context)
+                editor.insertText("updated section", replacementRange: (source as NSString).range(of: "section"))
+                editor.breakUndoCoalescing()
+                XCTAssertNil(file.currentMarkdownSnapshot, context)
+                try await verify(edited, title: word + " updated section")
+                undo.undo()
+                try await verify(source, title: word + " section")
+                XCTAssertFalse(file.isDirty, context)
+                undo.redo()
+                try await verify(edited, title: word + " updated section")
+                XCTAssertTrue(file.isDirty, context)
+                XCTAssertEqual(try Data(contentsOf: path), original, context)
+
+                try externalBytes.write(to: path, options: .atomic)
+                await file.save()
+                XCTAssertTrue(file.canCompareSaveConflict, context)
+                XCTAssertTrue(file.isDirty, context)
+                XCTAssertEqual(try Data(contentsOf: path), externalBytes, context)
+                let review = try await file.compareSaveConflict()
+                XCTAssertEqual(review.diskVersion, WorkspaceFileVersion(data: externalBytes), context)
+                XCTAssertEqual(review.draftVersion, WorkspaceFileVersion(data: draftBytes), context)
+                try await file.resolveSaveConflict(review)
+                XCTAssertEqual(try Data(contentsOf: path), draftBytes, context)
+                XCTAssertFalse(file.isDirty, context)
+                undo.undo()
+                try await verify(source, title: word + " section")
+                await file.save()
+                XCTAssertEqual(try Data(contentsOf: path), original, context)
+                XCTAssertFalse(file.isDirty, context)
+                XCTAssertNil(file.saveError, context)
+                print("MARKDOWN_ENCODING_MATRIX \(context) passed")
+            }
+        }
     }
 
     func testFileTabSharesMarkdownRequestsAndReleasesLastConsumer() async throws {
@@ -1313,6 +1952,152 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
             }
             XCTAssertEqual(try Data(contentsOf: url), original,
                            "Rendering actual documentation must never change its bytes")
+        }
+    }
+
+    func testFindRevealsActualGlyphsInsideHorizontalReaderViewports() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Markdown-Find-Horizontal-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let needle = "farneedle"
+        let wide = String(repeating: "W", count: 180)
+        let cases: [(String, String, String?)] = [
+            ("gfm-table", "| Left | Right |\n| --- | --- |\n| \(wide) | \(needle) |", nil),
+            ("html-table", "<table><tr><td>\(wide)</td><td>\(needle)</td></tr></table>", nil),
+            ("code", "~~~text\n\(wide) \(needle)\n~~~", nil),
+            ("pre", "<pre>\(wide) \(needle)</pre>", nil),
+            ("mermaid", "~~~mermaid\ninvalid \(wide) \(needle)\n~~~", "invalid \(wide) \(needle)\n"),
+            ("nested-pre", "<table><tr><td>\(wide)</td><td><pre>\(wide) \(needle)</pre></td></tr></table>", nil)
+        ]
+        func scrollViews(in view: NSView) -> [NSScrollView] {
+            let own = (view as? NSScrollView).map { [$0] } ?? []
+            return own + view.subviews.flatMap(scrollViews(in:))
+        }
+        for (name, body, fallback) in cases {
+            let source = "# Find\n\n\(needle)\n\n" + (0..<8).map { "Spacer paragraph \($0)" }.joined(separator: "\n\n") + "\n\n# Horizontal content\n\n" + body + "\n\nEnd"
+            let path = root.appendingPathComponent(name + ".md")
+            try Data(source.utf8).write(to: path)
+            let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+            try await file.waitForText()
+            XCTAssertTrue(file.setFilePreview(true))
+            let window = try visibleRenderingWindow(width: 390, height: 510)
+            window.isReleasedWhenClosed = false
+            var reports: [MarkdownFindFallback] = []
+            let host = NSHostingView(rootView: FileViewerView(file: file, canFocus: { false }, resourceDirectory: root.path)
+                .onPreferenceChange(MarkdownFindFallbackPreference.self) { reports = $0 })
+            host.sizingOptions = []
+            window.contentView = host
+            window.orderFront(nil)
+            defer { window.contentView = nil; window.close(); file.retireContent() }
+            func settle(_ condition: () -> Bool) async throws -> Bool {
+                let deadline = ContinuousClock.now + .seconds(4)
+                repeat {
+                    host.layoutSubtreeIfNeeded()
+                    window.displayIfNeeded()
+                    if condition() { return true }
+                    try await Task.sleep(for: .milliseconds(20))
+                } while ContinuousClock.now < deadline
+                return false
+            }
+            let mounted = try await settle { file.currentMarkdownSnapshot != nil && file.markdownFind?.window === window }
+            XCTAssertTrue(mounted, name)
+            guard let find = file.markdownFind else { continue }
+            let fallbackRange = (source as NSString).range(of: body)
+            let fallbacks = fallback.map { [fallbackRange: $0] } ?? [:]
+            func request() -> MarkdownReaderFind.Request {
+                .init(revision: file.textPreviewRequestID, query: find.query, presented: find.isPresented,
+                      expanded: file.markdownDetailsState.expanded, collapsed: file.markdownCollapsedHeadings,
+                      fallbacks: fallbacks)
+            }
+            if let fallback {
+                // A resource that has never mounted is not a known failure.
+                file.pendingMarkdownFragment = "horizontal-content"
+                let resolved = try await settle {
+                    reports.contains { $0.revision == file.textPreviewRequestID && $0.source == fallbackRange && $0.text == fallback }
+                }
+                XCTAssertTrue(resolved, "\(name) must first render a real failure")
+                guard resolved else { continue }
+            }
+            find.present()
+            find.query = needle
+            let found = try await settle { find.result(for: request())?.count == 2 }
+            XCTAssertTrue(found, "\(name) must have exactly two visible semantic matches")
+            guard found else { continue }
+            find.navigate(forward: true, request: request())
+            func horizontal() -> [NSScrollView] {
+                scrollViews(in: host).filter {
+                    guard let document = $0.documentView else { return false }
+                    return document.frame.width > $0.contentView.bounds.width + 100
+                }
+            }
+            let revealed = try await settle {
+                find.current == 1 && horizontal().contains { $0.contentView.bounds.minX > 100 }
+            }
+            XCTAssertFalse(horizontal().isEmpty, "\(name) must have a real overflowing native horizontal viewport")
+            XCTAssertTrue(revealed, "\(name) must scroll the actual horizontal viewport to reveal the active far-right glyph")
+            XCTAssertEqual(find.result(for: request())?.location(at: 1)?.sourceOffset,
+                           fallback == nil ? (source as NSString).range(of: needle, options: .backwards).location : fallbackRange.location)
+            XCTAssertEqual(try Data(contentsOf: path), Data(source.utf8))
+            XCTAssertFalse(file.isDirty)
+            if revealed, let scroll = horizontal().first(where: { $0.contentView.bounds.minX > 100 }) {
+                // Verify the reader canvas, not just the scrollbar position. Cache only the
+                // actual native content viewport, avoiding the floating Find controls.
+                let clip = scroll.contentView
+                let rect = host.convert(clip.bounds, from: clip).intersection(host.bounds).insetBy(dx: 2, dy: 2)
+                XCTAssertGreaterThan(rect.width, 20)
+                XCTAssertGreaterThan(rect.height, 10)
+                let horizontalOrigin = clip.bounds.minX
+                func capture() throws -> NSBitmapImageRep {
+                    host.layoutSubtreeIfNeeded()
+                    window.displayIfNeeded()
+                    let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: rect))
+                    host.cacheDisplay(in: rect, to: image)
+                    return image
+                }
+                try await Task.sleep(for: .milliseconds(100))
+                let active = try capture()
+                // Move the same already-revealed native clip, without issuing a new Find request.
+                clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY))
+                scroll.reflectScrolledClipView(clip)
+                XCTAssertEqual(clip.bounds.minX, 0, accuracy: 1, name)
+                let size = host.bounds.size
+                window.setContentSize(NSSize(width: size.width + 20, height: size.height))
+                let resized = try await settle { host.bounds.width > size.width + 10 }
+                XCTAssertTrue(resized, name)
+                await Task.yield()
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                XCTAssertEqual(clip.bounds.minX, 0, accuracy: 1, name)
+                XCTAssertEqual(find.current, 1, name)
+                XCTAssertEqual(find.result(for: request())?.count, 2, name)
+                window.setContentSize(size)
+                let restored = try await settle { abs(host.bounds.width - size.width) < 1 }
+                XCTAssertTrue(restored, name)
+                clip.scroll(to: NSPoint(x: horizontalOrigin, y: clip.bounds.minY))
+                scroll.reflectScrolledClipView(clip)
+                find.query = ""
+                try await Task.sleep(for: .milliseconds(100))
+                let cleared = try capture()
+                XCTAssertEqual(clip.bounds.minX, horizontalOrigin, accuracy: 1)
+                XCTAssertEqual(active.pixelsWide, cleared.pixelsWide)
+                XCTAssertEqual(active.pixelsHigh, cleared.pixelsHigh)
+                var highlightedPixels = 0
+                var highlightedColumns = Set<Int>()
+                for y in 0..<min(active.pixelsHigh, cleared.pixelsHigh) {
+                    for x in 0..<min(active.pixelsWide, cleared.pixelsWide) {
+                        guard let a = active.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                              let b = cleared.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                        if (a.redComponent - a.blueComponent) - (b.redComponent - b.blueComponent) > 0.12 {
+                            highlightedPixels += 1
+                            highlightedColumns.insert(x)
+                        }
+                    }
+                }
+                XCTAssertGreaterThan(highlightedPixels, 10, "An active Find hit must paint real pixels in the native horizontal clip")
+                let highlightedWidth = CGFloat(highlightedColumns.count) * rect.width / CGFloat(active.pixelsWide)
+                XCTAssertGreaterThan(highlightedWidth, 30, "\(name) must reveal the word, not only its first glyph")
+
+            }
         }
     }
 

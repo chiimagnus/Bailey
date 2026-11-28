@@ -79,9 +79,8 @@ struct MarkdownHTMLContent: View {
                 }
             case .inline(let children):
                 nativeInline(children).pointerStyle(.horizontalText)
-            case .markdown(let block, let source):
-                MarkdownNativeBlockView(block: block, resource: resource, assetRefresh: assetRefresh,
-                                        sourceRange: source)
+            case .markdown(let block, _):
+                MarkdownNativeBlockView(block: block, resource: resource, assetRefresh: assetRefresh)
             case .paragraph(let children):
                 if MarkdownHTML.isInline(children) {
                     inlineText(children).pointerStyle(.horizontalText)
@@ -92,7 +91,7 @@ struct MarkdownHTMLContent: View {
                     }
                 }
             case .preformatted(let children):
-                ScrollView(.horizontal) {
+                MarkdownHorizontalScroll {
                     if MarkdownHTML.isInline(children) {
                         inlineText(children)
                             .fontDesign(.monospaced)
@@ -129,19 +128,21 @@ struct MarkdownHTMLContent: View {
             case .lineBreak:
                 Text(verbatim: "\n")
             case .image(let image):
+                let appearanceDependent = image.url(dark: true) != image.url(dark: false)
                 if let url = image.url(dark: colorScheme == .dark) {
                     MarkdownResourceImage(url: url, alt: image.alt, resource: resource, refresh: assetRefresh,
                                           width: image.width.map(CGFloat.init), height: image.height.map(CGFloat.init),
-                                          sourceRange: image.source, link: linkTarget)
+                                          sourceRange: image.source, link: linkTarget, appearanceDependent: appearanceDependent)
                 } else {
-                    MarkdownNativeImage(picture: nil, alt: image.alt, url: nil, link: linkTarget)
+                    MarkdownNativeImage(picture: nil, alt: image.alt, url: nil, link: linkTarget, sourceRange: image.source,
+                                        fallbackDark: appearanceDependent ? colorScheme == .dark : nil)
                         .modifier(MarkdownEmbeddedSourceMapping(source: image.source))
                 }
             case .svg(let xml, let alt, let source):
-                MarkdownInlineSVG(xml: xml, alt: alt, link: linkTarget)
+                MarkdownInlineSVG(xml: xml, alt: alt, link: linkTarget, sourceRange: source)
                     .modifier(MarkdownEmbeddedSourceMapping(source: source))
             case .table(let caption, let rows):
-                ScrollView(.horizontal) {
+                MarkdownHorizontalScroll {
                     VStack(alignment: .center, spacing: 6) {
                         if !caption.isEmpty {
                             if MarkdownHTML.isInline(caption) {
@@ -446,13 +447,14 @@ private struct MarkdownInlineSVG: View {
     let xml: String
     let alt: String
     var link: URL? = nil
+    var sourceRange: NSRange? = nil
     @State private var picture: MarkdownPicture?
     @State private var loaded = false
 
     var body: some View {
         Group {
             if loaded {
-                MarkdownNativeImage(picture: picture, alt: alt, url: nil, link: link)
+                MarkdownNativeImage(picture: picture, alt: alt, url: nil, link: link, sourceRange: sourceRange)
             } else {
                 ProgressView().controlSize(.small)
             }

@@ -2,18 +2,20 @@ import Foundation
 import XCTest
 @testable import Bailey
 
-private actor CountingLiveSSHRunner: RemoteCommandRunner {
+actor CountingLiveSSHRunner: RemoteCommandRunner {
     let base: SSHHostCommandRunner
+    private let matching: @Sendable ([String]) -> Bool
     private(set) var calls = 0
 
-    init(host: String, socket: String) {
+    init(host: String, socket: String, matching: @escaping @Sendable ([String]) -> Bool = { _ in true }) {
         base = SSHHostCommandRunner(host: host, socket: socket)
+        self.matching = matching
     }
 
     func run(_ argv: [String], stdin: Data?, timeout: TimeInterval) async throws
         -> (status: Int32, stdout: Data, stderr: Data)
     {
-        calls += 1
+        if matching(argv) { calls += 1 }
         return try await base.run(argv, stdin: stdin, timeout: timeout)
     }
 
@@ -21,7 +23,7 @@ private actor CountingLiveSSHRunner: RemoteCommandRunner {
                     stdoutLimit: Int, stderrLimit: Int) async throws
         -> (status: Int32, stdout: Data, stderr: Data)
     {
-        calls += 1
+        if matching(argv) { calls += 1 }
         return try await base.runLimited(argv, stdin: stdin, timeout: timeout,
                                          stdoutLimit: stdoutLimit, stderrLimit: stderrLimit)
     }

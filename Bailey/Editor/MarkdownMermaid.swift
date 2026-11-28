@@ -59,8 +59,8 @@ struct MarkdownMermaidView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("Could not render Mermaid at line \(line).", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.secondary)
-                    ScrollView(.horizontal) {
-                        MarkdownNativeText.make([.text(source, source: sourceRange)])
+                    MarkdownHorizontalScroll {
+                        MarkdownFindFallbackText(text: source, source: sourceRange)
                             .panelFont(size: 13, design: .monospaced)
                             .pointerStyle(.horizontalText)
                     }
@@ -69,6 +69,8 @@ struct MarkdownMermaidView: View {
                 ProgressView().controlSize(.small)
             }
         }
+        .modifier(MarkdownFindFallbackReport(source: sourceRange, text: current?.image == nil ? source : nil,
+                                             resolved: current != nil))
         .sheet(isPresented: $inspecting) {
             if let poster = current?.image?.cgImage(forProposedRect: nil, context: nil, hints: nil) {
                 ImageInspector(image: RasterPreview(
