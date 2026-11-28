@@ -10,6 +10,42 @@ import XCTest
 
 @MainActor
 final class SwiftMarkdownNativeTests: XCTestCase {
+    func testRealUpstreamReadmesKeepTheirHeadingsAndOriginalBytes() async throws {
+        guard let root = ProcessInfo.processInfo.environment["BAILEY_PREVIEW_ACCEPTANCE_ROOT"] else {
+            throw XCTSkip("Requires the real GitHub README acceptance workspace")
+        }
+        let project = URL(fileURLWithPath: root).appending(path: "工作区综合验收/项目")
+        let github = project.appending(path: "GitHub README")
+        let records = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: github.appending(path: "sources.json"))) as? [[String: Any]])
+        XCTAssertEqual(records.count, 6)
+        for item in records {
+            let repo = try XCTUnwrap(item["repo"] as? String)
+            let readme = try XCTUnwrap(item["readme"] as? String)
+            let url = github.appending(path: repo.replacingOccurrences(of: "/", with: "--")).appending(path: readme)
+            let bytes = try Data(contentsOf: url)
+            let source = try XCTUnwrap(String(data: bytes, encoding: .utf8), repo)
+            let document = try await MarkdownDocument.parse(source)
+            XCTAssertGreaterThan(document.blocks.count, 10, repo)
+            XCTAssertFalse(document.headingOutline.isEmpty, repo)
+            let title = try XCTUnwrap(document.headingOutline.first?.title, repo)
+            XCTAssertFalse(title.isEmpty, repo)
+            let hits = await MarkdownSelectionText.find(title, in: document)
+            XCTAssertGreaterThan(hits?.count ?? 0, 0, repo)
+            XCTAssertEqual(try Data(contentsOf: url), bytes)
+            print("GITHUB_README \(repo) bytes=\(bytes.count) blocks=\(document.blocks.count) headings=\(document.headingOutline.count)")
+        }
+        let report = project.appending(path: "报告/审查报告.md")
+        let original = try Data(contentsOf: report)
+        let document = try await MarkdownDocument.parse(XCTUnwrap(String(data: original, encoding: .utf8)))
+        let find = await MarkdownSelectionText.find("AuditNeedle", in: document)
+        XCTAssertEqual(find?.count, 8)
+        for target in ["WideTableTarget", "WideCodeTarget", "WidePreTarget"] {
+            let result = await MarkdownSelectionText.find(target, in: document)
+            XCTAssertEqual(result?.count, 1, target)
+        }
+        XCTAssertEqual(try Data(contentsOf: report), original)
+    }
+
     func testGFMPipeTableKeepsLiteralCaretsAndEmptyCells() async throws {
         for ending in ["\n", "\r\n", "\r"] {
             for prefix in ["", "> ", "    "] {

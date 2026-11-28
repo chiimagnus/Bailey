@@ -370,7 +370,7 @@ extension LayerTree {
                 }
                 return makeTextContents(from: text, with: state)
             } else if let image = element as? DOM.Image {
-                return isVisible ? try? Builder.makeImageContents(from: image) : nil
+                return isVisible ? try? makeImageContents(from: image) : nil
             } else if let use = element as? DOM.Use {
                 return try? makeUseLayerContents(from: use, with: state)
             } else if let sw = element as? DOM.Switch {

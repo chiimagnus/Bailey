@@ -128,15 +128,28 @@ nonisolated enum SVGArtwork {
             .translated(tx: destination.minX, ty: destination.maxY)
     }
 
+    private struct Expansion {
+        var nodes = 0
+        var bytes = 0
+        var pixels = 0
+        var depth = 0
+    }
+
     static func sanitizedXML(_ data: Data) throws -> Sanitized {
+        try sanitize(data, depth: 0).result
+    }
+
+    private static func sanitize(_ data: Data, depth: Int) throws -> (result: Sanitized, expansion: Expansion) {
+        guard depth <= depthLimit else { throw WorkspaceError.tooLarge }
         let root = try documentRoot(data)
         var budget = nodeLimit
         var omitted = Set<String>()
         var references = [XMLElement]()
-        var rasterPixels = [String: Int]()
-        try clean(root, depth: 0, budget: &budget, references: &references, rasterPixels: &rasterPixels, omitted: &omitted)
-        try checkExpansion(of: root, references: references, rasterPixels: rasterPixels, omitted: &omitted)
-        return Sanitized(xml: root.xmlString, omitted: omitted.sorted())
+        var images = [String: Expansion]()
+        try clean(root, depth: depth, budget: &budget, references: &references, images: &images, omitted: &omitted)
+        let expansion = try checkExpansion(of: root, references: references, images: images, omitted: &omitted)
+        guard depth + expansion.depth <= depthLimit else { throw WorkspaceError.tooLarge }
+        return (Sanitized(xml: root.xmlString, omitted: omitted.sorted()), expansion)
     }
 
     static func validateDocument(_ data: Data) throws {
@@ -180,7 +193,7 @@ nonisolated enum SVGArtwork {
         "svg", "g", "rect", "circle", "ellipse", "line", "polygon", "polyline", "path", "text", "use", "symbol", "image",
     ]
     private static let allowed = instanceTargets.union([
-        "defs", "title", "desc", "tspan", "linearGradient", "radialGradient", "stop", "pattern",
+        "a", "defs", "title", "desc", "tspan", "linearGradient", "radialGradient", "stop", "pattern",
         "clipPath", "mask", "filter", "feGaussianBlur", "feOffset", "feBlend", "feComposite",
         "feFlood", "feMerge", "feMergeNode", "feColorMatrix", "feDropShadow",
     ])
@@ -207,11 +220,14 @@ nonisolated enum SVGArtwork {
 
     private static func clean(
         _ element: XMLElement, depth: Int, budget: inout Int, references: inout [XMLElement],
-        rasterPixels: inout [String: Int], omitted: inout Set<String>
+        images: inout [String: Expansion], omitted: inout Set<String>
     ) throws {
         try Task.checkCancellation()
         guard depth <= depthLimit, budget > 0 else { throw WorkspaceError.tooLarge }
         budget -= 1
+        // An SVG hyperlink is a graphical container even without an action.
+        // Rename it to an inert group; the attribute pass removes its href.
+        if element.localName == "a" { element.name = "g" }
         let kind = element.localName ?? ""
         if fragmentReferences.contains(kind) || kind == "image" {
             let attributes = element.attributes ?? []
@@ -225,7 +241,23 @@ nonisolated enum SVGArtwork {
             if kind == "image" {
                 if let href, let raster = try embeddedRaster(href) {
                     accepted = raster.href
-                    rasterPixels[raster.href] = raster.pixels
+                    images[raster.href] = Expansion(pixels: raster.pixels)
+                } else if let href {
+                    let prefix = "data:image/svg+xml;base64,"
+                    if href.hasPrefix(prefix),
+                       let bytes = Data(base64Encoded: String(href.dropFirst(prefix.count)).filter { !$0.isWhitespace }) {
+                        do {
+                            let nested = try sanitize(bytes, depth: depth + 1)
+                            budget -= nested.expansion.nodes
+                            guard budget >= 0 else { throw WorkspaceError.tooLarge }
+                            let local = prefix + Data(nested.result.xml.utf8).base64EncodedString()
+                            accepted = local
+                            images[local] = nested.expansion
+                            omitted.formUnion(nested.result.omitted)
+                        } catch is CancellationError { throw CancellationError() }
+                        catch WorkspaceError.tooLarge { throw WorkspaceError.tooLarge }
+                        catch { /* A malformed self-contained image is omitted, like an invalid PNG. */ }
+                    }
                 }
             } else if let href, localFragment(href) != nil {
                 accepted = href
@@ -262,7 +294,7 @@ nonisolated enum SVGArtwork {
         }
         for child in element.children ?? [] {
             if let child = child as? XMLElement, let name = child.localName, allowed.contains(name) {
-                try clean(child, depth: depth + 1, budget: &budget, references: &references, rasterPixels: &rasterPixels, omitted: &omitted)
+                try clean(child, depth: depth + 1, budget: &budget, references: &references, images: &images, omitted: &omitted)
             } else if child.kind != .text {
                 if child.kind == .element, let name = child.localName { omitted.insert(name) }
                 child.detach()
@@ -271,8 +303,8 @@ nonisolated enum SVGArtwork {
     }
 
     private static func checkExpansion(
-        of root: XMLElement, references: [XMLElement], rasterPixels: [String: Int], omitted: inout Set<String>
-    ) throws {
+        of root: XMLElement, references: [XMLElement], images: [String: Expansion], omitted: inout Set<String>
+    ) throws -> Expansion {
         var targets = [String: XMLElement]()
         var ambiguous = Set<String>()
         var pending = [root]
@@ -305,14 +337,22 @@ nonisolated enum SVGArtwork {
         var nodes = nodeLimit
         var bytes = byteLimit
         var pixels = RasterPreview.pixelLimit
+        var deepest = 0
         func visit(_ element: XMLElement, depth: Int, path: Set<String>, inheritedPaints: Set<String>) throws {
             try Task.checkCancellation()
             guard depth <= depthLimit, nodes > 0 else { throw WorkspaceError.tooLarge }
             nodes -= 1
-            if element.localName == "image", let href = element.attribute(forName: "href")?.stringValue {
-                pixels -= rasterPixels[href] ?? 0
+            deepest = max(deepest, depth)
+            if element.localName == "image", let href = element.attribute(forName: "href")?.stringValue,
+               let image = images[href] {
+                nodes -= image.nodes
+                pixels -= image.pixels
+                // The attribute cost below already includes the encoded image.
+                // Count expanded vector geometry beyond that representation.
+                bytes -= max(0, image.bytes - href.utf8.count)
+                if image.nodes > 0 { deepest = max(deepest, depth + 1 + image.depth) }
             }
-            guard pixels >= 0 else { throw WorkspaceError.tooLarge }
+            guard nodes >= 0, pixels >= 0, deepest <= depthLimit else { throw WorkspaceError.tooLarge }
             let attributes = element.attributes ?? []
             let children = element.children ?? []
             bytes -= (element.name?.utf8.count ?? 0) + attributes.reduce(0) { cost, attribute in
@@ -358,6 +398,8 @@ nonisolated enum SVGArtwork {
             }
         }
         try visit(root, depth: 0, path: [], inheritedPaints: [])
+        return Expansion(nodes: nodeLimit - nodes, bytes: byteLimit - bytes,
+                         pixels: RasterPreview.pixelLimit - pixels, depth: deepest)
     }
 
     private static func localFragment(_ value: String) -> String? {

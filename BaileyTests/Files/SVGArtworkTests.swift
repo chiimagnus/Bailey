@@ -790,7 +790,7 @@ final class SVGArtworkTests: XCTestCase {
         let root = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"32\" height=\"16\">"
         func artwork(_ body: String) -> Data { Data((root + body + "</svg>").utf8) }
         for href in ["https://example.invalid/a.png", "file:///tmp/not-authorized.png",
-                     "../private.png", "data:image/svg+xml;base64,PHN2Zy8+",
+                     "../private.png", "data:image/svg+xml;base64,PHN2Zz4=",
                      "data:image/png;base64,AAAA"] {
             let cleaned = try SVGArtwork.sanitizedXML(artwork("""
                 <image x="0" width="8" height="8" href="\(href)"/>
@@ -819,6 +819,13 @@ final class SVGArtworkTests: XCTestCase {
         let repeated = "<defs>\(one)</defs><use href=\"#raster\"/><use href=\"#raster\" x=\"8\"/>"
         XCTAssertThrowsError(try SVGArtwork.sanitizedXML(artwork(repeated))) { error in
             guard case WorkspaceError.tooLarge = error else { return XCTFail("Expected decoded pixel budget: \(error)") }
+        }
+        let inner = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\">\(one)</svg>"
+        let nestedURI = "data:image/svg+xml;base64," + Data(inner.utf8).base64EncodedString()
+        let nested = "<image id=\"vector\" width=\"8\" height=\"8\" href=\"\(nestedURI)\"/>"
+        XCTAssertNoThrow(try SVGArtwork.sanitizedXML(artwork(nested)))
+        XCTAssertThrowsError(try SVGArtwork.sanitizedXML(artwork("<defs>\(nested)</defs><use href=\"#vector\"/><use href=\"#vector\"/>"))) {
+            guard case WorkspaceError.tooLarge = $0 else { return XCTFail("Expected shared embedded pixel budget: \($0)") }
         }
     }
 
@@ -1235,6 +1242,180 @@ final class SVGArtworkTests: XCTestCase {
             }
             XCTAssertEqual(try check(), [true, true, true, true],
                            "All four actual fit quadrants must be visible at \(size)")
+        }
+    }
+
+    func testEmbeddedVectorImagesKeepIndependentReferencesAndNativeGeometry() async throws {
+        func dataURI(_ xml: String) -> String {
+            "data:image/svg+xml;base64," + Data(xml.utf8).base64EncodedString()
+        }
+        let inner = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10">
+              <defs><linearGradient id="paint"><stop stop-color="blue"/><stop offset="1" stop-color="blue"/></linearGradient></defs>
+              <rect width="10" height="10" fill="url(#paint)"/>
+              <rect x="10" width="10" height="10"/>
+              <a href="https://example.invalid/activate" onclick="alert(1)"><rect x="4" y="2" width="2" height="2" fill="white"/></a>
+              <image href="https://example.invalid/external.svg" width="20" height="10"/>
+              <script>throw new Error('untrusted');</script>
+            </svg>
+            """
+        let outer = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="80" height="60" fill="red">
+              <defs><linearGradient id="paint"><stop stop-color="red"/><stop offset="1" stop-color="red"/></linearGradient></defs>
+              <image x="10" y="10" width="60" height="40" href="\(dataURI(inner))"/>
+              <a href="https://example.invalid/outer" onload="alert(1)"><rect x="1" y="1" width="6" height="6" fill="green"/></a>
+            </svg>
+            """.utf8)
+        let cleaned = try SVGArtwork.sanitizedXML(outer)
+        XCTAssertTrue(cleaned.omitted.contains("@href"))
+        XCTAssertTrue(cleaned.omitted.contains("@onclick"))
+        XCTAssertTrue(cleaned.omitted.contains("script"))
+        XCTAssertTrue(cleaned.omitted.contains("image"))
+        let root = try XCTUnwrap(try XMLDocument(xmlString: cleaned.xml).rootElement())
+        let href = try XCTUnwrap(root.elements(forName: "image").first?.attribute(forName: "href")?.stringValue)
+        let xml = String(decoding: try XCTUnwrap(Data(base64Encoded: String(href.dropFirst("data:image/svg+xml;base64,".count)))), as: UTF8.self)
+        XCTAssertFalse(xml.contains("example.invalid"))
+        XCTAssertFalse(xml.contains("onclick"))
+        XCTAssertFalse(xml.contains("<script"))
+        XCTAssertTrue(xml.contains("url(#paint)"))
+        let picture = try MarkdownPicture.decode(outer)
+        XCTAssertEqual(picture.pointSize, CGSize(width: 80, height: 60))
+        let actual = try sRGBBitmap(picture.poster)
+        func pixel(_ x: Int, _ y: Int) throws -> NSColor {
+            try XCTUnwrap(actual.colorAt(x: x * 2, y: y * 2))
+        }
+        let blue = try pixel(18, 30)
+        XCTAssertGreaterThan(blue.blueComponent, 0.9)
+        XCTAssertLessThan(blue.redComponent, 0.1)
+        let black = try pixel(55, 30)
+        XCTAssertGreaterThan(black.alphaComponent, 0.9)
+        XCTAssertLessThan(max(black.redComponent, black.greenComponent, black.blueComponent), 0.1,
+                          "The outer red fill must not leak into an embedded SVG document")
+        XCTAssertLessThan(try pixel(30, 12).alphaComponent, 0.1, "Aspect-fit preserves the image letterbox")
+        XCTAssertGreaterThan(try pixel(3, 3).greenComponent, 0.3, "An inert outer anchor still paints its children")
+        XCTAssertGreaterThan(try pixel(24, 23).redComponent, 0.9, "An inert nested anchor still paints its children")
+        let vector = try SVGArtwork.viewport(outer)
+        XCTAssertEqual(vector.image.size, picture.pointSize)
+        let exported = try await SVGArtwork.png(vector, options: .init(width: 320, height: 240))
+        let zoom = try sRGBBitmap(exported)
+        XCTAssertEqual(zoom.pixelsWide, 320)
+        XCTAssertEqual(zoom.pixelsHigh, 240)
+        let enlargedBlue = try XCTUnwrap(zoom.colorAt(x: 18 * 4, y: 30 * 4))
+        XCTAssertGreaterThan(enlargedBlue.blueComponent, 0.9)
+        let enlargedWhite = try XCTUnwrap(zoom.colorAt(x: 24 * 4, y: 23 * 4))
+        XCTAssertGreaterThan(enlargedWhite.redComponent, 0.9)
+    }
+
+    func testEmbeddedVectorImagesShareExpandedNodeAndDepthBudgets() throws {
+        func dataURI(_ xml: String) -> String {
+            "data:image/svg+xml;base64," + Data(xml.utf8).base64EncodedString()
+        }
+        func wrap(_ body: String) -> Data {
+            Data(("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"60\">" + body + "</svg>").utf8)
+        }
+        let dense = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1 1\">"
+            + String(repeating: "<rect width=\"1\" height=\"1\"/>", count: 6000) + "</svg>"
+        let image = "<image id=\"icon\" width=\"10\" height=\"10\" href=\"\(dataURI(dense))\"/>"
+        XCTAssertNoThrow(try SVGArtwork.sanitizedXML(wrap("<defs>\(image)</defs><use href=\"#icon\"/>")))
+        XCTAssertThrowsError(try SVGArtwork.sanitizedXML(wrap("<defs>\(image)</defs><use href=\"#icon\"/><use href=\"#icon\"/>"))) {
+            guard case WorkspaceError.tooLarge = $0 else { return XCTFail("Expected shared expanded node budget: \($0)") }
+        }
+        let tiny = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1 1\"><g><g><rect width=\"1\" height=\"1\"/></g></g></svg>"
+        let deepImage = "<image width=\"10\" height=\"10\" href=\"\(dataURI(tiny))\"/>"
+        let deep = String(repeating: "<g>", count: 46) + deepImage + String(repeating: "</g>", count: 46)
+        XCTAssertThrowsError(try SVGArtwork.sanitizedXML(wrap(deep))) {
+            guard case WorkspaceError.tooLarge = $0 else { return XCTFail("Expected shared depth budget: \($0)") }
+        }
+        let dtd = "<!DOCTYPE svg [<!ENTITY ext SYSTEM 'file:///tmp/not-authorized'>]><svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1 1\"><text>&ext;</text></svg>"
+        let invalid = try SVGArtwork.sanitizedXML(wrap("<image width=\"10\" height=\"10\" href=\"\(dataURI(dtd))\"/>"))
+        XCTAssertTrue(invalid.omitted.contains("image"))
+        XCTAssertFalse(invalid.xml.contains("data:image/svg+xml"))
+    }
+
+    func testRealGitHubBadgeSVGsRenderTextAndGeometry() async throws {
+        guard let root = ProcessInfo.processInfo.environment["BAILEY_PREVIEW_ACCEPTANCE_ROOT"] else {
+            throw XCTSkip("Requires the real GitHub README acceptance workspace")
+        }
+        let assets = URL(fileURLWithPath: root).appending(path: "工作区综合验收/项目/GitHub README/徽章与统计卡/assets")
+        let names = ["swift", "rust", "ci", "coverage", "license", "release", "downloads", "stars", "platform", "status"]
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = false
+        let reference = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 100), configuration: configuration)
+        reference.loadHTMLString("""
+            <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:">
+            <title>GitHub badge reference</title>
+            """, baseURL: nil)
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            reference.title == "GitHub badge reference" && !reference.isLoading
+        }, object: nil)
+        await fulfillment(of: [ready], timeout: 8)
+        for name in names {
+            let file = assets.appending(path: name + ".svg")
+            let bytes = try Data(contentsOf: file)
+            let picture = try MarkdownPicture.decode(bytes)
+            let size = try XCTUnwrap(picture.pointSize, name)
+            let raster = try sRGBBitmap(picture.poster)
+            let result = try await reference.callAsyncJavaScript("""
+                const img = new Image();
+                img.src = 'data:image/svg+xml;base64,' + encoded;
+                await img.decode();
+                const c = document.createElement('canvas');
+                c.width = Math.ceil(width * 2); c.height = Math.ceil(height * 2);
+                c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+                return c.toDataURL('image/png').split(',')[1];
+                """, arguments: ["encoded": bytes.base64EncodedString(), "width": size.width, "height": size.height],
+                in: nil, contentWorld: .defaultClient)
+            let expected = try XCTUnwrap(Data(base64Encoded: XCTUnwrap(result as? String)), name)
+            let ref = try sRGBBitmap(expected)
+            XCTAssertEqual(raster.pixelsWide, ref.pixelsWide, name)
+            XCTAssertEqual(raster.pixelsHigh, ref.pixelsHigh, name)
+            // Compare shape, gradient, logo, and glyph pixels. A one-point
+            // neighbourhood allows normal native/browser text antialiasing.
+            var mismatches = 0, total = 0, expectedInk = 0, actualInk = 0
+            for y in 2..<(ref.pixelsHigh - 2) {
+                for x in 2..<(ref.pixelsWide - 2) {
+                    let wanted = try XCTUnwrap(ref.colorAt(x: x, y: y))
+                    let actual = try XCTUnwrap(raster.colorAt(x: x, y: y))
+                    if y > 5 && y < ref.pixelsHigh - 5 && name != "stars" {
+                        func ink(_ c: NSColor) -> Bool {
+                            c.alphaComponent > 0.9 && min(c.redComponent, c.greenComponent, c.blueComponent) > 0.86
+                        }
+                        if ink(wanted) { expectedInk += 1 }
+                        if ink(actual) { actualInk += 1 }
+                    }
+                    total += 1
+                    var found = false
+                    for dy in -2...2 {
+                        for dx in -2...2 {
+                            guard let c = raster.colorAt(x: x + dx, y: y + dy) else { continue }
+                            if max(abs(c.redComponent - wanted.redComponent), abs(c.greenComponent - wanted.greenComponent),
+                                   abs(c.blueComponent - wanted.blueComponent), abs(c.alphaComponent - wanted.alphaComponent)) < 0.20 {
+                                found = true
+                                break
+                            }
+                        }
+                        if found { break }
+                    }
+                    if !found { mismatches += 1 }
+                }
+            }
+            let ratio = Double(mismatches) / Double(total)
+            print("GITHUB_BADGE \(name) size=\(size) mismatch=\(ratio) brightGlyphPixels=\(actualInk)/\(expectedInk)")
+            if ratio >= 0.03 || (expectedInk > 40 && actualInk < expectedInk / 2) {
+                for (label, image) in [("reference", expected),
+                    ("native", try XCTUnwrap(NSBitmapImageRep(cgImage: picture.poster).representation(using: .png, properties: [:])))] {
+                    let attachment = XCTAttachment(data: image, uniformTypeIdentifier: "public.png")
+                    attachment.name = "\(name)-\(label)"
+                    attachment.lifetime = .keepAlways
+                    add(attachment)
+                }
+            }
+            XCTAssertLessThan(ratio, 0.03, "\(name): the actual native badge must preserve geometry and glyphs")
+            if expectedInk > 40 {
+                XCTAssertGreaterThanOrEqual(actualInk, expectedInk / 2, "\(name): white text/logo must not disappear")
+            }
+            XCTAssertEqual(try Data(contentsOf: file), bytes)
         }
     }
 

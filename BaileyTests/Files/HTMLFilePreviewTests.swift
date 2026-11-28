@@ -899,6 +899,20 @@ final class HTMLFilePreviewTests: XCTestCase {
         }
         XCTAssertTrue(pixels.contains { $0.alphaComponent > 0.9 && $0.blueComponent > $0.redComponent + 0.15 },
                       "A successful HTTPS response must produce the real blue badge, not only a decoded header")
+        let logoURL = try XCTUnwrap(URL(string: "https://img.shields.io/badge/Swift-6.0-F05138?logo=swift&logoColor=white"))
+        let logo = try await resource.picture(logoURL)
+        let logoVector = try await logo.vectorArtwork()
+        XCTAssertFalse(logoVector.omitted.contains("image"), "The downloaded SVG brand icon must remain vector artwork")
+        let logoBitmap = NSBitmapImageRep(cgImage: logo.poster)
+        let scale = CGFloat(logoBitmap.pixelsHigh) / logoVector.image.size.height
+        let visibleLogo = (Int(5 * scale)..<Int(19 * scale)).flatMap { x in
+            (Int(3 * scale)..<Int(17 * scale)).compactMap { y in
+                logoBitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)
+            }
+        }
+        XCTAssertGreaterThan(visibleLogo.filter {
+            $0.alphaComponent > 0.9 && min($0.redComponent, $0.greenComponent, $0.blueComponent) > 0.85
+        }.count, 40, "A live Shields.io response must retain the actual white Swift brand icon")
         print("MARKDOWN_PUBLIC_HTTPS png=\(png.poster.width)x\(png.poster.height) badge=\(badge.poster.width)x\(badge.poster.height)")
     }
 
