@@ -34,8 +34,9 @@ nonisolated struct NativeMedia: Sendable {
         return source.hasSameData(as: media.source)
     }
 
-    @concurrent static func open(_ path: String, reusing current: Self? = nil) async throws -> Self {
-        let source = try LocalWorkspaceBackend.readableFile(at: path, includingDataGeneration: true)
+    @concurrent static func open(_ path: String, reusing current: Self? = nil,
+                                 confinedTo directory: String? = nil) async throws -> Self {
+        let source = try LocalWorkspaceBackend.readableFile(at: path, includingDataGeneration: true, confinedTo: directory)
         let url = URL(fileURLWithPath: source.path)
         if let current, source.hasSameData(as: current.source) { return current }
         let asset = AVURLAsset(url: url, options: [
@@ -64,7 +65,7 @@ nonisolated struct NativeMedia: Sendable {
                     throw Failure.unsupported
                 }
                 try Task.checkCancellation()
-                let accepted = try LocalWorkspaceBackend.readableFile(at: path, includingDataGeneration: true)
+                let accepted = try LocalWorkspaceBackend.readableFile(at: path, includingDataGeneration: true, confinedTo: directory)
                 guard accepted.hasSameData(as: source) else {
                     throw WorkspaceError.changedExternally
                 }

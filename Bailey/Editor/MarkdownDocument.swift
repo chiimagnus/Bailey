@@ -27,6 +27,7 @@ nonisolated struct MarkdownDocument: Sendable {
     let warning: String?
     let blocks: [Block]
     let sourceIndex: MarkdownBlockIndex
+    let sourceLinks: MarkdownSourceLinkIndex
 
     /// One immutable index of actual fragment destinations and disclosure ancestry.
     struct AnchorTarget: Sendable {
@@ -50,6 +51,11 @@ nonisolated struct MarkdownDocument: Sendable {
         anchors[Data(name.utf8)]
     }
 
+    func sourceOffset(forFragment fragment: String) -> Int? {
+        guard let anchor = anchorTarget(fragment) else { return nil }
+        return anchor.source?.location ?? blocks[anchor.blockIndex].sourceRange?.location
+    }
+
     private init(properties: [Property], warning: String?, blocks input: [Block],
                  footnoteNames: [Int: MarkdownFootnoteName]) {
         var blocks = input
@@ -62,6 +68,12 @@ nonisolated struct MarkdownDocument: Sendable {
         var disclosures: [AnchorTarget.Disclosure] = []
         var footnoteTargets: [(MarkdownFootnoteAnchor, AnchorTarget)] = []
         var blockIndex = 0
+        var sourceLinks: [MarkdownSourceLink] = []
+        var sourceCitations: [(MarkdownFootnoteAnchor, NSRange)] = []
+        func record(_ destination: URL?, source: NSRange?) {
+            guard let source, source.length > 0 else { return }
+            sourceLinks.append(.init(range: source, action: destination.map(MarkdownNavigation.sourceURL)))
+        }
 
         func register(_ name: String, source: NSRange?) {
             let key = Data(name.utf8)
@@ -110,8 +122,18 @@ nonisolated struct MarkdownDocument: Sendable {
                             source: source, root: false)
                     visitHTML(children)
                 case .paragraph(let children), .preformatted(let children), .quote(let children),
-                     .definition(let children, _), .format(let children, _), .link(_, let children, _):
+                     .definition(let children, _), .format(let children, _):
                     visitHTML(children)
+                case .link(let url, let children, let source):
+                    record(url, source: source)
+                    visitHTML(children)
+                case .image(let image):
+                    record(image.fallback, source: image.source)
+                    for candidate in image.candidates { record(candidate.url, source: candidate.source) }
+                case .media(let candidates, _, let source):
+                    record(candidates.first, source: source)
+                case .svg(_, _, let source):
+                    record(nil, source: source)
                 case .table(let caption, let rows):
                     visitHTML(caption)
                     for row in rows {
@@ -129,11 +151,19 @@ nonisolated struct MarkdownDocument: Sendable {
             for node in nodes {
                 switch node {
                 case .strong(let children), .emphasis(let children), .strike(let children),
-                     .format(_, let children), .link(_, let children, _):
+                     .format(_, let children):
                     visitInline(children)
+                case .link(let destination, let children, let source):
+                    record(MarkdownNavigation.documentURL(destination), source: source)
+                    visitInline(children)
+                case .image(let destination, _, let source):
+                    record(MarkdownNavigation.documentURL(destination), source: source)
+                case .math(_, _, let source):
+                    record(nil, source: source)
                 case .html(let children): visitHTML(children)
                 case .footnote(let link, let source):
                     if let id = link.referenceAnchor, let source {
+                        sourceCitations.append((link.target, source))
                         footnoteTargets.append((id, .init(blockIndex: blockIndex, source: source,
                                                          disclosures: disclosures)))
                     }
@@ -150,6 +180,8 @@ nonisolated struct MarkdownDocument: Sendable {
                 visitInline(children)
             case .paragraph(let children):
                 visitInline(children)
+            case .image(let destination, _, let source):
+                record(MarkdownNavigation.documentURL(destination), source: source)
             case .quote(let blocks), .alert(_, let blocks):
                 for block in blocks { visitBlock(block) }
             case .list(_, _, let items):
@@ -158,6 +190,7 @@ nonisolated struct MarkdownDocument: Sendable {
                 for cell in head { visitInline(cell) }
                 for row in rows { for cell in row { visitInline(cell) } }
             case .html(let children): visitHTML(children)
+            case .mathBlock(_, let source): record(nil, source: source)
             default: break
             }
         }
@@ -191,6 +224,12 @@ nonisolated struct MarkdownDocument: Sendable {
             fragments[id] = name
             if case .definition = id { blocks[target.blockIndex].anchor = name }
         }
+        for (target, source) in sourceCitations {
+            var components = URLComponents()
+            components.fragment = fragments[target]
+            record(components.url, source: source)
+        }
+        self.sourceLinks = MarkdownSourceLinkIndex(sourceLinks)
         self.footnoteFragments = fragments
         self.properties = properties
         self.warning = warning
@@ -633,13 +672,13 @@ nonisolated struct MarkdownDocument: Sendable {
             ), source: markupRange(heading))
         }
         if let paragraph = node as? Markdown.Paragraph {
-            if let latex = math.display(paragraph) { return .mathBlock(latex) }
+            if let latex = math.display(paragraph) { return .mathBlock(latex, source: markupRange(paragraph)) }
             let inline = projectInline(
                 paragraph.children, projectText: projectText, projectCode: projectCode,
                 markupRange: markupRange, originalSource: originalSource, literalSource: literalSource
             )
-            if inline.count == 1, case let .math(latex, display: true, source: _) = inline[0] {
-                return .mathBlock(latex)
+            if inline.count == 1, case let .math(latex, display: true, source: source) = inline[0] {
+                return .mathBlock(latex, source: source)
             }
             if inline.count == 1, case let .image(source, alt, range) = inline[0] {
                 return .image(source, alt, source: range)
@@ -701,7 +740,7 @@ nonisolated struct MarkdownDocument: Sendable {
         if let code = node as? Markdown.CodeBlock {
             switch code.language?.lowercased() {
             case "mermaid": return .mermaid(source: code.code, line: markupLine(code))
-            case "math": return .mathBlock(code.code.trimmingCharacters(in: .whitespacesAndNewlines))
+            case "math": return .mathBlock(code.code.trimmingCharacters(in: .whitespacesAndNewlines), source: markupRange(code))
             default: return projectBlockCode(code)
             }
         }
@@ -771,7 +810,7 @@ nonisolated struct MarkdownDocument: Sendable {
                 let children = projectInline(link.children, projectText: projectText,
                                              projectCode: projectCode, markupRange: markupRange,
                                              originalSource: originalSource, literalSource: literalSource)
-                guard let destination = link.destination, let url = URL(string: destination),
+                guard let destination = link.destination, let url = MarkdownNavigation.documentURL(destination),
                       MarkdownInline.isNavigable(url) else { return children }
                 return [.link(destination, children, source: range)]
             }
@@ -1523,7 +1562,7 @@ nonisolated indirect enum MarkdownNativeBlock: Sendable, Equatable {
     case table(head: [[MarkdownInline]], rows: [[[MarkdownInline]]], alignments: [MarkdownColumnAlignment])
     case code(String, language: String?, sourceRuns: [MarkdownSourceRun])
     case mermaid(source: String, line: Int)
-    case mathBlock(String)
+    case mathBlock(String, source: NSRange?)
     case html([MarkdownHTML])
     case rawHTML(String)
     case rule

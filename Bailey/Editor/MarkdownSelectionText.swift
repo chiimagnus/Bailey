@@ -211,7 +211,7 @@ nonisolated enum MarkdownSelectionText {
             return [Piece(text: text, source: nil)]
         case .mermaid:
             return [Piece(text: "Mermaid diagram", source: nil)]
-        case .mathBlock(let latex):
+        case .mathBlock(let latex, _):
             return [Piece(text: latex, source: nil)]
         case .html(let nodes):
             return visible(nodes, grouped: true, details: details)

@@ -394,13 +394,19 @@ struct DockTabGroupView: View {
             && !manager.isCommandPaletteVisible && !manager.isSSHFolderPickerVisible
     }
 
-    private var canFocusGroup: () -> Bool {
-        { [weak manager, weak project, groupID = group.id] in
+    private var canFocusProject: () -> Bool {
+        { [weak manager, weak project] in
             guard let manager, let project else { return false }
-            return manager.selectedProject === project && project.dock.activeGroupID == groupID
+            return manager.selectedProject === project
                 && manager.attachedWindow?.isKeyWindow == true && NSApp.isActive
                 && !manager.isCommandPaletteVisible && !manager.isSSHFolderPickerVisible
                 && manager.attachedWindow?.attachedSheet == nil
+        }
+    }
+
+    private var canFocusGroup: () -> Bool {
+        { [weak project, groupID = group.id, canFocusProject] in
+            canFocusProject() && project?.dock.activeGroupID == groupID
         }
     }
 
@@ -894,7 +900,7 @@ struct DockTabGroupView: View {
                     rendersOnlyPreview: active == .filePreview(id),
                     onMarkdownLink: { file, url in
                         await project.openMarkdownLink(url, from: file, origin: origin, in: group.id,
-                                                       isCurrent: canFocusGroup)
+                                                       isCurrent: canFocusProject)
                     },
                     onRevealFileSource: {
                         guard manager.selectedProject === project,

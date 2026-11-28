@@ -66,6 +66,71 @@ final class SwiftMarkdownNativeTests: XCTestCase {
                        ["[same](one.md)", "<a href=\"two.md\">", "[same][ref]"])
     }
 
+    func testSourceNavigationIndexUsesResolvedASTAndExactOriginalTokens() async throws {
+        let source = "前🧪 [same](one.md) [same][ref] [ref][] [ref] [![image](图.png)](outer.md) <a href=\"two.md\">label</a> https://example.org/word $a.b$\n\n[ref]: three.md"
+        let document = try await MarkdownDocument.parse(source)
+        let text = source as NSString
+        let cases: [(String, String)] = [
+            ("[same](one.md)", "one.md"), ("[same][ref]", "three.md"),
+            ("[ref][]", "three.md"), ("![image](图.png)", "%E5%9B%BE.png"),
+            ("outer.md", "outer.md"), ("href=\"two.md\"", "two.md"),
+            ("https://example.org/word", "https://example.org/word")
+        ]
+        for (token, destination) in cases {
+            let range = text.range(of: token)
+            let match = try XCTUnwrap(document.sourceLinks.link(at: range.location + range.length / 2), token)
+            XCTAssertEqual(match.action?.url?.absoluteString, destination, token)
+            XCTAssertTrue(NSIntersectionRange(match.range, range).length > 0, token)
+        }
+        let math = text.range(of: "$a.b$")
+        XCTAssertNotNil(document.sourceLinks.link(at: math.location + 2))
+        XCTAssertNil(document.sourceLinks.link(at: math.location + 2)?.action)
+        XCTAssertNil(document.sourceLinks.link(at: text.range(of: "前").location))
+    }
+
+    func testNestedDisplayMathDoesNotBecomeSourceFileNavigation() async throws {
+        let source = "> $$file.txt$$\n\n- Math\n\n  ```math\n  other.txt\n  ```"
+        let document = try await MarkdownDocument.parse(source)
+        for token in ["file.txt", "other.txt"] {
+            let offset = (source as NSString).range(of: token).location
+            let match = try XCTUnwrap(document.sourceLinks.link(at: offset), token)
+            XCTAssertNil(match.action, token)
+        }
+    }
+
+    func testMarkdownNumericFileLocationIsNotAnArbitraryURIScheme() async throws {
+        for source in ["[Guide](Guide.md:2:3)", "[Guide][ref]\n\n[ref]: <Guide.md:2:3>",
+                       "<p><a href='Guide.md:2:3'>Guide</a></p>"] {
+            let document = try await MarkdownDocument.parse(source)
+            let range = (source as NSString).range(of: "Guide")
+            let hit = try XCTUnwrap(document.sourceLinks.link(at: range.location), source)
+            let url = try XCTUnwrap(hit.action?.url, source)
+            XCTAssertNil(url.scheme, source)
+            XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.path, "./Guide.md:2:3")
+        }
+    }
+
+    func testSourcePathCandidatesPreserveLiteralNamesAndValidateUTF16Positions() throws {
+        let text = "普通词 \"中文 #100%23?.txt\" ./Guide.md:12:3 (a(b).txt) `some file.md`" as NSString
+        let cases = ["中文 #100%23?.txt", "./Guide.md:12:3", "a(b).txt", "some file.md"]
+        for name in cases {
+            let range = text.range(of: name)
+            let match = try XCTUnwrap(MarkdownSourceLink.literal(at: range.location + range.length / 2, in: text), name)
+            XCTAssertEqual(match.action, .sourcePath(name))
+            XCTAssertEqual(match.range, range)
+        }
+        XCTAssertNil(MarkdownSourceLink.literal(at: 1, in: text))
+        let input = "a\r\n🧪bc\r\n" as NSString
+        XCTAssertEqual(MarkdownFileLocation(line: 2, column: 3).offset(in: input), 5)
+        XCTAssertNil(MarkdownFileLocation(line: 2, column: 2).offset(in: input))
+        XCTAssertNil(MarkdownFileLocation(line: 0, column: 1).offset(in: input))
+        XCTAssertNil(MarkdownFileLocation(line: 2, column: 6).offset(in: input))
+        XCTAssertEqual(MarkdownFileLocation(line: 3, column: 1).offset(in: input), input.length)
+        for invalid in ["a.txt:0", "a.txt:-1:2", "a.txt:1:0", "a.txt:9999999999999999999999"] {
+            XCTAssertNil(MarkdownFileLocation.split(invalid), invalid)
+        }
+    }
+
     func testGFMAutolinkSpecificationExamplesRetainExactSourceRanges() async throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
@@ -160,7 +225,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
               case .list(_, _, let items) = document.blocks.dropFirst(2).first?.content,
               case .paragraph(let list) = items.first?.blocks.first,
               case .table(_, let rows, _) = document.blocks.dropFirst(3).first?.content,
-              case .mathBlock(let formula) = document.blocks.last?.content else {
+              case .mathBlock(let formula, _) = document.blocks.last?.content else {
             return XCTFail("Autolinking changed the Markdown structure: \(document.blocks)")
         }
         XCTAssertEqual(nativeLinks(title).map(\.0), ["http://www.example.com"])
@@ -834,11 +899,11 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         XCTAssertEqual(expressions, ["E=mc^2", "a+b"])
         XCTAssertTrue(String(MarkdownNativeText.attributed(inline).characters).contains("$5"),
                       "Escaped currency must not turn into a math expression")
-        guard case let .mathBlock(first) = document.blocks[1].content else {
+        guard case let .mathBlock(first, _) = document.blocks[1].content else {
             return XCTFail("Expected same-line display math block: \(document.blocks[1].content)")
         }
         XCTAssertTrue(first.contains("\\frac"))
-        guard case let .mathBlock(second) = document.blocks[2].content else {
+        guard case let .mathBlock(second, _) = document.blocks[2].content else {
             return XCTFail("Expected multiline display math block: \(document.blocks[2].content)")
         }
         XCTAssertTrue(second.contains("\\sum"))
@@ -1079,7 +1144,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         guard case .quote(let children) = quote.content,
               case .mermaid(_, let nestedLine) = children.first else { return XCTFail("Missing nested Mermaid") }
         XCTAssertEqual(nestedLine, 13)
-        guard case .mathBlock(let latex) = doc.blocks.first(where: {
+        guard case .mathBlock(let latex, _) = doc.blocks.first(where: {
             if case .mathBlock = $0.content { return true }; return false
         })?.content else { return XCTFail("GitHub math fence must use the existing formula renderer") }
         XCTAssertEqual(latex.trimmingCharacters(in: .whitespacesAndNewlines), "x^2+y^2")

@@ -3,6 +3,150 @@ import XCTest
 
 @MainActor
 final class MarkdownScrollPrecisionUITests: XCTestCase {
+    func testSourceCommandClickResolvesReferenceDefinitionAndExactDestinationCaret() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let source = "[guide]: <Guide.md:2:3>\n\nRead [guide].\n"
+        let guide = "first\n🧪second\nlast\n"
+        let index = try fixture.file("SourceNavigation.md", text: source)
+        let destination = try fixture.file("Guide.md", text: guide)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(index, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        let editor = window.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 15))
+        XCTAssertEqual(editor.value as? String, source)
+        editor.click()
+        app.typeKey(.upArrow, modifierFlags: .command)
+        let start = editor.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+            .withOffset(CGVector(dx: 20, dy: 7))
+        let end = start.withOffset(CGVector(dx: 32, dy: 0))
+        start.click()
+        XCTAssertFalse(WorkspaceUITestSupport.fileTab(destination, in: window).exists)
+        XCUIElement.perform(withKeyModifiers: .command) {
+            start.click(forDuration: 0.1, thenDragTo: end)
+        }
+        XCTAssertFalse(WorkspaceUITestSupport.fileTab(destination, in: window).exists,
+                       "Command-drag must remain an editing gesture")
+        XCUIElement.perform(withKeyModifiers: .command) { start.click() }
+        guard WorkspaceUITestSupport.fileTab(destination, in: window).waitForExistence(timeout: 10) else {
+            return XCTFail("Command-click on a real reference-definition glyph must open its actual target")
+        }
+        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            editor.value as? String == guide
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 10), .completed)
+        app.typeKey("X", modifierFlags: [])
+        XCTAssertEqual(editor.value as? String, "first\n🧪Xsecond\nlast\n",
+                       "Native destination focus and UTF-16 line/column position must both be correct")
+        app.typeKey("z", modifierFlags: .command)
+        XCTAssertEqual(editor.value as? String, guide)
+        XCTAssertEqual(try Data(contentsOf: index), Data(source.utf8))
+        XCTAssertEqual(try Data(contentsOf: destination), Data(guide.utf8))
+    }
+
+    func testSourceContextMenuOpensLiteralFilePath() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let source = "Guide.txt:2:3\n"
+        let guide = "first\n🧪second\nlast\n"
+        let index = try fixture.file("ContextNavigation.md", text: source)
+        let destination = try fixture.file("Guide.txt", text: guide)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(index, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        let editor = window.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 15))
+        let point = editor.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+            .withOffset(CGVector(dx: 20, dy: 7))
+        point.rightClick()
+        let open = app.menuItems["Open Link or File"].firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        open.click()
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(destination, in: window).waitForExistence(timeout: 10))
+        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            editor.value as? String == guide
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 10), .completed)
+        app.typeKey("X", modifierFlags: [])
+        XCTAssertEqual(editor.value as? String, "first\n🧪Xsecond\nlast\n")
+        app.typeKey("z", modifierFlags: .command)
+        XCTAssertEqual(editor.value as? String, guide)
+        XCTAssertEqual(try Data(contentsOf: index), Data(source.utf8))
+        XCTAssertEqual(try Data(contentsOf: destination), Data(guide.utf8))
+    }
+
+    func testReaderLinkTransfersToNativeTextAtExactLocation() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let source = "[Open exact location](Guide.txt:2:3)\n"
+        let guide = "first\n🧪second\nlast\n"
+        let index = try fixture.file("ReaderNavigation.md", text: source)
+        let destination = try fixture.file("Guide.txt", text: guide)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(index, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        let editor = window.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 15))
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
+        let link = preview.links["Open exact location"]
+        XCTAssertTrue(link.waitForExistence(timeout: 15))
+        link.click()
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(destination, in: window).waitForExistence(timeout: 10))
+        let loaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            editor.value as? String == guide
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 10), .completed)
+        app.typeKey("X", modifierFlags: [])
+        XCTAssertEqual(editor.value as? String, "first\n🧪Xsecond\nlast\n")
+        app.typeKey("z", modifierFlags: .command)
+        XCTAssertEqual(editor.value as? String, guide)
+        XCTAssertEqual(try Data(contentsOf: index), Data(source.utf8))
+        XCTAssertEqual(try Data(contentsOf: destination), Data(guide.utf8))
+    }
+
+    func testSourceCommandClickSameDocumentAnchorKeepsNativeEditor() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let source = "[Jump](#target-heading)\n\n# Intro\n\n"
+            + String(repeating: "Body with text.\n", count: 80)
+            + "\n## Target heading\n"
+        let file = try fixture.file("SourceAnchor.md", text: source)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        let editor = window.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 15))
+        editor.click()
+        app.typeKey(.upArrow, modifierFlags: .command)
+        let point = editor.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+            .withOffset(CGVector(dx: 20, dy: 7))
+        XCUIElement.perform(withKeyModifiers: .command) { point.click() }
+        let scroll = window.scrollViews.containing(.textView, identifier: nil).firstMatch
+        let reached = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            scroll.scrollBars.allElementsBoundByIndex.contains { bar in
+                bar.frame.height > bar.frame.width
+                    && (Double(String(describing: bar.value ?? "")) ?? 0) > 0.5
+            }
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [reached], timeout: 10), .completed)
+        XCTAssertFalse(WorkspaceUITestSupport.element("bailey.markdown.preview", in: app).exists)
+        app.typeKey("X", modifierFlags: [])
+        XCTAssertEqual(editor.value as? String, source.replacingOccurrences(of: "## Target heading", with: "X## Target heading"))
+        app.typeKey("z", modifierFlags: .command)
+        XCTAssertEqual(editor.value as? String, source)
+        XCTAssertEqual(try Data(contentsOf: file), Data(source.utf8))
+    }
+
     func testScrolledReaderDragShiftSelectionAndDoubleClickUseVisibleGlyphs() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let body = (0..<45).map { index in

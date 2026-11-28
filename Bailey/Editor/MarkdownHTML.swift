@@ -630,6 +630,6 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             withAllowedCharacters: .urlFragmentAllowed.union(CharacterSet(charactersIn: "%#[]"))
         )
         guard let encoded, !encoded.isEmpty else { return nil }
-        return URL(string: encoded)
+        return MarkdownNavigation.documentURL(encoded)
     }
 }

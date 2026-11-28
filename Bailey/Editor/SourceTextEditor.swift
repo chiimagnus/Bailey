@@ -1,5 +1,7 @@
 import AppKit
 import SwiftUI
+import SwiftTreeSitter
+import TreeSitterClient
 
 /// Scroll offset and cursor position of a file tab's editor, kept on the
 /// `FileTab` so it survives tab switches, and in the session snapshot so it
@@ -47,6 +49,7 @@ struct SourceTextEditor: NSViewRepresentable {
     var isFocused: Bool = true
     var canFocus: () -> Bool = { true }
     var onFocused: () -> Void = {}
+    var onMarkdownNavigation: ((MarkdownNavigation) async -> Bool)? = nil
 
     private var onResignFirstResponder: () -> Void {
         { [weak file] in
@@ -74,6 +77,7 @@ struct SourceTextEditor: NSViewRepresentable {
         if let textView {
             textView.onBecomeFirstResponder = onFocused
             textView.onResignFirstResponder = onResignFirstResponder
+            context.coordinator.bindNavigation(file.canPreviewMarkdown ? onMarkdownNavigation : nil, to: textView)
             apply(to: textView, scrollView: scrollView)
         }
         context.coordinator.wasFocused = isFocused
@@ -192,6 +196,10 @@ struct SourceTextEditor: NSViewRepresentable {
         guard let textView = scrollView.documentView as? NativeCodeTextView else { return }
         (textView as? FocusReportingTextView)?.onBecomeFirstResponder = onFocused
         (textView as? FocusReportingTextView)?.onResignFirstResponder = onResignFirstResponder
+        if let editor = textView as? FocusReportingTextView {
+            context.coordinator.bindNavigation(file.canPreviewMarkdown ? onMarkdownNavigation : nil, to: editor)
+            if !isFocused { context.coordinator.clearNavigationHover() }
+        }
         apply(to: textView, scrollView: scrollView)
         // Take focus on the unfocused→focused edge (keyboard navigation moving
         // focus here), never on every render.
@@ -204,6 +212,7 @@ struct SourceTextEditor: NSViewRepresentable {
             }
         }
         context.coordinator.wasFocused = isFocused
+        context.coordinator.consumePendingMarkdownSource()
     }
 
     static func dismantleNSView(_ container: NSView, coordinator: Coordinator) {
@@ -211,6 +220,7 @@ struct SourceTextEditor: NSViewRepresentable {
               container.scrollView.superview === container else { return }
         (container.scrollView.documentView as? FocusReportingTextView)?.onBecomeFirstResponder = nil
         (container.scrollView.documentView as? FocusReportingTextView)?.onResignFirstResponder = nil
+        coordinator.unbindNavigation()
         container.scrollView.removeFromSuperview()
         if coordinator.file?.editorView === container.scrollView {
             coordinator.file?.textFind.detach(from: container.scrollView.documentView as? NativeCodeTextView)
@@ -273,6 +283,155 @@ struct SourceTextEditor: NSViewRepresentable {
         private(set) var scrollView: NSScrollView?
         private weak var textView: NativeCodeTextView?
         private var scrollObserver: (any NSObjectProtocol)?
+        private var navigate: ((MarkdownNavigation) async -> Bool)?
+        private let hoverConsumer = UUID()
+        private var hoverRetained = false
+        private var hoverIntent: (offset: Int, request: String)?
+        private var hoverTask: Task<Void, Never>?
+        private var sourceAction: Task<Void, Never>?
+
+        func bindNavigation(_ action: ((MarkdownNavigation) async -> Bool)?, to editor: FocusReportingTextView) {
+            navigate = action
+            if action == nil { invalidateSourceNavigation() }
+            editor.navigationCoordinator = action == nil ? nil : self
+        }
+
+        func unbindNavigation() {
+            invalidateSourceNavigation()
+            (textView as? FocusReportingTextView)?.navigationCoordinator = nil
+            navigate = nil
+        }
+
+        func invalidateSourceNavigation() {
+            clearNavigationHover()
+            sourceAction?.cancel()
+            sourceAction = nil
+        }
+
+        func clearNavigationHover() {
+            hoverIntent = nil
+            hoverTask?.cancel()
+            hoverTask = nil
+            (textView as? FocusReportingTextView)?.navigationHover = nil
+            if hoverRetained {
+                hoverRetained = false
+                file?.releaseMarkdown(hoverConsumer)
+            }
+        }
+
+        private func currentEditor(request: String) -> FocusReportingTextView? {
+            guard let file, file.editorCoordinator === self,
+                  file.textPreviewRequestID == request, file.canPreviewMarkdown,
+                  let editor = textView as? FocusReportingTextView, editor.window?.isKeyWindow == true,
+                  !editor.isHiddenOrHasHiddenAncestor, editor.navigationCoordinator === self,
+                  let container = scrollView?.superview as? SourceEditorContainer,
+                  container.canFocus(), editor.textStorage === file.nativeTextStorage else { return nil }
+            return editor
+        }
+
+        /// The rendered AST is authoritative. The already-mounted syntax
+        /// parser also exposes reference definitions, which swift-markdown
+        /// deliberately omits from its document AST.
+        private func candidate(at offset: Int, request: String) async -> MarkdownSourceLink? {
+            guard let file, let editor = currentEditor(request: request),
+                  let snapshot = file.currentMarkdownSnapshot else { return nil }
+            if let semantic = snapshot.document.sourceLinks.link(at: offset) { return semantic }
+            if let syntax = editor.syntaxCoordinator,
+               let tree = try? await syntax.tsClient.currentTree() {
+                guard !Task.isCancelled, currentEditor(request: request) === editor,
+                      file.currentMarkdownSnapshot === snapshot,
+                      editor.syntaxCoordinator === syntax else { return nil }
+                let string = file.nativeTextStorage.mutableString
+                guard offset >= 0, offset < string.length else { return nil }
+                var node = tree.rootNode?.descendant(in: NSRange(location: offset, length: 1).byteRange)
+                while let ancestor = node {
+                    if ancestor.nodeType == "link_reference_definition" {
+                        let range = ancestor.range
+                        guard NSMaxRange(range) <= string.length,
+                              !string.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("[^")
+                        else { break }
+                        for index in 0..<ancestor.namedChildCount {
+                            guard let child = ancestor.namedChild(at: index),
+                                  child.nodeType == "link_destination",
+                                  NSMaxRange(child.range) <= string.length else { continue }
+                            var destination = string.substring(with: child.range)
+                            if destination.hasPrefix("<"), destination.hasSuffix(">") {
+                                destination = String(destination.dropFirst().dropLast())
+                            }
+                            let normalized = MarkdownSourceRewrite.normalizingInlineText(destination).source
+                            let url = MarkdownNavigation.documentURL(normalized)
+                            return .init(range: range, action: url.flatMap {
+                                MarkdownInline.isNavigable($0) ? .sourceURL($0) : nil
+                            })
+                        }
+                        return nil
+                    }
+                    node = ancestor.parent
+                }
+            }
+            guard !Task.isCancelled, currentEditor(request: request) === editor else { return nil }
+            return MarkdownSourceLink.literal(at: offset, in: file.nativeTextStorage.mutableString)
+        }
+
+        func updateNavigationHover(at offset: Int) {
+            guard let file, navigate != nil, let editor = currentEditor(request: file.textPreviewRequestID),
+                  !editor.hasMarkedText() else { clearNavigationHover(); return }
+            let request = file.textPreviewRequestID
+            if hoverIntent?.request == request,
+               let current = editor.navigationHover, NSLocationInRange(offset, current.range) { return }
+            if hoverIntent?.request == request, hoverIntent?.offset == offset { return }
+            hoverIntent = (offset, request)
+            editor.navigationHover = nil
+            if !hoverRetained {
+                hoverRetained = true
+                file.retainMarkdown(hoverConsumer)
+            }
+            // Coalesce pointer movement during the shared parse/tree request.
+            guard hoverTask == nil else { return }
+            hoverTask = Task { [weak self, weak file] in
+                guard let file else { return }
+                while !Task.isCancelled, let self, let intent = self.hoverIntent {
+                    await file.refreshMarkdown(for: self.hoverConsumer)?.value
+                    guard !Task.isCancelled else { return }
+                    let result = await self.candidate(at: intent.offset, request: intent.request)
+                    guard !Task.isCancelled else { return }
+                    if self.hoverIntent?.offset == intent.offset, self.hoverIntent?.request == intent.request {
+                        self.currentEditor(request: intent.request)?.navigationHover = result?.action == nil ? nil : result
+                        self.hoverTask = nil
+                        return
+                    }
+                }
+            }
+        }
+
+        var navigationRequest: String? { file?.textPreviewRequestID }
+
+        func activateNavigation(at offset: Int, request expectedRequest: String? = nil) {
+            guard let file, expectedRequest == nil || expectedRequest == file.textPreviewRequestID,
+                  let navigate, let editor = currentEditor(request: file.textPreviewRequestID),
+                  !editor.hasMarkedText() else { return }
+            sourceAction?.cancel()
+            file.markdownNavigationFailed = false
+            let request = file.textPreviewRequestID
+            let consumer = UUID()
+            let task = file.retainMarkdown(consumer)
+            sourceAction = Task { [weak self, weak file] in
+                guard let file else { return }
+                defer { file.releaseMarkdown(consumer) }
+                await task?.value
+                guard !Task.isCancelled, let self else { return }
+                defer {
+                    if !Task.isCancelled { self.sourceAction = nil }
+                }
+                guard let candidate = await self.candidate(at: offset, request: request),
+                      let action = candidate.action, !Task.isCancelled,
+                      self.currentEditor(request: request) != nil else { return }
+                let opened = await navigate(action)
+                if !opened, !Task.isCancelled, self.currentEditor(request: request) != nil {
+                    file.markdownNavigationFailed = true
+                }
+            }
+        }
         /// Last-applied focus state, so `updateNSView` can act only on the
         /// unfocused→focused edge.
         var wasFocused = false
@@ -289,8 +448,15 @@ struct SourceTextEditor: NSViewRepresentable {
                   let scrollView, file.editorView === scrollView, scrollView.window != nil,
                   scrollView.bounds.width > 0, scrollView.bounds.height > 0,
                   let pending = file.pendingMarkdownSource else { return false }
+            guard pending.request == file.textPreviewRequestID else {
+                file.pendingMarkdownSource = nil
+                return false
+            }
+            if pending.focus {
+                guard let container = scrollView.superview as? SourceEditorContainer,
+                      container.canFocus() else { return false }
+            }
             defer { file.pendingMarkdownSource = nil }
-            guard pending.request == file.textPreviewRequestID else { return false }
             return pending.focus ? locateMarkdownSource(atUTF16Offset: pending.offset)
                 : showMarkdownSource(atUTF16Offset: pending.offset)
         }
@@ -405,6 +571,7 @@ struct SourceTextEditor: NSViewRepresentable {
         }
 
         func retireObsoleteDocument() {
+            unbindNavigation()
             if let scrollObserver {
                 NotificationCenter.default.removeObserver(scrollObserver)
                 self.scrollObserver = nil
@@ -516,6 +683,149 @@ final class FocusReportingTextView: NativeCodeTextView {
     var onBecomeFirstResponder: (() -> Void)?
     var onResignFirstResponder: (() -> Void)?
     private var syntaxLanguage: SyntaxLanguage?
+    weak var navigationCoordinator: SourceTextEditor.Coordinator? {
+        didSet {
+            if (oldValue == nil) != (navigationCoordinator == nil) { updateTrackingAreas() }
+        }
+    }
+    var navigationHover: MarkdownSourceLink? {
+        didSet {
+            guard navigationHover != oldValue else { return }
+            needsDisplay = true
+            if let window, visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) {
+                (navigationHover == nil ? NSCursor.iBeam : NSCursor.pointingHand).set()
+            }
+        }
+    }
+    private var navigationTracking: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let navigationTracking { removeTrackingArea(navigationTracking) }
+        navigationTracking = nil
+        guard navigationCoordinator != nil else { return }
+        let area = NSTrackingArea(rect: .zero,
+                                  options: [.inVisibleRect, .activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited, .cursorUpdate],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        navigationTracking = area
+    }
+
+    private func commandOnly(_ event: NSEvent) -> Bool {
+        event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command
+    }
+
+    private func updateNavigationPointer(_ event: NSEvent) {
+        guard let navigationCoordinator, commandOnly(event), !hasMarkedText(),
+              let point = window?.mouseLocationOutsideOfEventStream,
+              let offset = characterHit(atWindowPoint: point) else {
+            navigationCoordinator?.clearNavigationHover()
+            return
+        }
+        navigationCoordinator.updateNavigationHover(at: offset)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        updateNavigationPointer(event)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        super.mouseEntered(with: event)
+        updateNavigationPointer(event)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        navigationCoordinator?.clearNavigationHover()
+        super.mouseExited(with: event)
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        super.flagsChanged(with: event)
+        updateNavigationPointer(event)
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        if navigationHover != nil, commandOnly(event) { NSCursor.pointingHand.set() }
+        else { super.cursorUpdate(with: event) }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let navigationCoordinator, commandOnly(event), event.clickCount == 1, !hasMarkedText(),
+              let window, let offset = characterHit(atWindowPoint: event.locationInWindow),
+              let next = window.nextEvent(matching: [.leftMouseDragged, .leftMouseUp],
+                                          until: .distantFuture, inMode: .eventTracking, dequeue: true) else {
+            super.mouseDown(with: event)
+            return
+        }
+        // Only an actual single click is an open intent. Return the original
+        // native event sequence to NSTextView for dragging or mixed modifiers.
+        guard next.type == .leftMouseUp, commandOnly(next),
+              characterHit(atWindowPoint: next.locationInWindow) == offset else {
+            NSApp.postEvent(next, atStart: true)
+            super.mouseDown(with: event)
+            return
+        }
+        if navigationHover.map({ NSLocationInRange(offset, $0.range) }) != true {
+            // The cold path must still behave like a normal native click when
+            // no semantic candidate ultimately exists.
+            NSApp.postEvent(next, atStart: true)
+            super.mouseDown(with: event)
+        } else {
+            window.makeFirstResponder(self)
+        }
+        navigationCoordinator.activateNavigation(at: offset)
+    }
+
+    private struct NavigationIntent {
+        let offset: Int
+        let request: String
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event)
+        guard let request = navigationCoordinator?.navigationRequest, !hasMarkedText(),
+              let offset = characterHit(atWindowPoint: event.locationInWindow) else { return menu }
+        let result = menu ?? NSMenu()
+        let item = NSMenuItem(title: String(localized: "Open Link or File", table: "Editor"),
+                              action: #selector(openSourceNavigation(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = NavigationIntent(offset: offset, request: request)
+        result.insertItem(item, at: 0)
+        result.insertItem(.separator(), at: 1)
+        return result
+    }
+
+    @objc private func openSourceNavigation(_ sender: NSMenuItem) {
+        guard let intent = sender.representedObject as? NavigationIntent else { return }
+        window?.makeFirstResponder(self)
+        navigationCoordinator?.activateNavigation(at: intent.offset, request: intent.request)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard let range = navigationHover?.range, let layout = textLayoutManager,
+              let content = textContentStorage, let viewport = layout.textViewportLayoutController.viewportRange,
+              let visible = NSTextRange(NSIntersectionRange(range, NSRange(viewport, in: content)), in: content),
+              !visible.isEmpty else { return }
+        insertionPointColor.setFill()
+        layout.enumerateTextSegments(in: visible, type: .standard, options: .rangeNotRequired) { _, rect, _, _ in
+            let frame = rect.offsetBy(dx: self.textContainerOrigin.x, dy: self.textContainerOrigin.y)
+            let underline = NSRect(x: frame.minX, y: frame.maxY - 1, width: frame.width, height: 1)
+            if underline.intersects(dirtyRect) { underline.intersection(dirtyRect).fill() }
+            return true
+        }
+    }
+
+    override func viewDidHide() {
+        navigationCoordinator?.invalidateSourceNavigation()
+        super.viewDidHide()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow != window { navigationCoordinator?.invalidateSourceNavigation() }
+        super.viewWillMove(toWindow: newWindow)
+    }
 
     func updateSyntaxHighlighting(for path: String) {
         let language = SyntaxHighlighting.language(for: path)
@@ -531,7 +841,10 @@ final class FocusReportingTextView: NativeCodeTextView {
 
     override func resignFirstResponder() -> Bool {
         let resigned = super.resignFirstResponder()
-        if resigned { onResignFirstResponder?() }
+        if resigned {
+            navigationCoordinator?.invalidateSourceNavigation()
+            onResignFirstResponder?()
+        }
         return resigned
     }
 }

@@ -162,17 +162,14 @@ nonisolated final class LocalWorkspaceBackend: WorkspaceBackend {
         try Self.readSync(path: path, maxBytes: maxBytes, prefixOnly: true)
     }
 
-    @concurrent func read(path: String, maxBytes: Int, confinedTo directory: String) async throws -> Data {
+    @concurrent func read(path: String, maxBytes: Int, confinedTo directory: String, prefixOnly: Bool = false) async throws -> Data {
         let (candidate, root) = try Self.confinedCandidate(path, in: directory)
-        return try Self.readSync(path: candidate, maxBytes: maxBytes, confinedTo: root)
+        return try Self.readSync(path: candidate, maxBytes: maxBytes, confinedTo: root, prefixOnly: prefixOnly)
     }
 
     @concurrent func confinedFilePath(_ path: String, in directory: String) async throws -> String {
         let (candidate, root) = try Self.confinedCandidate(path, in: directory)
-        let resolved = try Self.readableFile(at: candidate).path
-        guard LocalPathScope.contains(resolved, in: root) else {
-            throw CocoaError(.fileReadNoPermission)
-        }
+        let resolved = try Self.readableFile(at: candidate, confinedTo: root).path
         let prefix = root.hasSuffix("/") ? root : root + "/"
         return (directory as NSString).appendingPathComponent(String(resolved.dropFirst(prefix.count)))
     }
@@ -188,7 +185,14 @@ nonisolated final class LocalWorkspaceBackend: WorkspaceBackend {
     }
 
     private static func canonicalPath(_ path: String) throws -> String {
-        guard !path.utf8.contains(0), let resolved = realpath(path, nil) else {
+        guard !path.utf8.contains(0) else { throw CocoaError(.fileReadNoPermission) }
+        guard let resolved = realpath(path, nil) else {
+            // A dangling link or unreadable directory is not an absent
+            // filename: the navigation suffix fallback must not bypass it.
+            if errno == ENOENT {
+                var entry = Darwin.stat()
+                if lstat(path, &entry) != 0, errno == ENOENT { throw WorkspaceError.notFound }
+            }
             throw CocoaError(.fileReadNoPermission)
         }
         defer { free(resolved) }
@@ -212,12 +216,18 @@ nonisolated final class LocalWorkspaceBackend: WorkspaceBackend {
         }
     }
 
-    static func readableFile(at path: String, includingDataGeneration: Bool = false) throws -> ReadableFile {
+    static func readableFile(at path: String, includingDataGeneration: Bool = false,
+                             confinedTo directory: String? = nil) throws -> ReadableFile {
         try Task.checkCancellation()
-        let handle = try openForReading(path)
+        let scope = try directory.map { try confinedCandidate(path, in: $0) }
+        let handle = try openForReading(scope?.candidate ?? path)
         defer { try? handle.close() }
+        let resolved = try pathOfOpenFile(handle)
+        if let scope, !LocalPathScope.contains(resolved, in: scope.root) {
+            throw CocoaError(.fileReadNoPermission)
+        }
         let info = try regularFileStat(handle)
-        return ReadableFile(path: try pathOfOpenFile(handle), identity: LocalFileIdentity(info),
+        return ReadableFile(path: resolved, identity: LocalFileIdentity(info),
                             dataGeneration: includingDataGeneration ? dataGeneration(of: handle) : nil)
     }
 

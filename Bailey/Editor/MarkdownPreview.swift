@@ -1219,7 +1219,7 @@ struct MarkdownNativeBlockView: View {
                     .pointerStyle(.horizontalText)
             }
         case .image(let source, let alt, let range):
-            if let url = URL(string: source) {
+            if let url = MarkdownNavigation.documentURL(source) {
                 MarkdownResourceImage(url: url, alt: alt, resource: resource,
                                       refresh: assetRefresh, sourceRange: range)
             } else {
@@ -1279,8 +1279,8 @@ struct MarkdownNativeBlockView: View {
             MarkdownCodeBlockView(source: source, language: language, sourceRuns: sourceRuns)
         case .mermaid(let source, let line):
             MarkdownMermaidView(source: source, line: line, sourceRange: sourceRange)
-        case .mathBlock(let latex):
-            MarkdownFormulaView(latex: latex, display: true, source: sourceRange)
+        case .mathBlock(let latex, let source):
+            MarkdownFormulaView(latex: latex, display: true, source: source)
                 .padding(.vertical, 6)
                 .frame(maxWidth: .infinity, alignment: .center)
         case .html(let nodes):
@@ -1421,7 +1421,7 @@ struct MarkdownMixedParagraph: View {
                 case .strike(let children):
                     collect(children, link: link) { decorated(.strike([$0])) }
                 case .link(let destination, let children, let source):
-                    collect(children, link: URL(string: destination) ?? link) { decorated(.link(destination, [$0], source: source)) }
+                    collect(children, link: MarkdownNavigation.documentURL(destination) ?? link) { decorated(.link(destination, [$0], source: source)) }
                 default:
                     text.append(decorated(node))
                 }
@@ -1450,7 +1450,7 @@ struct MarkdownMixedParagraph: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .pointerStyle(.horizontalText)
         case .image(let source, let alt, let range, let link):
-            if let url = URL(string: source) {
+            if let url = MarkdownNavigation.documentURL(source) {
                 MarkdownResourceImage(url: url, alt: alt, resource: resource, refresh: assetRefresh,
                                       sourceRange: range, link: link)
             } else {
@@ -1760,7 +1760,7 @@ struct MarkdownNativeText {
         case .strike(let children):
             return make(children, fontScale: fontScale, highlighted: highlighted).strikethrough()
         case .link(let destination, let children, _):
-            guard let url = URL(string: destination) else { return make(children, fontScale: fontScale, highlighted: highlighted) }
+            guard let url = MarkdownNavigation.documentURL(destination) else { return make(children, fontScale: fontScale, highlighted: highlighted) }
             return linkedText(children, url: url, fontScale: fontScale, highlighted: highlighted)
         case .footnote(let link, let source):
             return make(link.inlines(source: source, fragments: fragments),
@@ -1869,7 +1869,7 @@ struct MarkdownNativeText {
                 }
             case .link(let destination, let children, _):
                 part = attributed(children, fontScale: fontScale)
-                part.link = URL(string: destination)
+                part.link = MarkdownNavigation.documentURL(destination)
             case .footnote(let link, let source):
                 part = attributed(link.inlines(source: source, fragments: fragments), fontScale: fontScale)
             case .image(_, let alt, _):

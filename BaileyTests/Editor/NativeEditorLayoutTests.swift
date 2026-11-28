@@ -630,6 +630,10 @@ final class NativeEditorLayoutTests: XCTestCase {
                 fromScreen: NSPoint(x: rect.midX, y: rect.midY)
             )
             let localPoint = editor.convert(windowPoint, from: nil)
+            XCTAssertEqual(editor.characterHit(atWindowPoint: windowPoint), target,
+                           "An actual glyph must map to the source character, not its trailing caret")
+            let blank = editor.convert(NSPoint(x: -5, y: localPoint.y), to: nil)
+            XCTAssertNil(editor.characterHit(atWindowPoint: blank))
             // NSTextInputClient takes a screen-space point, not a local view point.
             let hit = editor.characterIndex(for: NSPoint(x: rect.midX, y: rect.midY))
             XCTAssertNotEqual(hit, NSNotFound, "Native TextKit 2 must map the actual glyph to a character; wraps=\(wraps), rect=\(rect), editor=\(editor.frame), clip=\(scroll.contentView.bounds)")

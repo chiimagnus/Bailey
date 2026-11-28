@@ -410,6 +410,50 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         XCTAssertFalse(file.isDirty)
     }
 
+    func testFirstSourceMountWaitsForResolvedMarkdownLocation() async throws {
+        let original = "first\n🧪second\nlast\n"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
+        try Data(original.utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        let host = NSHostingView(rootView: FileViewerView(file: file, isFocused: false))
+        host.sizingOptions = []
+        host.frame = NSRect(x: 0, y: 0, width: 400, height: 180)
+        var checked = false
+        let resolved = await file.resolveMarkdownLocation(.init(line: 2, column: 3), fragment: nil) {
+            if !checked {
+                checked = true
+                XCTAssertTrue(file.isPreparingMarkdownLocation)
+                _ = host.fittingSize
+                host.layoutSubtreeIfNeeded()
+                XCTAssertNil(file.editorView, "A loaded document must not expose a default caret during navigation")
+            }
+            return true
+        }
+        XCTAssertTrue(checked)
+        XCTAssertTrue(resolved)
+        XCTAssertFalse(file.isPreparingMarkdownLocation)
+        XCTAssertEqual(file.pendingMarkdownSource?.offset, 8)
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 400, height: 180),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        for _ in 0..<30 {
+            host.layoutSubtreeIfNeeded()
+            file.editorView?.layoutSubtreeIfNeeded()
+            if file.editorView != nil, file.pendingMarkdownSource == nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let scroll = try XCTUnwrap(file.editorView as? NSScrollView)
+        let editor = try XCTUnwrap(scroll.documentView as? NativeCodeTextView)
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 8, length: 0))
+        XCTAssertNil(file.pendingMarkdownSource)
+        XCTAssertEqual(try Data(contentsOf: url), Data(original.utf8))
+    }
+
     func testPendingSourceLocationUsesTheActualMountedDocumentVersion() async throws {
         let original = (0..<120).map { "Line \($0) 中文 👩‍🚀" }.joined(separator: "\n")
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
