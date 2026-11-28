@@ -50,7 +50,7 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
             End.
             """
         let document = try await MarkdownDocument.parse(source)
-        let range = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
+        let range = try XCTUnwrap(MarkdownSelectionText.fullSelection(in: document))
         XCTAssertEqual(MarkdownSelectionText.copy(range, from: document),
                        "Before  after.\n\nVisible\n\nEnd.")
         XCTAssertEqual(document.blocks.count, 3, "Hidden HTML must not leave empty reader rows")
@@ -60,7 +60,7 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
         let source = String(repeating: "<div>", count: 40) + "Deep visible text"
             + String(repeating: "</div>", count: 40) + "\n\nAfter."
         let document = try await MarkdownDocument.parse(source)
-        let range = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
+        let range = try XCTUnwrap(MarkdownSelectionText.fullSelection(in: document))
         let copied = MarkdownSelectionText.copy(range, from: document)
         XCTAssertTrue(copied.contains("Deep visible text"), copied)
         XCTAssertTrue(copied.contains("After."), copied)
@@ -69,7 +69,7 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
     func testHTMLCopySeparatesVisibleParagraphsWithoutCopyingMarkup() async throws {
         let source = "<div><p>First paragraph</p><p>Second paragraph<br>next line</p></div>"
         let document = try await MarkdownDocument.parse(source)
-        let range = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
+        let range = try XCTUnwrap(MarkdownSelectionText.fullSelection(in: document))
         XCTAssertEqual(MarkdownSelectionText.copy(range, from: document),
                        "First paragraph\n\nSecond paragraph\nnext line")
     }
@@ -77,7 +77,7 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
     func testHTMLCollapsesOrdinaryWhitespaceAcrossFormatsButPreservesPreformattedText() async throws {
         let source = "<p>  First \t \r\n <strong>  second  </strong>  third<br>  fourth &nbsp; fifth </p>\n\n<pre>  a\t b\n    c &amp; d  </pre>"
         let document = try await MarkdownDocument.parse(source)
-        let range = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
+        let range = try XCTUnwrap(MarkdownSelectionText.fullSelection(in: document))
         XCTAssertEqual(MarkdownSelectionText.copy(range, from: document),
                        "First second third\nfourth \u{00a0} fifth\n\n  a\t b\n    c & d  ")
         let original = source as NSString
@@ -166,6 +166,61 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
                        "Only the visible formula labels and intervening text should be copied")
     }
 
+    func testReadingSelectionAcrossReorderedFootnotesAndBodyUsesOnlyVisibleInterval() async throws {
+        let source = """
+            # Heading
+
+            Reference[^second] and first[^first].
+
+            [^first]: FIRST_NOTE_TEXT.
+
+            BODY_MUST_NOT_BE_SELECTED
+
+            [^second]: SECOND_NOTE_TEXT.
+
+            ## Tail
+
+            TAIL_ALPHA TAIL_OMEGA.
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        func position(_ text: String, end: Bool = false) throws -> MarkdownReadingPosition {
+            let range = original.range(of: text)
+            let index = try XCTUnwrap(document.sourceIndex.block(containing: range))
+            return .init(blockIndex: index, sourceOffset: end ? NSMaxRange(range) : range.location)
+        }
+        let tail = try position("TAIL_OMEGA.")
+        let first = try position("FIRST_NOTE_TEXT", end: true)
+        let second = try position("SECOND_NOTE_TEXT", end: true)
+        XCTAssertLessThan(tail, second)
+        XCTAssertLessThan(second, first)
+        for selection in [
+            MarkdownReadingSelection(between: tail, and: first),
+            MarkdownReadingSelection(between: first, and: tail)
+        ] {
+            let text = MarkdownSelectionText.copy(selection, from: document)
+            XCTAssertTrue(text.hasPrefix("TAIL_OMEGA."), text)
+            XCTAssertTrue(text.contains("SECOND_NOTE_TEXT."), text)
+            XCTAssertTrue(text.hasSuffix("FIRST_NOTE_TEXT"), text)
+            XCTAssertFalse(text.contains("BODY_MUST_NOT_BE_SELECTED"), text)
+            XCTAssertLessThan(try XCTUnwrap(text.range(of: "SECOND_NOTE_TEXT")).lowerBound,
+                              try XCTUnwrap(text.range(of: "FIRST_NOTE_TEXT")).lowerBound)
+        }
+        let onlyNotes = MarkdownReadingSelection(
+            between: try position("SECOND_NOTE_TEXT"), and: first
+        )
+        let notes = MarkdownSelectionText.copy(onlyNotes, from: document)
+        XCTAssertTrue(notes.hasPrefix("SECOND_NOTE_TEXT"), notes)
+        XCTAssertTrue(notes.hasSuffix("FIRST_NOTE_TEXT"), notes)
+        XCTAssertFalse(notes.contains("TAIL_OMEGA"), notes)
+        let all = try XCTUnwrap(MarkdownSelectionText.fullSelection(in: document))
+        XCTAssertEqual(MarkdownSelectionText.copy(all, from: document),
+                       MarkdownSelectionText.copy(NSRange(location: 0, length: original.length), from: document))
+        let gap = original.range(of: "\n\nBODY_MUST_NOT_BE_SELECTED")
+        XCTAssertNil(document.sourceIndex.block(containing: gap),
+                     "Exact glyph lookup must not use the nearest-source fallback")
+    }
+
     func testFootnoteDefinitionBeforeTrailingBodyKeepsEverySourceRange() async throws {
         let source = """
             # Footnote selection
@@ -179,10 +234,12 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
         let document = try await MarkdownDocument.parse(source)
         let spans = document.blocks.map { "\($0.line): \(String(describing: $0.sourceRange))" }
             .joined(separator: "; ")
-        let range = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
+        let range = try XCTUnwrap(MarkdownSelectionText.fullSelection(in: document))
         let tail = (source as NSString).range(of: "FINAL_TAIL_VISIBLE")
-        XCTAssertGreaterThan(NSMaxRange(range), NSMaxRange(tail),
-                             "Select All must use the union of original block ranges")
+        let tailIndex = try XCTUnwrap(document.sourceIndex.block(containing: tail))
+        let tailSource = try XCTUnwrap(document.blocks[tailIndex].sourceRange)
+        XCTAssertEqual(range.range(in: tailIndex, source: tailSource), tailSource,
+                       "Select All must include trailing body even when the last rendered note precedes it in source")
         let copied = MarkdownSelectionText.copy(range, from: document)
         XCTAssertTrue(copied.contains("FIRST_BLOCK")
                       && copied.contains("Definition text.")
@@ -211,7 +268,7 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
         let document = try await MarkdownDocument.parse(source)
         let heading = try XCTUnwrap(document.headingOutline.first { $0.anchor == "folded" })
         let collapsed: Set<MarkdownDocument.HeadingIdentity> = [heading.identity]
-        let visibleRange = try XCTUnwrap(MarkdownSelectionText.fullRange(
+        let visibleRange = try XCTUnwrap(MarkdownSelectionText.fullSelection(
             in: document, collapsed: collapsed
         ))
         let copied = MarkdownSelectionText.copy(visibleRange, from: document, collapsed: collapsed)
@@ -257,7 +314,7 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
         let changed = try await MarkdownDocument.parse(file.nativeTextStorage.string)
         state.reconcile(with: changed)
         XCTAssertTrue(state.expanded.isEmpty, "Editing the opening token must discard the previous override")
-        XCTAssertTrue(MarkdownSelectionText.copy(try XCTUnwrap(MarkdownSelectionText.fullRange(in: changed)),
+        XCTAssertTrue(MarkdownSelectionText.copy(try XCTUnwrap(MarkdownSelectionText.fullSelection(in: changed)),
                                                 from: changed, details: state.expanded).contains("Updated body"))
     }
 
@@ -580,7 +637,7 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
         let expected = (source as NSString).range(of: "完成 🧪")
         XCTAssertEqual(labelRange, expected)
         XCTAssertEqual(MarkdownSelectionText.copy(expected, from: document), "完成 🧪")
-        let full = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
+        let full = try XCTUnwrap(MarkdownSelectionText.fullSelection(in: document))
         XCTAssertEqual(MarkdownSelectionText.copy(full, from: document),
                        "- [x] 完成 🧪\n  - [ ] Nested\n- [ ] Pending\n- [x] Literal\n- [x] Entity\n- [x]unseparated")
     }
@@ -593,7 +650,7 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
         for (source, visible) in [(inline, "Before " + expected + " after."), (block, expected)] {
             let document = try await MarkdownDocument.parse(source)
             let original = source as NSString
-            let range = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
+            let range = try XCTUnwrap(MarkdownSelectionText.fullSelection(in: document))
             XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), visible)
             for text in ["高亮", "inner", "かん"] {
                 XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: text), from: document), text)
@@ -616,7 +673,7 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
             """
         let document = try await MarkdownDocument.parse(source)
         XCTAssertEqual(document.headingOutline.first?.title, "Stress 2")
-        let range = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
+        let range = try XCTUnwrap(MarkdownSelectionText.fullSelection(in: document))
         XCTAssertEqual(MarkdownSelectionText.copy(range, from: document),
                        "Stress 2\n\nBefore Bold & code and 重复 🧪.\n\nBlock underlined and 重复 🧪.")
         let original = source as NSString
@@ -632,7 +689,7 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
             Inline <script>not visible</script> and <style>not visible either</style> text.
             """
         let document = try await MarkdownDocument.parse(source)
-        let range = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
+        let range = try XCTUnwrap(MarkdownSelectionText.fullSelection(in: document))
         XCTAssertEqual(MarkdownSelectionText.copy(range, from: document),
                        "Before Nested code after. Inline  and  text.")
     }
@@ -641,7 +698,7 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
         let source = "Before <span title=\"" + String(repeating: "a", count: 9_000)
             + "\">Visible</span> after."
         let document = try await MarkdownDocument.parse(source)
-        let range = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
+        let range = try XCTUnwrap(MarkdownSelectionText.fullSelection(in: document))
         XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), "Before Visible after.")
     }
 

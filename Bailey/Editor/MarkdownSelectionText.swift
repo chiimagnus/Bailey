@@ -1,5 +1,33 @@
 import Foundation
 
+/// Original offsets identify glyphs; block indices determine their reading order.
+nonisolated struct MarkdownReadingPosition: Comparable, Sendable {
+    let blockIndex: Int
+    let sourceOffset: Int
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        (lhs.blockIndex, lhs.sourceOffset) < (rhs.blockIndex, rhs.sourceOffset)
+    }
+}
+
+nonisolated struct MarkdownReadingSelection: Equatable, Sendable {
+    let lower: MarkdownReadingPosition
+    let upper: MarkdownReadingPosition
+
+    init(between first: MarkdownReadingPosition, and second: MarkdownReadingPosition) {
+        lower = min(first, second)
+        upper = max(first, second)
+    }
+
+    func range(in index: Int, source: NSRange) -> NSRange? {
+        guard lower.blockIndex <= index, index <= upper.blockIndex else { return nil }
+        let start = index == lower.blockIndex ? max(lower.sourceOffset, source.location) : source.location
+        let end = index == upper.blockIndex ? min(upper.sourceOffset, NSMaxRange(source)) : NSMaxRange(source)
+        guard start < end else { return nil }
+        return NSRange(location: start, length: end - start)
+    }
+}
+
 /// Copies the visible projection, never source delimiters, hidden front matter or scripts.
 /// The source intervals come from the original swift-markdown projection; no text is laid out twice.
 nonisolated enum MarkdownSelectionText {
@@ -9,30 +37,46 @@ nonisolated enum MarkdownSelectionText {
         var isMedia = false
     }
 
-    static func fullRange(in document: MarkdownDocument,
-                          collapsed: Set<MarkdownDocument.HeadingIdentity> = []) -> NSRange? {
-        var lower = Int.max
-        var upper = 0
+    static func fullSelection(in document: MarkdownDocument,
+                              collapsed: Set<MarkdownDocument.HeadingIdentity> = []) -> MarkdownReadingSelection? {
+        var first: MarkdownReadingPosition?
+        var last: MarkdownReadingPosition?
         for index in document.visibleBlockIndices(collapsed: collapsed) {
-            guard let range = document.blocks[index].sourceRange else { continue }
-            lower = min(lower, range.location)
-            upper = max(upper, NSMaxRange(range))
+            guard let range = document.blocks[index].sourceRange, range.length > 0 else { continue }
+            if first == nil {
+                first = .init(blockIndex: index, sourceOffset: range.location)
+            }
+            last = .init(blockIndex: index, sourceOffset: NSMaxRange(range))
         }
-        guard lower != Int.max else { return nil }
-        return NSRange(location: lower, length: upper - lower)
+        guard let first, let last else { return nil }
+        return .init(between: first, and: last)
     }
 
     static func copy(_ range: NSRange, from document: MarkdownDocument,
                      details: [MarkdownHTML.DetailIdentity: Bool] = [:],
                      collapsed: Set<MarkdownDocument.HeadingIdentity> = []) -> String {
-        guard range.length > 0 else { return "" }
+        copy(from: document, details: details, collapsed: collapsed) { _, source in
+            let intersection = NSIntersectionRange(range, source)
+            return intersection.length > 0 ? intersection : nil
+        }
+    }
+
+    static func copy(_ selection: MarkdownReadingSelection, from document: MarkdownDocument,
+                     details: [MarkdownHTML.DetailIdentity: Bool] = [:],
+                     collapsed: Set<MarkdownDocument.HeadingIdentity> = []) -> String {
+        copy(from: document, details: details, collapsed: collapsed, range: selection.range(in:source:))
+    }
+
+    private static func copy(from document: MarkdownDocument,
+                             details: [MarkdownHTML.DetailIdentity: Bool],
+                             collapsed: Set<MarkdownDocument.HeadingIdentity>,
+                             range: (Int, NSRange) -> NSRange?) -> String {
         var result: [String] = []
         for index in document.visibleBlockIndices(collapsed: collapsed) {
             let block = document.blocks[index]
-            guard let source = block.sourceRange,
-                  NSIntersectionRange(range, source).length > 0 else { continue }
+            guard let source = block.sourceRange, let selected = range(index, source) else { continue }
             let pieces = visible(block.content, details: details)
-            let text = select(pieces, from: range, inside: source)
+            let text = select(pieces, from: selected, inside: source)
             if !text.isEmpty { result.append(text) }
         }
         return result.joined(separator: "\n\n")

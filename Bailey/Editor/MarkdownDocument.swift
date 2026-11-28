@@ -20,6 +20,7 @@ nonisolated struct MarkdownDocument: Sendable {
     let properties: [Property]
     let warning: String?
     let blocks: [Block]
+    let sourceIndex: MarkdownBlockIndex
 
     /// One immutable index of actual fragment destinations and disclosure ancestry.
     struct AnchorTarget: Sendable {
@@ -155,6 +156,7 @@ nonisolated struct MarkdownDocument: Sendable {
         self.properties = properties
         self.warning = warning
         self.blocks = blocks
+        self.sourceIndex = MarkdownBlockIndex(blocks)
         self.anchors = anchors
         self.headingOutline = headings
         self.headingNamesByOffset = headingNames
@@ -815,13 +817,24 @@ nonisolated struct MarkdownBlockIndex: Sendable {
     }
     private let entries: [Entry]
 
-    init(_ document: MarkdownDocument) {
-        entries = document.blocks.enumerated().compactMap { index, block in
+    init(_ blocks: [MarkdownDocument.Block]) {
+        entries = blocks.enumerated().compactMap { index, block in
             block.sourceRange.map { Entry(range: $0, index: index) }
         }.sorted { $0.range.location < $1.range.location }
     }
 
     func block(atUTF16Offset offset: Int) -> Int? {
+        entry(atUTF16Offset: offset)?.index
+    }
+
+    func block(containing range: NSRange) -> Int? {
+        guard range.length > 0, let entry = entry(atUTF16Offset: range.location),
+              range.location >= entry.range.location,
+              NSMaxRange(range) <= NSMaxRange(entry.range) else { return nil }
+        return entry.index
+    }
+
+    private func entry(atUTF16Offset offset: Int) -> Entry? {
         guard !entries.isEmpty else { return nil }
         var lower = 0
         var upper = entries.count
@@ -830,7 +843,7 @@ nonisolated struct MarkdownBlockIndex: Sendable {
             if entries[middle].range.location <= offset { lower = middle + 1 }
             else { upper = middle }
         }
-        return entries[max(0, lower - 1)].index
+        return entries[max(0, lower - 1)]
     }
 }
 

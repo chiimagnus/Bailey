@@ -92,7 +92,7 @@ struct MarkdownFilePreview: View {
                 guard let source = file?.text else { return }
                 let document = try await MarkdownDocument.parse(source)
                 guard !Task.isCancelled, request == file?.textPreviewRequestID else { return }
-                file?.markdownSourceIndex = (request: request, index: MarkdownBlockIndex(document))
+                file?.markdownSourceIndex = (request: request, index: document.sourceIndex)
                 file?.installMarkdownOutline(document.headingOutline, request: request)
                 file?.markdownDetailsState.reconcile(with: document)
                 if file?.markdownReadingOffset == nil {

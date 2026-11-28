@@ -241,7 +241,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
                       "The global footnote separator must stay visible")
         XCTAssertTrue(document.collapsedAncestors(of: footnoteIndex, collapsed: collapsed).isEmpty)
         XCTAssertTrue(MarkdownSelectionText.copy(
-            try XCTUnwrap(MarkdownSelectionText.fullRange(in: document, collapsed: collapsed)),
+            try XCTUnwrap(MarkdownSelectionText.fullSelection(in: document, collapsed: collapsed)),
             from: document, collapsed: collapsed
         ).contains("The final footnote must remain accessible."))
     }
@@ -1291,7 +1291,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             [^note]: 真实脚注
             """
         let document = try await MarkdownDocument.parse(source)
-        let index = MarkdownBlockIndex(document)
+        let index = document.sourceIndex
         let nsSource = source as NSString
         for (text, number) in [("# Same 🧪", 0), ("第一段 e\u{301}", 0),
                                ("# Same 🧪", 1), ("第二段[^note]", 0),

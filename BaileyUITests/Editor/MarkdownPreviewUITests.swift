@@ -959,6 +959,49 @@ final class MarkdownPreviewUITests: XCTestCase {
                       "The native preview must support one selection across blocks; actual copied: \(copied)")
     }
 
+    func testDragFromTrailingBodyIntoEarlierFootnoteUsesReadingOrder() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let source = """
+            # Reading order
+
+            Reference[^note].
+
+            [^note]: NOTE_ALPHA NOTE_OMEGA.
+
+            ## UNSELECTED_INTERVENING_BODY
+
+            TAIL_ALPHA TAIL_OMEGA.
+            """
+        let file = try fixture.file("ReadingOrder.md", text: source)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        XCTAssertTrue(window.textViews.firstMatch.waitForExistence(timeout: 10))
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
+        let tail = preview.staticTexts.containing(NSPredicate(format: "value CONTAINS %@", "TAIL_ALPHA")).firstMatch
+        let note = preview.staticTexts.containing(NSPredicate(format: "value CONTAINS %@", "NOTE_ALPHA")).firstMatch
+        XCTAssertTrue(tail.waitForExistence(timeout: 10), preview.debugDescription)
+        XCTAssertTrue(note.waitForExistence(timeout: 10), preview.debugDescription)
+        XCTAssertGreaterThan(note.frame.minY, tail.frame.minY)
+        XCTAssertTrue(preview.frame.intersects(note.frame))
+        let origin = tail.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+        let target = note.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
+        NSPasteboard.general.clearContents()
+        XCTAssertTrue(NSPasteboard.general.setString("Unchanged selection", forType: .string))
+        origin.click(forDuration: 0.1, thenDragTo: target)
+        app.typeKey("c", modifierFlags: .command)
+        let copied = NSPasteboard.general.string(forType: .string) ?? ""
+        XCTAssertTrue(copied.contains("TAIL_OMEGA."), copied)
+        XCTAssertTrue(copied.contains("NOTE_ALPHA"), copied)
+        XCTAssertFalse(copied.contains("UNSELECTED_INTERVENING_BODY"), copied)
+        XCTAssertLessThan(try XCTUnwrap(copied.range(of: "TAIL_OMEGA.")).lowerBound,
+                          try XCTUnwrap(copied.range(of: "NOTE_ALPHA")).lowerBound)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), source)
+    }
+
     func testSecurityMarkdownSelectionCopiesOriginalText() throws {
         let repository = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

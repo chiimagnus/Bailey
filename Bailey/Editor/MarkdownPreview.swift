@@ -31,7 +31,7 @@ struct MarkdownPreview: View {
     @State private var failedLink = false
     @State private var readerIsScrolling = false
     @State private var sourceCoordinates = MarkdownReaderCoordinates()
-    @State private var selectedSource: NSRange?
+    @State private var selectedReading: MarkdownReadingSelection?
     @State private var pendingReveal: (index: Int, sourceOffset: Int?)?
     private let settings = AppSettings.shared
     private var fontScale: CGFloat { CGFloat(settings.readerFontSize / FontSizeRole.reader.defaultSize) }
@@ -75,7 +75,7 @@ struct MarkdownPreview: View {
                             coordinates: sourceCoordinates, document: document,
                             detailsState: detailsState,
                             collapsedHeadings: collapsedHeadings,
-                            onSelectionChanged: { selectedSource = $0 },
+                            onSelectionChanged: { selectedReading = $0 },
                             onLocateSource: onLocateSource
                         )
                         .frame(width: 0, height: 0)
@@ -99,12 +99,15 @@ struct MarkdownPreview: View {
                 .environment(\.panelFontScale, fontScale)
                 .overlay {
                     Canvas { context, size in
-                        guard let selectedSource else { return }
+                        guard let selectedReading else { return }
                         let background = Color(nsColor: palette.selectionBackgroundNSColor)
                         let foreground = Color(nsColor: palette.selectionForegroundNSColor)
                         let viewport = CGRect(origin: .zero, size: size)
                         for hit in sourceCoordinates.hits where hit.viewportFrame.intersects(viewport) {
-                            hit.drawSelection(selectedSource, in: context,
+                            guard let index = document.sourceIndex.block(containing: hit.mark.source),
+                                  let source = document.blocks[index].sourceRange,
+                                  let selected = selectedReading.range(in: index, source: source) else { continue }
+                            hit.drawSelection(selected, in: context,
                                               background: background, foreground: foreground)
                         }
                     }
@@ -164,7 +167,7 @@ struct MarkdownPreview: View {
                     let anchor = restoredSourceOffset.map { (offset: $0, viewportY: restoredViewportY) }
                         ?? sourceCoordinates.firstVisibleSource()
                     guard !readerIsScrolling, let anchor,
-                          let block = MarkdownBlockIndex(document).block(atUTF16Offset: anchor.offset) else { return }
+                          let block = document.sourceIndex.block(atUTF16Offset: anchor.offset) else { return }
                     scroll(to: block, sourceOffset: anchor.offset, viewportY: anchor.viewportY, rows: rows)
                 }
                 .onChange(of: synchronizedSourceOffset) { _, offset in
@@ -187,7 +190,7 @@ struct MarkdownPreview: View {
                         let fragment = URLComponents(url: url, resolvingAgainstBaseURL: false)?.fragment
                         if let fragment, fragment.hasPrefix("bailey-return:"),
                            let offset = Int(fragment.dropFirst("bailey-return:".count)),
-                           let index = MarkdownBlockIndex(document).block(atUTF16Offset: offset) {
+                           let index = document.sourceIndex.block(atUTF16Offset: offset) {
                             revealAndScroll(to: index, sourceOffset: offset, rows: rows)
                             failedLink = false
                         } else {
@@ -215,7 +218,7 @@ struct MarkdownPreview: View {
         .onChange(of: revision) { _, _ in
             sourceCoordinates.clearSelection()
             pendingReveal = nil
-            selectedSource = nil
+            selectedReading = nil
             linkToOpen = nil
             failedLink = false
         }
@@ -348,38 +351,50 @@ private final class MarkdownReaderCoordinates {
     var lastReportedOffset: Int?
     var pendingSource: (offset: Int, viewportY: CGFloat)?
     var document: MarkdownDocument?
-    var selectedRange: NSRange?
-    var onSelectionChanged: ((NSRange?) -> Void)?
+    var selection: MarkdownReadingSelection?
+    var onSelectionChanged: ((MarkdownReadingSelection?) -> Void)?
 
     func clearSelection() {
-        guard selectedRange != nil else { return }
-        selectedRange = nil
+        guard selection != nil else { return }
+        selection = nil
         onSelectionChanged?(nil)
     }
 
+    private func position(for range: NSRange, trailing: Bool) -> MarkdownReadingPosition? {
+        guard let index = document?.sourceIndex.block(containing: range) else { return nil }
+        return .init(blockIndex: index, sourceOffset: trailing ? NSMaxRange(range) : range.location)
+    }
+
+    func insertionPosition(for glyph: MarkdownSelectionGlyph, at point: CGPoint) -> MarkdownReadingPosition? {
+        position(for: glyph.source, trailing: point.x >= glyph.frame.midX)
+    }
+
+    func insertionPosition(at point: CGPoint) -> MarkdownReadingPosition? {
+        nearestGlyph(to: point).flatMap { insertionPosition(for: $0, at: point) }
+    }
+
     func select(from start: MarkdownSelectionGlyph, to end: MarkdownSelectionGlyph) {
-        let lower = min(start.source.location, end.source.location)
-        let upper = max(NSMaxRange(start.source), NSMaxRange(end.source))
-        updateSelection(NSRange(location: lower, length: upper - lower))
+        guard let startLeading = position(for: start.source, trailing: false),
+              let startTrailing = position(for: start.source, trailing: true),
+              let endLeading = position(for: end.source, trailing: false),
+              let endTrailing = position(for: end.source, trailing: true) else { return }
+        select(between: min(startLeading, endLeading), and: max(startTrailing, endTrailing))
     }
 
-    func select(between anchor: Int, and caret: Int) {
-        updateSelection(NSRange(location: min(anchor, caret), length: abs(anchor - caret)))
+    func select(between anchor: MarkdownReadingPosition, and caret: MarkdownReadingPosition) {
+        guard anchor != caret else { clearSelection(); return }
+        let updated = MarkdownReadingSelection(between: anchor, and: caret)
+        guard updated != selection else { return }
+        selection = updated
+        onSelectionChanged?(updated)
     }
 
-    private func updateSelection(_ range: NSRange) {
-        guard range.length > 0 else { clearSelection(); return }
-        guard range != selectedRange else { return }
-        selectedRange = range
-        onSelectionChanged?(range)
-    }
-
-    func nextBoundary(from caret: Int, forward: Bool) -> Int? {
-        var candidate: Int?
+    func nextBoundary(from caret: MarkdownReadingPosition, forward: Bool) -> MarkdownReadingPosition? {
+        var candidate: MarkdownReadingPosition?
         for hit in hits {
             for glyph in hit.selectionGlyphs() {
-                let boundary = forward ? NSMaxRange(glyph.source) : glyph.source.location
-                guard forward ? boundary > caret : boundary < caret else { continue }
+                guard let boundary = position(for: glyph.source, trailing: forward),
+                      forward ? boundary > caret : boundary < caret else { continue }
                 if let best = candidate {
                     candidate = forward ? min(best, boundary) : max(best, boundary)
                 } else {
@@ -428,9 +443,9 @@ private final class MarkdownReaderCoordinates {
 
     func copySelection(details: [MarkdownHTML.DetailIdentity: Bool],
                        collapsed: Set<MarkdownDocument.HeadingIdentity>) -> String? {
-        guard let selectedRange, let document else { return nil }
+        guard let selection, let document else { return nil }
         return MarkdownSelectionText.copy(
-            selectedRange, from: document, details: details, collapsed: collapsed
+            selection, from: document, details: details, collapsed: collapsed
         )
     }
 
@@ -493,7 +508,7 @@ private struct MarkdownReaderClipBridge: NSViewRepresentable {
     let document: MarkdownDocument
     let detailsState: MarkdownDetailsState
     let collapsedHeadings: Set<MarkdownDocument.HeadingIdentity>
-    let onSelectionChanged: (NSRange?) -> Void
+    let onSelectionChanged: (MarkdownReadingSelection?) -> Void
     let onLocateSource: ((Int) -> Void)?
 
     func makeNSView(context: Context) -> MarkdownReaderClipView {
@@ -531,8 +546,8 @@ private final class MarkdownReaderClipView: NSView, NSGestureRecognizerDelegate 
     var collapsedHeadings: Set<MarkdownDocument.HeadingIdentity> = []
     var onLocateSource: ((Int) -> Void)?
     private var dragAnchor: MarkdownSelectionGlyph?
-    private var selectionAnchorOffset: Int?
-    private var selectionCaretOffset: Int?
+    private var selectionAnchor: MarkdownReadingPosition?
+    private var selectionCaret: MarkdownReadingPosition?
     private var keyboardMonitor: Any?
     private weak var observedClipView: NSClipView?
     private var hasScheduledAnchorRestore = false
@@ -576,15 +591,15 @@ private final class MarkdownReaderClipView: NSView, NSGestureRecognizerDelegate 
         switch recognizer.state {
         case .began:
             dragAnchor = coordinates.nearestGlyph(to: origin)
-            selectionAnchorOffset = dragAnchor?.insertionOffset(at: origin)
-            selectionCaretOffset = selectionAnchorOffset
+            selectionAnchor = dragAnchor.flatMap { coordinates.insertionPosition(for: $0, at: origin) }
+            selectionCaret = selectionAnchor
             coordinates.clearSelection()
         case .changed, .ended:
             if dragAnchor == nil { dragAnchor = coordinates.nearestGlyph(to: origin) }
             guard let anchor = dragAnchor,
                   let end = coordinates.nearestGlyph(to: point) else { return }
             coordinates.select(from: anchor, to: end)
-            selectionCaretOffset = end.insertionOffset(at: point)
+            selectionCaret = coordinates.insertionPosition(for: end, at: point)
             if recognizer.state == .ended {
                 window?.makeFirstResponder(self)
                 dragAnchor = nil
@@ -604,12 +619,12 @@ private final class MarkdownReaderClipView: NSView, NSGestureRecognizerDelegate 
 
     @objc override func selectAll(_ sender: Any?) {
         guard let document = coordinates?.document,
-              let range = MarkdownSelectionText.fullRange(
+              let selection = MarkdownSelectionText.fullSelection(
                 in: document, collapsed: collapsedHeadings
               ) else { return }
-        selectionAnchorOffset = range.location
-        selectionCaretOffset = NSMaxRange(range)
-        coordinates?.select(between: range.location, and: NSMaxRange(range))
+        selectionAnchor = selection.lower
+        selectionCaret = selection.upper
+        coordinates?.select(between: selection.lower, and: selection.upper)
     }
 
     override func cancelOperation(_ sender: Any?) {
@@ -680,19 +695,18 @@ private final class MarkdownReaderClipView: NSView, NSGestureRecognizerDelegate 
             let point = viewportPoint(location, in: clip)
             previewHasInputFocus = event.window === window && clip.bounds.contains(location)
             if previewHasInputFocus, event.type == .leftMouseDown {
-                if event.modifierFlags.contains(.shift), let anchor = selectionAnchorOffset,
-                   let glyph = coordinates?.nearestGlyph(to: point) {
-                    let caret = glyph.insertionOffset(at: point)
-                    selectionCaretOffset = caret
+                if event.modifierFlags.contains(.shift), let anchor = selectionAnchor,
+                   let caret = coordinates?.insertionPosition(at: point) {
+                    selectionCaret = caret
                     coordinates?.select(between: anchor, and: caret)
                     window.makeFirstResponder(self)
                     return nil
                 }
-                selectionAnchorOffset = coordinates?.nearestGlyph(to: point)?.insertionOffset(at: point)
-                selectionCaretOffset = selectionAnchorOffset
+                selectionAnchor = coordinates?.insertionPosition(at: point)
+                selectionCaret = selectionAnchor
             } else {
-                selectionAnchorOffset = nil
-                selectionCaretOffset = nil
+                selectionAnchor = nil
+                selectionCaret = nil
             }
             coordinates?.clearSelection()
             return event
@@ -704,10 +718,10 @@ private final class MarkdownReaderClipView: NSView, NSGestureRecognizerDelegate 
             window.makeFirstResponder(self)
             return nil
         }
-        if modifiers == .shift, let caret = selectionCaretOffset,
-           let anchor = selectionAnchorOffset, event.keyCode == 123 || event.keyCode == 124,
+        if modifiers == .shift, let caret = selectionCaret,
+           let anchor = selectionAnchor, event.keyCode == 123 || event.keyCode == 124,
            let next = coordinates?.nextBoundary(from: caret, forward: event.keyCode == 124) {
-            selectionCaretOffset = next
+            selectionCaret = next
             coordinates?.select(between: anchor, and: next)
             window.makeFirstResponder(self)
             return nil
@@ -719,8 +733,8 @@ private final class MarkdownReaderClipView: NSView, NSGestureRecognizerDelegate 
         if let keyboardMonitor { NSEvent.removeMonitor(keyboardMonitor) }
         keyboardMonitor = nil
         previewHasInputFocus = false
-        selectionAnchorOffset = nil
-        selectionCaretOffset = nil
+        selectionAnchor = nil
+        selectionCaret = nil
     }
 
     func detachSelectionGesture() {
@@ -767,10 +781,6 @@ struct MarkdownSourceGlyph: TextAttribute, Equatable {
 private struct MarkdownSelectionGlyph {
     let source: NSRange
     let frame: CGRect
-
-    func insertionOffset(at point: CGPoint) -> Int {
-        point.x < frame.midX ? source.location : NSMaxRange(source)
-    }
 }
 
 private struct MarkdownGlyphHit: Equatable {
