@@ -15,8 +15,6 @@ struct MarkdownPreview: View {
     var restoredSourceOffset: Int? = nil
     var synchronizedSourceOffset: Int? = nil
     var restoredViewportY: CGFloat = 0
-    var onReadingPosition: (Int) -> Void = { _ in }
-    var onReaderScroll: (Int) -> Void = { _ in }
     var onReadingSourceAnchor: (Int, CGFloat) -> Void = { _, _ in }
     var onReaderSourceScroll: (Int) -> Void = { _ in }
     var onLocateSource: ((Int) -> Void)? = nil
@@ -291,7 +289,7 @@ struct MarkdownPreview: View {
     }
 
     private func navigate(to fragment: String, rows: [RenderRow]) -> Bool {
-        guard isCurrent?() != false, let target = document.anchorTarget(fragment) else { return false }
+        guard let target = document.anchorTarget(fragment) else { return false }
         for disclosure in target.disclosures where !detailsState.isExpanded(
             disclosure.identity, initiallyOpen: disclosure.initiallyOpen
         ) {
@@ -329,10 +327,15 @@ struct MarkdownPreview: View {
                 sourceCoordinates.lastReportedOffset = visible.offset
                 onReaderSourceScroll(visible.offset)
             }
-        } else if let block {
-            onReadingPosition(block)
-            onReaderScroll(block)
+        } else if let block, let offset = blockSourceOffset(block) {
+            onReadingSourceAnchor(offset, 0)
+            onReaderSourceScroll(offset)
         }
+    }
+
+    private func blockSourceOffset(_ block: Int) -> Int? {
+        guard document.blocks.indices.contains(block) else { return nil }
+        return document.blocks[block].sourceRange?.location
     }
 
     private func scroll(to block: Int, sourceOffset: Int? = nil,
@@ -351,7 +354,7 @@ struct MarkdownPreview: View {
             if visible, sourceCoordinates.scrollPending() { return }
         } else {
             sourceCoordinates.pendingSource = nil
-            onReadingPosition(block)
+            if let offset = blockSourceOffset(block) { onReadingSourceAnchor(offset, 0) }
         }
         jumpPosition.scrollTo(id: row.start, anchor: .top)
     }

@@ -36,18 +36,6 @@ struct MarkdownFilePreview: View {
                     synchronizedSourceOffset: file.markdownScrollSyncEnabled && parsed.request == request
                         ? file.markdownSourceOffset : nil,
                     restoredViewportY: file.markdownReadingViewportY,
-                    onReadingPosition: { block in
-                        guard file.currentMarkdownSnapshot === parsed,
-                              parsed.document.blocks.indices.contains(block),
-                              let source = parsed.document.blocks[block].sourceRange else { return }
-                        file.markdownReadingOffset = source.location
-                        file.markdownReadingViewportY = 0
-                    },
-                    onReaderScroll: { block in
-                        guard parsed.document.blocks.indices.contains(block),
-                              let source = parsed.document.blocks[block].sourceRange else { return }
-                        followReader(offset: source.location, snapshot: parsed)
-                    },
                     onReadingSourceAnchor: { offset, viewportY in
                         guard file.currentMarkdownSnapshot === parsed else { return }
                         file.markdownReadingOffset = offset
