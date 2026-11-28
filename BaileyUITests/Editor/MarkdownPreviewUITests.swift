@@ -445,6 +445,58 @@ final class MarkdownPreviewUITests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8).contains("## 章节 中文"), true)
     }
 
+    func testCustomFragmentRevealsNestedDisclosureAndExactHeading() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let filler = (0..<40).map { "Paragraph \($0) before the target." }
+            .joined(separator: "\n\n")
+        let file = try fixture.file("Nested-Anchors.md", text: """
+            # Navigation
+
+            [Go to custom](#custom-target)
+
+            \(filler)
+
+            <details>
+            <summary>Outer</summary>
+
+            <details>
+            <summary>Inner</summary>
+
+            <a name="custom-target"></a>
+
+            ## Hidden heading
+
+            Target paragraph.
+
+            [Return to top](#navigation)
+
+            </details>
+
+            </details>
+            """)
+        let original = try Data(contentsOf: file)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        XCTAssertTrue(window.textViews.firstMatch.waitForExistence(timeout: 10))
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
+        let link = preview.links["Go to custom"]
+        XCTAssertTrue(link.waitForExistence(timeout: 15))
+        link.click()
+        let heading = markdownHeading("hidden-heading", in: preview)
+        XCTAssertTrue(heading.waitForExistence(timeout: 15), preview.debugDescription)
+        XCTAssertGreaterThan(heading.frame.intersection(preview.frame).height, 1)
+        let back = preview.links["Return to top"]
+        XCTAssertTrue(back.waitForExistence(timeout: 10))
+        back.click()
+        XCTAssertTrue(markdownHeading("navigation", in: preview).waitForExistence(timeout: 10))
+        XCTAssertEqual(try Data(contentsOf: file), original)
+    }
+
     func testHeadingLinkScrollsToAnchorAndProvidesCopyablePointerTarget() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let filler = (0..<45).map { "Paragraph \($0) before the target." }

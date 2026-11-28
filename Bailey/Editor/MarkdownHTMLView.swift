@@ -31,11 +31,20 @@ final class MarkdownDetailsState {
     func reset() { expanded.removeAll() }
 }
 
+private struct MarkdownHeadingNamesKey: EnvironmentKey {
+    static let defaultValue: [Int: String] = [:]
+}
+
 private struct MarkdownCanToggleDetailsKey: EnvironmentKey {
     static let defaultValue: (@MainActor () -> Bool)? = nil
 }
 
 extension EnvironmentValues {
+    var markdownHeadingNames: [Int: String] {
+        get { self[MarkdownHeadingNamesKey.self] }
+        set { self[MarkdownHeadingNamesKey.self] = newValue }
+    }
+
     var markdownCanToggleDetails: (@MainActor () -> Bool)? {
         get { self[MarkdownCanToggleDetailsKey.self] }
         set { self[MarkdownCanToggleDetailsKey.self] = newValue }
@@ -168,28 +177,39 @@ struct MarkdownHTMLContent: View {
                     }
                     .pointerStyle(.horizontalText)
                 }
-            case .heading(let level, let children):
-                VStack(alignment: .leading, spacing: 8) {
-                    Group {
-                        if MarkdownHTML.isInline(children) {
-                            inlineText(children)
-                        } else {
-                            MarkdownHTMLContent(nodes: children, resource: resource,
-                                                assetRefresh: assetRefresh,
-                                                linkTarget: linkTarget)
+            case .anchor(_, let source):
+                Color.clear.frame(width: 1, height: 1)
+                    .modifier(MarkdownEmbeddedSourceMapping(source: source))
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
+            case .heading(let level, let children, let source):
+                if let inline = MarkdownHTML.nativeInline(children) {
+                    MarkdownNativeBlockView(block: .heading(level, inline, source: source),
+                                            resource: resource, assetRefresh: assetRefresh)
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Group {
+                            if MarkdownHTML.isInline(children) {
+                                inlineText(children)
+                            } else {
+                                MarkdownHTMLContent(nodes: children, resource: resource,
+                                                    assetRefresh: assetRefresh,
+                                                    linkTarget: linkTarget)
+                            }
+                        }
+                        .font(.system(size: [32, 24, 20, 16, 14, 13.6][max(1, min(level, 6)) - 1] * fontScale,
+                                      weight: .semibold))
+                        .foregroundStyle(level == 6
+                            ? MarkdownReaderColors.secondary(dark: colorScheme == .dark)
+                            : MarkdownReaderColors.text(dark: colorScheme == .dark))
+                        .pointerStyle(.horizontalText)
+                        if level <= 2 {
+                            Divider().overlay(MarkdownReaderColors.border(dark: colorScheme == .dark))
                         }
                     }
-                    .font(.system(size: [32, 24, 20, 16, 14, 13.6][max(1, min(level, 6)) - 1] * fontScale,
-                                  weight: .semibold))
-                    .foregroundStyle(level == 6
-                        ? MarkdownReaderColors.secondary(dark: colorScheme == .dark)
-                        : MarkdownReaderColors.text(dark: colorScheme == .dark))
-                    .pointerStyle(.horizontalText)
-                    if level <= 2 {
-                        Divider().overlay(MarkdownReaderColors.border(dark: colorScheme == .dark))
-                    }
+                    .padding(.top, 8)
+                    .modifier(MarkdownEmbeddedSourceMapping(source: source))
                 }
-                .padding(.top, 8)
             case .list(let ordered, let start, let items):
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(items.indices, id: \.self) { item in

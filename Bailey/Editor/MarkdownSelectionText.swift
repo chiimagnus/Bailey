@@ -6,6 +6,7 @@ nonisolated enum MarkdownSelectionText {
     private struct Piece {
         let text: String
         let source: NSRange?
+        var isMedia = false
     }
 
     static func fullRange(in document: MarkdownDocument,
@@ -80,8 +81,8 @@ nonisolated enum MarkdownSelectionText {
         return output
     }
 
-    static func plainHTMLText(_ nodes: [MarkdownHTML]) -> String {
-        visible(nodes, grouped: true, details: [:]).map(\.text).joined()
+    static func plainHTMLText(_ nodes: [MarkdownHTML], includeMedia: Bool = true) -> String {
+        visible(nodes, grouped: true, details: [:]).filter { includeMedia || !$0.isMedia }.map(\.text).joined()
     }
 
     private static func visible(_ inline: [MarkdownInline], details: [MarkdownHTML.DetailIdentity: Bool]) -> [Piece] {
@@ -93,7 +94,7 @@ nonisolated enum MarkdownSelectionText {
                  .format(_, let children), .link(_, let children, _):
                 return visible(children, details: details)
             case .image(_, let alt, let source):
-                return [Piece(text: alt, source: source)]
+                return [Piece(text: alt, source: source, isMedia: true)]
             case .math(let latex, _, let source):
                 return [Piece(text: latex, source: source)]
             case .html(let nodes):
@@ -107,10 +108,10 @@ nonisolated enum MarkdownSelectionText {
     private static func visible(_ block: MarkdownNativeBlock,
                                 details: [MarkdownHTML.DetailIdentity: Bool], depth: Int = 0) -> [Piece] {
         switch block {
-        case .paragraph(let inline), .heading(_, let inline):
+        case .paragraph(let inline), .heading(_, let inline, _):
             return visible(inline, details: details)
         case .image(_, let alt, let source):
-            return [Piece(text: alt, source: source)]
+            return [Piece(text: alt, source: source, isMedia: true)]
         case .quote(let blocks), .alert(_, let blocks):
             return separated(blocks.map { child in
                 visible(child, details: details, depth: depth)
@@ -185,7 +186,7 @@ nonisolated enum MarkdownSelectionText {
                 return visible(children, grouped: false, details: details)
             case .quote(let children):
                 return visible(children, grouped: true, details: details)
-            case .paragraph(let children), .heading(_, let children), .definition(let children, _),
+            case .paragraph(let children), .heading(_, let children, _), .definition(let children, _),
                  .format(let children, _), .link(_, let children, _):
                 return visible(children, grouped: !MarkdownHTML.isInline(children),
                                details: details)
@@ -198,9 +199,9 @@ nonisolated enum MarkdownSelectionText {
             case .lineBreak:
                 return [Piece(text: "\n", source: nil)]
             case .image(let image):
-                return [Piece(text: image.alt, source: image.source)]
+                return [Piece(text: image.alt, source: image.source, isMedia: true)]
             case .svg(_, let alt, let source):
-                return [Piece(text: alt, source: source)]
+                return [Piece(text: alt, source: source, isMedia: true)]
             case .table(let caption, let rows):
                 let title = visible(caption, grouped: !MarkdownHTML.isInline(caption),
                                     details: details)
@@ -212,13 +213,15 @@ nonisolated enum MarkdownSelectionText {
                 }, by: "\n")
                 return separated([title, body].filter { !$0.isEmpty }, by: "\n\n")
             case .media(_, let video, let source):
-                return [Piece(text: video ? "Video" : "Audio", source: source)]
+                return [Piece(text: video ? "Video" : "Audio", source: source, isMedia: true)]
             case .list(let ordered, let start, let items):
                 return separated(items.enumerated().map { itemIndex, children in
                     [Piece(text: ordered ? "\(start + itemIndex). " : "- ", source: nil)]
                         + visible(children, grouped: !MarkdownHTML.isInline(children),
                                   details: details)
                 }, by: "\n")
+            case .anchor:
+                return []
             case .horizontalRule:
                 return [Piece(text: "—", source: nil)]
             }

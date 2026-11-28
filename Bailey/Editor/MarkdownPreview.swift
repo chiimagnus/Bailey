@@ -8,7 +8,7 @@ struct MarkdownPreview: View {
     let resource: PreviewResource
     let assetRefresh: UInt
     var detailsState = MarkdownDetailsState()
-    var canToggleDetails: (@MainActor () -> Bool)? = nil
+    var isCurrent: (@MainActor () -> Bool)? = nil
     var collapsedHeadings: Set<MarkdownDocument.HeadingIdentity> = []
     var onToggleHeading: (MarkdownDocument.HeadingIdentity) -> Void = { _ in }
     var onRevealHeading: (MarkdownDocument.HeadingIdentity) -> Void = { _ in }
@@ -94,7 +94,8 @@ struct MarkdownPreview: View {
                 .accessibilityIdentifier("bailey.markdown.preview")
                 .coordinateSpace(name: "bailey.markdown.reader")
                 .environment(detailsState)
-                .environment(\.markdownCanToggleDetails, canToggleDetails)
+                .environment(\.markdownCanToggleDetails, isCurrent)
+                .environment(\.markdownHeadingNames, document.headingNamesByOffset)
                 .environment(\.panelFontScale, fontScale)
                 .overlay {
                     Canvas { context, size in
@@ -176,30 +177,21 @@ struct MarkdownPreview: View {
                     scroll(to: block, rows: rows)
                 }
                 .task(id: navigation.wrappedValue) {
-                    guard let fragment = navigation.wrappedValue else { return }
-                    if let index = document.blocks.firstIndex(where: { $0.anchor == fragment }) {
-                        revealAndScroll(to: index, rows: rows)
-                        failedLink = false
-                    } else {
-                        failedLink = true
-                    }
+                    guard isCurrent?() != false, let fragment = navigation.wrappedValue else { return }
+                    failedLink = !navigate(to: fragment, rows: rows)
                     navigation.wrappedValue = nil
                 }
                 .environment(\.openURL, OpenURLAction { url in
+                    guard isCurrent?() != false else { return .discarded }
                     if url.absoluteString.hasPrefix("#") {
                         let fragment = URLComponents(url: url, resolvingAgainstBaseURL: false)?.fragment
                         if let fragment, fragment.hasPrefix("bailey-return:"),
                            let offset = Int(fragment.dropFirst("bailey-return:".count)),
                            let index = MarkdownBlockIndex(document).block(atUTF16Offset: offset) {
-                            revealAndScroll(to: index, sourceOffset: offset,
-                                            rows: rows)
-                            failedLink = false
-                        } else if let fragment,
-                                  let index = document.blocks.firstIndex(where: { $0.anchor == fragment }) {
-                            revealAndScroll(to: index, rows: rows)
+                            revealAndScroll(to: index, sourceOffset: offset, rows: rows)
                             failedLink = false
                         } else {
-                            failedLink = true
+                            failedLink = !(fragment.map { navigate(to: $0, rows: rows) } ?? false)
                         }
                     } else {
                         linkToOpen = url
@@ -222,6 +214,7 @@ struct MarkdownPreview: View {
         .environment(\.markdownSourceLocation, onLocateSource)
         .onChange(of: revision) { _, _ in
             sourceCoordinates.clearSelection()
+            pendingReveal = nil
             selectedSource = nil
             linkToOpen = nil
             failedLink = false
@@ -233,6 +226,17 @@ struct MarkdownPreview: View {
             failedLink = !opened
             linkToOpen = nil
         }
+    }
+
+    private func navigate(to fragment: String, rows: [RenderRow]) -> Bool {
+        guard isCurrent?() != false, let target = document.anchorTarget(fragment) else { return false }
+        for disclosure in target.disclosures where !detailsState.isExpanded(
+            disclosure.identity, initiallyOpen: disclosure.initiallyOpen
+        ) {
+            detailsState.toggle(disclosure.identity, initiallyOpen: disclosure.initiallyOpen)
+        }
+        revealAndScroll(to: target.blockIndex, sourceOffset: target.source?.location, rows: rows)
+        return true
     }
 
     private func headingIdentity(at index: Int) -> MarkdownDocument.HeadingIdentity? {
@@ -1083,6 +1087,8 @@ struct MarkdownNativeBlockView: View {
     var headingIdentity: MarkdownDocument.HeadingIdentity?
     var collapsed = false
     var onToggleHeading: (MarkdownDocument.HeadingIdentity) -> Void = { _ in }
+    @Environment(\.markdownHeadingNames) private var headingNames
+    @Environment(\.markdownCanToggleDetails) private var isCurrent
     @State private var headingHovered = false
     @FocusState private var headingLinkFocused: Bool
     @FocusState private var headingFoldFocused: Bool
@@ -1096,12 +1102,14 @@ struct MarkdownNativeBlockView: View {
 
     var body: some View {
         switch block {
-        case .heading(let level, let inline):
+        case .heading(let level, let inline, let source):
+            let anchor = anchor ?? source.flatMap { headingNames[$0.location] }
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
                     if let anchor {
                         ZStack {
                             Button {
+                                guard isCurrent?() != false else { return }
                                 NSPasteboard.general.clearContents()
                                 NSPasteboard.general.setString("#" + anchor, forType: .string)
                             } label: {
@@ -1174,6 +1182,9 @@ struct MarkdownNativeBlockView: View {
                 if level <= 2 { Divider() }
             }
             .padding(.top, 8)
+            .modifier(MarkdownEmbeddedSourceMapping(source: source.map {
+                NSRange(location: $0.location, length: min(1, $0.length))
+            }))
         case .paragraph(let inline):
             if MarkdownMixedParagraph.containsEmbedded(inline) {
                 MarkdownMixedParagraph(inline: inline, resource: resource, assetRefresh: assetRefresh)

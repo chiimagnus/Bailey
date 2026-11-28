@@ -19,7 +19,7 @@ struct MarkdownFilePreview: View {
                     document: parsed.document, revision: parsed.request,
                     resource: file.previewResource(in: directory), assetRefresh: assetRefresh,
                     detailsState: file.markdownDetailsState,
-                    canToggleDetails: { parsed.request == file.textPreviewRequestID },
+                    isCurrent: { parsed.request == file.textPreviewRequestID },
                     collapsedHeadings: file.markdownCollapsedHeadings,
                     onToggleHeading: { heading in
                         guard parsed.request == file.textPreviewRequestID else { return }

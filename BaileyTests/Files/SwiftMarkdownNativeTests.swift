@@ -116,7 +116,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             $$
             """
         let document = try await MarkdownDocument.parse(source)
-        guard case .heading(_, let title) = document.blocks.first?.content,
+        guard case .heading(_, let title, _) = document.blocks.first?.content,
               case .quote(let quoted) = document.blocks.dropFirst().first?.content,
               case .paragraph(let quotation) = quoted.first,
               case .list(_, _, let items) = document.blocks.dropFirst(2).first?.content,
@@ -299,6 +299,73 @@ final class SwiftMarkdownNativeTests: XCTestCase {
                        ["root", "second-bold", "deep", "second-bold-1", "final"])
         XCTAssertEqual(Set(outline.map(\.identity)).count, 5)
         XCTAssertTrue(outline.allSatisfy { $0.blockIndex < document.blocks.count })
+    }
+
+    func testGitHubUnicodeSlugsAndNestedCustomAnchorIndex() async throws {
+        // Actual GitHub /markdown/raw rendering: normalization is not folded,
+        // only ASCII spaces become hyphens, ZWJ and combining marks remain.
+        let source = """
+            # é
+
+            # e\u{301}
+
+            # a\tb\u{00A0}c  D_+
+
+            # 👩‍🚀
+
+            # ²Ⅲ 3
+
+            # [Visible](guide.md) ![Alt](image.png) `code` $x^2$
+
+            <a name="exact:ID" id="Other"></a>
+
+            <h2 id="own">HTML heading</h2>
+
+            > ## HTML heading
+
+            <details>
+            <summary>Outer</summary>
+
+            <details>
+            <summary>Inner</summary>
+
+            ## HTML heading
+
+            <a name="hidden-anchor"></a>
+
+            Target body.
+
+            </details>
+
+            </details>
+
+            # HTML heading
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let expected = ["é", "e\u{301}", "abc--d_", "\u{200D}", "ⅲ-3",
+                        "visible--code-x2", "html-heading", "html-heading-1",
+                        "html-heading-2", "html-heading-3"]
+        XCTAssertEqual(document.headingOutline.map { Data($0.anchor.utf8) },
+                       expected.map { Data($0.utf8) })
+        XCTAssertNotEqual(document.anchorTarget("é")?.blockIndex,
+                          document.anchorTarget("e\u{301}")?.blockIndex)
+        let original = source as NSString
+        for (name, token) in [("exact:ID", "<a name=\"exact:ID\" id=\"Other\">"),
+                              ("Other", "<a name=\"exact:ID\" id=\"Other\">"),
+                              ("own", "<h2 id=\"own\">"),
+                              ("hidden-anchor", "<a name=\"hidden-anchor\">")] {
+            let target = try XCTUnwrap(document.anchorTarget(name), name)
+            let range = try XCTUnwrap(target.source, name)
+            XCTAssertEqual(original.substring(with: range), token)
+        }
+        XCTAssertNil(document.anchorTarget("other"), "Custom anchors are case-sensitive")
+        XCTAssertFalse(document.headingOutline.contains { $0.anchor == "hidden-anchor" })
+        let nested = try XCTUnwrap(document.anchorTarget("html-heading-2"))
+        XCTAssertEqual(nested.disclosures.count, 2)
+        XCTAssertEqual(nested.source.map { original.substring(with: $0) }, "## HTML heading")
+        XCTAssertEqual(document.anchorTarget("hidden-anchor")?.disclosures.count, 2)
+        XCTAssertNil(document.anchorTarget("missing"))
+        XCTAssertEqual(document.headingOutline.filter(\.isRoot).count, 7)
     }
 
     func testRepeatedHeadingAnchorsPreserveSuffixCollisionsWithoutQuadraticWork() async throws {
@@ -1196,7 +1263,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         let original = source as NSString
         let heading = try XCTUnwrap(document.blocks.first)
         XCTAssertEqual(heading.sourceRange, original.range(of: "## Destination 👩‍🚀"))
-        guard case .heading(_, let title) = heading.content, case .text(_, let headingText) = title.first
+        guard case .heading(_, let title, _) = heading.content, case .text(_, let headingText) = title.first
         else { return XCTFail("Expected original heading text") }
         XCTAssertEqual(headingText, original.range(of: "Destination 👩‍🚀"),
                        "Double-click navigation must not position the caret on heading markers")
@@ -1474,7 +1541,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
                     let block = document.blocks.first { $0.sourceRange == expected }
                     XCTAssertNotNil(block, "Expected untouched source range for \(text.debugDescription)")
                 }
-                XCTAssertEqual(document.blocks.first { $0.anchor == "destination-" }?.line, 3)
+                XCTAssertEqual(document.blocks.first { $0.anchor == "destination-\u{200D}" }?.line, 3)
                 XCTAssertNotNil(document.blocks.first { $0.anchor == "bailey-note:note" })
                 XCTAssertTrue(document.blocks.contains {
                     guard case .paragraph(let inline) = $0.content else { return false }
@@ -2106,7 +2173,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         switch block.content {
         case .rawHTML(let source): source
         case .html(let nodes): String(describing: nodes)
-        case .paragraph(let inline), .heading(_, let inline): String(describing: inline)
+        case .paragraph(let inline), .heading(_, let inline, _): String(describing: inline)
         default: String(describing: block.content)
         }
     }

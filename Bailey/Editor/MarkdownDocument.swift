@@ -11,7 +11,7 @@ nonisolated struct MarkdownDocument: Sendable {
     }
 
     struct Block: Sendable {
-        let anchor: String?
+        var anchor: String?
         let line: Int
         let content: MarkdownNativeBlock
         var sourceRange: NSRange? = nil
@@ -21,19 +21,86 @@ nonisolated struct MarkdownDocument: Sendable {
     let warning: String?
     let blocks: [Block]
 
-    /// Only accepted semantic nodes can retain a disclosure override.
-    var detailIdentities: Set<MarkdownHTML.DetailIdentity> {
+    /// One immutable index of actual fragment destinations and disclosure ancestry.
+    struct AnchorTarget: Sendable {
+        struct Disclosure: Sendable {
+            let identity: MarkdownHTML.DetailIdentity
+            let initiallyOpen: Bool
+        }
+
+        let blockIndex: Int
+        let source: NSRange?
+        let disclosures: [Disclosure]
+    }
+
+    private let anchors: [Data: AnchorTarget]
+    let headingOutline: [OutlineHeading]
+    let headingNamesByOffset: [Int: String]
+    let detailIdentities: Set<MarkdownHTML.DetailIdentity>
+
+    func anchorTarget(_ name: String) -> AnchorTarget? {
+        anchors[Data(name.utf8)]
+    }
+
+    private init(properties: [Property], warning: String?, blocks input: [Block]) {
+        var blocks = input
+        var anchors: [Data: AnchorTarget] = [:]
+        var headings: [OutlineHeading] = []
+        var headingNames: [Int: String] = [:]
         var identities: Set<MarkdownHTML.DetailIdentity> = []
+        var occupied = Set<Data>()
+        var nextSuffix: [Data: Int] = [:]
+        var disclosures: [AnchorTarget.Disclosure] = []
+        var blockIndex = 0
+
+        func register(_ name: String, source: NSRange?) {
+            let key = Data(name.utf8)
+            if anchors[key] == nil {
+                anchors[key] = AnchorTarget(blockIndex: blockIndex, source: source,
+                                             disclosures: disclosures)
+            }
+        }
+        func heading(_ level: Int, title: String, slugText: String,
+                     source: NSRange?, root: Bool) {
+            let initial = Self.headingSlug(slugText)
+            let key = Data(initial.utf8)
+            var candidate = initial
+            if !occupied.insert(key).inserted {
+                var suffix = nextSuffix[key, default: 1]
+                repeat {
+                    candidate = "\(initial)-\(suffix)"
+                    suffix += 1
+                } while !occupied.insert(Data(candidate.utf8)).inserted
+                nextSuffix[key] = suffix
+            }
+            if root { blocks[blockIndex].anchor = candidate }
+            guard let source else { return }
+            let identity = HeadingIdentity(offset: source.location, anchor: candidate)
+            headingNames[source.location] = candidate
+            headings.append(OutlineHeading(blockIndex: blockIndex, level: level, title: title,
+                                           anchor: candidate, identity: identity, isRoot: root))
+            // The top-level heading is itself a lazy scroll row. Nested
+            // headings use the exact mounted source geometry within that row.
+            register(candidate, source: root ? nil : source)
+        }
         func visitHTML(_ nodes: [MarkdownHTML]) {
             for node in nodes {
                 switch node {
-                case .details(let label, let children, _, let identity):
+                case .details(let label, let children, let open, let identity):
                     identities.insert(identity)
                     visitHTML(label)
+                    disclosures.append(.init(identity: identity, initiallyOpen: open))
+                    visitHTML(children)
+                    disclosures.removeLast()
+                case .anchor(let name, let source):
+                    register(name, source: source)
+                case .heading(let level, let children, let source):
+                    heading(level, title: MarkdownSelectionText.plainHTMLText(children),
+                            slugText: MarkdownSelectionText.plainHTMLText(children, includeMedia: false),
+                            source: source, root: false)
                     visitHTML(children)
                 case .paragraph(let children), .preformatted(let children), .quote(let children),
-                     .definition(let children, _), .heading(_, let children),
-                     .format(let children, _), .link(_, let children, _):
+                     .definition(let children, _), .format(let children, _), .link(_, let children, _):
                     visitHTML(children)
                 case .table(let caption, let rows):
                     visitHTML(caption)
@@ -59,9 +126,14 @@ nonisolated struct MarkdownDocument: Sendable {
                 }
             }
         }
-        func visitBlock(_ block: MarkdownNativeBlock) {
+        func visitBlock(_ block: MarkdownNativeBlock, root: Bool = false) {
             switch block {
-            case .heading(_, let children), .paragraph(let children):
+            case .heading(let level, let children, let source):
+                heading(level, title: Self.inlinePlainText(children),
+                        slugText: Self.inlinePlainText(children, includeMedia: false),
+                        source: source, root: root)
+                visitInline(children)
+            case .paragraph(let children):
                 visitInline(children)
             case .quote(let blocks), .alert(_, let blocks):
                 for block in blocks { visitBlock(block) }
@@ -74,8 +146,38 @@ nonisolated struct MarkdownDocument: Sendable {
             default: break
             }
         }
-        for block in blocks { visitBlock(block.content) }
-        return identities
+        for index in blocks.indices {
+            blockIndex = index
+            let block = blocks[index]
+            if let anchor = block.anchor { register(anchor, source: nil) }
+            visitBlock(block.content, root: true)
+        }
+        self.properties = properties
+        self.warning = warning
+        self.blocks = blocks
+        self.anchors = anchors
+        self.headingOutline = headings
+        self.headingNamesByOffset = headingNames
+        self.detailIdentities = identities
+    }
+
+    private static func headingSlug(_ text: String) -> String {
+        var slug = ""
+        for scalar in text.lowercased().unicodeScalars {
+            if scalar == " " {
+                slug += "-"
+            } else if scalar == "-" || scalar == "_" {
+                slug.unicodeScalars.append(scalar)
+            } else {
+                switch scalar.properties.generalCategory {
+                case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter,
+                     .nonspacingMark, .spacingMark, .enclosingMark, .decimalNumber, .letterNumber, .format:
+                    slug.unicodeScalars.append(scalar)
+                default: break
+                }
+            }
+        }
+        return slug
     }
 
     struct HeadingIdentity: Sendable, Hashable {
@@ -96,19 +198,9 @@ nonisolated struct MarkdownDocument: Sendable {
         let title: String
         let anchor: String
         let identity: HeadingIdentity
+        let isRoot: Bool
 
         var id: HeadingIdentity { identity }
-    }
-
-    var headingOutline: [OutlineHeading] {
-        blocks.enumerated().compactMap { index, block in
-            guard case let .heading(level, inline) = block.content,
-                  let anchor = block.anchor, let offset = block.sourceRange?.location else { return nil }
-            return OutlineHeading(
-                blockIndex: index, level: level, title: Self.inlinePlainText(inline),
-                anchor: anchor, identity: HeadingIdentity(offset: offset, anchor: anchor)
-            )
-        }
     }
 
     private var footnoteSectionStart: Int? {
@@ -122,7 +214,7 @@ nonisolated struct MarkdownDocument: Sendable {
     func collapsedAncestors(of blockIndex: Int, collapsed: Set<HeadingIdentity>) -> [HeadingIdentity] {
         if let start = footnoteSectionStart, blockIndex >= start { return [] }
         var ancestors: [OutlineHeading] = []
-        for heading in headingOutline where heading.blockIndex < blockIndex {
+        for heading in headingOutline where heading.isRoot && heading.blockIndex < blockIndex {
             while let last = ancestors.last, last.level >= heading.level {
                 ancestors.removeLast()
             }
@@ -133,7 +225,7 @@ nonisolated struct MarkdownDocument: Sendable {
 
     func visibleBlockIndices(collapsed: Set<HeadingIdentity>) -> [Int] {
         guard !collapsed.isEmpty else { return Array(blocks.indices) }
-        let headings = headingOutline
+        let headings = headingOutline.filter(\.isRoot)
         let notesStart = footnoteSectionStart
         var output: [Int] = []
         output.reserveCapacity(blocks.count)
@@ -397,32 +489,10 @@ nonisolated struct MarkdownDocument: Sendable {
             return projected
         }
 
-        var occupiedAnchors = Set<String>()
-        var nextAnchorSuffix: [String: Int] = [:]
         var blocks = try projectSiblings(document.children, allowsAlert: true).map { entry -> Block in
             try Task.checkCancellation()
-            let rendered = entry.content
-            let anchor: String?
-            if case let .heading(_, inline) = rendered {
-                let initial = inlinePlainText(inline).lowercased()
-                    .replacingOccurrences(of: " ", with: "-")
-                    .filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
-                var candidate = initial
-                if !occupiedAnchors.insert(initial).inserted {
-                    var suffix = nextAnchorSuffix[initial, default: 1]
-                    repeat {
-                        candidate = "\(initial)-\(suffix)"
-                        suffix += 1
-                    } while !occupiedAnchors.insert(candidate).inserted
-                    nextAnchorSuffix[initial] = suffix
-                }
-                anchor = candidate
-            } else {
-                anchor = nil
-            }
-            return Block(anchor: anchor,
-                         line: originalLine(entry.range),
-                         content: rendered, sourceRange: entry.range.flatMap(originalRange))
+            return Block(anchor: nil, line: originalLine(entry.range), content: entry.content,
+                         sourceRange: entry.range.flatMap(originalRange))
         }
         try Task.checkCancellation()
         let notes = footnotes.definitions
@@ -473,7 +543,7 @@ nonisolated struct MarkdownDocument: Sendable {
             return .heading(heading.level, projectInline(
                 heading.children, projectText: projectText, projectCode: projectCode,
                 markupRange: markupRange, originalSource: originalSource
-            ))
+            ), source: markupRange(heading))
         }
         if let paragraph = node as? Markdown.Paragraph {
             if let latex = math.display(paragraph) { return .mathBlock(latex) }
@@ -655,15 +725,15 @@ nonisolated struct MarkdownDocument: Sendable {
         return MarkdownHTML.parseInline(fragment, opaque: opaque, tagRanges: tagRanges) ?? result
     }
 
-    private static func inlinePlainText(_ inline: [MarkdownInline]) -> String {
+    private static func inlinePlainText(_ inline: [MarkdownInline], includeMedia: Bool = true) -> String {
         inline.map { node in
             switch node {
             case .text(let source, _), .code(let source, _): source
             case .strong(let children), .emphasis(let children), .strike(let children),
                  .format(_, let children), .link(_, let children, _):
-                inlinePlainText(children)
-            case .html(let nodes): MarkdownSelectionText.plainHTMLText(nodes)
-            case .image(_, let alt, _): alt
+                inlinePlainText(children, includeMedia: includeMedia)
+            case .html(let nodes): MarkdownSelectionText.plainHTMLText(nodes, includeMedia: includeMedia)
+            case .image(_, let alt, _): includeMedia ? alt : ""
             case .lineBreak: "\n"
             case .math(let latex, let display, _): display ? "$$\(latex)$$" : "$\(latex)$"
             }
@@ -1253,7 +1323,7 @@ nonisolated enum MarkdownAlert: String, Sendable {
 }
 
 nonisolated indirect enum MarkdownNativeBlock: Sendable, Equatable {
-    case heading(Int, [MarkdownInline])
+    case heading(Int, [MarkdownInline], source: NSRange? = nil)
     case paragraph([MarkdownInline])
     case image(String, String, source: NSRange? = nil)
     case quote([Self])

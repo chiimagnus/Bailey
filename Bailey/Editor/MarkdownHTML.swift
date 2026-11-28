@@ -49,7 +49,8 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
     case details([Self], [Self], open: Bool, identity: DetailIdentity)
     case format([Self], MarkdownInline.Format)
     case link(URL, [Self], source: NSRange? = nil)
-    case heading(Int, [Self])
+    case heading(Int, [Self], source: NSRange? = nil)
+    case anchor(String, source: NSRange)
     case list(ordered: Bool, start: Int, items: [[Self]])
     case horizontalRule
 
@@ -98,7 +99,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
     static func isInline(_ nodes: [Self]) -> Bool {
         nodes.allSatisfy {
             switch $0 {
-            case .text, .lineBreak, .inline, .image, .svg: return true
+            case .text, .lineBreak, .inline, .image, .svg, .anchor: return true
             case .format(let children, _), .link(_, let children, _): return isInline(children)
             default: return false
             }
@@ -116,7 +117,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             case .text(let text, let source): result.append(.text(text, source: source))
             case .lineBreak: result.append(.lineBreak)
             case .inline(let children): result.append(contentsOf: children)
-            case .image, .svg: result.append(.html([node]))
+            case .image, .svg, .anchor: result.append(.html([node]))
             case .format(let children, let style):
                 guard let inline = nativeInline(children) else { return nil }
                 result.append(style.wrap(inline))
@@ -383,13 +384,22 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
                              identity: opening.map(DetailIdentity.source) ?? .transient(UUID()))]
         case "a":
             let children = try children(of: element)
+            let opening = element.originalOpeningTagBytes().flatMap { mapElement?($0) }
+            let anchors = try ["id", "name"].compactMap { attribute -> Self? in
+                let name = try element.attr(attribute)
+                guard !name.isEmpty, let opening else { return nil }
+                return .anchor(name, source: opening)
+            }
             guard let url = try reference(element.attr("href")),
                   url.scheme == nil || (["http", "https"].contains(url.scheme?.lowercased() ?? "")
-                                        && url.host != nil) else { return children }
-            return [.link(url, children, source: source)]
+                                        && url.host != nil) else { return anchors + children }
+            return anchors + [.link(url, children, source: source)]
         case "h1", "h2", "h3", "h4", "h5", "h6":
             let children = try children(of: element)
-            return [.heading(Int(String(tag.suffix(1))) ?? 6, children)]
+            let opening = element.originalOpeningTagBytes().flatMap { mapElement?($0) }
+            let id = try element.attr("id")
+            let anchors: [Self] = !id.isEmpty ? opening.map { [.anchor(id, source: $0)] } ?? [] : []
+            return anchors + [.heading(Int(String(tag.suffix(1))) ?? 6, children, source: opening)]
         case "ul", "ol":
             let items = try element.children().filter { $0.tagNameNormal() == "li" }.map { child in
                 try children(of: child)
@@ -529,9 +539,9 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
                 case .definition(let children, let term):
                     reset()
                     result.append(.definition(normalizeWhitespace(children), term: term))
-                case .heading(let level, let children):
+                case .heading(let level, let children, let source):
                     reset()
-                    result.append(.heading(level, normalizeWhitespace(children)))
+                    result.append(.heading(level, normalizeWhitespace(children), source: source))
                 case .details(let label, let children, let open, let identity):
                     reset()
                     result.append(.details(normalizeWhitespace(label), normalizeWhitespace(children), open: open, identity: identity))
@@ -547,6 +557,8 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
                             return normalized
                         }, shaded: row.shaded)
                     }))
+                case .anchor:
+                    result.append(item)
                 case .image, .svg:
                     flush(into: &result)
                     result.append(item)
