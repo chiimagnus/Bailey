@@ -77,7 +77,7 @@ struct MarkdownHTMLContent: View {
                 nativeInline([.text(text, source: source)]).pointerStyle(.horizontalText)
             case .inline(let children):
                 nativeInline(children).pointerStyle(.horizontalText)
-            case .markdown(let block, _):
+            case .markdown(let block):
                 MarkdownNativeBlockView(block: block, resource: resource, assetRefresh: assetRefresh)
             case .paragraph(let children):
                 if let inline = MarkdownHTML.nativeInline(children) {

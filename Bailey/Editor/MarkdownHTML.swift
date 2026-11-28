@@ -36,7 +36,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
 
     case text(String, source: NSRange? = nil)
     case inline([MarkdownInline])
-    case markdown(MarkdownNativeBlock, source: NSRange?)
+    case markdown(MarkdownNativeBlock)
     case paragraph([Self])
     case preformatted([Self])
     case quote([Self])

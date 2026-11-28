@@ -612,7 +612,7 @@ private nonisolated extension MarkdownHTML {
         func nodes(_ children: [Self]) -> [Self] { children.map { $0.resolvingCitations(resolve) } }
         switch self {
         case .inline(let children): return .inline(children.map { $0.resolvingCitations(resolve) })
-        case .markdown(let block, let source): return .markdown(block.resolvingCitations(resolve), source: source)
+        case .markdown(let block): return .markdown(block.resolvingCitations(resolve))
         case .paragraph(let children): return .paragraph(nodes(children))
         case .quote(let children): return .quote(nodes(children))
         case .definition(let children, let term): return .definition(nodes(children), term: term)
