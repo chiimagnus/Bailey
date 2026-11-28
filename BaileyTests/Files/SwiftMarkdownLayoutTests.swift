@@ -658,6 +658,60 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         }
     }
 
+    func testHTMLTableLayoutPlacesMergedCellsAtRealTrackBoundaries() async throws {
+        let projection = try XCTUnwrap(MarkdownHTML.parse("""
+            <table><tr><th colspan="2">Group</th><th>Score</th></tr>
+            <tr><th rowspan="2">Material</th><td>First</td><td>10</td></tr>
+            <tr><td colspan="2">Second</td></tr></table>
+            """))
+        guard case .table(_, let rows)? = projection.nodes.first else { return XCTFail("Missing table") }
+        var frames: [String: CGRect] = [:]
+        let surface = MarkdownHTMLTableLayout(rows: rows) {
+            ForEach(rows.indices, id: \.self) { row in
+                ForEach(rows[row].cells.indices, id: \.self) { column in
+                    Text(verbatim: MarkdownSelectionText.plainHTMLText(rows[row].cells[column].nodes))
+                        .padding(8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .onGeometryChange(for: CGRect.self, of: {
+                            $0.frame(in: .named("table"))
+                        }, action: { frames["\(row):\(column)"] = $0 })
+                }
+            }
+        }
+        .coordinateSpace(name: "table")
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 500, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: surface)
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        for _ in 0..<20 {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            if frames.count == 6 { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(frames.count, 6)
+        let group = try XCTUnwrap(frames["0:0"])
+        let score = try XCTUnwrap(frames["0:1"])
+        let material = try XCTUnwrap(frames["1:0"])
+        let first = try XCTUnwrap(frames["1:1"])
+        let number = try XCTUnwrap(frames["1:2"])
+        let second = try XCTUnwrap(frames["2:0"])
+        XCTAssertGreaterThan(first.width, 16)
+        XCTAssertGreaterThan(first.height, 16)
+        XCTAssertEqual(group.minX, material.minX, accuracy: 0.5)
+        XCTAssertEqual(group.maxX, first.maxX, accuracy: 0.5)
+        XCTAssertEqual(score.minX, number.minX, accuracy: 0.5)
+        XCTAssertEqual(material.maxX, first.minX, accuracy: 0.5)
+        XCTAssertEqual(material.maxX, second.minX, accuracy: 0.5)
+        XCTAssertEqual(second.maxX, number.maxX, accuracy: 0.5)
+        XCTAssertEqual(group.maxY, first.minY, accuracy: 0.5)
+        XCTAssertEqual(first.maxY, second.minY, accuracy: 0.5)
+        XCTAssertEqual(material.maxY, second.maxY, accuracy: 0.5)
+    }
+
     func testDetailsContinuationMountsOnlyExpandedMarkdownLinks() async throws {
         let source = """
             <details><summary>Summary</summary>

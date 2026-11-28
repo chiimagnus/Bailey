@@ -3,8 +3,11 @@ import SwiftSoup
 
 nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
     struct TableCell: Sendable, Equatable {
-        let nodes: [MarkdownHTML]
+        var nodes: [MarkdownHTML]
         let isHeader: Bool
+        let columns: Range<Int>
+        let rowSpan: Int
+        let alignment: MarkdownColumnAlignment
     }
 
     struct TableRow: Sendable, Equatable {
@@ -40,7 +43,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
     case lineBreak
     case image(ImageReference)
     case svg(String, alt: String, source: NSRange? = nil)
-    case table([TableRow])
+    case table(caption: [Self], rows: [TableRow])
     case media([URL], video: Bool, source: NSRange? = nil)
     case details([Self], [Self], open: Bool)
     case format([Self], MarkdownInline.Format)
@@ -294,22 +297,55 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             let alt = try title?.text() ?? String(localized: "SVG image")
             return [.svg(try element.outerHtml(), alt: alt, source: source)]
         case "table":
-            let rows = try element.select("tr").filter { row in
-                var ancestor = row.parent()
-                while let parent = ancestor {
-                    if parent.tagNameNormal() == "table" { return parent === element }
-                    ancestor = parent.parent()
+            let caption = try element.children().first { $0.tagNameNormal() == "caption" }
+                .map { try children(of: $0) } ?? []
+            var rows: [TableRow] = []
+            // SwiftSoup supplies implicit tbody. Only direct row groups belong
+            // to this table; nested tables are projected inside their own cell.
+            for group in element.children() where ["thead", "tbody", "tfoot"].contains(group.tagNameNormal()) {
+                let groupRows = group.children().filter { $0.tagNameNormal() == "tr" }
+                var active: [(columns: Range<Int>, endRow: Int)] = []
+                for (rowIndex, row) in groupRows.enumerated() {
+                    active.removeAll { $0.endRow <= rowIndex }
+                    active.sort { $0.columns.lowerBound < $1.columns.lowerBound }
+                    var occupied = 0
+                    var column = 0
+                    var spans: [(columns: Range<Int>, endRow: Int)] = []
+                    let cells = try row.children().filter { ["th", "td"].contains($0.tagNameNormal()) }.map { cell in
+                        let columnSpan = max(1, span(try cell.attr("colspan"), limit: 1000))
+                        let declaredRows = span(try cell.attr("rowspan"), limit: 65_534)
+                        let remaining = groupRows.count - rowIndex
+                        let rowSpan = declaredRows == 0 ? remaining : min(declaredRows, remaining)
+                        while occupied < active.count {
+                            let range = active[occupied].columns
+                            if range.upperBound <= column {
+                                occupied += 1
+                            } else if range.lowerBound < column + columnSpan {
+                                column = range.upperBound
+                                occupied += 1
+                            } else {
+                                break
+                            }
+                        }
+                        let columns = column..<(column + columnSpan)
+                        column = columns.upperBound
+                        if rowSpan > 1 { spans.append((columns, rowIndex + rowSpan)) }
+                        let header = cell.tagNameNormal() == "th"
+                        let align = try cell.attr("align").lowercased()
+                        let alignment: MarkdownColumnAlignment = switch align {
+                        case "left": .leading
+                        case "center": .center
+                        case "right": .trailing
+                        default: header ? .center : .leading
+                        }
+                        return TableCell(nodes: try children(of: cell), isHeader: header, columns: columns,
+                                         rowSpan: rowSpan, alignment: alignment)
+                    }
+                    rows.append(TableRow(cells: cells, shaded: !rowIndex.isMultiple(of: 2)))
+                    active.append(contentsOf: spans)
                 }
-                return false
-            }.map { row in
-                let cells = try row.children().filter { ["th", "td"].contains($0.tagNameNormal()) }.map { cell in
-                    TableCell(nodes: try children(of: cell),
-                              isHeader: cell.tagNameNormal() == "th")
-                }
-                // CSS tr:nth-child(2n) counts within thead/tbody, not the whole table.
-                return TableRow(cells: cells, shaded: try !row.elementSiblingIndex().isMultiple(of: 2))
             }
-            return [.table(rows)]
+            return [.table(caption: caption, rows: rows)]
         case "video", "audio":
             let fallback = element.children().filter { $0.tagNameNormal() == "source" }
             let candidates = try ([element.attr("src")] + fallback.map { try $0.attr("src") })
@@ -451,11 +487,13 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
                 case .list(let ordered, let start, let items):
                     reset()
                     result.append(.list(ordered: ordered, start: start, items: items.map(normalizeWhitespace)))
-                case .table(let rows):
+                case .table(let caption, let rows):
                     reset()
-                    result.append(.table(rows.map { row in
+                    result.append(.table(caption: normalizeWhitespace(caption), rows: rows.map { row in
                         TableRow(cells: row.cells.map { cell in
-                            TableCell(nodes: normalizeWhitespace(cell.nodes), isHeader: cell.isHeader)
+                            var normalized = cell
+                            normalized.nodes = normalizeWhitespace(cell.nodes)
+                            return normalized
                         }, shaded: row.shaded)
                     }))
                 case .lineBreak, .preformatted, .image, .svg, .media, .markdown, .horizontalRule:
@@ -466,6 +504,15 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             return result
         }
         return walk(nodes)
+    }
+
+    // HTML's non-negative integer parsing and declared span bounds.
+    private static func span(_ value: String, limit: Int) -> Int {
+        var remainder = value.drop(while: \.isWhitespace)
+        if remainder.first == "+" { remainder = remainder.dropFirst() }
+        let digits = remainder.prefix { $0.isASCII && $0.isNumber }
+        guard !digits.isEmpty else { return 1 }
+        return min(Int(digits) ?? limit, limit)
     }
 
     private static func dimension(_ value: String) -> Int? {

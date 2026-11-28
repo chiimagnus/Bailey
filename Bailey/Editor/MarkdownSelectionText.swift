@@ -203,13 +203,16 @@ nonisolated enum MarkdownSelectionText {
                 return [Piece(text: image.alt, source: image.source)]
             case .svg(_, let alt, let source):
                 return [Piece(text: alt, source: source)]
-            case .table(let rows):
-                return separated(rows.enumerated().map { rowIndex, row in
+            case .table(let caption, let rows):
+                let title = visible(caption, grouped: !MarkdownHTML.isInline(caption),
+                                    path: childPath + [-1], details: details)
+                let body = separated(rows.enumerated().map { rowIndex, row in
                     separated(row.cells.enumerated().map { column, cell in
                         visible(cell.nodes, grouped: !MarkdownHTML.isInline(cell.nodes),
                                 path: childPath + [rowIndex, column], details: details)
                     }, by: "\t")
                 }, by: "\n")
+                return separated([title, body].filter { !$0.isEmpty }, by: "\n\n")
             case .media(_, let video, let source):
                 return [Piece(text: video ? "Video" : "Audio", source: source)]
             case .list(let ordered, let start, let items):

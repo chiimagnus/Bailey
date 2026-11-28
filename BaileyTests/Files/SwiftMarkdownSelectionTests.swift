@@ -314,6 +314,26 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
         XCTAssertFalse(expanded.contains("SECOND_SECRET"), expanded)
     }
 
+    func testHTMLTableCaptionAndMergedCellsCopyActualContentOnce() async throws {
+        let source = """
+            <table>
+            <caption>试验 &amp; result</caption>
+            <thead><tr><th colspan="2">Group</th><th>Score</th></tr></thead>
+            <tbody><tr><th rowspan="2">Material</th><td>First</td><td align="right">10</td></tr>
+            <tr><td>Second</td><td>20</td></tr></tbody>
+            <tfoot><tr><td colspan="3">Total</td></tr></tfoot>
+            </table>
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        let full = NSRange(location: 0, length: original.length)
+        XCTAssertEqual(MarkdownSelectionText.copy(full, from: document),
+                       "试验 & result\n\nGroup\tScore\nMaterial\tFirst\t10\nSecond\t20\nTotal")
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "试验"), from: document), "试验")
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "&amp;"), from: document), "&")
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "Material"), from: document), "Material")
+    }
+
     func testDetailsSummaryUsesVisibleFormattingAndExactSourceRanges() async throws {
         let source = "<details><summary>Read <strong>重复 &amp; more</strong> <code>next</code></summary>Hidden body</details>"
         let document = try await MarkdownDocument.parse(source)

@@ -1263,11 +1263,7 @@ struct MarkdownNativeBlockView: View {
 
     private func aligned(at index: Int, in alignments: [MarkdownColumnAlignment]) -> Alignment {
         guard alignments.indices.contains(index) else { return .leading }
-        switch alignments[index] {
-        case .leading: return .leading
-        case .center: return .center
-        case .trailing: return .trailing
-        }
+        return alignments[index].viewAlignment
     }
 
     private func quotation(_ blocks: [MarkdownNativeBlock], alert: MarkdownAlert? = nil) -> some View {

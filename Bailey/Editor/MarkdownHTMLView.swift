@@ -82,11 +82,19 @@ struct MarkdownHTMLContent: View {
             case .svg(let xml, let alt, let source):
                 MarkdownInlineSVG(xml: xml, alt: alt, link: linkTarget)
                     .modifier(MarkdownEmbeddedSourceMapping(source: source))
-            case .table(let rows):
+            case .table(let caption, let rows):
                 ScrollView(.horizontal) {
-                    Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                        ForEach(rows.indices, id: \.self) { row in
-                            GridRow {
+                    VStack(alignment: .center, spacing: 6) {
+                        if !caption.isEmpty {
+                            if MarkdownHTML.isInline(caption) {
+                                inlineText(caption)
+                            } else {
+                                MarkdownHTMLContent(nodes: caption, resource: resource, assetRefresh: assetRefresh,
+                                                    selectionPath: selectionPath + [index, -1], linkTarget: linkTarget)
+                            }
+                        }
+                        MarkdownHTMLTableLayout(rows: rows) {
+                            ForEach(rows.indices, id: \.self) { row in
                                 ForEach(rows[row].cells.indices, id: \.self) { column in
                                     let cell = rows[row].cells[column]
                                     Group {
@@ -100,26 +108,25 @@ struct MarkdownHTMLContent: View {
                                     }
                                     .fontWeight(cell.isHeader ? .semibold : .regular)
                                     .monospacedDigit()
+                                    .multilineTextAlignment(cell.alignment.textAlignment)
                                     .accessibilityAddTraits(cell.isHeader ? .isHeader : [])
                                     .padding(.horizontal, 13)
                                     .padding(.vertical, 6)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: cell.alignment.viewAlignment)
+                                    .background(rows[row].shaded
+                                        ? MarkdownReaderColors.muted(dark: colorScheme == .dark)
+                                        : MarkdownReaderColors.background(dark: colorScheme == .dark))
                                     .overlay(alignment: .trailing) {
-                                        MarkdownReaderColors.border(dark: colorScheme == .dark)
-                                            .frame(width: 1)
+                                        MarkdownReaderColors.border(dark: colorScheme == .dark).frame(width: 1)
+                                    }
+                                    .overlay(alignment: .bottom) {
+                                        MarkdownReaderColors.border(dark: colorScheme == .dark).frame(height: 1)
                                     }
                                 }
                             }
-                            .background(rows[row].shaded
-                                ? MarkdownReaderColors.muted(dark: colorScheme == .dark)
-                                : MarkdownReaderColors.background(dark: colorScheme == .dark))
-                            .overlay(alignment: .bottom) {
-                                MarkdownReaderColors.border(dark: colorScheme == .dark)
-                                    .frame(height: 1)
-                            }
                         }
+                        .border(MarkdownReaderColors.border(dark: colorScheme == .dark), width: 1)
                     }
-                    .border(MarkdownReaderColors.border(dark: colorScheme == .dark), width: 1)
                     .pointerStyle(.horizontalText)
                 }
             case .heading(let level, let children):
@@ -211,6 +218,95 @@ struct MarkdownHTMLContent: View {
             MarkdownMixedParagraph(inline: effective, resource: resource, assetRefresh: assetRefresh)
         } else {
             MarkdownNativeText.make(effective, fontScale: fontScale)
+        }
+    }
+}
+
+extension MarkdownColumnAlignment {
+    var viewAlignment: Alignment {
+        switch self {
+        case .leading: .leading
+        case .center: .center
+        case .trailing: .trailing
+        }
+    }
+
+    var textAlignment: TextAlignment {
+        switch self {
+        case .leading: .leading
+        case .center: .center
+        case .trailing: .trailing
+        }
+    }
+}
+
+// SwiftUI Grid cannot span rows. Keep one native subview per real cell,
+// measuring both axes against the same rectangular regions.
+struct MarkdownHTMLTableLayout: Layout {
+    private struct Region {
+        let columns: Range<Int>
+        let rows: Range<Int>
+    }
+
+    private let regions: [Region]
+    private let columnCount: Int
+    private let rowCount: Int
+
+    init(rows: [MarkdownHTML.TableRow]) {
+        rowCount = rows.count
+        let cells = rows.enumerated().flatMap { row, value in
+            value.cells.map { cell in
+                Region(columns: cell.columns, rows: row..<(row + cell.rowSpan))
+            }
+        }
+        // Compress unused logical tracks; a large span never creates thousands
+        // of placeholder views or width entries.
+        let edges = Set(cells.flatMap { [$0.columns.lowerBound, $0.columns.upperBound] }).sorted()
+        let index = Dictionary(uniqueKeysWithValues: edges.enumerated().map { ($0.element, $0.offset) })
+        columnCount = max(0, edges.count - 1)
+        regions = cells.map {
+            Region(columns: index[$0.columns.lowerBound, default: 0]..<index[$0.columns.upperBound, default: 0],
+                   rows: $0.rows)
+        }
+    }
+
+    func makeCache(subviews: Subviews) -> [CGRect] { [] }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGRect]) -> CGSize {
+        func tracks(_ spans: [Range<Int>], count: Int, lengths: [CGFloat]) -> [CGFloat] {
+            var sizes = Array(repeating: CGFloat.zero, count: count)
+            for index in spans.indices.sorted(by: { spans[$0].count < spans[$1].count }) {
+                let span = spans[index]
+                let deficit = lengths[index] - sizes[span].reduce(0, +)
+                if deficit > 0 {
+                    let extra = deficit / CGFloat(span.count)
+                    for track in span { sizes[track] += extra }
+                }
+            }
+            return sizes.reduce(into: [CGFloat.zero]) { result, size in
+                result.append((result.last ?? 0) + size)
+            }
+        }
+
+        let x = tracks(regions.map(\.columns), count: columnCount,
+                       lengths: subviews.map { $0.sizeThatFits(.unspecified).width })
+        let widths = regions.map { x[$0.columns.upperBound] - x[$0.columns.lowerBound] }
+        let y = tracks(regions.map(\.rows), count: rowCount, lengths: subviews.indices.map {
+            subviews[$0].sizeThatFits(ProposedViewSize(width: widths[$0], height: nil)).height
+        })
+        cache = regions.enumerated().map { index, region in
+            CGRect(x: x[region.columns.lowerBound], y: y[region.rows.lowerBound],
+                   width: widths[index], height: y[region.rows.upperBound] - y[region.rows.lowerBound])
+        }
+        return CGSize(width: x.last ?? 0, height: y.last ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGRect]) {
+        if cache.count != subviews.count { _ = sizeThatFits(proposal: proposal, subviews: subviews, cache: &cache) }
+        for index in subviews.indices {
+            let frame = cache[index]
+            subviews[index].place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                                 anchor: .topLeading, proposal: ProposedViewSize(frame.size))
         }
     }
 }

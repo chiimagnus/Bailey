@@ -722,6 +722,45 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         }
     }
 
+    func testHTMLTableSpansRespectRowGroupsAndKeepNestedTablesSeparate() throws {
+        let source = """
+            <table><caption>Experiment</caption>
+            <thead><tr><th colspan="2" align="right">Group</th><th>Score</th></tr></thead>
+            <tbody><tr><th rowspan="0">Material</th><td>First</td><td>10</td></tr>
+            <tr><td colspan="2">Second</td></tr></tbody>
+            <tbody><tr><td rowspan="999999999999999999999">Third</td>
+            <td><table><tr><td>Nested</td></tr></table></td></tr></tbody>
+            <tfoot><tr><td colspan="999999999999999999999">Total</td></tr></tfoot>
+            </table>
+            """
+        let projection = try XCTUnwrap(MarkdownHTML.parse(source))
+        guard case .table(let caption, let rows)? = projection.nodes.first else {
+            return XCTFail("Missing table")
+        }
+        XCTAssertEqual(MarkdownSelectionText.plainHTMLText(caption), "Experiment")
+        XCTAssertEqual(rows.count, 5)
+        XCTAssertEqual(rows.map { $0.cells.map(\.columns) },
+                       [[0..<2, 2..<3], [0..<1, 1..<2, 2..<3], [1..<3], [0..<1, 1..<2], [0..<1000]])
+        XCTAssertEqual(rows[1].cells[0].rowSpan, 2)
+        XCTAssertEqual(rows[3].cells[0].rowSpan, 1)
+        XCTAssertEqual(rows[0].cells[0].alignment, .trailing)
+        XCTAssertEqual(rows[0].cells[1].alignment, .center)
+        XCTAssertEqual(rows[1].cells[1].alignment, .leading)
+        XCTAssertEqual(rows.map(\.shaded), [false, false, true, false, false])
+        guard case .table(_, let nested)? = rows[3].cells[1].nodes.first else {
+            return XCTFail("Missing nested table")
+        }
+        XCTAssertEqual(nested.count, 1)
+        XCTAssertEqual(MarkdownSelectionText.plainHTMLText(nested[0].cells[0].nodes), "Nested")
+
+        let invalid = try XCTUnwrap(MarkdownHTML.parse("""
+            <table><tr><td colspan="0" rowspan="-1">A</td><td colspan=" +2junk">B</td></tr></table>
+            """))
+        guard case .table(_, let invalidRows)? = invalid.nodes.first else { return XCTFail("Missing implicit body") }
+        XCTAssertEqual(invalidRows[0].cells.map(\.columns), [0..<1, 1..<3])
+        XCTAssertEqual(invalidRows[0].cells.map(\.rowSpan), [1, 1])
+    }
+
     func testHTMLPictureSourceOrderAndFallbackKeepOriginalTokens() async throws {
         let source = """
             <picture>
