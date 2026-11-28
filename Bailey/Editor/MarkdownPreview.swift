@@ -72,7 +72,6 @@ struct MarkdownPreview: View {
                                     MarkdownNativeBlockView(block: document.blocks[row.start].content,
                                                             resource: resource, assetRefresh: assetRefresh,
                                                             anchor: document.blocks[row.start].anchor,
-                                                            sourceRange: document.blocks[row.start].sourceRange,
                                                             headingIdentity: headingIdentity(at: row.start),
                                                             collapsed: headingIdentity(at: row.start)
                                                                 .map { collapsedHeadings.contains($0) } ?? false,
@@ -1398,7 +1397,6 @@ struct MarkdownNativeBlockView: View {
     let resource: PreviewResource
     let assetRefresh: UInt
     var anchor: String? = nil
-    var sourceRange: NSRange? = nil
     var headingIdentity: MarkdownDocument.HeadingIdentity?
     var collapsed = false
     var onToggleHeading: (MarkdownDocument.HeadingIdentity) -> Void = { _ in }
@@ -1568,16 +1566,16 @@ struct MarkdownNativeBlockView: View {
             }
         case .code(let source, let language, let sourceRuns):
             MarkdownCodeBlockView(source: source, language: language, sourceRuns: sourceRuns)
-        case .mermaid(let source, let line):
-            MarkdownMermaidView(source: source, line: line, sourceRange: sourceRange)
+        case .mermaid(let source, let line, let range):
+            MarkdownMermaidView(source: source, line: line, sourceRange: range)
         case .mathBlock(let latex, let source):
             MarkdownFormulaView(latex: latex, display: true, source: source)
                 .padding(.vertical, 6)
                 .frame(maxWidth: .infinity, alignment: .center)
         case .html(let nodes):
             MarkdownHTMLContent(nodes: nodes, resource: resource, assetRefresh: assetRefresh)
-        case .rawHTML(let source):
-            MarkdownNativeText.make([.text(source, source: sourceRange)], fontScale: fontScale)
+        case .rawHTML(let text, let source):
+            MarkdownNativeText.make([.text(text, source: source)], fontScale: fontScale)
                 .panelFont(size: 14, design: .monospaced)
                 .foregroundStyle(.secondary).pointerStyle(.horizontalText)
         case .rule:

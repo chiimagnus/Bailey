@@ -48,6 +48,37 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
             presentation: second, active: matches.matches.range(at: 0)), false)
     }
 
+    func testFindUsesOriginalRangesForFallbacksInsideContainers() async throws {
+        let diagram = "invalid diagramneedle"
+        let fence = "~~~mermaid"
+        let raw = String(repeating: "<div>", count: 33) + "rawneedle" + String(repeating: "</div>", count: 33)
+        let cases: [(prefix: String, continuation: String, suffix: String)] = [
+            ("", "", ""),
+            ("> ", "> ", ""),
+            ("- ", "  ", ""),
+            ("<details open><summary>Summary</summary>\n\n", "", "\n\n</details>")
+        ]
+        for (prefix, continuation, suffix) in cases {
+            let fenced = fence + "\n" + continuation + diagram + "\n" + continuation + "~~~"
+            let source = prefix + fenced + suffix + "\n\nAfter"
+            let document = try await MarkdownDocument.parse(source)
+            let range = (source as NSString).range(of: fenced)
+            let hidden = await MarkdownSelectionText.find("diagramneedle", in: document)
+            XCTAssertEqual(hidden?.count, 0, source)
+            let found = await MarkdownSelectionText.find("diagramneedle", in: document,
+                                                        fallbacks: [range: diagram + "\n"])
+            XCTAssertEqual(found?.count, 1, source)
+            XCTAssertEqual(found?.sourceRanges(at: 0), [range], source)
+        }
+        for prefix in ["", "> ", "- "] {
+            let source = prefix + raw + "\n\nAfter"
+            let document = try await MarkdownDocument.parse(source)
+            let found = await MarkdownSelectionText.find("rawneedle", in: document)
+            XCTAssertEqual(found?.count, 1, prefix)
+            XCTAssertEqual(found?.sourceRanges(at: 0), [(source as NSString).range(of: "rawneedle")], prefix)
+        }
+    }
+
     func testFindMatchesMappedVisibleTextAcrossFormattingAndSoftBreaks() async throws {
         let source = """
             ---
@@ -261,7 +292,7 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
             XCTAssertTrue(copied.contains("visible"))
             XCTAssertTrue(copied.hasSuffix("After budget 🧪."))
             if delta > 0 {
-                guard case .rawHTML(let fallback) = document.blocks.first?.content else {
+                guard case .rawHTML(let fallback, _) = document.blocks.first?.content else {
                     return XCTFail("Over-budget HTML must be displayed as readable source")
                 }
                 XCTAssertEqual(fallback, raw)

@@ -206,15 +206,7 @@ nonisolated enum MarkdownSelectionText {
         for blockIndex in document.visibleBlockIndices(collapsed: collapsed) {
             guard !Task.isCancelled else { return nil }
             let block = document.blocks[blockIndex]
-            let pieces: [Piece]
-            if case .rawHTML(let text) = block.content {
-                // The raw fallback renderer maps this actual text to its block.
-                pieces = [Piece(text: text, source: block.sourceRange)]
-            } else if case .mermaid = block.content {
-                pieces = [Piece(text: "", source: block.sourceRange, searchBoundary: true)]
-            } else {
-                pieces = visible(block.content, details: details)
-            }
+            let pieces = visible(block.content, details: details)
             var text = ""
             var runs: [MarkdownSourceRun] = []
             var length = 0
@@ -473,10 +465,10 @@ nonisolated enum MarkdownSelectionText {
                 pieces.append(Piece(text: value.substring(from: cursor), source: nil))
             }
             return pieces
-        case .rawHTML(let text):
-            return [Piece(text: text, source: nil)]
-        case .mermaid:
-            return [Piece(text: "Mermaid diagram", source: nil, searchBoundary: true)]
+        case .rawHTML(let text, let source):
+            return [Piece(text: text, source: source)]
+        case .mermaid(_, _, let range):
+            return [Piece(text: "Mermaid diagram", source: nil, searchBoundary: true, searchSource: range)]
         case .mathBlock(let latex, let source):
             return [Piece(text: latex, source: nil, searchBoundary: true, searchSource: source)]
         case .html(let nodes):

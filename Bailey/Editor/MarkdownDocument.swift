@@ -419,9 +419,8 @@ nonisolated struct MarkdownDocument: Sendable {
                 let raw = node.rawHTML
                 let positions = node.range.flatMap { renderedCoordinates.htmlByteMapping(raw, at: $0) }
                 guard let projection = htmlNodes(raw, positions: positions) else {
-                    return (.rawHTML(node.range.flatMap(originalRange).map {
-                        originalSource.substring(with: $0)
-                    } ?? raw), false)
+                    let source = node.range.flatMap(originalRange)
+                    return (.rawHTML(source.map { originalSource.substring(with: $0) } ?? raw, source: source), false)
                 }
                 let nodes = projection.nodes
                 return (MarkdownHTML.groupedForPresentation(nodes).isEmpty ? nil : .html(nodes), projection.hasOpenContainers)
@@ -739,14 +738,15 @@ nonisolated struct MarkdownDocument: Sendable {
         }
         if let code = node as? Markdown.CodeBlock {
             switch code.language?.lowercased() {
-            case "mermaid": return .mermaid(source: code.code, line: markupLine(code))
+            case "mermaid": return .mermaid(source: code.code, line: markupLine(code), range: markupRange(code))
             case "math": return .mathBlock(code.code.trimmingCharacters(in: .whitespacesAndNewlines), source: markupRange(code))
             default: return projectBlockCode(code)
             }
         }
         if node is Markdown.ThematicBreak { return .rule }
         // Unsupported extensions stay visible as source rather than silently disappearing.
-        return .rawHTML(markupRange(node).map { originalSource.substring(with: $0) } ?? node.format())
+        let source = markupRange(node)
+        return .rawHTML(source.map { originalSource.substring(with: $0) } ?? node.format(), source: source)
     }
 
     private static func projectItems(_ nodes: Markdown.MarkupChildren,
@@ -1561,10 +1561,10 @@ nonisolated indirect enum MarkdownNativeBlock: Sendable, Equatable {
     case list(ordered: Bool, start: Int, items: [MarkdownListItem])
     case table(head: [[MarkdownInline]], rows: [[[MarkdownInline]]], alignments: [MarkdownColumnAlignment])
     case code(String, language: String?, sourceRuns: [MarkdownSourceRun])
-    case mermaid(source: String, line: Int)
+    case mermaid(source: String, line: Int, range: NSRange?)
     case mathBlock(String, source: NSRange?)
     case html([MarkdownHTML])
-    case rawHTML(String)
+    case rawHTML(String, source: NSRange?)
     case rule
 }
 
