@@ -352,7 +352,7 @@ final class SVGArtworkTests: XCTestCase {
     }
 
     func testCancellationWhileParsingAndDrawingLargeSVGDoesNotPublishPixels() async throws {
-        let commands = String(repeating: "L20 24L21 25", count: 65_000)
+        let commands = String(repeating: "L20 24L21 25", count: 130_000)
         let source = Data("""
             <svg xmlns="http://www.w3.org/2000/svg" width="64" height="48">
               <rect width="64" height="48" fill="#00cc00"/>
@@ -450,9 +450,9 @@ final class SVGArtworkTests: XCTestCase {
                 XCTAssertThrowsError(try SVGArtwork.sanitizedXML(Data(text.utf8)))
             }
         }
-        for nodes in [8191, 8192] {
+        for nodes in [16383, 16384] {
             let data = Data((start + String(repeating: "<rect/>", count: nodes) + end).utf8)
-            if nodes == 8191 {
+            if nodes == 16383 {
                 XCTAssertTrue(try SVGArtwork.sanitizedXML(data).omitted.isEmpty)
             } else {
                 XCTAssertThrowsError(try SVGArtwork.sanitizedXML(data))
@@ -489,6 +489,33 @@ final class SVGArtworkTests: XCTestCase {
                           "The symbol viewBox stays centered inside its wider viewport")
     }
 
+    func testDenseResearchSVGUsesSharedNativeAndMarkdownBudget() async throws {
+        let circles = (0..<12_000).map { index in
+            let x = index % 120 + 1
+            let y = index / 120 + 1
+            let color = x <= 60 ? "#ff0000" : "#0000ff"
+            return "<circle cx=\"\(x).0000000000000000\" cy=\"\(y).0000000000000000\" r=\"0.4800000000000000\" fill=\"\(color)\"/>"
+        }.joined(separator: "\n")
+        let bytes = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="122" height="102">\(circles)</svg>
+            """.utf8)
+        XCTAssertGreaterThan(bytes.count, 1 << 20)
+        XCTAssertLessThan(bytes.count, SVGArtwork.byteLimit)
+        let started = ContinuousClock.now
+        let picture = try await Task.detached { try MarkdownPicture.decode(bytes) }.value
+        XCTAssertEqual(picture.pointSize, CGSize(width: 122, height: 102))
+        let vector = try await picture.vectorArtwork()
+        XCTAssertTrue(vector.omitted.isEmpty)
+        XCTAssertEqual(vector.image.size, CGSize(width: 122, height: 102))
+        let bitmap = NSBitmapImageRep(cgImage: picture.poster)
+        for (x, isRed) in [(20, true), (220, false)] {
+            let pixel = try XCTUnwrap(bitmap.colorAt(x: x, y: 100)?.usingColorSpace(.sRGB))
+            XCTAssertGreaterThan(pixel.alphaComponent, 0.5)
+            XCTAssertGreaterThan(isRed ? pixel.redComponent - pixel.blueComponent : pixel.blueComponent - pixel.redComponent, 0.8)
+        }
+        print("DENSE_SVG bytes=\(bytes.count) circles=12000 elapsed=\(started.duration(to: .now))")
+    }
+
     func testLocalInstancesShareTheExpandedGeometryBudget() throws {
         let shapes = (0..<31).map { column in
             "<rect x=\"\(column)\" width=\"1\" height=\"1\"/>"
@@ -501,8 +528,8 @@ final class SVGArtworkTests: XCTestCase {
                 </svg>
                 """.utf8)
         }
-        XCTAssertTrue(try SVGArtwork.sanitizedXML(artwork(instances: 247)).omitted.isEmpty)
-        XCTAssertThrowsError(try SVGArtwork.sanitizedXML(artwork(instances: 248))) { error in
+        XCTAssertTrue(try SVGArtwork.sanitizedXML(artwork(instances: 495)).omitted.isEmpty)
+        XCTAssertThrowsError(try SVGArtwork.sanitizedXML(artwork(instances: 496))) { error in
             guard case WorkspaceError.tooLarge = error else { return XCTFail("Expected expanded SVG limit: \(error)") }
         }
     }
@@ -522,8 +549,8 @@ final class SVGArtworkTests: XCTestCase {
                     </svg>
                     """.utf8)
             }
-            XCTAssertTrue(try SVGArtwork.sanitizedXML(artwork(references: 247)).omitted.isEmpty, element)
-            XCTAssertThrowsError(try SVGArtwork.sanitizedXML(artwork(references: 248)), element) { error in
+            XCTAssertTrue(try SVGArtwork.sanitizedXML(artwork(references: 495)).omitted.isEmpty, element)
+            XCTAssertThrowsError(try SVGArtwork.sanitizedXML(artwork(references: 496)), element) { error in
                 guard case WorkspaceError.tooLarge = error else { return XCTFail("Expected expanded SVG limit: \(error)") }
             }
         }
@@ -532,8 +559,8 @@ final class SVGArtworkTests: XCTestCase {
             let shapes = String(repeating: "<rect width=\"1\" height=\"1\" fill=\"url(#shared)\"/>", count: references)
             return Data("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"32\" height=\"32\"><defs>\(gradient)</defs>\(shapes)</svg>".utf8)
         }
-        XCTAssertTrue(try SVGArtwork.sanitizedXML(painted(references: 125)).omitted.isEmpty)
-        XCTAssertThrowsError(try SVGArtwork.sanitizedXML(painted(references: 126))) { error in
+        XCTAssertTrue(try SVGArtwork.sanitizedXML(painted(references: 251)).omitted.isEmpty)
+        XCTAssertThrowsError(try SVGArtwork.sanitizedXML(painted(references: 252))) { error in
             guard case WorkspaceError.tooLarge = error else { return XCTFail("Expected expanded gradient limit: \(error)") }
         }
     }

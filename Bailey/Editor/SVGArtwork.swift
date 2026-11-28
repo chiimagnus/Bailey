@@ -5,8 +5,8 @@ import SwiftDraw
 import UniformTypeIdentifiers
 
 nonisolated enum SVGArtwork {
-    static let byteLimit = 1 << 20
-    private static let nodeLimit = 8_192
+    static let byteLimit = 2 << 20
+    private static let nodeLimit = 16_384
     private static let depthLimit = 48
     private static let referenceDepthLimit = 16
 
