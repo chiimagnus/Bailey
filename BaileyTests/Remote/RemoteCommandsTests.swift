@@ -45,7 +45,6 @@ private actor ScriptedCommandRunnerFixture: RemoteCommandRunner {
 }
 
 private actor LocalShellRunnerFixture: RemoteCommandRunner {
-    private(set) var repositoryRootQueries = 0
     private var raceDestination: (path: String, directory: Bool)?
     private var stageInterruption: String?
     private var atomicSaveInterruption = false
@@ -71,7 +70,6 @@ private actor LocalShellRunnerFixture: RemoteCommandRunner {
     {
         guard argv.count == 1 else { return (1, Data(), Data("unexpected argv".utf8)) }
         var command = argv[0]
-        if command.contains(#""rev-parse" "--show-toplevel""#) { repositoryRootQueries += 1 }
         if let stageInterruption {
             self.stageInterruption = nil
             command = command.replacingOccurrences(
@@ -253,49 +251,6 @@ final class RemoteCommandsTests: XCTestCase {
         XCTAssertNotEqual(ignored.status, 0, "A successful exit cannot excuse dropped stdin bytes")
     }
 
-    @MainActor
-    func testMarkdownRepositoryRootUsesTheSameBackendAndSharesOnlyTheCurrentResourceGeneration() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        let repository = root.appending(path: "repo with spaces")
-        let docs = repository.appending(path: "docs")
-        let actual = repository.appending(path: "actual")
-        let child = actual.appending(path: "child")
-        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let runner = LocalShellRunnerFixture()
-        let backend = SSHWorkspaceBackend(runner: runner, timeout: 5)
-        let git = await GitCommandExecution.run(["init", "-q"], in: repository.path, backend: backend)
-        XCTAssertEqual(git.status, 0, git.stderr)
-        let document = docs.appending(path: "README.md")
-        let asset = actual.appending(path: "图 #100%.dat")
-        let contents = Data("actual shell resource".utf8)
-        try Data("# Test".utf8).write(to: document)
-        try contents.write(to: asset)
-        try FileManager.default.createSymbolicLink(at: docs.appending(path: "alias"), withDestinationURL: child)
-        let file = FileTab(path: document.path, backend: backend, workspaceIdentity: "ssh:fixture")
-        let resource = file.previewResource(in: root.path)
-        let relative = try XCTUnwrap(URL(string: "alias/../%E5%9B%BE%20%23100%25.dat"))
-        let bytes = try await resource.read(relative, maxBytes: 128)
-        XCTAssertEqual(bytes, contents)
-        let queriesBeforeRoot = await runner.repositoryRootQueries
-        XCTAssertEqual(queriesBeforeRoot, 0)
-        let second = file.previewResource(in: root.path)
-        let absolute = try XCTUnwrap(URL(string: "/actual/%E5%9B%BE%20%23100%25.dat?raw=true#read"))
-        async let read = resource.read(absolute, maxBytes: 128)
-        async let locate = second.resolvedFile(absolute)
-        let (rootBytes, resolved) = try await (read, locate)
-        XCTAssertEqual(rootBytes, contents)
-        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: resolved)), contents)
-        let queries = await runner.repositoryRootQueries
-        XCTAssertEqual(queries, 1, "Images and links share one real git lookup")
-        file.refreshPreviewAssets()
-        let refreshed = try await file.previewResource(in: root.path).read(absolute, maxBytes: 128)
-        XCTAssertEqual(refreshed, contents)
-        let refreshedQueries = await runner.repositoryRootQueries
-        XCTAssertEqual(refreshedQueries, 2)
-        file.retireContent()
-    }
 
     func testSSHWorkspaceEnvironmentNamesCannotChangeShellControlFlow() async throws {
         let directory = FileManager.default.temporaryDirectory

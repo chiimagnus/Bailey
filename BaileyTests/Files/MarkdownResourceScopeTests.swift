@@ -32,6 +32,91 @@ final class MarkdownResourceScopeTests: XCTestCase {
         }
     }
 
+    func testAuthorizedSSHMarkdownRepositoryRootUsesTheSameBackendAndSharesOnlyTheCurrentResourceGeneration() async throws {
+        guard let host = ProcessInfo.processInfo.environment["BAILEY_P4_TEST_SSH_HOST"] else {
+            throw XCTSkip("Repository resource descriptors require an authorized real Windows SSH host")
+        }
+        let socket = "/tmp/bailey-md-root-\(UUID().uuidString.prefix(8)).sock"
+        let runner = CountingLiveSSHRunner(host: host, socket: socket) { argv in
+            argv.contains { $0.contains(#""rev-parse" "--show-toplevel""#) }
+        }
+        let backend = SSHWorkspaceBackend(runner: runner, timeout: 25)
+        let prefix = "/tmp/bailey-md-root-"
+        var verifiedRoot: String?
+        func cleanup() async {
+            if let root = verifiedRoot {
+                do { try await backend.delete(paths: [root]) }
+                catch { XCTFail("Could not remove the test-owned remote repository: \(error)") }
+            }
+            if FileManager.default.fileExists(atPath: socket) {
+                do {
+                    let closed = try await Task.detached {
+                        try ProcessRemoteCommandRunner.launch(
+                            sshPath: "/usr/bin/ssh", arguments: ["-S", socket, "-O", "exit", host],
+                            stdin: nil, timeout: 10)
+                    }.value
+                    XCTAssertEqual(closed.status, 0)
+                } catch { XCTFail("Could not close the test-owned SSH master: \(error)") }
+            }
+        }
+        do {
+            let created = try await backend.run(argv: ["mktemp", "-d", prefix + "XXXXXX"],
+                                                cwd: nil, env: nil, stdin: nil, timeout: 25)
+            let root = String(decoding: created.stdout, as: UTF8.self).trimmingCharacters(in: .newlines)
+            guard created.status == 0, root.hasPrefix(prefix), root.utf8.count == prefix.utf8.count + 6,
+                  root.utf8.dropFirst(prefix.utf8.count).allSatisfy({
+                      (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
+                  }) else { throw WorkspaceError.notFound }
+            verifiedRoot = root
+            let repository = root + "/repo with spaces"
+            let docs = repository + "/docs"
+            let actual = repository + "/actual"
+            let child = actual + "/child"
+            for path in [repository, docs, actual, child] {
+                try await backend.createDirectory(path: path)
+            }
+            let git = await GitCommandExecution.run(["init", "-q"], in: repository, backend: backend)
+            XCTAssertEqual(git.status, 0, git.stderr)
+            let document = docs + "/README.md"
+            let asset = actual + "/图 #100%.dat"
+            let contents = Data("actual SSH resource".utf8)
+            try await backend.write(path: document, data: Data("# Test".utf8))
+            try await backend.write(path: asset, data: contents)
+            let alias = docs + "/alias"
+            let symlink = try await backend.run(argv: ["ln", "-s", "--", child, alias], cwd: nil,
+                                                env: ["MSYS": "winsymlinks:nativestrict"], stdin: nil, timeout: 25)
+            XCTAssertEqual(symlink.status, 0, String(decoding: symlink.stderr, as: UTF8.self))
+            let file = FileTab(path: document, backend: backend, workspaceIdentity: "ssh:\(host)")
+            defer { file.retireContent() }
+            let resource = file.previewResource(in: root)
+            let relative = try XCTUnwrap(URL(string: "alias/../%E5%9B%BE%20%23100%25.dat"))
+            let bytes = try await resource.read(relative, maxBytes: 128)
+            XCTAssertEqual(bytes, contents)
+            let queriesBeforeRoot = await runner.calls
+            XCTAssertEqual(queriesBeforeRoot, 0)
+            let second = file.previewResource(in: root)
+            let absolute = try XCTUnwrap(URL(string: "/actual/%E5%9B%BE%20%23100%25.dat?raw=true#read"))
+            async let read = resource.read(absolute, maxBytes: 128)
+            async let locate = second.resolvedFile(absolute)
+            let (rootBytes, resolved) = try await (read, locate)
+            XCTAssertEqual(rootBytes, contents)
+            XCTAssertEqual(resolved, asset)
+            let located = try await backend.read(path: resolved, maxBytes: 128)
+            XCTAssertEqual(located, contents)
+            let queries = await runner.calls
+            XCTAssertEqual(queries, 1, "Images and links share one real remote git lookup")
+            file.refreshPreviewAssets()
+            let refreshed = try await file.previewResource(in: root).read(absolute, maxBytes: 128)
+            XCTAssertEqual(refreshed, contents)
+            let refreshedQueries = await runner.calls
+            XCTAssertEqual(refreshedQueries, 2)
+        } catch {
+            await cleanup()
+            throw error
+        }
+        await cleanup()
+    }
+
     func testAuthorizedSSHMarkdownKeepsScopedResourcesAndOriginalBytes() async throws {
         guard let host = ProcessInfo.processInfo.environment["BAILEY_P4_TEST_SSH_HOST"] else {
             throw XCTSkip("Set BAILEY_P4_TEST_SSH_HOST to an explicitly authorized SSH test host")
@@ -1005,6 +1090,23 @@ final class MarkdownResourceScopeTests: XCTestCase {
             _ = try await narrow.read(url, maxBytes: 128)
             XCTFail("Repository discovery must not expand the document's authorized directory")
         } catch {}
+        // Re-establish the wider authorized scope after the narrow-scope check.
+        // A new nested repository must not invalidate this resource generation.
+        let shared = file.previewResource(in: workspace.path)
+        let initial = try await shared.read(url, maxBytes: 128)
+        XCTAssertEqual(initial, bytes)
+        let nestedAssets = docs.appending(path: "assets")
+        try FileManager.default.createDirectory(at: nestedAssets, withIntermediateDirectories: true)
+        let nestedBytes = Data("new repository root".utf8)
+        try nestedBytes.write(to: nestedAssets.appending(path: "图 #100%.dat"))
+        let nestedGit = await GitCommandExecution.run(["init", "-q"], in: docs.path,
+                                                       backend: LocalWorkspaceBackend.shared)
+        XCTAssertEqual(nestedGit.status, 0, nestedGit.stderr)
+        let cached = try await file.previewResource(in: workspace.path).read(url, maxBytes: 128)
+        XCTAssertEqual(cached, bytes)
+        file.refreshPreviewAssets()
+        let refreshed = try await file.previewResource(in: workspace.path).read(url, maxBytes: 128)
+        XCTAssertEqual(refreshed, nestedBytes)
         let outside = workspace.appending(path: "private.dat")
         try Data("outside repo".utf8).write(to: outside)
         for forbidden in ["/../private.dat", "/assets/%00", "//example.invalid/image", "file:///etc/passwd"] {
