@@ -159,6 +159,9 @@ final class FileTab: nonisolated Identifiable {
         delimitedEditTask?.cancel()
         delimitedTable.retire()
         markdownDetailsState.reset()
+        invalidateMarkdown()
+        pendingMarkdownSource = nil
+        if case .text = content { pendingMarkdownFragment = nil }
         delimitedSeparator = nil
         svgPreview = nil
         retireImageAnnotations()
@@ -186,6 +189,7 @@ final class FileTab: nonisolated Identifiable {
 
     func retireContent() {
         isRetired = true
+        markdownConsumers.removeAll()
         delimitedDraft = nil
         saveError = nil
         htmlPreview = nil
@@ -242,8 +246,6 @@ final class FileTab: nonisolated Identifiable {
     private func installNativeDocument(_ text: String) {
         markdownCollapsedHeadings.removeAll()
         markdownDetailsState.reset()
-        markdownHeadingOutline.removeAll()
-        markdownOutlineRequest = nil
         let storage = NSTextStorage(string: text)
         let contentStorage = NSTextContentStorage()
         contentStorage.textStorage = storage
@@ -290,7 +292,9 @@ final class FileTab: nonisolated Identifiable {
         }
         markdownDetailsState.move(by: edited, delta: delta)
         textEditRevision &+= 1
-        markdownSourceOffset = nil
+        invalidateMarkdown(keepingLast: true)
+        pendingMarkdownSource = nil
+        if pendingMarkdownFragment != nil { pendingMarkdownFragment = nil }
         preparedLineWidths = nil
         pendingStorageChange = true
         if !isDirty {
@@ -310,6 +314,7 @@ final class FileTab: nonisolated Identifiable {
     }
 
     isolated deinit {
+        markdownTask?.task.cancel()
         htmlPreview?.retire()
         if let nativeEditObserver { NotificationCenter.default.removeObserver(nativeEditObserver) }
     }
@@ -334,6 +339,9 @@ final class FileTab: nonisolated Identifiable {
         didSet {
             htmlPreview?.invalidate()
             cachedMarkdownResource = nil
+            invalidateMarkdown()
+            pendingMarkdownSource = nil
+            pendingMarkdownFragment = nil
             svgPreview = nil
             gifPlayback?.reset()
         }
@@ -371,19 +379,84 @@ final class FileTab: nonisolated Identifiable {
     @ObservationIgnored var markdownReadingViewportY: CGFloat = 0
     var markdownScrollSyncEnabled = true
     var markdownSourceOffset: Int?
-    @ObservationIgnored var markdownSourceIndex: (request: String, index: MarkdownBlockIndex)?
     @ObservationIgnored var pendingMarkdownSource: (request: String, offset: Int, focus: Bool)?
     var pendingMarkdownFragment: String?
     @ObservationIgnored let markdownDetailsState = MarkdownDetailsState()
     var markdownCollapsedHeadings: Set<MarkdownDocument.HeadingIdentity> = []
-    var markdownHeadingOutline: [MarkdownDocument.OutlineHeading] = []
-    @ObservationIgnored var markdownOutlineRequest: String?
 
-    func installMarkdownOutline(_ headings: [MarkdownDocument.OutlineHeading], request: String) {
-        guard request == textPreviewRequestID else { return }
-        markdownCollapsedHeadings.formIntersection(Set(headings.map(\.identity)))
-        markdownHeadingOutline = headings
-        markdownOutlineRequest = request
+    final class MarkdownSnapshot {
+        let document: MarkdownDocument
+        let request: String
+        let target: String
+
+        init(document: MarkdownDocument, request: String, target: String) {
+            self.document = document
+            self.request = request
+            self.target = target
+        }
+    }
+
+    private(set) var markdownSnapshot: MarkdownSnapshot?
+    private var markdownFailedRequest: String?
+    @ObservationIgnored private var markdownConsumers: Set<UUID> = []
+    @ObservationIgnored private var markdownTask: (request: String, task: Task<Void, Never>)?
+
+    var currentMarkdownSnapshot: MarkdownSnapshot? {
+        guard let markdownSnapshot, markdownSnapshot.request == textPreviewRequestID else { return nil }
+        return markdownSnapshot
+    }
+
+    var markdownFailed: Bool { markdownFailedRequest == textPreviewRequestID }
+
+    @discardableResult
+    func retainMarkdown(_ consumer: UUID) -> Task<Void, Never>? {
+        guard !isRetired, canPreviewMarkdown else { return nil }
+        markdownConsumers.insert(consumer)
+        return refreshMarkdown(for: consumer)
+    }
+
+    func releaseMarkdown(_ consumer: UUID) {
+        guard markdownConsumers.remove(consumer) != nil, markdownConsumers.isEmpty else { return }
+        invalidateMarkdown()
+    }
+
+    @discardableResult
+    func refreshMarkdown(for consumer: UUID) -> Task<Void, Never>? {
+        guard !isRetired, canPreviewMarkdown, markdownConsumers.contains(consumer),
+              currentMarkdownSnapshot == nil, !markdownFailed else { return nil }
+        let request = textPreviewRequestID
+        if let markdownTask, markdownTask.request == request { return markdownTask.task }
+        markdownTask?.task.cancel()
+        let target = fileContentRevision
+        let debounce = markdownSnapshot?.target == target
+        let task = Task { [weak self] in
+            do {
+                if debounce { try await Task.sleep(for: .milliseconds(150)) }
+                guard !Task.isCancelled, let source = self?.text else { return }
+                let document = try await MarkdownDocument.parse(source)
+                guard !Task.isCancelled, let self, self.textPreviewRequestID == request,
+                      !self.markdownConsumers.isEmpty else { return }
+                self.markdownCollapsedHeadings.formIntersection(Set(document.headingOutline.map(\.identity)))
+                self.markdownDetailsState.reconcile(with: document)
+                self.markdownSnapshot = MarkdownSnapshot(document: document, request: request, target: target)
+                self.markdownTask = nil
+                if self.markdownReadingOffset == nil { self.editorCoordinator?.refreshMarkdownViewport() }
+            } catch {
+                guard !Task.isCancelled, let self, self.textPreviewRequestID == request else { return }
+                self.invalidateMarkdown()
+                self.markdownFailedRequest = request
+            }
+        }
+        markdownTask = (request, task)
+        return task
+    }
+
+    private func invalidateMarkdown(keepingLast: Bool = false) {
+        markdownTask?.task.cancel()
+        markdownTask = nil
+        if !keepingLast, markdownSnapshot != nil { markdownSnapshot = nil }
+        if markdownFailedRequest != nil { markdownFailedRequest = nil }
+        if markdownSourceOffset != nil { markdownSourceOffset = nil }
     }
 
     var previewKind: FilePreviewKind? { FilePreviewKind(path: path) }

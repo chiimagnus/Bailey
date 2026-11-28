@@ -488,6 +488,7 @@ struct DockTabGroupView: View {
                     } onDismiss: {
                         markdownPopover = nil
                     }
+                    .id(file.id)
                 }
             case nil:
                 EmptyView()

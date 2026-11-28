@@ -1161,14 +1161,14 @@ final class HTMLFilePreviewTests: XCTestCase {
         host.rootView = view(1)
         try await waitUntil {
             layout()
-            return file.markdownOutlineRequest == file.textPreviewRequestID
+            return file.currentMarkdownSnapshot != nil
         }
-        XCTAssertEqual(file.markdownHeadingOutline.count, 1)
+        XCTAssertEqual(file.currentMarkdownSnapshot?.document.headingOutline.count, 1)
         XCTAssertEqual(probe.count, 0, "Outline must not load images")
         host.rootView = view(2)
         try await waitUntil {
             layout()
-            return file.markdownSourceIndex?.request == file.textPreviewRequestID
+            return file.currentMarkdownSnapshot != nil
         }
         try await Task.sleep(for: .milliseconds(250))
         XCTAssertEqual(probe.count, 0, "A collapsed disclosure must not mount its image")
@@ -1197,6 +1197,7 @@ final class HTMLFilePreviewTests: XCTestCase {
         layout()
         try await Task.sleep(for: .milliseconds(250))
         XCTAssertEqual(probe.count, 2)
+        XCTAssertNil(file.markdownSnapshot, "Closing the last reader must release its semantic snapshot")
     }
 
     private func serveStalledImage(header: Data, png: Data) async throws -> (NWListener, String, ConnectionProbe) {
@@ -1727,7 +1728,7 @@ final class HTMLFilePreviewTests: XCTestCase {
                     add(attachment)
                 }
             }
-            return XCTFail("Initial image versions: file=\(fileWidth() as Any), HTML=\(html as Any), Markdown=\(markdownShowsRevisedImage(false)), parsed=\(markdown.markdownSourceIndex != nil), error=\(error)")
+            return XCTFail("Initial image versions: file=\(fileWidth() as Any), HTML=\(html as Any), Markdown=\(markdownShowsRevisedImage(false)), parsed=\(markdown.currentMarkdownSnapshot != nil), error=\(error)")
         }
         let webView = try XCTUnwrap(page.htmlPreview?.webView)
         let documentRequest = page.textPreviewRequestID

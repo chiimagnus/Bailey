@@ -1000,7 +1000,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
                 host.layoutSubtreeIfNeeded()
                 window.displayIfNeeded()
                 return media.mediaPlayer?.currentItem?.status == .readyToPlay
-                    && file.markdownSourceIndex?.request == file.textPreviewRequestID
+                    && file.currentMarkdownSnapshot != nil
             }
             let independent = try XCTUnwrap(media.mediaPlayer)
             let mountedPlayers = nativePlayers(in: host).compactMap(\.player)
@@ -1198,7 +1198,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
                 guard project.selectedTabID == tab.id else { return false }
                 switch index {
                 case 0:
-                    return file.markdownSourceIndex?.request == file.textPreviewRequestID
+                    return file.currentMarkdownSnapshot != nil
                         && mounted(NSScrollView.self, in: host) != nil
                 case 1:
                     // The comprehensive fixture has five named records and

@@ -331,8 +331,7 @@ struct SourceTextEditor: NSViewRepresentable {
 
         func refreshMarkdownViewport() {
             guard let file, file.canPreviewMarkdown, file.markdownScrollSyncEnabled,
-                  let mapping = file.markdownSourceIndex,
-                  mapping.request == file.textPreviewRequestID,
+                  let mapping = file.currentMarkdownSnapshot?.document.sourceIndex,
                   let scrollView, scrollView.window != nil,
                   let editor = scrollView.documentView as? NativeCodeTextView else { return }
             guard let layout = editor.textLayoutManager,
@@ -361,7 +360,7 @@ struct SourceTextEditor: NSViewRepresentable {
             }
             guard let offset = firstVisible, offset >= 0,
                   offset <= file.nativeTextStorage.length,
-                  mapping.index.block(atUTF16Offset: offset) != nil,
+                  mapping.block(atUTF16Offset: offset) != nil,
                   offset != file.markdownSourceOffset else { return }
             file.markdownSourceOffset = offset
         }
