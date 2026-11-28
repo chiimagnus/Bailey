@@ -1945,6 +1945,7 @@ final class MarkdownPreviewUITests: XCTestCase {
             ```mermaid
             flowchart TD
               A[Start] --> B[Finish]
+              click A "https://example.invalid"
             ```
             """
         let file = try fixture.file("Inspect.md", text: source)

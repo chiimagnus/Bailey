@@ -87,7 +87,7 @@ final class MarkdownMathUITests: XCTestCase {
         let original = [
             "# Experimental report", "",
             "Cost $5 and formula $E=mc^2$ with note[^ref].", "",
-            fence + "mermaid", "flowchart TD", "  click A \"https://example.com\"", fence, "",
+            fence + "mermaid", "not a diagram", fence, "",
             "[^ref]: A **formatted** footnote.",
         ].joined(separator: "\n")
         let file = try fixture.file("Mixed-Lab.md", text: original)
@@ -116,9 +116,9 @@ final class MarkdownMathUITests: XCTestCase {
         XCTAssertTrue(preview.staticTexts.containing(
             NSPredicate(format: "value CONTAINS %@", "Could not render Mermaid")
         ).firstMatch.waitForExistence(timeout: 12),
-                      "Unsafe Mermaid input must fall back to readable source")
+                      "Invalid Mermaid input must fall back to readable source")
         XCTAssertTrue(preview.staticTexts.containing(
-            NSPredicate(format: "value CONTAINS %@", "click A")
+            NSPredicate(format: "value CONTAINS %@", "not a diagram")
         ).firstMatch.exists)
         XCTAssertTrue(preview.links["1"].waitForExistence(timeout: 10))
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), original)
@@ -135,6 +135,47 @@ final class MarkdownMathUITests: XCTestCase {
         XCTAssertFalse(formula("E=mc^2").exists)
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), original,
                        "Preview must remain read-only until the ordinary source save path is used")
+    }
+
+    func testMermaidReplacesMountedDiagramWhenSourceChanges() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let fence = String(repeating: "`", count: 3)
+        let valid = "# Diagram\n\n" + fence + "mermaid\nflowchart TD\nA[Start] --> B[Done]\n" + fence
+        let invalid = valid.replacingOccurrences(of: "flowchart TD\nA[Start] --> B[Done]", with: "not a diagram")
+        let replacement = valid.replacingOccurrences(of: "flowchart TD\nA[Start] --> B[Done]",
+                                                     with: "flowchart TD\nA[New] --> B[Two] --> C[Three] --> D[Four]")
+        let file = try fixture.file("Live-Mermaid.md", text: valid)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        let tab = WorkspaceUITestSupport.fileTab(file, in: window)
+        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        tab.rightClick()
+        let companion = app.menuItems["Show Side by Side"]
+        XCTAssertTrue(companion.waitForExistence(timeout: 10))
+        companion.click()
+        let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
+        let diagram = preview.buttons["bailey.markdown.mermaid"]
+        XCTAssertTrue(diagram.waitForExistence(timeout: 15))
+        let editor = window.textViews.firstMatch
+        func edit(_ source: String) {
+            editor.click()
+            editor.typeKey("a", modifierFlags: .command)
+            editor.typeText(source)
+        }
+        let fallback = preview.staticTexts.containing(
+            NSPredicate(format: "value CONTAINS %@", "Could not render Mermaid at line 3")
+        ).firstMatch
+        edit(invalid)
+        XCTAssertTrue(fallback.waitForExistence(timeout: 15), "The mounted old diagram must retire")
+        XCTAssertFalse(diagram.exists)
+        edit(replacement)
+        XCTAssertTrue(diagram.waitForExistence(timeout: 15), "The same block must render the edited source")
+        XCTAssertFalse(fallback.exists)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), valid)
     }
 
     func testMalformedMathShowsReadableSourceWithoutHidingNeighboringEquations() throws {

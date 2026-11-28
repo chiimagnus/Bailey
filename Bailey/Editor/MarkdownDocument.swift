@@ -194,6 +194,11 @@ nonisolated struct MarkdownDocument: Sendable {
         func originalRange(_ range: Markdown.SourceRange) -> NSRange? {
             renderedCoordinates.bytes(range).flatMap(originalByteRange)
         }
+        func originalLine(_ range: Markdown.SourceRange?) -> Int {
+            let line = range.flatMap(originalRange).map { coordinates.line(atUTF16Offset: $0.location) }
+                ?? range?.lowerBound.line ?? 1
+            return line + headerLineCount
+        }
         func htmlNodes(_ raw: String, positions: MarkdownHTMLByteMapping?,
                        opaqueBlocks: [Int: [MarkdownHTML]] = [:]) -> MarkdownHTML.Projection? {
             MarkdownHTML.parse(raw, mapText: positions.map { positions in
@@ -329,7 +334,7 @@ nonisolated struct MarkdownDocument: Sendable {
             func projectOne(_ node: any Markdown.Markup) -> MarkdownNativeBlock? {
                 project(node, math: math, projectText: projectText, projectCode: projectCode,
                         markupRange: { $0.range.flatMap(originalRange) }, originalSource: originalSource,
-                        projectBlockCode: projectBlockCode,
+                        projectBlockCode: projectBlockCode, markupLine: { originalLine($0.range) },
                         projectChildren: { projectSiblings($0).map(\.content) },
                         allowsAlert: allowsAlert)
             }
@@ -416,7 +421,7 @@ nonisolated struct MarkdownDocument: Sendable {
                 anchor = nil
             }
             return Block(anchor: anchor,
-                         line: (entry.range?.lowerBound.line ?? 1) + headerLineCount,
+                         line: originalLine(entry.range),
                          content: rendered, sourceRange: entry.range.flatMap(originalRange))
         }
         try Task.checkCancellation()
@@ -461,6 +466,7 @@ nonisolated struct MarkdownDocument: Sendable {
                                 markupRange: MarkupRangeProjection,
                                 originalSource: NSString,
                                 projectBlockCode: BlockCodeProjection,
+                                markupLine: (any Markdown.Markup) -> Int,
                                 projectChildren: (Markdown.MarkupChildren) -> [MarkdownNativeBlock],
                                 allowsAlert: Bool = false) -> MarkdownNativeBlock? {
         if let heading = node as? Markdown.Heading {
@@ -529,10 +535,11 @@ nonisolated struct MarkdownDocument: Sendable {
             return .table(head: head, rows: rows, alignments: alignments)
         }
         if let code = node as? Markdown.CodeBlock {
-            if code.language?.lowercased() == "mermaid" {
-                return .mermaid(source: code.code, line: node.range?.lowerBound.line ?? 1)
+            switch code.language?.lowercased() {
+            case "mermaid": return .mermaid(source: code.code, line: markupLine(code))
+            case "math": return .mathBlock(code.code.trimmingCharacters(in: .whitespacesAndNewlines))
+            default: return projectBlockCode(code)
             }
-            return projectBlockCode(code)
         }
         if node is Markdown.ThematicBreak { return .rule }
         // Unsupported extensions stay visible as source rather than silently disappearing.
@@ -1005,6 +1012,19 @@ private nonisolated struct MarkdownOriginalCoordinates {
               let upper = utf16Offset(bytes.upperBound),
               upper >= lower else { return nil }
         return NSRange(location: lower, length: upper - lower)
+    }
+
+    /// Translate an original UTF-16 offset to a physical line within body.
+    func line(atUTF16Offset offset: Int) -> Int {
+        let bodyOffset = offset - headerUTF16
+        var lower = 0
+        var upper = lineUTF16Starts.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if lineUTF16Starts[middle] <= bodyOffset { lower = middle + 1 }
+            else { upper = middle }
+        }
+        return max(1, lower)
     }
 
     func lines(_ lines: ClosedRange<Int>) -> NSRange? {

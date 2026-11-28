@@ -585,33 +585,97 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         }
     }
 
-    func testMermaidKeepsSourceAndRejectsExecutableCallbacks() async throws {
-        let diagrams = [
-            "flowchart TD\n  A[Start] --> B[Done]",
-            "sequenceDiagram\n  Alice->>Bob: Hello",
-            "classDiagram\n  Animal <|-- Dog",
-            "stateDiagram-v2\n  [*] --> Idle\n  Idle --> Running",
-        ]
-        for diagram in diagrams {
-            let markdown = "```mermaid\n\(diagram)\n```"
+    func testMermaidSourceAndAllDependencyDiagramTypesRender() async throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let directory = root.appendingPathComponent(".build/SourcePackages/checkouts/MermaidKit/Fixtures/diagrams")
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "mmd" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        XCTAssertEqual(files.count, 30, "Verify every diagram type from the pinned dependency")
+        var sources: [(name: String, code: String)] = []
+        for file in files {
+            let source = try String(contentsOf: file, encoding: .utf8)
+            let markdown = "```mermaid\n\(source)\n```"
             let document = try await MarkdownDocument.parse(markdown)
-            guard case let .mermaid(source, _) = document.blocks.first?.content else {
-                return XCTFail("Mermaid must remain a native AST block: \(diagram)")
+            guard case let .mermaid(code, _) = document.blocks.first?.content else {
+                return XCTFail("Mermaid must remain a native AST block: \(file.lastPathComponent)")
             }
-            XCTAssertEqual(source.trimmingCharacters(in: .whitespacesAndNewlines), diagram)
-            let picture = await MarkdownMermaid.image(source, dark: false)
-            let rendered = try XCTUnwrap(picture, "Supported Mermaid diagram must render: \(diagram)")
-            XCTAssertGreaterThan(rendered.size.width, 0)
-            XCTAssertGreaterThan(rendered.size.height, 0)
+            XCTAssertEqual(code.trimmingCharacters(in: .whitespacesAndNewlines),
+                           source.trimmingCharacters(in: .whitespacesAndNewlines))
+            sources.append((file.lastPathComponent, code))
         }
-        for unsafe in [
-            "flowchart TD\n  click A \"https://example.com\"",
-            "flowchart TD\n  link A https://example.com",
-            "flowchart TD\n  links A https://example.com",
-        ] {
-            let image = await MarkdownMermaid.image(unsafe, dark: false)
-            XCTAssertNil(image, "Mermaid's actionable link directives must be rejected")
+        let savedLight = Theme.terminal(dark: false).name
+        let savedDark = Theme.terminal(dark: true).name
+        defer { Theme.reloadSelection(light: savedLight, dark: savedDark) }
+        let clock = ContinuousClock()
+        let start = clock.now
+        var renderedCount = 0
+        for dark in [false, true] {
+            let themes = dark ? Theme.commonDarkThemes : Theme.commonLightThemes
+            XCTAssertFalse(themes.isEmpty)
+            for palette in themes {
+                Theme.reloadSelection(light: dark ? savedLight : palette.name,
+                                      dark: dark ? palette.name : savedDark)
+                let theme = MarkdownMermaid.theme(dark: dark)
+                XCTAssertEqual(theme.canvas, palette.backgroundNSColor)
+                XCTAssertEqual(theme.ink, palette.foregroundNSColor)
+                XCTAssertEqual(theme.accent, palette.accentNSColor)
+                for (name, code) in sources {
+                    let picture = await MarkdownMermaid.image(code, theme: theme)
+                    try autoreleasepool {
+                        let rendered = try XCTUnwrap(picture, "\(name), \(palette.name)")
+                        let pixels = try XCTUnwrap(rendered.cgImage(forProposedRect: nil, context: nil, hints: nil))
+                        XCTAssertGreaterThan(pixels.width, 0)
+                        XCTAssertGreaterThan(pixels.height, 0)
+                    }
+                    renderedCount += 1
+                }
+            }
         }
+        XCTAssertEqual(renderedCount, files.count * (Theme.commonLightThemes.count + Theme.commonDarkThemes.count))
+        print("MERMAID_MATRIX renders=\(renderedCount) elapsed=\(start.duration(to: clock.now))")
+    }
+
+    func testMermaidUsesDependencyLimitsAndIgnoresInertDirectives() async throws {
+        let source = "flowchart TD\nA[Start] --> B[Done]"
+        let original = await MarkdownMermaid.image(source, theme: MarkdownMermaid.theme(dark: false))
+        let base = try XCTUnwrap(original)
+        let cases = [
+            source + "\nclick A \"https://example.invalid\"",
+            source + "\nclick A callback",
+            source + "\n" + String(repeating: "%% harmless comment\n", count: 200),
+            source + "\n%% " + String(repeating: "a", count: 20_000),
+        ]
+        for code in cases {
+            let result = await MarkdownMermaid.image(code, theme: MarkdownMermaid.theme(dark: false))
+            XCTAssertEqual(try XCTUnwrap(result).size, base.size)
+        }
+        let oversized = await MarkdownMermaid.image(source + "\n%% " + String(repeating: "a", count: 50_001), theme: MarkdownMermaid.theme(dark: false))
+        XCTAssertNil(oversized)
+        let invalid = await MarkdownMermaid.image("not a diagram", theme: MarkdownMermaid.theme(dark: false))
+        XCTAssertNil(invalid)
+        let theme = MarkdownMermaid.theme(dark: false)
+        let cancelled = Task { await MarkdownMermaid.image(source, theme: theme) }
+        cancelled.cancel()
+        let cancelledImage = await cancelled.value
+        XCTAssertNil(cancelledImage)
+    }
+
+    func testMermaidDiagnosticUsesOriginalLineAndMathFence() async throws {
+        let source = "\u{FEFF}---\r\ntitle: 中文\r\n---\r\n\r\nA note[^ref].\r\n\r\n[^ref]: Definition.\r\n\r\n```mermaid\r\ninvalid\r\n```\r\n\r\n> ```mermaid\r\n> invalid\r\n> ```\r\n\r\n```math\r\nx^2+y^2\r\n```"
+        let doc = try await MarkdownDocument.parse(source)
+        let mermaid = try XCTUnwrap(doc.blocks.first { if case .mermaid = $0.content { return true }; return false })
+        guard case let .mermaid(_, line) = mermaid.content else { return XCTFail("Missing Mermaid block") }
+        XCTAssertEqual(line, 9)
+        XCTAssertEqual(mermaid.line, line)
+        let quote = try XCTUnwrap(doc.blocks.first { if case .quote = $0.content { return true }; return false })
+        guard case .quote(let children) = quote.content,
+              case .mermaid(_, let nestedLine) = children.first else { return XCTFail("Missing nested Mermaid") }
+        XCTAssertEqual(nestedLine, 13)
+        guard case .mathBlock(let latex) = doc.blocks.first(where: {
+            if case .mathBlock = $0.content { return true }; return false
+        })?.content else { return XCTFail("GitHub math fence must use the existing formula renderer") }
+        XCTAssertEqual(latex.trimmingCharacters(in: .whitespacesAndNewlines), "x^2+y^2")
     }
 
     func testFencedCodeLanguageAndLiteralUnsafeText() async throws {
