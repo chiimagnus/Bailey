@@ -358,6 +358,7 @@ final class MarkdownSelectionBoundaryUITests: XCTestCase {
     }
 
     func testDraggingFromLinkedTextIntoNextParagraphCopiesActualLinkLabel() throws {
+        continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let source = """
             # Selection
@@ -391,6 +392,41 @@ final class MarkdownSelectionBoundaryUITests: XCTestCase {
         XCTAssertTrue(copied.contains("OPEN_LINK") && copied.contains("AFTER_LINK"),
                       "Selection starting on a link must include its visible label: \(copied)")
         XCTAssertTrue(preview.exists, "Dragging a link must not open its target")
+
+        func capture(_ name: String) {
+            let attachment = XCTAttachment(screenshot: preview.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        capture("MarkdownSelectedLink-Selection")
+        let window = app.windows.firstMatch
+        app.typeKey("f", modifierFlags: .command)
+        let query = window.textFields["bailey.find.query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 5))
+        try WorkspaceUITestSupport.selectASCIIInputSource()
+        query.typeKey("a", modifierFlags: .command)
+        query.typeText("OPEN_LINK")
+        let count = window.staticTexts["bailey.find.count"]
+        let found = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (count.value as? String ?? count.label) == "1 of 1"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [found], timeout: 10), .completed)
+        XCTAssertTrue(start.frame.intersects(preview.frame))
+        capture("MarkdownSelectedLink-WithFind")
+
+        query.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        XCTAssertTrue(query.waitForNonExistence(timeout: 5))
+        NSPasteboard.general.clearContents()
+        XCTAssertTrue(NSPasteboard.general.setString("Not selected", forType: .string))
+        app.typeKey("c", modifierFlags: .command)
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            NSPasteboard.general.string(forType: .string) == copied
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 5), .completed,
+                       "Closing Find must leave the exact link-to-paragraph selection in place")
+        capture("MarkdownSelectedLink-AfterFind")
+        XCTAssertEqual(try Data(contentsOf: file), Data(source.utf8))
     }
 
     func testShiftClickExtendsAcrossHeadingQuoteAndParagraph() throws {
