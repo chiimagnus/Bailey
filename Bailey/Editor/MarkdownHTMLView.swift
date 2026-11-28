@@ -160,8 +160,9 @@ struct MarkdownHTMLContent: View {
                 .padding(.leading, 8)
             case .horizontalRule:
                 Divider().overlay(MarkdownReaderColors.border(dark: colorScheme == .dark))
-            case .media(let url, let video, let source):
-                MarkdownMediaView(url: url, video: video, resource: resource).id(url)
+            case .media(let candidates, let video, let source):
+                MarkdownMediaView(candidates: candidates, video: video, resource: resource)
+                    .id(MarkdownMediaView.Identity(candidates: candidates, resource: resource))
                     .modifier(MarkdownEmbeddedSourceMapping(source: source))
             case .details(let label, let children, let open):
                 MarkdownHTMLDetails(label: label, children: children, initiallyOpen: open,

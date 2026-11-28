@@ -752,11 +752,63 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         let document = try await MarkdownDocument.parse(source)
         XCTAssertEqual(document.blocks.count, 2)
         guard case let .html(nodes) = document.blocks[1].content,
-              case let .media(url, video, _) = nodes.first else {
+              case let .media(candidates, video, _) = nodes.first else {
             return XCTFail("Expected native audio from inline HTML, got \(document.blocks[1].content)")
         }
         XCTAssertFalse(video)
-        XCTAssertEqual(url.relativeString, "sound.wav")
+        XCTAssertEqual(candidates.map(\.relativeString), ["sound.wav"])
+    }
+
+    func testMediaDeclarationDoesNotRejectPlayableCandidatesByExtension() async throws {
+        for source in [
+            "<video controls src=\"sound.m4a\"></video>",
+            "<audio controls><source src=\"clip.mp4\"></audio>",
+            "<audio controls><source src=\"unknown.bin\"></audio>",
+        ] {
+            let document = try await MarkdownDocument.parse(source)
+            guard case .html(let nodes)? = document.blocks.first?.content,
+                  case .media? = nodes.first else {
+                XCTFail("Media must be projected before attempting native decoding: \(source)")
+                continue
+            }
+        }
+    }
+
+    func testMediaFallbackUsesActualDecodedKindAndReleasesStaging() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appending(path: "TestFixtures/Media/demo-audio.m4a")
+        let original = try Data(contentsOf: fixture)
+        try Data("not a media container".utf8).write(to: root.appending(path: "invalid.mp4"))
+        try original.write(to: root.appending(path: "audio.mp4"))
+        let resource = PreviewResource(path: root.appending(path: "README.md").path,
+                                       directory: root.path, backend: LocalWorkspaceBackend.shared)
+        let source = """
+            <video controls src="invalid.mp4">
+              <source src="missing.mp4">
+              <source src="audio.mp4">
+              <source src="unused.mov">
+            </video>
+            """
+        let document = try await MarkdownDocument.parse(source)
+        guard case .html(let nodes)? = document.blocks.first?.content,
+              case .media(let candidates, let video, _)? = nodes.first else {
+            return XCTFail("Missing ordered native media candidates")
+        }
+        XCTAssertTrue(video)
+        XCTAssertEqual(candidates.map(\.relativeString), ["invalid.mp4", "missing.mp4", "audio.mp4", "unused.mov"])
+        let directory: URL
+        do {
+            let accepted = try await MarkdownMedia.load(candidates, from: resource)
+            XCTAssertEqual(accepted.url.relativeString, "audio.mp4")
+            XCTAssertEqual(accepted.media.kind, .audio)
+            XCTAssertEqual(try Data(contentsOf: accepted.stagedFile), original)
+            directory = accepted.stagedFile.deletingLastPathComponent()
+            XCTAssertTrue(FileManager.default.fileExists(atPath: directory.path))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
     }
 
     func testHTMLAndSVGStayNativeWithoutExecutingScripts() async throws {

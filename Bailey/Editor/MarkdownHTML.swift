@@ -40,7 +40,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
     case image(ImageReference)
     case svg(String, alt: String, source: NSRange? = nil)
     case table([TableRow])
-    case media(URL, video: Bool, source: NSRange? = nil)
+    case media([URL], video: Bool, source: NSRange? = nil)
     case details(String, [Self], open: Bool)
     case format([Self], MarkdownInline.Format)
     case link(URL, [Self], source: NSRange? = nil)
@@ -227,11 +227,10 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             return [.table(rows)]
         case "video", "audio":
             let fallback = element.children().filter { $0.tagNameNormal() == "source" }
-            let candidates = try [element.attr("src")] + fallback.map { try $0.attr("src") }
-            let kind: NativeMedia.Kind = tag == "video" ? .video : .audio
-            if element.hasAttr("controls"),
-               let url = candidates.compactMap(reference).first(where: { NativeMedia.candidate($0.pathExtension) == kind }) {
-                return [.media(url, video: kind == .video, source: source)]
+            let candidates = try ([element.attr("src")] + fallback.map { try $0.attr("src") })
+                .compactMap(reference)
+            if element.hasAttr("controls"), !candidates.isEmpty {
+                return [.media(candidates, video: tag == "video", source: source)]
             }
             throw ProjectionError.unsupportedMarkup
         case "details":
