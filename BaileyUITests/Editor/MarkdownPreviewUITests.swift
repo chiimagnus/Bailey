@@ -928,6 +928,50 @@ final class MarkdownPreviewUITests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: document, encoding: .utf8), source)
     }
 
+    func testRealGitHubBadgeGalleryOpensActualLinkedHeading() throws {
+        guard let root = ProcessInfo.processInfo.environment["BAILEY_PREVIEW_ACCEPTANCE_ROOT"] else {
+            throw XCTSkip("Requires the real GitHub README acceptance workspace")
+        }
+        let source = URL(fileURLWithPath: root).appending(path: "工作区综合验收/项目")
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let relativeGallery = "GitHub README/徽章与统计卡"
+        let gallery = fixture.root.appending(path: relativeGallery)
+        try FileManager.default.createDirectory(at: gallery.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: source.appending(path: relativeGallery), to: gallery)
+        let original = try Data(contentsOf: gallery.appending(path: "README.md"))
+        let targetSource = try String(contentsOf: source.appending(path: "报告/同名.md"), encoding: .utf8)
+        let target = try fixture.file("报告/同名.md", text: targetSource)
+        let entry = try fixture.file("Entry.md", text: "[Open badge gallery](GitHub%20README/徽章与统计卡/README.md#确定性原生链接)")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(entry, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        XCTAssertTrue(window.textViews.firstMatch.waitForExistence(timeout: 10))
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
+        let entryLink = preview.links["Open badge gallery"]
+        XCTAssertTrue(entryLink.waitForExistence(timeout: 10))
+        entryLink.click()
+        let galleryTab = WorkspaceUITestSupport.fileTab(gallery.appending(path: "README.md"), in: window)
+        XCTAssertTrue(galleryTab.waitForExistence(timeout: 15))
+        let badge = preview.buttons["LocalBadgeAltTarget"]
+        for _ in 0..<8 {
+            if badge.exists && badge.frame.intersection(preview.frame).height > 8 { break }
+            preview.swipeUp()
+        }
+        XCTAssertTrue(badge.exists, "The real SVG badge must be an interactive element")
+        XCTAssertGreaterThan(badge.frame.intersection(preview.frame).height, 8)
+        badge.click()
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(target, in: window).waitForExistence(timeout: 15))
+        let anchor = WorkspaceUITestSupport.element("bailey.markdown.anchor.结论-1", in: app)
+        XCTAssertTrue(anchor.waitForExistence(timeout: 15))
+        XCTAssertGreaterThan(anchor.frame.intersection(preview.frame).height, 1)
+        XCTAssertEqual(try Data(contentsOf: gallery.appending(path: "README.md")), original)
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), targetSource)
+    }
+
     func testMarkdownAndHTMLImagesOpenAuthorizedFiles() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let image = try fixture.file("badge.svg", text: """
