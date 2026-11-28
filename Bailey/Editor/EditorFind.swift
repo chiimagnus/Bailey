@@ -94,6 +94,7 @@ nonisolated struct TextFindMatchIndex: Sendable {
     }
 
     struct Iterator: IteratorProtocol, Sequence {
+        fileprivate static var empty: Self { .init(bytes: [], offset: 0, previousEnd: 0, remaining: 0) }
         fileprivate let bytes: [UInt8]
         fileprivate var offset: Int
         fileprivate var previousEnd: Int
@@ -128,7 +129,7 @@ nonisolated struct TextFindMatchIndex: Sendable {
     }
 
     private func iterator(from index: Int) -> Iterator {
-        guard index < count else { return Iterator(bytes: [], offset: 0, previousEnd: 0, remaining: 0) }
+        guard index < count else { return .empty }
         let page = pages[index / Self.pageSize]
         var cursor = Iterator(bytes: bytes, offset: page.offset, previousEnd: page.previousEnd,
                               remaining: count - index / Self.pageSize * Self.pageSize)
@@ -186,14 +187,14 @@ final class TextFind {
     @ObservationIgnored private var selectionObserver: NSObjectProtocol?
     @ObservationIgnored private var selectingMatch = false
     private(set) var focusRequest = 0
-    private(set) var total: Int?
+    var total: Int? { invalidPattern ? 0 : ranges?.count }
     private(set) var current: Int?
-    var currentMatch: NSRange? { current.flatMap { ranges.range(at: $0) } }
+    var currentMatch: NSRange? { current.flatMap { ranges?.range(at: $0) } }
     private(set) var invalidPattern = false
     @ObservationIgnored private(set) weak var target: NativeCodeTextView?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var generation: UInt = 0
-    @ObservationIgnored private var ranges = TextFindMatchIndex()
+    private var ranges: TextFindMatchIndex?
     @ObservationIgnored private var lastRevealedRange: NSRange?
 
     var countLabel: String {
@@ -206,14 +207,9 @@ final class TextFind {
 
     func attach(to view: NativeCodeTextView) {
         guard target !== view else { return }
+        releaseTarget()
         if scope != nil { dismiss() }
-        removeSelectionObserver()
-        target?.findOwner = nil
-        target?.refreshFindMarks()
-        scope = nil
-        selectionCandidate = nil
         target = view
-        lastRevealedRange = nil
         view.findOwner = self
         if isPresented {
             observeSelection(of: view)
@@ -222,7 +218,6 @@ final class TextFind {
     }
 
     private func observeSelection(of view: NativeCodeTextView) {
-        removeSelectionObserver()
         selectionObserver = NotificationCenter.default.addObserver(
             forName: NSTextView.didChangeSelectionNotification, object: view, queue: .main
         ) { [weak self, weak view] _ in
@@ -237,15 +232,17 @@ final class TextFind {
 
     func detach(from view: NativeCodeTextView? = nil) {
         if let view, target !== view { return }
-        if scope != nil { dismiss() }
+        releaseTarget()
+        if scope != nil { dismiss() } else { invalidate() }
+    }
+
+    private func releaseTarget() {
         removeSelectionObserver()
         target?.findOwner = nil
         target?.refreshFindMarks()
-        scope = nil
-        selectionCandidate = nil
         target = nil
+        selectionCandidate = nil
         lastRevealedRange = nil
-        invalidate()
     }
 
     func present(replacing: Bool = false) {
@@ -342,16 +339,16 @@ final class TextFind {
         generation &+= 1
         task?.cancel()
         task = nil
-        total = nil
+        ranges = nil
         current = nil
         invalidPattern = false
-        ranges = TextFindMatchIndex()
         target?.refreshFindMarks()
     }
 
     private func refresh(reveal: Bool) {
+        guard isPresented else { return }
         invalidate()
-        guard isPresented, !query.isEmpty, let target else { return }
+        guard !query.isEmpty, let target else { return }
         let request = generation
         let text = target.string, query = query, options = options, scope = scope
         let selection = target.selectedRange()
@@ -361,9 +358,8 @@ final class TextFind {
             guard let self, let target, self.target === target,
                   isPresented, request == generation, !Task.isCancelled else { return }
             task = nil
-            guard let result else { invalidPattern = true; total = 0; return }
+            guard let result else { invalidPattern = true; return }
             ranges = result
-            total = result.count
             let position = result.lowerBound(selection.location)
             let index = position == result.count ? 0 : position
             if let range = result.range(at: index) {
@@ -373,7 +369,8 @@ final class TextFind {
     }
 
     func navigate(forward: Bool) {
-        guard isPresented, let target, let total, total > 0 else { return }
+        guard isPresented, let target, let ranges, ranges.count > 0 else { return }
+        let total = ranges.count
         let selection = target.selectedRange()
         let position = ranges.lowerBound(selection.location)
         let next: Int
@@ -401,7 +398,7 @@ final class TextFind {
     }
 
     func visibleMatches(in range: NSRange) -> TextFindMatchIndex.Iterator {
-        ranges.intersecting(range)
+        ranges?.intersecting(range) ?? .empty
     }
 
     func restoreFocus(canFocus: @escaping () -> Bool) {
@@ -423,7 +420,6 @@ final class TextFind {
             navigate(forward: true)
             return
         }
-        guard all || range != nil else { return }
         task?.cancel()
         generation &+= 1
         let request = generation

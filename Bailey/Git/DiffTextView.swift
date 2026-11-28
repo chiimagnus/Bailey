@@ -2179,10 +2179,9 @@ final class DiffCodePaneView: NSView {
         }
         textView.longLineDisplayWidth = longLineDisplayWidth
         textView.configureWrapping(false, viewportWidth: scrollView.contentView.bounds.width)
-        if previousFont != font || previousWidth != longLineDisplayWidth
-            || wasWrapping != textView.wrapsLines {
-            invalidateDocumentLayout()
-        }
+        let geometryChanged = previousFont != font || previousWidth != longLineDisplayWidth
+            || wasWrapping != textView.wrapsLines
+        if geometryChanged { invalidateDocumentLayout() }
         let effectiveStyle: NSParagraphStyle
         if textView.truncatesLongLines {
             let style = paragraphStyle.mutableCopy() as! NSMutableParagraphStyle
@@ -2191,15 +2190,15 @@ final class DiffCodePaneView: NSView {
         } else {
             effectiveStyle = paragraphStyle
         }
-        if textView.defaultParagraphStyle?.isEqual(effectiveStyle) != true {
+        let paragraphChanged = textView.defaultParagraphStyle?.isEqual(effectiveStyle) != true
+        if paragraphChanged {
             textView.defaultParagraphStyle = effectiveStyle
             textView.typingAttributes[.paragraphStyle] = effectiveStyle
         }
         // Review documents own their per-token foreground attributes. Setting
         // NSTextView.textColor would overwrite all of those colors in storage.
-        if mode == .edit, textView.textColor != textColor {
-            textView.textColor = textColor
-        }
+        let inkChanged = mode == .edit && textView.textColor != textColor
+        if inkChanged { textView.textColor = textColor }
         if gutter.font != font {
             gutter.font = font
         }
@@ -2209,7 +2208,9 @@ final class DiffCodePaneView: NSView {
         if foldOverlay.labelFont != labelFont {
             foldOverlay.labelFont = labelFont
         }
-        if textView.findOwner?.isPresented == true { textView.refreshFindMarks() }
+        if (geometryChanged || paragraphChanged || inkChanged), (textView.findOwner?.total ?? 0) > 0 {
+            textView.refreshFindMarks()
+        }
         let oldRowHeight = rowHeight
         rowHeight = paragraphStyle.maximumLineHeight
         if mode == .edit {

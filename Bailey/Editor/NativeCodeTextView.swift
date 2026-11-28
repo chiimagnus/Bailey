@@ -32,9 +32,6 @@ class NativeCodeTextView: NSTextView {
     private var findMarks: NativeFindMarks?
     private let documentUndoManager: UndoManager
 
-    override var backgroundColor: NSColor {
-        didSet { findMarks?.needsDisplay = true }
-    }
     override var undoManager: UndoManager? { documentUndoManager }
     var text: String? {
         get { string }
@@ -235,7 +232,7 @@ class NativeCodeTextView: NSTextView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard window != nil else { return }
-        if findOwner?.isPresented == true { refreshFindMarks() }
+        if (findOwner?.total ?? 0) > 0 { refreshFindMarks() }
         if isHiddenOrHasHiddenAncestor {
             suspendSyntaxHighlighting()
         } else {
@@ -688,8 +685,7 @@ class NativeCodeTextView: NSTextView {
 
     func refreshFindMarks() {
         needsDisplay = true
-        guard findOwner?.isPresented == true, (findOwner?.total ?? 0) > 0,
-              selectedRanges.contains(where: { $0.rangeValue.length > 0 }),
+        guard (findOwner?.total ?? 0) > 0, selectedRanges.contains(where: { $0.rangeValue.length > 0 }),
               let scroll = enclosingScrollView, scroll.documentView === self else {
             findMarks?.removeFromSuperview()
             findMarks = nil
@@ -750,18 +746,15 @@ class NativeCodeTextView: NSTextView {
             for match in findOwner.visibleMatches(in: visible) {
                 let range = NSIntersectionRange(match, visible)
                 guard range.length > 0 else { continue }
-                if match == current {
-                    if let previous = pending {
-                        mark(previous, current: false)
-                        pending = nil
+                if let previous = pending {
+                    if match != current, NSMaxRange(previous) == range.location {
+                        pending = NSUnionRange(previous, range)
+                        continue
                     }
-                    mark(range, current: true)
-                } else if let previous = pending, NSMaxRange(previous) == range.location {
-                    pending = NSUnionRange(previous, range)
-                } else {
-                    if let previous = pending { mark(previous, current: false) }
-                    pending = range
+                    mark(previous, current: false)
+                    pending = nil
                 }
+                if match == current { mark(range, current: true) } else { pending = range }
             }
             if let pending { mark(pending, current: false) }
         }
@@ -825,8 +818,8 @@ class NativeCodeTextView: NSTextView {
         let increased = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
             || appearance.name == .accessibilityHighContrastAqua
             || appearance.name == .accessibilityHighContrastDarkAqua
-        var style: FindMatchStyle?
         appearance.performAsCurrentDrawingAppearance {
+            let style: FindMatchStyle
             if selectedOnly {
                 let focused = window?.isKeyWindow == true && window?.firstResponder === self
                 let background = focused ? selectedTextAttributes[.backgroundColor] as? NSColor ?? .selectedTextBackgroundColor
@@ -840,12 +833,11 @@ class NativeCodeTextView: NSTextView {
                 style = FindMatchStyle(background: drawsBackground ? backgroundColor : theme.backgroundNSColor,
                                        foreground: theme.foregroundNSColor, increasedContrast: increased, overText: false)
             }
+            context.saveGState()
+            context.clip(to: visibleRect)
+            style.draw(ordinary: normal, current: active, in: context)
+            context.restoreGState()
         }
-        guard let style else { return }
-        context.saveGState()
-        context.clip(to: visibleRect)
-        style.draw(ordinary: normal, current: active, in: context)
-        context.restoreGState()
     }
 
     override func cancelOperation(_ sender: Any?) {
@@ -1189,11 +1181,9 @@ class NativeCodeTextView: NSTextView {
 /// selected intersections here so ordinary glyphs keep their native colors.
 private final class NativeFindMarks: NSView {
     private weak var editor: NativeCodeTextView?
-    private weak var clip: NSClipView?
 
     init(editor: NativeCodeTextView, clip: NSClipView) {
         self.editor = editor
-        self.clip = clip
         super.init(frame: clip.frame)
         setAccessibilityElement(false)
         clip.postsBoundsChangedNotifications = true
@@ -1226,8 +1216,7 @@ private final class NativeFindMarks: NSView {
     @objc private func windowFocusChanged(_ notification: Notification) { needsDisplay = true }
 
     @objc private func viewportChanged(_ notification: Notification) {
-        guard let clip else { return }
-        if frame != clip.frame { frame = clip.frame }
+        if let clip = notification.object as? NSClipView, frame != clip.frame { frame = clip.frame }
         needsDisplay = true
     }
 
