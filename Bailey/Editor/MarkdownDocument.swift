@@ -180,8 +180,8 @@ nonisolated struct MarkdownDocument: Sendable {
         let footnotes = MarkdownFootnotes(source: original, document: initialDocument)
         let unprotectedDocument = footnotes.source == original ? initialDocument
             : Markdown.Document(parsing: footnotes.source, options: [.disableSmartOpts])
-        let protected = MarkdownMath.protect(footnotes.source, ast: unprotectedDocument)
-        let document = protected.expressions.isEmpty ? unprotectedDocument
+        let protected = MarkdownProse.protect(footnotes.source, ast: unprotectedDocument)
+        let document = protected.tokens.isEmpty ? unprotectedDocument
             : Markdown.Document(parsing: protected.source, options: [.disableSmartOpts])
         let math = MarkdownMath.Source(protected.source)
         let renderedCoordinates = protected.source == original ? coordinates
@@ -253,7 +253,7 @@ nonisolated struct MarkdownDocument: Sendable {
                 return [.text(String(part), source: originalByteRange(
                     (span.lowerBound + display.lowerBound)..<(span.lowerBound + display.upperBound)
                 ))]
-            }, expressionSource: { token in
+            }, tokenSource: { token in
                 let lower = bytes.distance(from: bytes.startIndex, to: token.lowerBound)
                 let upper = bytes.distance(from: bytes.startIndex, to: token.upperBound)
                 let displayed = lower..<upper
@@ -433,8 +433,8 @@ nonisolated struct MarkdownDocument: Sendable {
         for note in notes {
             try Task.checkCancellation()
             let noteAST = Markdown.Document(parsing: note.text, options: [.disableSmartOpts])
-            let noteProtected = MarkdownMath.protect(note.text, ast: noteAST)
-            let mathAST = noteProtected.expressions.isEmpty ? noteAST
+            let noteProtected = MarkdownProse.protect(note.text, ast: noteAST)
+            let mathAST = noteProtected.tokens.isEmpty ? noteAST
                 : Markdown.Document(parsing: noteProtected.source, options: [.disableSmartOpts])
             let noteInline = (mathAST.child(at: 0) as? Markdown.Paragraph)
                 .map {
@@ -883,30 +883,56 @@ nonisolated struct MarkdownSourceRewrite {
 /// Converts cmark's 1-based UTF-8 byte columns into TextKit's original UTF-16
 /// offsets. Line breaks (including CRLF) are measured in the unmodified source.
 private nonisolated struct MarkdownOriginalCoordinates {
+    private struct Checkpoint {
+        let byte: Int
+        let utf16: Int
+    }
+
     private let body: String
     private let headerUTF16: Int
     private let lineStarts: [String.Index]
     private let lineUTF16Starts: [Int]
     private let lineUTF16Ends: [Int]
+    // Sparse scalar-boundary checkpoints also cover single enormous lines.
+    // A full byte-to-UTF16 array would multiply the document's memory use.
+    private let checkpoints: [Checkpoint]
 
     init(body: String, headerUTF16: Int) {
         self.body = body
         self.headerUTF16 = headerUTF16
+        let scalars = body.unicodeScalars
+        let bytes = body.utf8
         var indices = [body.startIndex]
         var starts = [0]
         var ends: [Int] = []
+        var checkpoints = [Checkpoint(byte: 0, utf16: 0)]
+        var byte = 0
+        var nextCheckpoint = 512
         var offset = 0
-        var index = body.startIndex
-        while index < body.endIndex {
-            let character = body[index]
-            let next = body.index(after: index)
-            if character.isMarkdownLineEnding {
+        var index = scalars.startIndex
+        while index < scalars.endIndex {
+            if byte >= nextCheckpoint {
+                checkpoints.append(Checkpoint(byte: byte, utf16: offset))
+                nextCheckpoint = byte + 512
+            }
+            let scalar = scalars[index]
+            var next = scalars.index(after: index)
+            if scalar == "\r" || scalar == "\n" {
                 ends.append(offset)
-                offset += character.utf16.count
+                offset += 1
+                byte += 1
+                if scalar == "\r", next < scalars.endIndex, scalars[next] == "\n" {
+                    // CRLF is one physical line ending, but retains both
+                    // original byte and UTF-16 positions.
+                    next = scalars.index(after: next)
+                    offset += 1
+                    byte += 1
+                }
                 indices.append(next)
                 starts.append(offset)
             } else {
-                offset += character.utf16.count
+                offset += scalar.value > 0xffff ? 2 : 1
+                byte += bytes.distance(from: index, to: next)
             }
             index = next
         }
@@ -914,6 +940,7 @@ private nonisolated struct MarkdownOriginalCoordinates {
         lineStarts = indices
         lineUTF16Starts = starts
         lineUTF16Ends = ends
+        self.checkpoints = checkpoints
     }
 
     private func byteOffset(_ location: Markdown.SourceLocation) -> Int? {
@@ -992,19 +1019,19 @@ private nonisolated struct MarkdownOriginalCoordinates {
 
     private func utf16Offset(_ byteOffset: Int) -> Int? {
         let bytes = body.utf8
-        guard let boundary = bytes.index(bytes.startIndex, offsetBy: byteOffset,
-                                         limitedBy: bytes.endIndex) else { return nil }
+        guard byteOffset >= 0, byteOffset <= bytes.count else { return nil }
         var lower = 0
-        var upper = lineStarts.count
+        var upper = checkpoints.count
         while lower < upper {
             let middle = lower + (upper - lower) / 2
-            if lineStarts[middle] <= boundary { lower = middle + 1 }
+            if checkpoints[middle].byte <= byteOffset { lower = middle + 1 }
             else { upper = middle }
         }
-        let row = lower - 1
-        guard let prefix = String(bytes: bytes[lineStarts[row]..<boundary], encoding: .utf8)
-        else { return nil }
-        return headerUTF16 + lineUTF16Starts[row] + prefix.utf16.count
+        let checkpoint = checkpoints[lower - 1]
+        let start = bytes.index(bytes.startIndex, offsetBy: checkpoint.byte)
+        let end = bytes.index(start, offsetBy: byteOffset - checkpoint.byte)
+        guard let suffix = String(bytes: bytes[start..<end], encoding: .utf8) else { return nil }
+        return headerUTF16 + checkpoint.utf16 + suffix.utf16.count
     }
 
     func utf16Range(_ bytes: Range<Int>) -> NSRange? {
@@ -1281,4 +1308,17 @@ nonisolated indirect enum MarkdownInline: Sendable, Equatable {
     case format(Format, [Self])
     case html([MarkdownHTML])
     case lineBreak
+
+    /// HTML anchors can enclose projected Markdown prose. The actual outer
+    /// href owns that label; it must not expose a second nested link.
+    var unlinked: [Self] {
+        switch self {
+        case .link(_, let children, _): children.flatMap(\.unlinked)
+        case .strong(let children): [.strong(children.flatMap(\.unlinked))]
+        case .emphasis(let children): [.emphasis(children.flatMap(\.unlinked))]
+        case .strike(let children): [.strike(children.flatMap(\.unlinked))]
+        case .format(let style, let children): [.format(style, children.flatMap(\.unlinked))]
+        default: [self]
+        }
+    }
 }

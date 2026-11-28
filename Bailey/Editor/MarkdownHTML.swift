@@ -122,7 +122,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
                 result.append(style.wrap(inline))
             case .link(let url, let children, let source):
                 guard let inline = nativeInline(children) else { return nil }
-                result.append(.link(url.relativeString, inline, source: source))
+                result.append(.link(url.relativeString, inline.flatMap(\.unlinked), source: source))
             default: return nil
             }
         }

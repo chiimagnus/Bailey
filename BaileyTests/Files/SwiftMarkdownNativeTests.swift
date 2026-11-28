@@ -3,6 +3,7 @@ import AVFoundation
 import Foundation
 import ImageIO
 import SwiftUI
+import SwiftSoup
 import UniformTypeIdentifiers
 import XCTest
 @testable import Bailey
@@ -22,6 +23,153 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         XCTAssertEqual(links.map(\.0), ["one.md", "two.md", "three.md"])
         XCTAssertEqual(links.map { (source as NSString).substring(with: $0.1) },
                        ["[same](one.md)", "<a href=\"two.md\">", "[same][ref]"])
+    }
+
+    func testGFMAutolinkSpecificationExamplesRetainExactSourceRanges() async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let spec = try String(contentsOf: root.appendingPathComponent(
+            ".build/SourcePackages/checkouts/swift-cmark/test/spec.txt"
+        ), encoding: .utf8)
+        let section = try XCTUnwrap(spec.range(of: "## Autolinks (extension)"))
+        let tail = spec[section.upperBound...]
+        let end = try XCTUnwrap(tail.range(of: "## Raw HTML"))
+        let marker = String(repeating: "`", count: 32)
+        let examples = tail[..<end.lowerBound].components(separatedBy: marker + " example autolink\n").dropFirst()
+        XCTAssertEqual(examples.count, 11)
+        for example in examples {
+            let boundary = try XCTUnwrap(example.range(of: "\n.\n"))
+            let finish = try XCTUnwrap(example.range(of: "\n" + marker, range: boundary.upperBound..<example.endIndex))
+            let source = String(example[..<boundary.lowerBound])
+            let html = String(example[boundary.upperBound..<finish.lowerBound])
+            let expected = try SwiftSoup.parseBodyFragment(html).select("a").array()
+            let document = try await MarkdownDocument.parse(source)
+            var links: [(String, String, NSRange?)] = []
+            for block in document.blocks {
+                guard case .paragraph(let nodes) = block.content else { continue }
+                links += nativeLinks(nodes)
+            }
+            XCTAssertEqual(links.map(\.0), try expected.map { try $0.attr("href") }, source)
+            XCTAssertEqual(links.map(\.1), try expected.map { try $0.text() }, source)
+            for (_, label, range) in links {
+                let token = try XCTUnwrap(range, source)
+                XCTAssertEqual((source as NSString).substring(with: token), label, source)
+            }
+        }
+    }
+
+    func testGFMAutolinksKeepExplicitLinksCodeAndOriginalEntityTokens() async throws {
+        let source = "\u{FEFF}---\r\ntitle: 测试\r\n---\r\n\r\n前🧪 **www&#46;example.com** a&#64;b.c www.example.com [www.example.com](one.md) <a href=\"two.md\">www.example.com</a> `www.example.com` www.invalid._host.com x@y.123."
+        let document = try await MarkdownDocument.parse(source)
+        guard case .paragraph(let nodes) = document.blocks.first?.content else {
+            return XCTFail("Missing GFM paragraph")
+        }
+        let links = nativeLinks(nodes)
+        XCTAssertEqual(links.map(\.0), [
+            "http://www.example.com", "mailto:a@b.c", "http://www.example.com", "one.md", "two.md"
+        ])
+        XCTAssertEqual(try links.map {
+            (source as NSString).substring(with: try XCTUnwrap($0.2))
+        }, ["www&#46;example.com", "a&#64;b.c", "www.example.com", "[www.example.com](one.md)", "<a href=\"two.md\">"])
+        let entityLink = try XCTUnwrap(links.first?.2)
+        XCTAssertEqual(MarkdownSelectionText.copy(entityLink, from: document), "www.example.com")
+    }
+
+    func testAutolinkLiteralPunctuationPrecedesInlineFormattingAndMath() async throws {
+        let source = "See https://example.org/a_*b*_c and https://example.org/$name$ then $x+y$. **https://example.org/a_b** <a href=\"guide.md\">https://example.org/a**b**c</a> https://example.org/a&amp;b."
+        let document = try await MarkdownDocument.parse(source)
+        guard case .paragraph(let nodes) = document.blocks.first?.content else { return XCTFail("Missing paragraph") }
+        let links = nativeLinks(nodes)
+        XCTAssertEqual(links.map(\.0), [
+            "https://example.org/a_*b*_c", "https://example.org/$name$", "https://example.org/a_b",
+            "guide.md", "https://example.org/a&amp;b"
+        ])
+        XCTAssertEqual(links.map(\.1), [
+            "https://example.org/a_*b*_c", "https://example.org/$name$", "https://example.org/a_b",
+            "https://example.org/a**b**c", "https://example.org/a&amp;b"
+        ])
+        XCTAssertEqual(nodes.compactMap { node -> String? in
+            if case .math(let latex, _, _) = node { return latex }
+            return nil
+        }, ["x+y"])
+        for (_, label, range) in links where label != "https://example.org/a**b**c" {
+            XCTAssertEqual((source as NSString).substring(with: try XCTUnwrap(range)), label)
+        }
+        XCTAssertEqual(MarkdownSelectionText.copy(NSRange(location: 0, length: source.utf16.count), from: document),
+            "See https://example.org/a_*b*_c and https://example.org/$name$ then x+y. https://example.org/a_b https://example.org/a**b**c https://example.org/a&amp;b.")
+    }
+
+    func testAutolinksDoNotRewriteDisplayMathOrStructuralDelimiters() async throws {
+        let source = """
+            # www.example.com
+
+            > www.example.com
+
+            - a@b.c
+
+            | Website | Mail |
+            | --- | --- |
+            |www.example.com|a@b.c|
+
+            $$
+            \\text{www.example.com}
+            $$
+            """
+        let document = try await MarkdownDocument.parse(source)
+        guard case .heading(_, let title) = document.blocks.first?.content,
+              case .quote(let quoted) = document.blocks.dropFirst().first?.content,
+              case .paragraph(let quotation) = quoted.first,
+              case .list(_, _, let items) = document.blocks.dropFirst(2).first?.content,
+              case .paragraph(let list) = items.first?.blocks.first,
+              case .table(_, let rows, _) = document.blocks.dropFirst(3).first?.content,
+              case .mathBlock(let formula) = document.blocks.last?.content else {
+            return XCTFail("Autolinking changed the Markdown structure: \(document.blocks)")
+        }
+        XCTAssertEqual(nativeLinks(title).map(\.0), ["http://www.example.com"])
+        XCTAssertEqual(nativeLinks(quotation).map(\.0), ["http://www.example.com"])
+        XCTAssertEqual(nativeLinks(list).map(\.0), ["mailto:a@b.c"])
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.count, 2)
+        XCTAssertEqual(nativeLinks(rows[0][0]).map(\.0), ["http://www.example.com"])
+        XCTAssertEqual(nativeLinks(rows[0][1]).map(\.0), ["mailto:a@b.c"])
+        XCTAssertEqual(formula, "\\text{www.example.com}")
+    }
+
+    func testRepeatedAutolinksKeepLinearSourceProjection() async throws {
+        let unit = "中文🧪 e\u{301} www.example.com/p(a). a@b.c "
+        let clock = ContinuousClock()
+        var times: [Duration] = []
+        for count in [2_500, 5_000, 10_000] {
+            let source = String(repeating: unit, count: count)
+            let start = clock.now
+            let document = try await MarkdownDocument.parse(source)
+            guard case .paragraph(let nodes) = document.blocks.first?.content else {
+                return XCTFail("Missing long paragraph")
+            }
+            let links = nativeLinks(nodes)
+            XCTAssertEqual(links.count, count * 2)
+            let original = source as NSString
+            for (_, label, sourceRange) in links {
+                XCTAssertEqual(original.substring(with: try XCTUnwrap(sourceRange)), label)
+            }
+            times.append(start.duration(to: clock.now))
+            print("MARKDOWN_AUTOLINKS_\(count * 2) elapsed=\(times.last!)")
+        }
+        XCTAssertLessThan(times[2], times[0] * 6 + .milliseconds(250),
+                          "Four times as many source tokens must not approach quadratic work")
+    }
+
+    private func nativeLinks(_ nodes: [MarkdownInline]) -> [(String, String, NSRange?)] {
+        nodes.flatMap { node -> [(String, String, NSRange?)] in
+            switch node {
+            case .link(let destination, let children, let source):
+                [(destination, String(MarkdownNativeText.attributed(children).characters), source)]
+            case .emphasis(let children), .strong(let children), .strike(let children),
+                 .format(_, let children):
+                nativeLinks(children)
+            default: []
+            }
+        }
     }
 
     func testImageNodesRetainDistinctOriginalUTF16RangesInsideOneParagraph() async throws {
@@ -462,8 +610,8 @@ final class SwiftMarkdownNativeTests: XCTestCase {
     }
 
     func testLiteralAndEntityMathMarkersDoNotDisableOrInventFormulas() async throws {
-        let marker = "\u{E000}BAILEY_MATH_0\u{E001}"
-        for literal in [marker, "&#57344;BAILEY_MATH_0&#57345;"] {
+        let marker = "\u{E000}BAILEY_PROSE_0\u{E001}"
+        for literal in [marker, "&#57344;BAILEY_PROSE_0&#57345;"] {
             let source = "前 👩‍🚀 " + literal + " and $x_i$ and $y^2$."
             let document = try await MarkdownDocument.parse(source)
             guard case .paragraph(let inline) = document.blocks.first?.content else {
@@ -483,7 +631,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             XCTAssertEqual(MarkdownSelectionText.copy((source as NSString).range(of: literal), from: document),
                            marker)
         }
-        let source = "[&#57344;BAILEY_MATH_0&#57345;](guide.md) and $x$"
+        let source = "[&#57344;BAILEY_PROSE_0&#57345;](guide.md) and $x$"
         let document = try await MarkdownDocument.parse(source)
         XCTAssertEqual(MarkdownSelectionText.copy(NSRange(location: 0, length: source.utf16.count),
                                                   from: document), marker + " and x")
