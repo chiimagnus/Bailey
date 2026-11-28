@@ -11,6 +11,27 @@ import XCTest
 
 @MainActor
 final class MarkdownResourceScopeTests: XCTestCase {
+    /// The fixture's realpath publishes the valid path, then swaps that entry
+    /// before the production resource command opens it.
+    private nonisolated struct AssetRaceRunner: RemoteCommandRunner {
+        let base: SSHHostCommandRunner
+        let tools: String
+
+        func run(_ argv: [String], stdin: Data?, timeout: TimeInterval) async throws
+            -> (status: Int32, stdout: Data, stderr: Data) {
+            try await base.run(argv, stdin: stdin, timeout: timeout)
+        }
+
+        func runLimited(_ argv: [String], stdin: Data?, timeout: TimeInterval,
+                        stdoutLimit: Int, stderrLimit: Int) async throws
+            -> (status: Int32, stdout: Data, stderr: Data) {
+            var command = argv
+            command[0] = "PATH=\(RemoteCommands.doubleQuote(tools)):$PATH " + command[0]
+            return try await base.runLimited(command, stdin: stdin, timeout: timeout,
+                                             stdoutLimit: stdoutLimit, stderrLimit: stderrLimit)
+        }
+    }
+
     func testAuthorizedSSHMarkdownKeepsScopedResourcesAndOriginalBytes() async throws {
         guard let host = ProcessInfo.processInfo.environment["BAILEY_P4_TEST_SSH_HOST"] else {
             throw XCTSkip("Set BAILEY_P4_TEST_SSH_HOST to an explicitly authorized SSH test host")
@@ -239,6 +260,44 @@ final class MarkdownResourceScopeTests: XCTestCase {
             } catch let failure as CocoaError {
                 XCTAssertEqual(failure.code, .fileReadNoPermission)
             }
+            let raceTools = fixture + "/race-tools"
+            let raceTarget = directory + "/race.svg"
+            let raceOutside = fixture + "/race-outside.svg"
+            let raceContents = Data("authorized".utf8)
+            let outsideContents = Data("outside".utf8)
+            let toolsCreated = try await backend.run(argv: ["mkdir", "--", raceTools],
+                                                     cwd: nil, env: nil, stdin: nil, timeout: 20)
+            XCTAssertEqual(toolsCreated.status, 0)
+            try await backend.write(path: raceTarget, data: raceContents)
+            try await backend.write(path: raceOutside, data: outsideContents)
+            let raceTool = raceTools + "/realpath"
+            try await backend.write(path: raceTool, data: Data("""
+                #!/bin/sh
+                /usr/bin/realpath "$@" || exit $?
+                if [ "$2" = \(RemoteCommands.quote(raceTarget)) ]; then
+                    mv -- "$2" "$2.before" || exit 1
+                    MSYS=winsymlinks:nativestrict ln -s -- \(RemoteCommands.quote(raceOutside)) "$2" || exit 1
+                fi
+                """.utf8))
+            let executable = try await backend.run(argv: ["chmod", "+x", raceTool],
+                                                   cwd: nil, env: nil, stdin: nil, timeout: 20)
+            XCTAssertEqual(executable.status, 0)
+            let racingBackend = SSHWorkspaceBackend(runner: AssetRaceRunner(
+                base: SSHHostCommandRunner(host: host, socket: socket), tools: raceTools
+            ))
+            let racingResource = PreviewResource(path: path, directory: directory, backend: racingBackend)
+            do {
+                _ = try await racingResource.read(try XCTUnwrap(URL(string: "race.svg")), maxBytes: 1024)
+                XCTFail("A resource replaced after canonicalization must never expose outside bytes")
+            } catch let failure as CocoaError {
+                XCTAssertEqual(failure.code, .fileReadNoPermission)
+            }
+            let replaced = try await backend.readSymlinkDestination(path: raceTarget)
+            XCTAssertEqual(replaced, raceOutside, "The fixture must actually trigger the replacement")
+            let displaced = try await backend.read(path: raceTarget + ".before", maxBytes: 1024)
+            XCTAssertEqual(displaced, raceContents)
+            let unchangedOutside = try await backend.read(path: raceOutside, maxBytes: 1024)
+            XCTAssertEqual(unchangedOutside, outsideContents)
             let stillOnDisk = try await backend.read(path: path, maxBytes: original.count)
             XCTAssertEqual(stillOnDisk, original, "Reading and parsing must preserve remote source bytes")
 

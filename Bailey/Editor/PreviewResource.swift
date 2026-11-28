@@ -110,7 +110,14 @@ nonisolated struct PreviewResource: Sendable {
                 [ -n "$root" ] && [ -d "$root" ] && [ -f "$candidate" ] || exit 1
                 case "$candidate" in "${root%/}/"*) ;; *) exit 1;; esac
                 if [ -n "$3" ]; then
-                    head -c "$3" -- "$candidate"
+                    exec 3< "$candidate" || exit 1
+                    descriptor=/proc/$$/fd/3
+                    [ -f "$descriptor" ] || exit 1
+                    opened=$(realpath -- "$descriptor" && printf '.') || exit 1
+                    opened=${opened%?}; opened=${opened%?}
+                    case "$opened" in "${root%/}/"*) ;; *) exit 1;; esac
+                    [ "$descriptor" -ef "$opened" ] || exit 1
+                    head -c "$3" <&3
                 else
                     relative=${candidate#"${root%/}/"}
                     printf '%s/%s' "${1%/}" "$relative"
