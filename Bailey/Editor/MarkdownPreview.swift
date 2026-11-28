@@ -24,7 +24,6 @@ struct MarkdownPreview: View {
     var canFocus: () -> Bool = { true }
     var onFocused: () -> Void = {}
 
-    @State private var position: Int?
     @State private var jumpPosition = ScrollPosition(idType: Int.self)
     @State private var linkToOpen: URL?
     @State private var failedLink = false
@@ -32,7 +31,6 @@ struct MarkdownPreview: View {
     @State private var sourceCoordinates = MarkdownReaderCoordinates()
     @State private var find = MarkdownReaderFind()
     @State private var fallbackText: [NSRange: MarkdownFindFallback] = [:]
-    @State private var selectedReading: MarkdownReadingSelection?
     @State private var pendingReveal: (index: Int, sourceOffset: Int?)?
     private let settings = AppSettings.shared
     private var fontScale: CGFloat { CGFloat(settings.readerFontSize / FontSizeRole.reader.defaultSize) }
@@ -46,6 +44,7 @@ struct MarkdownPreview: View {
             expanded: detailsState.expanded, collapsed: collapsedHeadings,
             fallbacks: fallbackText.filter { $0.value.isCurrent(in: fallbackScope) }.compactMapValues(\.text))
         let result = find.result(for: request)
+        let selectedReading = sourceCoordinates.selection
         let hits = result != nil || selectedReading != nil ? sourceCoordinates.hits : []
         let active = result?.matches.range(at: find.current)
         let palette = MarkdownReaderColors.theme(dark: colorScheme == .dark)
@@ -83,7 +82,6 @@ struct MarkdownPreview: View {
                             coordinates: sourceCoordinates, document: document,
                             detailsState: detailsState,
                             collapsedHeadings: collapsedHeadings,
-                            onSelectionChanged: { selectedReading = $0 },
                             onLocateSource: onLocateSource
                         )
                         .frame(width: 0, height: 0)
@@ -126,9 +124,13 @@ struct MarkdownPreview: View {
                     .accessibilityHidden(true)
                 }
                 .onPreferenceChange(MarkdownReaderLayoutPreference.self) { layout in
+                    let firstRowChanged = readerIsScrolling && sourceCoordinates.visibleRows.min() != layout.visibleRows.min()
                     sourceCoordinates.layout = layout
-                    position = layout.visibleRows.min()
-                    if !readerIsScrolling { sourceCoordinates.scrollPending() }
+                    if firstRowChanged {
+                        reportReaderScroll()
+                    } else if !readerIsScrolling {
+                        sourceCoordinates.scrollPending()
+                    }
                 }
                 .onPreferenceChange(MarkdownFindFallbackPreference.self) { reports in
                     var known = fallbackText.filter { $0.value.isCurrent(in: fallbackScope) }
@@ -148,7 +150,7 @@ struct MarkdownPreview: View {
                 .onScrollPhaseChange { _, phase in
                     let isUserScroll = phase == .interacting || phase == .decelerating
                     if readerIsScrolling && !isUserScroll {
-                        reportReaderScroll(position)
+                        reportReaderScroll()
                     }
                     if isUserScroll && !readerIsScrolling {
                         sourceCoordinates.pendingSource = nil
@@ -158,13 +160,10 @@ struct MarkdownPreview: View {
                 }
                 .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }) { _, _ in
                     if readerIsScrolling {
-                        reportReaderScroll(position)
+                        reportReaderScroll()
                     } else {
                         sourceCoordinates.scrollPending()
                     }
-                }
-                .onChange(of: position) { _, position in
-                    if readerIsScrolling { reportReaderScroll(position) }
                 }
                 .onChange(of: collapsedHeadings) { _, _ in
                     sourceCoordinates.clearSelection()
@@ -275,7 +274,6 @@ struct MarkdownPreview: View {
         .onChange(of: revision) { _, _ in
             sourceCoordinates.clearSelection()
             pendingReveal = nil
-            selectedReading = nil
             linkToOpen = nil
             failedLink = false
         }
@@ -320,14 +318,14 @@ struct MarkdownPreview: View {
         }
     }
 
-    private func reportReaderScroll(_ block: Int?) {
+    private func reportReaderScroll() {
         if let visible = sourceCoordinates.firstVisibleSource() {
             onReadingSourceAnchor(visible.offset, visible.viewportY)
             if sourceCoordinates.lastReportedOffset != visible.offset {
                 sourceCoordinates.lastReportedOffset = visible.offset
                 onReaderSourceScroll(visible.offset)
             }
-        } else if let block, let offset = blockSourceOffset(block) {
+        } else if let block = sourceCoordinates.visibleRows.min(), let offset = blockSourceOffset(block) {
             onReadingSourceAnchor(offset, 0)
             onReaderSourceScroll(offset)
         }
@@ -505,14 +503,12 @@ private final class MarkdownReaderCoordinates {
     @ObservationIgnored var pendingSource: (offset: Int, viewportY: CGFloat, waitingForRow: Int?, presentation: MarkdownDisplaySpan?, fromFind: Bool, horizontalTarget: FindTarget?)?
     var visibleRows: Set<Int> { layout.visibleRows }
     @ObservationIgnored var document: MarkdownDocument?
-    @ObservationIgnored var selection: MarkdownReadingSelection?
+    private(set) var selection: MarkdownReadingSelection?
     @ObservationIgnored var findFrame = CGRect.zero
-    @ObservationIgnored var onSelectionChanged: ((MarkdownReadingSelection?) -> Void)?
 
     func clearSelection() {
         guard selection != nil else { return }
         selection = nil
-        onSelectionChanged?(nil)
     }
 
     private func position(for range: NSRange, trailing: Bool) -> MarkdownReadingPosition? {
@@ -541,7 +537,6 @@ private final class MarkdownReaderCoordinates {
         let updated = MarkdownReadingSelection(between: anchor, and: caret)
         guard updated != selection else { return }
         selection = updated
-        onSelectionChanged?(updated)
     }
 
     func nextBoundary(from caret: MarkdownReadingPosition, forward: Bool) -> MarkdownReadingPosition? {
@@ -691,7 +686,6 @@ private struct MarkdownReaderClipBridge: NSViewRepresentable {
     let document: MarkdownDocument
     let detailsState: MarkdownDetailsState
     let collapsedHeadings: Set<MarkdownDocument.HeadingIdentity>
-    let onSelectionChanged: (MarkdownReadingSelection?) -> Void
     let onLocateSource: ((Int) -> Void)?
 
     func makeNSView(context: Context) -> MarkdownReaderClipView {
@@ -704,7 +698,6 @@ private struct MarkdownReaderClipBridge: NSViewRepresentable {
         view.collapsedHeadings = collapsedHeadings
         view.onLocateSource = onLocateSource
         coordinates.document = document
-        coordinates.onSelectionChanged = onSelectionChanged
         view.attach()
     }
 
@@ -716,7 +709,6 @@ private struct MarkdownReaderClipBridge: NSViewRepresentable {
         if let coordinates = view.coordinates, coordinates.attachedBridge === view {
             coordinates.attachedBridge = nil
             coordinates.scrollView = nil
-            coordinates.onSelectionChanged = nil
             coordinates.document = nil
         }
         view.coordinates = nil
