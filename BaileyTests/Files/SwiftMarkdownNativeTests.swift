@@ -461,6 +461,34 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         }
     }
 
+    func testLiteralAndEntityMathMarkersDoNotDisableOrInventFormulas() async throws {
+        let marker = "\u{E000}BAILEY_MATH_0\u{E001}"
+        for literal in [marker, "&#57344;BAILEY_MATH_0&#57345;"] {
+            let source = "前 👩‍🚀 " + literal + " and $x_i$ and $y^2$."
+            let document = try await MarkdownDocument.parse(source)
+            guard case .paragraph(let inline) = document.blocks.first?.content else {
+                return XCTFail("Missing prose")
+            }
+            let expressions = inline.compactMap { node -> (String, NSRange?)? in
+                guard case .math(let latex, false, let source) = node else { return nil }
+                return (latex, source)
+            }
+            XCTAssertEqual(expressions.map(\.0), ["x_i", "y^2"])
+            XCTAssertEqual(expressions.compactMap(\.1), ["$x_i$", "$y^2$"].map {
+                (source as NSString).range(of: $0)
+            })
+            XCTAssertEqual(MarkdownSelectionText.copy(NSRange(location: 0, length: source.utf16.count),
+                                                      from: document),
+                           "前 👩‍🚀 " + marker + " and x_i and y^2.")
+            XCTAssertEqual(MarkdownSelectionText.copy((source as NSString).range(of: literal), from: document),
+                           marker)
+        }
+        let source = "[&#57344;BAILEY_MATH_0&#57345;](guide.md) and $x$"
+        let document = try await MarkdownDocument.parse(source)
+        XCTAssertEqual(MarkdownSelectionText.copy(NSRange(location: 0, length: source.utf16.count),
+                                                  from: document), marker + " and x")
+    }
+
     func testMathTokenizationHonorsSourceEscapesAndDoesNotInventFormulae() async throws {
         let document = try await MarkdownDocument.parse("escaped \\$x\\$ and $y$")
         guard case let .paragraph(inline) = document.blocks.first?.content else {
