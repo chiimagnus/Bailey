@@ -626,10 +626,8 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
     }
 
     private static func reference(_ source: String) -> URL? {
-        let encoded = source.trimmingCharacters(in: .whitespacesAndNewlines).addingPercentEncoding(
-            withAllowedCharacters: .urlFragmentAllowed.union(CharacterSet(charactersIn: "%#[]"))
-        )
-        guard let encoded, !encoded.isEmpty else { return nil }
-        return MarkdownNavigation.documentURL(encoded)
+        let destination = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !destination.isEmpty else { return nil }
+        return MarkdownNavigation.documentURL(destination)
     }
 }

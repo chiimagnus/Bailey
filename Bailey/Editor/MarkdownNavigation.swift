@@ -12,13 +12,41 @@ nonisolated enum MarkdownNavigation: Equatable, Sendable {
     /// reference, not a Foundation URL scheme such as "Guide.md".
     /// Explicit schemes otherwise retain their standard URL semantics.
     static func documentURL(_ destination: String) -> URL? {
-        guard let url = URL(string: destination) else { return nil }
+        guard let url = encodedReference(destination) else { return nil }
         if let scheme = url.scheme, scheme.contains("."),
-           let components = URLComponents(string: "./" + destination),
+           let relative = encodedReference("./" + destination),
+           let components = URLComponents(url: relative, resolvingAgainstBaseURL: false),
            MarkdownFileLocation.split(components.path) != nil {
             return components.url
         }
         return url
+    }
+
+    private static func encodedReference(_ source: String) -> URL? {
+        if let exact = URL(string: source, encodingInvalidCharacters: false) { return exact }
+        // Foundation can escape existing %HH again when the same URL component
+        // contains raw Unicode. Keep valid escapes and normalize the rest once.
+        let normalized = source.replacingOccurrences(of: "%(?![0-9A-Fa-f]{2})",
+                                                      with: "%25", options: .regularExpression)
+        let parts = normalized.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let base = parts.first else { return nil }
+        var authority = ""
+        var remainder = base
+        // Let Foundation handle the authority itself (including IDNA and IPv6).
+        if let range = base.range(of: #"^(?:[A-Za-z][A-Za-z0-9+.-]*:)?//[^/?]*"#,
+                                  options: .regularExpression) {
+            guard let prefix = URL(string: String(base[range])) else { return nil }
+            authority = prefix.absoluteString
+            remainder = base[range.upperBound...]
+        }
+        let allowed = CharacterSet.urlFragmentAllowed.union(CharacterSet(charactersIn: "%"))
+        guard let pathAndQuery = remainder.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
+        var encoded = authority + pathAndQuery
+        if parts.count == 2 {
+            guard let fragment = parts[1].addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
+            encoded += "#" + fragment
+        }
+        return URL(string: encoded, encodingInvalidCharacters: false)
     }
 
     var url: URL? {
@@ -149,7 +177,7 @@ nonisolated struct MarkdownSourceLink: Equatable, Sendable {
         guard !token.isEmpty, !token.utf8.contains(0), !token.contains("\\"),
               !token.hasPrefix("~"), !token.hasPrefix("//") else { return nil }
         let action: MarkdownNavigation
-        if let url = URL(string: token), let scheme = url.scheme?.lowercased(),
+        if let url = MarkdownNavigation.documentURL(token), let scheme = url.scheme?.lowercased(),
            ["https", "http", "mailto", "file"].contains(scheme) {
             guard url.isFileURL || MarkdownInline.isNavigable(url) else { return nil }
             action = .sourceURL(url)

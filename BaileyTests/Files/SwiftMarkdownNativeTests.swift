@@ -10,6 +10,60 @@ import XCTest
 
 @MainActor
 final class SwiftMarkdownNativeTests: XCTestCase {
+    func testDocumentReferencesEncodeUnicodeAndExistingEscapesExactlyOnce() async throws {
+        let cases = [
+            ("GitHub%20README/徽章与统计卡/README.md#确定性原生链接",
+             "GitHub README/徽章与统计卡/README.md", "确定性原生链接"),
+            ("a%20b/100%.md#part#2", "a b/100%.md", "part#2"),
+            ("a%2520b/[中文].md#片%20段", "a%20b/[中文].md", "片 段"),
+            ("a%20b/中文.md?q=中文%20word#part", "a b/中文.md", "part"),
+            ("a%20b/100%GG.md", "a b/100%GG.md", nil),
+            ("file:///tmp/a%20b/中文.md", "/tmp/a b/中文.md", nil),
+        ]
+        for (source, path, fragment) in cases {
+            let url = try XCTUnwrap(MarkdownNavigation.documentURL(source), source)
+            let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+            XCTAssertEqual(components.path, path, source)
+            XCTAssertEqual(components.fragment, fragment, source)
+        }
+        let remote = try XCTUnwrap(MarkdownNavigation.documentURL("https://例子.com/a%20b/中文?q=中文%20word"))
+        XCTAssertEqual(remote.host(percentEncoded: true), "xn--fsqu00a.com")
+        XCTAssertEqual(URLComponents(url: remote, resolvingAgainstBaseURL: false)?.query, "q=中文 word")
+        let ipv6 = try XCTUnwrap(MarkdownNavigation.documentURL("https://[::1]/a%20b/中文"))
+        XCTAssertEqual(ipv6.path, "/a b/中文")
+
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let correct = root.appending(path: "GitHub README/中文.md")
+        let wrong = root.appending(path: "GitHub%20README/中文.md")
+        for (file, text) in [(correct, "correct"), (wrong, "wrong")] {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: file)
+        }
+        let resource = PreviewResource(path: root.appending(path: "README.md").path,
+                                       directory: root.path, backend: LocalWorkspaceBackend.shared)
+        for source in [
+            "[Markdown target](GitHub%20README/中文.md#标题)",
+            "<a href=\"GitHub%20README/中文.md#标题\">HTML target</a>",
+            "![Markdown image](GitHub%20README/中文.md)",
+            "<img src=\"GitHub%20README/中文.md\" alt=\"HTML image\">",
+        ] {
+            let document = try await MarkdownDocument.parse(source)
+            let hit = (source as NSString).range(of: "GitHub%20README").location
+            let action = try XCTUnwrap(document.sourceLinks.link(at: hit)?.action, source)
+            let resolved = try await resource.resolvedNavigation(action)
+            XCTAssertEqual(resolved.path, correct.path, source)
+            let url = try XCTUnwrap(action.url)
+            let data = try await resource.read(url, maxBytes: 1024)
+            XCTAssertEqual(data, Data("correct".utf8), source)
+        }
+        let literal = "https://example.org/a%20b/中文?q=中文%20word" as NSString
+        let hit = try XCTUnwrap(MarkdownSourceLink.literal(at: 10, in: literal))
+        XCTAssertEqual(URLComponents(url: try XCTUnwrap(hit.action?.url),
+                                     resolvingAgainstBaseURL: false)?.path, "/a b/中文")
+    }
+
     func testRealUpstreamReadmesKeepTheirHeadingsAndOriginalBytes() async throws {
         guard let root = ProcessInfo.processInfo.environment["BAILEY_PREVIEW_ACCEPTANCE_ROOT"] else {
             throw XCTSkip("Requires the real GitHub README acceptance workspace")
