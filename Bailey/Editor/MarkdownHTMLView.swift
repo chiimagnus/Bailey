@@ -233,12 +233,16 @@ struct MarkdownHTMLContent: View {
                 if let inline = MarkdownHTML.nativeInline([layoutNodes[index]]) {
                     nativeInline(inline).pointerStyle(.horizontalText)
                 } else {
-                    MarkdownHTMLContent(nodes: children, resource: resource,
-                                        assetRefresh: assetRefresh, linkTarget: linkTarget)
-                        .fontWeight(style == .bold ? .bold : nil)
-                        .italic(style == .italic)
-                        .strikethrough(style == .strikethrough)
-                        .fontDesign(style == .monospaced ? .monospaced : nil)
+                    let content = MarkdownHTMLContent(nodes: children, resource: resource,
+                                                      assetRefresh: assetRefresh, linkTarget: linkTarget)
+                    switch style {
+                    case .bold: content.fontWeight(.bold)
+                    case .italic: content.italic()
+                    case .strikethrough: content.strikethrough()
+                    case .monospaced: content.fontDesign(.monospaced)
+                    case .underline: content.underline()
+                    default: content
+                    }
                 }
             }
         }
