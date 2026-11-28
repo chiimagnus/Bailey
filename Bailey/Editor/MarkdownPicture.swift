@@ -31,10 +31,35 @@ private nonisolated final class MarkdownPictureRedirect: NSObject, URLSessionTas
     }
 }
 
-nonisolated struct MarkdownPicture: Hashable, Sendable {
-    let poster: CGImage
-    var pointSize: CGSize? = nil
-    var animation: [RasterPreview.GIFFrame] = []
+nonisolated struct MarkdownPicture: Identifiable, Sendable {
+    let raster: RasterPreview
+    let pointSize: CGSize?
+    private let original: Data?
+    let animation: [RasterPreview.GIFFrame]
+
+    var poster: CGImage { raster.poster }
+    var id: ObjectIdentifier { ObjectIdentifier(poster) }
+    var hasOriginalRaster: Bool { pointSize == nil && original != nil }
+
+    private init(raster: RasterPreview, pointSize: CGSize? = nil, original: Data? = nil,
+                 animation: [RasterPreview.GIFFrame] = []) {
+        self.raster = raster
+        self.pointSize = pointSize
+        self.original = original
+        self.animation = animation
+    }
+
+    @concurrent func originalRaster() async throws -> RasterDetail {
+        guard pointSize == nil, let original, let source = try RasterPreview.source(original) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return try RasterPreview.original(original, source: source, size: raster.pixelSize)
+    }
+
+    @concurrent func vectorArtwork() async throws -> SVGArtwork.Vector {
+        guard pointSize != nil, let original else { throw CocoaError(.fileReadCorruptFile) }
+        return try SVGArtwork.viewport(original)
+    }
 
     static let byteLimit = 16 << 20
     private static let session: URLSession = {
@@ -80,14 +105,21 @@ nonisolated struct MarkdownPicture: Hashable, Sendable {
     static func decode(_ data: Data) throws -> Self {
         guard data.count <= byteLimit else { throw WorkspaceError.tooLarge }
         guard let source = try RasterPreview.source(data) else {
-            let raster = try SVGArtwork.render(data)
-            return Self(poster: raster.image, pointSize: raster.pointSize)
+            let preview = try SVGArtwork.render(data)
+            return Self(raster: RasterPreview(poster: preview.image,
+                        pixelSize: CGSize(width: preview.image.width, height: preview.image.height)),
+                        pointSize: preview.pointSize, original: data)
         }
-        guard let poster = RasterPreview.decode(source, maximumDimension: 2048)?.poster else {
+        guard let raster = RasterPreview.decode(source, maximumDimension: 2048) else {
             throw CocoaError(.fileReadCorruptFile)
         }
+        // Keep immutable compressed bytes only when detail would otherwise require
+        // reading a potentially changed file or URL.
+        let original = raster.poster.width < Int(raster.pixelSize.width)
+            || raster.poster.height < Int(raster.pixelSize.height) ? data : nil
+        let still = Self(raster: raster, original: original)
         let count = RasterPreview.gifFrameCount(source)
-        guard (2...32).contains(count), !RasterPreview.hasEmptyGIFFrame(data) else { return Self(poster: poster) }
+        guard (2...32).contains(count), !RasterPreview.hasEmptyGIFFrame(data) else { return still }
         var pixels = 0
         var frames: [RasterPreview.GIFFrame] = []
         for index in 0..<count {
@@ -95,13 +127,13 @@ nonisolated struct MarkdownPicture: Hashable, Sendable {
             do {
                 frame = try RasterPreview.gifFrame(source, at: index, maximumDimension: 1024)
             } catch CocoaError.fileReadCorruptFile {
-                return Self(poster: poster)
+                return still
             }
             pixels += frame.image.width * frame.image.height
-            guard pixels <= 8_000_000 else { return Self(poster: poster) }
+            guard pixels <= 8_000_000 else { return still }
             frames.append(frame)
         }
-        return Self(poster: poster, animation: frames)
+        return Self(raster: raster, original: original, animation: frames)
     }
 
 }
@@ -118,7 +150,7 @@ struct MarkdownNativeImage: View {
     var failure: String? = nil
     var retry: (() -> Void)? = nil
     @Environment(\.openURL) private var openURL
-    @State private var inspecting = false
+    @State private var inspection: MarkdownPicture?
 
     private var primaryURL: URL? {
         link ?? url.flatMap { MarkdownPicture.isOnline($0) ? nil : $0 }
@@ -129,7 +161,7 @@ struct MarkdownNativeImage: View {
             if let picture {
                 Button {
                     if let primaryURL { openURL(primaryURL) }
-                    else { inspecting = true }
+                    else { inspection = picture }
                 } label: { frames(picture) }
                     .buttonStyle(.plain)
                     .pointerStyle(.link)
@@ -143,8 +175,8 @@ struct MarkdownNativeImage: View {
         }
         .accessibilityLabel(alt)
         .contextMenu {
-            if picture != nil {
-                Button(String(localized: "Inspect image", table: "Editor")) { inspecting = true }
+            if let picture {
+                Button(String(localized: "Inspect image", table: "Editor")) { inspection = picture }
             }
             if let url {
                 Button(String(localized: "Open Image Link", table: "Editor")) { openURL(url) }
@@ -153,14 +185,9 @@ struct MarkdownNativeImage: View {
                 Button(String(localized: "Retry", table: "Editor"), action: retry)
             }
         }
-        .sheet(isPresented: $inspecting) {
-            if let picture {
-                ImageInspector(image: RasterPreview(
-                    poster: picture.poster,
-                    pixelSize: CGSize(width: picture.poster.width, height: picture.poster.height)
-                ), showsCloseButton: true)
-                    .frame(minWidth: 360, minHeight: 280)
-            }
+        .sheet(item: $inspection) { picture in
+            MarkdownPictureInspector(picture: picture)
+                .frame(minWidth: 360, minHeight: 280)
         }
     }
 
@@ -197,6 +224,55 @@ struct MarkdownNativeImage: View {
                 .aspectRatio(targetW / targetH, contentMode: .fit)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct MarkdownPictureInspector: View {
+    let picture: MarkdownPicture
+    @Environment(\.dismiss) private var dismiss
+    @State private var vector: SVGArtwork.Vector?
+    @State private var failure: String?
+
+    var body: some View {
+        if picture.pointSize != nil {
+            VStack(spacing: 0) {
+                if let vector {
+                    if !vector.omitted.isEmpty {
+                        let names = vector.omitted.prefix(8).joined(separator: ", ")
+                        Text(String(localized: "SVG preview omits: \(names)", table: "Editor"))
+                            .foregroundStyle(.secondary).padding(8)
+                    }
+                    NativeSVGViewport(file: nil, svg: vector.image, request: String(describing: picture.id),
+                                      viewportPosition: nil, onViewportPositionChange: { _ in }, onFocused: {})
+                } else if let failure {
+                    Text(failure).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ProgressView().controlSize(.small)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                Button(String(localized: "Done", table: "Editor")) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("bailey.image.close")
+                    .padding(12)
+            }
+            .task {
+                do {
+                    let artwork = try await picture.vectorArtwork()
+                    try Task.checkCancellation()
+                    vector = artwork
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    failure = error.localizedDescription
+                }
+            }
+        } else {
+            ImageInspector(image: picture.raster,
+                           loadOriginal: picture.hasOriginalRaster ? { try await picture.originalRaster() } : nil,
+                           showsCloseButton: true)
+        }
     }
 }
 

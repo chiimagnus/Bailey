@@ -34,6 +34,14 @@ nonisolated enum SVGArtwork {
         return Vector(image: svg, omitted: cleaned.omitted)
     }
 
+    static func viewport(_ data: Data) throws -> Vector {
+        let artwork = try parse(data)
+        let size = artwork.image.size
+        guard max(size.width, size.height) <= 32_768,
+              size.width * size.height <= 8_000_000 else { throw WorkspaceError.tooLarge }
+        return artwork
+    }
+
     static func render(_ data: Data) throws -> Raster {
         let svg = try parse(data).image
         let scale = min(2, 2048 / max(svg.size.width, svg.size.height))
