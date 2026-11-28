@@ -216,6 +216,78 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
         }
     }
 
+    func testFindAtRealMixedMarkdownFileCapacity() async throws {
+        guard ProcessInfo.processInfo.environment["BAILEY_MARKDOWN_CAPACITY"] == "1" else {
+            throw XCTSkip("Set BAILEY_MARKDOWN_CAPACITY=1 for the real 32 MiB Markdown boundary")
+        }
+        let prose = String(repeating: "Measured deformation, loading history, specimen geometry, and residual strength. 中文 e\u{301} 🧪. ", count: 160)
+        let section = """
+            ## Capacity section
+
+            needle **needle** [needle](hidden-target)
+
+            > needle
+
+            | needle | needle |
+            | --- | --- |
+
+            ```swift
+            needle
+            ```
+
+            <details><summary>needle</summary><p>hidden needle</p></details>
+
+            ![hidden-target](absent.png)
+
+            $hidden-target$
+
+            \(prose)
+
+            """ + "\n"
+        let bytes = Data(section.utf8)
+        let tail = Data("\n\nFinal capacity needle.\n".utf8)
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".md")
+        defer { try? FileManager.default.removeItem(at: path) }
+        for size in [1 << 20, 8 << 20, FileTab.maxTextBytes] {
+            let sections = (size - tail.count) / bytes.count
+            var original = Data(capacity: size)
+            for _ in 0..<sections { original.append(bytes) }
+            original.append(Data(repeating: 32, count: size - original.count - tail.count))
+            original.append(tail)
+            XCTAssertEqual(original.count, size)
+            try original.write(to: path, options: .atomic)
+            let started = ContinuousClock.now
+            let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+            try await file.waitForText()
+            let consumer = UUID()
+            await file.retainMarkdown(consumer)?.value
+            let parseElapsed = started.duration(to: .now)
+            weak var retiredSnapshot = file.currentMarkdownSnapshot
+            do {
+                let snapshot = try XCTUnwrap(file.currentMarkdownSnapshot)
+                let searchStart = ContinuousClock.now
+                let found = await MarkdownSelectionText.find("needle", in: snapshot.document)
+                let matches = try XCTUnwrap(found)
+                let searchElapsed = searchStart.duration(to: .now)
+                XCTAssertEqual(matches.count, sections * 8 + 1)
+                let raw = file.text as NSString
+                for index in [0, matches.count / 2, matches.count - 1] {
+                    XCTAssertEqual(matches.sourceRanges(at: index).map { raw.substring(with: $0) }.joined(), "needle")
+                }
+                let hidden = await MarkdownSelectionText.find("hidden-target", in: snapshot.document)
+                XCTAssertEqual(hidden?.count, 0)
+                var usage = rusage()
+                _ = getrusage(RUSAGE_SELF, &usage)
+                print("MARKDOWN_FILE_CAPACITY bytes=\(size) blocks=\(snapshot.document.blocks.count) matches=\(matches.count) read_parse=\(parseElapsed) search=\(searchElapsed) peak_rss_mib=\(Double(usage.ru_maxrss) / 1_048_576)")
+            }
+            file.releaseMarkdown(consumer)
+            XCTAssertNil(file.currentMarkdownSnapshot)
+            XCTAssertNil(retiredSnapshot, "Closing the final reader must release the parsed snapshot")
+            XCTAssertFalse(file.isDirty)
+            XCTAssertEqual(try Data(contentsOf: path), original)
+        }
+    }
+
     func testPartialSelectionInHTMLUsesOriginalTextNodeAndEntityRanges() async throws {
         let source = [
             "---", "name: 中文 🧪", "---", "",
