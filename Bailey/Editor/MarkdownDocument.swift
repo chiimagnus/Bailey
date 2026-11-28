@@ -45,7 +45,7 @@ nonisolated struct MarkdownDocument: Sendable {
     }
 
     private init(properties: [Property], warning: String?, blocks input: [Block],
-                 footnoteNames: [Int: String]) {
+                 footnoteNames: [Int: MarkdownFootnoteName]) {
         var blocks = input
         var anchors: [Data: AnchorTarget] = [:]
         var headings: [OutlineHeading] = []
@@ -304,7 +304,7 @@ nonisolated struct MarkdownDocument: Sendable {
             body: original, headerUTF16: source[..<header.body.startIndex].utf16.count
         )
         let initialDocument = Markdown.Document(parsing: original, options: [.disableSmartOpts])
-        let footnotes = MarkdownFootnotes(source: original, document: initialDocument)
+        let footnotes = MarkdownFootnotes(source: original, document: initialDocument, coordinates: coordinates)
         let footnoteReferences = Dictionary(uniqueKeysWithValues: footnotes.referenceLinks.compactMap { bytes, link in
             coordinates.utf16Range(bytes).map { ($0, link) }
         })
@@ -540,7 +540,7 @@ nonisolated struct MarkdownDocument: Sendable {
                                        remap: footnotes.rewrite.originalBytes(for:))
         try Task.checkCancellation()
         let notes = footnotes.definitions
-        var footnoteNames: [Int: String] = [:]
+        var footnoteNames: [Int: MarkdownFootnoteName] = [:]
         if let first = notes.first {
             blocks.append(Block(anchor: nil, line: first.note.line + headerLineCount,
                                 content: .rule))
@@ -1032,7 +1032,7 @@ nonisolated struct MarkdownSourceRewrite {
 
 /// Converts cmark's 1-based UTF-8 byte columns into TextKit's original UTF-16
 /// offsets. Line breaks (including CRLF) are measured in the unmodified source.
-private nonisolated struct MarkdownOriginalCoordinates {
+nonisolated struct MarkdownOriginalCoordinates {
     private struct Checkpoint {
         let byte: Int
         let utf16: Int
@@ -1111,7 +1111,7 @@ private nonisolated struct MarkdownOriginalCoordinates {
         return lower..<upper
     }
 
-    func htmlByteMapping(_ html: String, at source: Markdown.SourceRange) -> MarkdownHTMLByteMapping? {
+    fileprivate func htmlByteMapping(_ html: String, at source: Markdown.SourceRange) -> MarkdownHTMLByteMapping? {
         guard html.utf8.count <= MarkdownHTML.byteLimit else { return nil }
         let rendered = html.utf8
         let original = body.utf8

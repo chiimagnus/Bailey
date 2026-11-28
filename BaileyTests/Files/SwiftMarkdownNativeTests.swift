@@ -342,7 +342,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             guard case .footnote(let link, _) = node else { return nil }
             return link
         }
-        XCTAssertEqual(back, [.backlink(name: "ref", occurrence: 1), .backlink(name: "ref", occurrence: 2)])
+        XCTAssertEqual(back, [.backlink(name: .init("ref"), occurrence: 1), .backlink(name: .init("ref"), occurrence: 2)])
         let rendered = MarkdownNativeText.attributed(inlines, fragments: document.footnoteFragments)
         let targets = Set(rendered.runs.compactMap { $0.link?.fragment })
         XCTAssertEqual(targets, ["fnref-ref", "fnref-ref-2"])
@@ -2170,7 +2170,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         guard case let .paragraph(inline) = document.blocks.first?.content else {
             return XCTFail("Expected a paragraph")
         }
-        let links = inline.filter { if case .footnote(.citation(name: "same", number: 1, occurrence: 1), _) = $0 { true } else { false } }
+        let links = inline.filter { if case .footnote(.citation(let name, number: 1, occurrence: 1), _) = $0 { name == .init("same") } else { false } }
         XCTAssertEqual(links.count, 1, "Only the unescaped reference is a footnote")
         XCTAssertTrue(String(describing: inline).contains("[^same]"),
                       "Escaped reference must remain visible as literal text")
@@ -2206,14 +2206,143 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             guard case let .footnote(link, _) = node else { return nil }
             return link
         }
-        XCTAssertEqual(links, [.citation(name: "ref", number: 1, occurrence: 1),
-                               .citation(name: "ref", number: 1, occurrence: 2),
-                               .citation(name: "second", number: 2, occurrence: 1)])
+        XCTAssertEqual(links, [.citation(name: .init("ref"), number: 1, occurrence: 1),
+                               .citation(name: .init("ref"), number: 1, occurrence: 2),
+                               .citation(name: .init("second"), number: 2, occurrence: 1)])
         XCTAssertTrue(String(describing: noteBlocks).contains("Continued line"))
         XCTAssertTrue(document.blocks.contains {
             if case let .code(source, _, _) = $0.content { source.contains("[^fake]") }
             else { false }
         })
+    }
+
+    func testFootnoteLabelsUseUnicodeCaseFoldingWithoutCanonicalMerging() async throws {
+        for ending in ["\n", "\r\n", "\r"] {
+            let source = [
+                "\u{FEFF}---", "title: 中文 🧪", "---", "",
+                "Refs [^STRASSE] [^中文] [^a.b] [^a*b] [^é] [^e\u{301}] [^ς] [^σ].", "",
+                "[^Straße]: German note.", "[^中文]: Chinese note.", "[^a.b]: Dot note.",
+                "[^a*b]: Star note.", "[^é]: Composed note.", "[^e\u{301}]: Decomposed note.",
+                "[^Σ]: Greek note."
+            ].joined(separator: ending)
+            let document = try await MarkdownDocument.parse(source)
+            let names = ["strasse", "中文", "a.b", "a*b", "é", "e\u{301}", "σ"]
+            let labels = ["[^STRASSE]", "[^中文]", "[^a.b]", "[^a*b]", "[^é]", "[^e\u{301}]", "[^ς]", "[^σ]"]
+            let original = source as NSString
+            let notes = document.blocks.filter { $0.anchor?.hasPrefix("fn-") == true }
+            XCTAssertEqual(notes.map { Data(($0.anchor ?? "").utf8) }, names.map { Data("fn-\($0)".utf8) })
+            for (index, label) in labels.enumerated() {
+                let name = names[min(index, names.count - 1)]
+                let fragment = index == labels.count - 1 ? "fnref-\(name)-2" : "fnref-\(name)"
+                let target = try XCTUnwrap(document.anchorTarget(fragment), fragment)
+                let range = try XCTUnwrap(target.source)
+                XCTAssertEqual(Data(original.substring(with: range).utf8), Data(label.utf8))
+                XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), String(min(index + 1, names.count)))
+                XCTAssertEqual(document.sourceIndex.block(containing: range), target.blockIndex)
+            }
+        }
+    }
+
+    func testFootnoteDefinitionsResolveTheirReferencesAndDiscardDuplicateBodies() async throws {
+        let source = """
+            Read[^parent] and again[^parent].
+
+            [^parent]: First note references [^child] and [^child].
+
+                **Nested** [^parent], code `[^child]`, escaped \\[^child].
+
+            [^PARENT]: DUPLICATE_DEFINITION.
+
+                DUPLICATE_CONTINUATION.
+
+            [^child]: Second note references [^parent].
+
+            Trailing text[^child].
+
+            [^unused]: UNUSED_DEFINITION [^orphan].
+
+            [^orphan]: ORPHAN_DEFINITION [^unused].
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        let names = document.blocks.compactMap(\.anchor).filter { $0.hasPrefix("fn-") }
+        XCTAssertEqual(names, ["fn-parent", "fn-child"])
+        let visible = MarkdownSelectionText.fullSelection(in: document).flatMap {
+            MarkdownSelectionText.copy($0, from: document)
+        } ?? ""
+        XCTAssertFalse(visible.contains("DUPLICATE_DEFINITION"))
+        XCTAssertFalse(visible.contains("DUPLICATE_CONTINUATION"))
+        XCTAssertFalse(visible.contains("UNUSED_DEFINITION"))
+        XCTAssertTrue(visible.contains("First note references 2 and 2."))
+        XCTAssertTrue(visible.contains("Nested 1, code [^child], escaped [^child]."))
+        XCTAssertTrue(visible.contains("Second note references 1."))
+        for (name, count) in [("parent", 4), ("child", 3)] {
+            for occurrence in 1...count {
+                let fragment = "fnref-\(name)" + (occurrence == 1 ? "" : "-\(occurrence)")
+                let target = try XCTUnwrap(document.anchorTarget(fragment), fragment)
+                let range = try XCTUnwrap(target.source)
+                XCTAssertEqual(original.substring(with: range), "[^\(name)]")
+                XCTAssertEqual(document.sourceIndex.block(containing: range), target.blockIndex)
+            }
+            XCTAssertNil(document.anchorTarget("fnref-\(name)-\(count + 1)"))
+        }
+        XCTAssertNil(document.anchorTarget("fn-unused"))
+        XCTAssertNil(document.anchorTarget("fn-orphan"))
+        XCTAssertFalse(visible.contains("ORPHAN_DEFINITION"))
+    }
+
+    func testFootnoteReferencesAcrossProseStructuresKeepExactRanges() async throws {
+        for ending in ["\n", "\r\n", "\r"] {
+            let source = [
+                "# Heading[^中文]", "",
+                "> Quote[^中文]", "> next[^中文]", "",
+                "- List[^中文]", "  - nested[^中文]", "",
+                "| A | B |", "|---|---|", "| [^中文] | [^中文] |", "",
+                "Literal `[^中文]`, escaped \\[^中文], [^中文](other.md), [^missing].",
+                "<span title=\"[^中文]\">HTML</span>", "",
+                "[^中文]: First **formatted** note.", "",
+                "[^bad name]: Invalid definition."
+            ].joined(separator: ending)
+            let document = try await MarkdownDocument.parse(source)
+            let original = source as NSString
+            for occurrence in 1...7 {
+                let fragment = "fnref-中文" + (occurrence == 1 ? "" : "-\(occurrence)")
+                let target = try XCTUnwrap(document.anchorTarget(fragment), fragment)
+                let range = try XCTUnwrap(target.source)
+                XCTAssertEqual(original.substring(with: range), "[^中文]")
+                XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), "1")
+                XCTAssertEqual(document.sourceIndex.block(containing: range), target.blockIndex)
+            }
+            XCTAssertNil(document.anchorTarget("fnref-中文-8"))
+            XCTAssertNil(document.anchorTarget("fn-bad name"))
+            XCTAssertTrue(String(describing: document.blocks).contains("other.md"))
+        }
+    }
+
+    func testDenseFootnoteGraphKeepsAllReferencesAndSourceCoordinates() async throws {
+        let count = 1_000
+        let references = (0..<count).map { "[^备注\($0)]" }
+        let body = "Read " + (0..<5).map { _ in references.joined(separator: " ") }.joined(separator: " ")
+        let definitions = (0..<count).map {
+            "[^备注\($0)]: Note \($0) with [^备注\(($0 + 1) % count)]."
+        }.joined(separator: "\n\n")
+        let source = body + "\n\n" + definitions
+        let start = ContinuousClock.now
+        let document = try await MarkdownDocument.parse(source)
+        print("SWIFTMARKDOWN_FOOTNOTE notes=\(count) references=\(count * 6) elapsed=\(start.duration(to: .now))")
+        XCTAssertEqual(document.footnoteFragments.count, count * 7)
+        for number in [0, count / 2, count - 1] {
+            let name = "备注\(number)"
+            let target = try XCTUnwrap(document.anchorTarget("fn-\(name)"))
+            XCTAssertEqual(document.blocks[target.blockIndex].anchor, "fn-\(name)")
+            for occurrence in [1, 5, 6] {
+                let fragment = "fnref-\(name)" + (occurrence == 1 ? "" : "-\(occurrence)")
+                let anchor = try XCTUnwrap(document.anchorTarget(fragment), fragment)
+                let range = try XCTUnwrap(anchor.source)
+                XCTAssertEqual((source as NSString).substring(with: range), "[^\(name)]")
+                XCTAssertEqual(document.sourceIndex.block(containing: range), anchor.blockIndex)
+            }
+        }
     }
 
     func testFootnoteDefinitionsProjectAllBlocksAndOriginalCoordinates() async throws {

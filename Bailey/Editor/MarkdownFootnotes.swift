@@ -1,22 +1,34 @@
 import Foundation
 import Markdown
 
+/// cmark folds case without merging canonically equivalent UTF-8 labels.
+nonisolated struct MarkdownFootnoteName: Hashable, Sendable {
+    private let bytes: Data
+
+    init(_ raw: String) {
+        bytes = Data(raw.folding(options: .caseInsensitive,
+                                 locale: Locale(identifier: "en_US_POSIX")).utf8)
+    }
+
+    var text: String { String(decoding: bytes, as: UTF8.self) }
+}
+
 nonisolated enum MarkdownFootnoteAnchor: Hashable, Sendable {
-    case definition(String)
-    case reference(String, Int)
+    case definition(MarkdownFootnoteName)
+    case reference(MarkdownFootnoteName, Int)
 
     var fragmentBase: String {
         switch self {
-        case .definition(let name): "fn-\(name)"
+        case .definition(let name): "fn-\(name.text)"
         case .reference(let name, let occurrence):
-            occurrence == 1 ? "fnref-\(name)" : "fnref-\(name)-\(occurrence)"
+            occurrence == 1 ? "fnref-\(name.text)" : "fnref-\(name.text)-\(occurrence)"
         }
     }
 }
 
 nonisolated enum MarkdownFootnoteLink: Sendable, Equatable {
-    case citation(name: String, number: Int, occurrence: Int)
-    case backlink(name: String, occurrence: Int)
+    case citation(name: MarkdownFootnoteName, number: Int, occurrence: Int)
+    case backlink(name: MarkdownFootnoteName, occurrence: Int)
 
     var target: MarkdownFootnoteAnchor {
         switch self {
@@ -62,34 +74,34 @@ nonisolated enum MarkdownFootnoteLink: Sendable, Equatable {
 /// The Swift Markdown converter does not expose cmark-gfm's footnote nodes.
 nonisolated struct MarkdownFootnotes {
     struct Note {
-        let name: String
-        let rewrite: MarkdownSourceRewrite
-        let startByte: Int
+        let name: MarkdownFootnoteName
+        var rewrite: MarkdownSourceRewrite
+        let bytes: Range<Int>
         let line: Int
         let endLine: Int
 
         func originalBytes(for range: Range<Int>) -> Range<Int>? {
             rewrite.originalBytes(for: range).map {
-                (startByte + $0.lowerBound)..<(startByte + $0.upperBound)
+                (bytes.lowerBound + $0.lowerBound)..<(bytes.lowerBound + $0.upperBound)
             }
         }
     }
 
     private struct Reference {
-        let name: String
-        let line: Int
-        let start: Int
-        let end: Int
+        let name: MarkdownFootnoteName
+        let bytes: Range<Int>
+        let owner: MarkdownFootnoteName?
     }
 
-    private let notes: [String: Note]
-    private(set) var referenced: [String] = []
+    private let notes: [MarkdownFootnoteName: Note]
+    private(set) var referenced: [MarkdownFootnoteName] = []
     private(set) var referenceLinks: [Range<Int>: MarkdownFootnoteLink] = [:]
-    private(set) var referenceCounts: [String: Int] = [:]
+    private(set) var referenceCounts: [MarkdownFootnoteName: Int] = [:]
     let rewrite: MarkdownSourceRewrite
     var source: String { rewrite.source }
 
-    init(source original: String, document: Markdown.Document) {
+    init(source original: String, document: Markdown.Document,
+         coordinates: MarkdownOriginalCoordinates) {
         guard original.contains("[^") else {
             notes = [:]
             rewrite = MarkdownSourceRewrite(original)
@@ -101,6 +113,7 @@ nonisolated struct MarkdownFootnotes {
             if node is Markdown.CodeBlock || node is Markdown.HTMLBlock,
                let range = node.range {
                 ignoredLines.formUnion(range.lowerBound.line...range.upperBound.line)
+                return
             }
             for child in node.children { excludeCode(child) }
         }
@@ -111,8 +124,11 @@ nonisolated struct MarkdownFootnotes {
         let starts = rawLines.map {
             originalBytes.distance(from: originalBytes.startIndex, to: $0.startIndex)
         }
-        var lines = rawLines
-        var definitions: [String: Note] = [:]
+        let definitionPattern = /^ {0,3}\[\^([^\] \t\r\n\u{0}]+)\]:[ \t]*(.*)$/
+        var definitions: [MarkdownFootnoteName: Note] = [:]
+        var prefixEdits: [MarkdownFootnoteName: [MarkdownSourceRewrite.Replacement]] = [:]
+        var removed: [Range<Int>] = []
+        var bodyEdits: [MarkdownSourceRewrite.Replacement] = []
 
         // The remaining indentation after four columns belongs to Markdown.
         func continuationPrefix(_ line: Substring) -> Int? {
@@ -128,13 +144,12 @@ nonisolated struct MarkdownFootnotes {
             return nil
         }
         var index = 0
-        while index < lines.count {
+        while index < rawLines.count {
             defer { index += 1 }
             guard !ignoredLines.contains(index + 1),
-                  let match = lines[index].firstMatch(of: /^ {0,3}\[\^([A-Za-z0-9_-]+)\]:[ \t]*(.*)$/)
+                  let match = rawLines[index].firstMatch(of: definitionPattern)
             else { continue }
-            let name = String(match.1).lowercased()
-            guard definitions[name] == nil else { continue }
+            let name = MarkdownFootnoteName(String(match.1))
             let first = index
             let start = starts[first]
             let prefix = rawLines[first].utf8.distance(
@@ -159,93 +174,172 @@ nonisolated struct MarkdownFootnotes {
             let end = starts[index] + rawLines[index].utf8.count
             let lower = originalBytes.index(originalBytes.startIndex, offsetBy: start)
             let upper = originalBytes.index(lower, offsetBy: end - start)
-            let raw = String(decoding: originalBytes[lower..<upper], as: UTF8.self)
-            for row in first...index { lines[row] = "" }
-            definitions[name] = Note(name: name, rewrite: .init(raw, replacing: edits),
-                                     startByte: start, line: first + 1, endLine: index + 1)
+            // First definition wins; every duplicate body still disappears from the reader.
+            if definitions[name] == nil {
+                let raw = String(decoding: originalBytes[lower..<upper], as: UTF8.self)
+                definitions[name] = Note(name: name, rewrite: .init(raw, replacing: edits),
+                                         bytes: start..<end, line: first + 1, endLine: index + 1)
+                prefixEdits[name] = edits
+            }
+            removed.append(start..<end)
+            for row in first...index where !rawLines[row].isEmpty {
+                bodyEdits.append(.init(bytes: starts[row]..<(starts[row] + rawLines[row].utf8.count), text: ""))
+            }
         }
-        notes = definitions
         guard !definitions.isEmpty else {
+            notes = [:]
             rewrite = MarkdownSourceRewrite(original)
             return
         }
 
-        func rawText(_ range: Markdown.SourceRange) -> String? {
-            guard range.lowerBound.line == range.upperBound.line,
-                  lines.indices.contains(range.lowerBound.line - 1),
-                  !lines[range.lowerBound.line - 1].isEmpty else { return nil }
-            let bytes = Array(rawLines[range.lowerBound.line - 1].utf8)
-            let start = range.lowerBound.column - 1
-            let end = range.upperBound.column - 1
-            guard start >= 0, end >= start, end <= bytes.count else { return nil }
-            return String(decoding: bytes[start..<end], as: UTF8.self)
+        let names = Set(definitions.keys)
+        var removedIndex = 0
+        var found = Self.references(in: original, ast: document, coordinates: coordinates,
+                                    names: names, owner: nil, remap: { $0 }).filter { reference in
+            while removedIndex < removed.count,
+                  removed[removedIndex].upperBound <= reference.bytes.lowerBound {
+                removedIndex += 1
+            }
+            return removedIndex == removed.count || !removed[removedIndex].overlaps(reference.bytes)
         }
 
+        // Only reachable notes can supply visible citations. Walk each definition
+        // once, including cycles, then number all citations in original source order.
+        var visited = Set<MarkdownFootnoteName>()
+        var cursor = 0
+        while cursor < found.count, !Task.isCancelled {
+            let name = found[cursor].name
+            cursor += 1
+            guard visited.insert(name).inserted, let note = definitions[name] else { continue }
+            let input = note.rewrite.source
+            let ast = Markdown.Document(parsing: input, options: [.disableSmartOpts])
+            let local = MarkdownOriginalCoordinates(body: input, headerUTF16: 0)
+            found += Self.references(in: input, ast: ast, coordinates: local,
+                                     names: names, owner: name, remap: note.originalBytes(for:))
+        }
+        found.sort { $0.bytes.lowerBound < $1.bytes.lowerBound }
+
+        var numbers: [MarkdownFootnoteName: Int] = [:]
+        var noteEdits: [MarkdownFootnoteName: [MarkdownSourceRewrite.Replacement]] = [:]
+        for item in found {
+            let number: Int
+            if let existing = numbers[item.name] {
+                number = existing
+            } else {
+                referenced.append(item.name)
+                number = referenced.count
+                numbers[item.name] = number
+            }
+            let occurrence = referenceCounts[item.name, default: 0] + 1
+            referenceCounts[item.name] = occurrence
+            referenceLinks[item.bytes] = .citation(name: item.name, number: number, occurrence: occurrence)
+            // Only its exact original range identifies the semantic citation.
+            let token = "[\(number)]()"
+            if let owner = item.owner, let note = definitions[owner] {
+                let start = note.bytes.lowerBound
+                noteEdits[owner, default: []].append(.init(
+                    bytes: (item.bytes.lowerBound - start)..<(item.bytes.upperBound - start), text: token
+                ))
+            } else {
+                bodyEdits.append(.init(bytes: item.bytes, text: token))
+            }
+        }
+        for (name, references) in noteEdits {
+            guard var note = definitions[name] else { continue }
+            let lower = originalBytes.index(originalBytes.startIndex, offsetBy: note.bytes.lowerBound)
+            let upper = originalBytes.index(lower, offsetBy: note.bytes.count)
+            let raw = String(decoding: originalBytes[lower..<upper], as: UTF8.self)
+            let extraction = prefixEdits[name, default: []]
+            note.rewrite = MarkdownSourceRewrite(raw, replacing: (extraction + references).sorted {
+                $0.bytes.lowerBound < $1.bytes.lowerBound
+            })
+            definitions[name] = note
+        }
+        notes = definitions
+        rewrite = MarkdownSourceRewrite(original, replacing: bodyEdits.sorted {
+            $0.bytes.lowerBound < $1.bytes.lowerBound
+        })
+    }
+
+    /// Inspect complete prose ranges so punctuation inside labels cannot split
+    /// a citation across several inline AST nodes. Explicit links, code and HTML
+    /// still own their literal source; only exact citation syntax is substituted.
+    private static func references(
+        in source: String, ast: Markdown.Document, coordinates: MarkdownOriginalCoordinates,
+        names: Set<MarkdownFootnoteName>, owner: MarkdownFootnoteName?,
+        remap: (Range<Int>) -> Range<Int>?
+    ) -> [Reference] {
+        let referencePattern = /\[\^([^\[\] \t\r\n\u{0}]+)\]/
+        let bytes = Array(source.utf8)
         var found: [Reference] = []
-        func record(_ raw: String, at range: Markdown.SourceRange) {
-            guard range.lowerBound.line == range.upperBound.line else { return }
-            let bytes = Array(raw.utf8)
-            for match in raw.matches(of: /\[\^([A-Za-z0-9_-]+)\]/) {
-                let name = String(match.1).lowercased()
-                guard definitions[name] != nil else { continue }
-                let start = raw.utf8.distance(from: raw.startIndex, to: match.range.lowerBound)
-                let end = raw.utf8.distance(from: raw.startIndex, to: match.range.upperBound)
-                var escapes = 0
-                while start > escapes, bytes[start - escapes - 1] == 92 { escapes += 1 }
-                guard escapes.isMultiple(of: 2) else { continue }
-                found.append(Reference(name: name, line: range.lowerBound.line - 1,
-                                       start: range.lowerBound.column - 1 + start,
-                                       end: range.lowerBound.column - 1 + end))
+        func span(_ node: any Markdown.Markup) -> Range<Int>? {
+            node.range.flatMap(coordinates.bytes)
+        }
+        func escaped(at index: Int) -> Bool {
+            var cursor = index
+            while cursor > 0, bytes[cursor - 1] == 92 { cursor -= 1 }
+            return !(index - cursor).isMultiple(of: 2)
+        }
+        struct Exclusion {
+            let bytes: Range<Int>
+            let canBeInLabel: Bool
+        }
+        func scan(_ node: any Markdown.Markup, region: Range<Int>) {
+            let raw = String(decoding: bytes[region], as: UTF8.self)
+            guard raw.contains("[^") else { return }
+            var excluded: [Exclusion] = []
+            func collect(_ child: any Markdown.Markup) {
+                if child is Markdown.Link || child is Markdown.Image
+                    || child is Markdown.InlineCode || child is Markdown.InlineHTML {
+                    guard let range = span(child) else { return }
+                    if child is Markdown.Link,
+                       String(decoding: bytes[range], as: UTF8.self).wholeMatch(of: referencePattern) != nil {
+                        return
+                    }
+                    excluded.append(.init(bytes: range,
+                                          canBeInLabel: child is Markdown.InlineCode || child is Markdown.InlineHTML))
+                    return
+                }
+                for item in child.children { collect(item) }
+            }
+            for child in node.children { collect(child) }
+            excluded.sort { $0.bytes.lowerBound < $1.bytes.lowerBound }
+            var exclusionIndex = 0
+            for match in raw.matches(of: referencePattern) {
+                let name = MarkdownFootnoteName(String(match.1))
+                guard names.contains(name) else { continue }
+                let start = region.lowerBound + raw.utf8.distance(from: raw.startIndex, to: match.range.lowerBound)
+                let end = region.lowerBound + raw.utf8.distance(from: raw.startIndex, to: match.range.upperBound)
+                let range = start..<end
+                guard !escaped(at: start), !escaped(at: end - 1) else { continue }
+                while exclusionIndex < excluded.count, excluded[exclusionIndex].bytes.upperBound <= start {
+                    exclusionIndex += 1
+                }
+                var allowed = true
+                var index = exclusionIndex
+                while index < excluded.count, excluded[index].bytes.lowerBound < end {
+                    let exclusion = excluded[index]
+                    if !exclusion.canBeInLabel || exclusion.bytes.lowerBound <= start
+                        || exclusion.bytes.upperBound >= end {
+                        allowed = false
+                        break
+                    }
+                    index += 1
+                }
+                guard allowed, let original = remap(range) else { continue }
+                found.append(.init(name: name, bytes: original, owner: owner))
             }
         }
-
         func visit(_ node: any Markdown.Markup) {
-            if node is Markdown.CodeBlock || node is Markdown.HTMLBlock
-                || node is Markdown.InlineCode || node is Markdown.Image { return }
-            if let link = node as? Markdown.Link {
-                // Reference-like links created by cmark from [^name]: definitions.
-                if let range = link.range, let raw = rawText(range),
-                   raw.wholeMatch(of: /\[\^([A-Za-z0-9_-]+)\]/) != nil {
-                    record(raw, at: range)
-                }
-                return
-            }
-            if let text = node as? Markdown.Text {
-                if text.string.contains("[^"), let range = node.range,
-                   let raw = rawText(range) {
-                    record(raw, at: range)
-                }
+            if Task.isCancelled || node is Markdown.CodeBlock || node is Markdown.HTMLBlock { return }
+            if node is Markdown.Paragraph || node is Markdown.Heading || node is Markdown.Table.Cell {
+                if let region = span(node) { scan(node, region: region) }
                 return
             }
             for child in node.children { visit(child) }
         }
-        visit(document)
-
-        found.sort { $0.line == $1.line ? $0.start < $1.start : $0.line < $1.line }
-        var numbers: [String: Int] = [:]
-        var edits = rawLines.indices.compactMap { index -> MarkdownSourceRewrite.Replacement? in
-            guard lines[index].isEmpty, !rawLines[index].isEmpty else { return nil }
-            let start = originalBytes.distance(from: originalBytes.startIndex, to: rawLines[index].startIndex)
-            return .init(bytes: start..<(start + rawLines[index].utf8.count), text: "")
-        }
-        for item in found {
-            guard item.start >= 0, item.end <= lines[item.line].utf8.count,
-                  item.start < item.end else { continue }
-            if numbers[item.name] == nil {
-                referenced.append(item.name)
-                numbers[item.name] = referenced.count
-            }
-            let number = numbers[item.name]!
-            referenceCounts[item.name, default: 0] += 1
-            let range = (starts[item.line] + item.start)..<(starts[item.line] + item.end)
-            referenceLinks[range] = .citation(name: item.name, number: number,
-                                             occurrence: referenceCounts[item.name]!)
-            // An empty-destination link preserves the AST's inline boundaries.
-            // Only its exact original range identifies the semantic citation.
-            edits.append(.init(bytes: range, text: "[\(number)]()"))
-        }
-        edits.sort { $0.bytes.lowerBound < $1.bytes.lowerBound }
-        rewrite = MarkdownSourceRewrite(original, replacing: edits)
+        visit(ast)
+        return found.sorted { $0.bytes.lowerBound < $1.bytes.lowerBound }
     }
 
     var definitions: [(number: Int, note: Note)] {

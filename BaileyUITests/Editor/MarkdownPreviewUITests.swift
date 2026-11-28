@@ -2271,6 +2271,52 @@ final class MarkdownPreviewUITests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), source)
     }
 
+    func testUnicodeFootnoteReferencesInsideDefinitionsNavigateBothWays() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let source = "# Notes\n\nBODY_REFERENCE[^父注].\n\n"
+            + (0..<40).map { "Body paragraph \($0)." }.joined(separator: "\n\n")
+            + "\n\n[^父注]: FIRST_NESTED_REFERENCE[^STRASSE].\n\n"
+            + (0..<30).map { "    Note paragraph \($0)." }.joined(separator: "\n\n")
+            + "\n\n    SECOND_NESTED_REFERENCE[^Straße].\n\n"
+            + (0..<30).map { "    Later note paragraph \($0)." }.joined(separator: "\n\n")
+            + "\n\n[^Straße]: CHILD_DEFINITION."
+        let file = try fixture.file("NestedNotes.md", text: source)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true
+        )
+        let row = WorkspaceUITestSupport.fileRow(file, in: app.windows.firstMatch)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        app.activate()
+        row.doubleClick()
+        XCTAssertTrue(app.windows.firstMatch.textViews.firstMatch.waitForExistence(timeout: 10))
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
+        func visible(_ text: String) {
+            let element = preview.staticTexts.matching(
+                NSPredicate(format: "value CONTAINS %@", text)
+            ).firstMatch
+            XCTAssertTrue(element.waitForExistence(timeout: 10), text)
+            let predicate = NSPredicate { _, _ in
+                element.exists && element.frame.intersection(preview.frame).height > 1
+            }
+            let expectation = XCTNSPredicateExpectation(predicate: predicate, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 5), .completed, text)
+        }
+        let parent = preview.links["1"].firstMatch
+        XCTAssertTrue(parent.waitForExistence(timeout: 10))
+        parent.click()
+        visible("FIRST_NESTED_REFERENCE")
+        let child = preview.links["2"].firstMatch
+        XCTAssertTrue(child.waitForExistence(timeout: 10))
+        child.click()
+        visible("CHILD_DEFINITION")
+        let back = preview.links["↩2"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 10))
+        back.click()
+        visible("SECOND_NESTED_REFERENCE")
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), source)
+    }
+
     func testFootnoteReturnNavigatesBackToOriginalReference() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let source = "# Footnotes\n\nRETURN_TARGET_TEXT[^note] at the beginning.\n\n"
