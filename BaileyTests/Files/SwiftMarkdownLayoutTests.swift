@@ -854,6 +854,79 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
                       "Switching documents must release the old link tracking areas")
     }
 
+    func testHTMLMarkPaintsNativeTextAndRetainsLinkAttributesAcrossAppearances() async throws {
+        let savedLight = Theme.terminal(dark: false).name
+        let savedDark = Theme.terminal(dark: true).name
+        Theme.reloadSelection(light: Theme.defaultLightThemeName, dark: Theme.defaultDarkThemeName)
+        defer { Theme.reloadSelection(light: savedLight, dark: savedDark) }
+        let source = "Before <mark>MMMMMMMM</mark> [<mark>Guide</mark>](guide.md) <q>中文</q>."
+        let document = try await MarkdownDocument.parse(source)
+        guard case .paragraph(let inline) = document.blocks.first?.content else {
+            return XCTFail("Expected native formatted paragraph")
+        }
+        let attributed = MarkdownNativeText.attributed(inline)
+        let marked = attributed.runs.filter { $0.backgroundColor != nil }
+        XCTAssertEqual(marked.map { String(attributed[$0.range].characters) }, ["MMMMMMMM", "Guide"])
+        XCTAssertEqual(marked.last?.link?.relativeString, "guide.md")
+        let markedText: [MarkdownInline] = [.format(.highlighted, [.text("MMMMMMMM")])]
+        let plainText: [MarkdownInline] = [.text("MMMMMMMM")]
+        for dark in [false, true] {
+            let theme = Theme.terminal(dark: dark)
+            func view(_ nodes: [MarkdownInline]) -> some View {
+                MarkdownNativeText.make(nodes)
+                    .font(.system(size: 24, weight: .regular))
+                    .foregroundStyle(Color(nsColor: theme.foregroundNSColor))
+                    .frame(width: 320, height: 80)
+                    .background(Color(nsColor: theme.backgroundNSColor))
+                    .environment(\.colorScheme, dark ? .dark : .light)
+            }
+            func bitmap(_ nodes: [MarkdownInline]) throws -> NSBitmapImageRep {
+                let window = try visibleRenderingWindow(width: 320, height: 80)
+                window.isReleasedWhenClosed = false
+                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                let host = NSHostingView(rootView: view(nodes))
+                host.sizingOptions = []
+                window.contentView = host
+                window.orderFront(nil)
+                defer { window.close() }
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                return bitmap
+            }
+            let plain = try bitmap(plainText)
+            let highlight = try bitmap(markedText)
+            XCTAssertEqual(plain.pixelsWide, highlight.pixelsWide)
+            XCTAssertEqual(plain.pixelsHigh, highlight.pixelsHigh)
+            var changedBackgroundPixels = 0
+            let base = try XCTUnwrap(plain.colorAt(x: 8, y: 8)?.usingColorSpace(.sRGB))
+            for y in stride(from: 0, to: plain.pixelsHigh, by: 2) {
+                for x in stride(from: 0, to: plain.pixelsWide, by: 2) {
+                    guard let original = plain.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                          let revised = highlight.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                    let originalDelta = abs(original.redComponent - base.redComponent)
+                        + abs(original.greenComponent - base.greenComponent)
+                        + abs(original.blueComponent - base.blueComponent)
+                    let revisedDelta = abs(revised.redComponent - original.redComponent)
+                        + abs(revised.greenComponent - original.greenComponent)
+                        + abs(revised.blueComponent - original.blueComponent)
+                    if originalDelta < 0.04, revisedDelta > 0.08 { changedBackgroundPixels += 1 }
+                }
+            }
+            XCTAssertGreaterThan(changedBackgroundPixels, 100,
+                                 "Marked native Text must visibly paint its background (dark=\(dark), base=\(base))")
+            if changedBackgroundPixels <= 100 {
+                for (name, bitmap) in [("plain", plain), ("marked", highlight)] {
+                    let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])), uniformTypeIdentifier: "public.png")
+                    attachment.name = "\(name)-dark=\(dark)"
+                    attachment.lifetime = .keepAlways
+                    add(attachment)
+                }
+            }
+        }
+    }
+
     func testGitHubStylePreviewRendersAcrossLightDarkAndNarrowWidths() async throws {
         let markdown = """
             # Repository README

@@ -585,6 +585,27 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
                        "- [x] 完成 🧪\n  - [ ] Nested\n- [ ] Pending\n- [x] Literal\n- [x] Entity\n- [x]unseparated")
     }
 
+    func testGitHubStaticQuotesRubyAndHighlightsKeepTheirVisibleContent() async throws {
+        let markup = #"<mark>高亮 &amp; **bold**</mark> <q>outer <q>inner</q></q> <ruby>漢<rp>(</rp><rt>かん</rt><rp>)</rp></ruby> word<wbr>break"#
+        let inline = "Before " + markup + " after."
+        let block = "<p>" + markup.replacingOccurrences(of: "**bold**", with: "<b>bold</b>") + "</p>"
+        let expected = "高亮 & bold “outer ‘inner’” 漢かん wordbreak"
+        for (source, visible) in [(inline, "Before " + expected + " after."), (block, expected)] {
+            let document = try await MarkdownDocument.parse(source)
+            let original = source as NSString
+            let range = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
+            XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), visible)
+            for text in ["高亮", "inner", "かん"] {
+                XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: text), from: document), text)
+            }
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "&amp;"), from: document), "&")
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "<rp>(</rp>"), from: document), "")
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "<wbr>"), from: document), "")
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "<q>"), from: document), "“")
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "</q>"), from: document), "’")
+        }
+    }
+
     func testInlineAndBlockHTMLShareVisibleFormattingAndSourceCoordinates() async throws {
         let source = """
             # Stress <sup>2</sup>

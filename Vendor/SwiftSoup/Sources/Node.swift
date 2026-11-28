@@ -574,17 +574,21 @@ open class Node: Equatable, Hashable {
     @usableFromInline
     internal func setSourceRange(_ range: SourceRange, complete: Bool) {
         sourceRange = range
-        (self as? Element)?.sourceOpeningTagEnd = range.end
+        if let element = self as? Element {
+            element.sourceOpeningTagEnd = range.end
+            element.sourceClosingTagStart = nil
+        }
         sourceRangeIsComplete = complete
         sourceRangeDirty = false
     }
 
     @inline(__always)
     @usableFromInline
-    internal func setSourceRangeEnd(_ end: Int) {
+    internal func setSourceRangeEnd(_ end: Int, closingTagStart: Int? = nil) {
         guard var range = sourceRange else { return }
         range.end = end
         sourceRange = range
+        if let closingTagStart { (self as? Element)?.sourceClosingTagStart = closingTagStart }
         sourceRangeIsComplete = true
         sourceRangeDirty = false
     }

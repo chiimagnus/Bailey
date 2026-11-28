@@ -410,7 +410,32 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             return [.definition(try children(of: element), term: tag == "dt")]
         case "blockquote":
             return [.quote(try children(of: element))]
-        case "span", "summary", "abbr", "time":
+        case "q":
+            var quoteDepth = 0
+            var ancestor = element.parent()
+            while let parent = ancestor {
+                if parent.tagNameNormal() == "q" { quoteDepth += 1 }
+                ancestor = parent.parent()
+            }
+            let opening = element.originalOpeningTagBytes().flatMap { mapElement?($0) }
+            let closing = element.originalClosingTagBytes().flatMap { mapElement?($0) }
+            return [.text(quoteDepth.isMultiple(of: 2) ? "“" : "‘", source: opening)]
+                + (try children(of: element))
+                + [.text(quoteDepth.isMultiple(of: 2) ? "”" : "’", source: closing)]
+        case "rt", "rp":
+            var ancestor = element.parent()
+            while let parent = ancestor {
+                if parent.tagNameNormal() == "ruby" {
+                    // SwiftUI Text has no ruby annotation layout; retain the
+                    // actual annotation as raised text, not fallback brackets.
+                    return tag == "rt" ? [.format(try children(of: element), .superscript)] : []
+                }
+                ancestor = parent.parent()
+            }
+            return try children(of: element)
+        case "wbr":
+            return []
+        case "span", "summary", "abbr", "time", "ruby":
             return try children(of: element)
         case "br":
             return [.lineBreak]

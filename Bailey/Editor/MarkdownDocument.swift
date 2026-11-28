@@ -169,6 +169,7 @@ nonisolated struct MarkdownDocument: Sendable {
     @concurrent static func parse(_ source: String) async throws -> Self {
         try Task.checkCancellation()
         let header = splitHeader(source)
+        let originalSource = source as NSString
         let headerLineCount = source[..<header.body.startIndex].filter(\.isMarkdownLineEnding).count
         var original = String(header.body)
         original.makeContiguousUTF8()
@@ -209,7 +210,7 @@ nonisolated struct MarkdownDocument: Sendable {
             let positions = node.range.flatMap { renderedCoordinates.htmlByteMapping(raw, at: $0) }
             guard let projection = htmlNodes(raw, positions: positions) else {
                 return (.rawHTML(node.range.flatMap(originalRange).map {
-                    (source as NSString).substring(with: $0)
+                    originalSource.substring(with: $0)
                 } ?? raw), false)
             }
             let nodes = projection.nodes
@@ -327,7 +328,8 @@ nonisolated struct MarkdownDocument: Sendable {
             var fragments: [String?]?
             func projectOne(_ node: any Markdown.Markup) -> MarkdownNativeBlock? {
                 project(node, math: math, projectText: projectText, projectCode: projectCode,
-                        markupRange: { $0.range.flatMap(originalRange) }, projectBlockCode: projectBlockCode,
+                        markupRange: { $0.range.flatMap(originalRange) }, originalSource: originalSource,
+                        projectBlockCode: projectBlockCode,
                         projectChildren: { projectSiblings($0).map(\.content) },
                         allowsAlert: allowsAlert)
             }
@@ -432,7 +434,8 @@ nonisolated struct MarkdownDocument: Sendable {
             let noteInline = (mathAST.child(at: 0) as? Markdown.Paragraph)
                 .map {
                     projectInline($0.children, projectText: { noteProtected.inlines($0.string) },
-                                  projectCode: { [.code($0.code)] }, markupRange: { _ in nil })
+                                  projectCode: { [.code($0.code)] }, markupRange: { _ in nil },
+                                  originalSource: note.text as NSString)
                 }
                 ?? [.text(note.text)]
             let returnLink: [MarkdownInline] = footnotes.firstReferenceByte[note.name]
@@ -456,20 +459,21 @@ nonisolated struct MarkdownDocument: Sendable {
                                 projectText: TextProjection,
                                 projectCode: CodeProjection,
                                 markupRange: MarkupRangeProjection,
+                                originalSource: NSString,
                                 projectBlockCode: BlockCodeProjection,
                                 projectChildren: (Markdown.MarkupChildren) -> [MarkdownNativeBlock],
                                 allowsAlert: Bool = false) -> MarkdownNativeBlock? {
         if let heading = node as? Markdown.Heading {
             return .heading(heading.level, projectInline(
                 heading.children, projectText: projectText, projectCode: projectCode,
-                markupRange: markupRange
+                markupRange: markupRange, originalSource: originalSource
             ))
         }
         if let paragraph = node as? Markdown.Paragraph {
             if let latex = math.display(paragraph) { return .mathBlock(latex) }
             let inline = projectInline(
                 paragraph.children, projectText: projectText, projectCode: projectCode,
-                markupRange: markupRange
+                markupRange: markupRange, originalSource: originalSource
             )
             if inline.count == 1, case let .math(latex, display: true, source: _) = inline[0] {
                 return .mathBlock(latex)
@@ -508,12 +512,12 @@ nonisolated struct MarkdownDocument: Sendable {
         if let table = node as? Markdown.Table {
             let head = table.head.children.compactMap { $0 as? Markdown.Table.Cell }
                 .map { projectInline($0.children, projectText: projectText,
-                                     projectCode: projectCode, markupRange: markupRange) }
+                                     projectCode: projectCode, markupRange: markupRange, originalSource: originalSource) }
             var rows: [[[MarkdownInline]]] = []
             for row in table.body.rows {
                 rows.append(row.children.compactMap { $0 as? Markdown.Table.Cell }
                     .map { projectInline($0.children, projectText: projectText,
-                                     projectCode: projectCode, markupRange: markupRange) })
+                                     projectCode: projectCode, markupRange: markupRange, originalSource: originalSource) })
             }
             let alignments: [MarkdownColumnAlignment] = table.columnAlignments.map {
                 switch $0 {
@@ -532,7 +536,7 @@ nonisolated struct MarkdownDocument: Sendable {
         }
         if node is Markdown.ThematicBreak { return .rule }
         // Unsupported extensions stay visible as source rather than silently disappearing.
-        return .rawHTML(node.format())
+        return .rawHTML(markupRange(node).map { originalSource.substring(with: $0) } ?? node.format())
     }
 
     private static func projectItems(_ nodes: Markdown.MarkupChildren,
@@ -572,7 +576,8 @@ nonisolated struct MarkdownDocument: Sendable {
     private static func projectInline(_ nodes: Markdown.MarkupChildren,
                                       projectText: TextProjection,
                                       projectCode: CodeProjection,
-                                      markupRange: MarkupRangeProjection) -> [MarkdownInline] {
+                                      markupRange: MarkupRangeProjection,
+                                      originalSource: NSString) -> [MarkdownInline] {
         func projectNode(_ node: any Markdown.Markup) -> [MarkdownInline] {
             if let text = node as? Markdown.Text {
                 return projectText(text)
@@ -580,29 +585,30 @@ nonisolated struct MarkdownDocument: Sendable {
             if let code = node as? Markdown.InlineCode { return projectCode(code) }
             if let emphasized = node as? Markdown.Emphasis {
                 return [.emphasis(projectInline(emphasized.children, projectText: projectText,
-                                                projectCode: projectCode, markupRange: markupRange))]
+                                                projectCode: projectCode, markupRange: markupRange, originalSource: originalSource))]
             }
             if let strong = node as? Markdown.Strong {
                 return [.strong(projectInline(strong.children, projectText: projectText,
-                                              projectCode: projectCode, markupRange: markupRange))]
+                                              projectCode: projectCode, markupRange: markupRange, originalSource: originalSource))]
             }
             if let strike = node as? Markdown.Strikethrough {
                 return [.strike(projectInline(strike.children, projectText: projectText,
-                                              projectCode: projectCode, markupRange: markupRange))]
+                                              projectCode: projectCode, markupRange: markupRange, originalSource: originalSource))]
             }
             if let link = node as? Markdown.Link {
                 let children = projectInline(link.children, projectText: projectText,
-                                             projectCode: projectCode, markupRange: markupRange)
+                                             projectCode: projectCode, markupRange: markupRange, originalSource: originalSource)
                 return [.link(link.destination ?? "", children, source: markupRange(link))]
             }
             if let image = node as? Markdown.Image {
                 let alt = inlinePlainText(projectInline(image.children, projectText: projectText,
-                                                        projectCode: projectCode, markupRange: markupRange))
+                                                        projectCode: projectCode, markupRange: markupRange, originalSource: originalSource))
                 return [.image(image.source ?? "", alt, source: markupRange(image))]
             }
             if node is Markdown.LineBreak { return [.lineBreak] }
             if node is Markdown.SoftBreak { return [.text(" ")] }
-            return [.text(node.format(), source: markupRange(node))]
+            let range = markupRange(node)
+            return [.text(range.map { originalSource.substring(with: $0) } ?? node.format(), source: range)]
         }
 
         // SwiftSoup interprets actual HTML tokens once. Markdown AST children
@@ -1217,7 +1223,7 @@ nonisolated indirect enum MarkdownNativeBlock: Sendable, Equatable {
 
 nonisolated indirect enum MarkdownInline: Sendable, Equatable {
     enum Format: Sendable, Equatable {
-        case bold, italic, strikethrough, monospaced, underline, superscript, subscriptText, small
+        case bold, italic, strikethrough, monospaced, underline, superscript, subscriptText, small, highlighted
 
         init?(htmlTag: String) {
             switch htmlTag {
@@ -1229,6 +1235,7 @@ nonisolated indirect enum MarkdownInline: Sendable, Equatable {
             case "sup": self = .superscript
             case "sub": self = .subscriptText
             case "small": self = .small
+            case "mark": self = .highlighted
             default: return nil
             }
         }

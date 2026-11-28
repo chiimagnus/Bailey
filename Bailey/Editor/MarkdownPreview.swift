@@ -1660,8 +1660,17 @@ struct MarkdownCodeText: View {
 
 /// Compose adjacent AST inline fragments as one Text so selection remains native.
 enum MarkdownNativeText {
-    static func make(_ nodes: [MarkdownInline], fontScale: CGFloat = 1) -> Text {
-        nodes.reduce(Text(verbatim: "")) { $0 + part($1, fontScale: fontScale) }
+    private static var highlightColor: Color { Color(nsColor: Theme.accent).opacity(0.25) }
+
+    static func make(_ nodes: [MarkdownInline], fontScale: CGFloat = 1, highlighted: Bool = false) -> Text {
+        nodes.reduce(Text(verbatim: "")) { $0 + part($1, fontScale: fontScale, highlighted: highlighted) }
+    }
+
+    private static func plain(_ value: String, highlighted: Bool) -> Text {
+        guard highlighted else { return Text(verbatim: value) }
+        var text = AttributedString(value)
+        text.backgroundColor = highlightColor
+        return Text(text)
     }
 
     private static func formatted(_ text: Text, style: MarkdownInline.Format, fontScale: CGFloat) -> Text {
@@ -1674,35 +1683,39 @@ enum MarkdownNativeText {
         case .superscript: text.font(.system(size: 10.5 * fontScale)).baselineOffset(5 * fontScale)
         case .subscriptText: text.font(.system(size: 10.5 * fontScale)).baselineOffset(-3 * fontScale)
         case .small: text.font(.system(size: 12 * fontScale))
+        case .highlighted: text
         }
     }
 
-    private static func part(_ node: MarkdownInline, fontScale: CGFloat) -> Text {
+    private static func part(_ node: MarkdownInline, fontScale: CGFloat, highlighted: Bool) -> Text {
         switch node {
         case .text(let content, let source):
+            let text = plain(content, highlighted: highlighted)
             if let source {
-                return Text(verbatim: content).customAttribute(
+                return text.customAttribute(
                     MarkdownSourceGlyph(source: source, displayLength: content.utf16.count)
                 )
             }
-            return Text(verbatim: content)
+            return text
         case .code(let content, let source):
-            let text = Text(attributed([node], fontScale: fontScale))
+            var attributes = attributed([node], fontScale: fontScale)
+            if highlighted { attributes.backgroundColor = highlightColor }
+            let text = Text(attributes)
             guard let source else { return text }
             return text.customAttribute(
                 MarkdownSourceGlyph(source: source, displayLength: content.utf16.count)
             )
         case .emphasis(let children):
-            return make(children, fontScale: fontScale).italic()
+            return make(children, fontScale: fontScale, highlighted: highlighted).italic()
         case .strong(let children):
-            return make(children, fontScale: fontScale).bold()
+            return make(children, fontScale: fontScale, highlighted: highlighted).bold()
         case .strike(let children):
-            return make(children, fontScale: fontScale).strikethrough()
+            return make(children, fontScale: fontScale, highlighted: highlighted).strikethrough()
         case .link(let destination, let children, _):
-            guard let url = URL(string: destination) else { return make(children, fontScale: fontScale) }
-            return linkedText(children, url: url, fontScale: fontScale)
+            guard let url = URL(string: destination) else { return make(children, fontScale: fontScale, highlighted: highlighted) }
+            return linkedText(children, url: url, fontScale: fontScale, highlighted: highlighted)
         case .image(_, let alt, let source):
-            let text = Text(verbatim: alt)
+            let text = plain(alt, highlighted: highlighted)
             guard let source, !alt.isEmpty else { return text }
             return text.customAttribute(MarkdownSourceGlyph(
                 source: source, displayLength: alt.utf16.count
@@ -1710,7 +1723,8 @@ enum MarkdownNativeText {
         case .math(let latex, let display, _):
             return Text(verbatim: display ? "$$\(latex)$$" : "$\(latex)$")
         case .format(let style, let children):
-            return formatted(make(children, fontScale: fontScale), style: style, fontScale: fontScale)
+            return formatted(make(children, fontScale: fontScale, highlighted: highlighted || style == .highlighted),
+                             style: style, fontScale: fontScale)
         case .html(let nodes):
             return Text(verbatim: MarkdownSelectionText.plainHTMLText(nodes))
         case .lineBreak:
@@ -1718,8 +1732,10 @@ enum MarkdownNativeText {
         }
     }
 
-    private static func linkedText(_ nodes: [MarkdownInline], url: URL, fontScale: CGFloat) -> Text {
+    private static func linkedText(_ nodes: [MarkdownInline], url: URL, fontScale: CGFloat,
+                                   highlighted: Bool) -> Text {
         var linked = attributed(nodes, fontScale: fontScale)
+        if highlighted { linked.backgroundColor = highlightColor }
         linked.link = url
         let text = Text(linked).customAttribute(MarkdownLinkGlyph())
         var runs: [MarkdownSourceRun] = []
@@ -1796,6 +1812,7 @@ enum MarkdownNativeText {
                     part.baselineOffset = -3 * fontScale
                 case .small:
                     part.font = .system(size: 12 * fontScale)
+                case .highlighted: part.backgroundColor = highlightColor
                 }
             case .link(let destination, let children, _):
                 part = attributed(children, fontScale: fontScale)

@@ -199,7 +199,7 @@ public class XmlTreeBuilder: TreeBuilder {
         // If found, remove everything from that element upward
         if let index = targetIndex {
             if let endRange = endTag.sourceRange {
-                stack[index].setSourceRangeEnd(endRange.end)
+                stack[index].setSourceRangeEnd(endRange.end, closingTagStart: endRange.start)
             }
             stack.removeSubrange(index..<stack.count)
         }
