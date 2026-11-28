@@ -191,6 +191,8 @@ final class FileTab: nonisolated Identifiable {
     func retireContent() {
         isRetired = true
         markdownConsumers.removeAll()
+        markdownFind?.dismiss()
+        markdownFind = nil
         delimitedDraft = nil
         saveError = nil
         htmlPreview = nil
@@ -413,6 +415,7 @@ final class FileTab: nonisolated Identifiable {
     }
 
     private(set) var markdownSnapshot: MarkdownSnapshot?
+    weak var markdownFind: MarkdownReaderFind?
     private var markdownFailedRequest: String?
     @ObservationIgnored private var markdownConsumers: Set<UUID> = []
     @ObservationIgnored private var markdownTask: (request: String, task: Task<Void, Never>)?
@@ -2089,7 +2092,7 @@ struct FileViewerView: View {
                                     )
                                     revealSource()
                                     file.editorCoordinator?.consumePendingMarkdownSource()
-                                }
+                                }, canFocus: canFocus, onFocused: onFocused
                             )
                         case .delimited:
                             CSVTableView(file: file, canFocus: canFocus, onFocused: onFocused)

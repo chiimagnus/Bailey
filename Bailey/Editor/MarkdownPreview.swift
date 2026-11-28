@@ -24,6 +24,9 @@ struct MarkdownPreview: View {
     var onLocateSource: ((Int) -> Void)? = nil
     var openLink: (URL) async -> Bool = { _ in false }
     var navigation: Binding<String?> = .constant(nil)
+    var onFindMounted: (MarkdownReaderFind, Bool) -> Void = { _, _ in }
+    var canFocus: () -> Bool = { true }
+    var onFocused: () -> Void = {}
 
     @State private var position: Int?
     @State private var jumpPosition = ScrollPosition(idType: Int.self)
@@ -31,6 +34,8 @@ struct MarkdownPreview: View {
     @State private var failedLink = false
     @State private var readerIsScrolling = false
     @State private var sourceCoordinates = MarkdownReaderCoordinates()
+    @State private var find = MarkdownReaderFind()
+    @State private var fallbackText: [MarkdownFindFallback] = []
     @State private var selectedReading: MarkdownReadingSelection?
     @State private var pendingReveal: (index: Int, sourceOffset: Int?)?
     private let settings = AppSettings.shared
@@ -39,6 +44,14 @@ struct MarkdownPreview: View {
 
     var body: some View {
         let rows = renderRows
+        let request = MarkdownReaderFind.Request(revision: revision, query: find.query,
+            presented: find.isPresented && isCurrent?() != false,
+            expanded: detailsState.expanded, collapsed: collapsedHeadings,
+            fallbacks: Dictionary(fallbackText.filter { $0.revision == revision }.map { ($0.source, $0.text) },
+                                  uniquingKeysWith: { first, _ in first }))
+        let result = find.result(for: request)
+        let hits = result != nil || selectedReading != nil ? sourceCoordinates.hits : []
+        let active = result?.matches.range(at: find.current)
         let palette = MarkdownReaderColors.theme(dark: colorScheme == .dark)
         GeometryReader { geometry in
             ZStack(alignment: .top) {
@@ -100,16 +113,18 @@ struct MarkdownPreview: View {
                 .environment(\.panelFontScale, fontScale)
                 .overlay {
                     Canvas { context, size in
-                        guard let selectedReading else { return }
                         let background = Color(nsColor: palette.selectionBackgroundNSColor)
                         let foreground = Color(nsColor: palette.selectionForegroundNSColor)
                         let viewport = CGRect(origin: .zero, size: size)
-                        for hit in sourceCoordinates.hits where hit.viewportFrame.intersects(viewport) {
-                            guard let index = document.sourceIndex.block(containing: hit.mark.source),
-                                  let source = document.blocks[index].sourceRange,
-                                  let selected = selectedReading.range(in: index, source: source) else { continue }
-                            hit.drawSelection(selected, in: context,
-                                              background: background, foreground: foreground)
+                        for hit in hits where hit.viewportFrame.intersects(viewport) {
+                            guard let index = document.sourceIndex.block(containing: hit.mark.source) else { continue }
+                            if let result {
+                                hit.drawFind(result, blockIndex: index, active: active, viewport: viewport, in: context)
+                            }
+                            if let selectedReading, let source = document.blocks[index].sourceRange,
+                               let selected = selectedReading.range(in: index, source: source) {
+                                hit.drawSelection(selected, in: context, background: background, foreground: foreground)
+                            }
                         }
                     }
                     .allowsHitTesting(false)
@@ -120,6 +135,8 @@ struct MarkdownPreview: View {
                     position = layout.visibleRows.min()
                     if !readerIsScrolling { sourceCoordinates.scrollPending() }
                 }
+                .onPreferenceChange(MarkdownFindFallbackPreference.self) { fallbackText = $0 }
+                .environment(\.markdownFindRevision, revision)
                 .onPreferenceChange(MarkdownEmbeddedSourceHitPreference.self) { hits in
                     sourceCoordinates.embeddedHits = hits
                     if !readerIsScrolling { sourceCoordinates.scrollPending() }
@@ -193,6 +210,25 @@ struct MarkdownPreview: View {
                     }
                     return .handled
                 })
+                if find.isPresented {
+                    @Bindable var find = find
+                    FindWidget(query: $find.query,
+                        count: find.countLabel(for: request), hasMatches: (result?.count ?? 0) > 0,
+                        noResults: result?.count == 0, focusRequest: find.focusRequest,
+                        canFocus: { find.isPresented && canFocus() && find.window?.isKeyWindow == true },
+                        onFocused: { sourceCoordinates.attachedBridge?.yieldReaderFocus(); onFocused() },
+                        navigate: { forward in find.navigate(forward: forward, request: request) },
+                        dismiss: { find.dismiss() },
+                        restoreFocus: {
+                            DispatchQueue.main.async {
+                                guard !find.isPresented, canFocus(), NSApp.isActive,
+                                      find.window?.isKeyWindow == true else { return }
+                                sourceCoordinates.attachedBridge?.focusReader()
+                            }
+                        },
+                        reportFrame: { sourceCoordinates.findFrame = $0 },
+                        options: { EmptyView() }, replacement: { _, _ in EmptyView() })
+                }
                 if failedLink {
                     Label("Could not open this link.", systemImage: "exclamationmark.triangle")
                         .font(.callout)
@@ -206,6 +242,35 @@ struct MarkdownPreview: View {
             }
         }
         .background(Color(nsColor: palette.backgroundNSColor))
+        .onAppear {
+            find.coordinates = sourceCoordinates
+            onFindMounted(find, true)
+        }
+        .onDisappear {
+            find.dismiss()
+            find.coordinates = nil
+            onFindMounted(find, false)
+        }
+        .task(id: request) {
+            guard !Task.isCancelled else { return }
+            guard request.presented, !request.query.isEmpty, isCurrent?() != false else {
+                find.invalidateResults()
+                return
+            }
+            let result = await MarkdownSelectionText.find(request.query, in: document,
+                                                          details: request.expanded, collapsed: request.collapsed,
+                                                          fallbacks: request.fallbacks)
+            guard !Task.isCancelled, isCurrent?() != false else { return }
+            find.accept(result, request: request)
+        }
+        .onChange(of: find.revealRequest) { _, _ in
+            guard isCurrent?() != false, let result = find.result(for: request),
+                  let target = result.location(at: find.current) else { return }
+            let height = sourceCoordinates.scrollView?.contentView.bounds.height ?? 0
+            scroll(to: target.blockIndex, sourceOffset: target.sourceOffset,
+                   presentation: result.presentation(at: find.current), viewportY: height / 3,
+                   fromFind: true, rows: rows)
+        }
         .environment(\.markdownSourceLocation, onLocateSource)
         .onChange(of: revision) { _, _ in
             sourceCoordinates.clearSelection()
@@ -268,18 +333,19 @@ struct MarkdownPreview: View {
         }
     }
 
-    private func scroll(to block: Int, sourceOffset: Int? = nil, viewportY: CGFloat = 0,
-                        rows: [RenderRow]) {
+    private func scroll(to block: Int, sourceOffset: Int? = nil,
+                        presentation: MarkdownDisplaySpan? = nil, viewportY: CGFloat = 0,
+                        fromFind: Bool = false, rows: [RenderRow]) {
         guard let row = rows.first(where: { $0.start <= block && block < $0.end }) else { return }
         if let sourceOffset {
             // Keep the requested anchor through subsequent text and image re-layout.
             // Only a new navigation target or explicit user scrolling supersedes it.
             let visible = sourceCoordinates.visibleRows.contains(row.start)
-            sourceCoordinates.pendingSource = (sourceOffset, viewportY, visible ? nil : row.start)
+            sourceCoordinates.pendingSource = (sourceOffset, viewportY, visible ? nil : row.start, presentation, fromFind)
             onReadingSourceAnchor(sourceOffset, viewportY)
             // A lazy stack can retain layout preferences for offscreen rows.
             // Mount the requested row before trusting its glyph coordinates.
-            if visible, sourceCoordinates.scroll(to: sourceOffset, atViewportY: viewportY) { return }
+            if visible, sourceCoordinates.scroll(to: sourceOffset, atViewportY: viewportY, presentation: presentation) { return }
         } else {
             sourceCoordinates.pendingSource = nil
             onReadingPosition(block)
@@ -332,19 +398,105 @@ struct MarkdownPreview: View {
     }
 }
 
+/// Reader-owned search. The window only presents this mounted surface.
 @MainActor
+@Observable
+final class MarkdownReaderFind {
+    struct Request: Hashable {
+        let revision: String
+        let query: String
+        let presented: Bool
+        let expanded: [MarkdownHTML.DetailIdentity: Bool]
+        let collapsed: Set<MarkdownDocument.HeadingIdentity>
+        var fallbacks: [NSRange: String] = [:]
+    }
+
+    fileprivate weak var coordinates: MarkdownReaderCoordinates?
+    var window: NSWindow? { coordinates?.attachedBridge?.window }
+    private(set) var isPresented = false
+    var query = "" { didSet { if query != oldValue { clearResult() } } }
+    private(set) var focusRequest = 0
+    private(set) var revealRequest = 0
+    private(set) var current = 0
+    private var accepted: (Request, MarkdownSelectionText.FindResults)?
+
+    func present() {
+        guard let bridge = coordinates?.attachedBridge, let window = bridge.window else { return }
+        if window.firstResponder === bridge {
+            if let coordinates, let selection = coordinates.selection, let document = coordinates.document,
+               let value = MarkdownSelectionText.querySeed(selection, from: document,
+                   details: bridge.detailsState?.expanded ?? [:], collapsed: bridge.collapsedHeadings) {
+                query = value
+            }
+        }
+        isPresented = true
+        focusRequest &+= 1
+    }
+
+    func dismiss() {
+        isPresented = false
+        clearResult()
+        coordinates?.findFrame = .zero
+    }
+
+    func invalidateResults() { clearResult() }
+
+    private func clearResult() {
+        accepted = nil
+        current = 0
+        if coordinates?.pendingSource?.fromFind == true { coordinates?.pendingSource = nil }
+    }
+
+    func result(for request: Request) -> MarkdownSelectionText.FindResults? {
+        guard request.presented, isPresented, query == request.query, accepted?.0 == request else { return nil }
+        return accepted?.1
+    }
+
+    func countLabel(for request: Request) -> String {
+        guard let result = result(for: request) else { return "" }
+        return result.count == 0 ? String(localized: "No matches", table: "Interface")
+            : String(localized: "\(String(current + 1)) of \(result.count)", table: "Editor")
+    }
+
+    func accept(_ result: MarkdownSelectionText.FindResults?, request: Request) {
+        guard request.presented, isPresented, query == request.query else { return }
+        let previous = accepted
+        let oldIndex = current
+        accepted = result.map { (request, $0) }
+        guard let result, result.count > 0 else { current = 0; return }
+        if let previous, previous.0.query == request.query, previous.0.revision == request.revision,
+           let position = previous.1.location(at: oldIndex),
+           let index = result.index(containing: position, presentation: previous.1.presentation(at: oldIndex)) {
+            current = index
+            return
+        }
+        current = min(oldIndex, result.count - 1)
+        revealRequest &+= 1
+    }
+
+    func navigate(forward: Bool, request: Request) {
+        guard let count = result(for: request)?.count, count > 0 else { return }
+        current = (current + (forward ? 1 : count - 1)) % count
+        revealRequest &+= 1
+    }
+}
+
+@MainActor
+@Observable
 private final class MarkdownReaderCoordinates {
-    weak var scrollView: NSScrollView?
+    @ObservationIgnored weak var scrollView: NSScrollView?
+    // The command menu observes the actual native reader attachment, not a SwiftUI onAppear approximation.
     weak var attachedBridge: MarkdownReaderClipView?
     var layout = MarkdownReaderLayout()
     var hits: [MarkdownGlyphHit] { layout.hits }
-    var embeddedHits: [MarkdownEmbeddedSourceHit] = []
-    var lastReportedOffset: Int?
-    var pendingSource: (offset: Int, viewportY: CGFloat, waitingForRow: Int?)?
+    @ObservationIgnored var embeddedHits: [MarkdownEmbeddedSourceHit] = []
+    @ObservationIgnored var lastReportedOffset: Int?
+    @ObservationIgnored var pendingSource: (offset: Int, viewportY: CGFloat, waitingForRow: Int?, presentation: MarkdownDisplaySpan?, fromFind: Bool)?
     var visibleRows: Set<Int> { layout.visibleRows }
-    var document: MarkdownDocument?
-    var selection: MarkdownReadingSelection?
-    var onSelectionChanged: ((MarkdownReadingSelection?) -> Void)?
+    @ObservationIgnored var document: MarkdownDocument?
+    @ObservationIgnored var selection: MarkdownReadingSelection?
+    @ObservationIgnored var findFrame = CGRect.zero
+    @ObservationIgnored var onSelectionChanged: ((MarkdownReadingSelection?) -> Void)?
 
     func clearSelection() {
         guard selection != nil else { return }
@@ -445,11 +597,11 @@ private final class MarkdownReaderCoordinates {
         guard var pendingSource else { return }
         if let row = pendingSource.waitingForRow {
             guard visibleRows.contains(row),
-                  scroll(to: pendingSource.offset, atViewportY: pendingSource.viewportY) else { return }
+                  scroll(to: pendingSource.offset, atViewportY: pendingSource.viewportY, presentation: pendingSource.presentation) else { return }
             pendingSource.waitingForRow = nil
             self.pendingSource = pendingSource
         } else {
-            _ = scroll(to: pendingSource.offset, atViewportY: pendingSource.viewportY)
+            _ = scroll(to: pendingSource.offset, atViewportY: pendingSource.viewportY, presentation: pendingSource.presentation)
         }
     }
 
@@ -475,12 +627,15 @@ private final class MarkdownReaderCoordinates {
     }
 
     @discardableResult
-    func scroll(to offset: Int, atViewportY viewportY: CGFloat) -> Bool {
+    func scroll(to offset: Int, atViewportY viewportY: CGFloat, presentation: MarkdownDisplaySpan? = nil) -> Bool {
         for hit in hits where NSLocationInRange(offset, hit.mark.source) {
-            if let frame = hit.documentFrame(forSourceOffset: offset) {
+            let frame = presentation.map { hit.documentFrame(forPresentation: $0) }
+                ?? hit.documentFrame(forSourceOffset: offset)
+            if let frame {
                 return align(frame, atViewportY: viewportY)
             }
         }
+        guard presentation == nil else { return false }
         for hit in embeddedHits where NSLocationInRange(offset, hit.source) {
             return align(hit.documentFrame, atViewportY: viewportY)
         }
@@ -692,6 +847,10 @@ private final class MarkdownReaderClipView: NSView, NSGestureRecognizerDelegate 
             let clip = scrollView.contentView
             let location = clip.convert(event.locationInWindow, from: nil)
             let point = viewportPoint(location, in: clip)
+            if event.window === window, coordinates?.findFrame.contains(point) == true {
+                yieldReaderFocus()
+                return event
+            }
             previewHasInputFocus = event.window === window && clip.bounds.contains(location)
             if previewHasInputFocus, event.type == .leftMouseDown {
                 if event.modifierFlags.contains(.shift), let anchor = selectionAnchor,
@@ -710,7 +869,8 @@ private final class MarkdownReaderClipView: NSView, NSGestureRecognizerDelegate 
             coordinates?.clearSelection()
             return event
         }
-        guard previewHasInputFocus, event.window === window, window.isKeyWindow else { return event }
+        guard previewHasInputFocus, event.window === window, window.isKeyWindow,
+              !(window.firstResponder is NSTextView) else { return event }
         let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
         if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "a" {
             selectAll(nil)
@@ -726,6 +886,12 @@ private final class MarkdownReaderClipView: NSView, NSGestureRecognizerDelegate 
             return nil
         }
         return event
+    }
+
+    func yieldReaderFocus() { previewHasInputFocus = false }
+
+    func focusReader() {
+        previewHasInputFocus = window?.makeFirstResponder(self) == true
     }
 
     func detachKeyboardMonitor() {
@@ -748,11 +914,69 @@ private final class MarkdownReaderClipView: NSView, NSGestureRecognizerDelegate 
     }
 }
 
+struct MarkdownFindFallback: Hashable, Sendable {
+    let revision: String
+    let source: NSRange
+    let text: String
+}
+
+struct MarkdownFindFallbackPreference: PreferenceKey {
+    static var defaultValue: [MarkdownFindFallback] { [] }
+    static func reduce(value: inout [MarkdownFindFallback], nextValue: () -> [MarkdownFindFallback]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
+private struct MarkdownFindRevisionKey: EnvironmentKey {
+    static let defaultValue = ""
+}
+
+extension EnvironmentValues {
+    var markdownFindRevision: String {
+        get { self[MarkdownFindRevisionKey.self] }
+        set { self[MarkdownFindRevisionKey.self] = newValue }
+    }
+}
+
+/// Only this actually mounted, mapped fallback contributes searchable text.
+struct MarkdownFindFallbackText: View {
+    let text: String
+    let source: NSRange?
+    @Environment(\.markdownFindRevision) private var revision
+
+    var body: some View {
+        MarkdownNativeText.make([.text(text, source: source)])
+            .preference(key: MarkdownFindFallbackPreference.self,
+                        value: source.map { [.init(revision: revision, source: $0, text: text)] } ?? [])
+    }
+}
+
 struct MarkdownSourceGlyph: TextAttribute, Equatable {
     let source: NSRange
     let displayLength: Int
     var sourceRuns: [MarkdownSourceRun] = []
     var displayedLineStarts: [Int] = []
+
+    func transformedSpan(for display: NSRange) -> MarkdownDisplaySpan? {
+        if sourceRuns.isEmpty {
+            guard source.length != displayLength else { return nil }
+            return .init(source: source, range: display, length: displayLength)
+        }
+        var lower = 0, upper = sourceRuns.count
+        while lower < upper {
+            let mid = lower + (upper - lower) / 2
+            if NSMaxRange(sourceRuns[mid].displayed) <= display.location { lower = mid + 1 }
+            else { upper = mid }
+        }
+        guard lower < sourceRuns.count else { return nil }
+        let run = sourceRuns[lower]
+        guard run.displayed.length != run.original.length,
+              NSLocationInRange(display.location, run.displayed) else { return nil }
+        return .init(source: run.original,
+                     range: NSRange(location: display.location - run.displayed.location,
+                                    length: min(display.length, NSMaxRange(run.displayed) - display.location)),
+                     length: run.displayed.length)
+    }
 
     func original(for display: NSRange) -> NSRange? {
         if sourceRuns.isEmpty {
@@ -805,13 +1029,15 @@ private struct MarkdownGlyphHit: Equatable {
         }
     }
 
-    private func source(for glyph: Text.Layout.RunSlice) -> NSRange? {
+    private func display(for glyph: Text.Layout.RunSlice) -> NSRange? {
         guard let start = glyph.characterIndices.min(), let end = glyph.characterIndices.max()
         else { return nil }
-        return mark.original(for: NSRange(
-            location: displayedLineStart + max(0, first.distance(to: start)),
-            length: max(1, start.distance(to: end) + 1)
-        ))
+        return NSRange(location: displayedLineStart + max(0, first.distance(to: start)),
+                       length: max(1, start.distance(to: end) + 1))
+    }
+
+    private func source(for glyph: Text.Layout.RunSlice) -> NSRange? {
+        display(for: glyph).flatMap { mark.original(for: $0) }
     }
 
     func drawSelection(_ selection: NSRange, in context: GraphicsContext,
@@ -832,6 +1058,24 @@ private struct MarkdownGlyphHit: Equatable {
         local.fill(selected, with: .color(foreground))
     }
 
+    func drawFind(_ result: MarkdownSelectionText.FindResults, blockIndex: Int, active: NSRange?,
+                  viewport: CGRect, in context: GraphicsContext) {
+        var normal = Path(), current = Path()
+        for glyph in run {
+            let frame = glyph.typographicBounds.rect
+            guard frame.offsetBy(dx: viewportOrigin.x, dy: viewportOrigin.y).intersects(viewport),
+                  let display = display(for: glyph), let mapped = mark.original(for: display),
+                  let isActive = result.highlight(blockIndex: blockIndex, source: mapped,
+                                                   presentation: mark.transformedSpan(for: display),
+                                                   active: active) else { continue }
+            if isActive { current.addRect(frame) } else { normal.addRect(frame) }
+        }
+        var local = context
+        local.translateBy(x: viewportOrigin.x, y: viewportOrigin.y)
+        local.fill(normal, with: .color(.yellow.opacity(0.28)))
+        local.fill(current, with: .color(.orange.opacity(0.52)))
+    }
+
     var firstSourceOffset: Int {
         let index = run.characterIndices.min() ?? first
         let distance = first.distance(to: index)
@@ -849,6 +1093,16 @@ private struct MarkdownGlyphHit: Equatable {
                 return glyph.typographicBounds.rect
                     .offsetBy(dx: viewportOrigin.x, dy: viewportOrigin.y)
             }
+        }
+        return nil
+    }
+
+    func documentFrame(forPresentation target: MarkdownDisplaySpan) -> CGRect? {
+        for glyph in run {
+            guard let display = display(for: glyph), let span = mark.transformedSpan(for: display),
+                  span.source == target.source, span.length == target.length,
+                  NSIntersectionRange(span.range, target.range).length > 0 else { continue }
+            return glyph.typographicBounds.rect.offsetBy(dx: documentOrigin.x, dy: documentOrigin.y)
         }
         return nil
     }
@@ -1223,7 +1477,7 @@ struct MarkdownNativeBlockView: View {
                 MarkdownResourceImage(url: url, alt: alt, resource: resource,
                                       refresh: assetRefresh, sourceRange: range)
             } else {
-                Text(verbatim: alt).foregroundStyle(.secondary)
+                MarkdownFindFallbackText(text: alt, source: range).foregroundStyle(.secondary)
             }
         case .quote(let blocks):
             quotation(blocks)
@@ -1454,7 +1708,7 @@ struct MarkdownMixedParagraph: View {
                 MarkdownResourceImage(url: url, alt: alt, resource: resource, refresh: assetRefresh,
                                       sourceRange: range, link: link)
             } else {
-                MarkdownNativeImage(picture: nil, alt: alt, url: nil, link: link)
+                MarkdownNativeImage(picture: nil, alt: alt, url: nil, link: link, sourceRange: range)
             }
         case .math(let latex, let display, let source, let link):
             let formula = MarkdownFormulaView(latex: latex, display: display,

@@ -149,6 +149,7 @@ struct MarkdownNativeImage: View {
     var link: URL? = nil
     var failure: String? = nil
     var retry: (() -> Void)? = nil
+    var sourceRange: NSRange? = nil
     @Environment(\.openURL) private var openURL
     @State private var inspection: MarkdownPicture?
 
@@ -192,7 +193,12 @@ struct MarkdownNativeImage: View {
     }
 
     private var failedImage: some View {
-        Label(alt.isEmpty ? String(localized: "Image", table: "Editor") : alt, systemImage: "photo")
+        Label {
+            MarkdownFindFallbackText(text: alt.isEmpty ? String(localized: "Image", table: "Editor") : alt,
+                                     source: sourceRange)
+        } icon: {
+            Image(systemName: "photo")
+        }
             .foregroundStyle(.secondary)
             .help(failure ?? String(localized: "Image is missing, invalid, or outside the project.", table: "Editor"))
     }
@@ -326,7 +332,8 @@ struct MarkdownResourceImage: View {
                 case .failure(let error):
                     MarkdownNativeImage(picture: nil, alt: alt, url: url,
                                         width: width, height: height, link: link,
-                                        failure: error.localizedDescription, retry: { retryRevision &+= 1 })
+                                        failure: error.localizedDescription, retry: { retryRevision &+= 1 },
+                                        sourceRange: sourceRange)
                 }
             } else {
                 ProgressView().controlSize(.small)

@@ -60,7 +60,7 @@ struct MarkdownMermaidView: View {
                     Label("Could not render Mermaid at line \(line).", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.secondary)
                     ScrollView(.horizontal) {
-                        MarkdownNativeText.make([.text(source, source: sourceRange)])
+                        MarkdownFindFallbackText(text: source, source: sourceRange)
                             .panelFont(size: 13, design: .monospaced)
                             .pointerStyle(.horizontalText)
                     }

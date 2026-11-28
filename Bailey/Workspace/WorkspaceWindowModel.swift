@@ -677,6 +677,10 @@ final class WorkspaceWindowModel {
             focusedHTMLPreview.presentFind()
             return
         }
+        if let focusedMarkdownFind {
+            focusedMarkdownFind.present()
+            return
+        }
         switch selectedProject?.focusedContent {
         case .session(let session): session.find.present()
         case .file(let file): file.textFind.present()
@@ -688,13 +692,15 @@ final class WorkspaceWindowModel {
     /// Find uses the active pane's text, terminal or read-only preview surface.
     var canFind: Bool {
         guard !isClosed, !isCommandPaletteVisible, attachedWindow?.attachedSheet == nil else { return false }
-        if focusedDelimitedTable != nil || focusedHTMLPreview != nil { return true }
+        if focusedPreviewFile != nil {
+            return focusedDelimitedTable != nil || focusedHTMLPreview != nil || focusedMarkdownFind != nil
+        }
         switch selectedProject?.focusedContent {
         case .session: return true
         case .diff(let diff): return diff.canPresentNativeContent
         case .file(let file):
             guard case .text = file.content else { return false }
-            return selectedProject?.dock.activeGroup?.selected?.tabID != nil && !file.showsFilePreview
+            return selectedProject?.dock.activeGroup?.selected?.tabID != nil
         case .browser, .none: return false
         }
     }
@@ -716,6 +722,13 @@ final class WorkspaceWindowModel {
         guard let file = focusedPreviewFile, file.previewKind == .html,
               let preview = file.htmlPreview, !preview.failed else { return nil }
         return preview
+    }
+
+    private var focusedMarkdownFind: MarkdownReaderFind? {
+        guard let file = focusedPreviewFile, file.previewKind == .markdown,
+              file.currentMarkdownSnapshot != nil, let find = file.markdownFind,
+              let window = attachedWindow, find.window === window else { return nil }
+        return find
     }
 
     var focusedFontRole: FontSizeRole? {

@@ -134,11 +134,11 @@ struct MarkdownHTMLContent: View {
                                           width: image.width.map(CGFloat.init), height: image.height.map(CGFloat.init),
                                           sourceRange: image.source, link: linkTarget)
                 } else {
-                    MarkdownNativeImage(picture: nil, alt: image.alt, url: nil, link: linkTarget)
+                    MarkdownNativeImage(picture: nil, alt: image.alt, url: nil, link: linkTarget, sourceRange: image.source)
                         .modifier(MarkdownEmbeddedSourceMapping(source: image.source))
                 }
             case .svg(let xml, let alt, let source):
-                MarkdownInlineSVG(xml: xml, alt: alt, link: linkTarget)
+                MarkdownInlineSVG(xml: xml, alt: alt, link: linkTarget, sourceRange: source)
                     .modifier(MarkdownEmbeddedSourceMapping(source: source))
             case .table(let caption, let rows):
                 ScrollView(.horizontal) {
@@ -446,13 +446,14 @@ private struct MarkdownInlineSVG: View {
     let xml: String
     let alt: String
     var link: URL? = nil
+    var sourceRange: NSRange? = nil
     @State private var picture: MarkdownPicture?
     @State private var loaded = false
 
     var body: some View {
         Group {
             if loaded {
-                MarkdownNativeImage(picture: picture, alt: alt, url: nil, link: link)
+                MarkdownNativeImage(picture: picture, alt: alt, url: nil, link: link, sourceRange: sourceRange)
             } else {
                 ProgressView().controlSize(.small)
             }

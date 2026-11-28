@@ -1,8 +1,70 @@
+import AppKit
 import Foundation
 import XCTest
 
 @MainActor
 final class FindWidgetUITests: XCTestCase {
+    func testMarkdownFindUsesActualReaderFocusAndNavigatesRenderedMatches() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let filler = (0..<100).map { "Ordinary paragraph \($0)." }.joined(separator: "\n\n")
+        let original = "# Before\n\n> needle\n\n" + filler + "\n\n# After\n\n> NEEDLE\n\n[link](hidden-needle-target)"
+        let file = try fixture.file("ReadFind.md", text: original)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        XCTAssertTrue(window.textViews.firstMatch.waitForExistence(timeout: 10))
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
+        XCTAssertTrue(preview.waitForExistence(timeout: 15))
+        let first = preview.staticTexts["needle"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        first.click()
+        app.typeKey("f", modifierFlags: .command)
+        let query = window.textFields["bailey.find.query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 5))
+        XCTAssertFalse(window.buttons["bailey.find.replace-toggle"].exists)
+        try WorkspaceUITestSupport.selectASCIIInputSource()
+        query.click()
+        query.typeKey("a", modifierFlags: .command)
+        query.typeText("needle")
+        let count = window.staticTexts["bailey.find.count"]
+        func expectCount(_ value: String) {
+            let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                (count.value as? String ?? count.label) == value
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 10), .completed)
+        }
+        expectCount("1 of 2")
+        let before = preview.screenshot()
+        query.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
+        expectCount("2 of 2")
+        let last = preview.staticTexts["NEEDLE"].firstMatch
+        XCTAssertTrue(last.waitForExistence(timeout: 10))
+        XCTAssertTrue(last.frame.intersects(preview.frame))
+        window.buttons["bailey.find.next"].click()
+        expectCount("1 of 2")
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertTrue(first.frame.intersects(preview.frame))
+        query.click()
+        query.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: .shift)
+        expectCount("2 of 2")
+        query.typeKey("a", modifierFlags: .command)
+        query.typeText("not-present")
+        expectCount("No matches")
+        query.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !query.exists }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed)
+        XCTAssertEqual(try Data(contentsOf: file), Data(original.utf8))
+        let attachment = XCTAttachment(screenshot: before)
+        attachment.name = "MarkdownFindFirstVisibleMatch"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     func testChineseFindOptionsKeepCompactAlignedControlsAndLocalizedActions() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

@@ -3,6 +3,133 @@ import XCTest
 
 @MainActor
 final class SwiftMarkdownSelectionTests: XCTestCase {
+    func testFindQuerySeedRejectsMultilineAndExactUTF16Limit() async throws {
+        for length in [524_287, 524_288, 524_289] {
+            let document = try await MarkdownDocument.parse(String(repeating: "a", count: length))
+            let selection = try XCTUnwrap(MarkdownSelectionText.fullSelection(in: document))
+            let seed = MarkdownSelectionText.querySeed(selection, from: document, details: [:], collapsed: [])
+            XCTAssertEqual(seed?.utf16.count, length < 524_288 ? length : nil)
+        }
+        let document = try await MarkdownDocument.parse("first\n\nsecond")
+        let selection = try XCTUnwrap(MarkdownSelectionText.fullSelection(in: document))
+        XCTAssertNil(MarkdownSelectionText.querySeed(selection, from: document, details: [:], collapsed: []))
+    }
+
+    func testFindCanonicalUnicodeAndActuallyRenderedFallbackText() async throws {
+        let source = "Cafe\u{301} CAFÉ 👩‍🚀 \n\n![unloaded needle](missing.png)\n\n$invalid$\n\n```mermaid\ninvalid diagram\n```"
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        let canonical = await MarkdownSelectionText.find("café", in: document)
+        let unicode = try XCTUnwrap(canonical)
+        XCTAssertEqual(unicode.count, 2)
+        XCTAssertEqual(unicode.sourceRanges(at: 0).first, original.range(of: "Cafe\u{301}"))
+        XCTAssertEqual(unicode.sourceRanges(at: 1).first, original.range(of: "CAFÉ"))
+        let image = try XCTUnwrap(document.blocks.compactMap { block -> NSRange? in
+            if case .image(_, _, let source) = block.content { return source }
+            return nil
+        }.first)
+        let unloaded = await MarkdownSelectionText.find("needle", in: document)
+        XCTAssertEqual(unloaded?.count, 0)
+        let shown = "unloaded needle needle"
+        let fallback = await MarkdownSelectionText.find("needle", in: document, fallbacks: [image: shown])
+        let matches = try XCTUnwrap(fallback)
+        XCTAssertEqual(matches.count, 2)
+        let first = try XCTUnwrap(matches.presentation(at: 0))
+        let second = try XCTUnwrap(matches.presentation(at: 1))
+        XCTAssertEqual(first.range.location, 9)
+        XCTAssertEqual(second.range.location, 16)
+        let location = try XCTUnwrap(matches.location(at: 0))
+        XCTAssertEqual(matches.highlight(blockIndex: location.blockIndex, source: image,
+            presentation: .init(source: image, range: .init(location: 0, length: 1), length: shown.utf16.count),
+            active: matches.matches.range(at: 0)), nil)
+        XCTAssertEqual(matches.highlight(blockIndex: location.blockIndex, source: image,
+            presentation: first, active: matches.matches.range(at: 0)), true)
+        XCTAssertEqual(matches.highlight(blockIndex: location.blockIndex, source: image,
+            presentation: second, active: matches.matches.range(at: 0)), false)
+    }
+
+    func testFindMatchesMappedVisibleTextAcrossFormattingAndSoftBreaks() async throws {
+        let source = """
+            ---
+            title: hiddenneedle
+            ---
+
+            Read **bold** [link](secretneedle.md)
+            &amp; 中文 🧪.
+
+            <!-- hiddenneedle -->
+            <script>hiddenneedle</script>
+
+            ![hiddenneedle](image.png)
+
+            $hiddenneedle$
+
+            | firstneedle | secondneedle |
+            | --- | --- |
+            | thirdneedle | fourthneedle |
+
+            ```swift
+            let CODEneedle = 1
+            ```
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        let combined = await MarkdownSelectionText.find("BOLD link & 中文 🧪", in: document)
+        let matches = try XCTUnwrap(combined)
+        XCTAssertEqual(matches.count, 1)
+        XCTAssertEqual(matches.location(at: 0)?.sourceOffset, original.range(of: "bold").location)
+        XCTAssertTrue(matches.sourceRanges(at: 0).contains(original.range(of: "&amp;")))
+        XCTAssertTrue(matches.sourceRanges(at: 0).contains { NSIntersectionRange($0, original.range(of: "🧪")).length == 2 })
+        for query in ["hiddenneedle", "secretneedle", "firstneedle secondneedle", "firstneedle\tsecondneedle"] {
+            let result = await MarkdownSelectionText.find(query, in: document)
+            XCTAssertEqual(result?.count, 0, query)
+        }
+        let code = await MarkdownSelectionText.find("codeneedle", in: document)
+        XCTAssertEqual(code?.count, 1)
+        XCTAssertEqual(code?.sourceRanges(at: 0), [original.range(of: "CODEneedle")])
+    }
+
+    func testFindFollowsReadingOrderAndDisclosureState() async throws {
+        let source = """
+            [^note]: early needle
+
+            # Visible
+            first needle [^note]
+
+            # Collapsible
+            hidden needle
+
+            # Last
+            <details><summary>summary needle</summary><p>body needle</p></details>
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        let heading = try XCTUnwrap(document.headingOutline.first { $0.title == "Collapsible" })
+        let detail = try XCTUnwrap(document.detailIdentities.first)
+        let result = await MarkdownSelectionText.find(
+            "needle", in: document, collapsed: [heading.identity]
+        )
+        let matches = try XCTUnwrap(result)
+        XCTAssertEqual(matches.count, 3)
+        XCTAssertEqual((0..<matches.count).compactMap { matches.location(at: $0)?.sourceOffset }, [
+            original.range(of: "first needle").location + "first ".utf16.count,
+            original.range(of: "summary needle").location + "summary ".utf16.count,
+            original.range(of: "early needle").location + "early ".utf16.count,
+        ])
+        let expanded = await MarkdownSelectionText.find("needle", in: document, details: [detail: true])
+        XCTAssertEqual(expanded?.count, 5)
+    }
+
+    func testFindDenseIndexKeepsEveryOccurrenceAndMapsLastMatch() async throws {
+        let source = String(repeating: "needle ", count: 20_000)
+        let document = try await MarkdownDocument.parse(source)
+        let result = await MarkdownSelectionText.find("needle", in: document)
+        let matches = try XCTUnwrap(result)
+        XCTAssertEqual(matches.count, 20_000)
+        XCTAssertEqual(matches.sourceRanges(at: 19_999), [NSRange(location: 19_999 * 7, length: 6)])
+        XCTAssertLessThan(matches.matches.storageBytes, 50_000)
+    }
+
     func testPartialSelectionInHTMLUsesOriginalTextNodeAndEntityRanges() async throws {
         let source = [
             "---", "name: 中文 🧪", "---", "",

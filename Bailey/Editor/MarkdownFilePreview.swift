@@ -6,6 +6,8 @@ struct MarkdownFilePreview: View {
     let assetRefresh: UInt
     let onOpenLink: (URL) async -> Bool
     var onLocateSource: (Int) -> Void = { _ in }
+    var canFocus: () -> Bool = { true }
+    var onFocused: () -> Void = {}
 
     @State private var consumer = UUID()
 
@@ -74,7 +76,12 @@ struct MarkdownFilePreview: View {
                     navigation: parsed.request == request
                         ? Binding(get: { file.currentMarkdownSnapshot === parsed ? file.pendingMarkdownFragment : nil },
                                   set: { if file.currentMarkdownSnapshot === parsed { file.pendingMarkdownFragment = $0 } })
-                        : .constant(nil)
+                        : .constant(nil),
+                    onFindMounted: { find, mounted in
+                        if mounted { file.markdownFind = find }
+                        else if file.markdownFind === find { file.markdownFind = nil }
+                    },
+                    canFocus: canFocus, onFocused: onFocused
                 )
                 .id("\(target)-\(directory ?? "")")
             } else if file.markdownFailed {

@@ -61,7 +61,7 @@ struct MarkdownFormulaView: View {
     var body: some View {
         Group {
             if cannotTypeset {
-                MarkdownNativeText.make([.text(display ? "$$\n\(latex)\n$$" : "$\(latex)$", source: source)])
+                MarkdownFindFallbackText(text: display ? "$$\n\(latex)\n$$" : "$\(latex)$", source: source)
                     .font(.system(size: (fontSize ?? (display ? 18 : 16)) * fontScale, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .pointerStyle(.horizontalText)

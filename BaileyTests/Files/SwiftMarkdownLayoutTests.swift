@@ -25,6 +25,103 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
             + "bridges=\(bridgeCount(host))"
     }
 
+    func testFindMenuTargetsMountedMarkdownAndNavigatesWithoutEditing() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Markdown-Find-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("find.md")
+        let needle = "Visible & 中文 🧪"
+        let filler = (0..<80).map { "Ordinary paragraph \($0)" }.joined(separator: "\n\n")
+        let source = "# Before\n\n**Visible** &amp; 中文 🧪\n\n" + filler + "\n\nVisible &amp; 中文 🧪\n\n[link](invisible-target)"
+        try Data(source.utf8).write(to: path)
+        let application = WorkspaceApplication()
+        let manager = application.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([root])
+        manager.openFile(path.path)
+        let project = try XCTUnwrap(manager.selectedProject)
+        let tab = try XCTUnwrap(project.selectedTab)
+        guard case .file(let file) = tab.content else { return XCTFail("Expected Markdown file") }
+        try await file.waitForText()
+        XCTAssertTrue(manager.canFind)
+        project.setFilePreviewMode(.preview, for: tab)
+        XCTAssertFalse(manager.canFind)
+        manager.showFind()
+        XCTAssertFalse(file.textFind.isPresented)
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 500, height: 320),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: AnyView(FileViewerView(file: file, canFocus: { false }, resourceDirectory: root.path)))
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderBack(nil)
+        func wait(_ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !condition() {
+                if ContinuousClock.now >= deadline { XCTFail("Timed out waiting for reader find"); throw CancellationError() }
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        func scrollViews(_ view: NSView) -> [NSScrollView] {
+            (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews)
+        }
+        try await wait { manager.canFind && file.markdownFind?.window === window }
+        let find = try XCTUnwrap(file.markdownFind)
+        let scroll = try XCTUnwrap(scrollViews(host).first)
+        manager.showFind()
+        XCTAssertTrue(find.isPresented)
+        XCTAssertFalse(file.textFind.isPresented)
+        find.query = needle
+        func request(_ find: MarkdownReaderFind) -> MarkdownReaderFind.Request {
+            .init(revision: file.currentMarkdownSnapshot?.request ?? "", query: find.query,
+                  presented: find.isPresented, expanded: file.markdownDetailsState.expanded,
+                  collapsed: file.markdownCollapsedHeadings)
+        }
+        try await wait { find.result(for: request(find))?.count == 2 }
+        let firstOffset = (source as NSString).range(of: "Visible").location
+        XCTAssertEqual(find.result(for: request(find))?.location(at: 0)?.sourceOffset, firstOffset)
+        find.navigate(forward: true, request: request(find))
+        try await wait { find.current == 1 && scroll.contentView.bounds.minY > 500 }
+        find.navigate(forward: true, request: request(find))
+        try await wait { find.current == 0 && scroll.contentView.bounds.minY < 100 }
+        find.navigate(forward: false, request: request(find))
+        try await wait { find.current == 1 && scroll.contentView.bounds.minY > 500 }
+        find.query = "invisible-target"
+        try await wait { find.result(for: request(find))?.count == 0 }
+        find.query = ""
+        XCTAssertNil(find.result(for: request(find)))
+        find.dismiss()
+        XCTAssertFalse(find.isPresented)
+        XCTAssertFalse(file.isDirty)
+        XCTAssertEqual(try Data(contentsOf: path), Data(source.utf8))
+        project.setFilePreviewMode(.sideBySide, for: tab)
+        host.rootView = AnyView(HStack(spacing: 0) {
+            FileViewerView(file: file, canFocus: { false }, resourceDirectory: root.path)
+            FileViewerView(file: file, canFocus: { false }, resourceDirectory: root.path, rendersOnlyPreview: true)
+        })
+        try await wait { file.textView?.window === window && file.markdownFind?.window === window }
+        let companion = try XCTUnwrap(file.markdownFind)
+        project.selectPanel(.tab(tab.id))
+        manager.showFind()
+        try await wait { file.textFind.isPresented }
+        XCTAssertFalse(companion.isPresented)
+        project.selectPanel(.filePreview(tab.id))
+        XCTAssertTrue(manager.canFind)
+        manager.showFind()
+        XCTAssertTrue(companion.isPresented)
+        companion.query = needle
+        try await wait { companion.result(for: request(companion))?.count == 2 }
+        XCTAssertNotEqual(file.textFind.query, companion.query)
+        XCTAssertFalse(file.isDirty)
+        XCTAssertEqual(try Data(contentsOf: path), Data(source.utf8))
+        project.close(tab)
+        host.rootView = AnyView(EmptyView())
+        try await wait { file.markdownFind == nil }
+        XCTAssertFalse(companion.isPresented)
+    }
+
     func testCodeBlockLayoutDoesNotDrawItsTerminatingLineEndingAsAnExtraRow() async throws {
         let code = "make build\nmake test\nmake run"
         let cases: [(markdown: String, visible: String)] = [
