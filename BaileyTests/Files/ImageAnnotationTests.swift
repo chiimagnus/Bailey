@@ -1378,7 +1378,9 @@ final class ImageAnnotationTests: XCTestCase {
         let csv = root.appending(path: "table.csv")
         let html = root.appending(path: "page.html")
         let txt = root.appending(path: "plain.txt")
-        let textInputs = [(csv, "Name,Value\r\nA,old\r\n"), (html, "<h1>old</h1>\n"), (txt, "old\n")]
+        let markdown = root.appending(path: "document.md")
+        let textInputs = [(csv, "Name,Value\r\nA,old\r\n"), (html, "<h1>old</h1>\n"),
+                          (txt, "old\n"), (markdown, "# old\r\n\r\n**old**\n")]
         var tabs: [(FileTab, URL, Data, String)] = []
         defer { for (file, _, _, _) in tabs { file.retireContent() } }
         for (url, originalText) in textInputs {
