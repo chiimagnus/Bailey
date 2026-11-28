@@ -15,6 +15,11 @@ extern "C" {
 
 #define MAX_LINK_LABEL_LENGTH 1000
 
+typedef struct {
+  int offset;
+  int virtual_spaces;
+} cmark_inline_source_line;
+
 struct cmark_parser {
   struct cmark_mem *mem;
   /* A hashtable of urls in the current document for cross-references */
@@ -25,9 +30,9 @@ struct cmark_parser {
   struct cmark_node *current;
   /* See the documentation for cmark_parser_get_line_number() in cmark.h */
   int line_number;
-  // Original byte columns of inline-bearing physical lines, before prefixes
-  // and reference definitions are removed from their paragraph buffers.
-  int *inline_columns;
+  // Physical byte offsets and expanded partial tabs of inline-bearing lines,
+  // before prefixes and reference definitions are removed from their buffers.
+  cmark_inline_source_line *inline_columns;
   size_t inline_columns_capacity;
   /* See the documentation for cmark_parser_get_offset() in cmark.h */
   bufsize_t offset;
@@ -77,8 +82,8 @@ cmark_node *cmark_parser_finish_with_references(cmark_parser *parser,
 static inline int cmark_parser_inline_column(const cmark_parser *parser,
                                              int line, int fallback) {
   if (parser && line > 0 && (size_t)line < parser->inline_columns_capacity &&
-      parser->inline_columns[line] != INT_MIN)
-    return parser->inline_columns[line];
+      parser->inline_columns[line].offset != INT_MIN)
+    return parser->inline_columns[line].offset - parser->inline_columns[line].virtual_spaces;
   return fallback;
 }
 

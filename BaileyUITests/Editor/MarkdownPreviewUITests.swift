@@ -1271,7 +1271,13 @@ final class MarkdownPreviewUITests: XCTestCase {
 
     func testSVGUsesIntrinsicPointSizeWithoutLosingRetinaPixels() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
-        let document = try fixture.file("Retina.md", text: "# Retina\n\n![Red SVG](red.svg)\n")
+        let document = try fixture.file("Retina.md", text: """
+            # Retina
+
+            ![Red SVG](red.svg)
+
+            Before <svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><title>Inline *literal*</title><rect width="40" height="20" fill="#ff0000"/></svg> after.
+            """)
         _ = try fixture.file("red.svg", text: """
             <svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
               <rect width="40" height="20" fill="#ff0000"/>
@@ -1287,15 +1293,16 @@ final class MarkdownPreviewUITests: XCTestCase {
         XCTAssertTrue(app.windows.firstMatch.textViews.firstMatch.waitForExistence(timeout: 10))
         app.typeKey("v", modifierFlags: [.command, .shift])
         let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
-        let picture = preview.buttons["Red SVG"]
-        XCTAssertTrue(picture.waitForExistence(timeout: 10), preview.debugDescription)
-        let tiff = try XCTUnwrap(picture.screenshot().image.tiffRepresentation)
-        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: tiff))
-        XCTAssertEqual(picture.frame.width, 40, accuracy: 2,
-                       "Retina SVG rasterization must not double the declared CSS display width")
-        XCTAssertEqual(CGFloat(bitmap.pixelsWide) / picture.frame.width,
-                       try XCTUnwrap(NSScreen.main).backingScaleFactor, accuracy: 0.2,
-                       "The SVG must render at the actual display backing scale without blurring")
+        for title in ["Red SVG", "Inline *literal*"] {
+            let picture = preview.buttons[title]
+            XCTAssertTrue(picture.waitForExistence(timeout: 10), preview.debugDescription)
+            let tiff = try XCTUnwrap(picture.screenshot().image.tiffRepresentation)
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: tiff))
+            XCTAssertEqual(picture.frame.width, 40, accuracy: 2,
+                           "Retina SVG rasterization must not double the declared display width")
+            XCTAssertEqual(CGFloat(bitmap.pixelsWide) / picture.frame.width,
+                           try XCTUnwrap(NSScreen.main).backingScaleFactor, accuracy: 0.2)
+        }
     }
 
     func testAnimatedGIFChangesVisibleFramesAndSourceBytesStayUntouched() throws {

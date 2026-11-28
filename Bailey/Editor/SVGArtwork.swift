@@ -143,6 +143,14 @@ nonisolated enum SVGArtwork {
         _ = try documentRoot(data)
     }
 
+    static func title(_ data: Data) throws -> String? {
+        let root = try documentRoot(data)
+        let title = root.children?.compactMap { $0 as? XMLElement }
+            .first { $0.localName == "title" }?.stringValue
+        guard let title, !title.isEmpty else { return nil }
+        return title
+    }
+
     private static func documentRoot(_ data: Data) throws -> XMLElement {
         try Task.checkCancellation()
         guard data.count <= byteLimit else { throw WorkspaceError.tooLarge }

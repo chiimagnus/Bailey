@@ -90,12 +90,33 @@ nonisolated struct MarkdownFootnotes {
         let excluded: [Range<Int>]
     }
 
+    struct Parsed {
+        let document: Markdown.Document
+        let inlineSourceLines: [cmark_inline_source_line]
+
+        init(_ text: String, referencesFrom referenceParser: UnsafeMutablePointer<cmark_parser>? = nil) {
+            var lines: [cmark_inline_source_line] = []
+            // Only a literal SVG island requires the raw inline source map.
+            let capture: (([cmark_inline_source_line]) -> Void)? =
+                text.localizedCaseInsensitiveContains("<svg") ? { lines = $0 } : nil
+            if let referenceParser {
+                document = Markdown.Document(parsing: text, referencesFrom: referenceParser,
+                                             options: [.disableSmartOpts], onInlineSourceLines: capture)
+            } else {
+                document = Markdown.Document(parsing: text, options: [.disableSmartOpts],
+                                             onInlineSourceLines: capture)
+            }
+            inlineSourceLines = lines
+        }
+    }
+
     struct Projection {
         let rewrite: MarkdownSourceRewrite
         let startByte: Int
         let excluded: [Range<Int>]
         let protected: MarkdownProse.Protected
-        let document: Markdown.Document
+        let parsed: Parsed
+        var document: Markdown.Document { parsed.document }
 
         func originalBytes(for range: Range<Int>) -> Range<Int>? {
             rewrite.originalBytes(for: range).map {
@@ -103,35 +124,28 @@ nonisolated struct MarkdownFootnotes {
             }
         }
 
-        init(rewrite: MarkdownSourceRewrite, startByte: Int, ast: Markdown.Document? = nil,
+        init(rewrite: MarkdownSourceRewrite, startByte: Int, ast: Parsed? = nil,
              names: Set<MarkdownFootnoteName>, excluded: [Range<Int>] = [],
              referencesFrom referenceParser: UnsafeMutablePointer<cmark_parser>? = nil) {
             self.rewrite = rewrite
             self.startByte = startByte
             self.excluded = excluded
             let input = rewrite.source
-            func parse(_ text: String) -> Markdown.Document {
-                if let referenceParser {
-                    return Markdown.Document(parsing: text, referencesFrom: referenceParser,
-                                             options: [.disableSmartOpts])
-                }
-                return Markdown.Document(parsing: text, options: [.disableSmartOpts])
-            }
             let referenceMap = referenceParser?.pointee.refmap
             let initialExpansion = referenceMap?.pointee.ref_size
-            let ast = ast ?? parse(input)
+            let ast = ast ?? Parsed(input, referencesFrom: referenceParser)
             let references = names.isEmpty ? [] : MarkdownFootnotes.references(
-                in: input, ast: ast, coordinates: MarkdownOriginalCoordinates(body: input, headerUTF16: 0),
+                in: input, ast: ast.document, coordinates: MarkdownOriginalCoordinates(body: input, headerUTF16: 0),
                 names: names
             )
-            protected = MarkdownProse.protect(input, ast: ast, footnotes: references)
+            protected = MarkdownProse.protect(input, ast: ast.document, footnotes: references)
             if protected.tokens.isEmpty {
-                document = ast
+                parsed = ast
             } else {
                 // Only the final projection spends the document-wide native
                 // expansion budget; a semantic protection pass is not new text.
                 if let initialExpansion { referenceMap?.pointee.ref_size = initialExpansion }
-                document = parse(protected.source)
+                parsed = Parsed(protected.source, referencesFrom: referenceParser)
             }
         }
     }
@@ -143,7 +157,7 @@ nonisolated struct MarkdownFootnotes {
     private(set) var referenceCounts: [MarkdownFootnoteName: Int] = [:]
     let body: Projection
 
-    init(source original: String, document: Markdown.Document) {
+    init(source original: String, document: Parsed) {
         guard original.contains("[^"), original.contains("]:"),
               let parser = cmark_parser_new(CMARK_OPT_FOOTNOTES | CMARK_OPT_TABLE_SPANS) else {
             notes = [:]

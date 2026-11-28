@@ -1,5 +1,6 @@
 import Foundation
 import Markdown
+import cmark_gfm
 import SwiftSoup
 import Yams
 
@@ -308,7 +309,7 @@ nonisolated struct MarkdownDocument: Sendable {
         let coordinates = MarkdownOriginalCoordinates(
             body: original, headerUTF16: source[..<header.body.startIndex].utf16.count
         )
-        let initialDocument = Markdown.Document(parsing: original, options: [.disableSmartOpts])
+        let initialDocument = MarkdownFootnotes.Parsed(original)
         let footnotes = MarkdownFootnotes(source: original, document: initialDocument)
         func ownedRanges(_ bytes: Range<Int>, excluding holes: [Range<Int>]) -> [NSRange] {
             var low = 0
@@ -349,6 +350,14 @@ nonisolated struct MarkdownDocument: Sendable {
             }
             func originalRange(_ range: Markdown.SourceRange) -> NSRange? {
                 renderedCoordinates.bytes(range).flatMap(originalByteRange)
+            }
+            func literalSource(_ range: Markdown.SourceRange) -> (String, NSRange)? {
+                guard let original = originalRange(range) else { return nil }
+                let literal = renderedCoordinates.inlineLiteral(
+                    range, lines: input.parsed.inlineSourceLines,
+                    remap: originalByteRange, originalSource: originalSource
+                )
+                return literal.map { ($0, original) }
             }
             func originalLine(_ range: Markdown.SourceRange?) -> Int {
                 let line = range.flatMap(originalRange).map { coordinates.line(atUTF16Offset: $0.location) }
@@ -494,6 +503,7 @@ nonisolated struct MarkdownDocument: Sendable {
                 func projectOne(_ node: any Markdown.Markup) -> MarkdownNativeBlock? {
                     project(node, math: math, projectText: projectText, projectCode: projectCode,
                             markupRange: { $0.range.flatMap(originalRange) }, originalSource: originalSource,
+                            literalSource: literalSource,
                             projectBlockCode: projectBlockCode, markupLine: { originalLine($0.range) },
                             projectChildren: { projectSiblings($0).map(\.content) },
                             allowsAlert: allowsAlert)
@@ -599,6 +609,7 @@ nonisolated struct MarkdownDocument: Sendable {
     private typealias TextProjection = (Markdown.Text) -> [MarkdownInline]
     private typealias CodeProjection = (Markdown.InlineCode) -> [MarkdownInline]
     private typealias MarkupRangeProjection = (any Markdown.Markup) -> NSRange?
+    private typealias LiteralProjection = (Markdown.SourceRange) -> (String, NSRange)?
     private typealias BlockCodeProjection = (Markdown.CodeBlock) -> MarkdownNativeBlock
 
     private static func project(_ node: any Markdown.Markup,
@@ -607,6 +618,7 @@ nonisolated struct MarkdownDocument: Sendable {
                                 projectCode: CodeProjection,
                                 markupRange: MarkupRangeProjection,
                                 originalSource: NSString,
+                                literalSource: @escaping LiteralProjection,
                                 projectBlockCode: BlockCodeProjection,
                                 markupLine: (any Markdown.Markup) -> Int,
                                 projectChildren: (Markdown.MarkupChildren) -> [MarkdownNativeBlock],
@@ -614,14 +626,14 @@ nonisolated struct MarkdownDocument: Sendable {
         if let heading = node as? Markdown.Heading {
             return .heading(heading.level, projectInline(
                 heading.children, projectText: projectText, projectCode: projectCode,
-                markupRange: markupRange, originalSource: originalSource
+                markupRange: markupRange, originalSource: originalSource, literalSource: literalSource
             ), source: markupRange(heading))
         }
         if let paragraph = node as? Markdown.Paragraph {
             if let latex = math.display(paragraph) { return .mathBlock(latex) }
             let inline = projectInline(
                 paragraph.children, projectText: projectText, projectCode: projectCode,
-                markupRange: markupRange, originalSource: originalSource
+                markupRange: markupRange, originalSource: originalSource, literalSource: literalSource
             )
             if inline.count == 1, case let .math(latex, display: true, source: _) = inline[0] {
                 return .mathBlock(latex)
@@ -667,7 +679,7 @@ nonisolated struct MarkdownDocument: Sendable {
                 }
                 return projectInline(cell.children, projectText: projectText,
                                      projectCode: projectCode, markupRange: markupRange,
-                                     originalSource: originalSource)
+                                     originalSource: originalSource, literalSource: literalSource)
             }
             let head = table.head.children.compactMap { $0 as? Markdown.Table.Cell }.map(projectCell)
             var rows: [[[MarkdownInline]]] = []
@@ -733,7 +745,7 @@ nonisolated struct MarkdownDocument: Sendable {
                                       projectText: TextProjection,
                                       projectCode: CodeProjection,
                                       markupRange: MarkupRangeProjection,
-                                      originalSource: NSString) -> [MarkdownInline] {
+                                      originalSource: NSString, literalSource: @escaping LiteralProjection) -> [MarkdownInline] {
         func projectNode(_ node: any Markdown.Markup) -> [MarkdownInline] {
             if let text = node as? Markdown.Text {
                 return projectText(text)
@@ -741,21 +753,21 @@ nonisolated struct MarkdownDocument: Sendable {
             if let code = node as? Markdown.InlineCode { return projectCode(code) }
             if let emphasized = node as? Markdown.Emphasis {
                 return [.emphasis(projectInline(emphasized.children, projectText: projectText,
-                                                projectCode: projectCode, markupRange: markupRange, originalSource: originalSource))]
+                                                projectCode: projectCode, markupRange: markupRange, originalSource: originalSource, literalSource: literalSource))]
             }
             if let strong = node as? Markdown.Strong {
                 return [.strong(projectInline(strong.children, projectText: projectText,
-                                              projectCode: projectCode, markupRange: markupRange, originalSource: originalSource))]
+                                              projectCode: projectCode, markupRange: markupRange, originalSource: originalSource, literalSource: literalSource))]
             }
             if let strike = node as? Markdown.Strikethrough {
                 return [.strike(projectInline(strike.children, projectText: projectText,
-                                              projectCode: projectCode, markupRange: markupRange, originalSource: originalSource))]
+                                              projectCode: projectCode, markupRange: markupRange, originalSource: originalSource, literalSource: literalSource))]
             }
             if let link = node as? Markdown.Link {
                 let range = markupRange(link)
                 let children = projectInline(link.children, projectText: projectText,
                                              projectCode: projectCode, markupRange: markupRange,
-                                             originalSource: originalSource)
+                                             originalSource: originalSource, literalSource: literalSource)
                 guard let destination = link.destination, let url = URL(string: destination),
                       MarkdownInline.isNavigable(url) else { return children }
                 return [.link(destination, children, source: range)]
@@ -763,7 +775,7 @@ nonisolated struct MarkdownDocument: Sendable {
             if let image = node as? Markdown.Image {
                 let alt = inlinePlainText(projectInline(image.children, projectText: projectText,
                                                         projectCode: projectCode, markupRange: markupRange,
-                                                        originalSource: originalSource))
+                                                        originalSource: originalSource, literalSource: literalSource))
                 return [.image(image.source ?? "", alt, source: markupRange(image))]
             }
             if node is Markdown.LineBreak { return [.lineBreak] }
@@ -780,6 +792,8 @@ nonisolated struct MarkdownDocument: Sendable {
         var byteOffset = 0
         var opaque: [Int: [MarkdownInline]] = [:]
         var tagRanges: [Int: NSRange] = [:]
+        var tagStarts: [Int: Markdown.SourceLocation] = [:]
+        var tagEnds: [Int: Markdown.SourceLocation] = [:]
         func appendOpaque(_ values: [MarkdownInline]) {
             guard !values.isEmpty else { return }
             opaque[byteOffset] = values
@@ -793,9 +807,12 @@ nonisolated struct MarkdownDocument: Sendable {
                     appendOpaque(result)
                 }
                 let raw = html.rawHTML
-                tagRanges[byteOffset] = markupRange(html)
+                let range = markupRange(html)
+                tagRanges[byteOffset] = range
+                tagStarts[byteOffset] = html.range?.lowerBound
                 fragment?.append(raw)
                 byteOffset += raw.utf8.count
+                tagEnds[byteOffset] = html.range?.upperBound
                 if !raw.hasPrefix("<!--") {
                     result.append(.text(raw, source: markupRange(html)))
                 }
@@ -806,7 +823,12 @@ nonisolated struct MarkdownDocument: Sendable {
             }
         }
         guard let fragment else { return result }
-        return MarkdownHTML.parseInline(fragment, opaque: opaque, tagRanges: tagRanges) ?? result
+        return MarkdownHTML.parseInline(fragment, opaque: opaque, tagRanges: tagRanges,
+                                        mapLiteralElement: { bytes in
+            guard let start = tagStarts[bytes.lowerBound], let end = tagEnds[bytes.upperBound],
+                  start < end else { return nil }
+            return literalSource(start..<end)
+        }) ?? result
     }
 
     private static func inlinePlainText(_ inline: [MarkdownInline], includeMedia: Bool = true) -> String {
@@ -1120,6 +1142,48 @@ nonisolated struct MarkdownOriginalCoordinates {
               let upper = byteOffset(source.upperBound),
               upper >= lower else { return nil }
         return lower..<upper
+    }
+
+    /// Extract the logical inline input, before Markdown formatting or entity
+    /// interpretation, using the native block parser's actual consumed prefix.
+    /// The remap restores original text through prose and footnote rewrites.
+    fileprivate func inlineLiteral(_ source: Markdown.SourceRange,
+                                   lines: [cmark_inline_source_line],
+                                   remap: (Range<Int>) -> NSRange?,
+                                   originalSource: NSString) -> String? {
+        let first = source.lowerBound.line
+        let last = source.upperBound.line
+        guard first > 0, last >= first, last <= lineStarts.count else { return nil }
+        if first == last { return bytes(source).flatMap(remap).map { originalSource.substring(with: $0) } }
+        var literal = ""
+        for line in first...last {
+            let lower: Markdown.SourceLocation
+            if line == first {
+                lower = source.lowerBound
+            } else {
+                guard lines.indices.contains(line), lines[line].offset >= 0,
+                      lines[line].virtual_spaces >= 0 else { return nil }
+                literal += "\n" + String(repeating: " ", count: Int(lines[line].virtual_spaces))
+                lower = .init(line: line, column: Int(lines[line].offset) + 1, source: nil)
+            }
+            let upper: Markdown.SourceLocation
+            if line == last {
+                upper = source.upperBound
+            } else {
+                let start = lineStarts[line - 1]
+                var end = lineStarts[line]
+                let raw = body.utf8
+                while end > start {
+                    let previous = raw.index(before: end)
+                    guard raw[previous] == 10 || raw[previous] == 13 else { break }
+                    end = previous
+                }
+                upper = .init(line: line, column: raw.distance(from: start, to: end) + 1, source: nil)
+            }
+            guard lower <= upper, let original = bytes(lower..<upper).flatMap(remap) else { return nil }
+            literal += originalSource.substring(with: original)
+        }
+        return literal
     }
 
     fileprivate func htmlByteMapping(_ html: String, at source: Markdown.SourceRange) -> MarkdownHTMLByteMapping? {

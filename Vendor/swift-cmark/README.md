@@ -7,6 +7,6 @@
 `test/autolink-spec.txt` 保留锁定版本的 11 个 GFM 扩展自动链接规范样例（CC-BY-SA 4.0），回归不依赖旧 SwiftPM checkout。
 反斜杠硬换行遵循上游
 [f1e8a5a2](https://github.com/swiftlang/swift-cmark/commit/f1e8a5a2d917d134ce93a0e1e503ef91a8ec6471)
-的源坐标修正；与普通换行共用坐标推进。独立完成块树及引用表的入口供 Swift Markdown 同步借用全文引用上下文。
+的源坐标修正；与普通换行共用坐标推进。独立完成块树及引用表的入口供 Swift Markdown 同步借用全文引用上下文；原生行映射同时保留物理前缀与部分制表符展开，供字面 XML 提取。
 依赖升级时核对上游是否已包含这些修复。
 维护及回归入口见 [依赖说明](../../docs/dependencies.md#markdown-原生预览)。

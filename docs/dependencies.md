@@ -25,7 +25,7 @@ Swift 源码及 `GhosttyKit.xcframework` 的校验和由上游包清单管理。
 [本地 swift-markdown](../Vendor/swift-markdown/README.md) 保留 Apple 的固定 AST 实现，仅负责解析 Markdown；
 阅读 UI 由 Bailey 自己的 SwiftUI 组件渲染，不使用 Textual、MarkdownView 或 WebKit。
 [本地 swift-cmark](../Vendor/swift-cmark/README.md) 以同一包身份提供锁定解析库，
-修正容器缩进、隐藏引用定义及跨行行内语法的原文字节位置，不在 Swift 层猜测列偏移。
+修正容器缩进、隐藏引用定义及跨行行内语法的原文字节位置；行内 SVG 按需读取同一次解析的物理行前缀及展开制表符，不在 Swift 层猜测列偏移。
 脚注直接读取同一解析器完成的块树，并在原生全文引用表及展开预算下按引用顺序投影正文和各定义。
 升级时核对上游修复、`parser.h`／`node.h`／`references.h` 契约，并复验源定位、脚注、选择及 Debug／Release 构建。
 代码围栏复用现有 Tree-sitter 高亮；公式使用公开的 SwiftUIMath Canvas 排版 API，不使用私有 SPI。

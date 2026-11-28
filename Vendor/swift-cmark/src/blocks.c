@@ -232,7 +232,7 @@ static inline bool contains_inlines(cmark_node *node) {
           node->type == CMARK_NODE_HEADING);
 }
 
-static void record_inline_column(cmark_parser *parser, int column) {
+static void record_inline_column(cmark_parser *parser, int offset, int virtual_spaces) {
   size_t line = (size_t)parser->line_number;
   if (line >= parser->inline_columns_capacity) {
     size_t old = parser->inline_columns_capacity;
@@ -240,12 +240,12 @@ static void record_inline_column(cmark_parser *parser, int column) {
     if (capacity <= line)
       capacity = line + 1;
     parser->inline_columns = parser->mem->realloc(parser->inline_columns,
-                                                  capacity * sizeof(int));
+                                                  capacity * sizeof(cmark_inline_source_line));
     for (size_t i = old; i < capacity; ++i)
-      parser->inline_columns[i] = INT_MIN;
+      parser->inline_columns[i] = (cmark_inline_source_line){INT_MIN, 0};
     parser->inline_columns_capacity = capacity;
   }
-  parser->inline_columns[line] = column;
+  parser->inline_columns[line] = (cmark_inline_source_line){offset, virtual_spaces};
 }
 
 static void add_line(cmark_node *node, cmark_chunk *ch, cmark_parser *parser) {
@@ -262,7 +262,7 @@ static void add_line(cmark_node *node, cmark_chunk *ch, cmark_parser *parser) {
   }
   if ((parser->options & CMARK_OPT_SOURCEPOS) &&
       (S_type(node) == CMARK_NODE_PARAGRAPH || S_type(node) == CMARK_NODE_HEADING))
-    record_inline_column(parser, parser->offset - chars_to_tab);
+    record_inline_column(parser, parser->offset, chars_to_tab);
   cmark_strbuf_put(&node->content, ch->data + parser->offset,
                    ch->len - parser->offset);
   // A block that closes immediately after consuming this line (such as
@@ -706,6 +706,9 @@ static int lists_match(cmark_list *list_data, cmark_list *item_data) {
 }
 
 void cmark_parser_finish_blocks(cmark_parser *parser) {
+  // A client may inspect the finalized block source map before inline parsing.
+  if (!(parser->root->flags & CMARK_NODE__OPEN))
+    return;
   if (parser->linebuf.size) {
     S_process_line(parser, parser->linebuf.ptr, parser->linebuf.size,
                    (parser->options & CMARK_OPT_PRESERVE_WHITESPACE) == 0);

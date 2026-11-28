@@ -609,7 +609,8 @@ struct MarkupParser {
      }
 
     static func parseString(_ string: String, source: URL?, options: ParseOptions,
-                            referencesFrom referenceParser: UnsafeMutablePointer<cmark_parser>? = nil) -> Document {
+                            referencesFrom referenceParser: UnsafeMutablePointer<cmark_parser>? = nil,
+                            onInlineSourceLines: (([cmark_inline_source_line]) -> Void)? = nil) -> Document {
         cmark_gfm_core_extensions_ensure_registered()
 
         var cmarkOptions = CMARK_OPT_TABLE_SPANS
@@ -626,6 +627,13 @@ struct MarkupParser {
         cmark_parser_attach_syntax_extension(parser, cmark_find_syntax_extension("strikethrough"))
         cmark_parser_attach_syntax_extension(parser, cmark_find_syntax_extension("tasklist"))
         cmark_parser_feed(parser, string, string.utf8.count)
+        if let onInlineSourceLines {
+            cmark_parser_finish_blocks(parser)
+            let lines = UnsafeBufferPointer(start: parser!.pointee.inline_columns,
+                                            count: min(parser!.pointee.inline_columns_capacity,
+                                                       Int(parser!.pointee.line_number) + 1))
+            onInlineSourceLines(Array(lines))
+        }
         let rawDocument = cmark_parser_finish_with_references(parser, referenceParser)
         let initialState = MarkupConverterState(source: source, iterator: cmark_iter_new(rawDocument), event: CMARK_EVENT_NONE, node: nil, options: options, headerSeen: false, pendingTableBody: nil).next()
         precondition(initialState.event == CMARK_EVENT_ENTER)

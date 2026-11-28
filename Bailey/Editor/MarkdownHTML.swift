@@ -131,7 +131,8 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
     }
 
     static func parseInline(_ source: String, opaque: [Int: [MarkdownInline]],
-                            tagRanges: [Int: NSRange]) -> [MarkdownInline]? {
+                            tagRanges: [Int: NSRange],
+                            mapLiteralElement: @escaping (Range<Int>) -> (String, NSRange)?) -> [MarkdownInline]? {
         guard let projection = parse(source, mapText: { text, bytes in
             guard !text.isEmpty else { return [] }
             guard let bytes, bytes.count == text.utf8.count,
@@ -142,7 +143,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
                 inline.append(contentsOf: values)
             }
             return [.inline(inline)]
-        }, mapElement: { tagRanges[$0.lowerBound] }) else { return nil }
+        }, mapElement: { tagRanges[$0.lowerBound] }, mapLiteralElement: mapLiteralElement) else { return nil }
         return nativeInline(projection.nodes) ?? [.html(projection.nodes)]
     }
 
@@ -224,6 +225,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
 
     static func parse(_ source: String, mapText: ((String, Range<Int>?) throws -> [Self])? = nil,
                       mapElement: ((Range<Int>) -> NSRange?)? = nil,
+                      mapLiteralElement: ((Range<Int>) -> (String, NSRange)?)? = nil,
                       opaqueBlocks: [Int: [Self]] = [:]) -> Projection? {
         guard source.utf8.count <= byteLimit else { return nil }
         do {
@@ -235,7 +237,8 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             } && containerRanges(in: body).contains { $0.end == nil }
             var remaining = opaqueBlocks
             let nodes = try body.getChildNodes().flatMap {
-                try render($0, depth: 0, original: source.utf8, mapText: mapText, mapElement: mapElement, opaqueBlocks: &remaining)
+                try render($0, depth: 0, original: source.utf8, mapText: mapText, mapElement: mapElement,
+                           mapLiteralElement: mapLiteralElement, opaqueBlocks: &remaining)
             }
             // A repaired DOM must not swallow an original Markdown child.
             guard remaining.isEmpty else { return nil }
@@ -248,6 +251,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
     private static func render(_ node: SwiftSoup.Node, depth: Int, original: String.UTF8View,
                                mapText: TextProjection?,
                                mapElement: ((Range<Int>) -> NSRange?)?,
+                               mapLiteralElement: ((Range<Int>) -> (String, NSRange)?)?,
                                opaqueBlocks: inout [Int: [Self]]) throws -> [Self] {
         if let text = node as? TextNode {
             if let mapText {
@@ -265,7 +269,8 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
         }
         guard depth < 32 else { throw WorkspaceError.tooLarge }
         func children(of container: Element) throws -> [Self] {
-            try container.getChildNodes().flatMap { try render($0, depth: depth + 1, original: original, mapText: mapText, mapElement: mapElement, opaqueBlocks: &opaqueBlocks) }
+            try container.getChildNodes().flatMap { try render($0, depth: depth + 1, original: original, mapText: mapText, mapElement: mapElement,
+                           mapLiteralElement: mapLiteralElement, opaqueBlocks: &opaqueBlocks) }
         }
         let tag = element.tagNameNormal()
         let source = elementBytes.flatMap { mapElement?($0) }
@@ -313,16 +318,23 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
                 source: image.originalSourceBytes().flatMap { mapElement?($0) }
             ))]
         case "svg":
-            let title = element.children().first { $0.tagNameNormal() == "title" }
-            let alt = try title?.text() ?? String(localized: "SVG image")
-            // HTML names are case-insensitive; SVG is XML. Only pass the
-            // complete original token range to the native SVG parser, never
-            // a repaired or case-normalized HTML serialization.
+            // SVG is a literal XML island. The inline HTML projection's
+            // opaque Markdown markers are not its text, title or geometry.
             guard let range = element.originalSourceBytes(requireComplete: true),
                   range.upperBound <= original.count else { throw ProjectionError.unsupportedMarkup }
-            let start = original.index(original.startIndex, offsetBy: range.lowerBound)
-            let end = original.index(start, offsetBy: range.count)
-            return [.svg(String(decoding: original[start..<end], as: UTF8.self), alt: alt, source: source)]
+            let xml: String
+            let sourceRange: NSRange?
+            if let mapLiteralElement {
+                guard let literal = mapLiteralElement(range) else { throw ProjectionError.unsupportedMarkup }
+                (xml, sourceRange) = literal
+            } else {
+                let start = original.index(original.startIndex, offsetBy: range.lowerBound)
+                let end = original.index(start, offsetBy: range.count)
+                xml = String(decoding: original[start..<end], as: UTF8.self)
+                sourceRange = mapElement?(range)
+            }
+            let alt = (try? SVGArtwork.title(Data(xml.utf8))) ?? String(localized: "SVG image")
+            return [.svg(xml, alt: alt, source: sourceRange)]
         case "table":
             let caption = try element.children().first { $0.tagNameNormal() == "caption" }
                 .map { try children(of: $0) } ?? []
@@ -385,7 +397,8 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             let summary = element.children().first { $0.tagNameNormal() == "summary" }
             let label = try summary.map { try children(of: $0) } ?? [.text(String(localized: "Details"))]
             let children = try element.getChildNodes().filter { $0 !== summary }
-                .flatMap { try render($0, depth: depth + 1, original: original, mapText: mapText, mapElement: mapElement, opaqueBlocks: &opaqueBlocks) }
+                .flatMap { try render($0, depth: depth + 1, original: original, mapText: mapText, mapElement: mapElement,
+                           mapLiteralElement: mapLiteralElement, opaqueBlocks: &opaqueBlocks) }
             let opening = element.originalOpeningTagBytes().flatMap { mapElement?($0) }
             return [.details(label, children, open: element.hasAttr("open"),
                              identity: opening.map(DetailIdentity.source) ?? .transient(UUID()))]

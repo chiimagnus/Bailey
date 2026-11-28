@@ -42,21 +42,26 @@ public extension Document {
     /// - parameter options: options for parsing Markdown text.
     /// - parameter source: an explicit source URL from which the input `string` came for marking source locations.
     ///   This need not be a file URL.
-    init(parsing string: String, source: URL? = nil, options: ParseOptions = []) {
+    /// - parameter onInlineSourceLines: optional physical source map of the standard CommonMark
+    ///   parser, indexed by 1-based line number, delivered before the parser is reset.
+    init(parsing string: String, source: URL? = nil, options: ParseOptions = [],
+         onInlineSourceLines: (([cmark_inline_source_line]) -> Void)? = nil) {
         if options.contains(.parseBlockDirectives) {
             self = BlockDirectiveParser.parse(string, source: source,
                                               options: options)
         } else {
-            self = MarkupParser.parseString(string, source: source, options: options)
+            self = MarkupParser.parseString(string, source: source, options: options,
+                                            onInlineSourceLines: onInlineSourceLines)
         }
     }
 
     /// Parse a slice using the original document's finalized reference table.
     /// The reference parser is borrowed only during this synchronous call.
     init(parsing string: String, referencesFrom parser: UnsafeMutablePointer<cmark_parser>,
-         source: URL? = nil, options: ParseOptions = []) {
+         source: URL? = nil, options: ParseOptions = [],
+         onInlineSourceLines: (([cmark_inline_source_line]) -> Void)? = nil) {
         self = MarkupParser.parseString(string, source: source, options: options,
-                                        referencesFrom: parser)
+                                        referencesFrom: parser, onInlineSourceLines: onInlineSourceLines)
     }
 
     /// Parse a file's contents into a `Document`.

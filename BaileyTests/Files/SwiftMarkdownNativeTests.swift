@@ -1350,6 +1350,101 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
     }
 
+    func testInlineSVGPreservesLiteralXMLAndCompleteSourceRange() async throws {
+        let svg = #"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="24" viewBox="0 0 80 24"><title>图 *A* &amp; B</title><rect width="80" height="24" fill="white"/><text x="2" y="16" fill="black">a_b * x &lt; y</text></svg>"#
+        // A line beginning with <title> starts a CommonMark HTML block.
+        // Keep the inline island inside a real paragraph across physical lines.
+        let multiline = svg.replacingOccurrences(of: "x &lt;", with: "x\n&lt;")
+        let nestedMultiline = svg.replacingOccurrences(of: "*A*", with: "*A\nB*")
+        for xml in [svg, multiline, nestedMultiline] {
+            for ending in ["\n", "\r\n", "\r"] {
+                for (prefix, continuation) in [("", ""), ("> ", "> "), ("- ", "  ")] {
+                    let lines = ("前 **before** " + xml + " **after** 后").components(separatedBy: "\n")
+                    let source = lines.enumerated().map {
+                        ($0.offset == 0 ? prefix : continuation) + $0.element
+                    }.joined(separator: ending)
+                    let document = try await MarkdownDocument.parse(source)
+                    let content = try XCTUnwrap(document.blocks.first?.content)
+                    let paragraph: MarkdownNativeBlock
+                    switch content {
+                    case .quote(let children): paragraph = try XCTUnwrap(children.first)
+                    case .list(_, _, let items): paragraph = try XCTUnwrap(items.first?.blocks.first)
+                    default: paragraph = content
+                    }
+                    guard case .paragraph(let inline) = paragraph else {
+                        XCTFail("Expected native mixed paragraph: \(source)"); continue
+                    }
+                    let nodes = inline.flatMap { value -> [MarkdownHTML] in
+                        if case .html(let html) = value { return html }
+                        return []
+                    }
+                    guard case .svg(let literal, let alt, let range)? = nodes.first else {
+                        XCTFail("Expected native inline SVG: \(inline)"); continue
+                    }
+                    XCTAssertEqual(literal, xml, source)
+                    XCTAssertEqual(alt, xml == nestedMultiline ? "图 *A\nB* & B" : "图 *A* & B", source)
+                    let original = source as NSString
+                    let begin = original.range(of: "<svg").location
+                    let end = NSMaxRange(original.range(of: "</svg>"))
+                    XCTAssertEqual(range, NSRange(location: begin, length: end - begin), source)
+                    let image = try SVGArtwork.render(Data(literal.utf8))
+                    XCTAssertEqual(image.pointSize, CGSize(width: 80, height: 24))
+                    let expected = try SVGArtwork.render(Data(xml.utf8))
+                    XCTAssertEqual(image.image.dataProvider?.data as Data?, expected.image.dataProvider?.data as Data?, source)
+                }
+            }
+        }
+    }
+
+    func testBlockSVGAndProtectedProseShareOriginalXMLAndSourceRanges() async throws {
+        let svg = """
+            <svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
+            <title>原始 *title* &amp; 中文</title>
+            <rect width="40" height="20" fill="red"/>
+            </svg>
+            """
+        for ending in ["\n", "\r\n", "\r"] {
+            for (prefix, continuation) in [("", ""), ("> ", "> "), ("- ", "  ")] {
+                let source = svg.components(separatedBy: "\n").enumerated().map {
+                    ($0.offset == 0 ? prefix : continuation) + $0.element
+                }.joined(separator: ending)
+                let document = try await MarkdownDocument.parse(source)
+                let content = try XCTUnwrap(document.blocks.first?.content)
+                let block: MarkdownNativeBlock
+                switch content {
+                case .quote(let children): block = try XCTUnwrap(children.first)
+                case .list(_, _, let items): block = try XCTUnwrap(items.first?.blocks.first)
+                default: block = content
+                }
+                guard case .html(let nodes) = block, case .svg(let xml, let alt, let range)? = nodes.first else {
+                    XCTFail("Expected block SVG: \(block)"); continue
+                }
+                XCTAssertEqual(xml, svg, source)
+                XCTAssertEqual(alt, "原始 *title* & 中文", source)
+                let raw = source as NSString
+                let begin = raw.range(of: "<svg").location
+                XCTAssertEqual(range, NSRange(location: begin, length: raw.length - begin), source)
+                XCTAssertEqual(try SVGArtwork.render(Data(xml.utf8)).pointSize, CGSize(width: 40, height: 20))
+            }
+        }
+        let inline = svg.replacingOccurrences(of: "\n", with: "")
+        let source = "---\ntitle: Test\n---\n\nBefore $x^2$ " + inline + " after[^note].\n\n[^note]: 中文"
+        let document = try await MarkdownDocument.parse(source)
+        guard case .paragraph(let inlines)? = document.blocks.first?.content else {
+            return XCTFail("Expected original paragraph")
+        }
+        let nodes = inlines.flatMap { value -> [MarkdownHTML] in
+            if case .html(let html) = value { return html }
+            return []
+        }
+        guard case .svg(let xml, let alt, let range)? = nodes.first else {
+            return XCTFail("Expected SVG after prose rewrite")
+        }
+        XCTAssertEqual(xml, inline)
+        XCTAssertEqual(alt, "原始 *title* & 中文")
+        XCTAssertEqual(range, (source as NSString).range(of: inline))
+    }
+
     func testHTMLAndSVGStayNativeWithoutExecutingScripts() async throws {
         let html = MarkdownHTML.parse("""
             <p><img src="logo.svg" alt="Logo" width="40" height="24"></p>
