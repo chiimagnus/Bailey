@@ -272,253 +272,258 @@ nonisolated struct MarkdownDocument: Sendable {
         let footnotes = MarkdownFootnotes(source: original, document: initialDocument)
         let unprotectedDocument = footnotes.source == original ? initialDocument
             : Markdown.Document(parsing: footnotes.source, options: [.disableSmartOpts])
-        let protected = MarkdownProse.protect(footnotes.source, ast: unprotectedDocument)
-        let document = protected.tokens.isEmpty ? unprotectedDocument
-            : Markdown.Document(parsing: protected.source, options: [.disableSmartOpts])
-        let math = MarkdownMath.Source(protected.source)
-        let renderedCoordinates = protected.source == original ? coordinates
-            : MarkdownOriginalCoordinates(body: protected.source, headerUTF16: 0)
-        func originalByteRange(_ rendered: Range<Int>) -> NSRange? {
-            guard let beforeMath = protected.rewrite.originalBytes(for: rendered),
-                  let beforeNotes = footnotes.rewrite.originalBytes(for: beforeMath) else { return nil }
-            return coordinates.utf16Range(beforeNotes)
-        }
-        func originalRange(_ range: Markdown.SourceRange) -> NSRange? {
-            renderedCoordinates.bytes(range).flatMap(originalByteRange)
-        }
-        func originalLine(_ range: Markdown.SourceRange?) -> Int {
-            let line = range.flatMap(originalRange).map { coordinates.line(atUTF16Offset: $0.location) }
-                ?? range?.lowerBound.line ?? 1
-            return line + headerLineCount
-        }
-        func htmlNodes(_ raw: String, positions: MarkdownHTMLByteMapping?,
-                       opaqueBlocks: [Int: [MarkdownHTML]] = [:]) -> MarkdownHTML.Projection? {
-            MarkdownHTML.parse(raw, mapText: positions.map { positions in
-                { text, bytes in
-                    guard let bytes else { return [.text(text)] }
-                    return positions.textNodes(text, bytes: bytes, remap: originalByteRange)
-                }
-            }, mapElement: positions.map { positions in
-                { bytes in positions.sourceBytes(bytes).flatMap(originalByteRange) }
-            }, opaqueBlocks: opaqueBlocks)
-        }
-        func projectHTML(_ node: Markdown.HTMLBlock) -> (content: MarkdownNativeBlock?, hasOpenContainers: Bool) {
-            let raw = node.rawHTML
-            let positions = node.range.flatMap { renderedCoordinates.htmlByteMapping(raw, at: $0) }
-            guard let projection = htmlNodes(raw, positions: positions) else {
-                return (.rawHTML(node.range.flatMap(originalRange).map {
-                    originalSource.substring(with: $0)
-                } ?? raw), false)
+        func projectBlocks(_ input: String, ast: Markdown.Document,
+                           remap: @escaping (Range<Int>) -> Range<Int>?) throws -> [Block] {
+            let protected = MarkdownProse.protect(input, ast: ast)
+            let document = protected.tokens.isEmpty ? ast
+                : Markdown.Document(parsing: protected.source, options: [.disableSmartOpts])
+            let math = MarkdownMath.Source(protected.source)
+            let renderedCoordinates = protected.source == original ? coordinates
+                : MarkdownOriginalCoordinates(body: protected.source, headerUTF16: 0)
+            func originalByteRange(_ rendered: Range<Int>) -> NSRange? {
+                guard let beforeMath = protected.rewrite.originalBytes(for: rendered),
+                      let beforeNotes = remap(beforeMath) else { return nil }
+                return coordinates.utf16Range(beforeNotes)
             }
-            let nodes = projection.nodes
-            return (MarkdownHTML.groupedForPresentation(nodes).isEmpty ? nil : .html(nodes), projection.hasOpenContainers)
-        }
-        func projectText(_ node: Markdown.Text) -> [MarkdownInline] {
-            let value = node.string
-            let rawBytes = protected.source.utf8
-            guard let span = node.range.flatMap(renderedCoordinates.bytes) else { return protected.inlines(value) }
-            let start = rawBytes.index(rawBytes.startIndex, offsetBy: span.lowerBound)
-            let end = rawBytes.index(start, offsetBy: span.count)
-            let raw = rawBytes[start..<end]
-            let normalized: MarkdownSourceRewrite?
-            if value.utf8.elementsEqual(raw) {
-                normalized = nil
-            } else {
-                let rewrite = MarkdownSourceRewrite.normalizingInlineText(String(decoding: raw, as: UTF8.self))
-                guard rewrite.source.utf8.elementsEqual(value.utf8) else { return protected.inlines(value) }
-                normalized = rewrite
+            func originalRange(_ range: Markdown.SourceRange) -> NSRange? {
+                renderedCoordinates.bytes(range).flatMap(originalByteRange)
             }
-            let bytes = value.utf8
-            return protected.inlines(value, projectText: { part in
-                let from = bytes.distance(from: bytes.startIndex, to: part.startIndex)
-                let display = from..<(from + part.utf8.count)
-                if let normalized {
-                    return normalized.segments(in: display).map { segment in
-                        let start = bytes.index(part.startIndex, offsetBy: segment.lowerBound - from)
-                        let end = bytes.index(start, offsetBy: segment.count)
-                        let source = normalized.originalBytes(for: segment).flatMap {
-                            originalByteRange((span.lowerBound + $0.lowerBound)..<(span.lowerBound + $0.upperBound))
-                        }
-                        return .text(String(decoding: bytes[start..<end], as: UTF8.self), source: source)
+            func originalLine(_ range: Markdown.SourceRange?) -> Int {
+                let line = range.flatMap(originalRange).map { coordinates.line(atUTF16Offset: $0.location) }
+                    ?? range?.lowerBound.line ?? 1
+                return line + headerLineCount
+            }
+            func htmlNodes(_ raw: String, positions: MarkdownHTMLByteMapping?,
+                           opaqueBlocks: [Int: [MarkdownHTML]] = [:]) -> MarkdownHTML.Projection? {
+                MarkdownHTML.parse(raw, mapText: positions.map { positions in
+                    { text, bytes in
+                        guard let bytes else { return [.text(text)] }
+                        return positions.textNodes(text, bytes: bytes, remap: originalByteRange)
                     }
+                }, mapElement: positions.map { positions in
+                    { bytes in positions.sourceBytes(bytes).flatMap(originalByteRange) }
+                }, opaqueBlocks: opaqueBlocks)
+            }
+            func projectHTML(_ node: Markdown.HTMLBlock) -> (content: MarkdownNativeBlock?, hasOpenContainers: Bool) {
+                let raw = node.rawHTML
+                let positions = node.range.flatMap { renderedCoordinates.htmlByteMapping(raw, at: $0) }
+                guard let projection = htmlNodes(raw, positions: positions) else {
+                    return (.rawHTML(node.range.flatMap(originalRange).map {
+                        originalSource.substring(with: $0)
+                    } ?? raw), false)
                 }
-                return [.text(String(part), source: originalByteRange(
-                    (span.lowerBound + display.lowerBound)..<(span.lowerBound + display.upperBound)
-                ))]
-            }, tokenSource: { token in
-                let lower = bytes.distance(from: bytes.startIndex, to: token.lowerBound)
-                let upper = bytes.distance(from: bytes.startIndex, to: token.upperBound)
-                let displayed = lower..<upper
-                let source = normalized?.originalBytes(for: displayed) ?? (normalized == nil ? displayed : nil)
-                return source.flatMap {
-                    originalByteRange((span.lowerBound + $0.lowerBound)..<(span.lowerBound + $0.upperBound))
-                }
-            })
-        }
-        func projectCode(_ node: Markdown.InlineCode) -> [MarkdownInline] {
-            let fallback: [MarkdownInline] = [.code(node.code)]
-            guard let span = node.range.flatMap(renderedCoordinates.bytes) else { return fallback }
-            let bytes = protected.source.utf8
-            let start = bytes.index(bytes.startIndex, offsetBy: span.lowerBound)
-            let end = bytes.index(start, offsetBy: span.count)
-            let raw = bytes[start..<end]
-            let fence = raw.prefix(while: { $0 == 0x60 }).count
-            guard fence > 0, raw.count >= fence * 2,
-                  raw.suffix(fence).allSatisfy({ $0 == 0x60 }) else { return fallback }
-
-            let inner = String(decoding: raw.dropFirst(fence).dropLast(fence), as: UTF8.self)
-            let innerBytes = Array(inner.utf8)
-            var edits: [MarkdownSourceRewrite.Replacement] = []
-            var cursor = 0
-            while cursor < innerBytes.count {
-                let size: Int
-                if innerBytes[cursor] == 13 {
-                    size = cursor + 1 < innerBytes.count && innerBytes[cursor + 1] == 10 ? 2 : 1
-                } else if innerBytes[cursor] == 10 {
-                    size = 1
+                let nodes = projection.nodes
+                return (MarkdownHTML.groupedForPresentation(nodes).isEmpty ? nil : .html(nodes), projection.hasOpenContainers)
+            }
+            func projectText(_ node: Markdown.Text) -> [MarkdownInline] {
+                let value = node.string
+                let rawBytes = protected.source.utf8
+                guard let span = node.range.flatMap(renderedCoordinates.bytes) else { return protected.inlines(value) }
+                let start = rawBytes.index(rawBytes.startIndex, offsetBy: span.lowerBound)
+                let end = rawBytes.index(start, offsetBy: span.count)
+                let raw = rawBytes[start..<end]
+                let normalized: MarkdownSourceRewrite?
+                if value.utf8.elementsEqual(raw) {
+                    normalized = nil
                 } else {
-                    cursor += 1
-                    continue
+                    let rewrite = MarkdownSourceRewrite.normalizingInlineText(String(decoding: raw, as: UTF8.self))
+                    guard rewrite.source.utf8.elementsEqual(value.utf8) else { return protected.inlines(value) }
+                    normalized = rewrite
                 }
-                edits.append(.init(bytes: cursor..<(cursor + size), text: " "))
-                cursor += size
-            }
-            let rewrite = MarkdownSourceRewrite(inner, replacing: edits)
-            let normalized = rewrite.source
-            let trimmed = normalized.first == " " && normalized.last == " "
-                && normalized.contains(where: { $0 != " " })
-            let lower = trimmed ? 1 : 0
-            let upper = normalized.utf8.count - (trimmed ? 1 : 0)
-            guard lower <= upper else { return fallback }
-            let rewrittenBytes = Array(normalized.utf8)
-            guard String(decoding: rewrittenBytes[lower..<upper], as: UTF8.self) == node.code
-            else { return fallback }
-
-            var mapped: [MarkdownInline] = []
-            for segment in rewrite.segments(in: lower..<upper) where !segment.isEmpty {
-                guard let original = rewrite.originalBytes(for: segment) else { return fallback }
-                let offset = span.lowerBound + fence
-                let originalSpan = (offset + original.lowerBound)..<(offset + original.upperBound)
-                mapped.append(.code(String(decoding: rewrittenBytes[segment], as: UTF8.self),
-                                    source: originalByteRange(originalSpan)))
-            }
-            return mapped.isEmpty ? fallback : mapped
-        }
-        func projectBlockCode(_ node: Markdown.CodeBlock) -> MarkdownNativeBlock {
-            guard let bytes = node.range.flatMap(renderedCoordinates.bytes) else {
-                return .code(node.code, language: node.language, sourceRuns: [])
-            }
-            let rawBytes = protected.source.utf8
-            let start = rawBytes.index(rawBytes.startIndex, offsetBy: bytes.lowerBound)
-            let end = rawBytes.index(start, offsetBy: bytes.count)
-            let raw = String(decoding: rawBytes[start..<end], as: UTF8.self)
-            let runs = MarkdownCodeSourceMapping.runs(
-                raw: raw, displayed: node.code, renderedStart: bytes.lowerBound,
-                remap: originalByteRange
-            )
-            return .code(node.code, language: node.language, sourceRuns: runs)
-        }
-
-        func projectSiblings(_ children: Markdown.MarkupChildren, allowsAlert: Bool = false)
-            -> [(content: MarkdownNativeBlock, range: Markdown.SourceRange?)] {
-            let nodes = Array(children)
-            var fragments: [String?]?
-            func projectOne(_ node: any Markdown.Markup) -> MarkdownNativeBlock? {
-                project(node, math: math, projectText: projectText, projectCode: projectCode,
-                        markupRange: { $0.range.flatMap(originalRange) }, originalSource: originalSource,
-                        projectBlockCode: projectBlockCode, markupLine: { originalLine($0.range) },
-                        projectChildren: { projectSiblings($0).map(\.content) },
-                        allowsAlert: allowsAlert)
-            }
-            func continuedContainer(_ indices: Range<Int>) -> MarkdownNativeBlock? {
-                var fragment = ""
-                var runs: [MarkdownHTMLByteMapping.Run] = []
-                var opaque: [Int: [MarkdownHTML]] = [:]
-                for index in indices {
-                    guard !Task.isCancelled, let range = nodes[index].range,
-                          let bytes = renderedCoordinates.bytes(range) else { return nil }
-                    let offset = fragment.utf8.count
-                    let raw = (nodes[index] as? Markdown.HTMLBlock)?.rawHTML
-                    let part = MarkdownHTML.blockFragment(raw)
-                    let mappedLength: Int
-                    if let raw {
-                        guard let mapping = renderedCoordinates.htmlByteMapping(raw, at: range) else { return nil }
-                        runs += mapping.runs.map {
-                            .init(rendered: (offset + $0.rendered.lowerBound)..<(offset + $0.rendered.upperBound),
-                                  source: $0.source)
+                let bytes = value.utf8
+                return protected.inlines(value, projectText: { part in
+                    let from = bytes.distance(from: bytes.startIndex, to: part.startIndex)
+                    let display = from..<(from + part.utf8.count)
+                    if let normalized {
+                        return normalized.segments(in: display).map { segment in
+                            let start = bytes.index(part.startIndex, offsetBy: segment.lowerBound - from)
+                            let end = bytes.index(start, offsetBy: segment.count)
+                            let source = normalized.originalBytes(for: segment).flatMap {
+                                originalByteRange((span.lowerBound + $0.lowerBound)..<(span.lowerBound + $0.upperBound))
+                            }
+                            return .text(String(decoding: bytes[start..<end], as: UTF8.self), source: source)
                         }
-                        mappedLength = raw.utf8.count
+                    }
+                    return [.text(String(part), source: originalByteRange(
+                        (span.lowerBound + display.lowerBound)..<(span.lowerBound + display.upperBound)
+                    ))]
+                }, tokenSource: { token in
+                    let lower = bytes.distance(from: bytes.startIndex, to: token.lowerBound)
+                    let upper = bytes.distance(from: bytes.startIndex, to: token.upperBound)
+                    let displayed = lower..<upper
+                    let source = normalized?.originalBytes(for: displayed) ?? (normalized == nil ? displayed : nil)
+                    return source.flatMap {
+                        originalByteRange((span.lowerBound + $0.lowerBound)..<(span.lowerBound + $0.upperBound))
+                    }
+                })
+            }
+            func projectCode(_ node: Markdown.InlineCode) -> [MarkdownInline] {
+                let fallback: [MarkdownInline] = [.code(node.code)]
+                guard let span = node.range.flatMap(renderedCoordinates.bytes) else { return fallback }
+                let bytes = protected.source.utf8
+                let start = bytes.index(bytes.startIndex, offsetBy: span.lowerBound)
+                let end = bytes.index(start, offsetBy: span.count)
+                let raw = bytes[start..<end]
+                let fence = raw.prefix(while: { $0 == 0x60 }).count
+                guard fence > 0, raw.count >= fence * 2,
+                      raw.suffix(fence).allSatisfy({ $0 == 0x60 }) else { return fallback }
+
+                let inner = String(decoding: raw.dropFirst(fence).dropLast(fence), as: UTF8.self)
+                let innerBytes = Array(inner.utf8)
+                var edits: [MarkdownSourceRewrite.Replacement] = []
+                var cursor = 0
+                while cursor < innerBytes.count {
+                    let size: Int
+                    if innerBytes[cursor] == 13 {
+                        size = cursor + 1 < innerBytes.count && innerBytes[cursor + 1] == 10 ? 2 : 1
+                    } else if innerBytes[cursor] == 10 {
+                        size = 1
                     } else {
-                        opaque[offset] = projectOne(nodes[index]).map {
-                            [.markdown($0, source: originalRange(range))]
-                        } ?? []
-                        mappedLength = part.utf8.count - 1
+                        cursor += 1
+                        continue
                     }
-                    // The generated separator has no displayed source glyph.
-                    if mappedLength < part.utf8.count {
-                        runs.append(.init(rendered: (offset + mappedLength)..<(offset + part.utf8.count),
-                                          source: bytes.upperBound..<bytes.upperBound))
-                    }
-                    fragment += part
+                    edits.append(.init(bytes: cursor..<(cursor + size), text: " "))
+                    cursor += size
                 }
-                guard let projection = htmlNodes(fragment, positions: .init(runs: runs), opaqueBlocks: opaque),
-                      !projection.hasOpenContainers else { return nil }
-                return .html(projection.nodes)
-            }
-            var projected: [(content: MarkdownNativeBlock, range: Markdown.SourceRange?)] = []
-            var index = 0
-            while index < nodes.count, !Task.isCancelled {
-                if let html = nodes[index] as? Markdown.HTMLBlock {
-                    let projection = projectHTML(html)
-                    if projection.hasOpenContainers {
-                        if fragments == nil { fragments = nodes.map { ($0 as? Markdown.HTMLBlock)?.rawHTML } }
-                        if let count = fragments.flatMap({ MarkdownHTML.continuedContainerCount($0[index...]) }),
-                           let first = html.range, let last = nodes[index + count - 1].range,
-                           let content = continuedContainer(index..<(index + count)) {
-                            projected.append((content, first.lowerBound..<last.upperBound))
-                            index += count
-                            continue
-                        }
-                    }
-                    if let content = projection.content { projected.append((content, html.range)) }
-                } else if let content = projectOne(nodes[index]) {
-                    projected.append((content, nodes[index].range))
-                }
-                index += 1
-            }
-            return projected
-        }
+                let rewrite = MarkdownSourceRewrite(inner, replacing: edits)
+                let normalized = rewrite.source
+                let trimmed = normalized.first == " " && normalized.last == " "
+                    && normalized.contains(where: { $0 != " " })
+                let lower = trimmed ? 1 : 0
+                let upper = normalized.utf8.count - (trimmed ? 1 : 0)
+                guard lower <= upper else { return fallback }
+                let rewrittenBytes = Array(normalized.utf8)
+                guard String(decoding: rewrittenBytes[lower..<upper], as: UTF8.self) == node.code
+                else { return fallback }
 
-        var blocks = try projectSiblings(document.children, allowsAlert: true).map { entry -> Block in
-            try Task.checkCancellation()
-            return Block(anchor: nil, line: originalLine(entry.range), content: entry.content,
-                         sourceRange: entry.range.flatMap(originalRange))
+                var mapped: [MarkdownInline] = []
+                for segment in rewrite.segments(in: lower..<upper) where !segment.isEmpty {
+                    guard let original = rewrite.originalBytes(for: segment) else { return fallback }
+                    let offset = span.lowerBound + fence
+                    let originalSpan = (offset + original.lowerBound)..<(offset + original.upperBound)
+                    mapped.append(.code(String(decoding: rewrittenBytes[segment], as: UTF8.self),
+                                        source: originalByteRange(originalSpan)))
+                }
+                return mapped.isEmpty ? fallback : mapped
+            }
+            func projectBlockCode(_ node: Markdown.CodeBlock) -> MarkdownNativeBlock {
+                guard let bytes = node.range.flatMap(renderedCoordinates.bytes) else {
+                    return .code(node.code, language: node.language, sourceRuns: [])
+                }
+                let rawBytes = protected.source.utf8
+                let start = rawBytes.index(rawBytes.startIndex, offsetBy: bytes.lowerBound)
+                let end = rawBytes.index(start, offsetBy: bytes.count)
+                let raw = String(decoding: rawBytes[start..<end], as: UTF8.self)
+                let runs = MarkdownCodeSourceMapping.runs(
+                    raw: raw, displayed: node.code, renderedStart: bytes.lowerBound,
+                    remap: originalByteRange
+                )
+                return .code(node.code, language: node.language, sourceRuns: runs)
+            }
+
+            func projectSiblings(_ children: Markdown.MarkupChildren, allowsAlert: Bool = false)
+                -> [(content: MarkdownNativeBlock, range: Markdown.SourceRange?)] {
+                let nodes = Array(children)
+                var fragments: [String?]?
+                func projectOne(_ node: any Markdown.Markup) -> MarkdownNativeBlock? {
+                    project(node, math: math, projectText: projectText, projectCode: projectCode,
+                            markupRange: { $0.range.flatMap(originalRange) }, originalSource: originalSource,
+                            projectBlockCode: projectBlockCode, markupLine: { originalLine($0.range) },
+                            projectChildren: { projectSiblings($0).map(\.content) },
+                            allowsAlert: allowsAlert)
+                }
+                func continuedContainer(_ indices: Range<Int>) -> MarkdownNativeBlock? {
+                    var fragment = ""
+                    var runs: [MarkdownHTMLByteMapping.Run] = []
+                    var opaque: [Int: [MarkdownHTML]] = [:]
+                    for index in indices {
+                        guard !Task.isCancelled, let range = nodes[index].range,
+                              let bytes = renderedCoordinates.bytes(range) else { return nil }
+                        let offset = fragment.utf8.count
+                        let raw = (nodes[index] as? Markdown.HTMLBlock)?.rawHTML
+                        let part = MarkdownHTML.blockFragment(raw)
+                        let mappedLength: Int
+                        if let raw {
+                            guard let mapping = renderedCoordinates.htmlByteMapping(raw, at: range) else { return nil }
+                            runs += mapping.runs.map {
+                                .init(rendered: (offset + $0.rendered.lowerBound)..<(offset + $0.rendered.upperBound),
+                                      source: $0.source)
+                            }
+                            mappedLength = raw.utf8.count
+                        } else {
+                            opaque[offset] = projectOne(nodes[index]).map {
+                                [.markdown($0, source: originalRange(range))]
+                            } ?? []
+                            mappedLength = part.utf8.count - 1
+                        }
+                        // The generated separator has no displayed source glyph.
+                        if mappedLength < part.utf8.count {
+                            runs.append(.init(rendered: (offset + mappedLength)..<(offset + part.utf8.count),
+                                              source: bytes.upperBound..<bytes.upperBound))
+                        }
+                        fragment += part
+                    }
+                    guard let projection = htmlNodes(fragment, positions: .init(runs: runs), opaqueBlocks: opaque),
+                          !projection.hasOpenContainers else { return nil }
+                    return .html(projection.nodes)
+                }
+                var projected: [(content: MarkdownNativeBlock, range: Markdown.SourceRange?)] = []
+                var index = 0
+                while index < nodes.count, !Task.isCancelled {
+                    if let html = nodes[index] as? Markdown.HTMLBlock {
+                        let projection = projectHTML(html)
+                        if projection.hasOpenContainers {
+                            if fragments == nil { fragments = nodes.map { ($0 as? Markdown.HTMLBlock)?.rawHTML } }
+                            if let count = fragments.flatMap({ MarkdownHTML.continuedContainerCount($0[index...]) }),
+                               let first = html.range, let last = nodes[index + count - 1].range,
+                               let content = continuedContainer(index..<(index + count)) {
+                                projected.append((content, first.lowerBound..<last.upperBound))
+                                index += count
+                                continue
+                            }
+                        }
+                        if let content = projection.content { projected.append((content, html.range)) }
+                    } else if let content = projectOne(nodes[index]) {
+                        projected.append((content, nodes[index].range))
+                    }
+                    index += 1
+                }
+                return projected
+            }
+
+            return try projectSiblings(document.children, allowsAlert: true).map { entry -> Block in
+                try Task.checkCancellation()
+                return Block(anchor: nil, line: originalLine(entry.range), content: entry.content,
+                             sourceRange: entry.range.flatMap(originalRange))
+            }
         }
+        var blocks = try projectBlocks(footnotes.source, ast: unprotectedDocument,
+                                       remap: footnotes.rewrite.originalBytes(for:))
         try Task.checkCancellation()
         let notes = footnotes.definitions
         if let first = notes.first {
-            blocks.append(Block(anchor: nil, line: first.line + headerLineCount,
+            blocks.append(Block(anchor: nil, line: first.note.line + headerLineCount,
                                 content: .rule))
         }
-        for note in notes {
+        for (number, note) in notes {
             try Task.checkCancellation()
-            let noteAST = Markdown.Document(parsing: note.text, options: [.disableSmartOpts])
-            let noteProtected = MarkdownProse.protect(note.text, ast: noteAST)
-            let mathAST = noteProtected.tokens.isEmpty ? noteAST
-                : Markdown.Document(parsing: noteProtected.source, options: [.disableSmartOpts])
-            let noteInline = (mathAST.child(at: 0) as? Markdown.Paragraph)
-                .map {
-                    projectInline($0.children, projectText: { noteProtected.inlines($0.string) },
-                                  projectCode: { [.code($0.code)] }, markupRange: { _ in nil },
-                                  originalSource: note.text as NSString)
+            let input = note.rewrite.source
+            let ast = Markdown.Document(parsing: input, options: [.disableSmartOpts])
+            var content = try projectBlocks(input, ast: ast,
+                                            remap: note.originalBytes(for:)).map(\.content)
+            if let offset = footnotes.firstReferenceByte[note.name]
+                .flatMap({ coordinates.utf16Range($0..<($0 + 1))?.location }) {
+                let back: [MarkdownInline] = [.text(" "), .link("#bailey-return:\(offset)", [.text("↩")])]
+                if case let .paragraph(inlines)? = content.last {
+                    content[content.count - 1] = .paragraph(inlines + back)
+                } else {
+                    content.append(.paragraph(back))
                 }
-                ?? [.text(note.text)]
-            let returnLink: [MarkdownInline] = footnotes.firstReferenceByte[note.name]
-                .flatMap { coordinates.utf16Range($0..<($0 + 1))?.location }
-                .map { [.text(" "), .link("#bailey-return:\($0)", [.text("↩")])] } ?? []
+            }
             blocks.append(Block(anchor: "bailey-note:\(note.name)",
                                 line: note.line + headerLineCount,
-                                content: .paragraph([.text("\(note.number). ")] + noteInline + returnLink),
+                                content: .list(ordered: true, start: number,
+                                               items: [.init(checked: nil, blocks: content)]),
                                 sourceRange: coordinates.lines(note.line...note.endLine)))
         }
         return Self(properties: header.properties, warning: header.warning, blocks: blocks)

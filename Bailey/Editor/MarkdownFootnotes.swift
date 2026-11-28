@@ -6,9 +6,16 @@ import Markdown
 nonisolated struct MarkdownFootnotes {
     struct Note {
         let name: String
-        let source: String
+        let rewrite: MarkdownSourceRewrite
+        let startByte: Int
         let line: Int
         let endLine: Int
+
+        func originalBytes(for range: Range<Int>) -> Range<Int>? {
+            rewrite.originalBytes(for: range).map {
+                (startByte + $0.lowerBound)..<(startByte + $0.upperBound)
+            }
+        }
     }
 
     private struct Reference {
@@ -42,8 +49,26 @@ nonisolated struct MarkdownFootnotes {
         excludeCode(document)
 
         let rawLines = original.split(omittingEmptySubsequences: false, whereSeparator: \.isMarkdownLineEnding)
+        let originalBytes = original.utf8
+        let starts = rawLines.map {
+            originalBytes.distance(from: originalBytes.startIndex, to: $0.startIndex)
+        }
         var lines = rawLines
         var definitions: [String: Note] = [:]
+
+        // The remaining indentation after four columns belongs to Markdown.
+        func continuationPrefix(_ line: Substring) -> Int? {
+            var columns = 0
+            var bytes = 0
+            for byte in line.utf8 {
+                if byte == 32 { columns += 1 }
+                else if byte == 9 { columns += 4 - columns % 4 }
+                else { break }
+                bytes += 1
+                if columns >= 4 { return bytes }
+            }
+            return nil
+        }
         var index = 0
         while index < lines.count {
             defer { index += 1 }
@@ -52,16 +77,34 @@ nonisolated struct MarkdownFootnotes {
             else { continue }
             let name = String(match.1).lowercased()
             guard definitions[name] == nil else { continue }
-            var body = String(match.2)
-            let line = index + 1
-            lines[index] = ""
-            while index + 1 < lines.count, !ignoredLines.contains(index + 2),
-                  (lines[index + 1].hasPrefix("    ") || lines[index + 1].hasPrefix("\t")) {
-                index += 1
-                body += "\n" + lines[index].trimmingCharacters(in: .whitespaces)
-                lines[index] = ""
+            let first = index
+            let start = starts[first]
+            let prefix = rawLines[first].utf8.distance(
+                from: rawLines[first].startIndex, to: match.2.startIndex
+            )
+            var edits: [MarkdownSourceRewrite.Replacement] = [
+                .init(bytes: 0..<prefix, text: "")
+            ]
+            var next = first + 1
+            while next < rawLines.count {
+                let candidate = rawLines[next]
+                if candidate.allSatisfy({ $0 == " " || $0 == "\t" }) {
+                    next += 1
+                    continue
+                }
+                guard let indentation = continuationPrefix(candidate) else { break }
+                let offset = starts[next] - start
+                edits.append(.init(bytes: offset..<(offset + indentation), text: ""))
+                index = next
+                next += 1
             }
-            definitions[name] = Note(name: name, source: body, line: line, endLine: index + 1)
+            let end = starts[index] + rawLines[index].utf8.count
+            let lower = originalBytes.index(originalBytes.startIndex, offsetBy: start)
+            let upper = originalBytes.index(lower, offsetBy: end - start)
+            let raw = String(decoding: originalBytes[lower..<upper], as: UTF8.self)
+            for row in first...index { lines[row] = "" }
+            definitions[name] = Note(name: name, rewrite: .init(raw, replacing: edits),
+                                     startByte: start, line: first + 1, endLine: index + 1)
         }
         notes = definitions
         guard !definitions.isEmpty else {
@@ -71,7 +114,8 @@ nonisolated struct MarkdownFootnotes {
 
         func rawText(_ range: Markdown.SourceRange) -> String? {
             guard range.lowerBound.line == range.upperBound.line,
-                  lines.indices.contains(range.lowerBound.line - 1) else { return nil }
+                  lines.indices.contains(range.lowerBound.line - 1),
+                  !lines[range.lowerBound.line - 1].isEmpty else { return nil }
             let bytes = Array(rawLines[range.lowerBound.line - 1].utf8)
             let start = range.lowerBound.column - 1
             let end = range.upperBound.column - 1
@@ -120,7 +164,6 @@ nonisolated struct MarkdownFootnotes {
         visit(document)
 
         found.sort { $0.line == $1.line ? $0.start < $1.start : $0.line < $1.line }
-        let originalBytes = original.utf8
         var numbers: [String: Int] = [:]
         for item in found {
             if numbers[item.name] == nil {
@@ -148,10 +191,10 @@ nonisolated struct MarkdownFootnotes {
         rewrite = MarkdownSourceRewrite(original, replacing: edits)
     }
 
-    var definitions: [(number: Int, name: String, text: String, line: Int, endLine: Int)] {
+    var definitions: [(number: Int, note: Note)] {
         referenced.enumerated().compactMap { index, name in
             guard let note = notes[name] else { return nil }
-            return (index + 1, name, note.source, note.line, note.endLine)
+            return (index + 1, note)
         }
     }
 }

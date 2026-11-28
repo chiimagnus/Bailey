@@ -258,8 +258,9 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             """
         let document = try await MarkdownDocument.parse(source)
         let footnote = try XCTUnwrap(document.blocks.first { $0.anchor == "bailey-note:ref" })
-        guard case .paragraph(let inlines) = footnote.content,
-              case .link(let target, let label, _) = inlines.last else {
+        guard case .list(ordered: true, start: 1, items: let items) = footnote.content,
+              case .paragraph(let inlines)? = items.first?.blocks.last,
+              case .link(let target, let label, _)? = inlines.last else {
             return XCTFail("Footnote definitions need a native return link")
         }
         let offset = (source as NSString).range(of: "[^ref]").location
@@ -2064,8 +2065,8 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         } else {
             XCTFail("Footnotes must start after the native section separator")
         }
-        guard case let .paragraph(definition) = document.blocks[index].content,
-              case .text("1. ", _) = definition.first else {
+        guard case .list(ordered: true, start: 1, items: let items) = document.blocks[index].content,
+              case .paragraph(let definition)? = items.first?.blocks.first else {
             return XCTFail("The footnote definition must use GitHub's ordered-list number")
         }
         XCTAssertTrue(definition.contains {
@@ -2122,6 +2123,51 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             if case let .code(source, _, _) = $0.content { source.contains("[^fake]") }
             else { false }
         })
+    }
+
+    func testFootnoteDefinitionsProjectAllBlocksAndOriginalCoordinates() async throws {
+        let source = [
+            "\u{FEFF}---", "name: 中文 🧪", "---", "",
+            "Read[^rich].", "",
+            "[^rich]: First **bold**.",
+            "",
+            "    Second [label](other.md) and $x_i$.",
+            "",
+            "    - List item",
+            "      - Nested item",
+            "",
+            "    ```swift",
+            "    let value = 42",
+            "    ```",
+            "",
+            "    > Quoted text",
+            "",
+            "    <div>HTML &amp; 中文</div>",
+            "",
+            "TRAILING_BODY"
+        ].joined(separator: "\r\n")
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        let definition = try XCTUnwrap(document.blocks.first { $0.anchor == "bailey-note:rich" })
+        let whole = try XCTUnwrap(definition.sourceRange)
+        XCTAssertEqual(original.substring(with: whole),
+                       String(source[source.range(of: "[^rich]:")!.lowerBound..<source.range(of: "\r\n\r\nTRAILING_BODY")!.lowerBound]))
+        XCTAssertTrue(String(describing: definition.content).contains("strong"))
+        XCTAssertTrue(String(describing: definition.content).contains("list"))
+        XCTAssertTrue(String(describing: definition.content).contains("code"))
+        XCTAssertTrue(String(describing: definition.content).contains("quote"))
+        XCTAssertTrue(String(describing: definition.content).contains("html"))
+        for (raw, visible) in [
+            ("bold", "bold"), ("Second", "Second"), ("label", "label"),
+            ("$x_i$", "x_i"), ("Nested item", "Nested item"),
+            ("let value = 42", "let value = 42"), ("Quoted text", "Quoted text"),
+            ("&amp;", "&"), ("TRAILING_BODY", "TRAILING_BODY")
+        ] {
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: raw), from: document), visible, raw)
+        }
+        let body = document.blocks.filter { $0.anchor != "bailey-note:rich" }
+        XCTAssertFalse(body.contains { String(describing: $0.content).contains("Nested item") },
+                       "Continuation blocks belong only to their definition")
     }
 
     func testFootnotesRespectCodeFencesAndUnresolvedReferences() async throws {
