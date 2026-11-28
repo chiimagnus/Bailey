@@ -23,7 +23,6 @@ nonisolated struct MarkdownDocument: Sendable {
         }
     }
 
-    let properties: [Property]
     let warning: String?
     let blocks: [Block]
     let sourceIndex: MarkdownBlockIndex
@@ -56,7 +55,7 @@ nonisolated struct MarkdownDocument: Sendable {
         return anchor.source?.location ?? blocks[anchor.blockIndex].sourceRange?.location
     }
 
-    private init(properties: [Property], warning: String?, blocks input: [Block],
+    private init(warning: String?, blocks input: [Block],
                  footnoteNames: [Int: MarkdownFootnoteName]) {
         var blocks = input
         var anchors: [Data: AnchorTarget] = [:]
@@ -231,7 +230,6 @@ nonisolated struct MarkdownDocument: Sendable {
         }
         self.sourceLinks = MarkdownSourceLinkIndex(sourceLinks)
         self.footnoteFragments = fragments
-        self.properties = properties
         self.warning = warning
         self.blocks = blocks
         self.sourceIndex = MarkdownBlockIndex(blocks)
@@ -643,8 +641,7 @@ nonisolated struct MarkdownDocument: Sendable {
                                                items: [.init(checked: nil, blocks: content)]),
                                 sourceRanges: ownedRanges(note.bytes, excluding: note.excluded)))
         }
-        return Self(properties: header.properties, warning: header.warning, blocks: blocks,
-                    footnoteNames: footnoteNames)
+        return Self(warning: header.warning, blocks: blocks, footnoteNames: footnoteNames)
     }
 
     private typealias TextProjection = (Markdown.Text) -> [MarkdownInline]

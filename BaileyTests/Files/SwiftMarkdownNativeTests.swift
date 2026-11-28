@@ -1266,8 +1266,10 @@ final class SwiftMarkdownNativeTests: XCTestCase {
     func testFrontMatterWithBOMAndInvalidHeaderIsNondestructive() async throws {
         let source = "\u{FEFF}---\r\nname: Example\r\ndescription: |\r\n  First line\r\n  Second line\r\n---\r\n# Body\r\n"
         let document = try await MarkdownDocument.parse(source)
-        XCTAssertEqual(document.properties.first(where: { $0.name == "name" })?.value, "Example")
-        XCTAssertTrue(document.properties.contains { $0.name == "description" && $0.value.contains("First line") })
+        let metadata = await MarkdownDocument.metadata(source)
+        XCTAssertEqual(metadata.properties.first(where: { $0.name == "name" })?.value, "Example")
+        XCTAssertTrue(metadata.properties.contains { $0.name == "description" && $0.value.contains("First line") })
+        XCTAssertNil(metadata.warning)
         XCTAssertNil(document.warning)
         guard case .heading = document.blocks.first?.content else {
             return XCTFail("Front matter must not display as horizontal rule")
@@ -1278,8 +1280,8 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         XCTAssertNotNil(unclosed.warning)
         XCTAssertTrue(unclosed.blocks.count > 0)
 
-        let nonLeading = try await MarkdownDocument.parse("# Heading\n\n---\nname: value\n---")
-        XCTAssertEqual(nonLeading.properties.count, 0)
+        let nonLeading = await MarkdownDocument.metadata("# Heading\n\n---\nname: value\n---")
+        XCTAssertTrue(nonLeading.properties.isEmpty)
 
         let oversized = "---\nname: " + String(repeating: "b", count: 65536) + "\n---\n# Body"
         let oversizedDocument = try await MarkdownDocument.parse(oversized)
