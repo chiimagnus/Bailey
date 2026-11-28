@@ -85,6 +85,24 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
         XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "&nbsp;"), from: document), "\u{00a0}")
     }
 
+    func testHTMLInlineImageCopyPreservesWhitespaceAndExactTokens() async throws {
+        let image = "<img src=\"badge.png\" alt=\"Badge\">"
+        let cases = [
+            ("Before " + image + " after", "Before Badge after"),
+            ("<p>Before  " + image + "  after</p>", "Before Badge after"),
+            ("<p>Before<a href=\"guide.md\">" + image + "</a>after</p>", "BeforeBadgeafter"),
+            ("<p>Before " + image + "<br>after</p>", "Before Badge\nafter"),
+            ("> Before " + image + " after", "Before Badge after")
+        ]
+        for (source, expected) in cases {
+            let document = try await MarkdownDocument.parse(source)
+            let original = source as NSString
+            XCTAssertEqual(MarkdownSelectionText.copy(NSRange(location: 0, length: original.length), from: document),
+                           expected, source)
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: image), from: document), "Badge", source)
+        }
+    }
+
     func testHTMLImageAltCopyUsesOriginalTokenRanges() async throws {
         let source = "\u{FEFF}---\r\nname: 中文 🧪\r\n---\r\n\r\n前文 <img src=\"one.png\" alt=\"First\"> 中间 <img src=\"two.svg\" alt=\"Second\"> 后文。\r\n\r\n> <div>文字 <img src=\"three.png\" alt=\"Third\"> 尾</div>"
         let document = try await MarkdownDocument.parse(source)

@@ -77,7 +77,10 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
                 }
                 return true
             }
-            if meaningful { blocks.append(.paragraph(inline)) }
+            if meaningful {
+                if inline.count == 1, let node = inline.first { blocks.append(node) }
+                else { blocks.append(.paragraph(inline)) }
+            }
             inline.removeAll(keepingCapacity: true)
         }
         for node in nodes {
@@ -95,7 +98,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
     static func isInline(_ nodes: [Self]) -> Bool {
         nodes.allSatisfy {
             switch $0 {
-            case .text, .lineBreak, .inline: return true
+            case .text, .lineBreak, .inline, .image, .svg: return true
             case .format(let children, _), .link(_, let children, _): return isInline(children)
             default: return false
             }
@@ -113,6 +116,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             case .text(let text, let source): result.append(.text(text, source: source))
             case .lineBreak: result.append(.lineBreak)
             case .inline(let children): result.append(contentsOf: children)
+            case .image, .svg: result.append(.html([node]))
             case .format(let children, let style):
                 guard let inline = nativeInline(children) else { return nil }
                 result.append(style.wrap(inline))
@@ -518,7 +522,11 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
                             return normalized
                         }, shaded: row.shaded)
                     }))
-                case .lineBreak, .preformatted, .image, .svg, .media, .markdown, .horizontalRule:
+                case .image, .svg:
+                    flush(into: &result)
+                    result.append(item)
+                    hasContent = true
+                case .lineBreak, .preformatted, .media, .markdown, .horizontalRule:
                     reset()
                     result.append(item)
                 }

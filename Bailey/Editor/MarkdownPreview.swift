@@ -1325,6 +1325,16 @@ struct MarkdownMixedParagraph: View {
         case image(String, String, source: NSRange?, link: URL?)
         case math(String, display: Bool, source: NSRange?, link: URL?)
         case html([MarkdownHTML], link: URL?)
+        case lineBreak
+
+        var role: MarkdownRichParagraphLayout.Role {
+            switch self {
+            case .lineBreak: .lineBreak
+            case .math(_, true, _, _): .block
+            case .html(let nodes, _): MarkdownHTML.isInline(nodes) ? .inline : .block
+            default: .inline
+            }
+        }
     }
 
     let inline: [MarkdownInline]
@@ -1362,6 +1372,9 @@ struct MarkdownMixedParagraph: View {
                 case .html(let nodes):
                     flush()
                     result.append(.html(nodes, link: link))
+                case .lineBreak:
+                    flush()
+                    result.append(.lineBreak)
                 case .format(let style, let children):
                     collect(children, link: link) { decorated(.format(style, [$0])) }
                 case .strong(let children):
@@ -1383,33 +1396,26 @@ struct MarkdownMixedParagraph: View {
     }
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                ForEach(segments.indices, id: \.self) { index in
-                    content(segments[index], inline: true)
-                }
-            }
-            .fixedSize(horizontal: true, vertical: false)
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(segments.indices, id: \.self) { index in
-                    content(segments[index], inline: false)
-                }
+        let segments = segments
+        MarkdownRichParagraphLayout(lineSpacing: 4 * fontScale) {
+            ForEach(segments.indices, id: \.self) { index in
+                content(segments[index])
+                    .layoutValue(key: MarkdownRichParagraphLayout.RoleKey.self, value: segments[index].role)
             }
         }
     }
 
     @ViewBuilder
-    private func content(_ segment: Segment, inline: Bool) -> some View {
+    private func content(_ segment: Segment) -> some View {
         switch segment {
         case .text(let inlines):
             MarkdownNativeText.make(inlines, fontScale: fontScale)
-                .fixedSize(horizontal: inline, vertical: true)
+                .fixedSize(horizontal: false, vertical: true)
                 .pointerStyle(.horizontalText)
         case .image(let source, let alt, let range, let link):
             if let url = URL(string: source) {
                 MarkdownResourceImage(url: url, alt: alt, resource: resource, refresh: assetRefresh,
                                       sourceRange: range, link: link)
-                    .fixedSize(horizontal: inline, vertical: false)
             } else {
                 MarkdownNativeImage(picture: nil, alt: alt, url: nil, link: link)
             }
@@ -1424,7 +1430,92 @@ struct MarkdownMixedParagraph: View {
                 formula
             }
         case .html(let nodes, let link):
-            MarkdownHTMLContent(nodes: nodes, resource: resource, assetRefresh: assetRefresh, linkTarget: link)
+            VStack(alignment: .leading, spacing: 4 * fontScale) {
+                MarkdownHTMLContent(nodes: nodes, resource: resource, assetRefresh: assetRefresh, linkTarget: link)
+            }
+        case .lineBreak:
+            Text(verbatim: " ").hidden()
+        }
+    }
+}
+
+/// Keep a single mounted view per rich segment. Native Text still wraps its own
+/// glyphs; only the placement of independent images, formulas and text runs is ours.
+private struct MarkdownRichParagraphLayout: Layout {
+    enum Role { case inline, block, lineBreak }
+    struct RoleKey: LayoutValueKey {
+        static let defaultValue: Role = .inline
+    }
+
+    let lineSpacing: CGFloat
+
+    private func arrange(width: CGFloat?, subviews: Subviews) -> (CGSize, [CGRect]) {
+        let limit = width.map { max(0, $0) } ?? .infinity
+        var frames = Array(repeating: CGRect.zero, count: subviews.count)
+        var row: [(index: Int, x: CGFloat, size: CGSize, baseline: CGFloat)] = []
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var usedWidth: CGFloat = 0
+        var hasLine = false
+
+        func flush() {
+            guard !row.isEmpty else { return }
+            if hasLine { y += lineSpacing }
+            for item in row {
+                frames[item.index] = CGRect(origin: CGPoint(x: item.x, y: y + ascent - item.baseline),
+                                             size: item.size)
+            }
+            y += ascent + descent
+            usedWidth = max(usedWidth, x)
+            hasLine = true
+            row.removeAll(keepingCapacity: true)
+            x = 0
+            ascent = 0
+            descent = 0
+        }
+
+        for index in subviews.indices {
+            let view = subviews[index]
+            let role = view[RoleKey.self]
+            if role == .lineBreak {
+                if row.isEmpty {
+                    if hasLine { y += lineSpacing }
+                    y += view.sizeThatFits(.unspecified).height
+                    hasLine = true
+                } else {
+                    flush()
+                }
+                continue
+            }
+
+            let ideal = view.sizeThatFits(.unspecified)
+            let offered = min(ideal.width, limit)
+            if role == .block || (!row.isEmpty && x + offered > limit) { flush() }
+            let dimensions = view.dimensions(in: ProposedViewSize(width: offered, height: nil))
+            let size = CGSize(width: dimensions.width, height: dimensions.height)
+            let baseline = dimensions[VerticalAlignment.firstTextBaseline]
+            row.append((index, x, size, baseline))
+            x += size.width
+            ascent = max(ascent, baseline)
+            descent = max(descent, size.height - baseline)
+            if role == .block { flush() }
+        }
+        flush()
+        return (CGSize(width: usedWidth, height: y), frames)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(width: proposal.width, subviews: subviews).0
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (_, frames) = arrange(width: bounds.width, subviews: subviews)
+        for index in subviews.indices {
+            let frame = frames[index]
+            subviews[index].place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                                 anchor: .topLeading, proposal: ProposedViewSize(frame.size))
         }
     }
 }
