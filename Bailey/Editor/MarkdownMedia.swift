@@ -31,7 +31,13 @@ nonisolated enum MarkdownMedia {
             self.media = media
         }
 
-        deinit { try? FileManager.default.removeItem(at: stagedFile.deletingLastPathComponent()) }
+        // The accepted snapshot can outlive its visible player through a retained
+        // SwiftUI view or accessibility element. Retirement ends disk ownership.
+        func removeStaging() {
+            try? FileManager.default.removeItem(at: stagedFile.deletingLastPathComponent())
+        }
+
+        deinit { removeStaging() }
     }
 
     @concurrent static func load(_ candidates: [URL], from resource: PreviewResource) async throws -> Accepted {
@@ -73,6 +79,14 @@ struct MarkdownMediaView: View {
     private struct Playback {
         let source: MarkdownMedia.Accepted
         let player: AVPlayer
+
+        func retire() {
+            source.media.asset.cancelLoading()
+            player.pause()
+            player.currentItem?.cancelPendingSeeks()
+            player.replaceCurrentItem(with: nil)
+            source.removeStaging()
+        }
     }
 
     let candidates: [URL]
@@ -125,8 +139,7 @@ struct MarkdownMediaView: View {
         .onChange(of: windowAppearsActive) { _, active in if !active { playback?.player.pause() } }
         .onDisappear {
             loading = false
-            playback?.player.pause()
-            playback?.player.replaceCurrentItem(with: nil)
+            playback?.retire()
             playback = nil
         }
     }
