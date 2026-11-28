@@ -33,10 +33,10 @@ nonisolated enum MarkdownProse {
         let tokenPrefix: String
 
         var footnoteReferences: [MarkdownFootnoteReference] {
-            tokens.values.compactMap {
-                if case .footnote(let reference) = $0 { return reference }
+            tokens.values.compactMap { token -> MarkdownFootnoteReference? in
+                if case .footnote(let reference) = token { return reference }
                 return nil
-            }
+            }.sorted { $0.bytes.lowerBound < $1.bytes.lowerBound }
         }
 
         func inlines(_ text: String,

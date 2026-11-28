@@ -22,10 +22,12 @@ Swift 源码及 `GhosttyKit.xcframework` 的校验和由上游包清单管理。
 
 ### Markdown 原生预览
 
-Apple `swift-markdown`（经 `swift-cmark` 使用 cmark-gfm）仅负责解析 Markdown；
+[本地 swift-markdown](../Vendor/swift-markdown/README.md) 保留 Apple 的固定 AST 实现，仅负责解析 Markdown；
 阅读 UI 由 Bailey 自己的 SwiftUI 组件渲染，不使用 Textual、MarkdownView 或 WebKit。
-脚注块结构读取同一锁定 cmark 依赖在 `finish()` 前的树及容器位置，随后仍走 Swift Markdown 原文投影；
-不维护另一套 Markdown 语法解析器。升级 swift-cmark 时须复验导出的 `parser.h`／`node.h` 字段契约与脚注回归。
+[本地 swift-cmark](../Vendor/swift-cmark/README.md) 以同一包身份提供锁定解析库，
+修正容器缩进、隐藏引用定义及跨行行内语法的原文字节位置，不在 Swift 层猜测列偏移。
+脚注直接读取同一解析器完成的块树，并在原生全文引用表及展开预算下按引用顺序投影正文和各定义。
+升级时核对上游修复、`parser.h`／`node.h`／`references.h` 契约，并复验源定位、脚注、选择及 Debug／Release 构建。
 代码围栏复用现有 Tree-sitter 高亮；公式使用公开的 SwiftUIMath Canvas 排版 API，不使用私有 SPI。
 Release 字体精简遵循[构建入口](development.md#构建与运行)。
 资源范围见[文件查看](features/file-viewer.md#预览资源权限)，Markdown 富内容见[阅读预览](features/markdown-preview.md)。
@@ -117,8 +119,8 @@ bun scripts/generate-material-file-icons.ts /path/to/vscode-material-icon-theme
 | Nerd Fonts | [许可证原文](../Bailey/Resources/Fonts/LICENSE-nerd-fonts.txt) |
 | Ghostty / Swift packages | [Package.resolved](../Bailey.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved) · 许可证随上游源码维护 |
 | Tree-sitter TSX | [来源与固定提交](#语法解析与-diff) |
-| swift-markdown | [源码](https://github.com/swiftlang/swift-markdown) · [Apache-2.0](../Bailey/Resources/Licenses/LICENSE-swift-markdown.txt) |
-| swift-cmark (cmark-gfm) | [源码](https://github.com/swiftlang/swift-cmark) · [许可证原文](../Bailey/Resources/Licenses/LICENSE-swift-cmark.txt) |
+| swift-markdown | [固定源码与本地入口](../Vendor/swift-markdown/README.md) · [Apache-2.0](../Bailey/Resources/Licenses/LICENSE-swift-markdown.txt) |
+| swift-cmark (cmark-gfm) | [固定源码与本地修正](../Vendor/swift-cmark/README.md) · [许可证原文](../Bailey/Resources/Licenses/LICENSE-swift-cmark.txt) |
 | SwiftSoup | [来源与本地补丁](../Vendor/SwiftSoup/README.md) · [MIT](../Bailey/Resources/Licenses/LICENSE-swiftsoup.txt) |
 | Yams | [源码](https://github.com/jpsim/Yams) · [MIT](../Bailey/Resources/Licenses/LICENSE-yams.txt) |
 | SwiftDraw | [来源与本地补丁](../Vendor/SwiftDraw/README.md) · [zlib](../Bailey/Resources/Licenses/LICENSE-swiftdraw.txt) |

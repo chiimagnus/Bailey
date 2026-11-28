@@ -359,6 +359,41 @@ final class MarkdownPreviewUITests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), targetSource)
     }
 
+    func testFootnoteReferenceLinkOpensActualCrossFileHeading() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let destinationText = "# Guide\n\n" + (0..<60).map { "Paragraph \($0)." }
+            .joined(separator: "\n\n") + "\n\n## Reached section\n\nUnmodified target."
+        let destination = try fixture.file("Guide 中文.md", text: destinationText)
+        let source = [
+            "# Index", "", "Read the note[^note].", "",
+            "[^note]: Open [the guide][guide", "    label].", "",
+            "[guide label]: <Guide 中文.md#reached-section>"
+        ].joined(separator: "\r\n")
+        let index = try fixture.file("Index.md", text: source)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true
+        )
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(index, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        XCTAssertTrue(window.textViews.firstMatch.waitForExistence(timeout: 15))
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
+        let note = preview.links["1"].firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        note.click()
+        let link = preview.links["the guide"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 10))
+        link.click()
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(destination, in: window).waitForExistence(timeout: 15))
+        let heading = markdownHeading("reached-section", in: preview)
+        XCTAssertTrue(heading.waitForExistence(timeout: 20))
+        XCTAssertGreaterThan(heading.frame.intersection(window.frame).height, 1)
+        XCTAssertEqual(try String(contentsOf: index, encoding: .utf8), source)
+        XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), destinationText)
+    }
+
     func testRelativeMarkdownUnicodeFileFragmentOpensItsTargetHeading() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let destinationText = "# Document\n\n" + (0..<70).map { index in

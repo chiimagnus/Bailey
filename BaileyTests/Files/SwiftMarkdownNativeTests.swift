@@ -2495,6 +2495,159 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         }
     }
 
+    func testInlineLinkSuffixesAndHardBreaksAdvanceOriginalCoordinates() async throws {
+        for ending in ["\n", "\r\n", "\r"] {
+            let source = [
+                "[reference][multi", "line] AFTER_REFERENCE [ordinary](next.md)",
+                "[inline](", "destination.md", "\"title\") AFTER_INLINE",
+                "![picture][image", "label] AFTER_IMAGE",
+                "Hard break\\", "AFTER_BREAK [final](final.md)",
+                "", "[multi line]: guide.md", "[image label]: img.png"
+            ].joined(separator: ending)
+            let document = try await MarkdownDocument.parse(source)
+            let original = source as NSString
+            let nodes = document.blocks.flatMap { block -> [MarkdownInline] in
+                if case let .paragraph(inlines) = block.content { return inlines }
+                return []
+            }
+            for (raw, destination) in [
+                ("[reference][multi" + ending + "line]", "guide.md"),
+                ("[ordinary](next.md)", "next.md"),
+                ("[inline](" + ending + "destination.md" + ending + "\"title\")", "destination.md"),
+                ("[final](final.md)", "final.md")
+            ] {
+                let expected = original.range(of: raw)
+                XCTAssertTrue(nodes.contains { node in
+                    guard case let .link(url, _, range) = node else { return false }
+                    return url == destination && range == expected
+                }, raw)
+            }
+            XCTAssertTrue(nodes.contains { node in
+                guard case let .image(url, _, range) = node else { return false }
+                return url == "img.png" && range == original.range(of: "![picture][image" + ending + "label]")
+            })
+            for text in ["AFTER_REFERENCE", "AFTER_INLINE", "AFTER_IMAGE", "AFTER_BREAK"] {
+                XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: text), from: document), text)
+            }
+        }
+    }
+
+    func testReferenceDefinitionsAndContainerPrefixesKeepPhysicalInlinePositions() async throws {
+        for ending in ["\n", "\r\n", "\r"] {
+            let source = [
+                "[root]: root.md", "  ROOT_VISIBLE [root]", "ROOT_CONTINUATION", "",
+                "> [quote]: quote.md", ">  QUOTE_VISIBLE [quote]", "QUOTE_LAZY", "",
+                "- [item]: item.md", "   ITEM_VISIBLE [item]", "ITEM_LAZY", "",
+                "[section]: section.md", "Heading [section]", "---", "",
+                "Read[^note].", "",
+                "[^note]: [local]: local.md", "    NOTE_VISIBLE [local]"
+            ].joined(separator: ending)
+            let original = source as NSString
+            let document = try await MarkdownDocument.parse(source)
+            for text in ["ROOT_VISIBLE", "ROOT_CONTINUATION", "QUOTE_VISIBLE", "QUOTE_LAZY",
+                         "ITEM_VISIBLE", "ITEM_LAZY", "Heading", "NOTE_VISIBLE"] {
+                let range = original.range(of: text)
+                XCTAssertNotNil(document.sourceIndex.block(containing: range), text)
+                XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), text, text)
+            }
+            let heading = try XCTUnwrap(document.headingOutline.first)
+            XCTAssertEqual(heading.identity.offset, original.range(of: "Heading").location)
+            let note = try XCTUnwrap(document.anchorTarget("fn-note"))
+            XCTAssertEqual(document.sourceIndex.block(containing: original.range(of: "NOTE_VISIBLE")),
+                           note.blockIndex)
+        }
+    }
+
+    func testFootnoteProjectionsShareNativeReferenceExpansionBudget() async throws {
+        let destination = String(repeating: "x", count: 40_000) + ".md"
+        for (first, second) in [("first", "second"), ("second", "first")] {
+            let source = """
+                Body [body][shared] and [^\(first)] [^\(second)].
+
+                [^first]: Note [first][shared] $x$.
+
+                [^second]: Note [second][shared] $y$.
+
+                [shared]: \(destination)
+                """
+            let original = source as NSString
+            // The native minimum 100KB reference expansion budget permits two
+            // 40KB targets in citation order, even with another AST pass.
+            for _ in 0..<4 {
+                let document = try await MarkdownDocument.parse(source)
+                XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "[body][shared]"), from: document), "body")
+                XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "[\(first)][shared]"), from: document), first)
+                XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "[\(second)][shared]"), from: document),
+                               "[\(second)][shared]")
+                XCTAssertNotNil(document.anchorTarget("fn-first"))
+                XCTAssertNotNil(document.anchorTarget("fn-second"))
+            }
+        }
+    }
+
+    func testFootnoteReferencesShareDocumentWideLinkDefinitions() async throws {
+        let source = [
+            "\u{FEFF}---", "name: References", "---", "",
+            "[Body][inside], [Duplicate][dup], note[^note].", "",
+            "[^note]:",
+            "    [inside]: docs/inside.md",
+            "    [dup]: first.md",
+            "",
+            "    Note [**Shared**][shared], [Shortcut], ![alt][pic], [multiline][multi",
+            "    line], [escaped][a\\]b], [Straße], [missing].",
+            "",
+            "[dup]: later.md",
+            "[shared]: <docs/guide with space.md> \"title\"",
+            "[Shortcut]: shortcut.md",
+            "[pic]: img.png",
+            "[multi line]: multi.md",
+            "[a\\]b]: escaped.md",
+            "[STRASSE]: unicode.md"
+        ].joined(separator: "\r\n")
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        let body = try XCTUnwrap(document.blocks.first { $0.anchor == nil })
+        guard case let .paragraph(bodyNodes) = body.content else {
+            return XCTFail("Expected body paragraph")
+        }
+        let definition = try XCTUnwrap(document.blocks.first { $0.anchor == "fn-note" })
+        guard case let .list(_, _, items) = definition.content,
+              let item = items.first else { return XCTFail("Expected note list") }
+        let noteNodes = item.blocks.flatMap { block -> [MarkdownInline] in
+            if case let .paragraph(nodes) = block { return nodes }
+            return []
+        }
+        let expected = [
+            ("[Body][inside]", "docs/inside.md"),
+            ("[Duplicate][dup]", "first.md"),
+            ("[**Shared**][shared]", "docs/guide with space.md"),
+            ("[Shortcut]", "shortcut.md"),
+            ("[multiline][multi\r\n    line]", "multi.md"),
+            ("[escaped][a\\]b]", "escaped.md"),
+            ("[Straße]", "unicode.md")
+        ]
+        let links = (bodyNodes + noteNodes).compactMap { node -> (String, NSRange)? in
+            if case let .link(destination, _, source) = node, let source {
+                return (destination, source)
+            }
+            return nil
+        }
+        for (raw, destination) in expected {
+            let range = original.range(of: raw)
+            XCTAssertTrue(links.contains { $0.0 == destination && $0.1 == range }, raw)
+        }
+        XCTAssertTrue(noteNodes.contains {
+            if case let .image(destination, alt, range) = $0 {
+                return destination == "img.png" && alt == "alt" && range == original.range(of: "![alt][pic]")
+            }
+            return false
+        })
+        for (raw, visible) in [("[Body][inside]", "Body"), ("[**Shared**][shared]", "Shared"),
+                               ("[Shortcut]", "Shortcut"), ("[missing]", "[missing]")] {
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: raw), from: document), visible)
+        }
+    }
+
     func testFootnoteDefinitionsProjectAllBlocksAndOriginalCoordinates() async throws {
         let source = [
             "\u{FEFF}---", "name: 中文 🧪", "---", "",

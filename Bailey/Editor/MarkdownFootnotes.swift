@@ -103,19 +103,36 @@ nonisolated struct MarkdownFootnotes {
             }
         }
 
-        init(rewrite: MarkdownSourceRewrite, startByte: Int, ast: Markdown.Document,
-             names: Set<MarkdownFootnoteName>, excluded: [Range<Int>] = []) {
+        init(rewrite: MarkdownSourceRewrite, startByte: Int, ast: Markdown.Document? = nil,
+             names: Set<MarkdownFootnoteName>, excluded: [Range<Int>] = [],
+             referencesFrom referenceParser: UnsafeMutablePointer<cmark_parser>? = nil) {
             self.rewrite = rewrite
             self.startByte = startByte
             self.excluded = excluded
             let input = rewrite.source
+            func parse(_ text: String) -> Markdown.Document {
+                if let referenceParser {
+                    return Markdown.Document(parsing: text, referencesFrom: referenceParser,
+                                             options: [.disableSmartOpts])
+                }
+                return Markdown.Document(parsing: text, options: [.disableSmartOpts])
+            }
+            let referenceMap = referenceParser?.pointee.refmap
+            let initialExpansion = referenceMap?.pointee.ref_size
+            let ast = ast ?? parse(input)
             let references = names.isEmpty ? [] : MarkdownFootnotes.references(
                 in: input, ast: ast, coordinates: MarkdownOriginalCoordinates(body: input, headerUTF16: 0),
                 names: names
             )
             protected = MarkdownProse.protect(input, ast: ast, footnotes: references)
-            document = protected.tokens.isEmpty ? ast
-                : Markdown.Document(parsing: protected.source, options: [.disableSmartOpts])
+            if protected.tokens.isEmpty {
+                document = ast
+            } else {
+                // Only the final projection spends the document-wide native
+                // expansion budget; a semantic protection pass is not new text.
+                if let initialExpansion { referenceMap?.pointee.ref_size = initialExpansion }
+                document = parse(protected.source)
+            }
         }
     }
 
@@ -127,7 +144,8 @@ nonisolated struct MarkdownFootnotes {
     let body: Projection
 
     init(source original: String, document: Markdown.Document) {
-        guard original.contains("[^"), original.contains("]:") else {
+        guard original.contains("[^"), original.contains("]:"),
+              let parser = cmark_parser_new(CMARK_OPT_FOOTNOTES | CMARK_OPT_TABLE_SPANS) else {
             notes = [:]
             projections = [:]
             body = Projection(rewrite: MarkdownSourceRewrite(original), startByte: 0,
@@ -135,15 +153,22 @@ nonisolated struct MarkdownFootnotes {
             return
         }
 
-        let structure = Self.definitionStructure(in: original)
+        defer { cmark_parser_free(parser) }
+        cmark_gfm_core_extensions_ensure_registered()
+        for name in ["table", "strikethrough", "tasklist"] {
+            cmark_parser_attach_syntax_extension(parser, cmark_find_syntax_extension(name))
+        }
+        cmark_parser_feed(parser, original, original.utf8.count)
+        cmark_parser_finish_blocks(parser)
+        let structure = Self.definitionStructure(in: original, parser: parser)
         let definitions = structure.notes
         let bodyEdits = structure.removals
         let names = Set(definitions.keys)
         let rewrite = MarkdownSourceRewrite(original, replacing: bodyEdits)
         let body = Projection(rewrite: rewrite, startByte: 0,
-                              ast: definitions.isEmpty ? document
-                                : Markdown.Document(parsing: rewrite.source, options: [.disableSmartOpts]),
-                              names: names, excluded: structure.excluded)
+                              ast: definitions.isEmpty ? document : nil,
+                              names: names, excluded: structure.excluded,
+                              referencesFrom: definitions.isEmpty ? nil : parser)
         self.body = body
 
         // Only citations which survive the shared prose pass participate in
@@ -160,10 +185,8 @@ nonisolated struct MarkdownFootnotes {
             let name = found[cursor].name
             cursor += 1
             guard projected[name] == nil, let note = definitions[name] else { continue }
-            let input = note.rewrite.source
             let projection = Projection(rewrite: note.rewrite, startByte: note.bytes.lowerBound,
-                                        ast: Markdown.Document(parsing: input, options: [.disableSmartOpts]),
-                                        names: names, excluded: note.excluded)
+                                        names: names, excluded: note.excluded, referencesFrom: parser)
             projected[name] = projection
             found += citations(projection)
         }
@@ -251,7 +274,7 @@ nonisolated struct MarkdownFootnotes {
         }
     }
 
-    private static func definitionStructure(in source: String) -> (
+    private static func definitionStructure(in source: String, parser: UnsafeMutablePointer<cmark_parser>) -> (
         notes: [MarkdownFootnoteName: Note],
         removals: [MarkdownSourceRewrite.Replacement],
         excluded: [Range<Int>]
@@ -259,21 +282,6 @@ nonisolated struct MarkdownFootnotes {
         let lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isMarkdownLineEnding)
         let bytes = source.utf8
         let starts = lines.map { bytes.distance(from: bytes.startIndex, to: $0.startIndex) }
-
-        cmark_gfm_core_extensions_ensure_registered()
-        guard let parser = cmark_parser_new(CMARK_OPT_FOOTNOTES | CMARK_OPT_TABLE_SPANS) else {
-            return ([:], [], [])
-        }
-        defer { cmark_parser_free(parser) }
-        for name in ["table", "strikethrough", "tasklist"] {
-            cmark_parser_attach_syntax_extension(parser, cmark_find_syntax_extension(name))
-        }
-        cmark_parser_feed(parser, source, bytes.count)
-        // Feed the final physical line, without running the inline/footnote
-        // postprocessor. An open block's end is the actual end of input.
-        if bytes.last != 10, bytes.last != 13 {
-            cmark_parser_feed(parser, "\n", 1)
-        }
 
         var definitions: [Definition] = []
         var fencedEnds: [Int: Int] = [:]
@@ -293,17 +301,14 @@ nonisolated struct MarkdownFootnotes {
                     descendants.append(.indentation(Int(list.marker_offset + list.padding)))
                 case CMARK_NODE_CODE_BLOCK:
                     if let owner, node.pointee.as.code.fenced != 0 {
-                        let open = node.pointee.flags & UInt16(CMARK_NODE__OPEN.rawValue) != 0
-                        let last = Int(open ? parser.pointee.line_number : cmark_node_get_end_line(node)) - 1
+                        let last = Int(cmark_node_get_end_line(node)) - 1
                         fencedEnds[owner] = max(fencedEnds[owner] ?? -1, last)
                     }
                 case CMARK_NODE_FOOTNOTE_DEFINITION:
                     let first = Int(cmark_node_get_start_line(node)) - 1
                     let content = Int(cmark_node_get_start_column(node)) - 1
                     let marker = content - Int(node.pointee.internal_offset)
-                    let open = node.pointee.flags & UInt16(CMARK_NODE__OPEN.rawValue) != 0
-                    let last = min(lines.count - 1, Int(open ? parser.pointee.line_number
-                                                           : cmark_node_get_end_line(node)) - 1)
+                    let last = min(lines.count - 1, Int(cmark_node_get_end_line(node)) - 1)
                     guard lines.indices.contains(first), last >= first,
                           marker >= 0, content <= lines[first].utf8.count,
                           let literal = cmark_node_get_literal(node) else { continue }
