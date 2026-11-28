@@ -2279,7 +2279,7 @@ final class MarkdownPreviewUITests: XCTestCase {
             + (0..<30).map { "    Note paragraph \($0)." }.joined(separator: "\n\n")
             + "\n\n    SECOND_NESTED_REFERENCE[^Straße].\n\n"
             + (0..<30).map { "    Later note paragraph \($0)." }.joined(separator: "\n\n")
-            + "\n\n[^Straße]: CHILD_DEFINITION."
+            + "\n\n    [^Straße]: CHILD_DEFINITION."
         let file = try fixture.file("NestedNotes.md", text: source)
         let app = try WorkspaceUITestSupport.launch(
             in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true

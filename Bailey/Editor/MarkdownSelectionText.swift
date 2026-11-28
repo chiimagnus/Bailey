@@ -55,7 +55,10 @@ nonisolated enum MarkdownSelectionText {
     static func copy(_ range: NSRange, from document: MarkdownDocument,
                      details: [MarkdownHTML.DetailIdentity: Bool] = [:],
                      collapsed: Set<MarkdownDocument.HeadingIdentity> = []) -> String {
-        copy(from: document, details: details, collapsed: collapsed) { _, source in
+        copy(from: document, details: details, collapsed: collapsed) { index, source in
+            guard document.blocks[index].sourceRanges.contains(where: {
+                NSIntersectionRange(range, $0).length > 0
+            }) else { return nil }
             let intersection = NSIntersectionRange(range, source)
             return intersection.length > 0 ? intersection : nil
         }

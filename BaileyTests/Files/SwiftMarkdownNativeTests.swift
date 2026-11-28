@@ -2381,6 +2381,120 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         }
     }
 
+    func testFootnoteDefinitionsFollowNativeContainerAndLazyContinuationRules() async throws {
+        for ending in ["\n", "\r\n", "\r"] {
+            let source = [
+                "Read[^root], [^list], [^quote], [^child], [^empty].", "",
+                "  [^root]: ROOT_NOTE",
+                "ROOT_LAZY [^child]", "",
+                "- LIST_BEFORE", "",
+                "  [^list]: LIST_NOTE",
+                "      LIST_CONTINUATION", "",
+                "  LIST_AFTER [^root]", "",
+                "> QUOTE_BEFORE", ">",
+                "> [^quote]: QUOTE_NOTE",
+                ">     QUOTE_CONTINUATION",
+                "> QUOTE_LAZY", ">",
+                "> QUOTE_AFTER", "",
+                "[^child]: CHILD_NOTE", "",
+                "[^empty]:", "",
+                "    EMPTY_FIRST_PARAGRAPH", "",
+                "    ```text", "    CODE_LITERAL [^not-defined]: keep me", "    ```", "",
+                "TAIL_VISIBLE"
+            ].joined(separator: ending)
+            let document = try await MarkdownDocument.parse(source)
+            let original = source as NSString
+            let notes = ["root", "list", "quote", "child", "empty"]
+            XCTAssertEqual(document.blocks.compactMap(\.anchor).filter { $0.hasPrefix("fn-") },
+                           notes.map { "fn-\($0)" })
+            for (name, text) in [
+                ("root", "ROOT_NOTE"), ("root", "ROOT_LAZY"),
+                ("list", "LIST_NOTE"), ("list", "LIST_CONTINUATION"),
+                ("quote", "QUOTE_NOTE"), ("quote", "QUOTE_CONTINUATION"),
+                ("quote", "QUOTE_LAZY"), ("child", "CHILD_NOTE"),
+                ("empty", "EMPTY_FIRST_PARAGRAPH"), ("empty", "CODE_LITERAL")
+            ] {
+                let range = original.range(of: text)
+                let target = try XCTUnwrap(document.anchorTarget("fn-\(name)"))
+                XCTAssertEqual(document.sourceIndex.block(containing: range), target.blockIndex, text)
+                XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), text, text)
+            }
+            for text in ["LIST_BEFORE", "LIST_AFTER", "QUOTE_BEFORE", "QUOTE_AFTER", "TAIL_VISIBLE"] {
+                let range = original.range(of: text)
+                let index = try XCTUnwrap(document.sourceIndex.block(containing: range), text)
+                XCTAssertNil(document.blocks[index].anchor, text)
+                XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), text, text)
+            }
+            let target = try XCTUnwrap(document.anchorTarget("fnref-root-2"))
+            XCTAssertEqual(original.substring(with: try XCTUnwrap(target.source)), "[^root]")
+            XCTAssertNil(document.anchorTarget("fn-not-defined"))
+        }
+    }
+
+    func testNestedFootnoteDefinitionsHaveDisjointReadingOwnership() async throws {
+        let source = """
+            Read[^outer] and [^inner].
+
+            [^outer]: OUTER_BEFORE
+
+                [^inner]: INNER_NOTE
+
+                    INNER_CONTINUATION
+
+                OUTER_AFTER [^inner].
+
+            END_BODY
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        let outer = try XCTUnwrap(document.anchorTarget("fn-outer")).blockIndex
+        let inner = try XCTUnwrap(document.anchorTarget("fn-inner")).blockIndex
+        for (text, expected) in [("OUTER_BEFORE", outer), ("INNER_NOTE", inner),
+                                 ("INNER_CONTINUATION", inner), ("OUTER_AFTER", outer)] {
+            let range = original.range(of: text)
+            XCTAssertEqual(document.sourceIndex.block(containing: range), expected, text)
+            XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), text)
+        }
+        let target = try XCTUnwrap(document.anchorTarget("fnref-inner-2"))
+        XCTAssertEqual(target.blockIndex, outer)
+        let visible = MarkdownSelectionText.copy(try XCTUnwrap(MarkdownSelectionText.fullSelection(in: document)), from: document)
+        for text in ["OUTER_BEFORE", "INNER_NOTE", "INNER_CONTINUATION", "OUTER_AFTER", "END_BODY"] {
+            XCTAssertEqual(visible.components(separatedBy: text).count, 2, text)
+        }
+    }
+
+    func testFootnoteTabsAndEmptyOrUnclosedDefinitionsKeepLiteralContent() async throws {
+        for ending in ["\n", "\r\n", "\r"] {
+            let source = [
+                "Read[^tab], [^outer], [^inner], [^empty], [^fence].", "",
+                "- [^tab]: TAB_NOTE", "\t  TAB_CONTINUATION", "",
+                "[^outer]: [^inner]: INLINE_NESTED_NOTE", "",
+                "[^empty]:", "",
+                "[^fence]:", "    ```text", "    FENCED_CONTENT", "    ", "    "
+            ].joined(separator: ending) + ending
+            let document = try await MarkdownDocument.parse(source)
+            for name in ["tab", "outer", "inner", "empty", "fence"] {
+                XCTAssertNotNil(document.anchorTarget("fn-\(name)"), name)
+            }
+            let original = source as NSString
+            for (name, text) in [
+                ("tab", "TAB_NOTE"), ("tab", "TAB_CONTINUATION"),
+                ("inner", "INLINE_NESTED_NOTE"), ("fence", "FENCED_CONTENT")
+            ] {
+                let target = try XCTUnwrap(document.anchorTarget("fn-\(name)"))
+                let range = original.range(of: text)
+                XCTAssertEqual(document.sourceIndex.block(containing: range), target.blockIndex)
+                XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), text)
+            }
+            let target = try XCTUnwrap(document.anchorTarget("fn-fence"))
+            guard case .list(_, _, let items) = document.blocks[target.blockIndex].content,
+                  case .code(let code, _, _)? = items.first?.blocks.first else {
+                return XCTFail("Expected the native fenced code block")
+            }
+            XCTAssertEqual(code, "FENCED_CONTENT\n\n\n")
+        }
+    }
+
     func testFootnoteDefinitionsProjectAllBlocksAndOriginalCoordinates() async throws {
         let source = [
             "\u{FEFF}---", "name: 中文 🧪", "---", "",

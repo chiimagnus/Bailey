@@ -1,5 +1,7 @@
 import Foundation
 import Markdown
+import cmark_gfm
+import cmark_gfm_extensions
 
 /// cmark folds case without merging canonically equivalent UTF-8 labels.
 nonisolated struct MarkdownFootnoteName: Hashable, Sendable {
@@ -85,13 +87,13 @@ nonisolated struct MarkdownFootnotes {
         let rewrite: MarkdownSourceRewrite
         let bytes: Range<Int>
         let line: Int
-        let endLine: Int
-
+        let excluded: [Range<Int>]
     }
 
     struct Projection {
         let rewrite: MarkdownSourceRewrite
         let startByte: Int
+        let excluded: [Range<Int>]
         let protected: MarkdownProse.Protected
         let document: Markdown.Document
 
@@ -102,9 +104,10 @@ nonisolated struct MarkdownFootnotes {
         }
 
         init(rewrite: MarkdownSourceRewrite, startByte: Int, ast: Markdown.Document,
-             names: Set<MarkdownFootnoteName>) {
+             names: Set<MarkdownFootnoteName>, excluded: [Range<Int>] = []) {
             self.rewrite = rewrite
             self.startByte = startByte
+            self.excluded = excluded
             let input = rewrite.source
             let references = names.isEmpty ? [] : MarkdownFootnotes.references(
                 in: input, ast: ast, coordinates: MarkdownOriginalCoordinates(body: input, headerUTF16: 0),
@@ -124,7 +127,7 @@ nonisolated struct MarkdownFootnotes {
     let body: Projection
 
     init(source original: String, document: Markdown.Document) {
-        guard original.contains("[^") else {
+        guard original.contains("[^"), original.contains("]:") else {
             notes = [:]
             projections = [:]
             body = Projection(rewrite: MarkdownSourceRewrite(original), startByte: 0,
@@ -132,86 +135,15 @@ nonisolated struct MarkdownFootnotes {
             return
         }
 
-        var ignoredLines = Set<Int>()
-        func excludeCode(_ node: any Markdown.Markup) {
-            if node is Markdown.CodeBlock || node is Markdown.HTMLBlock,
-               let range = node.range {
-                ignoredLines.formUnion(range.lowerBound.line...range.upperBound.line)
-                return
-            }
-            for child in node.children { excludeCode(child) }
-        }
-        excludeCode(document)
-
-        let rawLines = original.split(omittingEmptySubsequences: false, whereSeparator: \.isMarkdownLineEnding)
-        let originalBytes = original.utf8
-        let starts = rawLines.map {
-            originalBytes.distance(from: originalBytes.startIndex, to: $0.startIndex)
-        }
-        let definitionPattern = /^ {0,3}\[\^([^\] \t\r\n\u{0}]+)\]:[ \t]*(.*)$/
-        var definitions: [MarkdownFootnoteName: Note] = [:]
-        var bodyEdits: [MarkdownSourceRewrite.Replacement] = []
-
-        // The remaining indentation after four columns belongs to Markdown.
-        func continuationPrefix(_ line: Substring) -> Int? {
-            var columns = 0
-            var bytes = 0
-            for byte in line.utf8 {
-                if byte == 32 { columns += 1 }
-                else if byte == 9 { columns += 4 - columns % 4 }
-                else { break }
-                bytes += 1
-                if columns >= 4 { return bytes }
-            }
-            return nil
-        }
-        var index = 0
-        while index < rawLines.count {
-            defer { index += 1 }
-            guard !ignoredLines.contains(index + 1),
-                  let match = rawLines[index].firstMatch(of: definitionPattern)
-            else { continue }
-            let name = MarkdownFootnoteName(String(match.1))
-            let first = index
-            let start = starts[first]
-            let prefix = rawLines[first].utf8.distance(
-                from: rawLines[first].startIndex, to: match.2.startIndex
-            )
-            var edits: [MarkdownSourceRewrite.Replacement] = [
-                .init(bytes: 0..<prefix, text: "")
-            ]
-            var next = first + 1
-            while next < rawLines.count {
-                let candidate = rawLines[next]
-                if candidate.allSatisfy({ $0 == " " || $0 == "\t" }) {
-                    next += 1
-                    continue
-                }
-                guard let indentation = continuationPrefix(candidate) else { break }
-                let offset = starts[next] - start
-                edits.append(.init(bytes: offset..<(offset + indentation), text: ""))
-                index = next
-                next += 1
-            }
-            let end = starts[index] + rawLines[index].utf8.count
-            let lower = originalBytes.index(originalBytes.startIndex, offsetBy: start)
-            let upper = originalBytes.index(lower, offsetBy: end - start)
-            // First definition wins; every duplicate body still disappears from the reader.
-            if definitions[name] == nil {
-                let raw = String(decoding: originalBytes[lower..<upper], as: UTF8.self)
-                definitions[name] = Note(name: name, rewrite: .init(raw, replacing: edits),
-                                         bytes: start..<end, line: first + 1, endLine: index + 1)
-            }
-            for row in first...index where !rawLines[row].isEmpty {
-                bodyEdits.append(.init(bytes: starts[row]..<(starts[row] + rawLines[row].utf8.count), text: ""))
-            }
-        }
+        let structure = Self.definitionStructure(in: original)
+        let definitions = structure.notes
+        let bodyEdits = structure.removals
         let names = Set(definitions.keys)
         let rewrite = MarkdownSourceRewrite(original, replacing: bodyEdits)
         let body = Projection(rewrite: rewrite, startByte: 0,
                               ast: definitions.isEmpty ? document
                                 : Markdown.Document(parsing: rewrite.source, options: [.disableSmartOpts]),
-                              names: names)
+                              names: names, excluded: structure.excluded)
         self.body = body
 
         // Only citations which survive the shared prose pass participate in
@@ -231,7 +163,7 @@ nonisolated struct MarkdownFootnotes {
             let input = note.rewrite.source
             let projection = Projection(rewrite: note.rewrite, startByte: note.bytes.lowerBound,
                                         ast: Markdown.Document(parsing: input, options: [.disableSmartOpts]),
-                                        names: names)
+                                        names: names, excluded: note.excluded)
             projected[name] = projection
             found += citations(projection)
         }
@@ -253,6 +185,262 @@ nonisolated struct MarkdownFootnotes {
         }
         notes = definitions
         projections = projected
+    }
+
+    // The installed cmark parser already knows which definitions are real,
+    // their container ancestry and lazy continuation boundaries. Read its
+    // block tree before finish() discards duplicate/unreferenced definitions
+    // and relocates the others. No second Markdown grammar or rendering path.
+    private enum Container {
+        case quote
+        case indentation(Int)
+    }
+
+    private struct Definition {
+        let name: MarkdownFootnoteName
+        let first: Int
+        let last: Int
+        let marker: Int
+        let content: Int
+        let containers: [Container]
+        let parent: Int?
+    }
+
+    /// A consumed container prefix, including any remaining columns of a tab.
+    private struct LinePrefix {
+        var byte = 0
+        var column = 0
+        var remainingTab = 0
+
+        mutating func whitespace(_ count: Int, in line: [UInt8]) -> Bool {
+            var result = self
+            for _ in 0..<count {
+                if result.remainingTab == 0 {
+                    guard result.byte < line.count else { return false }
+                    switch line[result.byte] {
+                    case 32: result.remainingTab = 1
+                    case 9: result.remainingTab = 4 - result.column % 4
+                    default: return false
+                    }
+                    result.byte += 1
+                }
+                result.remainingTab -= 1
+                result.column += 1
+            }
+            self = result
+            return true
+        }
+
+        mutating func consume(_ container: Container, in line: [UInt8]) -> Bool {
+            switch container {
+            case .indentation(let columns):
+                return whitespace(columns, in: line)
+            case .quote:
+                var result = self
+                for _ in 0..<3 {
+                    if !result.whitespace(1, in: line) { break }
+                }
+                guard result.remainingTab == 0, result.byte < line.count,
+                      line[result.byte] == 62 else { return false }
+                result.byte += 1
+                result.column += 1
+                _ = result.whitespace(1, in: line)
+                self = result
+                return true
+            }
+        }
+    }
+
+    private static func definitionStructure(in source: String) -> (
+        notes: [MarkdownFootnoteName: Note],
+        removals: [MarkdownSourceRewrite.Replacement],
+        excluded: [Range<Int>]
+    ) {
+        let lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isMarkdownLineEnding)
+        let bytes = source.utf8
+        let starts = lines.map { bytes.distance(from: bytes.startIndex, to: $0.startIndex) }
+
+        cmark_gfm_core_extensions_ensure_registered()
+        guard let parser = cmark_parser_new(CMARK_OPT_FOOTNOTES | CMARK_OPT_TABLE_SPANS) else {
+            return ([:], [], [])
+        }
+        defer { cmark_parser_free(parser) }
+        for name in ["table", "strikethrough", "tasklist"] {
+            cmark_parser_attach_syntax_extension(parser, cmark_find_syntax_extension(name))
+        }
+        cmark_parser_feed(parser, source, bytes.count)
+        // Feed the final physical line, without running the inline/footnote
+        // postprocessor. An open block's end is the actual end of input.
+        if bytes.last != 10, bytes.last != 13 {
+            cmark_parser_feed(parser, "\n", 1)
+        }
+
+        var definitions: [Definition] = []
+        var fencedEnds: [Int: Int] = [:]
+        func visit(_ first: UnsafeMutablePointer<cmark_node>?,
+                   containers: [Container], parent: Int?) {
+            var current = first
+            while let node = current, !Task.isCancelled {
+                current = cmark_node_next(node)
+                let type = cmark_node_get_type(node)
+                var descendants = containers
+                var owner = parent
+                switch type {
+                case CMARK_NODE_BLOCK_QUOTE:
+                    descendants.append(.quote)
+                case CMARK_NODE_ITEM:
+                    let list = node.pointee.as.list
+                    descendants.append(.indentation(Int(list.marker_offset + list.padding)))
+                case CMARK_NODE_CODE_BLOCK:
+                    if let owner, node.pointee.as.code.fenced != 0 {
+                        let open = node.pointee.flags & UInt16(CMARK_NODE__OPEN.rawValue) != 0
+                        let last = Int(open ? parser.pointee.line_number : cmark_node_get_end_line(node)) - 1
+                        fencedEnds[owner] = max(fencedEnds[owner] ?? -1, last)
+                    }
+                case CMARK_NODE_FOOTNOTE_DEFINITION:
+                    let first = Int(cmark_node_get_start_line(node)) - 1
+                    let content = Int(cmark_node_get_start_column(node)) - 1
+                    let marker = content - Int(node.pointee.internal_offset)
+                    let open = node.pointee.flags & UInt16(CMARK_NODE__OPEN.rawValue) != 0
+                    let last = min(lines.count - 1, Int(open ? parser.pointee.line_number
+                                                           : cmark_node_get_end_line(node)) - 1)
+                    guard lines.indices.contains(first), last >= first,
+                          marker >= 0, content <= lines[first].utf8.count,
+                          let literal = cmark_node_get_literal(node) else { continue }
+                    let raw = Array(lines[first].utf8)
+                    // cmark columns can shift when NUL becomes U+FFFD. Never
+                    // remove original text unless the actual marker agrees.
+                    let label = String(cString: literal)
+                    let prefix = Array(("[^" + label + "]:").utf8)
+                    guard marker + prefix.count <= content,
+                          raw[marker..<(marker + prefix.count)].elementsEqual(prefix),
+                          raw[(marker + prefix.count)..<content].allSatisfy({ $0 == 32 || $0 == 9 })
+                    else { continue }
+                    owner = definitions.count
+                    definitions.append(.init(name: MarkdownFootnoteName(label), first: first, last: last,
+                                             marker: marker, content: content, containers: containers, parent: parent))
+                    descendants.append(.indentation(4))
+                default: break
+                }
+                visit(cmark_node_first_child(node), containers: descendants, parent: owner)
+            }
+        }
+        visit(parser.pointee.root, containers: [], parent: nil)
+
+        // Every definition owns an actual source interval. Removing it from
+        // its parent keeps only the surrounding quote/list prefix and line
+        // endings. The same intervals split source lookup for moved notes.
+        struct Slice {
+            let bytes: Range<Int>
+            let removal: [(row: Int, start: Int)]
+            let extraction: [MarkdownSourceRewrite.Replacement]
+        }
+        var slices: [Slice] = []
+        for (index, definition) in definitions.enumerated() {
+            let start = starts[definition.first] + definition.marker
+            var last = definition.last
+            var removal = [(row: definition.first, start: definition.marker)]
+            var extraction: [MarkdownSourceRewrite.Replacement] = [
+                .init(bytes: 0..<(definition.content - definition.marker), text: "")
+            ]
+            if definition.first < last {
+                var lastContent = definition.first
+                for row in (definition.first + 1)...last {
+                    let line = Array(lines[row].utf8)
+                    var prefix = LinePrefix()
+                    let matched = definition.containers.allSatisfy { prefix.consume($0, in: line) }
+                    let parentEnd = prefix.byte
+                    let indented = matched && prefix.whitespace(4, in: line)
+                    if indented || row <= (fencedEnds[index] ?? -1)
+                        || line.dropFirst(prefix.byte).contains(where: { $0 != 32 && $0 != 9 }) {
+                        lastContent = row
+                    }
+                    removal.append((row, parentEnd))
+                    let offset = starts[row] - start
+                    extraction.append(.init(bytes: offset..<(offset + prefix.byte),
+                                            text: String(repeating: " ", count: prefix.remainingTab)))
+                }
+                // Trailing separator lines are not part of the note's
+                // displayed source range.
+                last = lastContent
+                removal.removeAll { $0.row > last }
+                let end = starts[last] + lines[last].utf8.count - start
+                extraction.removeAll { $0.bytes.lowerBound > end }
+            }
+            let end = starts[last] + lines[last].utf8.count
+            slices.append(.init(bytes: start..<end, removal: removal, extraction: extraction))
+        }
+
+        var children: [Int: [Int]] = [:]
+        var roots: [Int] = []
+        for index in definitions.indices {
+            if let parent = definitions[index].parent { children[parent, default: []].append(index) }
+            else { roots.append(index) }
+        }
+        func removals(_ indices: [Int]) -> [MarkdownSourceRewrite.Replacement] {
+            // A nested definition can begin on the same line as its parent.
+            // Multiple removals of a row therefore reduce to one suffix.
+            var cutoffs: [Int: Int] = [:]
+            for index in indices {
+                for (row, start) in slices[index].removal {
+                    cutoffs[row] = min(cutoffs[row] ?? start, start)
+                }
+            }
+            return cutoffs.sorted { $0.key < $1.key }.compactMap { row, column in
+                let end = starts[row] + lines[row].utf8.count
+                let start = starts[row] + column
+                return start < end ? .init(bytes: start..<end, text: "") : nil
+            }
+        }
+        var notes: [MarkdownFootnoteName: Note] = [:]
+        for index in definitions.indices where !Task.isCancelled {
+            let definition = definitions[index]
+            guard notes[definition.name] == nil else { continue }
+            let slice = slices[index]
+            let nested = children[index, default: []]
+            let start = slice.bytes.lowerBound
+            let rawStart = bytes.index(bytes.startIndex, offsetBy: start)
+            // Preserve the final physical line ending, including an empty
+            // last line inside an unclosed fenced code block.
+            let rawEnd = bytes.index(bytes.startIndex, offsetBy: slice.bytes.upperBound)
+            var afterEnding = rawEnd
+            if afterEnding < bytes.endIndex, bytes[afterEnding] == 13 {
+                afterEnding = bytes.index(after: afterEnding)
+            }
+            if afterEnding < bytes.endIndex, bytes[afterEnding] == 10 {
+                afterEnding = bytes.index(after: afterEnding)
+            }
+            let raw = String(decoding: bytes[rawStart..<afterEnding], as: UTF8.self)
+            // Clip prefix extraction to the retained source of each line,
+            // rather than letting overlapping deletions discard a child note.
+            let holes = removals(nested).map {
+                MarkdownSourceRewrite.Replacement(bytes: ($0.bytes.lowerBound - start)..<($0.bytes.upperBound - start),
+                                                  text: "")
+            }
+            var edits: [MarkdownSourceRewrite.Replacement] = []
+            var holeIndex = 0
+            for prefix in slice.extraction {
+                while holeIndex < holes.count, holes[holeIndex].bytes.upperBound <= prefix.bytes.lowerBound {
+                    edits.append(holes[holeIndex])
+                    holeIndex += 1
+                }
+                if holeIndex < holes.count,
+                   holes[holeIndex].bytes.lowerBound < prefix.bytes.upperBound {
+                    let hole = holes[holeIndex]
+                    let begin = min(prefix.bytes.lowerBound, hole.bytes.lowerBound)
+                    edits.append(.init(bytes: begin..<max(prefix.bytes.upperBound, hole.bytes.upperBound), text: ""))
+                    holeIndex += 1
+                } else {
+                    edits.append(prefix)
+                }
+            }
+            edits.append(contentsOf: holes[holeIndex...])
+            edits.sort { $0.bytes.lowerBound < $1.bytes.lowerBound }
+            notes[definition.name] = Note(name: definition.name, rewrite: .init(raw, replacing: edits),
+                                          bytes: slice.bytes, line: definition.first + 1,
+                                          excluded: nested.map { slices[$0].bytes })
+        }
+        return (notes, removals(roots), roots.map { slices[$0].bytes })
     }
 
     /// Inspect complete prose ranges so punctuation inside labels cannot split

@@ -14,7 +14,12 @@ nonisolated struct MarkdownDocument: Sendable {
         var anchor: String?
         let line: Int
         let content: MarkdownNativeBlock
-        var sourceRange: NSRange? = nil
+        let sourceRanges: [NSRange]
+
+        var sourceRange: NSRange? {
+            guard let first = sourceRanges.first, let last = sourceRanges.last else { return nil }
+            return NSRange(location: first.location, length: NSMaxRange(last) - first.location)
+        }
     }
 
     let properties: [Property]
@@ -305,6 +310,26 @@ nonisolated struct MarkdownDocument: Sendable {
         )
         let initialDocument = Markdown.Document(parsing: original, options: [.disableSmartOpts])
         let footnotes = MarkdownFootnotes(source: original, document: initialDocument)
+        func ownedRanges(_ bytes: Range<Int>, excluding holes: [Range<Int>]) -> [NSRange] {
+            var low = 0
+            var high = holes.count
+            while low < high {
+                let middle = low + (high - low) / 2
+                if holes[middle].upperBound <= bytes.lowerBound { low = middle + 1 }
+                else { high = middle }
+            }
+            var cursor = bytes.lowerBound
+            var ranges: [NSRange] = []
+            for hole in holes[low...] {
+                if hole.lowerBound >= bytes.upperBound { break }
+                if cursor < hole.lowerBound,
+                   let source = coordinates.utf16Range(cursor..<hole.lowerBound) { ranges.append(source) }
+                cursor = max(cursor, hole.upperBound)
+            }
+            if cursor < bytes.upperBound,
+               let source = coordinates.utf16Range(cursor..<bytes.upperBound) { ranges.append(source) }
+            return ranges
+        }
         func projectBlocks(_ input: MarkdownFootnotes.Projection) throws -> [Block] {
             let protected = input.protected
             let document = input.document
@@ -316,10 +341,11 @@ nonisolated struct MarkdownDocument: Sendable {
             let math = MarkdownMath.Source(protected.source)
             let renderedCoordinates = protected.source == original ? coordinates
                 : MarkdownOriginalCoordinates(body: protected.source, headerUTF16: 0)
+            func originalBytes(_ rendered: Range<Int>) -> Range<Int>? {
+                protected.rewrite.originalBytes(for: rendered).flatMap(input.originalBytes(for:))
+            }
             func originalByteRange(_ rendered: Range<Int>) -> NSRange? {
-                guard let beforeMath = protected.rewrite.originalBytes(for: rendered),
-                      let beforeNotes = input.originalBytes(for: beforeMath) else { return nil }
-                return coordinates.utf16Range(beforeNotes)
+                originalBytes(rendered).flatMap(coordinates.utf16Range)
             }
             func originalRange(_ range: Markdown.SourceRange) -> NSRange? {
                 renderedCoordinates.bytes(range).flatMap(originalByteRange)
@@ -533,8 +559,9 @@ nonisolated struct MarkdownDocument: Sendable {
 
             return try projectSiblings(document.children, allowsAlert: true).map { entry -> Block in
                 try Task.checkCancellation()
+                let bytes = entry.range.flatMap(renderedCoordinates.bytes).flatMap(originalBytes)
                 return Block(anchor: nil, line: originalLine(entry.range), content: entry.content,
-                             sourceRange: entry.range.flatMap(originalRange))
+                             sourceRanges: bytes.map { ownedRanges($0, excluding: input.excluded) } ?? [])
             }
         }
         var blocks = try projectBlocks(footnotes.body)
@@ -543,7 +570,7 @@ nonisolated struct MarkdownDocument: Sendable {
         var footnoteNames: [Int: MarkdownFootnoteName] = [:]
         if let first = notes.first {
             blocks.append(Block(anchor: nil, line: first.note.line + headerLineCount,
-                                content: .rule))
+                                content: .rule, sourceRanges: []))
         }
         for (number, note, projection) in notes {
             try Task.checkCancellation()
@@ -563,7 +590,7 @@ nonisolated struct MarkdownDocument: Sendable {
                                 line: note.line + headerLineCount,
                                 content: .list(ordered: true, start: number,
                                                items: [.init(checked: nil, blocks: content)]),
-                                sourceRange: coordinates.lines(note.line...note.endLine)))
+                                sourceRanges: ownedRanges(note.bytes, excluding: note.excluded)))
         }
         return Self(properties: header.properties, warning: header.warning, blocks: blocks,
                     footnoteNames: footnoteNames)
@@ -867,8 +894,8 @@ nonisolated struct MarkdownBlockIndex: Sendable {
     private let entries: [Entry]
 
     init(_ blocks: [MarkdownDocument.Block]) {
-        entries = blocks.enumerated().compactMap { index, block in
-            block.sourceRange.map { Entry(range: $0, index: index) }
+        entries = blocks.enumerated().flatMap { index, block in
+            block.sourceRanges.map { Entry(range: $0, index: index) }
         }.sorted { $0.range.location < $1.range.location }
     }
 
@@ -1029,7 +1056,6 @@ nonisolated struct MarkdownOriginalCoordinates {
     private let headerUTF16: Int
     private let lineStarts: [String.Index]
     private let lineUTF16Starts: [Int]
-    private let lineUTF16Ends: [Int]
     // Sparse scalar-boundary checkpoints also cover single enormous lines.
     // A full byte-to-UTF16 array would multiply the document's memory use.
     private let checkpoints: [Checkpoint]
@@ -1041,7 +1067,6 @@ nonisolated struct MarkdownOriginalCoordinates {
         let bytes = body.utf8
         var indices = [body.startIndex]
         var starts = [0]
-        var ends: [Int] = []
         var checkpoints = [Checkpoint(byte: 0, utf16: 0)]
         var byte = 0
         var nextCheckpoint = 512
@@ -1055,7 +1080,6 @@ nonisolated struct MarkdownOriginalCoordinates {
             let scalar = scalars[index]
             var next = scalars.index(after: index)
             if scalar == "\r" || scalar == "\n" {
-                ends.append(offset)
                 offset += 1
                 byte += 1
                 if scalar == "\r", next < scalars.endIndex, scalars[next] == "\n" {
@@ -1073,10 +1097,8 @@ nonisolated struct MarkdownOriginalCoordinates {
             }
             index = next
         }
-        ends.append(offset)
         lineStarts = indices
         lineUTF16Starts = starts
-        lineUTF16Ends = ends
         self.checkpoints = checkpoints
     }
 
@@ -1191,14 +1213,7 @@ nonisolated struct MarkdownOriginalCoordinates {
         return max(1, lower)
     }
 
-    func lines(_ lines: ClosedRange<Int>) -> NSRange? {
-        let first = lines.lowerBound - 1
-        let last = lines.upperBound - 1
-        guard first >= 0, last < lineUTF16Ends.count else { return nil }
-        let start = headerUTF16 + lineUTF16Starts[first]
-        let end = headerUTF16 + lineUTF16Ends[last]
-        return NSRange(location: start, length: end - start)
-    }
+
 }
 
 private nonisolated struct MarkdownHTMLByteMapping {
