@@ -2360,6 +2360,56 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         })
     }
 
+    func testLiteralAndHiddenHTMLCannotInventReachableFootnotes() async throws {
+        let source = """
+            Before <script>[^script]</script> <style>[^style]</style> <iframe>[^frame]</iframe> <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><title>[^svg]</title><rect width="20" height="20"/></svg> <strong>[^visible]</strong> [^visible].
+
+            [^script]: hidden script [^nested]
+            [^style]: hidden style
+            [^frame]: hidden frame
+            [^svg]: literal title
+            [^nested]: unreachable descendant
+            [^visible]: visible definition
+            """
+        let document = try await MarkdownDocument.parse(source)
+        for name in ["script", "style", "frame", "svg", "nested"] {
+            XCTAssertNil(document.anchorTarget("fn-" + name), name)
+        }
+        let visible = MarkdownFootnoteName("visible")
+        XCTAssertNotNil(document.footnoteFragments[.definition(visible)])
+        XCTAssertNotNil(document.footnoteFragments[.reference(visible, 1)])
+        XCTAssertNotNil(document.footnoteFragments[.reference(visible, 2)])
+        XCTAssertNil(document.footnoteFragments[.reference(visible, 3)])
+        guard let index = document.anchorTarget("fn-visible")?.blockIndex,
+              case .list(_, let start, _) = document.blocks[index].content else {
+            return XCTFail("Missing visible definition")
+        }
+        XCTAssertEqual(start, 1)
+    }
+
+    func testFootnoteResolutionUsesActualLinkAndDisclosureOwnership() async throws {
+        for ending in ["\n", "\r\n", "\r"] {
+            let source = [
+                "\u{FEFF}---", "title: Note", "---", "",
+                "Before <a href=\"Guide.md\">[^owned]</a> [^visible].", "",
+                "<details><summary>Notes</summary>", "", "Hidden until expanded [^folded].", "", "</details>", "",
+                "[^owned]: not a separate link", "[^visible]: Visible note <script>[^discarded]</script> [^child].",
+                "[^discarded]: not a visible descendant", "[^folded]: Folded note.", "[^child]: Child note."
+            ].joined(separator: ending)
+            let original = source as NSString
+            let document = try await MarkdownDocument.parse(source)
+            XCTAssertNil(document.anchorTarget("fn-owned"))
+            XCTAssertNil(document.anchorTarget("fn-discarded"))
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "[^owned]"), from: document), "[^owned]")
+            let folded = try XCTUnwrap(document.anchorTarget("fnref-folded"))
+            XCTAssertEqual(folded.disclosures.count, 1)
+            XCTAssertFalse(folded.disclosures[0].initiallyOpen)
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "[^visible]"), from: document), "1")
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "[^child]"), from: document), "3")
+            XCTAssertNotNil(document.anchorTarget("fn-child"))
+        }
+    }
+
     func testFootnotesUseSuperscriptReferencesAndSeparatedDefinitionArea() async throws {
         let source = "Read this[^note] and another reference[^note].\n\n[^note]: A **rich** note."
         let document = try await MarkdownDocument.parse(source)

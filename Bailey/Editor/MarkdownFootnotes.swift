@@ -150,21 +150,50 @@ nonisolated struct MarkdownFootnotes {
         }
     }
 
-    private let notes: [MarkdownFootnoteName: Note]
-    private let projections: [MarkdownFootnoteName: Projection]
-    private(set) var referenced: [MarkdownFootnoteName] = []
-    private(set) var referenceLinks: [Range<Int>: MarkdownFootnoteLink] = [:]
-    private(set) var referenceCounts: [MarkdownFootnoteName: Int] = [:]
-    let body: Projection
+    /// Actual reader content and the source identities of its protected
+    /// citation candidates. Candidates remain literal until they survive
+    /// native HTML/Markdown projection; discarded or link-owned text cannot
+    /// make a definition reachable or consume the shared reference budget.
+    struct Projected {
+        let blocks: [MarkdownDocument.Block]
+        let candidates: [NSRange: MarkdownFootnoteName]
 
-    init(source original: String, document: Parsed) {
+        func citations() -> [(name: MarkdownFootnoteName, source: NSRange)] {
+            guard !candidates.isEmpty else { return [] }
+            var found: [NSRange: MarkdownFootnoteName] = [:]
+            for block in blocks {
+                _ = block.content.resolvingCitations { source in
+                    if let name = candidates[source] { found[source] = name }
+                    return nil
+                }
+            }
+            return found.map { ($0.value, $0.key) }.sorted { $0.source.location < $1.source.location }
+        }
+
+        func resolved(using links: [NSRange: MarkdownFootnoteLink]) -> [MarkdownDocument.Block] {
+            guard !candidates.isEmpty else { return blocks }
+            return blocks.map { block in
+                .init(anchor: block.anchor, line: block.line,
+                      content: block.content.resolvingCitations { source in
+                          candidates[source] == nil ? nil : links[source]
+                      }, sourceRanges: block.sourceRanges)
+            }
+        }
+    }
+
+    struct Resolved {
+        let body: [MarkdownDocument.Block]
+        let notes: [(number: Int, note: Note, blocks: [MarkdownDocument.Block])]
+        let referenceCounts: [MarkdownFootnoteName: Int]
+    }
+
+    static func resolve(source original: String, document: Parsed,
+                        project: (Projection) throws -> Projected) throws -> Resolved {
         guard original.contains("[^"), original.contains("]:"),
               let parser = cmark_parser_new(CMARK_OPT_FOOTNOTES | CMARK_OPT_TABLE_SPANS) else {
-            notes = [:]
-            projections = [:]
-            body = Projection(rewrite: MarkdownSourceRewrite(original), startByte: 0,
-                              ast: document, names: [])
-            return
+            let body = Projection(rewrite: MarkdownSourceRewrite(original), startByte: 0,
+                                  ast: document, names: [])
+            return .init(body: try project(body).blocks, notes: [], referenceCounts: [:])
         }
 
         defer { cmark_parser_free(parser) }
@@ -176,38 +205,32 @@ nonisolated struct MarkdownFootnotes {
         cmark_parser_finish_blocks(parser)
         let structure = Self.definitionStructure(in: original, parser: parser)
         let definitions = structure.notes
-        let bodyEdits = structure.removals
         let names = Set(definitions.keys)
-        let rewrite = MarkdownSourceRewrite(original, replacing: bodyEdits)
-        let body = Projection(rewrite: rewrite, startByte: 0,
-                              ast: definitions.isEmpty ? document : nil,
-                              names: names, excluded: structure.excluded,
-                              referencesFrom: definitions.isEmpty ? nil : parser)
-        self.body = body
-
-        // Only citations which survive the shared prose pass participate in
-        // numbering or reachability. Math and literal code cannot invent notes.
-        func citations(_ projection: Projection) -> [(name: MarkdownFootnoteName, bytes: Range<Int>)] {
-            projection.protected.footnoteReferences.compactMap { reference in
-                projection.originalBytes(for: reference.bytes).map { (reference.name, $0) }
-            }
-        }
-        var found = citations(body)
-        var projected: [MarkdownFootnoteName: Projection] = [:]
+        let rewrite = MarkdownSourceRewrite(original, replacing: structure.removals)
+        let body = try project(Projection(rewrite: rewrite, startByte: 0,
+                                          ast: definitions.isEmpty ? document : nil,
+                                          names: names, excluded: structure.excluded,
+                                          referencesFrom: definitions.isEmpty ? nil : parser))
+        var found = body.citations()
+        var projected: [MarkdownFootnoteName: Projected] = [:]
         var cursor = 0
-        while cursor < found.count, !Task.isCancelled {
+        while cursor < found.count {
+            try Task.checkCancellation()
             let name = found[cursor].name
             cursor += 1
             guard projected[name] == nil, let note = definitions[name] else { continue }
-            let projection = Projection(rewrite: note.rewrite, startByte: note.bytes.lowerBound,
-                                        names: names, excluded: note.excluded, referencesFrom: parser)
-            projected[name] = projection
-            found += citations(projection)
+            let content = try project(Projection(rewrite: note.rewrite, startByte: note.bytes.lowerBound,
+                                                 names: names, excluded: note.excluded, referencesFrom: parser))
+            projected[name] = content
+            found += content.citations()
         }
-        found.sort { $0.bytes.lowerBound < $1.bytes.lowerBound }
+        found.sort { $0.source.location < $1.source.location }
 
+        var referenced: [MarkdownFootnoteName] = []
         var numbers: [MarkdownFootnoteName: Int] = [:]
-        for item in found {
+        var referenceLinks: [NSRange: MarkdownFootnoteLink] = [:]
+        var referenceCounts: [MarkdownFootnoteName: Int] = [:]
+        for item in found where referenceLinks[item.source] == nil {
             let number: Int
             if let existing = numbers[item.name] {
                 number = existing
@@ -218,10 +241,14 @@ nonisolated struct MarkdownFootnotes {
             }
             let occurrence = referenceCounts[item.name, default: 0] + 1
             referenceCounts[item.name] = occurrence
-            referenceLinks[item.bytes] = .citation(name: item.name, number: number, occurrence: occurrence)
+            referenceLinks[item.source] = .citation(name: item.name, number: number, occurrence: occurrence)
         }
-        notes = definitions
-        projections = projected
+        let resolvedNotes = referenced.enumerated().compactMap { index, name -> (Int, Note, [MarkdownDocument.Block])? in
+            guard let note = definitions[name], let content = projected[name] else { return nil }
+            return (index + 1, note, content.resolved(using: referenceLinks))
+        }
+        return .init(body: body.resolved(using: referenceLinks), notes: resolvedNotes,
+                     referenceCounts: referenceCounts)
     }
 
     // The installed cmark parser already knows which definitions are real,
@@ -538,10 +565,72 @@ nonisolated struct MarkdownFootnotes {
         return found.sorted { $0.bytes.lowerBound < $1.bytes.lowerBound }
     }
 
-    var definitions: [(number: Int, note: Note, projection: Projection)] {
-        referenced.enumerated().compactMap { index, name in
-            guard let note = notes[name], let projection = projections[name] else { return nil }
-            return (index + 1, note, projection)
+}
+
+// Resolve only actual projected prose, never text used for a media label,
+// literal island, code, or a second action inside an authored link.
+private nonisolated extension MarkdownInline {
+    func resolvingCitations(_ resolve: (NSRange) -> MarkdownFootnoteLink?) -> Self {
+        switch self {
+        case .text(_, let source?):
+            return resolve(source).map { .footnote($0, source: source) } ?? self
+        case .emphasis(let children): return .emphasis(children.map { $0.resolvingCitations(resolve) })
+        case .strong(let children): return .strong(children.map { $0.resolvingCitations(resolve) })
+        case .strike(let children): return .strike(children.map { $0.resolvingCitations(resolve) })
+        case .format(let format, let children): return .format(format, children.map { $0.resolvingCitations(resolve) })
+        case .html(let children): return .html(children.map { $0.resolvingCitations(resolve) })
+        default: return self
+        }
+    }
+}
+
+private nonisolated extension MarkdownNativeBlock {
+    func resolvingCitations(_ resolve: (NSRange) -> MarkdownFootnoteLink?) -> Self {
+        func inline(_ nodes: [MarkdownInline]) -> [MarkdownInline] {
+            nodes.map { $0.resolvingCitations(resolve) }
+        }
+        func blocks(_ nodes: [Self]) -> [Self] { nodes.map { $0.resolvingCitations(resolve) } }
+        switch self {
+        case .heading(let level, let children, let source): return .heading(level, inline(children), source: source)
+        case .paragraph(let children): return .paragraph(inline(children))
+        case .quote(let children): return .quote(blocks(children))
+        case .alert(let alert, let children): return .alert(alert, blocks(children))
+        case .list(let ordered, let start, let items):
+            return .list(ordered: ordered, start: start, items: items.map {
+                .init(checked: $0.checked, blocks: blocks($0.blocks))
+            })
+        case .table(let head, let rows, let alignments):
+            return .table(head: head.map(inline), rows: rows.map { $0.map(inline) }, alignments: alignments)
+        case .html(let children): return .html(children.map { $0.resolvingCitations(resolve) })
+        default: return self
+        }
+    }
+}
+
+private nonisolated extension MarkdownHTML {
+    func resolvingCitations(_ resolve: (NSRange) -> MarkdownFootnoteLink?) -> Self {
+        func nodes(_ children: [Self]) -> [Self] { children.map { $0.resolvingCitations(resolve) } }
+        switch self {
+        case .inline(let children): return .inline(children.map { $0.resolvingCitations(resolve) })
+        case .markdown(let block, let source): return .markdown(block.resolvingCitations(resolve), source: source)
+        case .paragraph(let children): return .paragraph(nodes(children))
+        case .quote(let children): return .quote(nodes(children))
+        case .definition(let children, let term): return .definition(nodes(children), term: term)
+        case .format(let children, let style): return .format(nodes(children), style)
+        case .heading(let level, let children, let source): return .heading(level, nodes(children), source: source)
+        case .details(let label, let children, let open, let identity):
+            return .details(nodes(label), nodes(children), open: open, identity: identity)
+        case .list(let ordered, let start, let items):
+            return .list(ordered: ordered, start: start, items: items.map(nodes))
+        case .table(let caption, let rows):
+            return .table(caption: nodes(caption), rows: rows.map { row in
+                .init(cells: row.cells.map { cell in
+                    var cell = cell
+                    cell.nodes = nodes(cell.nodes)
+                    return cell
+                }, shaded: row.shaded)
+            })
+        default: return self
         }
     }
 }

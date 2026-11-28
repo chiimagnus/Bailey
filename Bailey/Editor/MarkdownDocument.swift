@@ -310,7 +310,6 @@ nonisolated struct MarkdownDocument: Sendable {
             body: original, headerUTF16: source[..<header.body.startIndex].utf16.count
         )
         let initialDocument = MarkdownFootnotes.Parsed(original)
-        let footnotes = MarkdownFootnotes(source: original, document: initialDocument)
         func ownedRanges(_ bytes: Range<Int>, excluding holes: [Range<Int>]) -> [NSRange] {
             var low = 0
             var high = holes.count
@@ -331,13 +330,15 @@ nonisolated struct MarkdownDocument: Sendable {
                let source = coordinates.utf16Range(cursor..<bytes.upperBound) { ranges.append(source) }
             return ranges
         }
-        func projectBlocks(_ input: MarkdownFootnotes.Projection) throws -> [Block] {
+        func projectBlocks(_ input: MarkdownFootnotes.Projection) throws -> MarkdownFootnotes.Projected {
             let protected = input.protected
             let document = input.document
+            var candidates: [NSRange: MarkdownFootnoteName] = [:]
             func projectFootnote(_ reference: MarkdownFootnoteReference) -> MarkdownInline {
-                guard let bytes = input.originalBytes(for: reference.bytes),
-                      let link = footnotes.referenceLinks[bytes] else { return .text(reference.literal) }
-                return .footnote(link, source: coordinates.utf16Range(bytes))
+                guard let source = input.originalBytes(for: reference.bytes).flatMap(coordinates.utf16Range)
+                else { return .text(reference.literal) }
+                candidates[source] = reference.name
+                return .text(reference.literal, source: source)
             }
             let math = MarkdownMath.Source(protected.source)
             let renderedCoordinates = protected.source == original ? coordinates
@@ -567,24 +568,26 @@ nonisolated struct MarkdownDocument: Sendable {
                 return projected
             }
 
-            return try projectSiblings(document.children, allowsAlert: true).map { entry -> Block in
+            let blocks = try projectSiblings(document.children, allowsAlert: true).map { entry -> Block in
                 try Task.checkCancellation()
                 let bytes = entry.range.flatMap(renderedCoordinates.bytes).flatMap(originalBytes)
                 return Block(anchor: nil, line: originalLine(entry.range), content: entry.content,
                              sourceRanges: bytes.map { ownedRanges($0, excluding: input.excluded) } ?? [])
             }
+            return .init(blocks: blocks, candidates: candidates)
         }
-        var blocks = try projectBlocks(footnotes.body)
+        let footnotes = try MarkdownFootnotes.resolve(source: original, document: initialDocument, project: projectBlocks)
+        var blocks = footnotes.body
         try Task.checkCancellation()
-        let notes = footnotes.definitions
+        let notes = footnotes.notes
         var footnoteNames: [Int: MarkdownFootnoteName] = [:]
         if let first = notes.first {
             blocks.append(Block(anchor: nil, line: first.note.line + headerLineCount,
                                 content: .rule, sourceRanges: []))
         }
-        for (number, note, projection) in notes {
+        for (number, note, projectedBlocks) in notes {
             try Task.checkCancellation()
-            var content = try projectBlocks(projection).map(\.content)
+            var content = projectedBlocks.map(\.content)
             if let count = footnotes.referenceCounts[note.name], count > 0 {
                 let back: [MarkdownInline] = (1...count).flatMap {
                     [.text(" "), .footnote(.backlink(name: note.name, occurrence: $0), source: nil)]
