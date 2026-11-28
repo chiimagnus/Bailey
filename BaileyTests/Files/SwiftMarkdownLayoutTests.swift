@@ -234,6 +234,67 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         }
     }
 
+    func testFindKeepsMountedFailureMatchesWhileNavigatingAcrossLongDocument() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Markdown-Find-Scroll-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("find.md")
+        let filler = (0..<500).map { "Ordinary paragraph \($0)" }.joined(separator: "\n\n")
+        let source = "![needle](missing.svg)\n\n" + filler + "\n\nneedle"
+        try Data(source.utf8).write(to: path)
+        let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        XCTAssertTrue(file.setFilePreview(true))
+        let window = try visibleRenderingWindow(width: 560, height: 320)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: FileViewerView(file: file, canFocus: { false }, resourceDirectory: root.path))
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.contentView = nil; window.close(); file.retireContent() }
+        func wait(line: UInt = #line, _ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(10)
+            while true {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if condition() { return }
+                guard ContinuousClock.now < deadline else {
+                    XCTFail("Long reader find did not settle", line: line)
+                    throw CancellationError()
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        func scrollViews(_ view: NSView) -> [NSScrollView] {
+            (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews)
+        }
+        try await wait { file.currentMarkdownSnapshot != nil && file.markdownFind?.window === window }
+        let find = try XCTUnwrap(file.markdownFind)
+        let document = try XCTUnwrap(file.currentMarkdownSnapshot?.document)
+        let image = try XCTUnwrap(document.blocks.compactMap { block -> NSRange? in
+            if case .image(_, _, let source) = block.content { return source }
+            return nil
+        }.first)
+        let scroll = try XCTUnwrap(scrollViews(host).first)
+        find.present()
+        find.query = "needle"
+        let request = MarkdownReaderFind.Request(revision: file.textPreviewRequestID, query: "needle",
+                                                 presented: true, expanded: [:], collapsed: [],
+                                                 fallbacks: [image: "needle"])
+        try await wait { find.result(for: request)?.count == 2 && scroll.contentView.bounds.minY < 100 }
+        find.navigate(forward: true, request: request)
+        try await wait { scroll.contentView.bounds.minY > 5_000 }
+        for _ in 0..<10 {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(30))
+            XCTAssertEqual(find.result(for: request)?.count, 2, "Scrolling alone must not change known resource fallback matches")
+        }
+        XCTAssertEqual(find.current, 1)
+        find.navigate(forward: true, request: request)
+        try await wait { find.current == 0 && scroll.contentView.bounds.minY < 100 }
+        XCTAssertEqual(find.result(for: request)?.count, 2)
+        XCTAssertEqual(try Data(contentsOf: path), Data(source.utf8))
+    }
+
     func testFindTracksActualImageFailureRecoveryAndDisclosureWithoutChangingBytes() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("Markdown-Find-Assets-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

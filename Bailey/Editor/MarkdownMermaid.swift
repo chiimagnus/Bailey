@@ -69,6 +69,8 @@ struct MarkdownMermaidView: View {
                 ProgressView().controlSize(.small)
             }
         }
+        .modifier(MarkdownFindFallbackReport(source: sourceRange, text: current?.image == nil ? source : nil,
+                                             resolved: current != nil))
         .sheet(isPresented: $inspecting) {
             if let poster = current?.image?.cgImage(forProposedRect: nil, context: nil, hints: nil) {
                 ImageInspector(image: RasterPreview(

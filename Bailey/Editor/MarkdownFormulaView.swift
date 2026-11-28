@@ -56,12 +56,13 @@ struct MarkdownFormulaView: View {
     var source: NSRange? = nil
     @Environment(\.markdownSourceLocation) private var locateSource
     @Environment(\.panelFontScale) private var fontScale
-    @State private var cannotTypeset = false
+    @State private var typeset: Bool?
+    private var fallbackText: String { display ? "$$\n\(latex)\n$$" : "$\(latex)$" }
 
     var body: some View {
         Group {
-            if cannotTypeset {
-                MarkdownFindFallbackText(text: display ? "$$\n\(latex)\n$$" : "$\(latex)$", source: source)
+            if typeset == false {
+                MarkdownFindFallbackText(text: fallbackText, source: source)
                     .font(.system(size: (fontSize ?? (display ? 18 : 16)) * fontScale, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .pointerStyle(.horizontalText)
@@ -75,16 +76,18 @@ struct MarkdownFormulaView: View {
                     } action: { hasNoLayout in
                         // SwiftUIMath reports zero intrinsic size if parsing fails.
                         // Swap the entire view; merely not placing a sibling still draws it.
-                        if hasNoLayout { cannotTypeset = true }
+                        typeset = !hasNoLayout
                     }
             }
         }
+        .modifier(MarkdownFindFallbackReport(source: source, text: typeset == false ? fallbackText : nil,
+                                             resolved: typeset != nil))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Math: \(latex)")
         .modifier(MarkdownEmbeddedSourceMapping(source: source))
         .onTapGesture(count: 2) {
             if let source { locateSource?(source.location) }
         }
-        .onChange(of: latex) { _, _ in cannotTypeset = false }
+        .onChange(of: latex) { _, _ in typeset = nil }
     }
 }

@@ -35,7 +35,7 @@ struct MarkdownPreview: View {
     @State private var readerIsScrolling = false
     @State private var sourceCoordinates = MarkdownReaderCoordinates()
     @State private var find = MarkdownReaderFind()
-    @State private var fallbackText: [MarkdownFindFallback] = []
+    @State private var fallbackText: [NSRange: MarkdownFindFallback] = [:]
     @State private var selectedReading: MarkdownReadingSelection?
     @State private var pendingReveal: (index: Int, sourceOffset: Int?)?
     private let settings = AppSettings.shared
@@ -44,11 +44,11 @@ struct MarkdownPreview: View {
 
     var body: some View {
         let rows = renderRows
+        let fallbackScope = MarkdownFindFallbackScope(revision: revision, refresh: assetRefresh, dark: colorScheme == .dark)
         let request = MarkdownReaderFind.Request(revision: revision, query: find.query,
             presented: find.isPresented && isCurrent?() != false,
             expanded: detailsState.expanded, collapsed: collapsedHeadings,
-            fallbacks: Dictionary(fallbackText.filter { $0.revision == revision }.map { ($0.source, $0.text) },
-                                  uniquingKeysWith: { first, _ in first }))
+            fallbacks: fallbackText.filter { $0.value.isCurrent(in: fallbackScope) }.compactMapValues(\.text))
         let result = find.result(for: request)
         let hits = result != nil || selectedReading != nil ? sourceCoordinates.hits : []
         let active = result?.matches.range(at: find.current)
@@ -135,7 +135,16 @@ struct MarkdownPreview: View {
                     position = layout.visibleRows.min()
                     if !readerIsScrolling { sourceCoordinates.scrollPending() }
                 }
-                .onPreferenceChange(MarkdownFindFallbackPreference.self) { fallbackText = $0 }
+                .onPreferenceChange(MarkdownFindFallbackPreference.self) { reports in
+                    var known = fallbackText.filter { $0.value.isCurrent(in: fallbackScope) }
+                    for report in reports where report.isCurrent(in: fallbackScope) {
+                        known[report.source] = report.text == nil ? nil : report
+                    }
+                    if known != fallbackText { fallbackText = known }
+                }
+                .onChange(of: fallbackScope) { _, scope in
+                    fallbackText = fallbackText.filter { $0.value.isCurrent(in: scope) }
+                }
                 .environment(\.markdownFindRevision, revision)
                 .onPreferenceChange(MarkdownEmbeddedSourceHitPreference.self) { hits in
                     sourceCoordinates.embeddedHits = hits
@@ -914,10 +923,23 @@ private final class MarkdownReaderClipView: NSView, NSGestureRecognizerDelegate 
     }
 }
 
+private struct MarkdownFindFallbackScope: Equatable {
+    let revision: String
+    let refresh: UInt
+    let dark: Bool
+}
+
 struct MarkdownFindFallback: Hashable, Sendable {
     let revision: String
     let source: NSRange
-    let text: String
+    let text: String?
+    let refresh: UInt?
+    let dark: Bool?
+
+    fileprivate func isCurrent(in scope: MarkdownFindFallbackScope) -> Bool {
+        revision == scope.revision && (refresh == nil || refresh == scope.refresh)
+            && (dark == nil || dark == scope.dark)
+    }
 }
 
 struct MarkdownFindFallbackPreference: PreferenceKey {
@@ -938,16 +960,30 @@ extension EnvironmentValues {
     }
 }
 
-/// Only this actually mounted, mapped fallback contributes searchable text.
+/// Reports actual resource outcomes. An absent report means an unmounted view,
+/// not a successful resource. Only known failures are retained by the reader.
+struct MarkdownFindFallbackReport: ViewModifier {
+    let source: NSRange?
+    let text: String?
+    var resolved = true
+    var refresh: UInt? = nil
+    var dark: Bool? = nil
+    @Environment(\.markdownFindRevision) private var revision
+
+    func body(content: Content) -> some View {
+        content.preference(key: MarkdownFindFallbackPreference.self,
+            value: resolved ? source.map {
+                [.init(revision: revision, source: $0, text: text, refresh: refresh, dark: dark)]
+            } ?? [] : [])
+    }
+}
+
 struct MarkdownFindFallbackText: View {
     let text: String
     let source: NSRange?
-    @Environment(\.markdownFindRevision) private var revision
 
     var body: some View {
         MarkdownNativeText.make([.text(text, source: source)])
-            .preference(key: MarkdownFindFallbackPreference.self,
-                        value: source.map { [.init(revision: revision, source: $0, text: text)] } ?? [])
     }
 }
 
@@ -1478,6 +1514,7 @@ struct MarkdownNativeBlockView: View {
                                       refresh: assetRefresh, sourceRange: range)
             } else {
                 MarkdownFindFallbackText(text: alt, source: range).foregroundStyle(.secondary)
+                    .modifier(MarkdownFindFallbackReport(source: range, text: alt))
             }
         case .quote(let blocks):
             quotation(blocks)

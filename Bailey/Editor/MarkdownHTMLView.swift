@@ -129,12 +129,14 @@ struct MarkdownHTMLContent: View {
             case .lineBreak:
                 Text(verbatim: "\n")
             case .image(let image):
+                let appearanceDependent = image.url(dark: true) != image.url(dark: false)
                 if let url = image.url(dark: colorScheme == .dark) {
                     MarkdownResourceImage(url: url, alt: image.alt, resource: resource, refresh: assetRefresh,
                                           width: image.width.map(CGFloat.init), height: image.height.map(CGFloat.init),
-                                          sourceRange: image.source, link: linkTarget)
+                                          sourceRange: image.source, link: linkTarget, appearanceDependent: appearanceDependent)
                 } else {
-                    MarkdownNativeImage(picture: nil, alt: image.alt, url: nil, link: linkTarget, sourceRange: image.source)
+                    MarkdownNativeImage(picture: nil, alt: image.alt, url: nil, link: linkTarget, sourceRange: image.source,
+                                        fallbackDark: appearanceDependent ? colorScheme == .dark : nil)
                         .modifier(MarkdownEmbeddedSourceMapping(source: image.source))
                 }
             case .svg(let xml, let alt, let source):

@@ -150,6 +150,8 @@ struct MarkdownNativeImage: View {
     var failure: String? = nil
     var retry: (() -> Void)? = nil
     var sourceRange: NSRange? = nil
+    var fallbackRefresh: UInt? = nil
+    var fallbackDark: Bool? = nil
     @Environment(\.openURL) private var openURL
     @State private var inspection: MarkdownPicture?
 
@@ -174,6 +176,8 @@ struct MarkdownNativeImage: View {
                 failedImage
             }
         }
+        .modifier(MarkdownFindFallbackReport(source: sourceRange, text: picture == nil ? fallbackText : nil,
+                                             refresh: fallbackRefresh, dark: fallbackDark))
         .accessibilityLabel(alt)
         .contextMenu {
             if let picture {
@@ -192,10 +196,11 @@ struct MarkdownNativeImage: View {
         }
     }
 
+    private var fallbackText: String { alt.isEmpty ? String(localized: "Image", table: "Editor") : alt }
+
     private var failedImage: some View {
         Label {
-            MarkdownFindFallbackText(text: alt.isEmpty ? String(localized: "Image", table: "Editor") : alt,
-                                     source: sourceRange)
+            MarkdownFindFallbackText(text: fallbackText, source: sourceRange)
         } icon: {
             Image(systemName: "photo")
         }
@@ -315,6 +320,8 @@ struct MarkdownResourceImage: View {
     var height: CGFloat? = nil
     var sourceRange: NSRange? = nil
     var link: URL? = nil
+    var appearanceDependent = false
+    @Environment(\.colorScheme) private var colorScheme
     @State private var retryRevision: UInt = 0
     @State private var loaded: (request: Request, result: Result<MarkdownPicture, Error>)?
 
@@ -323,21 +330,26 @@ struct MarkdownResourceImage: View {
             ? Request.online(url, retry: retryRevision)
             : .file(url, path: resource.path, directory: resource.directory,
                     backend: ObjectIdentifier(resource.backend as AnyObject), refresh: refresh, retry: retryRevision)
+        let fallbackRefresh = MarkdownPicture.isOnline(url) ? nil : refresh
+        let fallbackDark = appearanceDependent ? colorScheme == .dark : nil
         Group {
             if let loaded, loaded.request == request {
                 switch loaded.result {
                 case .success(let picture):
                     MarkdownNativeImage(picture: picture, alt: alt, url: url,
-                                        width: width, height: height, link: link)
+                                        width: width, height: height, link: link, sourceRange: sourceRange,
+                                        fallbackRefresh: fallbackRefresh, fallbackDark: fallbackDark)
                 case .failure(let error):
                     MarkdownNativeImage(picture: nil, alt: alt, url: url,
                                         width: width, height: height, link: link,
                                         failure: error.localizedDescription, retry: { retryRevision &+= 1 },
-                                        sourceRange: sourceRange)
+                                        sourceRange: sourceRange, fallbackRefresh: fallbackRefresh, fallbackDark: fallbackDark)
                 }
             } else {
                 ProgressView().controlSize(.small)
                     .accessibilityLabel(alt.isEmpty ? String(localized: "Image", table: "Editor") : alt)
+                    .modifier(MarkdownFindFallbackReport(source: sourceRange, text: nil, resolved: retryRevision > 0,
+                                                         refresh: fallbackRefresh, dark: fallbackDark))
             }
         }
         .modifier(MarkdownEmbeddedSourceMapping(source: sourceRange))
