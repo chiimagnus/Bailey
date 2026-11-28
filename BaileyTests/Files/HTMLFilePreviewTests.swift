@@ -1450,7 +1450,7 @@ final class HTMLFilePreviewTests: XCTestCase {
         XCTAssertTrue(original.substring(with: theme).contains("needle theme"))
         XCTAssertEqual(fixed, original.range(of: other))
         func request(dark: Bool) -> MarkdownReaderFind.Request {
-            .init(revision: file.textPreviewRequestID, query: find.query, presented: true,
+            .init(revision: file.textPreviewRequestID, query: find.query,
                   expanded: [:], collapsed: [],
                   fallbacks: dark ? [theme: "needle theme", fixed: "needle independent"] : [fixed: "needle independent"])
         }

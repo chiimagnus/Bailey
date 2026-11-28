@@ -76,7 +76,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         find.query = needle
         func request(_ find: MarkdownReaderFind) -> MarkdownReaderFind.Request {
             .init(revision: file.currentMarkdownSnapshot?.request ?? "", query: find.query,
-                  presented: find.isPresented, expanded: file.markdownDetailsState.expanded,
+                  expanded: file.markdownDetailsState.expanded,
                   collapsed: file.markdownCollapsedHeadings)
         }
         try await wait { find.result(for: request(find))?.count == 2 }
@@ -197,8 +197,9 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         func result(_ index: Int) -> Int? {
             let file = files[index]
             guard let find = file.markdownFind else { return nil }
-            return find.result(for: .init(revision: file.textPreviewRequestID, query: find.query,
-                                         presented: find.isPresented, expanded: [:], collapsed: []))?.count
+            let request = MarkdownReaderFind.Request(revision: file.textPreviewRequestID,
+                                                     query: find.query, expanded: [:], collapsed: [])
+            return find.result(for: request)?.count
         }
         windows[0].makeKeyAndOrderFront(nil)
         managers[0].showFind()
@@ -240,14 +241,16 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let path = root.appendingPathComponent("find.md")
         let filler = (0..<500).map { "Ordinary paragraph \($0)" }.joined(separator: "\n\n")
-        let source = "![needle](missing.svg)\n\n" + filler + "\n\nneedle"
+        let source = "![needle](missing.svg)\n\n" + filler + "\n\n## Tail\n\nneedle"
         try Data(source.utf8).write(to: path)
         let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
         try await file.waitForText()
         XCTAssertTrue(file.setFilePreview(true))
         let window = try visibleRenderingWindow(width: 560, height: 320)
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: FileViewerView(file: file, canFocus: { false }, resourceDirectory: root.path))
+        var reports: [MarkdownFindFallback] = []
+        let host = NSHostingView(rootView: FileViewerView(file: file, canFocus: { false }, resourceDirectory: root.path)
+            .onPreferenceChange(MarkdownFindFallbackPreference.self) { reports = $0 })
         window.contentView = host
         window.orderFront(nil)
         defer { window.contentView = nil; window.close(); file.retireContent() }
@@ -267,6 +270,10 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         func scrollViews(_ view: NSView) -> [NSScrollView] {
             (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews)
         }
+        func hasFindField(_ view: NSView) -> Bool {
+            if let field = view as? NSTextField, field.isEditable, !field.isHiddenOrHasHiddenAncestor { return true }
+            return view.subviews.contains { hasFindField($0) }
+        }
         try await wait { file.currentMarkdownSnapshot != nil && file.markdownFind?.window === window }
         let find = try XCTUnwrap(file.markdownFind)
         let document = try XCTUnwrap(file.currentMarkdownSnapshot?.document)
@@ -275,11 +282,22 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
             return nil
         }.first)
         let scroll = try XCTUnwrap(scrollViews(host).first)
-        find.present()
-        find.query = "needle"
         let request = MarkdownReaderFind.Request(revision: file.textPreviewRequestID, query: "needle",
-                                                 presented: true, expanded: [:], collapsed: [],
+                                                 expanded: [:], collapsed: [],
                                                  fallbacks: [image: "needle"])
+        // Learn the actual failed resource while Find is closed, then leave its viewport.
+        try await wait {
+            reports.contains { $0.source == image && $0.revision == file.textPreviewRequestID && $0.text == "needle" }
+        }
+        XCTAssertFalse(find.isPresented)
+        file.pendingMarkdownFragment = "tail"
+        try await wait { scroll.contentView.bounds.minY > 5_000 }
+        find.present()
+        try await wait { hasFindField(host) }
+        XCTAssertTrue(find.isPresented)
+        XCTAssertTrue(find.query.isEmpty)
+        XCTAssertNil(find.result(for: request))
+        find.query = "needle"
         try await wait { find.result(for: request)?.count == 2 && scroll.contentView.bounds.minY < 100 }
         find.navigate(forward: true, request: request)
         try await wait { scroll.contentView.bounds.minY > 5_000 }
@@ -292,6 +310,16 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         find.navigate(forward: true, request: request)
         try await wait { find.current == 0 && scroll.contentView.bounds.minY < 100 }
         XCTAssertEqual(find.result(for: request)?.count, 2)
+        find.dismiss()
+        XCTAssertFalse(find.isPresented)
+        XCTAssertEqual(find.query, "needle")
+        XCTAssertNil(find.result(for: request))
+        try await wait { !hasFindField(host) }
+        find.present()
+        try await wait { find.query == "needle" && find.result(for: request)?.count == 2 }
+        find.query = ""
+        XCTAssertTrue(find.isPresented)
+        XCTAssertNil(find.result(for: request))
         XCTAssertEqual(try Data(contentsOf: path), Data(source.utf8))
     }
 
@@ -414,7 +442,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         var fallbacks = Dictionary(uniqueKeysWithValues: ranges.map { ($0, broken + "\n") })
         fallbacks[formula] = formulaFallback
         func request(_ fallbacks: [NSRange: String]) -> MarkdownReaderFind.Request {
-            .init(revision: file.textPreviewRequestID, query: find.query, presented: true,
+            .init(revision: file.textPreviewRequestID, query: find.query,
                   expanded: file.markdownDetailsState.expanded, collapsed: file.markdownCollapsedHeadings,
                   fallbacks: fallbacks)
         }
@@ -485,7 +513,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         let heading = try XCTUnwrap(document.headingOutline.first)
         let detail = try XCTUnwrap(document.detailIdentities.first)
         func request(failed: Bool) -> MarkdownReaderFind.Request {
-            .init(revision: file.textPreviewRequestID, query: find.query, presented: true,
+            .init(revision: file.textPreviewRequestID, query: find.query,
                   expanded: file.markdownDetailsState.expanded, collapsed: file.markdownCollapsedHeadings,
                   fallbacks: failed ? [image: "needle needle"] : [:])
         }
@@ -2005,7 +2033,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
             let fallbackRange = (source as NSString).range(of: body)
             let fallbacks = fallback.map { [fallbackRange: $0] } ?? [:]
             func request() -> MarkdownReaderFind.Request {
-                .init(revision: file.textPreviewRequestID, query: find.query, presented: find.isPresented,
+                .init(revision: file.textPreviewRequestID, query: find.query,
                       expanded: file.markdownDetailsState.expanded, collapsed: file.markdownCollapsedHeadings,
                       fallbacks: fallbacks)
             }

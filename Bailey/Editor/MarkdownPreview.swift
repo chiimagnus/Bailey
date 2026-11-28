@@ -39,11 +39,14 @@ struct MarkdownPreview: View {
     var body: some View {
         let rows = renderRows
         let fallbackScope = MarkdownFindFallbackScope(revision: revision, refresh: assetRefresh, dark: colorScheme == .dark)
-        let request = MarkdownReaderFind.Request(revision: revision, query: find.query,
-            presented: find.isPresented && isCurrent?() != false,
-            expanded: detailsState.expanded, collapsed: collapsedHeadings,
-            fallbacks: fallbackText.filter { $0.value.isCurrent(in: fallbackScope) }.compactMapValues(\.text))
+        let request = find.isPresented && !find.query.isEmpty && isCurrent?() != false
+            ? MarkdownReaderFind.Request(revision: revision, query: find.query,
+                expanded: detailsState.expanded, collapsed: collapsedHeadings,
+                fallbacks: fallbackText.filter { $0.value.isCurrent(in: fallbackScope) }.compactMapValues(\.text))
+            : nil
         let result = find.result(for: request)
+        let matchCount = result?.count
+        let countLabel = find.countLabel(for: matchCount)
         let selectedReading = sourceCoordinates.selection
         let hits = result != nil || selectedReading != nil ? sourceCoordinates.hits : []
         let active = result?.matches.range(at: find.current)
@@ -212,8 +215,8 @@ struct MarkdownPreview: View {
                 if find.isPresented {
                     @Bindable var find = find
                     FindWidget(query: $find.query,
-                        count: find.countLabel(for: request), hasMatches: (result?.count ?? 0) > 0,
-                        noResults: result?.count == 0, focusRequest: find.focusRequest,
+                        count: countLabel, hasMatches: (matchCount ?? 0) > 0,
+                        noResults: matchCount == 0, focusRequest: find.focusRequest,
                         canFocus: { find.isPresented && canFocus() && find.window?.isKeyWindow == true },
                         onFocused: { sourceCoordinates.attachedBridge?.yieldReaderFocus(); onFocused() },
                         navigate: { forward in find.navigate(forward: forward, request: request) },
@@ -252,7 +255,7 @@ struct MarkdownPreview: View {
         }
         .task(id: request) {
             guard !Task.isCancelled else { return }
-            guard request.presented, !request.query.isEmpty, isCurrent?() != false else {
+            guard let request, isCurrent?() != false else {
                 find.invalidateResults()
                 return
             }
@@ -409,7 +412,6 @@ final class MarkdownReaderFind {
     struct Request: Hashable {
         let revision: String
         let query: String
-        let presented: Bool
         let expanded: [MarkdownHTML.DetailIdentity: Bool]
         let collapsed: Set<MarkdownDocument.HeadingIdentity>
         var fallbacks: [NSRange: String] = [:]
@@ -418,7 +420,7 @@ final class MarkdownReaderFind {
     fileprivate weak var coordinates: MarkdownReaderCoordinates?
     var window: NSWindow? { coordinates?.attachedBridge?.window }
     private(set) var isPresented = false
-    var query = "" { didSet { if query != oldValue { clearResult() } } }
+    var query = "" { didSet { if query != oldValue { invalidateResults() } } }
     private(set) var focusRequest = 0
     private(set) var revealRequest = 0
     private(set) var current = 0
@@ -439,31 +441,29 @@ final class MarkdownReaderFind {
 
     func dismiss() {
         isPresented = false
-        clearResult()
+        invalidateResults()
         coordinates?.findFrame = .zero
     }
 
-    func invalidateResults() { clearResult() }
-
-    private func clearResult() {
-        accepted = nil
-        current = 0
+    func invalidateResults() {
+        if accepted != nil { accepted = nil }
+        if current != 0 { current = 0 }
         if coordinates?.pendingSource?.fromFind == true { coordinates?.pendingSource = nil }
     }
 
-    func result(for request: Request) -> MarkdownSelectionText.FindResults? {
-        guard request.presented, isPresented, query == request.query, accepted?.0 == request else { return nil }
+    func result(for request: Request?) -> MarkdownSelectionText.FindResults? {
+        guard let request, isPresented, query == request.query, accepted?.0 == request else { return nil }
         return accepted?.1
     }
 
-    func countLabel(for request: Request) -> String {
-        guard let result = result(for: request) else { return "" }
-        return result.count == 0 ? String(localized: "No matches", table: "Interface")
-            : String(localized: "\(String(current + 1)) of \(result.count)", table: "Editor")
+    func countLabel(for total: Int?) -> String {
+        guard let total else { return "" }
+        return total == 0 ? String(localized: "No matches", table: "Interface")
+            : String(localized: "\(String(current + 1)) of \(total)", table: "Editor")
     }
 
     func accept(_ result: MarkdownSelectionText.FindResults?, request: Request) {
-        guard request.presented, isPresented, query == request.query else { return }
+        guard isPresented, query == request.query else { return }
         let previous = accepted
         let oldIndex = current
         accepted = result.map { (request, $0) }
@@ -478,7 +478,7 @@ final class MarkdownReaderFind {
         revealRequest &+= 1
     }
 
-    func navigate(forward: Bool, request: Request) {
+    func navigate(forward: Bool, request: Request?) {
         guard let count = result(for: request)?.count, count > 0 else { return }
         current = (current + (forward ? 1 : count - 1)) % count
         revealRequest &+= 1
