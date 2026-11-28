@@ -85,11 +85,6 @@ nonisolated struct PreviewResource: Sendable {
         return try await remoteResource(candidate, directory: directory, maxBytes: maxBytes, prefixOnly: prefixOnly)
     }
 
-    func resolvedFile(_ url: URL) async throws -> String {
-        let (candidate, directory) = try await markdownPath(for: url)
-        return try await confinedFile(candidate, directory: directory)
-    }
-
     func resolvedNavigation(_ action: MarkdownNavigation) async throws -> (path: String, location: MarkdownFileLocation?) {
         let candidate: String
         let directory: String

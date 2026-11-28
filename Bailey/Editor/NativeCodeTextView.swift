@@ -868,6 +868,15 @@ class NativeCodeTextView: NSTextView {
         gutterView.needsDisplay = true
     }
 
+    /// The existing native index describes physical lines, including their
+    /// terminators, independently of wrapping, truncation or viewport layout.
+    func nativeLineRange(containingUTF16 offset: Int) -> NSRange? {
+        guard let index = lineIndex, index.length == textStorage?.length,
+              (0..<index.length).contains(offset) else { return nil }
+        let row = index.row(at: offset), start = index.offset(atLine: row)
+        return NSRange(location: start, length: index.offset(atLine: row + 1) - start)
+    }
+
     func lineNumber(atUTF16Offset offset: Int) -> Int {
         (lineIndex?.row(at: min(max(offset, 0), lineIndex?.length ?? 0)) ?? 0) + 1
     }

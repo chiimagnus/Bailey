@@ -27,6 +27,45 @@
 
 ## 发现项
 
+## 发现 F-06
+
+- 任务：`P2-T6`
+- 严重级别：`Low`
+- 状态：`Resolved`
+- 位置：`Bailey/Editor/MarkdownPreview.swift:35,49,82-87,275-278,507-515,541-544,694-719 (3135bfe8)`
+- 摘要：`原生选择真源 coordinates.selection 又通过代表视图的回调同步到 SwiftUI 可写选区 selectedReading；两处更新始终传回同一值。`
+- 风险：`绘制和复制/查找分读不同状态，挂载与释放还需要管理仅用于转发的回调。`
+- 预期修复：`让坐标对象的选择直接参与 Observation；原生操作、Find 取词和绘制读同一选区，版本变化只清一次，不碰 Find 结果、懒布局或焦点。`
+- 验证：`真实选区与主题像素，跨块复制、Shift、折叠/重挂载、Find 从选区取词和关闭后恢复原选区；宿主查找、渲染和滚动。`
+- 解决证据：`eb206655；.build/markdown-audit-deep-joint-ui-13.log 中真实选区主题像素、Find 从原选区取词和关闭后恢复选区均通过。9f660b29 的独立隔离 GUI 日志 .build/markdown-audit-deep-find-ui-rerun.log 1/1，实际并排输入与撤销使查找计数 2→3→2，源码保持键盘焦点且磁盘原始字节不变。`
+
+
+## 发现 F-05
+
+- 任务：`P2-T5`
+- 严重级别：`Low`
+- 状态：`Resolved`
+- 位置：`Bailey/Editor/MarkdownPreview.swift:27,128-167,323-334 (3135bfe8)`
+- 摘要：`首个可见行既在布局快照中，又经独立 @State 与 onChange 传给滚动回报，存在两套读取时序。`
+- 风险：`几何和停滚回调能读到上一次状态，而非正在使用的布局；维护这条镜像链还会为行首变化单独触发重绘。`
+- 预期修复：`布局提交时比较前后首行，按原有用户滚动/程序定位边界回报；几何和结束事件直接读布局，使用字形优先和无字形块锚点。`
+- 验证：`同段双向精度、代码密集交替滚动、菜单关开、切换恢复、媒体/公式精确定位与懒布局；代码复核恢复及无字形路径。`
+- 解决证据：`eb206655；联合定向 GUI 日志 .build/markdown-audit-deep-joint-ui-13.log 中双向同段精度、代码密集交替滚动、菜单开关、切换恢复均通过。联合宿主 189/190；单一失败为离屏原生 Find 等待新解析，两次同序 A/B 均 2/2，未声称修复该间歇超时。正式 Debug 构建和严格验签见 .build/markdown-audit-deep-joint-formal.log。`
+
+
+## 发现 F-04
+
+- 任务：`P2-T5`
+- 严重级别：`Low`
+- 状态：`Resolved`
+- 位置：`Bailey/Editor/MarkdownFilePreview.swift / Bailey/Editor/MarkdownPreview.swift (e867845c)`
+- 摘要：`块目标与 UTF-16 偏移重复传递；旧监听要求块存在且偏移为空，真实调用方永不产生该组合`
+- 风险：`保留同一目标的第二套表达和不可达分支，增加同步路径的维护成本`
+- 预期修复：`从同一原文偏移在阅读端推导布局块；保留惰性布局尚无字形时的回报、原有锚点优先级及版本边界`
+- 验证：`5 项 SwiftMarkdownLayoutTests 定向运行，含实际字形、图片、公式及 500/5000/20000 行跳转；正式 Debug 构建和严格验签`
+- 解决证据：`845dff99；.build/markdown-audit-single-scroll-target-host.log 5/5 测试及退出码 0，.build/markdown-audit-single-scroll-target-build.log 正式 Debug 构建和严格验签退出码 0；未将宿主结果算作完整 App E2E。`
+
+
 ## 发现 F-03
 
 - 任务：`P2-T9`

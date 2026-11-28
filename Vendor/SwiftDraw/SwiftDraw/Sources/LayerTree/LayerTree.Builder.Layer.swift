@@ -263,11 +263,37 @@ extension LayerTree.Builder {
         }
     }
 
-    static func makeImageContents(from image: DOM.Image) throws -> LayerTree.Layer.Contents {
-        guard
-            let decoded = image.href.decodedData,
-            var im = LayerTree.Image(mimeType: decoded.mimeType, data: decoded.data)
-        else {
+    // Bailey: self-contained SVG images are independent vector documents, not
+    // inherited groups or decoded bitmaps. The caller sanitizes and budgets them.
+    func makeImageContents(from image: DOM.Image) throws -> LayerTree.Layer.Contents {
+        guard let decoded = image.href.decodedData else {
+            throw LayerTree.Error.invalid("Cannot decode image")
+        }
+        if decoded.mimeType == "image/svg+xml" {
+            let viewport = image.width.flatMap { width in
+                image.height.map { XMLParser.Viewport(width: width, height: $0) }
+            }
+            let nested = try DOM.SVG.parse(data: decoded.data, defaultViewport: viewport)
+            let width = image.width ?? nested.width
+            let height = image.height ?? nested.height
+            guard [width, height, nested.width, nested.height].allSatisfy({ $0.isFinite && $0 > 0 }) else {
+                throw LayerTree.Error.invalid("Invalid SVG image dimensions")
+            }
+            let x = image.x ?? 0
+            let y = image.y ?? 0
+            let box = DOM.SVG.ViewBox(x: 0, y: 0, width: nested.width, height: nested.height)
+            let content = LayerTree.Builder(svg: nested, languages: languages).makeLayer()
+            let fitted = LayerTree.Layer()
+            fitted.transform = Self.makeTransform(x: x, y: y, viewBox: box, width: width, height: height,
+                                                 preserveAspectRatio: image.preserveAspectRatio)
+            fitted.contents = [.layer(content)]
+            let clipped = LayerTree.Layer()
+            clipped.clip = [.init(shape: .rect(within: .init(x: x, y: y, width: width, height: height),
+                                                radii: .zero), transform: .identity)]
+            clipped.contents = [.layer(fitted)]
+            return .layer(clipped)
+        }
+        guard var im = LayerTree.Image(mimeType: decoded.mimeType, data: decoded.data) else {
             throw LayerTree.Error.invalid("Cannot decode image")
         }
 

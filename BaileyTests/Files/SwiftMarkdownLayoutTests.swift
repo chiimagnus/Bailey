@@ -76,7 +76,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         find.query = needle
         func request(_ find: MarkdownReaderFind) -> MarkdownReaderFind.Request {
             .init(revision: file.currentMarkdownSnapshot?.request ?? "", query: find.query,
-                  presented: find.isPresented, expanded: file.markdownDetailsState.expanded,
+                  expanded: file.markdownDetailsState.expanded,
                   collapsed: file.markdownCollapsedHeadings)
         }
         try await wait { find.result(for: request(find))?.count == 2 }
@@ -197,8 +197,9 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         func result(_ index: Int) -> Int? {
             let file = files[index]
             guard let find = file.markdownFind else { return nil }
-            return find.result(for: .init(revision: file.textPreviewRequestID, query: find.query,
-                                         presented: find.isPresented, expanded: [:], collapsed: []))?.count
+            let request = MarkdownReaderFind.Request(revision: file.textPreviewRequestID,
+                                                     query: find.query, expanded: [:], collapsed: [])
+            return find.result(for: request)?.count
         }
         windows[0].makeKeyAndOrderFront(nil)
         managers[0].showFind()
@@ -240,14 +241,16 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let path = root.appendingPathComponent("find.md")
         let filler = (0..<500).map { "Ordinary paragraph \($0)" }.joined(separator: "\n\n")
-        let source = "![needle](missing.svg)\n\n" + filler + "\n\nneedle"
+        let source = "![needle](missing.svg)\n\n" + filler + "\n\n## Tail\n\nneedle"
         try Data(source.utf8).write(to: path)
         let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
         try await file.waitForText()
         XCTAssertTrue(file.setFilePreview(true))
         let window = try visibleRenderingWindow(width: 560, height: 320)
         window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: FileViewerView(file: file, canFocus: { false }, resourceDirectory: root.path))
+        var reports: [MarkdownFindFallback] = []
+        let host = NSHostingView(rootView: FileViewerView(file: file, canFocus: { false }, resourceDirectory: root.path)
+            .onPreferenceChange(MarkdownFindFallbackPreference.self) { reports = $0 })
         window.contentView = host
         window.orderFront(nil)
         defer { window.contentView = nil; window.close(); file.retireContent() }
@@ -267,6 +270,10 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         func scrollViews(_ view: NSView) -> [NSScrollView] {
             (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews)
         }
+        func hasFindField(_ view: NSView) -> Bool {
+            if let field = view as? NSTextField, field.isEditable, !field.isHiddenOrHasHiddenAncestor { return true }
+            return view.subviews.contains { hasFindField($0) }
+        }
         try await wait { file.currentMarkdownSnapshot != nil && file.markdownFind?.window === window }
         let find = try XCTUnwrap(file.markdownFind)
         let document = try XCTUnwrap(file.currentMarkdownSnapshot?.document)
@@ -275,11 +282,22 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
             return nil
         }.first)
         let scroll = try XCTUnwrap(scrollViews(host).first)
-        find.present()
-        find.query = "needle"
         let request = MarkdownReaderFind.Request(revision: file.textPreviewRequestID, query: "needle",
-                                                 presented: true, expanded: [:], collapsed: [],
+                                                 expanded: [:], collapsed: [],
                                                  fallbacks: [image: "needle"])
+        // Learn the actual failed resource while Find is closed, then leave its viewport.
+        try await wait {
+            reports.contains { $0.source == image && $0.revision == file.textPreviewRequestID && $0.text == "needle" }
+        }
+        XCTAssertFalse(find.isPresented)
+        file.pendingMarkdownFragment = "tail"
+        try await wait { scroll.contentView.bounds.minY > 5_000 }
+        find.present()
+        try await wait { hasFindField(host) }
+        XCTAssertTrue(find.isPresented)
+        XCTAssertTrue(find.query.isEmpty)
+        XCTAssertNil(find.result(for: request))
+        find.query = "needle"
         try await wait { find.result(for: request)?.count == 2 && scroll.contentView.bounds.minY < 100 }
         find.navigate(forward: true, request: request)
         try await wait { scroll.contentView.bounds.minY > 5_000 }
@@ -292,6 +310,16 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         find.navigate(forward: true, request: request)
         try await wait { find.current == 0 && scroll.contentView.bounds.minY < 100 }
         XCTAssertEqual(find.result(for: request)?.count, 2)
+        find.dismiss()
+        XCTAssertFalse(find.isPresented)
+        XCTAssertEqual(find.query, "needle")
+        XCTAssertNil(find.result(for: request))
+        try await wait { !hasFindField(host) }
+        find.present()
+        try await wait { find.query == "needle" && find.result(for: request)?.count == 2 }
+        find.query = ""
+        XCTAssertTrue(find.isPresented)
+        XCTAssertNil(find.result(for: request))
         XCTAssertEqual(try Data(contentsOf: path), Data(source.utf8))
     }
 
@@ -414,7 +442,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         var fallbacks = Dictionary(uniqueKeysWithValues: ranges.map { ($0, broken + "\n") })
         fallbacks[formula] = formulaFallback
         func request(_ fallbacks: [NSRange: String]) -> MarkdownReaderFind.Request {
-            .init(revision: file.textPreviewRequestID, query: find.query, presented: true,
+            .init(revision: file.textPreviewRequestID, query: find.query,
                   expanded: file.markdownDetailsState.expanded, collapsed: file.markdownCollapsedHeadings,
                   fallbacks: fallbacks)
         }
@@ -485,7 +513,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         let heading = try XCTUnwrap(document.headingOutline.first)
         let detail = try XCTUnwrap(document.detailIdentities.first)
         func request(failed: Bool) -> MarkdownReaderFind.Request {
-            .init(revision: file.textPreviewRequestID, query: find.query, presented: true,
+            .init(revision: file.textPreviewRequestID, query: find.query,
                   expanded: file.markdownDetailsState.expanded, collapsed: file.markdownCollapsedHeadings,
                   fallbacks: failed ? [image: "needle needle"] : [:])
         }
@@ -673,7 +701,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         XCTAssertEqual(firstPicture.poster.width, 320)
         func view(synced: Int?) -> MarkdownPreview {
             MarkdownPreview(document: document, revision: "image-same", resource: resource, assetRefresh: 0,
-                            restoredBlock: 0, sourceBlock: 0, restoredSourceOffset: first,
+                            restoredSourceOffset: first,
                             synchronizedSourceOffset: synced)
         }
 
@@ -727,7 +755,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
                                         backend: LocalWorkspaceBackend.shared)
         func view(synced: Int?) -> MarkdownPreview {
             MarkdownPreview(document: document, revision: "same", resource: resource, assetRefresh: 0,
-                            restoredBlock: 0, sourceBlock: 0, restoredSourceOffset: first,
+                            restoredSourceOffset: first,
                             synchronizedSourceOffset: synced)
         }
 
@@ -777,7 +805,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
                                         backend: LocalWorkspaceBackend.shared)
         func view(sourceOffset: Int?) -> MarkdownPreview {
             MarkdownPreview(document: parsed, revision: "same", resource: resource, assetRefresh: 0,
-                            restoredBlock: 0, sourceBlock: 0, restoredSourceOffset: first,
+                            restoredSourceOffset: first,
                             synchronizedSourceOffset: sourceOffset,
                             onLocateSource: { _ in })
         }
@@ -1700,6 +1728,22 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
                       "Switching documents must release the old link tracking areas")
     }
 
+    private func textBitmap(_ content: some View, dark: Bool) throws -> NSBitmapImageRep {
+        let window = try visibleRenderingWindow(width: 320, height: 80)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        let host = NSHostingView(rootView: content)
+        host.sizingOptions = []
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        return bitmap
+    }
+
     func testHTMLMarkPaintsNativeTextAndRetainsLinkAttributesAcrossAppearances() async throws {
         let savedLight = Theme.terminal(dark: false).name
         let savedDark = Theme.terminal(dark: true).name
@@ -1726,23 +1770,8 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
                     .background(Color(nsColor: theme.backgroundNSColor))
                     .environment(\.colorScheme, dark ? .dark : .light)
             }
-            func bitmap(_ nodes: [MarkdownInline]) throws -> NSBitmapImageRep {
-                let window = try visibleRenderingWindow(width: 320, height: 80)
-                window.isReleasedWhenClosed = false
-                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-                let host = NSHostingView(rootView: view(nodes))
-                host.sizingOptions = []
-                window.contentView = host
-                window.orderFront(nil)
-                defer { window.close() }
-                host.layoutSubtreeIfNeeded()
-                window.displayIfNeeded()
-                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-                host.cacheDisplay(in: host.bounds, to: bitmap)
-                return bitmap
-            }
-            let plain = try bitmap(plainText)
-            let highlight = try bitmap(markedText)
+            let plain = try textBitmap(view(plainText), dark: dark)
+            let highlight = try textBitmap(view(markedText), dark: dark)
             XCTAssertEqual(plain.pixelsWide, highlight.pixelsWide)
             XCTAssertEqual(plain.pixelsHigh, highlight.pixelsHigh)
             var changedBackgroundPixels = 0
@@ -1769,6 +1798,52 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
                     attachment.lifetime = .keepAlways
                     add(attachment)
                 }
+            }
+        }
+    }
+
+    func testHTMLInsertAndDeleteDecorationsSurviveWrappingParagraphs() async throws {
+        // Between the middle H glyphs, the native decorations paint different scanlines.
+        // Calibrate against both real inline controls; blank captures cannot pass.
+        let text = "HHHHHHHH"
+        let resource = PreviewResource(path: "/README.md", directory: nil, backend: LocalWorkspaceBackend.shared)
+        for dark in [false, true] {
+            func inkRows(_ markup: String) async throws -> Set<Int> {
+                let source = "<div>" + markup + "</div>"
+                let document = try await MarkdownDocument.parse(source)
+                guard case let .html(nodes)? = document.blocks.first?.content else {
+                    XCTFail("Expected native HTML: \(source)")
+                    return []
+                }
+                let range = (source as NSString).range(of: text)
+                XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), text)
+                let view = MarkdownHTMLContent(nodes: nodes, resource: resource, assetRefresh: 0)
+                    .font(.system(size: 24, design: .monospaced))
+                    .foregroundStyle(dark ? Color.white : Color.black)
+                    .fixedSize()
+                    .frame(width: 320, height: 80)
+                    .background(dark ? Color.black : Color.white)
+                    .environment(\.colorScheme, dark ? .dark : .light)
+                let bitmap = try textBitmap(view, dark: dark)
+                let background = try XCTUnwrap(bitmap.colorAt(x: 2, y: 2)?.usingColorSpace(.sRGB))
+                return Set(try (0..<bitmap.pixelsHigh).filter { y in
+                    let pixel = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: y)?.usingColorSpace(.sRGB))
+                    return abs(pixel.redComponent - background.redComponent) > 0.25
+                })
+            }
+            let plain = try await inkRows("<p>\(text)</p>")
+            let underline = try await inkRows("<p><ins>\(text)</ins></p>").subtracting(plain)
+            let strike = try await inkRows("<p><del>\(text)</del></p>").subtracting(plain)
+            XCTAssertFalse(underline.isEmpty, "Inline underline must physically render")
+            XCTAssertFalse(strike.isEmpty, "Inline strikethrough must physically render")
+            XCTAssertTrue(underline.isDisjoint(with: strike))
+            for (outer, inner, expected) in [("ins", "", underline), ("del", "", strike),
+                                              ("ins", "del", underline.union(strike)),
+                                              ("del", "ins", underline.union(strike))] {
+                let paragraph = "<p>\(text)</p>"
+                let nested = inner.isEmpty ? paragraph : "<\(inner)>\(paragraph)</\(inner)>"
+                let actual = try await inkRows("<\(outer)>\(nested)</\(outer)>").subtracting(plain)
+                XCTAssertEqual(actual, expected, "outer=\(outer), inner=\(inner), dark=\(dark)")
             }
         }
     }
@@ -2005,7 +2080,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
             let fallbackRange = (source as NSString).range(of: body)
             let fallbacks = fallback.map { [fallbackRange: $0] } ?? [:]
             func request() -> MarkdownReaderFind.Request {
-                .init(revision: file.textPreviewRequestID, query: find.query, presented: find.isPresented,
+                .init(revision: file.textPreviewRequestID, query: find.query,
                       expanded: file.markdownDetailsState.expanded, collapsed: file.markdownCollapsedHeadings,
                       fallbacks: fallbacks)
             }
@@ -2240,7 +2315,6 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
             let endHeading = try XCTUnwrap(document.headingOutline.last)
             host.rootView = MarkdownPreview(document: document, revision: "0",
                                             resource: resource, assetRefresh: 0,
-                                            sourceBlock: endHeading.blockIndex,
                                             synchronizedSourceOffset: endHeading.identity.offset)
                 .environment(\.colorScheme, .dark)
             host.layoutSubtreeIfNeeded()

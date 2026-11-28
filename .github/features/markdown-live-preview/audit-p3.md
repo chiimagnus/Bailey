@@ -18,6 +18,110 @@
 
 ## 发现项
 
+## 发现 F-20
+
+- 任务：`P3-T1`
+- 严重级别：`Medium`
+- 状态：`Resolved`
+- 位置：`Bailey/Editor/MarkdownHTMLView.swift:232–242（4d2b0f94）`
+- 摘要：`有效的 HTML ins 包住段落时下划线消失，del 包住 ins 又丢失外层删除线。`
+- 风险：`同一 HTML 静态格式在线内生效但跨段写法错误；浅深色真实像素各有 3 个 Red，装饰阳性和精确原文选择正常。`
+- 预期修复：`在原 SwiftUI 块渲染内，只应用当前样式对应的原生 modifier，避免不相关 false 清空继承状态；保留解析、选择和其他块语义。`
+- 验证：`宿主像素 Red：.build/markdown-audit-block-format-red.log。原封不动重跑两项 Host 测试，核对普通/段内对照、单层/双向嵌套、浅深色、选择、原生 mark/链接；再用关联 HTML 语义/布局矩阵和严格验签构建。`
+- 解决证据：`8b25afcc；原用例/断言不变，Mac 原生 Host 浅深色下划线及删除线 6 Red→Green，2/2（含 mark/链接对照）；.build/markdown-audit-block-format-{red,green,formal}.log 记录像素及源码选择、正式 Debug 严格验签。最终关联 Host 192/192 与隔离 Bailey Dev GUI 4/4（混排、标题导航、折叠及并排查找，不将 GUI 冒称额外像素验收）均无跳过；.build/markdown-audit-deep-final-{host,ui}.log。未安装、未推送；不替代 P3 阶段证据。`
+
+
+## 发现 F-19
+
+- 任务：`P3-T5`
+- 严重级别：`Low`
+- 状态：`Resolved`
+- 位置：`Bailey/Editor/MarkdownPreview.swift:39–49,212–225,253–267,409–483 (6a8359a3)`
+- 摘要：`查找关闭、空查询或暂不可用时，每次阅读器 body 仍过滤并复制已知失败资源字典；这些键的变更反复唤醒任务仅清空空结果。`
+- 风险：`大文档的阅读、折叠、资源报告和实时修订会额外执行无消费者的请求构建及状态写入。实际查找原本已跳过，尚无延迟测量。`
+- 预期修复：`只有已打开且非空查询的当前快照生成查找键；保留失败资源在关闭时的真实收集、作用域、空查询的可见控件、关闭前查询及结果异步身份。由非空进入空键时仅清该查找拥有的结果和等待揭示。`
+- 验证：`原生宿主验证空→匹配→空、关闭时已知且滚出视口的资源回退、重开保留查询、两窗及真实资源恢复；Bailey Dev 实机验证读者查找随并排键入与撤销 2→3→2、源码焦点和原文件字节。`
+- 解决证据：`4d2b0f94；.build/markdown-audit-inactive-find-v2-host.log 4/4（真实失败资源在关闭时挂载并移出视口、空词及重开、两窗、图片恢复、在线主题候选）；对应 host-edit.log 1/1（真实挂载并排编辑与撤销）；对应 ui.log 2/2（真实焦点、选区和并排 Find 2→3→Undo→2、原文件字节不变）；对应 formal.log 正式 Debug 及严格验签通过。仅证实移除不必要的请求构建和空键唤醒，未量化延迟。`
+
+
+## 发现 F-18
+
+- 任务：`P3-T1`
+- 严重级别：`Low`
+- 状态：`Resolved`
+- 位置：`Bailey/Editor/MarkdownHTML.swift:39; Bailey/Editor/MarkdownDocument.swift:568（4eba72e9）`
+- 摘要：`空行跨块 HTML 下，opaque Markdown 包装额外存一次整块原文范围。`
+- 风险：`导航、原生视图和语义复制全部忽略这个范围，脚注仅原样转发；平白做坐标转换并维持第二份无消费者的字段。`
+- 预期修复：`删除包装层的范围负载与计算，保留不透明标记源映射、原生子块和真实字形／链接／资源范围。`
+- 验证：`现有 Host 四项覆盖六类跨空行容器/中文精确范围、引用列表折叠、三种行尾脚注归属、展开链接字形；隔离 Dev GUI 验证嵌套折叠内真实 Markdown 标题和返回链接。对应选择器见 .build/markdown-audit-opaque-range-selectors.txt。`
+- 解决证据：`6a8359a3；4/4 Host（六类跨空行容器及中文实际选区、引用／列表折叠、三种行尾脚注归属、真实挂载链接），.build/markdown-audit-opaque-range-host.log；1/1 实机 Bailey Dev GUI testCustomFragmentRevealsNestedDisclosureAndExactHeading，打开两个折叠祖先并定位标题、点击返回、原字节相同，.build/markdown-audit-opaque-range-ui.log（xcresult 02-44-53）；正式 Debug 及严格验签通过，.build/markdown-audit-opaque-range-formal.log。提交仅五生产文件，未推送或安装。`
+
+
+## 发现 F-17
+
+- 任务：`P3-T1`
+- 严重级别：`Low`
+- 状态：`Resolved`
+- 位置：`Bailey/Editor/MarkdownHTMLView.swift:73–282（3135bfe8）`
+- 摘要：`HTML 原生视图先递归判定 isInline 再递归执行 nativeInline；标题投影失败后重复判定的真分支不可能到达。`
+- 风险：`展示层把同一行内可投影性当成两次决策；嵌套文字和格式重复遍历，标题、单元格和定义又维护重复的展示分支。`
+- 预期修复：`渲染直接消费一次 nativeInline 及既有块型回退；合并定义、表格标题和单元格完全相同的选择，保留各自布局、链接和指针，选择及分组仍只分类。`
+- 验证：`git diff --check；通过仓库 Makefile 定向宿主验证真实字形、链接、合并单元格布局与选择，再以隔离 Bailey Dev 验证标题列表导航和表格、折叠、图片；不以静态证明代替实际测试。`
+- 解决证据：`4eba72e9（HTMLView blob 08053ca7）；.build/markdown-audit-deep-joint-host.log 的原生字形、链接、合并单元格、HTML 选区均通过，联合 Host 189/190（另一 Find 用例单例 A/B 通过）；.build/markdown-audit-deep-joint-ui-13.log 的相邻行内、标题／列表导航、表格／折叠、授权图片四项真实 Bailey Dev UI 全通过；.build/markdown-audit-deep-joint-formal.log 的 Debug 构建及严格验签通过。git diff --check 通过，未安装或推送。`
+
+
+## 发现 F-16
+
+- 任务：`P3-T4`
+- 严重级别：`High`
+- 状态：`Resolved`
+- 位置：`Bailey/Editor/MarkdownNavigation.swift、NativeCodeTextView.swift、SourceTextEditor.swift`
+- 摘要：`文件名引号被误当作分隔符并可命中错误文件；无扩展名文档链接的行列后缀被误当作 URL scheme`
+- 风险：`明确导航可能打开同名错误目标，或不定位 README、Makefile 等文件；极端单行扫描不能占住主线程`
+- 预期修复：`统一字面 token 边界及已支持的无扩展名规则；复用物理行索引，后台解析不可变行文本，用当前文档版本校验结果`
+- 验证：`对照实现前原生宿主双重 Red，实际文件和源码／阅读入口，六种换行、等长修改、取消与 32 MiB 长行；复验正式 Debug 和 Dev 签名`
+- 解决证据：`7c9c347c；.build/markdown-audit-navigation-final-red.log 复现两类故障；.build/markdown-audit-integrated-host.log 165 项通过，另 1 条真实 README 夹具用例在 .build/markdown-audit-integrated-readmes-host.log 补跑通过（6 仓库原始 README），共 166/166。实际 32 MiB 富文档、34 帧 GIF、Dev 严格验签和退出状态通过；.build/markdown-audit-integrated-debug.log 正式 Debug 严格验签。32 MiB 密集引号隔离探针主线程冻结中位 13.17ms，后台解析约 182ms。北京时间 11 月 29 日 00:00，真实 Dev UI 6/6 通过，包括源码⌘点击与右键、精确定位、行内 HTML、真实 GitHub 徽章；见 .build/markdown-audit-integrated-ui.log 和 .build/markdown-audit-results-7c9c347c/。本项核销不等于完整 M/R 组合或物理触控板已通过。`
+
+
+## 发现 F-15
+
+- 任务：`P3-T4`
+- 严重级别：`Low`
+- 状态：`Resolved`
+- 位置：`Bailey/Editor/PreviewResource.swift:resolvedFile（审计基线 e867845c）`
+- 摘要：`生产导航切换到 resolvedNavigation 后，旧文件定位入口仅被三处测试调用`
+- 风险：`资源与导航验收绕开真正生产入口，重复保留定位契约`
+- 预期修复：`删除旧入口，让原有测试直接使用阅读器导航，保留原始路径、字节和 SSH 同代次断言`
+- 验证：`隔离 Mac MarkdownResourceScopeTests 全组，明确启用真实 Windows Tailscale SSH`
+- 解决证据：`18dfe85c；MarkdownResourceScopeTests 15/15，真实 Windows SSH 2/2、出口码 0 且 Dev 严格验签通过，见 .build/markdown-audit-routed-resource-host-retry.log。`
+
+
+## 发现 F-14
+
+- 任务：`P3-T4`
+- 严重级别：`High`
+- 状态：`Resolved`
+- 位置：`Bailey/Editor/MarkdownNavigation.swift:documentURL; MarkdownHTML.reference`
+- 摘要：`真实 README GUI 路径中已有 %20 与未编码 Unicode 并存时 Foundation 自动将 %20 重编码为 %2520`
+- 风险：`已有空格编码与中文文件名/片段组合无法打开真实文件，或误打开同名百分号路径`
+- 预期修复：`共享文档 URL 入口一次编码合法百分号转义及其余字符；HTML 与 Markdown 共用同一语义，保留后端范围校验`
+- 验证：`.build/p3-expanded-badge-ui.log 实际 GUI 红；URL 编码组合和真实文件身份回归、原 README 徽章点击到重复标题`
+- 解决证据：`969a7dba；真实错误文件身份红测，编码及 Markdown/HTML 导航宿主测试 6/6 通过；真实 GitHub 徽章 GUI 1/1 通过，打开正确文档与重复标题锚点，源文件字节不变。日志 .build/p3-expanded-url-encoding-green.log 与 .build/p3-expanded-badge-ui-final.log。`
+
+
+## 发现 F-13
+
+- 任务：`P3-T5`
+- 严重级别：`High`
+- 状态：`Resolved`
+- 位置：`Bailey/Editor/SVGArtwork.swift:178-266; Vendor/SwiftDraw/SwiftDraw/Sources/LayerTree/LayerTree.Builder.Layer.swift:266`
+- 摘要：`真实 Shields.io 徽章中的 data:image/svg+xml 品牌矢量图标及 a 容器内容被共享 SVG 净化器删除`
+- 风险：`GitHub README 的语言/社交徽章视觉信息缺失；独立 SVG 与 Markdown 同根因`
+- 预期修复：`将链接容器转换为无动作分组；自包含嵌入 SVG 独立净化、共享展开预算并原生矢量绘制，不加载外链、不改写原文件`
+- 验证：`.build/p3-expanded-readme-host-red.log：Swift 11.16%/Stars 20.43% 像素差异；实际徽章、独立矢量、重复引用/非法/跨 ID 预算及图文混排回归`
+- 解决证据：`cd16d78d；6 项宿主全过，10 实际徽章参考像素、真实公网 Swift 图标、独立矢量/缩放、递归节点/深度/位图预算及六份 README 原字节；.build/p3-expanded-badge-security-host-retry.log。真实 UI 另暴露混合 URL 编码问题，单独跟踪。`
+
+
 ## 发现 F-12
 
 - 任务：`P3-T2`

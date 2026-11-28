@@ -8,17 +8,47 @@ nonisolated enum MarkdownNavigation: Equatable, Sendable {
     case sourceURL(URL)
     case sourcePath(String)
 
+    fileprivate static let extensionlessFilenames: Set<String> = ["README", "LICENSE", "Makefile", "Dockerfile", "AGENTS", "NOTICE"]
+
     /// A leading filename plus numeric source location is a relative file
     /// reference, not a Foundation URL scheme such as "Guide.md".
     /// Explicit schemes otherwise retain their standard URL semantics.
     static func documentURL(_ destination: String) -> URL? {
-        guard let url = URL(string: destination) else { return nil }
-        if let scheme = url.scheme, scheme.contains("."),
-           let components = URLComponents(string: "./" + destination),
+        guard let url = encodedReference(destination) else { return nil }
+        if let scheme = url.scheme, scheme.contains(".") || extensionlessFilenames.contains(scheme),
+           let relative = encodedReference("./" + destination),
+           let components = URLComponents(url: relative, resolvingAgainstBaseURL: false),
            MarkdownFileLocation.split(components.path) != nil {
             return components.url
         }
         return url
+    }
+
+    private static func encodedReference(_ source: String) -> URL? {
+        if let exact = URL(string: source, encodingInvalidCharacters: false) { return exact }
+        // Foundation can escape existing %HH again when the same URL component
+        // contains raw Unicode. Keep valid escapes and normalize the rest once.
+        let normalized = source.replacingOccurrences(of: "%(?![0-9A-Fa-f]{2})",
+                                                      with: "%25", options: .regularExpression)
+        let parts = normalized.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let base = parts.first else { return nil }
+        var authority = ""
+        var remainder = base
+        // Let Foundation handle the authority itself (including IDNA and IPv6).
+        if let range = base.range(of: #"^(?:[A-Za-z][A-Za-z0-9+.-]*:)?//[^/?]*"#,
+                                  options: .regularExpression) {
+            guard let prefix = URL(string: String(base[range])) else { return nil }
+            authority = prefix.absoluteString
+            remainder = base[range.upperBound...]
+        }
+        let allowed = CharacterSet.urlFragmentAllowed.union(CharacterSet(charactersIn: "%"))
+        guard let pathAndQuery = remainder.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
+        var encoded = authority + pathAndQuery
+        if parts.count == 2 {
+            guard let fragment = parts[1].addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
+            encoded += "#" + fragment
+        }
+        return URL(string: encoded, encodingInvalidCharacters: false)
     }
 
     var url: URL? {
@@ -88,56 +118,85 @@ nonisolated struct MarkdownSourceLink: Equatable, Sendable {
     let range: NSRange
     let action: MarkdownNavigation?
 
-    /// Match only explicit path-like tokens on the hit physical line. A
+    /// Resolve a captured physical line off the editor's actor and return a
+    /// document UTF-16 range. The input cannot change while this is in flight.
+    @concurrent static func literal(at offset: Int, inLine line: String, startingAt origin: Int) async -> Self? {
+        guard !Task.isCancelled, offset >= origin,
+              let hit = literal(at: offset - origin, in: line as NSString), !Task.isCancelled else { return nil }
+        return Self(range: NSRange(location: origin + hit.range.location, length: hit.range.length), action: hit.action)
+    }
+
+    /// The caller supplies only the hit physical line (its terminator may remain). A
     /// quoted path is literal (including %, #, ?, spaces and parentheses).
     /// URLs retain URL syntax, and ordinary prose is not a filesystem query.
     static func literal(at offset: Int, in text: NSString) -> Self? {
         guard offset >= 0, offset < text.length else { return nil }
-        var start = 0, end = 0
-        text.getLineStart(&start, end: nil, contentsEnd: &end,
-                          for: NSRange(location: offset, length: 0))
-        guard offset < end else { return nil }
-        func delimiter(_ unit: unichar) -> Bool {
-            if [60, 62, 34, 39, 96].contains(unit) { return true }
-            return Unicode.Scalar(unit).map { CharacterSet.whitespacesAndNewlines.contains($0) } ?? false
+        let end = text.length
+        // Iterate the actual UTF-16 storage without materializing a second copy of
+        // a giant generated line or making an NSString call for every token.
+        var buffer = CFStringInlineBuffer()
+        CFStringInitInlineBuffer(text as CFString, &buffer, CFRange(location: 0, length: end))
+        func unit(_ index: Int) -> unichar { CFStringGetCharacterFromInlineBuffer(&buffer, index) }
+        func separator(at index: Int) -> Bool {
+            let u = unit(index)
+            if u < 128 { return u == 32 || (9...13).contains(u) || u == 60 || u == 62 }
+            return Unicode.Scalar(u).map(CharacterSet.whitespacesAndNewlines.contains) == true
         }
-        // Work from the actual hit. Long generated lines must not allocate
-        // every other token just to recognize one local path.
-        var lower = offset
-        var upper = offset + 1
-        let quoteSet = CharacterSet(charactersIn: "\"'`")
-        let previousQuote = text.rangeOfCharacter(from: quoteSet, options: .backwards,
-            range: NSRange(location: start, length: offset - start))
-        var quoted = false
-        if previousQuote.location != NSNotFound {
-            let opening = previousQuote.location
-            let preceding = opening > start ? text.character(at: opening - 1) : 32
-            if delimiter(preceding) || [40, 91, 123, 61].contains(preceding) {
-                let quote = text.substring(with: previousQuote)
-                let closing = text.range(of: quote, options: [],
-                    range: NSRange(location: opening + 1, length: end - opening - 1))
-                if closing.location != NSNotFound, offset < closing.location {
-                    lower = opening + 1
-                    upper = closing.location
-                    quoted = true
+        func endsQuotedToken(at index: Int) -> Bool {
+            var next = index + 1
+            while next < end {
+                switch unit(next) {
+                case 33, 41, 44, 46, 58, 59, 63, 93, 125: next += 1
+                default: return separator(at: next)
                 }
             }
+            return true
         }
-        if !quoted {
-            guard !delimiter(text.character(at: offset)) else { return nil }
-            while lower > start, !delimiter(text.character(at: lower - 1)) { lower -= 1 }
-            while upper < end, !delimiter(text.character(at: upper)) { upper += 1 }
-            while lower < upper, [91, 123, 40].contains(text.character(at: lower)) { lower += 1 }
+        // Only a token-boundary opener and its matching terminator own quotes.
+        // Embedded quotes in bare names or a different wrapper remain literal.
+        let nearerEdge = offset < end - offset
+            ? NSRange(location: 0, length: offset + 1) : NSRange(location: offset, length: end - offset)
+        var wrapper: ClosedRange<Int>?
+        if text.rangeOfCharacter(from: CharacterSet(charactersIn: "\"'`"), range: nearerEdge).location != NSNotFound {
+            var open: (unit: unichar, index: Int)?
+            var cursor = 0
+            while cursor < end, open != nil || cursor <= offset {
+                if cursor.isMultiple(of: 4096), Task.isCancelled { return nil }
+                let u = unit(cursor)
+                switch u {
+                case 34, 39, 96:
+                    if let current = open {
+                        if u == current.unit && endsQuotedToken(at: cursor) {
+                            if cursor >= offset { wrapper = current.index...cursor }
+                            open = nil
+                        }
+                    } else if cursor == 0 || separator(at: cursor - 1) || [40, 91, 123, 61].contains(unit(cursor - 1)) {
+                        open = (u, cursor)
+                    }
+                default: break
+                }
+                cursor += 1
+            }
+        }
+        if let wrapper, offset == wrapper.lowerBound || offset == wrapper.upperBound { return nil }
+        var lower = wrapper.map { $0.lowerBound + 1 } ?? offset
+        var upper = wrapper?.upperBound ?? (offset + 1)
+        if wrapper == nil {
+            guard !separator(at: offset) else { return nil }
+            while lower > 0, !separator(at: lower - 1) { lower -= 1 }
+            while upper < end, !separator(at: upper) { upper += 1 }
+            while lower < upper, [91, 123, 40].contains(unit(lower)) { lower += 1 }
             var balance = 0
             for index in lower..<upper {
-                switch text.character(at: index) {
+                if index.isMultiple(of: 4096), Task.isCancelled { return nil }
+                switch unit(index) {
                 case 40: balance += 1
                 case 41: balance -= 1
                 default: break
                 }
             }
             while lower < upper {
-                let last = text.character(at: upper - 1)
+                let last = unit(upper - 1)
                 if [46, 44, 59, 33, 93, 125].contains(last) { upper -= 1 }
                 else if last == 41, balance < 0 { balance += 1; upper -= 1 }
                 else { break }
@@ -149,7 +208,7 @@ nonisolated struct MarkdownSourceLink: Equatable, Sendable {
         guard !token.isEmpty, !token.utf8.contains(0), !token.contains("\\"),
               !token.hasPrefix("~"), !token.hasPrefix("//") else { return nil }
         let action: MarkdownNavigation
-        if let url = URL(string: token), let scheme = url.scheme?.lowercased(),
+        if let url = MarkdownNavigation.documentURL(token), let scheme = url.scheme?.lowercased(),
            ["https", "http", "mailto", "file"].contains(scheme) {
             guard url.isFileURL || MarkdownInline.isNavigable(url) else { return nil }
             action = .sourceURL(url)
@@ -164,7 +223,7 @@ nonisolated struct MarkdownSourceLink: Equatable, Sendable {
             let name = (path as NSString).lastPathComponent
             let extensionName = (name as NSString).pathExtension
             guard path.contains("/") || (extensionName.contains(where: \.isLetter) && name != "." && name != "..")
-                    || ["README", "LICENSE", "Makefile", "Dockerfile", "AGENTS", "NOTICE"].contains(name) else {
+                    || MarkdownNavigation.extensionlessFilenames.contains(name) else {
                 return nil
             }
             action = .sourcePath(token)

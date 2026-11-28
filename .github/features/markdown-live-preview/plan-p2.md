@@ -47,7 +47,7 @@ GitHub 文件兼容、源码链接导航及预览查找；共享语义快照以 
 ### P2-T2 保存、恢复、链接与真实文件行为
 
 - 沿用 `FileTab.save`／外部修改检测／编码与 BOM；视图模式不入持久化文件正文、不自动保存，重开可以默认源码；单标签和 Dock companion 按同一保存保护关闭。
-- 相对链接经 `Project.openMarkdownLink` → `PreviewResource.resolvedFile` → `Project.openFile` 打开已授权的实际文件，并复用标签；`#本页标题`、`other.md#标题`、百分号编码／空格／重复标题与脚注目标准确跳转，非法片段就地提示。
+- 相对链接经 `Project.openMarkdownLink` → `PreviewResource.resolvedNavigation` → `Project.openFile` 打开已授权的实际文件，并复用标签；`#本页标题`、`other.md#标题`、百分号编码／空格／重复标题与脚注目标准确跳转，非法片段就地提示。
   外链仅在主动点击时显式送入 Bailey Browser，点击前无网络访问或预取。
 - 验证 CRLF／UTF-8 BOM／UTF-16、重命名、冲突、只读、SSH 断线、关闭否决、重启恢复及基础 AX。
 

@@ -81,8 +81,8 @@ MarkdownNativeText.make/linkedText/attributed、MarkdownHTMLContent.inlineText/s
 ### P3-T2 完整静态结构、图片链接与富内容混排
 
 **位置：** MarkdownHTML.render/groupedForPresentation、MarkdownHTMLContent、
-MarkdownMixedParagraph、MarkdownResourceImage、MarkdownPicture、MarkdownHTMLImage、MarkdownNativeImage、
-MarkdownMediaView、PreviewResource.relativePath/read/resolvedFile 与 Project.openMarkdownLink。
+MarkdownMixedParagraph、MarkdownResourceImage、MarkdownPicture、MarkdownNativeImage、
+MarkdownMediaView、PreviewResource.markdownPath/read/resolvedNavigation 与 Project.openMarkdownLink。
 
 - 补齐 GitHub 实际支持的 details/summary、picture/source/img、链接包裹图片、
   HTML 标题、列表、表格、caption、thead/tbody/tfoot、align、rowspan/colspan、dl/dt/dd、figure/figcaption 等。
@@ -94,8 +94,8 @@ MarkdownMediaView、PreviewResource.relativePath/read/resolvedFile 与 Project.o
   展开状态归现有阅读器；修复 MarkdownPreview.onChange(revision) 无条件清空展开状态，
   对未受编辑影响且能证明身份的 disclosure 保留状态，不能证明则按原生初始状态恢复，
   不建立持久详情历史或 ID 数据库。
-- **资源路径在本任务接通**：现有 PreviewResource.read(URL) 与 resolvedFile(URL) 都使用 relativePath，
-  当前拒绝以 / 开头及带 query 的地址。GitHub 文件链接和图片的 / 路径以实际仓库根为准；
+- **资源路径在本任务接通**：PreviewResource.read(URL) 与 resolvedNavigation 的文档 URL 共用 markdownPath。
+  GitHub 文件链接和图片的 / 路径以实际仓库根为准；
   只在当前文档确有根引用时经其 backend 的 GitCommandExecution.run([rev-parse, --show-toplevel], in: ...)
   确认根并在本次文件有效目标内共享结果，不能用 customDirectory 或 Git 面板状态猜测。
   根解析与后续资源访问不扩大 FileTab.previewResource 授权的目录；
@@ -107,8 +107,7 @@ MarkdownMediaView、PreviewResource.relativePath/read/resolvedFile 与 Project.o
   本机保留 fd 实际路径／regularFileStat 校验；远端不能用仅检查 realpath 成功代替实际读取身份。
   raw=true 等已核实的本地静态引用不成为文件名。
   独立 HTML 的 read(path:) 与 CSS 相对语义保持不变；T4 源码导航复用同一解析及权限边界。
-- **单一图片链**：MarkdownHTMLImage 当前 file 分支与 MarkdownResourceImage 重复维护 picture/loaded、
-  .task 和 resource.picture；HTML img 与 picture 直接复用 MarkdownResourceImage，
+- **单一图片链**：HTML img 与 picture 直接复用 MarkdownResourceImage，不再单独维护加载任务和状态；
   内联 SVG 仍走 SVGArtwork 的既有处理，不为此新增通用资产加载器。
   picture 只按当前有效明暗条件选 source 或 img fallback，尊重当前 App 主题，
   不预取所有候选；原始 sourceRange 从 T1 贯通实际图像边界和 AX。
@@ -122,7 +121,7 @@ MarkdownMediaView、PreviewResource.relativePath/read/resolvedFile 与 Project.o
 - **在线图片（本任务完整交付）**：Markdown image、HTML img 和 picture 的有效候选共用上述图片链。
   打开阅读面即按现有懒布局加载实际出现的图，源码、大纲、折叠正文及未选候选不触发下载。
   相对／仓库根文件仍由 PreviewResource 授权读取；HTTP(S) 图片在 picture 加载边界使用 Foundation URLSession，
-  不扩大通用 PreviewResource.read/resolvedFile、独立 HTML 或音视频的网络读取权限。
+  不扩大通用 PreviewResource.read/resolvedNavigation、独立 HTML 或音视频的网络读取权限。
   使用标准 GET、系统代理、TLS／ATS、重定向和超时；不放宽全局 ATS、不绕过证书校验。
   复用 URLSessionConfiguration.ephemeral 会话，关闭 Cookie／凭据存储，不携带 Browser 会话、Authorization、Referer 或文档正文；
   初始及重定向地址不接受 URL userinfo。
@@ -494,7 +493,7 @@ MarkdownFilePreview、MarkdownPreview、MarkdownSelectionText、MarkdownReaderCo
   授权后、读／打开前替换路径或连接，真实读时增长／截短／权限改变及 SSH 超时、断线／重连。
   LocalWorkspaceBackend.readSync 已按打开的 fd 确认路径及类型；
   远端 PreviewResource.remoteResource 打开描述符后验证实际路径及文件身份，再从同一描述符读取；
-  resolvedFile 验证后 Project.openFile 仍会独立打开路径，需核对实际 FileTab 的读入边界；
+  resolvedNavigation 验证后 Project.openFile 仍会独立打开路径，需核对实际 FileTab 的读入边界；
   检查授权与实际读取／新 FileTab 打开间替换目标的最终结果，不能用路径字符串检查代替打开对象身份。
   有可达跨边界时修共享授权／实际 IO 所有者，而不是在每个 HTML 标签、预览按钮加相同 guard。
   用受控隔离夹具的不同内容标记证明没有读取外部字节；保留真实后端身份和非协作文件系统的已知边界。

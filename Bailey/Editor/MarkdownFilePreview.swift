@@ -32,31 +32,10 @@ struct MarkdownFilePreview: View {
                         guard file.currentMarkdownSnapshot === parsed else { return }
                         file.markdownCollapsedHeadings.remove(heading)
                     },
-                    restoredBlock: parsed.request == request
-                        ? file.markdownReadingOffset.flatMap {
-                            parsed.document.sourceIndex.block(atUTF16Offset: $0)
-                        }
-                        : nil,
-                    sourceBlock: file.markdownScrollSyncEnabled && parsed.request == request
-                        ? file.markdownSourceOffset.flatMap {
-                            parsed.document.sourceIndex.block(atUTF16Offset: $0)
-                        } : nil,
                     restoredSourceOffset: parsed.request == request ? file.markdownReadingOffset : nil,
                     synchronizedSourceOffset: file.markdownScrollSyncEnabled && parsed.request == request
                         ? file.markdownSourceOffset : nil,
                     restoredViewportY: file.markdownReadingViewportY,
-                    onReadingPosition: { block in
-                        guard file.currentMarkdownSnapshot === parsed,
-                              parsed.document.blocks.indices.contains(block),
-                              let source = parsed.document.blocks[block].sourceRange else { return }
-                        file.markdownReadingOffset = source.location
-                        file.markdownReadingViewportY = 0
-                    },
-                    onReaderScroll: { block in
-                        guard parsed.document.blocks.indices.contains(block),
-                              let source = parsed.document.blocks[block].sourceRange else { return }
-                        followReader(offset: source.location, snapshot: parsed)
-                    },
                     onReadingSourceAnchor: { offset, viewportY in
                         guard file.currentMarkdownSnapshot === parsed else { return }
                         file.markdownReadingOffset = offset

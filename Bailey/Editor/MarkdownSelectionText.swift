@@ -487,7 +487,7 @@ nonisolated enum MarkdownSelectionText {
                 return [Piece(text: text, source: source)]
             case .inline(let children):
                 return visible(children, details: details)
-            case .markdown(let block, _):
+            case .markdown(let block):
                 return visible(block, details: details)
             case .preformatted(let children):
                 return visible(children, grouped: false, details: details)

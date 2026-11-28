@@ -47,7 +47,8 @@ Front Matter 仅限文件开头（可带 BOM）由 Yams 解析；元数据和正
 <a id="p1-t3"></a>
 ### P1-T3 GitHub Markdown 视觉与指针交互
 
-- 对照 [Primer Markdown 样式](https://github.com/primer/css/tree/main/src/markdown) 调整 `MarkdownPreview`／`MarkdownHTMLContent` 的字号、行高、标题／引用、列表、表格、代码片段及响应式内边距；复用当前 `MarkdownGitHubColors`，不复制 CSS 引擎。此任务只负责基础视觉，复杂嵌套与 GFM Alerts 见 P2-T8。
+- 对照 [Primer Markdown 样式](https://github.com/primer/css/tree/main/src/markdown) 调整 `MarkdownPreview`／`MarkdownHTMLContent` 的字号、行高及基础块排版。
+  现行阅读器通过 `MarkdownReaderColors` 沿用 Bailey 终端主题，不复制 CSS 引擎。复杂嵌套与 GFM Alerts 见 P2-T8。
 - 链接保留 AST 嵌套强调语义；原生系统链接处理真正的文字范围，图片、HTML 交互和标题锚点仅在可点击区域使用 `.pointerStyle(.link)`。正文不要整段显示手形指针。
 - 代码围栏使用 GitHub 风格悬停复制控件；键盘和基础 AX 仍可发现并执行操作。错误资源、超长代码、内联图片混排和深浅主题真实复验。
 - 宿主核验嵌套链接与完整源码；隔离 Bailey Dev 以真实 README／`SKILL.md` 和复杂混排文档验证点击跳转、指针形状、Hover／焦点、截图、窄 Dock、选择复制及样式回归。
