@@ -137,6 +137,8 @@ nonisolated enum MarkdownSelectionText {
             case .strong(let children), .emphasis(let children), .strike(let children),
                  .format(_, let children), .link(_, let children, _):
                 return visible(children, details: details)
+            case .footnote(let link, let source):
+                return [Piece(text: link.label, source: source)]
             case .image(_, let alt, let source):
                 return [Piece(text: alt, source: source, isMedia: true)]
             case .math(let latex, _, let source):

@@ -35,6 +35,10 @@ private struct MarkdownHeadingNamesKey: EnvironmentKey {
     static let defaultValue: [Int: String] = [:]
 }
 
+private struct MarkdownFootnoteFragmentsKey: EnvironmentKey {
+    static let defaultValue: [MarkdownFootnoteAnchor: String] = [:]
+}
+
 private struct MarkdownCanToggleDetailsKey: EnvironmentKey {
     static let defaultValue: (@MainActor () -> Bool)? = nil
 }
@@ -43,6 +47,11 @@ extension EnvironmentValues {
     var markdownHeadingNames: [Int: String] {
         get { self[MarkdownHeadingNamesKey.self] }
         set { self[MarkdownHeadingNamesKey.self] = newValue }
+    }
+
+    var markdownFootnoteFragments: [MarkdownFootnoteAnchor: String] {
+        get { self[MarkdownFootnoteFragmentsKey.self] }
+        set { self[MarkdownFootnoteFragmentsKey.self] = newValue }
     }
 
     var markdownCanToggleDetails: (@MainActor () -> Bool)? {
@@ -58,6 +67,7 @@ struct MarkdownHTMLContent: View {
     var linkTarget: URL? = nil
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.panelFontScale) private var fontScale
+    @Environment(\.markdownFootnoteFragments) private var footnoteFragments
 
     var body: some View {
         let layoutNodes = MarkdownHTML.groupedForPresentation(nodes)
@@ -275,7 +285,7 @@ struct MarkdownHTMLContent: View {
         if MarkdownMixedParagraph.containsEmbedded(effective) {
             MarkdownMixedParagraph(inline: effective, resource: resource, assetRefresh: assetRefresh)
         } else {
-            MarkdownNativeText.make(effective, fontScale: fontScale)
+            MarkdownNativeText.make(effective, fontScale: fontScale, fragments: footnoteFragments)
         }
     }
 }
@@ -380,6 +390,7 @@ private struct MarkdownHTMLDetails: View {
     @Environment(MarkdownDetailsState.self) private var disclosure
     @Environment(\.markdownCanToggleDetails) private var canToggle
     @Environment(\.panelFontScale) private var fontScale
+    @Environment(\.markdownFootnoteFragments) private var footnoteFragments
 
     private var expanded: Bool {
         disclosure.isExpanded(identity, initiallyOpen: initiallyOpen)
@@ -409,7 +420,7 @@ private struct MarkdownHTMLDetails: View {
                 toggle {
                     HStack(spacing: 6) {
                         indicator
-                        MarkdownNativeText.make(inline, fontScale: fontScale)
+                        MarkdownNativeText.make(inline, fontScale: fontScale, fragments: footnoteFragments)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())

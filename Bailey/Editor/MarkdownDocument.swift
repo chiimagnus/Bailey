@@ -35,6 +35,7 @@ nonisolated struct MarkdownDocument: Sendable {
     }
 
     private let anchors: [Data: AnchorTarget]
+    let footnoteFragments: [MarkdownFootnoteAnchor: String]
     let headingOutline: [OutlineHeading]
     let headingNamesByOffset: [Int: String]
     let detailIdentities: Set<MarkdownHTML.DetailIdentity>
@@ -43,7 +44,8 @@ nonisolated struct MarkdownDocument: Sendable {
         anchors[Data(name.utf8)]
     }
 
-    private init(properties: [Property], warning: String?, blocks input: [Block]) {
+    private init(properties: [Property], warning: String?, blocks input: [Block],
+                 footnoteNames: [Int: String]) {
         var blocks = input
         var anchors: [Data: AnchorTarget] = [:]
         var headings: [OutlineHeading] = []
@@ -52,6 +54,7 @@ nonisolated struct MarkdownDocument: Sendable {
         var occupied = Set<Data>()
         var nextSuffix: [Data: Int] = [:]
         var disclosures: [AnchorTarget.Disclosure] = []
+        var footnoteTargets: [(MarkdownFootnoteAnchor, AnchorTarget)] = []
         var blockIndex = 0
 
         func register(_ name: String, source: NSRange?) {
@@ -123,6 +126,11 @@ nonisolated struct MarkdownDocument: Sendable {
                      .format(_, let children), .link(_, let children, _):
                     visitInline(children)
                 case .html(let children): visitHTML(children)
+                case .footnote(let link, let source):
+                    if let id = link.referenceAnchor, let source {
+                        footnoteTargets.append((id, .init(blockIndex: blockIndex, source: source,
+                                                         disclosures: disclosures)))
+                    }
                 default: break
                 }
             }
@@ -151,8 +159,33 @@ nonisolated struct MarkdownDocument: Sendable {
             blockIndex = index
             let block = blocks[index]
             if let anchor = block.anchor { register(anchor, source: nil) }
+            if let name = footnoteNames[index] {
+                footnoteTargets.append((.definition(name), .init(blockIndex: index, source: nil, disclosures: [])))
+            }
             visitBlock(block.content, root: true)
         }
+
+        // Preserve authored fragments and every other footnote's base name.
+        let reserved = Set(footnoteTargets.map { Data($0.0.fragmentBase.utf8) })
+        var fragments: [MarkdownFootnoteAnchor: String] = [:]
+        var footnoteSuffixes: [Data: Int] = [:]
+        for (id, target) in footnoteTargets {
+            let base = id.fragmentBase
+            let key = Data(base.utf8)
+            var name = base
+            if anchors[key] != nil {
+                var suffix = footnoteSuffixes[key, default: 1]
+                repeat {
+                    name = "\(base)-\(suffix)"
+                    suffix += 1
+                } while anchors[Data(name.utf8)] != nil || reserved.contains(Data(name.utf8))
+                footnoteSuffixes[key] = suffix
+            }
+            anchors[Data(name.utf8)] = target
+            fragments[id] = name
+            if case .definition = id { blocks[target.blockIndex].anchor = name }
+        }
+        self.footnoteFragments = fragments
         self.properties = properties
         self.warning = warning
         self.blocks = blocks
@@ -272,6 +305,9 @@ nonisolated struct MarkdownDocument: Sendable {
         )
         let initialDocument = Markdown.Document(parsing: original, options: [.disableSmartOpts])
         let footnotes = MarkdownFootnotes(source: original, document: initialDocument)
+        let footnoteReferences = Dictionary(uniqueKeysWithValues: footnotes.referenceLinks.compactMap { bytes, link in
+            coordinates.utf16Range(bytes).map { ($0, link) }
+        })
         let unprotectedDocument = footnotes.source == original ? initialDocument
             : Markdown.Document(parsing: footnotes.source, options: [.disableSmartOpts])
         func projectBlocks(_ input: String, ast: Markdown.Document,
@@ -430,6 +466,7 @@ nonisolated struct MarkdownDocument: Sendable {
                 func projectOne(_ node: any Markdown.Markup) -> MarkdownNativeBlock? {
                     project(node, math: math, projectText: projectText, projectCode: projectCode,
                             markupRange: { $0.range.flatMap(originalRange) }, originalSource: originalSource,
+                            footnoteReferences: footnoteReferences,
                             projectBlockCode: projectBlockCode, markupLine: { originalLine($0.range) },
                             projectChildren: { projectSiblings($0).map(\.content) },
                             allowsAlert: allowsAlert)
@@ -503,6 +540,7 @@ nonisolated struct MarkdownDocument: Sendable {
                                        remap: footnotes.rewrite.originalBytes(for:))
         try Task.checkCancellation()
         let notes = footnotes.definitions
+        var footnoteNames: [Int: String] = [:]
         if let first = notes.first {
             blocks.append(Block(anchor: nil, line: first.note.line + headerLineCount,
                                 content: .rule))
@@ -513,22 +551,25 @@ nonisolated struct MarkdownDocument: Sendable {
             let ast = Markdown.Document(parsing: input, options: [.disableSmartOpts])
             var content = try projectBlocks(input, ast: ast,
                                             remap: note.originalBytes(for:)).map(\.content)
-            if let offset = footnotes.firstReferenceByte[note.name]
-                .flatMap({ coordinates.utf16Range($0..<($0 + 1))?.location }) {
-                let back: [MarkdownInline] = [.text(" "), .link("#bailey-return:\(offset)", [.text("↩")])]
+            if let count = footnotes.referenceCounts[note.name], count > 0 {
+                let back: [MarkdownInline] = (1...count).flatMap {
+                    [.text(" "), .footnote(.backlink(name: note.name, occurrence: $0), source: nil)]
+                }
                 if case let .paragraph(inlines)? = content.last {
                     content[content.count - 1] = .paragraph(inlines + back)
                 } else {
                     content.append(.paragraph(back))
                 }
             }
-            blocks.append(Block(anchor: "bailey-note:\(note.name)",
+            footnoteNames[blocks.count] = note.name
+            blocks.append(Block(anchor: nil,
                                 line: note.line + headerLineCount,
                                 content: .list(ordered: true, start: number,
                                                items: [.init(checked: nil, blocks: content)]),
                                 sourceRange: coordinates.lines(note.line...note.endLine)))
         }
-        return Self(properties: header.properties, warning: header.warning, blocks: blocks)
+        return Self(properties: header.properties, warning: header.warning, blocks: blocks,
+                    footnoteNames: footnoteNames)
     }
 
     private typealias TextProjection = (Markdown.Text) -> [MarkdownInline]
@@ -542,6 +583,7 @@ nonisolated struct MarkdownDocument: Sendable {
                                 projectCode: CodeProjection,
                                 markupRange: MarkupRangeProjection,
                                 originalSource: NSString,
+                                footnoteReferences: [NSRange: MarkdownFootnoteLink],
                                 projectBlockCode: BlockCodeProjection,
                                 markupLine: (any Markdown.Markup) -> Int,
                                 projectChildren: (Markdown.MarkupChildren) -> [MarkdownNativeBlock],
@@ -549,14 +591,16 @@ nonisolated struct MarkdownDocument: Sendable {
         if let heading = node as? Markdown.Heading {
             return .heading(heading.level, projectInline(
                 heading.children, projectText: projectText, projectCode: projectCode,
-                markupRange: markupRange, originalSource: originalSource
+                markupRange: markupRange, originalSource: originalSource,
+                footnoteReferences: footnoteReferences
             ), source: markupRange(heading))
         }
         if let paragraph = node as? Markdown.Paragraph {
             if let latex = math.display(paragraph) { return .mathBlock(latex) }
             let inline = projectInline(
                 paragraph.children, projectText: projectText, projectCode: projectCode,
-                markupRange: markupRange, originalSource: originalSource
+                markupRange: markupRange, originalSource: originalSource,
+                footnoteReferences: footnoteReferences
             )
             if inline.count == 1, case let .math(latex, display: true, source: _) = inline[0] {
                 return .mathBlock(latex)
@@ -602,7 +646,7 @@ nonisolated struct MarkdownDocument: Sendable {
                 }
                 return projectInline(cell.children, projectText: projectText,
                                      projectCode: projectCode, markupRange: markupRange,
-                                     originalSource: originalSource)
+                                     originalSource: originalSource, footnoteReferences: footnoteReferences)
             }
             let head = table.head.children.compactMap { $0 as? Markdown.Table.Cell }.map(projectCell)
             var rows: [[[MarkdownInline]]] = []
@@ -668,7 +712,8 @@ nonisolated struct MarkdownDocument: Sendable {
                                       projectText: TextProjection,
                                       projectCode: CodeProjection,
                                       markupRange: MarkupRangeProjection,
-                                      originalSource: NSString) -> [MarkdownInline] {
+                                      originalSource: NSString,
+                                      footnoteReferences: [NSRange: MarkdownFootnoteLink]) -> [MarkdownInline] {
         func projectNode(_ node: any Markdown.Markup) -> [MarkdownInline] {
             if let text = node as? Markdown.Text {
                 return projectText(text)
@@ -676,24 +721,33 @@ nonisolated struct MarkdownDocument: Sendable {
             if let code = node as? Markdown.InlineCode { return projectCode(code) }
             if let emphasized = node as? Markdown.Emphasis {
                 return [.emphasis(projectInline(emphasized.children, projectText: projectText,
-                                                projectCode: projectCode, markupRange: markupRange, originalSource: originalSource))]
+                                                projectCode: projectCode, markupRange: markupRange, originalSource: originalSource,
+                                                footnoteReferences: footnoteReferences))]
             }
             if let strong = node as? Markdown.Strong {
                 return [.strong(projectInline(strong.children, projectText: projectText,
-                                              projectCode: projectCode, markupRange: markupRange, originalSource: originalSource))]
+                                              projectCode: projectCode, markupRange: markupRange, originalSource: originalSource,
+                                                footnoteReferences: footnoteReferences))]
             }
             if let strike = node as? Markdown.Strikethrough {
                 return [.strike(projectInline(strike.children, projectText: projectText,
-                                              projectCode: projectCode, markupRange: markupRange, originalSource: originalSource))]
+                                              projectCode: projectCode, markupRange: markupRange, originalSource: originalSource,
+                                                footnoteReferences: footnoteReferences))]
             }
             if let link = node as? Markdown.Link {
+                let range = markupRange(link)
+                if let range, let reference = footnoteReferences[range] {
+                    return [.footnote(reference, source: range)]
+                }
                 let children = projectInline(link.children, projectText: projectText,
-                                             projectCode: projectCode, markupRange: markupRange, originalSource: originalSource)
-                return [.link(link.destination ?? "", children, source: markupRange(link))]
+                                             projectCode: projectCode, markupRange: markupRange,
+                                             originalSource: originalSource, footnoteReferences: footnoteReferences)
+                return [.link(link.destination ?? "", children, source: range)]
             }
             if let image = node as? Markdown.Image {
                 let alt = inlinePlainText(projectInline(image.children, projectText: projectText,
-                                                        projectCode: projectCode, markupRange: markupRange, originalSource: originalSource))
+                                                        projectCode: projectCode, markupRange: markupRange,
+                                                        originalSource: originalSource, footnoteReferences: footnoteReferences))
                 return [.image(image.source ?? "", alt, source: markupRange(image))]
             }
             if node is Markdown.LineBreak { return [.lineBreak] }
@@ -747,6 +801,7 @@ nonisolated struct MarkdownDocument: Sendable {
                  .format(_, let children), .link(_, let children, _):
                 inlinePlainText(children, includeMedia: includeMedia)
             case .html(let nodes): MarkdownSelectionText.plainHTMLText(nodes, includeMedia: includeMedia)
+            case .footnote(let link, _): link.label
             case .image(_, let alt, _): includeMedia ? alt : ""
             case .lineBreak: "\n"
             case .math(let latex, let display, _): display ? "$$\(latex)$$" : "$\(latex)$"
@@ -1398,6 +1453,7 @@ nonisolated indirect enum MarkdownInline: Sendable, Equatable {
     case strong([Self])
     case strike([Self])
     case link(String, [Self], source: NSRange? = nil)
+    case footnote(MarkdownFootnoteLink, source: NSRange?)
     case image(String, String, source: NSRange? = nil)
     case math(String, display: Bool, source: NSRange? = nil)
     case format(Format, [Self])
@@ -1409,6 +1465,7 @@ nonisolated indirect enum MarkdownInline: Sendable, Equatable {
     var unlinked: [Self] {
         switch self {
         case .link(_, let children, _): children.flatMap(\.unlinked)
+        case .footnote(let link, let source): link.labelNodes(source: source)
         case .strong(let children): [.strong(children.flatMap(\.unlinked))]
         case .emphasis(let children): [.emphasis(children.flatMap(\.unlinked))]
         case .strike(let children): [.strike(children.flatMap(\.unlinked))]

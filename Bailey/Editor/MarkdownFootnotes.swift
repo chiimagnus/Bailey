@@ -1,8 +1,65 @@
 import Foundation
 import Markdown
 
-/// cmark-gfm has no footnote nodes. Locate only references in parsed source ranges,
-/// leaving escapes, code and links to the standard Markdown parser.
+nonisolated enum MarkdownFootnoteAnchor: Hashable, Sendable {
+    case definition(String)
+    case reference(String, Int)
+
+    var fragmentBase: String {
+        switch self {
+        case .definition(let name): "fn-\(name)"
+        case .reference(let name, let occurrence):
+            occurrence == 1 ? "fnref-\(name)" : "fnref-\(name)-\(occurrence)"
+        }
+    }
+}
+
+nonisolated enum MarkdownFootnoteLink: Sendable, Equatable {
+    case citation(name: String, number: Int, occurrence: Int)
+    case backlink(name: String, occurrence: Int)
+
+    var target: MarkdownFootnoteAnchor {
+        switch self {
+        case .citation(let name, _, _): .definition(name)
+        case .backlink(let name, let occurrence): .reference(name, occurrence)
+        }
+    }
+
+    var referenceAnchor: MarkdownFootnoteAnchor? {
+        if case .citation(let name, _, let occurrence) = self {
+            return .reference(name, occurrence)
+        }
+        return nil
+    }
+
+    var label: String {
+        switch self {
+        case .citation(_, let number, _): String(number)
+        case .backlink(_, let occurrence): occurrence == 1 ? "↩" : "↩\(occurrence)"
+        }
+    }
+
+    func labelNodes(source: NSRange?) -> [MarkdownInline] {
+        switch self {
+        case .citation:
+            return [.format(.superscript, [.text(label, source: source)])]
+        case .backlink(_, let occurrence):
+            return occurrence == 1 ? [.text("↩")] :
+                [.text("↩"), .format(.superscript, [.text(String(occurrence))])]
+        }
+    }
+
+    func inlines(source: NSRange?, fragments: [MarkdownFootnoteAnchor: String]) -> [MarkdownInline] {
+        let nodes = labelNodes(source: source)
+        guard let fragment = fragments[target] else { return nodes }
+        var components = URLComponents()
+        components.fragment = fragment
+        guard let destination = components.string else { return nodes }
+        return [.link(destination, nodes, source: source)]
+    }
+}
+
+/// The Swift Markdown converter does not expose cmark-gfm's footnote nodes.
 nonisolated struct MarkdownFootnotes {
     struct Note {
         let name: String
@@ -27,7 +84,8 @@ nonisolated struct MarkdownFootnotes {
 
     private let notes: [String: Note]
     private(set) var referenced: [String] = []
-    private(set) var firstReferenceByte: [String: Int] = [:]
+    private(set) var referenceLinks: [Range<Int>: MarkdownFootnoteLink] = [:]
+    private(set) var referenceCounts: [String: Int] = [:]
     let rewrite: MarkdownSourceRewrite
     var source: String { rewrite.source }
 
@@ -165,27 +223,26 @@ nonisolated struct MarkdownFootnotes {
 
         found.sort { $0.line == $1.line ? $0.start < $1.start : $0.line < $1.line }
         var numbers: [String: Int] = [:]
-        for item in found {
-            if numbers[item.name] == nil {
-                referenced.append(item.name)
-                numbers[item.name] = referenced.count
-                let start = originalBytes.distance(from: originalBytes.startIndex,
-                                                   to: rawLines[item.line].startIndex)
-                firstReferenceByte[item.name] = start + item.start
-            }
-        }
         var edits = rawLines.indices.compactMap { index -> MarkdownSourceRewrite.Replacement? in
             guard lines[index].isEmpty, !rawLines[index].isEmpty else { return nil }
             let start = originalBytes.distance(from: originalBytes.startIndex, to: rawLines[index].startIndex)
             return .init(bytes: start..<(start + rawLines[index].utf8.count), text: "")
         }
         for item in found {
-            guard let number = numbers[item.name], item.start >= 0,
-                  item.end <= lines[item.line].utf8.count, item.start <= item.end else { continue }
-            let start = originalBytes.distance(from: originalBytes.startIndex,
-                                               to: rawLines[item.line].startIndex)
-            let target = "[\(number)](#bailey-note:\(item.name))"
-            edits.append(.init(bytes: (start + item.start)..<(start + item.end), text: target))
+            guard item.start >= 0, item.end <= lines[item.line].utf8.count,
+                  item.start < item.end else { continue }
+            if numbers[item.name] == nil {
+                referenced.append(item.name)
+                numbers[item.name] = referenced.count
+            }
+            let number = numbers[item.name]!
+            referenceCounts[item.name, default: 0] += 1
+            let range = (starts[item.line] + item.start)..<(starts[item.line] + item.end)
+            referenceLinks[range] = .citation(name: item.name, number: number,
+                                             occurrence: referenceCounts[item.name]!)
+            // An empty-destination link preserves the AST's inline boundaries.
+            // Only its exact original range identifies the semantic citation.
+            edits.append(.init(bytes: range, text: "[\(number)]()"))
         }
         edits.sort { $0.bytes.lowerBound < $1.bytes.lowerBound }
         rewrite = MarkdownSourceRewrite(original, replacing: edits)

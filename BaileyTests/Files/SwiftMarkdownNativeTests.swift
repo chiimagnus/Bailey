@@ -272,7 +272,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         let heading = try XCTUnwrap(document.headingOutline.first)
         let collapsed: Set<MarkdownDocument.HeadingIdentity> = [heading.identity]
         let footnoteIndex = try XCTUnwrap(document.blocks.firstIndex {
-            $0.anchor == "bailey-note:note"
+            $0.anchor == "fn-note"
         })
         let visible = document.visibleBlockIndices(collapsed: collapsed)
         XCTAssertTrue(visible.contains(heading.blockIndex))
@@ -287,7 +287,42 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         ).contains("The final footnote must remain accessible."))
     }
 
-    func testFootnoteDefinitionHasReturnLinkToFirstSourceReference() async throws {
+    func testFootnoteAnchorsKeepEveryReferenceAndDoNotStealUserFragments() async throws {
+        let source = """
+            # fn-ref
+
+            <a name="fnref-ref"></a>
+
+            First 🧪[^ref] and second[^ref].
+
+            # Later
+
+            Third[^ref].
+
+            [^ref]: Definition.
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        let heading = try XCTUnwrap(document.anchorTarget("fn-ref"))
+        XCTAssertEqual(document.blocks[heading.blockIndex].line, 1)
+        let custom = try XCTUnwrap(document.anchorTarget("fnref-ref"))
+        XCTAssertEqual(custom.source.map { original.substring(with: $0) }, "<a name=\"fnref-ref\">")
+        let definition = try XCTUnwrap(document.blocks.last)
+        XCTAssertEqual(definition.anchor, "fn-ref-1")
+        for (fragment, label) in [
+            ("fnref-ref-1", "First 🧪"), ("fnref-ref-2", "second"), ("fnref-ref-3", "Third")
+        ] {
+            let target = try XCTUnwrap(document.anchorTarget(fragment), fragment)
+            let range = try XCTUnwrap(target.source)
+            XCTAssertEqual(original.substring(with: range), "[^ref]")
+            XCTAssertTrue(original.substring(to: range.location).hasSuffix(label))
+            XCTAssertEqual(document.sourceIndex.block(containing: range), target.blockIndex)
+        }
+        XCTAssertNil(document.anchorTarget("bailey-return:0"))
+        XCTAssertNil(document.anchorTarget("bailey-note:ref"))
+    }
+
+    func testFootnoteDefinitionHasReturnLinksToEverySourceReference() async throws {
         let source = """
             # Citation
 
@@ -298,17 +333,30 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             [^ref]: Footnote definition.
             """
         let document = try await MarkdownDocument.parse(source)
-        let footnote = try XCTUnwrap(document.blocks.first { $0.anchor == "bailey-note:ref" })
+        let footnote = try XCTUnwrap(document.blocks.first { $0.anchor == "fn-ref" })
         guard case .list(ordered: true, start: 1, items: let items) = footnote.content,
-              case .paragraph(let inlines)? = items.first?.blocks.last,
-              case .link(let target, let label, _)? = inlines.last else {
-            return XCTFail("Footnote definitions need a native return link")
+              case .paragraph(let inlines)? = items.first?.blocks.last else {
+            return XCTFail("Footnote definitions need native return links")
         }
-        let offset = (source as NSString).range(of: "[^ref]").location
-        XCTAssertEqual(target, "#bailey-return:\(offset)")
-        guard case .text("↩", _) = label.first else {
-            return XCTFail("Return control must have a visible navigation label")
+        let back = inlines.compactMap { node -> MarkdownFootnoteLink? in
+            guard case .footnote(let link, _) = node else { return nil }
+            return link
         }
+        XCTAssertEqual(back, [.backlink(name: "ref", occurrence: 1), .backlink(name: "ref", occurrence: 2)])
+        let rendered = MarkdownNativeText.attributed(inlines, fragments: document.footnoteFragments)
+        let targets = Set(rendered.runs.compactMap { $0.link?.fragment })
+        XCTAssertEqual(targets, ["fnref-ref", "fnref-ref-2"])
+        XCTAssertTrue(String(rendered.characters).hasSuffix(" ↩ ↩2"))
+        let sourceText = source as NSString
+        let first = sourceText.range(of: "[^ref]")
+        let second = sourceText.range(of: "[^ref]", options: [],
+                                      range: NSRange(location: NSMaxRange(first),
+                                                     length: sourceText.length - NSMaxRange(first)))
+        XCTAssertEqual(document.anchorTarget("fnref-ref")?.source, first)
+        XCTAssertEqual(document.anchorTarget("fnref-ref-2")?.source, second)
+        XCTAssertTrue(rendered.runs.contains { run in
+            run.link?.fragment == "fnref-ref-2" && (run.baselineOffset ?? 0) > 2
+        })
     }
 
     func testHeadingOutlineKeepsOrderDepthAndUniqueAnchors() async throws {
@@ -1366,7 +1414,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             XCTAssertNotEqual(expected.location, NSNotFound)
             let block: MarkdownDocument.Block?
             if label == "note" {
-                block = document.blocks.first { $0.anchor == "bailey-note:note" }
+                block = document.blocks.first { $0.anchor == "fn-note" }
             } else {
                 block = document.blocks.first { $0.line == (label == "heading" ? 4 : 6) }
             }
@@ -1584,7 +1632,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
                     XCTAssertNotNil(block, "Expected untouched source range for \(text.debugDescription)")
                 }
                 XCTAssertEqual(document.blocks.first { $0.anchor == "destination-\u{200D}" }?.line, 3)
-                XCTAssertNotNil(document.blocks.first { $0.anchor == "bailey-note:note" })
+                XCTAssertNotNil(document.blocks.first { $0.anchor == "fn-note" })
                 XCTAssertTrue(document.blocks.contains {
                     guard case .paragraph(let inline) = $0.content else { return false }
                     return inline.contains { if case .math("x^2", display: false, source: _) = $0 { true } else { false } }
@@ -2085,20 +2133,20 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         guard case let .paragraph(inline) = document.blocks.first?.content else {
             return XCTFail("Expected paragraph containing footnotes")
         }
-        let rendered = MarkdownNativeText.attributed(inline)
+        let rendered = MarkdownNativeText.attributed(inline, fragments: document.footnoteFragments)
         let references = rendered.runs.filter {
-            $0.link?.fragment == "bailey-note:note"
+            $0.link?.fragment == "fn-note"
         }
         XCTAssertEqual(references.count, 2)
         for ref in references {
             XCTAssertGreaterThan(ref.baselineOffset ?? 0, 2,
                                  "GitHub-style footnote references must be superscript")
         }
-        let regular = MarkdownNativeText.attributed([.link("#bailey-note:note", [.text("See note")])])
+        let regular = MarkdownNativeText.attributed([.link("#fn-note", [.text("1")])])
         XCTAssertNil(regular.runs.first?.baselineOffset,
                      "An explicit Markdown link to the note must remain normal link text")
         let index = try XCTUnwrap(document.blocks.firstIndex {
-            $0.anchor == "bailey-note:note"
+            $0.anchor == "fn-note"
         })
         XCTAssertGreaterThan(index, 0)
         if case .rule = document.blocks[index - 1].content {
@@ -2122,7 +2170,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         guard case let .paragraph(inline) = document.blocks.first?.content else {
             return XCTFail("Expected a paragraph")
         }
-        let links = inline.filter { if case .link("#bailey-note:same", _, _) = $0 { true } else { false } }
+        let links = inline.filter { if case .footnote(.citation(name: "same", number: 1, occurrence: 1), _) = $0 { true } else { false } }
         XCTAssertEqual(links.count, 1, "Only the unescaped reference is a footnote")
         XCTAssertTrue(String(describing: inline).contains("[^same]"),
                       "Escaped reference must remain visible as literal text")
@@ -2148,17 +2196,19 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             }
             return false
         })
-        let noteBlocks = document.blocks.filter { $0.anchor?.hasPrefix("bailey-note:") == true }
+        let noteBlocks = document.blocks.filter { $0.anchor?.hasPrefix("fn-") == true }
         XCTAssertEqual(noteBlocks.count, 2, "Expected two distinct linked footnote blocks")
-        XCTAssertEqual(noteBlocks.map(\.anchor), ["bailey-note:ref", "bailey-note:second"])
+        XCTAssertEqual(noteBlocks.map(\.anchor), ["fn-ref", "fn-second"])
         guard case let .paragraph(inline) = document.blocks.first?.content else {
             return XCTFail("Missing reference paragraph")
         }
-        let links = inline.compactMap { node -> String? in
-            guard case let .link(target, _, _) = node else { return nil }
-            return target
+        let links = inline.compactMap { node -> MarkdownFootnoteLink? in
+            guard case let .footnote(link, _) = node else { return nil }
+            return link
         }
-        XCTAssertEqual(links, ["#bailey-note:ref", "#bailey-note:ref", "#bailey-note:second"])
+        XCTAssertEqual(links, [.citation(name: "ref", number: 1, occurrence: 1),
+                               .citation(name: "ref", number: 1, occurrence: 2),
+                               .citation(name: "second", number: 2, occurrence: 1)])
         XCTAssertTrue(String(describing: noteBlocks).contains("Continued line"))
         XCTAssertTrue(document.blocks.contains {
             if case let .code(source, _, _) = $0.content { source.contains("[^fake]") }
@@ -2189,7 +2239,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         ].joined(separator: "\r\n")
         let document = try await MarkdownDocument.parse(source)
         let original = source as NSString
-        let definition = try XCTUnwrap(document.blocks.first { $0.anchor == "bailey-note:rich" })
+        let definition = try XCTUnwrap(document.blocks.first { $0.anchor == "fn-rich" })
         let whole = try XCTUnwrap(definition.sourceRange)
         XCTAssertEqual(original.substring(with: whole),
                        String(source[source.range(of: "[^rich]:")!.lowerBound..<source.range(of: "\r\n\r\nTRAILING_BODY")!.lowerBound]))
@@ -2206,7 +2256,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         ] {
             XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: raw), from: document), visible, raw)
         }
-        let body = document.blocks.filter { $0.anchor != "bailey-note:rich" }
+        let body = document.blocks.filter { $0.anchor != "fn-rich" }
         XCTAssertFalse(body.contains { String(describing: $0.content).contains("Nested item") },
                        "Continuation blocks belong only to their definition")
     }
@@ -2224,9 +2274,9 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             Text references[^visible].
             """
         let document = try await MarkdownDocument.parse(source)
-        XCTAssertEqual(document.blocks.filter { $0.anchor?.hasPrefix("bailey-note:") == true }.count, 1)
-        XCTAssertTrue(document.blocks.contains { $0.anchor == "bailey-note:visible" })
-        XCTAssertFalse(document.blocks.contains { $0.anchor == "bailey-note:hidden" })
+        XCTAssertEqual(document.blocks.filter { $0.anchor?.hasPrefix("fn-") == true }.count, 1)
+        XCTAssertTrue(document.blocks.contains { $0.anchor == "fn-visible" })
+        XCTAssertFalse(document.blocks.contains { $0.anchor == "fn-hidden" })
         XCTAssertTrue(String(describing: document.blocks.first?.content).contains("[^missing]"))
     }
 

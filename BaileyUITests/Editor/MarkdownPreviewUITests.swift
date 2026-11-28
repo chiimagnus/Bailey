@@ -309,7 +309,7 @@ final class MarkdownPreviewUITests: XCTestCase {
         let index = try fixture.file("Index.md", text: [
             "# Index", "",
             "[Second repeated heading](Notes.md#duplicate-1)", "",
-            "[Linked footnote](Notes.md#bailey-note:ref)", "",
+            "[Linked footnote](Notes.md#fn-ref)", "",
             "[Invalid fragment](Notes.md#heading-does-not-exist)"
         ].joined(separator: "\n"))
         let app = try WorkspaceUITestSupport.launch(
@@ -2276,6 +2276,8 @@ final class MarkdownPreviewUITests: XCTestCase {
         let source = "# Footnotes\n\nRETURN_TARGET_TEXT[^note] at the beginning.\n\n"
             + (0..<50).map { "A long intervening paragraph \($0) with 中文 content." }
                 .joined(separator: "\n\n")
+            + "\n\nSECOND_RETURN_TARGET[^note] near the end.\n\n"
+            + (0..<30).map { "Another paragraph \($0)." }.joined(separator: "\n\n")
             + "\n\n[^note]: Definition at the end."
         let file = try fixture.file("Return.md", text: source)
         let app = try WorkspaceUITestSupport.launch(
@@ -2307,6 +2309,15 @@ final class MarkdownPreviewUITests: XCTestCase {
         XCTAssertTrue(reference.waitForExistence(timeout: 10))
         XCTAssertGreaterThan(reference.frame.intersection(preview.frame).height, 1,
                              "Return link must actually restore the original reference's viewport")
+        preview.links["1"].firstMatch.click()
+        let secondBack = preview.links["↩2"].firstMatch
+        XCTAssertTrue(secondBack.waitForExistence(timeout: 10), preview.debugDescription)
+        secondBack.click()
+        let second = preview.staticTexts.matching(
+            NSPredicate(format: "value CONTAINS %@", "SECOND_RETURN_TARGET")
+        ).firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 10))
+        XCTAssertGreaterThan(second.frame.intersection(preview.frame).height, 1)
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), source)
     }
 
