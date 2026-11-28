@@ -10,8 +10,7 @@ final class FindWidgetUITests: XCTestCase {
         let filler = (0..<100).map { "Ordinary paragraph \($0)." }.joined(separator: "\n\n")
         let original = "# Before\n\n> needle\n\n" + filler + "\n\n# After\n\n> NEEDLE\n\n[link](hidden-needle-target)"
         let file = try fixture.file("ReadFind.md", text: original)
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
-                                                    clipboardIsReadOnly: true)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
         let window = app.windows.firstMatch
         let row = WorkspaceUITestSupport.fileRow(file, in: window)
         XCTAssertTrue(row.waitForExistence(timeout: 15))
@@ -22,10 +21,12 @@ final class FindWidgetUITests: XCTestCase {
         XCTAssertTrue(preview.waitForExistence(timeout: 15))
         let first = preview.staticTexts["needle"].firstMatch
         XCTAssertTrue(first.waitForExistence(timeout: 10))
-        first.click()
+        first.coordinate(withNormalizedOffset: CGVector(dx: 0.001, dy: 0.5)).click()
+        for _ in 0..<4 { app.typeKey(.rightArrow, modifierFlags: .shift) }
         app.typeKey("f", modifierFlags: .command)
         let query = window.textFields["bailey.find.query"]
         XCTAssertTrue(query.waitForExistence(timeout: 5))
+        XCTAssertEqual(query.value as? String, "need", "Find seeds the user's actual visible selection")
         XCTAssertFalse(window.buttons["bailey.find.replace-toggle"].exists)
         try WorkspaceUITestSupport.selectASCIIInputSource()
         query.click()
@@ -39,6 +40,8 @@ final class FindWidgetUITests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 10), .completed)
         }
         expectCount("1 of 2")
+        app.typeKey("f", modifierFlags: .command)
+        XCTAssertEqual(query.value as? String, "needle", "Repeated Find in the query field must not overwrite the query")
         let before = preview.screenshot()
         query.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
         expectCount("2 of 2")
@@ -58,6 +61,14 @@ final class FindWidgetUITests: XCTestCase {
         query.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
         let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !query.exists }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 5), .completed)
+        NSPasteboard.general.clearContents()
+        XCTAssertTrue(NSPasteboard.general.setString("Unchanged clipboard sentinel", forType: .string))
+        app.typeKey("c", modifierFlags: .command)
+        let copied = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            NSPasteboard.general.string(forType: .string) == "need"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [copied], timeout: 5), .completed,
+                       "Closing Find restores the reader and its original selection, not a search hit")
         XCTAssertEqual(try Data(contentsOf: file), Data(original.utf8))
         let attachment = XCTAttachment(screenshot: before)
         attachment.name = "MarkdownFindFirstVisibleMatch"
