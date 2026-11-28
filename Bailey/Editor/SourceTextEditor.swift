@@ -77,24 +77,15 @@ struct SourceTextEditor: NSViewRepresentable {
             apply(to: textView, scrollView: scrollView)
         }
         context.coordinator.wasFocused = isFocused
-        if let pending = file.pendingMarkdownSource {
-            file.pendingMarkdownSource = nil
-            if pending.request == file.textPreviewRequestID,
-               let restorable = scrollView as? RestorableScrollView {
-                restorable.restoreOnFirstLayout = { [weak textView] in
-                    guard let textView else { return }
-                    let offset = min(pending.offset, textView.textStorage?.length ?? 0)
-                    if pending.focus {
-                        textView.textSelection = NSRange(location: offset, length: 0)
-                    }
-                    textView.scrollRangeToVisible(NSRange(location: offset, length: 0))
-                    if pending.focus, let window = textView.window, window.isKeyWindow {
-                        window.makeFirstResponder(textView)
-                    }
+        file.editorView = scrollView
+        if file.pendingMarkdownSource != nil, let restorable = scrollView as? RestorableScrollView {
+            let restoreSavedPosition = restorable.restoreOnFirstLayout
+            restorable.restoreOnFirstLayout = { [weak coordinator = context.coordinator] in
+                if coordinator?.consumePendingMarkdownSource() != true {
+                    restoreSavedPosition?()
                 }
             }
         }
-        file.editorView = scrollView
         if let textView { file.textFind.attach(to: textView) }
         container.focusOnAttach = isFocused && !file.textFind.isPresented
         container.canFocus = canFocus
@@ -291,12 +282,26 @@ struct SourceTextEditor: NSViewRepresentable {
             revision = file.reloadRevision
         }
 
+        /// Consume only after the current editor is actually attached and laid out.
+        @discardableResult
+        func consumePendingMarkdownSource() -> Bool {
+            guard let file, file.editorCoordinator === self,
+                  let scrollView, file.editorView === scrollView, scrollView.window != nil,
+                  scrollView.bounds.width > 0, scrollView.bounds.height > 0,
+                  let pending = file.pendingMarkdownSource else { return false }
+            defer { file.pendingMarkdownSource = nil }
+            guard pending.request == file.textPreviewRequestID else { return false }
+            return pending.focus ? locateMarkdownSource(atUTF16Offset: pending.offset)
+                : showMarkdownSource(atUTF16Offset: pending.offset)
+        }
+
         @discardableResult
         func showMarkdownSource(atUTF16Offset offset: Int) -> Bool {
             guard let file, file.editorCoordinator === self,
                   file.markdownScrollSyncEnabled,
-                  let scrollView, scrollView.window != nil,
+                  let scrollView, file.editorView === scrollView, scrollView.window != nil,
                   let editor = scrollView.documentView as? NativeCodeTextView,
+                  editor.textStorage === file.nativeTextStorage,
                   offset >= 0, offset <= file.nativeTextStorage.length else { return false }
             editor.scrollRangeToVisible(NSRange(location: offset, length: 0))
             guard let layout = editor.textLayoutManager,
@@ -320,12 +325,14 @@ struct SourceTextEditor: NSViewRepresentable {
         @discardableResult
         func locateMarkdownSource(atUTF16Offset offset: Int) -> Bool {
             guard let file, file.editorCoordinator === self,
-                  let scrollView, let window = scrollView.window,
+                  let scrollView, file.editorView === scrollView, let window = scrollView.window,
+                  let container = scrollView.superview as? SourceEditorContainer, container.canFocus(),
                   let editor = scrollView.documentView as? NativeCodeTextView,
+                  editor.textStorage === file.nativeTextStorage,
                   offset >= 0, offset <= file.nativeTextStorage.length else { return false }
             editor.textSelection = NSRange(location: offset, length: 0)
             editor.scrollRangeToVisible(NSRange(location: offset, length: 0))
-            if window.isKeyWindow { window.makeFirstResponder(editor) }
+            if window.isKeyWindow, NSApp.isActive { window.makeFirstResponder(editor) }
             return true
         }
 

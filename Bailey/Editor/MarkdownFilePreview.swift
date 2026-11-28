@@ -92,9 +92,7 @@ struct MarkdownFilePreview: View {
     private func followReader(offset: Int, snapshot: FileTab.MarkdownSnapshot) {
         guard file.markdownScrollSyncEnabled, file.currentMarkdownSnapshot === snapshot else { return }
         file.pendingMarkdownSource = (request: snapshot.request, offset: offset, focus: false)
-        if file.editorCoordinator?.showMarkdownSource(atUTF16Offset: offset) == true {
-            file.pendingMarkdownSource = nil
-        }
+        file.editorCoordinator?.consumePendingMarkdownSource()
     }
 }
 

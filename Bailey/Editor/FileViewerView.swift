@@ -2008,11 +2008,7 @@ struct FileViewerView: View {
                                         request: file.textPreviewRequestID, offset: offset, focus: true
                                     )
                                     revealSource()
-                                    if file.editorCoordinator?.locateMarkdownSource(
-                                        atUTF16Offset: offset
-                                    ) == true {
-                                        file.pendingMarkdownSource = nil
-                                    }
+                                    file.editorCoordinator?.consumePendingMarkdownSource()
                                 }
                             )
                         case .delimited:

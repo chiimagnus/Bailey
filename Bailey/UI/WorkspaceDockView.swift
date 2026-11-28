@@ -873,6 +873,7 @@ struct DockTabGroupView: View {
                 ))
         case .tab(let id), .filePreview(let id):
             if let tab = project.tabs.first(where: { $0.id == id }) {
+                let origin: DockItem = active == .filePreview(id) ? .filePreview(id) : .tab(id)
                 PanelContentView(
                     tab: tab,
                     isFocused: isFocused,
@@ -892,9 +893,8 @@ struct DockTabGroupView: View {
                     resourceDirectory: resourceDirectory(for: tab),
                     rendersOnlyPreview: active == .filePreview(id),
                     onMarkdownLink: { file, url in
-                        await project.openMarkdownLink(url, from: file) {
-                            manager.selectedProject === project && manager.attachedWindow?.isKeyWindow == true
-                        }
+                        await project.openMarkdownLink(url, from: file, origin: origin, in: group.id,
+                                                       isCurrent: canFocusGroup)
                     },
                     onRevealFileSource: {
                         guard manager.selectedProject === project,

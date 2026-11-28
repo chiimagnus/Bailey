@@ -410,6 +410,59 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         XCTAssertFalse(file.isDirty)
     }
 
+    func testPendingSourceLocationUsesTheActualMountedDocumentVersion() async throws {
+        let original = (0..<120).map { "Line \($0) 中文 👩‍🚀" }.joined(separator: "\n")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
+        try Data(original.utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        let offset = (original as NSString).range(of: "Line 80").location
+        file.pendingMarkdownSource = (file.textPreviewRequestID, offset, true)
+        let host = NSHostingView(rootView: SourceTextEditor(
+            file: file, font: .monospacedSystemFont(ofSize: 13, weight: .regular),
+            palette: .theme(dark: false), wrapLines: false, isFocused: false
+        ))
+        host.sizingOptions = []
+        host.frame = NSRect(x: 0, y: 0, width: 400, height: 180)
+        _ = host.fittingSize
+        host.layoutSubtreeIfNeeded()
+        let scroll = try XCTUnwrap(file.editorView as? NSScrollView)
+        let editor = try XCTUnwrap(scroll.documentView as? NativeCodeTextView)
+        XCTAssertNil(scroll.window)
+        XCTAssertNotNil(file.pendingMarkdownSource, "Constructing the native editor does not consume a location")
+        file.nativeTextStorage.replaceCharacters(in: NSRange(location: 0, length: 0), with: "New revision\n")
+        XCTAssertNil(file.pendingMarkdownSource)
+        editor.textSelection = NSRange(location: 2, length: 0)
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 400, height: 180),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        scroll.layoutSubtreeIfNeeded()
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 2, length: 0),
+                       "An edit between construction and the first real layout invalidates the old location")
+
+        file.markdownScrollSyncEnabled = false
+        let currentOffset = (file.text as NSString).range(of: "Line 80").location
+        file.pendingMarkdownSource = (file.textPreviewRequestID, currentOffset, true)
+        let coordinator = try XCTUnwrap(file.editorCoordinator)
+        XCTAssertTrue(coordinator.consumePendingMarkdownSource(),
+                      "Explicit navigation does not depend on scroll synchronization")
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: currentOffset, length: 0))
+        XCTAssertNil(file.pendingMarkdownSource)
+
+        file.pendingMarkdownSource = (file.textPreviewRequestID, file.nativeTextStorage.length + 1, true)
+        XCTAssertFalse(coordinator.consumePendingMarkdownSource())
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: currentOffset, length: 0),
+                       "Out-of-bounds navigation must not clamp to unrelated source")
+        XCTAssertNil(file.pendingMarkdownSource)
+        XCTAssertEqual(try Data(contentsOf: url), Data(original.utf8))
+    }
+
     func testMarkdownSourceReportsDifferentUTF16OffsetsInsideOneWrappedParagraph() async throws {
         let source = String(repeating: "Long 中文 👩‍🚀 wrapped source text ", count: 160)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
