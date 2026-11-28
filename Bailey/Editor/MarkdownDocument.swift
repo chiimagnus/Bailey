@@ -756,7 +756,9 @@ nonisolated struct MarkdownDocument: Sendable {
                 let children = projectInline(link.children, projectText: projectText,
                                              projectCode: projectCode, markupRange: markupRange,
                                              originalSource: originalSource)
-                return [.link(link.destination ?? "", children, source: range)]
+                guard let destination = link.destination, let url = URL(string: destination),
+                      MarkdownInline.isNavigable(url) else { return children }
+                return [.link(destination, children, source: range)]
             }
             if let image = node as? Markdown.Image {
                 let alt = inlinePlainText(projectInline(image.children, projectText: projectText,
@@ -1144,15 +1146,14 @@ nonisolated struct MarkdownOriginalCoordinates {
                 lineEnd = previous
             }
 
-            let length = content.count
-            if length > 0 {
-                guard let start = original.index(lineEnd, offsetBy: -length, limitedBy: originalStart),
-                      original[start..<lineEnd].elementsEqual(content) else { return nil }
-                let firstByte = original.distance(from: original.startIndex, to: start)
-                runs.append(.init(rendered: offset..<(offset + length),
-                                  source: firstByte..<(firstByte + length)))
-                offset += length
+            guard let line = MarkdownPhysicalLineProjection(raw: original[originalStart..<lineEnd], displayed: content)
+            else { return nil }
+            let lineByte = original.distance(from: original.startIndex, to: originalStart)
+            for run in line.runs {
+                runs.append(.init(rendered: (offset + run.rendered.lowerBound)..<(offset + run.rendered.upperBound),
+                                  source: (lineByte + run.source.lowerBound)..<(lineByte + run.source.upperBound)))
             }
+            offset += content.count
             if end < rendered.endIndex {
                 var afterBreak = rendered.index(after: end)
                 if rendered[end] == 13, afterBreak < rendered.endIndex, rendered[afterBreak] == 10 {
@@ -1214,6 +1215,46 @@ nonisolated struct MarkdownOriginalCoordinates {
     }
 
 
+}
+
+/// Inverse of cmark add_line: a physical suffix, with at most one partially
+/// consumed container tab expanded into leading spaces. Both HTML and code
+/// use these same verified byte runs; they never search for repeated words.
+private nonisolated struct MarkdownPhysicalLineProjection {
+    struct Run {
+        let rendered: Range<Int>
+        let source: Range<Int>
+    }
+    let runs: [Run]
+    let consumed: Int
+
+    init?<Raw: BidirectionalCollection, Display: BidirectionalCollection>(raw: Raw, displayed: Display)
+    where Raw.Element == UInt8, Display.Element == UInt8 {
+        var sourceStart = raw.endIndex
+        var renderedStart = displayed.endIndex
+        while sourceStart > raw.startIndex, renderedStart > displayed.startIndex {
+            let previous = raw.index(before: sourceStart)
+            let renderedPrevious = displayed.index(before: renderedStart)
+            guard raw[previous] == displayed[renderedPrevious] else { break }
+            sourceStart = previous
+            renderedStart = renderedPrevious
+        }
+        let expanded = displayed.distance(from: displayed.startIndex, to: renderedStart)
+        let prefix = raw.distance(from: raw.startIndex, to: sourceStart)
+        var runs: [Run] = []
+        if expanded > 0 {
+            guard expanded <= 3, sourceStart > raw.startIndex,
+                  displayed[..<renderedStart].allSatisfy({ $0 == 32 }),
+                  raw[raw.index(before: sourceStart)] == 9 else { return nil }
+            runs.append(.init(rendered: 0..<expanded, source: (prefix - 1)..<prefix))
+        }
+        let length = displayed.count
+        if expanded < length {
+            runs.append(.init(rendered: expanded..<length, source: prefix..<raw.count))
+        }
+        self.runs = runs
+        consumed = prefix - (expanded > 0 ? 1 : 0)
+    }
 }
 
 private nonisolated struct MarkdownHTMLByteMapping {
@@ -1291,7 +1332,8 @@ extension Character {
 }
 
 /// Derives original UTF-16 positions for the text displayed by a fenced or indented code block.
-/// Only byte-identical source lines are mapped; delimiters and indentation are never selected.
+/// Delimiters and consumed indentation are never selected; a retained partial
+/// tab maps back to its original byte.
 private nonisolated enum MarkdownCodeSourceMapping {
     private struct Line {
         let body: Range<Int>
@@ -1345,28 +1387,28 @@ private nonisolated enum MarkdownCodeSourceMapping {
         for visible in visibleLines {
             let text = visibleBytes[visible.body]
             let visibleLength = String(decoding: text, as: UTF8.self).utf16.count
-            var mapped: Line?
-            var prefixLength = 0
+            var mapped: (Line, MarkdownPhysicalLineProjection)?
             while sourceCursor < sourceLimit {
                 let candidate = sourceLines[sourceCursor]
                 sourceCursor += 1
-                guard candidate.body.count >= text.count else { continue }
-                let prefix = candidate.body.count - text.count
-                let split = candidate.body.lowerBound + prefix
-                guard rawBytes[split..<candidate.body.upperBound].elementsEqual(text),
-                      rawBytes[candidate.body.lowerBound..<split].allSatisfy({
-                          $0 == 32 || $0 == 9 || $0 == 62
-                      }) else { continue }
-                mapped = candidate
-                prefixLength = prefix
+                let raw = rawBytes[candidate.body]
+                guard let projection = MarkdownPhysicalLineProjection(raw: raw, displayed: text),
+                      raw.prefix(projection.consumed).allSatisfy({ $0 == 32 || $0 == 9 || $0 == 62 })
+                else { continue }
+                mapped = (candidate, projection)
                 break
             }
-            if let mapped {
-                let firstByte = renderedStart + mapped.body.lowerBound + prefixLength
-                if visibleLength > 0,
-                   let source = remap(firstByte..<(firstByte + text.count)) {
-                    runs.append(.init(displayed: NSRange(location: visibleOffset, length: visibleLength),
-                                      original: source))
+            if let (mapped, projection) = mapped {
+                let lineStart = renderedStart + mapped.body.lowerBound
+                var projectedOffset = visibleOffset
+                for run in projection.runs {
+                    let start = visible.body.lowerBound + run.rendered.lowerBound
+                    let end = visible.body.lowerBound + run.rendered.upperBound
+                    let count = String(decoding: visibleBytes[start..<end], as: UTF8.self).utf16.count
+                    if let source = remap((lineStart + run.source.lowerBound)..<(lineStart + run.source.upperBound)) {
+                        runs.append(.init(displayed: NSRange(location: projectedOffset, length: count), original: source))
+                    }
+                    projectedOffset += count
                 }
                 let newlineStart = renderedStart + mapped.ending.lowerBound
                 let newlineEnd = renderedStart + mapped.ending.upperBound
@@ -1461,6 +1503,17 @@ nonisolated indirect enum MarkdownInline: Sendable, Equatable {
     case format(Format, [Self])
     case html([MarkdownHTML])
     case lineBreak
+
+    /// Whether the reader has a native action for this URL. Actual resource
+    /// authorization and system handoff belong to Project.openMarkdownLink.
+    static func isNavigable(_ url: URL) -> Bool {
+        switch url.scheme?.lowercased() {
+        case nil: return url.host == nil
+        case "http", "https": return url.host != nil
+        case "mailto": return true
+        default: return false
+        }
+    }
 
     /// HTML anchors can enclose projected Markdown prose. The actual outer
     /// href owns that label; it must not expose a second nested link.

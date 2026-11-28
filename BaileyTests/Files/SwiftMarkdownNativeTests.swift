@@ -70,13 +70,10 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         let spec = try String(contentsOf: root.appendingPathComponent(
-            ".build/SourcePackages/checkouts/swift-cmark/test/spec.txt"
+            "Vendor/swift-cmark/test/autolink-spec.txt"
         ), encoding: .utf8)
-        let section = try XCTUnwrap(spec.range(of: "## Autolinks (extension)"))
-        let tail = spec[section.upperBound...]
-        let end = try XCTUnwrap(tail.range(of: "## Raw HTML"))
         let marker = String(repeating: "`", count: 32)
-        let examples = tail[..<end.lowerBound].components(separatedBy: marker + " example autolink\n").dropFirst()
+        let examples = spec.components(separatedBy: marker + " example autolink\n").dropFirst()
         XCTAssertEqual(examples.count, 11)
         for example in examples {
             let boundary = try XCTUnwrap(example.range(of: "\n.\n"))
@@ -624,6 +621,111 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         }
         guard case .rule = document.blocks[7].content else {
             return XCTFail("Expected thematic break")
+        }
+    }
+
+    func testHTMLWhitespaceKeepsOriginalFormattingAndLinkOwnership() async throws {
+        let source = "<p>Before  <a href='Guide.md'>Link </a>  <mark>Marked </mark>after <b> bold</b> end </p>"
+        let document = try await MarkdownDocument.parse(source)
+        guard case .html(let nodes) = document.blocks.first?.content,
+              case .paragraph(let children) = nodes.first else {
+            return XCTFail("Expected the native HTML paragraph")
+        }
+        let inline = try XCTUnwrap(MarkdownHTML.nativeInline(children))
+        let attributed = MarkdownNativeText.attributed(inline)
+        XCTAssertEqual(String(attributed.characters), "Before Link Marked after bold end")
+        XCTAssertEqual(attributed.runs.filter { $0.link != nil }.map {
+            String(attributed[$0.range].characters)
+        }.joined(), "Link ", "External whitespace must not become clickable; internal whitespace stays in the link")
+        XCTAssertEqual(attributed.runs.filter { $0.backgroundColor != nil }.map {
+            String(attributed[$0.range].characters)
+        }.joined(), "Marked ", "A trailing space must not migrate out of the original format")
+        XCTAssertEqual(attributed.runs.filter {
+            $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true
+        }.map { String(attributed[$0.range].characters) }.joined(), "bold")
+        let original = source as NSString
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "Before  "), from: document), "Before ")
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "Link "), from: document), "Link ")
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "Marked "), from: document), "Marked ")
+    }
+
+    func testHTMLMailLinksKeepTheSameNativeActionAsMarkdown() async throws {
+        let target = "mailto:research@example.org?subject=Question%20one"
+        let cases = [
+            ("Before [Contact](" + target + ") after.", false),
+            ("Before <a href='" + target + "'>Contact</a> after.", false),
+            ("<p>Before <A HREF='" + target + "'>Contact</A> after.</p>", true)
+        ]
+        for (source, isHTMLBlock) in cases {
+            let document = try await MarkdownDocument.parse(source)
+            let block = try XCTUnwrap(document.blocks.first?.content)
+            let inline: [MarkdownInline]
+            if isHTMLBlock {
+                guard case .html(let nodes) = block, case .paragraph(let children) = nodes.first else {
+                    XCTFail("Expected block HTML: \(source)"); continue
+                }
+                inline = try XCTUnwrap(MarkdownHTML.nativeInline(children))
+            } else {
+                guard case .paragraph(let children) = block else {
+                    XCTFail("Expected inline paragraph: \(source)"); continue
+                }
+                inline = children
+            }
+            let links = nativeLinks(inline)
+            XCTAssertEqual(links.map(\.0), [target], source)
+            XCTAssertEqual(links.map(\.1), ["Contact"], source)
+            let attributed = MarkdownNativeText.attributed(inline)
+            XCTAssertEqual(attributed.runs.filter { $0.link != nil }.map {
+                $0.link?.absoluteString
+            }, [target], source)
+        }
+    }
+
+    func testHTMLTagCaseDoesNotChangeStaticTreeOrSVGBytes() async throws {
+        let tags = ["b", "strong", "i", "em", "cite", "dfn", "var", "s", "del", "strike",
+                    "code", "kbd", "tt", "samp", "ins", "u", "sup", "sub", "small", "mark",
+                    "span", "abbr", "time", "ruby", "q", "a"]
+        for tag in tags {
+            let attributes = tag == "a" ? " href='Guide.md'" : ""
+            let lower = "<p>Before <\(tag)\(attributes)>word</\(tag)> after.</p>"
+            let expected = try XCTUnwrap(MarkdownHTML.parse(lower)).nodes
+            for opening in [tag, tag.uppercased()] {
+                for closing in [tag, tag.uppercased()] {
+                    let input = "<p>Before <\(opening)\(attributes)>word</\(closing)> after.</p>"
+                    XCTAssertEqual(try XCTUnwrap(MarkdownHTML.parse(input)).nodes, expected, input)
+                }
+            }
+        }
+        for (lower, upper) in [
+            ("<p>one<img src='one.svg' alt='图'>two</p>", "<P>one<IMG SRC='one.svg' ALT='图'>two</P>"),
+            ("<ul><li>one</li><li>two</li></ul><p>after</p>", "<UL><LI>one</LI><LI>two</LI></UL><P>after</P>"),
+            ("<table><tr><td>one</td><td>two</td></tr></table><p>after</p>", "<TABLE><TR><TD>one</TD><TD>two</TD></TR></TABLE><P>after</P>"),
+            ("<p><ruby>字<rt>zì</rt><rp>(</rp></ruby> after.</p>", "<P><RUBY>字<RT>zì</RT><RP>(</RP></RUBY> after.</P>"),
+            ("<p><a href='first.md' href='second.md'>link</a> after</p>", "<P><A HREF='first.md' href='second.md'>link</A> after</P>"),
+            ("<p>before<script>secret</script>after</p>", "<P>before<SCRIPT>secret</SCRIPT>after</P>")
+        ] {
+            XCTAssertEqual(try XCTUnwrap(MarkdownHTML.parse(upper)).nodes,
+                           try XCTUnwrap(MarkdownHTML.parse(lower)).nodes, upper)
+        }
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10' viewBox='0 0 20 10'><defs><linearGradient id='g'><stop offset='0' stop-color='red'/><stop offset='1' stop-color='blue'/></linearGradient></defs><rect width='20' height='10' fill='url(#g)'/></svg>"
+        let nodes = try XCTUnwrap(MarkdownHTML.parse(svg)).nodes
+        guard case .svg(let xml, _, _) = nodes.first else { return XCTFail("Missing SVG") }
+        XCTAssertEqual(xml, svg, "The XML source, including case-sensitive names, is not reserialized HTML")
+        let raster = try SVGArtwork.render(Data(xml.utf8))
+        XCTAssertGreaterThan(raster.image.width, 0)
+    }
+
+    func testUnsupportedHTMLAndMarkdownLinksRemainPlainText() async throws {
+        for destination in ["javascript:alert", "file:///etc/passwd", "//other.invalid/a", "custom:run"] {
+            for source in ["Before [label](\(destination)) after.",
+                           "Before <a href='\(destination)'>label</a> after."] {
+                let document = try await MarkdownDocument.parse(source)
+                guard case .paragraph(let inline) = document.blocks.first?.content else {
+                    return XCTFail(source)
+                }
+                XCTAssertTrue(nativeLinks(inline).isEmpty, source)
+                XCTAssertEqual(String(MarkdownNativeText.attributed(inline).characters), "Before label after.")
+            }
         }
     }
 

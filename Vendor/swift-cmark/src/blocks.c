@@ -265,6 +265,9 @@ static void add_line(cmark_node *node, cmark_chunk *ch, cmark_parser *parser) {
     record_inline_column(parser, parser->offset - chars_to_tab);
   cmark_strbuf_put(&node->content, ch->data + parser->offset,
                    ch->len - parser->offset);
+  // A block that closes immediately after consuming this line (such as
+  // multiline pre/script/comment HTML) owns the current line, not the prior one.
+  node->end_line = parser->line_number;
 }
 
 static void remove_trailing_blank_lines(cmark_strbuf *ln) {

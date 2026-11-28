@@ -66,6 +66,94 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
         XCTAssertTrue(copied.contains("After."), copied)
     }
 
+    func testHTMLProjectionBudgetRetainsReadableFallbackAndFollowingBlocks() async throws {
+        let opening = "<p title='", closing = "'>visible</p>"
+        for delta in [-1, 0, 1] {
+            let length = MarkdownHTML.byteLimit + delta
+            let raw = opening + String(repeating: "a", count: length - opening.utf8.count - closing.utf8.count) + closing
+            XCTAssertEqual(raw.utf8.count, length)
+            XCTAssertEqual(MarkdownHTML.parse(raw) != nil, delta <= 0)
+            let document = try await MarkdownDocument.parse(raw + "\n\nAfter budget 🧪.")
+            let all = try XCTUnwrap(MarkdownSelectionText.fullSelection(in: document))
+            let copied = MarkdownSelectionText.copy(all, from: document)
+            XCTAssertTrue(copied.contains("visible"))
+            XCTAssertTrue(copied.hasSuffix("After budget 🧪."))
+            if delta > 0 {
+                guard case .rawHTML(let fallback) = document.blocks.first?.content else {
+                    return XCTFail("Over-budget HTML must be displayed as readable source")
+                }
+                XCTAssertEqual(fallback, raw)
+            }
+        }
+        for depth in [31, 32, 33, 64] {
+            let source = String(repeating: "<div>", count: depth) + "deep" + String(repeating: "</div>", count: depth)
+            XCTAssertEqual(MarkdownHTML.parse(source) != nil, depth <= 32)
+            let document = try await MarkdownDocument.parse(source + "\n\nAfter depth.")
+            let all = try XCTUnwrap(MarkdownSelectionText.fullSelection(in: document))
+            let copy = MarkdownSelectionText.copy(all, from: document)
+            XCTAssertTrue(copy.contains("deep") && copy.hasSuffix("After depth."))
+        }
+        let siblings = String(repeating: "<mark>same</mark> ", count: 2_048)
+        let document = try await MarkdownDocument.parse("<p>" + siblings + "tail</p>")
+        let all = try XCTUnwrap(MarkdownSelectionText.fullSelection(in: document))
+        XCTAssertEqual(MarkdownSelectionText.copy(all, from: document), String(repeating: "same ", count: 2_048) + "tail")
+    }
+
+    func testStaticHTMLFormattingAcrossContainersAndPhysicalLineEndings() async throws {
+        let tags = ["b", "strong", "i", "em", "cite", "dfn", "var", "s", "del", "strike",
+                    "code", "kbd", "tt", "samp", "ins", "u", "sup", "sub", "small", "mark",
+                    "span", "abbr", "time", "ruby", "q"]
+        let raw = "重复 e\u{301} العربية 日本語 🧪 &NotEqualTilde; &#x1F680; &amp;"
+        let rendered = "重复 e\u{301} العربية 日本語 🧪 ≂̸ 🚀 &"
+        for ending in ["\n", "\r\n", "\r"] {
+            for tag in tags {
+                let markup = "<" + tag.uppercased() + " title='one' title=two>" + raw + "</" + tag + ">"
+                let bodies = [
+                    "Before " + markup + " after",
+                    "# Before " + markup + " after",
+                    "<p>Before " + markup + " after</p>",
+                    "> <p>Before " + markup + " after</p>",
+                    "- List" + ending + ending + "\t<p>Before " + markup + " after</p>",
+                    "| Head |" + ending + "| --- |" + ending + "| " + markup + " |",
+                    "[Before " + markup + " after](Guide.md)"
+                ]
+                for body in bodies {
+                    let source = ["\u{FEFF}---", "title: 映射 🧪", "---", "", body, "", "After all."].joined(separator: ending)
+                    let document = try await MarkdownDocument.parse(source)
+                    let original = source as NSString
+                    let all = try XCTUnwrap(MarkdownSelectionText.fullSelection(in: document))
+                    let copied = MarkdownSelectionText.copy(all, from: document)
+                    XCTAssertTrue(copied.contains(rendered), "\(tag) \(body.debugDescription): \(copied)")
+                    XCTAssertTrue(copied.contains("After all."), body)
+                    for (token, expected) in [("重复", "重复"), ("e\u{301}", "e\u{301}"),
+                        ("العربية", "العربية"), ("日本語", "日本語"), ("🧪", "🧪"),
+                        ("&NotEqualTilde;", "≂̸"), ("&#x1F680;", "🚀"), ("&amp;", "&")] {
+                        // The repeated 🧪 in metadata is deliberately excluded.
+                        let range = original.range(of: token, options: .backwards)
+                        XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), expected,
+                                       "\(tag) \(body.debugDescription) \(token)")
+                    }
+                }
+            }
+        }
+    }
+
+    func testCodeAndPreformattedHTMLRetainPartialTabSourceRanges() async throws {
+        for ending in ["\n", "\r\n", "\r"] {
+            for lines in [
+                ["- List", "", "  ```", "\t重复 🧪", "\t后续", "  ```"],
+                ["- List", "", "  <pre>", "\t重复 🧪", "\t后续", "  </pre>"]
+            ] {
+                let source = lines.joined(separator: ending)
+                let original = source as NSString
+                let document = try await MarkdownDocument.parse(source)
+                for token in ["重复", "🧪", "后续"] {
+                    XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: token), from: document), token, source)
+                }
+            }
+        }
+    }
+
     func testHTMLCopySeparatesVisibleParagraphsWithoutCopyingMarkup() async throws {
         let source = "<div><p>First paragraph</p><p>Second paragraph<br>next line</p></div>"
         let document = try await MarkdownDocument.parse(source)

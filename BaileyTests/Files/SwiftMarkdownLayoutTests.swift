@@ -1022,7 +1022,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         let savedDark = Theme.terminal(dark: true).name
         Theme.reloadSelection(light: Theme.defaultLightThemeName, dark: Theme.defaultDarkThemeName)
         defer { Theme.reloadSelection(light: savedLight, dark: savedDark) }
-        let source = "Before <mark>MMMMMMMM</mark> [<mark>Guide</mark>](guide.md) <q>中文</q>."
+        let source = "Before <MARK>MMMMMMMM</mark> [<MARK>Guide</MARK>](guide.md) <Q>中文</Q>."
         let document = try await MarkdownDocument.parse(source)
         guard case .paragraph(let inline) = document.blocks.first?.content else {
             return XCTFail("Expected native formatted paragraph")

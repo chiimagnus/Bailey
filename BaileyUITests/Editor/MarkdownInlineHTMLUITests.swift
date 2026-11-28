@@ -8,7 +8,7 @@ final class MarkdownInlineHTMLUITests: XCTestCase {
         let readme = try fixture.file("Readme.md", text: """
             # Mixed Markdown and HTML
 
-            Before <a href="Guide.md">Guide</a> and <strong>important</strong> after.
+            Before <A HREF="Guide.md">Guide</a> and <STRONG>important</STRONG> after.
 
             A second paragraph remains separate.
             """)
