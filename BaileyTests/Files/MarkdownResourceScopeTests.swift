@@ -97,11 +97,12 @@ final class MarkdownResourceScopeTests: XCTestCase {
             let second = file.previewResource(in: root)
             let absolute = try XCTUnwrap(URL(string: "/actual/%E5%9B%BE%20%23100%25.dat?raw=true#read"))
             async let read = resource.read(absolute, maxBytes: 128)
-            async let locate = second.resolvedFile(absolute)
+            async let locate = second.resolvedNavigation(.reader(absolute))
             let (rootBytes, resolved) = try await (read, locate)
             XCTAssertEqual(rootBytes, contents)
-            XCTAssertEqual(resolved, asset)
-            let located = try await backend.read(path: resolved, maxBytes: 128)
+            XCTAssertEqual(resolved.path, asset)
+            XCTAssertNil(resolved.location)
+            let located = try await backend.read(path: resolved.path, maxBytes: 128)
             XCTAssertEqual(located, contents)
             let queries = await runner.calls
             XCTAssertEqual(queries, 1, "Images and links share one real remote git lookup")
@@ -354,8 +355,9 @@ final class MarkdownResourceScopeTests: XCTestCase {
             let green = try XCTUnwrap(NSBitmapImageRep(cgImage: standaloneRaster.image).colorAt(x: 20, y: 10))
             XCTAssertGreaterThan(green.greenComponent, green.redComponent)
             XCTAssertEqual(standaloneRaster.pointSize.width, 40)
-            let resolved = try await resource.resolvedFile(relative)
-            XCTAssertEqual(resolved, asset)
+            let resolved = try await resource.resolvedNavigation(.reader(relative))
+            XCTAssertEqual(resolved.path, asset)
+            XCTAssertNil(resolved.location)
             do {
                 _ = try await resource.read(relative, maxBytes: svg.count - 1)
                 XCTFail("A real remote read must enforce its byte budget")
@@ -1134,8 +1136,9 @@ final class MarkdownResourceScopeTests: XCTestCase {
         let url = try XCTUnwrap(URL(string: "alias/../asset.txt"))
         let bytes = try await resource.read(url, maxBytes: 128)
         XCTAssertEqual(bytes, Data("physical target".utf8))
-        let resolved = try await resource.resolvedFile(url)
-        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: resolved)), bytes)
+        let resolved = try await resource.resolvedNavigation(.reader(url))
+        XCTAssertNil(resolved.location)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: resolved.path)), bytes)
     }
 
     func testMarkdownInsideProjectKeepsCrossFolderRelativeResources() async throws {
