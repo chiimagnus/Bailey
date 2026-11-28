@@ -95,10 +95,11 @@ Split 左侧只更新变化文字与语法属性，不因右侧编辑或焦点�
 字号变化要重新计算占位高度；在文件末尾 LF 后插入内容属于新的 Git 行，
 不得因此丢掉先前的首行或其它删除标记。上述占位不改动真实编辑缓冲的任何字节。
 
-Diff 与文件编辑共享 NSTextStorage 的 Undo 通知和只读辅助功能写保护；
-编辑态 Diff 还通过原生 `NSTextViewDelegate` 把自有 UndoManager 交给 AppKit。
-`WorkspaceGitUITests` 通过独立完整 Bailey Dev 检查 Split／Unified 切换、
-键盘编辑、⌘Z、⌘⇧Z 与 ⌘S，并核对实际工作区原文字节。
+Diff 与文件编辑共享 NSTextStorage 的 Undo 通知和只读辅助功能写保护。
+工作区编辑器通过原生 `NSTextViewDelegate` 把当前文档的 UndoManager 交给 AppKit，
+只读对照栏不会接管可写一侧的撤销记录。
+`WorkspaceGitUITests` 在独立 Bailey Dev 检查 Split 普通输入、Unified 关闭空查找后的 Unicode 输入、
+切换左右栏后的 ⌘Z／⌘⇧Z，并核对 ⌘S 是否保存实际工作区原文字节。
 原生缓冲的 Undo／Redo 由 `NativeDiffTabTests` 检查；
 直接调用 UndoManager 的宿主结果不能代替 Diff 完整 App 的撤销／重做快捷键验收。
 核验入口见 [依赖维护](../dependencies.md#依赖与本地补丁)。

@@ -4,7 +4,7 @@ import SwiftUI
 /// One retained TextKit surface for a diff tab. Layout and gestures never
 /// create a second editor document when SwiftUI moves the enclosing pane.
 @MainActor
-final class DiffNativeSurface: NSView {
+final class DiffNativeSurface: NSView, NSTextViewDelegate {
     weak var diff: DiffTab?
     var canFocus: () -> Bool = { false }
     private var pendingFocus = false
@@ -366,6 +366,7 @@ final class DiffNativeSurface: NSView {
             self.diff?.setEditorActive(false)
         }
         editPane = pane
+        pane.textView.delegate = self
         return pane
     }
 

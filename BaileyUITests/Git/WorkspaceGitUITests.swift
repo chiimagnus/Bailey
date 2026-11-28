@@ -572,6 +572,18 @@ final class WorkspaceGitUITests: XCTestCase {
         XCTAssertEqual(window.textViews.count, 2,
                        "Split must retain the old readonly side and the current editable side")
         XCTAssertEqual(editor.value as? String, original)
+        editor.click()
+        app.typeKey("a", modifierFlags: .command)
+        editor.typeText("7")
+        XCTAssertEqual(editor.value as? String, "7", "A normal edit must reach the right-hand editor")
+        app.typeKey("z", modifierFlags: .command)
+        XCTAssertEqual(editor.value as? String, original, "One ASCII edit must undo in Split without Find")
+        app.typeKey("z", modifierFlags: [.command, .shift])
+        XCTAssertEqual(editor.value as? String, "7")
+        app.typeKey("z", modifierFlags: .command)
+        XCTAssertEqual(editor.value as? String, original)
+        XCTAssertEqual(try Data(contentsOf: file), Data(original.utf8),
+                       "Typing and Undo in the focused editor must not save")
         layout.radioButtons.element(boundBy: 0).click()
         XCTAssertTrue(editor.waitForExistence(timeout: 15))
         XCTAssertEqual(editor.value as? String, original,
@@ -580,14 +592,13 @@ final class WorkspaceGitUITests: XCTestCase {
         firstFrame.name = "Worktree editor with first-line deletion ghost"
         firstFrame.lifetime = .keepAlways
         add(firstFrame)
-        let fieldsBeforeFind = window.textFields.count + window.searchFields.count
         app.typeKey("f", modifierFlags: .command)
-        let findBar = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            window.textFields.count + window.searchFields.count > fieldsBeforeFind
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [findBar], timeout: 10), .completed,
-                       "Command-F must open the native Find bar in the actual Worktree Diff")
+        let find = window.textFields["bailey.find.query"]
+        XCTAssertTrue(find.waitForExistence(timeout: 10),
+                      "Command-F must open the native Find bar in the actual Worktree Diff")
+        XCTAssertEqual(find.value as? String, "")
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        XCTAssertTrue(find.waitForNonExistence(timeout: 10), "Escape must dismiss the empty Find bar")
         XCTAssertEqual(editor.value as? String, original)
         editor.click()
         app.typeKey("a", modifierFlags: .command)
@@ -599,18 +610,36 @@ final class WorkspaceGitUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [undone], timeout: 10), .completed,
                        "Actual Command-Z must change the worktree editor buffer")
+        let beforeRedo = try XCTUnwrap(editor.value as? String)
         app.typeKey("z", modifierFlags: [.command, .shift])
         let redone = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             editor.exists && (editor.value as? String) == updated
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [redone], timeout: 10), .completed,
                        "Actual Command-Shift-Z must restore the original edit")
+        XCTAssertEqual(try Data(contentsOf: file), Data(original.utf8))
         app.typeKey("s", modifierFlags: .command)
 
         let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            (try? String(contentsOf: file, encoding: .utf8)) == updated
+            (try? Data(contentsOf: file)) == Data(updated.utf8)
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 15), .completed,
                        "Diff Command-S must persist exact native bytes in the selected Git worktree")
+
+        layout.radioButtons.element(boundBy: 1).click()
+        XCTAssertTrue(baseline.waitForExistence(timeout: 15))
+        baseline.click()
+        app.typeKey("z", modifierFlags: .command)
+        XCTAssertEqual(editor.value as? String, updated,
+                       "The read-only left-hand pane cannot undo the writable right-hand text")
+        XCTAssertTrue((baseline.value as? String ?? "").contains("let value = 1"))
+        XCTAssertEqual(try Data(contentsOf: file), Data(updated.utf8))
+        editor.click()
+        app.typeKey("z", modifierFlags: .command)
+        XCTAssertEqual(editor.value as? String, beforeRedo,
+                       "Saving unchanged document identity and switching sides must retain Undo")
+        app.typeKey("z", modifierFlags: [.command, .shift])
+        XCTAssertEqual(editor.value as? String, updated)
+        XCTAssertEqual(try Data(contentsOf: file), Data(updated.utf8))
     }
 }

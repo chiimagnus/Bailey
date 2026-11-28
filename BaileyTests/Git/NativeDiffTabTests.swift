@@ -9019,8 +9019,8 @@ final class NativeDiffTabTests: XCTestCase {
         defer { window.close() }
         let host = NSHostingView(rootView: DiffViewerView(diff: diff))
         window.contentView = host
-        window.orderFront(nil)
         host.layoutSubtreeIfNeeded()
+        XCTAssertFalse(window.isVisible, "Responder ownership is testable without opening a window")
         try await wait { diff.nativeSurface != nil && self.findNativeTextView(in: host) != nil }
         let surface = try XCTUnwrap(diff.nativeSurface)
         let editor = try XCTUnwrap(findNativeTextView(in: surface, editable: true))
@@ -9028,7 +9028,7 @@ final class NativeDiffTabTests: XCTestCase {
 
         // The worktree has one editable TextKit document independent of the
         // layout preference; changing the preference cannot replace its undo stack.
-        let manager = editor.undoManager
+        let manager = try XCTUnwrap(editor.undoManager)
         diff.setDiffStyle(.split)
         try await wait {
             let visible = surface.subviews.compactMap { $0 as? DiffCodePaneView }
@@ -9036,11 +9036,19 @@ final class NativeDiffTabTests: XCTestCase {
             return visible.count == 2 && visible.filter { $0.textView.isEditable }.count == 1
         }
         XCTAssertTrue(findNativeTextView(in: surface, editable: true) === editor)
-        XCTAssertTrue(surface.subviews.compactMap { $0 as? DiffCodePaneView }
-            .contains { !$0.isHidden && !$0.textView.isEditable })
+        let baseline = try XCTUnwrap(surface.subviews.compactMap { $0 as? DiffCodePaneView }
+            .first { !$0.isHidden && !$0.textView.isEditable }).textView
+        XCTAssertTrue(window.makeFirstResponder(baseline))
+        XCTAssertTrue(window.firstResponder === baseline)
+        XCTAssertFalse(baseline.undoManager === manager)
+        XCTAssertFalse(baseline.delegate?.undoManager?(for: baseline) === manager)
         diff.setDiffStyle(.unified)
         XCTAssertTrue(findNativeTextView(in: surface, editable: true) === editor)
+        XCTAssertTrue(window.makeFirstResponder(editor))
+        XCTAssertTrue(window.firstResponder === editor)
         XCTAssertTrue(editor.undoManager === manager)
+        XCTAssertTrue(editor.delegate?.undoManager?(for: editor) === manager,
+                      "The focused editor must still supply its document's manager to AppKit")
     }
 
     func testSplitDiffSynchronizesHorizontalAndVerticalScrolling() async throws {
@@ -9254,6 +9262,7 @@ final class NativeDiffTabTests: XCTestCase {
         let surface = try XCTUnwrap(diff.nativeSurface)
         let editor = try XCTUnwrap(findNativeTextView(in: surface, editable: true))
         XCTAssertTrue(window.makeFirstResponder(editor))
+        XCTAssertTrue(window.firstResponder === editor)
         editor.insertText("E", replacementRange: NSRange(location: 0, length: 0))
         try await wait { diff.isDirty }
         XCTAssertEqual(editor.text, "E" + original)
@@ -9270,6 +9279,9 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertGreaterThan(previousOffset.y, 0)
         let undoManager = try XCTUnwrap(editor.undoManager)
         XCTAssertTrue(undoManager.canUndo)
+        let routedUndo = try XCTUnwrap(editor.delegate?.undoManager?(for: editor),
+                                       "Native edits exist, but AppKit also needs the editor's Undo delegate")
+        XCTAssertTrue(routedUndo === undoManager)
 
         host?.removeFromSuperview()
         host = nil
@@ -9279,11 +9291,14 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertTrue(findNativeTextView(in: container, editable: true) === editor)
         XCTAssertEqual(scroll.contentView.bounds.origin, previousOffset,
                        "Reparent scroll: editor=\(editor.frame), clip=\(scroll.contentView.bounds), doc=\(String(describing: scroll.documentView?.frame))")
-        XCTAssertTrue(undoManager.canUndo)
-        undoManager.undo()
+        XCTAssertTrue(window.makeFirstResponder(editor))
+        XCTAssertTrue(window.firstResponder === editor)
+        XCTAssertTrue(editor.delegate?.undoManager?(for: editor) === routedUndo)
+        XCTAssertTrue(routedUndo.canUndo)
+        routedUndo.undo()
         try await wait { !diff.isDirty }
         XCTAssertEqual(editor.text, original)
-        undoManager.redo()
+        routedUndo.redo()
         try await wait { diff.isDirty }
         XCTAssertEqual(editor.text, "E" + original)
         await diff.save()
