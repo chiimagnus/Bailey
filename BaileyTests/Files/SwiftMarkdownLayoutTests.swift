@@ -2030,6 +2030,112 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         }
     }
 
+    func testMarkdownFindFillsFollowRenderedLinkAndInsertedTextInBothAppearances() async throws {
+        let source = "# Find colors\n\nOpen [needle](guide.md) in the guide.\n\nKeep <ins>needle</ins> underlined."
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("Find-colors-\(UUID()).md")
+        try Data(source.utf8).write(to: path)
+        defer { try? FileManager.default.removeItem(at: path) }
+        let savedThemes = (Theme.terminal(dark: false).name, Theme.terminal(dark: true).name)
+        Theme.reloadSelection(light: Theme.defaultLightThemeName, dark: Theme.defaultDarkThemeName)
+        defer { Theme.reloadSelection(light: savedThemes.0, dark: savedThemes.1) }
+
+        for dark in [false, true] {
+            let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+            try await file.waitForText()
+            XCTAssertTrue(file.setFilePreview(true))
+            let window = try visibleRenderingWindow(width: 640, height: 300)
+            window.isReleasedWhenClosed = false
+            window.appearance = try XCTUnwrap(NSAppearance(named: dark ? .darkAqua : .aqua))
+            let host = NSHostingView(rootView: FileViewerView(file: file, canFocus: { false })
+                .environment(\.colorScheme, dark ? .dark : .light))
+            host.sizingOptions = []
+            window.contentView = host
+            window.orderFront(nil)
+            defer { window.contentView = nil; window.close(); file.retireContent() }
+
+            @MainActor func settle(_ condition: () -> Bool, line: UInt = #line) async throws {
+                let deadline = ContinuousClock.now + .seconds(5)
+                repeat {
+                    host.layoutSubtreeIfNeeded()
+                    window.displayIfNeeded()
+                    if condition() { return }
+                    try await Task.sleep(for: .milliseconds(20))
+                } while ContinuousClock.now < deadline
+                XCTFail("Mounted Markdown Find did not settle", line: line)
+                throw CancellationError()
+            }
+            @MainActor func capture(_ name: String) throws -> FindGlyphPixels {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                let box = CGRect(x: 0, y: host.isFlipped ? 0 : host.bounds.height - 196, width: 252, height: 196)
+                let bitmap = try FindGlyphPixels.bitmap(box, on: host)
+                let bytes = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                let attachment = XCTAttachment(data: bytes, uniformTypeIdentifier: "public.png")
+                attachment.name = "Find-fills-reader-\(dark ? "dark" : "light")-\(name)"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+                return try FindGlyphPixels(bitmap)
+            }
+
+            try await settle { file.currentMarkdownSnapshot != nil && file.markdownFind?.window === window }
+            let find = try XCTUnwrap(file.markdownFind)
+            try await Task.sleep(for: .milliseconds(100))
+            let plain = try capture("clear")
+            find.present()
+            find.query = "needle"
+            let request = MarkdownReaderFind.Request(revision: file.textPreviewRequestID, query: find.query,
+                expanded: file.markdownDetailsState.expanded, collapsed: file.markdownCollapsedHeadings)
+            try await settle { find.result(for: request)?.count == 2 }
+            XCTAssertEqual(find.result(for: request)?.location(at: 0)?.sourceOffset, (source as NSString).range(of: "needle").location)
+            try await Task.sleep(for: .milliseconds(100))
+            let first = try capture("link-current")
+            find.navigate(forward: true, request: request)
+            try await settle { find.current == 1 }
+            try await Task.sleep(for: .milliseconds(100))
+            let second = try capture("underline-current")
+            find.dismiss()
+            try await Task.sleep(for: .milliseconds(100))
+            let cleared = try capture("dismissed")
+            XCTAssertEqual(plain.width, first.width)
+            XCTAssertEqual(plain.height, first.height)
+            XCTAssertEqual(first.width, second.width)
+            XCTAssertEqual(first.height, second.height)
+            XCTAssertEqual(plain.width, cleared.width)
+            XCTAssertEqual(plain.height, cleared.height)
+            var moreOrange = 0
+            var lessOrange = 0
+            var stillTinted = 0
+            var linkPixels = CGRect.null
+            var insertPixels = CGRect.null
+            for y in 0..<plain.height {
+                for x in 0..<plain.width {
+                    let a = first.rgb(x: x, y: y)
+                    let b = second.rgb(x: x, y: y)
+                    let change = (a[0] - a[1]) - (b[0] - b[1])
+                    if change > 18 {
+                        lessOrange += 1
+                        linkPixels = linkPixels.union(CGRect(x: x, y: y, width: 1, height: 1))
+                    } else if change < -18 {
+                        moreOrange += 1
+                        insertPixels = insertPixels.union(CGRect(x: x, y: y, width: 1, height: 1))
+                    }
+                    if zip(plain.rgb(x: x, y: y), cleared.rgb(x: x, y: y)).contains(where: { abs($0.0 - $0.1) > 8 }) {
+                        stillTinted += 1
+                    }
+                }
+            }
+            XCTAssertGreaterThan(lessOrange, 100, "The rendered link must really change orange to yellow")
+            XCTAssertGreaterThan(moreOrange, 100, "The inserted text must really change yellow to orange")
+            XCTAssertLessThan(stillTinted, 8, "Closing Find must restore the real link and underlined markup pixels")
+            let linkContrast = try [first.contrast(in: linkPixels), second.contrast(in: linkPixels)]
+            let insertContrast = try [first.contrast(in: insertPixels), second.contrast(in: insertPixels)]
+            for ratio in linkContrast + insertContrast { XCTAssertGreaterThan(ratio, 4.5) }
+            print("FIND_READER_RENDER dark=\(dark) link=\(linkContrast), insert=\(insertContrast), "
+                + "shifted=\(lessOrange)/\(moreOrange), remaining=\(stillTinted)")
+            XCTAssertEqual(try Data(contentsOf: path), Data(source.utf8))
+        }
+    }
+
     func testFindRevealsActualGlyphsInsideHorizontalReaderViewports() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("Markdown-Find-Horizontal-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

@@ -285,3 +285,89 @@ struct FindReplacementRow: View {
         }
     }
 }
+
+/// Continuous Find fills shared by native editors and the Markdown reader.
+/// Opacity is bounded so the same colors remain legible over native selection.
+nonisolated struct FindMatchStyle {
+    private static let yellow = NSColor(srgbRed: 1, green: 0.80, blue: 0.02, alpha: 1)
+    private static let orange = NSColor(srgbRed: 1, green: 0.47, blue: 0.01, alpha: 1)
+    let ordinary: NSColor
+    let current: NSColor
+
+    init(background: NSColor, foreground: NSColor, increasedContrast: Bool, overText: Bool) {
+        // An overlay changes the ink as well as the paper. Leave headroom for
+        // antialiased glyphs without requiring contrast the theme never had.
+        let standard: CGFloat = overText ? 6 : 4.5
+        let minimum = min(standard + (increasedContrast ? 1 : 0), Self.contrast(foreground, background) * 0.90)
+        func fill(_ color: NSColor, opacity: CGFloat) -> NSColor {
+            func preservesContrast(_ alpha: CGFloat) -> Bool {
+                let text = overText ? foreground.blended(withFraction: alpha, of: color) ?? foreground : foreground
+                let canvas = background.blended(withFraction: alpha, of: color) ?? background
+                return Self.contrast(text, canvas) >= minimum
+            }
+            var alpha = opacity
+            if !preservesContrast(alpha) {
+                var upper = opacity
+                alpha = 0
+                for _ in 0..<7 {
+                    let middle = (alpha + upper) / 2
+                    if preservesContrast(middle) { alpha = middle } else { upper = middle }
+                }
+            }
+            // An unselected match is one resolved surface, including over
+            // the Diff word tint. Only native selection requires a true overlay.
+            return overText ? color.withAlphaComponent(alpha)
+                : background.blended(withFraction: alpha, of: color) ?? background
+        }
+        ordinary = fill(Self.yellow, opacity: 0.28)
+        current = fill(Self.orange, opacity: 0.52)
+    }
+
+    /// Keep a matched link recognizably tinted while meeting the contrast of
+    /// the same solid search fill used for surrounding prose.
+    func linkInk(_ preferred: NSColor, active: Bool, increasedContrast: Bool) -> Color? {
+        let canvas = active ? current : ordinary
+        let minimum: CGFloat = increasedContrast ? 5.5 : 4.85
+        guard Self.contrast(preferred, canvas) < minimum else { return nil }
+        let endpoint: NSColor = Self.contrast(.black, canvas) >= Self.contrast(.white, canvas) ? .black : .white
+        var lower: CGFloat = 0, upper: CGFloat = 1
+        for _ in 0..<7 {
+            let middle = (lower + upper) / 2
+            let adjusted = preferred.blended(withFraction: middle, of: endpoint) ?? endpoint
+            if Self.contrast(adjusted, canvas) >= minimum { upper = middle } else { lower = middle }
+        }
+        return Color(nsColor: preferred.blended(withFraction: upper, of: endpoint) ?? endpoint)
+    }
+
+    func draw(ordinary matches: CGPath, current active: CGPath, in context: CGContext) {
+        if !matches.isEmpty {
+            context.addPath(matches)
+            context.setFillColor(ordinary.cgColor)
+            context.fillPath()
+        }
+        if !active.isEmpty {
+            context.addPath(active)
+            context.setFillColor(current.cgColor)
+            context.fillPath()
+        }
+    }
+
+    func draw(ordinary matches: CGPath, current active: CGPath, in context: GraphicsContext) {
+        if !matches.isEmpty { context.fill(Path(matches), with: .color(Color(nsColor: ordinary))) }
+        if !active.isEmpty { context.fill(Path(active), with: .color(Color(nsColor: current))) }
+    }
+
+    private static func contrast(_ a: NSColor, _ b: NSColor) -> CGFloat {
+        let left = luminance(a), right = luminance(b)
+        return (max(left, right) + 0.05) / (min(left, right) + 0.05)
+    }
+
+    private static func luminance(_ color: NSColor) -> CGFloat {
+        guard let rgb = color.usingColorSpace(.sRGB) else { return 0 }
+        func linear(_ channel: CGFloat) -> CGFloat {
+            channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent)
+            + 0.0722 * linear(rgb.blueComponent)
+    }
+}

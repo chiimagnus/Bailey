@@ -35,6 +35,7 @@ struct MarkdownPreview: View {
     private let settings = AppSettings.shared
     private var fontScale: CGFloat { CGFloat(settings.readerFontSize / FontSizeRole.reader.defaultSize) }
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     var body: some View {
         let rows = renderRows
@@ -48,9 +49,21 @@ struct MarkdownPreview: View {
         let matchCount = result?.count
         let countLabel = find.countLabel(for: matchCount)
         let selectedReading = sourceCoordinates.selection
-        let hits = result != nil || selectedReading != nil ? sourceCoordinates.hits : []
-        let active = result?.matches.range(at: find.current)
+        let hits = selectedReading == nil ? [] : sourceCoordinates.hits
         let palette = MarkdownReaderColors.theme(dark: colorScheme == .dark)
+        let increasedContrast = colorSchemeContrast == .increased
+        let findPaint: MarkdownFindRenderer.Paint? = result.flatMap { result in
+            guard result.count > 0 else { return nil }
+            let style = FindMatchStyle(background: palette.backgroundNSColor, foreground: palette.foregroundNSColor,
+                                       increasedContrast: increasedContrast, overText: false)
+            return .init(result: result, active: result.matches.range(at: find.current), blocks: document.sourceIndex,
+                style: style,
+                ordinaryLink: style.linkInk(palette.accentNSColor, active: false, increasedContrast: increasedContrast),
+                activeLink: style.linkInk(palette.accentNSColor, active: true, increasedContrast: increasedContrast))
+        }
+        let selectedFind = selectedReading != nil && findPaint != nil
+            ? FindMatchStyle(background: palette.selectionBackgroundNSColor, foreground: palette.selectionForegroundNSColor,
+                             increasedContrast: increasedContrast, overText: false) : nil
         GeometryReader { geometry in
             ZStack(alignment: .top) {
                 ScrollView {
@@ -98,6 +111,7 @@ struct MarkdownPreview: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                     .coordinateSpace(name: "bailey.markdown.content")
                     .modifier(MarkdownLinkCursor())
+                    .textRenderer(MarkdownFindRenderer(paint: findPaint))
                 }
                 .scrollPosition($jumpPosition)
                 .accessibilityIdentifier("bailey.markdown.preview")
@@ -108,23 +122,22 @@ struct MarkdownPreview: View {
                 .environment(\.markdownFootnoteFragments, document.footnoteFragments)
                 .environment(\.panelFontScale, fontScale)
                 .overlay {
-                    Canvas { context, size in
-                        let background = Color(nsColor: palette.selectionBackgroundNSColor)
-                        let foreground = Color(nsColor: palette.selectionForegroundNSColor)
-                        let viewport = CGRect(origin: .zero, size: size)
-                        for hit in hits where hit.viewportFrame.intersects(viewport) {
-                            guard let index = document.sourceIndex.block(containing: hit.mark.source) else { continue }
-                            if let result {
-                                hit.drawFind(result, blockIndex: index, active: active, viewport: viewport, in: context)
-                            }
-                            if let selectedReading, let source = document.blocks[index].sourceRange,
-                               let selected = selectedReading.range(in: index, source: source) {
-                                hit.drawSelection(selected, in: context, background: background, foreground: foreground)
+                    if let selectedReading {
+                        Canvas { context, size in
+                            let background = Color(nsColor: palette.selectionBackgroundNSColor)
+                            let foreground = Color(nsColor: palette.selectionForegroundNSColor)
+                            let viewport = CGRect(origin: .zero, size: size)
+                            for hit in hits where hit.viewportFrame.intersects(viewport) {
+                                guard let index = document.sourceIndex.block(containing: hit.mark.source),
+                                      let source = document.blocks[index].sourceRange,
+                                      let selection = selectedReading.range(in: index, source: source) else { continue }
+                                hit.drawSelection(blockIndex: index, selection: selection, find: findPaint, style: selectedFind,
+                                                  viewport: viewport, in: context, background: background, foreground: foreground)
                             }
                         }
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                     }
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
                 }
                 .onPreferenceChange(MarkdownReaderLayoutPreference.self) { layout in
                     let firstRowChanged = readerIsScrolling && sourceCoordinates.visibleRows.min() != layout.visibleRows.min()
@@ -999,7 +1012,7 @@ struct MarkdownFindFallbackText: View {
     }
 }
 
-struct MarkdownSourceGlyph: TextAttribute, Equatable {
+nonisolated struct MarkdownSourceGlyph: TextAttribute, Equatable {
     let source: NSRange
     let displayLength: Int
     var sourceRuns: [MarkdownSourceRun] = []
@@ -1125,33 +1138,11 @@ private struct MarkdownGlyphHit: Equatable {
     }
 
     private func display(for glyph: Text.Layout.RunSlice) -> NSRange? {
-        guard let start = glyph.characterIndices.min(), let end = glyph.characterIndices.max()
-        else { return nil }
-        return NSRange(location: displayedLineStart + max(0, first.distance(to: start)),
-                       length: max(1, start.distance(to: end) + 1))
+        markdownDisplayRange(glyph, first: first, lineStart: displayedLineStart)
     }
 
     private func source(for glyph: Text.Layout.RunSlice) -> NSRange? {
         display(for: glyph).flatMap { mark.original(for: $0) }
-    }
-
-    func drawSelection(_ selection: NSRange, in context: GraphicsContext,
-                       background: Color, foreground: Color) {
-        guard NSIntersectionRange(mark.source, selection).length > 0 else { return }
-        let glyphs = run.filter { glyph in
-            source(for: glyph).map { NSIntersectionRange($0, selection).length > 0 } ?? false
-        }
-        guard !glyphs.isEmpty else { return }
-        var selected = Path()
-        for glyph in glyphs { selected.addRect(glyph.typographicBounds.rect) }
-        var local = context
-        for scope in horizontalScopes { local.clip(to: Path(scope.frame)) }
-        local.translateBy(x: viewportOrigin.x, y: viewportOrigin.y)
-        local.fill(selected, with: .color(background))
-        local.clipToLayer { mask in
-            for glyph in glyphs { mask.draw(glyph) }
-        }
-        local.fill(selected, with: .color(foreground))
     }
 
     private func findHighlight(for glyph: Text.Layout.RunSlice, result: MarkdownSelectionText.FindResults,
@@ -1169,22 +1160,37 @@ private struct MarkdownGlyphHit: Equatable {
         return extent.isNull ? nil : extent.offsetBy(dx: viewportOrigin.x, dy: viewportOrigin.y)
     }
 
-    func drawFind(_ result: MarkdownSelectionText.FindResults, blockIndex: Int, active: NSRange?,
-                  viewport: CGRect, in context: GraphicsContext) {
-        var normal = Path(), current = Path()
+    func drawSelection(blockIndex: Int, selection: NSRange, find: MarkdownFindRenderer.Paint?, style: FindMatchStyle?,
+                       viewport: CGRect, in context: GraphicsContext, background: Color, foreground: Color) {
+        guard NSIntersectionRange(mark.source, selection).length > 0 else { return }
         let visible = clipped(viewport)
         guard !visible.isNull, !visible.isEmpty else { return }
+        let ordinary = CGMutablePath()
+        let current = CGMutablePath()
+        var selectedPath = Path()
+        var selectedGlyphs: [Text.Layout.RunSlice] = []
         for glyph in run {
             let frame = glyph.typographicBounds.rect
             guard frame.offsetBy(dx: viewportOrigin.x, dy: viewportOrigin.y).intersects(visible),
-                  let isActive = findHighlight(for: glyph, result: result, blockIndex: blockIndex, active: active) else { continue }
-            if isActive { current.addRect(frame) } else { normal.addRect(frame) }
+                  let display = display(for: glyph), let mapped = mark.original(for: display),
+                  NSIntersectionRange(mapped, selection).length > 0 else { continue }
+            selectedGlyphs.append(glyph)
+            selectedPath.addRect(frame)
+            if let find, let isActive = find.result.highlight(blockIndex: blockIndex, source: mapped,
+                presentation: mark.transformedSpan(for: display), active: find.active) {
+                (isActive ? current : ordinary).addRect(frame)
+            }
         }
+        guard !selectedGlyphs.isEmpty else { return }
         var local = context
         local.clip(to: Path(visible))
         local.translateBy(x: viewportOrigin.x, y: viewportOrigin.y)
-        local.fill(normal, with: .color(.yellow.opacity(0.28)))
-        local.fill(current, with: .color(.orange.opacity(0.52)))
+        local.fill(selectedPath, with: .color(background))
+        style?.draw(ordinary: ordinary, current: current, in: local)
+        local.clipToLayer { mask in
+            for glyph in selectedGlyphs { mask.draw(glyph) }
+        }
+        local.fill(selectedPath, with: .color(foreground))
     }
 
     var firstSourceOffset: Int {
@@ -1295,6 +1301,113 @@ private struct MarkdownHorizontalAnchor: NSViewRepresentable {
     func updateNSView(_ view: NSView, context: Context) {}
 }
 
+private nonisolated func markdownDisplayRange(_ glyph: Text.Layout.RunSlice, first: Text.Layout.CharacterIndex,
+                                              lineStart: Int) -> NSRange? {
+    guard let start = glyph.characterIndices.min(), let end = glyph.characterIndices.max() else { return nil }
+    return NSRange(location: lineStart + max(0, first.distance(to: start)),
+                   length: max(1, start.distance(to: end) + 1))
+}
+
+/// Both coordinate mapping and native decoration use the same character origins,
+/// including styled runs in a single paragraph and absolute offsets in code rows.
+private nonisolated func markdownGlyphRuns(in layout: Text.Layout,
+    _ visit: (Text.Layout.Run, MarkdownSourceGlyph, Text.Layout.CharacterIndex, Int) -> Void) {
+    var firstIndices: [NSRange: Text.Layout.CharacterIndex] = [:]
+    let lines = layout.map { line in
+        line.compactMap { run -> (Text.Layout.Run, MarkdownSourceGlyph, Text.Layout.CharacterIndex)? in
+            guard let mark = run[MarkdownSourceGlyph.self], let first = run.characterIndices.min() else { return nil }
+            if mark.displayedLineStarts.isEmpty {
+                firstIndices[mark.source] = min(first, firstIndices[mark.source] ?? first)
+            }
+            return (run, mark, first)
+        }
+    }
+    for (lineIndex, runs) in lines.enumerated() {
+        var lineFirst: [NSRange: Text.Layout.CharacterIndex] = [:]
+        for (_, mark, first) in runs where !mark.displayedLineStarts.isEmpty {
+            lineFirst[mark.source] = min(first, lineFirst[mark.source] ?? first)
+        }
+        for (run, mark, _) in runs {
+            let isCode = !mark.displayedLineStarts.isEmpty
+            guard !isCode || mark.displayedLineStarts.indices.contains(lineIndex),
+                  let first = isCode ? lineFirst[mark.source] : firstIndices[mark.source] else { continue }
+            visit(run, mark, first, isCode ? mark.displayedLineStarts[lineIndex] : 0)
+        }
+    }
+}
+
+/// Find fills are painted before SwiftUI draws the original text once, so
+/// link ink, inline annotations and accessibility remain the native text.
+private nonisolated struct MarkdownFindRenderer: TextRenderer {
+    struct Paint {
+        let result: MarkdownSelectionText.FindResults
+        let active: NSRange?
+        let blocks: MarkdownBlockIndex
+        let style: FindMatchStyle
+        let ordinaryLink: Color?
+        let activeLink: Color?
+    }
+
+    let paint: Paint?
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        guard let paint else {
+            for line in layout { context.draw(line) }
+            return
+        }
+        let clip = context.clipBoundingRect
+        let ordinary = CGMutablePath(), current = CGMutablePath()
+        var linkMatches: [Text.Layout.CharacterIndex: Bool] = [:]
+        markdownGlyphRuns(in: layout) { run, mark, first, lineStart in
+            guard run.typographicBounds.rect.intersects(clip),
+                  let block = paint.blocks.block(containing: mark.source) else { return }
+            let isLink = run[MarkdownLinkGlyph.self] != nil
+            for glyph in run {
+                let frame = glyph.typographicBounds.rect
+                guard frame.intersects(clip),
+                      let rendered = markdownDisplayRange(glyph, first: first, lineStart: lineStart),
+                      let original = mark.original(for: rendered),
+                      let active = paint.result.highlight(blockIndex: block, source: original,
+                          presentation: mark.transformedSpan(for: rendered), active: paint.active) else { continue }
+                (active ? current : ordinary).addRect(frame)
+                if isLink, (active ? paint.activeLink : paint.ordinaryLink) != nil,
+                   let index = glyph.characterIndices.min() {
+                    linkMatches[index] = active
+                }
+            }
+        }
+        paint.style.draw(ordinary: ordinary, current: current, in: context)
+        guard !linkMatches.isEmpty else {
+            for line in layout { context.draw(line) }
+            return
+        }
+        var otherInk = context
+        var activeInk = context
+        if let color = paint.ordinaryLink { otherInk.addFilter(.alphaMultiply(color)) }
+        if let color = paint.activeLink { activeInk.addFilter(.alphaMultiply(color)) }
+        for line in layout {
+            for run in line {
+                guard run[MarkdownLinkGlyph.self] != nil, run.characterIndices.contains(where: { linkMatches[$0] != nil }),
+                      !run.isEmpty else {
+                    context.draw(run)
+                    continue
+                }
+                var start = run.startIndex
+                var active = run[start].characterIndices.min().flatMap { linkMatches[$0] }
+                for end in (start + 1)...run.endIndex {
+                    let next = end < run.endIndex ? run[end].characterIndices.min().flatMap { linkMatches[$0] } : nil
+                    if next != active || end == run.endIndex {
+                        let target = active.map { $0 ? activeInk : otherInk } ?? context
+                        target.draw(run[start..<end])
+                        start = end
+                        active = next
+                    }
+                }
+            }
+        }
+    }
+}
+
 private struct MarkdownGlyphMapping: ViewModifier {
     let row: Int?
     let viewportSize: CGSize
@@ -1314,40 +1427,16 @@ private struct MarkdownGlyphMapping: ViewModifier {
                                                          y: origin.y + viewportFrame.minY)
                             let documentOrigin = CGPoint(x: origin.x + documentFrame.minX,
                                                          y: origin.y + documentFrame.minY)
-                            var firstIndices: [NSRange: Text.Layout.CharacterIndex] = [:]
-                            let lines = entry.layout.map { line in
-                                line.compactMap { run -> (Text.Layout.Run, MarkdownSourceGlyph)? in
-                                    guard let marker = run[MarkdownSourceGlyph.self],
-                                          let index = run.characterIndices.min() else { return nil }
-                                    if marker.displayedLineStarts.isEmpty {
-                                        firstIndices[marker.source] = min(
-                                            index, firstIndices[marker.source] ?? index
-                                        )
-                                    }
-                                    return (run, marker)
-                                }
+                            var hits: [MarkdownGlyphHit] = []
+                            markdownGlyphRuns(in: entry.layout) { run, mark, first, lineStart in
+                                hits.append(MarkdownGlyphHit(
+                                    mark: mark, first: first, run: run,
+                                    viewportOrigin: viewportOrigin, documentOrigin: documentOrigin,
+                                    isLink: run[MarkdownLinkGlyph.self] != nil,
+                                    displayedLineStart: lineStart, horizontalScopes: horizontalScopes
+                                ))
                             }
-                            return lines.enumerated().flatMap { lineIndex, runs in
-                                var lineFirst: [NSRange: Text.Layout.CharacterIndex] = [:]
-                                for (run, mark) in runs where !mark.displayedLineStarts.isEmpty {
-                                    guard let index = run.characterIndices.min() else { continue }
-                                    lineFirst[mark.source] = min(index, lineFirst[mark.source] ?? index)
-                                }
-                                return runs.compactMap { run, mark -> MarkdownGlyphHit? in
-                                    let isCode = !mark.displayedLineStarts.isEmpty
-                                    guard !isCode || mark.displayedLineStarts.indices.contains(lineIndex),
-                                          let first = isCode ? lineFirst[mark.source]
-                                              : firstIndices[mark.source] else { return nil }
-                                    return MarkdownGlyphHit(
-                                        mark: mark, first: first, run: run,
-                                        viewportOrigin: viewportOrigin,
-                                        documentOrigin: documentOrigin,
-                                        isLink: run[MarkdownLinkGlyph.self] != nil,
-                                        displayedLineStart: isCode ? mark.displayedLineStarts[lineIndex] : 0,
-                                        horizontalScopes: horizontalScopes
-                                    )
-                                }
-                            }
+                            return hits
                         }
                         Color.clear.preference(
                             key: MarkdownReaderLayoutPreference.self,
@@ -1359,7 +1448,7 @@ private struct MarkdownGlyphMapping: ViewModifier {
     }
 }
 
-struct MarkdownLinkGlyph: TextAttribute {}
+nonisolated struct MarkdownLinkGlyph: TextAttribute {}
 
 /// The transparent AppKit cursor rects use SwiftUI's exact glyph layout and never own mouse clicks.
 private struct MarkdownLinkCursor: ViewModifier {
