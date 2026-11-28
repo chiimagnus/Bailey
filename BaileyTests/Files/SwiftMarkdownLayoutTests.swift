@@ -295,6 +295,144 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: path), Data(source.utf8))
     }
 
+    func testFormulaFallbackReportFollowsActualLayoutAcrossSameMountedView() async throws {
+        let window = try visibleRenderingWindow(width: 460, height: 180)
+        window.isReleasedWhenClosed = false
+        let source = NSRange(location: 0, length: 32)
+        var reports: [MarkdownFindFallback] = []
+        func view(_ latex: String) -> some View {
+            MarkdownFormulaView(latex: latex, display: true, source: source)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .environment(\.markdownFindRevision, latex)
+                .onPreferenceChange(MarkdownFindFallbackPreference.self) { reports = $0 }
+        }
+        let host = NSHostingView(rootView: view("x^2"))
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.contentView = nil; window.close() }
+        for (latex, failure) in [("x^2", false), ("y^2", false), ("\\unknowncommand", true),
+                                 ("\\frac{", true), ("z^2", false), ("\\unknowncommand", true)] {
+            host.rootView = view(latex)
+            let deadline = ContinuousClock.now + .seconds(3)
+            let expected = failure ? "$$\n\(latex)\n$$" : nil
+            while reports.first?.revision != latex || reports.first?.source != source || reports.first?.text != expected {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                guard ContinuousClock.now < deadline else {
+                    XCTFail("Expected actual formula outcome for \(latex): \(reports)")
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            try await Task.sleep(for: .milliseconds(50))
+            XCTAssertEqual(reports.first?.revision, latex)
+            XCTAssertEqual(reports.first?.text, expected)
+        }
+    }
+
+    func testFindTracksRenderedNestedDiagramsAndFormulaAcrossLiveSourceChanges() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Markdown-Find-Render-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("find.md")
+        let broken = "invalid diagramneedle"
+        let valid = "flowchart TD\nA[diagramneedle] --> B[Done]"
+        func source(diagram: String, latex: String) -> String {
+            func fenced(_ prefix: String, _ continuation: String) -> String {
+                prefix + "~~~mermaid\n" + diagram.components(separatedBy: "\n").map {
+                    continuation + $0
+                }.joined(separator: "\n") + "\n" + continuation + "~~~"
+            }
+            return [fenced("", ""), fenced("> ", "> "), fenced("- ", "  "),
+                    "<details open><summary>Summary</summary>\n\n" + fenced("", "") + "\n\n</details>",
+                    "# Formula", "~~~math\n" + latex + "\n~~~", "Plain text"].joined(separator: "\n\n")
+        }
+        let original = source(diagram: broken, latex: "\\unknowncommand")
+        let recovered = source(diagram: valid, latex: "x^2+y^2")
+        try Data(original.utf8).write(to: path)
+        let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        XCTAssertTrue(file.setFilePreview(true))
+        file.autoSaveSuspendedForClose = true
+        var reports: [MarkdownFindFallback] = []
+        let window = try visibleRenderingWindow(width: 740, height: 850)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: FileViewerView(file: file, canFocus: { false }, resourceDirectory: root.path)
+            .onPreferenceChange(MarkdownFindFallbackPreference.self) { reports = $0 })
+        host.sizingOptions = []
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.contentView = nil; window.close(); file.retireContent() }
+        func wait(line: UInt = #line, _ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(12)
+            while true {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if condition() { return }
+                guard ContinuousClock.now < deadline else {
+                    XCTFail("Render find did not settle: \(reports), query=\(file.markdownFind?.query ?? "")", line: line)
+                    throw CancellationError()
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        try await wait { file.currentMarkdownSnapshot != nil && file.markdownFind?.window === window }
+        let find = try XCTUnwrap(file.markdownFind)
+        let formulaFallback = "$$\n\\unknowncommand\n$$"
+        // Independently derive ranges from each actual fenced source token.
+        let raw = original as NSString
+        let opening = ["~~~mermaid\ninvalid diagramneedle\n~~~",
+                       "~~~mermaid\n> invalid diagramneedle\n> ~~~",
+                       "~~~mermaid\n  invalid diagramneedle\n  ~~~"]
+        var ranges = opening.map { raw.range(of: $0) }
+        let last = raw.range(of: opening[0], options: .backwards)
+        ranges.append(last)
+        XCTAssertEqual(Set(ranges).count, 4)
+        let formula = raw.range(of: "~~~math\n\\unknowncommand\n~~~")
+        var fallbacks = Dictionary(uniqueKeysWithValues: ranges.map { ($0, broken + "\n") })
+        fallbacks[formula] = formulaFallback
+        func request(_ fallbacks: [NSRange: String]) -> MarkdownReaderFind.Request {
+            .init(revision: file.textPreviewRequestID, query: find.query, presented: true,
+                  expanded: file.markdownDetailsState.expanded, collapsed: file.markdownCollapsedHeadings,
+                  fallbacks: fallbacks)
+        }
+        find.present()
+        find.query = "diagramneedle"
+        try await wait { find.result(for: request(fallbacks))?.count == 4 }
+        let match = try XCTUnwrap(find.result(for: request(fallbacks)))
+        XCTAssertEqual((0..<match.count).flatMap { match.sourceRanges(at: $0) }, ranges)
+        XCTAssertEqual(reports.filter { $0.revision == file.textPreviewRequestID && $0.text != nil }.count, 5)
+        find.query = "unknowncommand"
+        try await wait { find.result(for: request(fallbacks))?.count == 1 }
+        XCTAssertEqual(find.result(for: request(fallbacks))?.sourceRanges(at: 0), [formula])
+        find.query = "diagramneedle"
+        try await wait { find.result(for: request(fallbacks))?.count == 4 }
+        file.nativeTextStorage.replaceCharacters(in: NSRange(location: 0, length: original.utf16.count), with: recovered)
+        try await wait {
+            file.currentMarkdownSnapshot != nil && find.result(for: request([:]))?.count == 0
+        }
+        // A zero count alone could still be loading; require actual resolved successes.
+        try await wait { reports.filter { $0.revision == file.textPreviewRequestID && $0.text == nil }.count >= 5 }
+        XCTAssertEqual(file.text, recovered)
+        file.nativeTextStorage.replaceCharacters(in: NSRange(location: 0, length: recovered.utf16.count), with: original)
+        try await wait {
+            file.currentMarkdownSnapshot != nil && reports.filter {
+                $0.revision == file.textPreviewRequestID && $0.text == broken + "\n"
+            }.count == 4
+        }
+        // A long successful diagram may move the last formula outside the lazy viewport.
+        // Explicit reader navigation, not Find, mounts the resource again.
+        file.pendingMarkdownFragment = "formula"
+        try await wait {
+            reports.contains { $0.revision == file.textPreviewRequestID && $0.source == formula && $0.text == formulaFallback }
+                && find.result(for: request(fallbacks))?.count == 4
+        }
+        try await wait { !file.isDirty }
+        XCTAssertEqual(try Data(contentsOf: path), Data(original.utf8))
+    }
+
     func testFindTracksActualImageFailureRecoveryAndDisclosureWithoutChangingBytes() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("Markdown-Find-Assets-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

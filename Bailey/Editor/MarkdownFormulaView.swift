@@ -56,10 +56,16 @@ struct MarkdownFormulaView: View {
     var source: NSRange? = nil
     @Environment(\.markdownSourceLocation) private var locateSource
     @Environment(\.panelFontScale) private var fontScale
-    @State private var typeset: Bool?
+    private nonisolated struct LayoutResult: Equatable, Sendable {
+        let latex: String
+        let hasLayout: Bool
+    }
+
+    @State private var layout: LayoutResult?
     private var fallbackText: String { display ? "$$\n\(latex)\n$$" : "$\(latex)$" }
 
     var body: some View {
+        let typeset = layout?.latex == latex ? layout?.hasLayout : nil
         Group {
             if typeset == false {
                 MarkdownFindFallbackText(text: fallbackText, source: source)
@@ -71,12 +77,12 @@ struct MarkdownFormulaView: View {
                     .mathFont(SwiftUIMath.Math.Font(name: .latinModern,
                                                    size: (fontSize ?? (display ? 22 : 16)) * fontScale))
                     .mathTypesettingStyle(display ? .display : .text)
-                    .onGeometryChange(for: Bool.self) { proxy in
-                        proxy.size.width <= 0 || proxy.size.height <= 0
-                    } action: { hasNoLayout in
+                    .onGeometryChange(for: LayoutResult.self) { proxy in
+                        .init(latex: latex, hasLayout: proxy.size.width > 0 && proxy.size.height > 0)
+                    } action: { result in
                         // SwiftUIMath reports zero intrinsic size if parsing fails.
-                        // Swap the entire view; merely not placing a sibling still draws it.
-                        typeset = !hasNoLayout
+                        // Associate the outcome with the expression actually measured.
+                        layout = result
                     }
             }
         }
@@ -88,6 +94,5 @@ struct MarkdownFormulaView: View {
         .onTapGesture(count: 2) {
             if let source { locateSource?(source.location) }
         }
-        .onChange(of: latex) { _, _ in typeset = nil }
     }
 }
