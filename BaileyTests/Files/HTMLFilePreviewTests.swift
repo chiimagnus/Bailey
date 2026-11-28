@@ -1374,6 +1374,106 @@ final class HTMLFilePreviewTests: XCTestCase {
         XCTAssertEqual(lightProbe.count, 1, "Window refresh must not refetch the same online candidate")
     }
 
+    func testMarkdownFindFollowsActualOnlinePictureCandidateAndNotAppearanceAlone() async throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let failure = Data("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".utf8)
+        let png = try solidPNG(width: 64, height: 28, red: 1, green: 0, blue: 1)
+        let success = Data("HTTP/1.1 200 OK\r\nContent-Length: \(png.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".utf8) + png
+        let (darkServer, darkEndpoint, darkProbe) = try await serveImageResponse(failure)
+        defer { darkServer.cancel() }
+        let (lightServer, lightEndpoint, lightProbe) = try await serveImageResponse(success)
+        defer { lightServer.cancel() }
+        let (otherServer, otherEndpoint, otherProbe) = try await serveImageResponse(failure)
+        defer { otherServer.cancel() }
+        let picture = """
+            <picture>
+            <source media="(prefers-color-scheme: dark)" srcset="\(darkEndpoint)/dark">
+            <source media="(prefers-color-scheme: light)" srcset="\(lightEndpoint)/light">
+            <img src="\(otherEndpoint)/unselected" alt="needle theme" width="64" height="28">
+            </picture>
+            """
+        let other = "![needle independent](\(otherEndpoint)/fixed)"
+        let source = "needle\n\n" + picture + "\n\n" + other
+        let path = root.appendingPathComponent("find.md")
+        try Data(source.utf8).write(to: path)
+        let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        XCTAssertTrue(file.setFilePreview(true))
+        var reports: [MarkdownFindFallback] = []
+        func view(dark: Bool) -> some View {
+            FileViewerView(file: file, canFocus: { false }, resourceDirectory: root.path)
+                .environment(\.colorScheme, dark ? .dark : .light)
+                .onPreferenceChange(MarkdownFindFallbackPreference.self) { reports = $0 }
+        }
+        let bounds = NSRect(x: 0, y: 0, width: 640, height: 500)
+        let window = NSWindow(contentRect: bounds.offsetBy(dx: -1800, dy: -1800),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: view(dark: true))
+        host.sizingOptions = []
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.contentView = nil; window.close(); file.retireContent() }
+        func layout() {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+        }
+        try await waitUntil {
+            layout()
+            return file.currentMarkdownSnapshot != nil && file.markdownFind?.window === window
+        }
+        let find = try XCTUnwrap(file.markdownFind)
+        find.present()
+        find.query = "needle"
+        try await waitUntil {
+            layout()
+            return reports.contains { $0.text == "needle theme" } && reports.contains { $0.text == "needle independent" }
+        }
+        let theme = try XCTUnwrap(reports.first { $0.text == "needle theme" }?.source)
+        let fixed = try XCTUnwrap(reports.first { $0.text == "needle independent" }?.source)
+        let original = source as NSString
+        XCTAssertTrue(original.substring(with: theme).contains("needle theme"))
+        XCTAssertEqual(fixed, original.range(of: other))
+        func request(dark: Bool) -> MarkdownReaderFind.Request {
+            .init(revision: file.textPreviewRequestID, query: find.query, presented: true,
+                  expanded: [:], collapsed: [],
+                  fallbacks: dark ? [theme: "needle theme", fixed: "needle independent"] : [fixed: "needle independent"])
+        }
+        try await waitUntil { find.result(for: request(dark: true))?.count == 3 }
+        XCTAssertEqual(darkProbe.count, 1)
+        XCTAssertEqual(lightProbe.count, 0)
+        XCTAssertEqual(otherProbe.count, 1)
+        XCTAssertTrue(otherProbe.request.hasPrefix("GET /fixed "))
+        host.rootView = view(dark: false)
+        try await waitUntil {
+            layout()
+            return reports.contains { $0.source == theme && $0.text == nil }
+                && find.result(for: request(dark: false))?.count == 2
+        }
+        XCTAssertEqual(lightProbe.count, 1)
+        XCTAssertEqual(darkProbe.count, 1)
+        XCTAssertEqual(otherProbe.count, 1)
+        let result = try XCTUnwrap(find.result(for: request(dark: false)))
+        XCTAssertEqual(result.sourceRanges(at: 1), [fixed])
+        file.refreshPreviewAssets()
+        try await Task.sleep(for: .milliseconds(300))
+        layout()
+        XCTAssertEqual(find.result(for: request(dark: false))?.count, 2)
+        XCTAssertEqual(lightProbe.count, 1)
+        XCTAssertEqual(otherProbe.count, 1)
+        host.rootView = view(dark: true)
+        try await waitUntil {
+            layout()
+            return reports.contains { $0.source == theme && $0.text == "needle theme" }
+                && find.result(for: request(dark: true))?.count == 3
+        }
+        XCTAssertEqual(darkProbe.count, 2)
+        XCTAssertEqual(otherProbe.count, 1)
+        XCTAssertEqual(try Data(contentsOf: path), Data(source.utf8))
+        XCTAssertFalse(file.isDirty)
+    }
+
     func testMarkdownOnlinePictureRedirectsAndLimits() async throws {
         let png = try solidPNG(width: 17, height: 9)
         let (target, endpoint, targetProbe) = try await serveImageResponse(
