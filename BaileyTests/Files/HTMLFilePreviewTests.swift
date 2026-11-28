@@ -902,6 +902,68 @@ final class HTMLFilePreviewTests: XCTestCase {
         print("MARKDOWN_PUBLIC_HTTPS png=\(png.poster.width)x\(png.poster.height) badge=\(badge.poster.width)x\(badge.poster.height)")
     }
 
+    func testStandaloneMarkdownImagesKeepIntrinsicHitFramesWhenAssetsChange() async throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let asset = root.appendingPathComponent("badge.svg")
+        func writeSVG(width: Int, height: Int) throws {
+            try Data("""
+                <svg xmlns="http://www.w3.org/2000/svg" width="\(width)" height="\(height)">
+                    <rect width="\(width)" height="\(height)" fill="red"/>
+                </svg>
+                """.utf8).write(to: asset)
+        }
+        try writeSVG(width: 120, height: 60)
+        let first = "<img src=\"badge.svg\" alt=\"HTML badge\">"
+        let second = "![Markdown badge](badge.svg)"
+        let source = first + "\n\n" + second
+        let document = try await MarkdownDocument.parse(source)
+        XCTAssertEqual(document.blocks.count, 2)
+        let ranges = [first, second].map { (source as NSString).range(of: $0) }
+        let resource = PreviewResource(path: root.appendingPathComponent("README.md").path,
+                                       directory: root.path, backend: LocalWorkspaceBackend.shared)
+        var hits: [MarkdownEmbeddedSourceHit] = []
+        func view(refresh: UInt) -> some View {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(document.blocks.indices, id: \.self) { index in
+                    MarkdownNativeBlockView(block: document.blocks[index].content,
+                                            resource: resource, assetRefresh: refresh)
+                }
+            }
+            .frame(width: 600, alignment: .leading)
+            .coordinateSpace(name: "bailey.markdown.content")
+            .coordinateSpace(name: "bailey.markdown.reader")
+            .onPreferenceChange(MarkdownEmbeddedSourceHitPreference.self) { hits = $0 }
+        }
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 600, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: view(refresh: 0))
+        host.sizingOptions = []
+        window.contentView = host
+        window.orderFront(nil)
+        for (refresh, width, height) in [(0, 120, 60), (1, 50, 50)] {
+            if refresh > 0 {
+                try writeSVG(width: width, height: height)
+                host.rootView = view(refresh: UInt(refresh))
+            }
+            try await waitUntil {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                return ranges.allSatisfy { range in
+                    hits.contains { $0.source == range && abs($0.viewportFrame.height - CGFloat(height)) < 1 }
+                }
+            }
+            for range in ranges {
+                let hit = try XCTUnwrap(hits.first { $0.source == range })
+                XCTAssertEqual(hit.viewportFrame.width, CGFloat(width), accuracy: 1,
+                               "The source hit area must equal the real image, not the whole paragraph")
+                XCTAssertEqual(hit.viewportFrame.height, CGFloat(height), accuracy: 1)
+            }
+        }
+    }
+
     func testRichParagraphWrapsSmallImagesAndFormulaWithoutRemountingRequests() async throws {
         let root = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

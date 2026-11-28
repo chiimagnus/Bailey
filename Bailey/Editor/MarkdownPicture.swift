@@ -223,7 +223,6 @@ struct MarkdownNativeImage: View {
                 .resizable()
                 .aspectRatio(targetW / targetH, contentMode: .fit)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
