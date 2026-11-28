@@ -2209,6 +2209,7 @@ final class DiffCodePaneView: NSView {
         if foldOverlay.labelFont != labelFont {
             foldOverlay.labelFont = labelFont
         }
+        if textView.findOwner?.isPresented == true { textView.refreshFindMarks() }
         let oldRowHeight = rowHeight
         rowHeight = paragraphStyle.maximumLineHeight
         if mode == .edit {

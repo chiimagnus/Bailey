@@ -239,19 +239,230 @@ final class TextFindTests: XCTestCase {
     }
 
     private func renderedMatch(_ range: NSRange, editor: NativeCodeTextView) throws -> Data {
-        let layout = editor.nativeLayoutManager
-        let manager = editor.nativeContentManager
-        let textRange = try XCTUnwrap(NSTextRange(range, in: manager))
-        var frame: NSRect = .null
-        layout.enumerateTextSegments(in: textRange, type: .standard, options: .rangeNotRequired) { _, rect, _, _ in
-            frame = frame.union(rect.offsetBy(dx: editor.textContainerOrigin.x, dy: editor.textContainerOrigin.y))
-            return true
+        try XCTUnwrap(Self.renderedMatchBitmap(range, editor: editor).tiffRepresentation)
+    }
+
+    private static func renderedMatchBitmap(_ range: NSRange, editor: NativeCodeTextView) throws -> NSBitmapImageRep {
+        try FindGlyphPixels.bitmap(for: range, in: editor, on: XCTUnwrap(editor.enclosingScrollView))
+    }
+
+    func testFindFillsAreYellowAndOrangeAndPreserveNativeSelection() async throws {
+        let source = "needle, then needle; keep selection\n"
+        let text = source as NSString
+        let first = text.range(of: "needle")
+        let second = text.range(of: "needle", options: .backwards)
+        let selection = text.range(of: "keep selection")
+        let caret = NSRange(location: text.length, length: 0)
+        let savedThemes = (Theme.terminal(dark: false).name, Theme.terminal(dark: true).name)
+        Theme.reloadSelection(light: Theme.defaultLightThemeName, dark: Theme.defaultDarkThemeName)
+        defer { Theme.reloadSelection(light: savedThemes.0, dark: savedThemes.1) }
+        try await withEditor(source) { editor, find in
+            let window = try XCTUnwrap(editor.window)
+            editor.highlightSelectedLine = false
+            for appearance: NSAppearance.Name in [
+                .aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua
+            ] {
+                window.appearance = try XCTUnwrap(NSAppearance(named: appearance))
+                @MainActor func capture(_ range: NSRange) throws -> FindGlyphPixels {
+                    editor.layoutSubtreeIfNeeded()
+                    window.displayIfNeeded()
+                    return try FindGlyphPixels(TextFindTests.renderedMatchBitmap(range, editor: editor))
+                }
+                editor.textSelection = caret
+                let beforeFirst = try capture(first)
+                let beforeSecond = try capture(second)
+                editor.textSelection = selection
+                let beforeSelection = try capture(selection)
+                editor.textSelection = first
+                let beforeOverlap = try capture(first)
+                editor.textSelection = caret
+                find.query = "needle"
+                try await settle { find.total == 2 }
+                XCTAssertEqual(find.current, 0, appearance.rawValue)
+                XCTAssertEqual(editor.textSelection, first, "Find still selects a real result for editing and copy")
+
+                let scroll = try XCTUnwrap(editor.enclosingScrollView)
+                let bounds = scroll.bounds
+                let rect = CGRect(x: bounds.minX, y: scroll.isFlipped ? bounds.minY : bounds.maxY - 68,
+                                  width: min(520, bounds.width), height: 68)
+                for overlapping in [true, false] {
+                    editor.textSelection = overlapping ? first : caret
+                    window.displayIfNeeded()
+                    if appearance == .aqua || appearance == .darkAqua {
+                        let bitmap = try XCTUnwrap(scroll.bitmapImageRepForCachingDisplay(in: rect))
+                        scroll.cacheDisplay(in: rect, to: bitmap)
+                        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                        let attachment = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+                        let theme = appearance == .aqua ? "light" : "dark"
+                        attachment.name = "Find-fills-\(theme)" + (overlapping ? "-selection" : "")
+                        attachment.lifetime = .keepAlways
+                        add(attachment)
+                    }
+                    if overlapping {
+                        let selectedHit = try capture(first)
+                        XCTAssertGreaterThan(try selectedHit.changedInterior(comparedTo: beforeOverlap), 0.12,
+                                             "The colored current match remains visible above the real selection")
+                        XCTAssertGreaterThan(selectedHit.interiorContrast, 4.5)
+                        print("FIND_FILL_OVERLAP \(appearance.rawValue) selected=\(selectedHit.backgroundRGB) contrast=\(selectedHit.interiorContrast); "
+                            + "native=\(beforeOverlap.backgroundRGB) nativeContrast=\(beforeOverlap.interiorContrast) "
+                            + "appearance=\(editor.effectiveAppearance.name.rawValue) key=\(window.isKeyWindow)")
+                    }
+                }
+                let active = try capture(first)
+                let other = try capture(second)
+                let current = active.backgroundRGB, ordinary = other.backgroundRGB
+                print("FIND_FILLS \(appearance.rawValue) current=\(current) ordinary=\(ordinary) "
+                    + "contrast=\(active.interiorContrast)/\(other.interiorContrast)")
+                XCTAssertGreaterThan(try active.changedInterior(comparedTo: beforeFirst), 0.28)
+                XCTAssertGreaterThan(try other.changedInterior(comparedTo: beforeSecond), 0.28)
+                XCTAssertGreaterThan(current[0] - current[1], ordinary[0] - ordinary[1] + 12,
+                                     "The current continuous fill must look clearly more orange")
+                XCTAssertGreaterThan(ordinary[1] - ordinary[2], 16, "Other occurrences retain a real yellow fill")
+                XCTAssertGreaterThan(active.interiorContrast, 4.5)
+                XCTAssertGreaterThan(other.interiorContrast, 4.5)
+                editor.textSelection = first
+                let overlap = try capture(first)
+                XCTAssertGreaterThan(zip(overlap.backgroundRGB, current).map { abs($0.0 - $0.1) }.max() ?? 0, 9,
+                                     "A match with selection must be visibly different from the same match without selection")
+                editor.textSelection = selection
+                XCTAssertEqual(try capture(selection).changedInterior(comparedTo: beforeSelection), 0)
+                XCTAssertEqual(editor.textSelection, selection)
+                find.query = ""
+                XCTAssertEqual(try capture(first).changedInterior(comparedTo: beforeFirst), 0)
+                XCTAssertEqual(try capture(second).changedInterior(comparedTo: beforeSecond), 0)
+                XCTAssertEqual(editor.string, source)
+            }
+            find.dismiss()
         }
-        let box = frame.intersection(editor.visibleRect)
-        XCTAssertFalse(box.isEmpty, "The test match must be rendered in the actual viewport")
-        let bitmap = try XCTUnwrap(editor.bitmapImageRepForCachingDisplay(in: box))
-        editor.cacheDisplay(in: box, to: bitmap)
-        return try XCTUnwrap(bitmap.tiffRepresentation)
+    }
+
+    func testFindFillContrastAcrossBundledThemes() throws {
+        func contrast(_ first: NSColor, _ second: NSColor) throws -> CGFloat {
+            func light(_ color: NSColor) throws -> CGFloat {
+                let rgb = try XCTUnwrap(color.usingColorSpace(.sRGB))
+                return FindGlyphPixels.luminance([rgb.redComponent, rgb.greenComponent, rgb.blueComponent])
+            }
+            let a = try light(first)
+            let b = try light(second)
+            return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+        }
+        let themes = Theme.commonDarkThemes + Theme.commonLightThemes
+        XCTAssertEqual(themes.count, 60)
+        var minimum = CGFloat.infinity
+        for theme in themes {
+            let canvas = theme.backgroundNSColor
+            let text = theme.foregroundNSColor
+            let original = try contrast(canvas, text)
+            for overText in [false, true] {
+                for increased in [false, true] {
+                    let style = FindMatchStyle(background: canvas, foreground: text, increasedContrast: increased,
+                                               overText: overText)
+                    for tint in [style.ordinary, style.current] {
+                        let hue = tint.withAlphaComponent(1)
+                        let background = overText ? canvas.blended(withFraction: tint.alphaComponent, of: hue) ?? canvas : tint
+                        let ink = overText ? text.blended(withFraction: tint.alphaComponent, of: hue) ?? text : text
+                        let measured = try contrast(background, ink)
+                        minimum = min(measured, minimum)
+                        let standard: CGFloat = overText ? 6 : 4.5
+                        XCTAssertGreaterThanOrEqual(measured, min(standard + (increased ? 1 : 0), original * 0.9) - 0.01,
+                                                    "\(theme.name), overText: \(overText), increased: \(increased)")
+                        XCTAssertGreaterThan(tint.alphaComponent, 0)
+                    }
+                }
+            }
+        }
+        print("FIND_FILL_CONTRAST 60 themes min=\(minimum)")
+    }
+
+
+    func testAdjacentAndZeroWidthFindFillsFollowOnlyTheCurrentMatch() async throws {
+        let source = "aaaa\nxZ xZ\n"
+        let value = source as NSString
+        try await withEditor(source) { editor, find in
+            let window = try XCTUnwrap(editor.window)
+            window.appearance = try XCTUnwrap(NSAppearance(named: .aqua))
+            editor.highlightSelectedLine = false
+            let parking = NSRange(location: value.length, length: 0)
+            let letters = (0..<4).map { NSRange(location: $0, length: 1) }
+            @MainActor func samples(at step: Int) throws -> [Double] {
+                let prior = editor.textSelection
+                editor.textSelection = parking
+                defer { editor.textSelection = prior }
+                window.displayIfNeeded()
+                if step == 0 {
+                    let scroll = try XCTUnwrap(editor.enclosingScrollView)
+                    let rect = CGRect(x: 0, y: scroll.isFlipped ? 0 : scroll.bounds.height - 65, width: 170, height: 65)
+                    let bitmap = try FindGlyphPixels.bitmap(rect, on: scroll)
+                    let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])),
+                                                   uniformTypeIdentifier: "public.png")
+                    attachment.name = "Find-fills-adjacent-current"
+                    attachment.lifetime = .keepAlways
+                    add(attachment)
+                }
+                return try letters.map { range in
+                    let glyph = try FindGlyphPixels(Self.renderedMatchBitmap(range, editor: editor))
+                    let orange = (0..<glyph.height).reduce(0) { count, y in
+                        count + (0..<glyph.width).count { x in
+                            let rgb = glyph.rgb(x: x, y: y)
+                            return rgb[0] - rgb[1] > 34 && rgb[0] - rgb[2] > 42
+                        }
+                    }
+                    return Double(orange) / Double(glyph.width * glyph.height)
+                }
+            }
+            editor.textSelection = parking
+            find.query = "a"
+            try await settle { find.total == 4 }
+            @MainActor func assertCurrent(_ expected: Int, line: UInt = #line) throws {
+                XCTAssertEqual(find.current, expected, line: line)
+                let fills = try samples(at: expected)
+                print("FIND_ADJACENT current=\(expected) orangePixels=\(fills)")
+                for (index, fill) in fills.enumerated() {
+                    if index == expected {
+                        XCTAssertGreaterThan(fill, 0.25, line: line)
+                    } else {
+                        XCTAssertLessThan(fill, 0.08, line: line)
+                    }
+                }
+            }
+            try assertCurrent(0)
+            find.navigate(forward: true)
+            try assertCurrent(1)
+            find.navigate(forward: false)
+            try assertCurrent(0)
+            find.navigate(forward: false)
+            try assertCurrent(3)
+
+            find.query = ""
+            editor.textSelection = parking
+            let zeroes = [value.range(of: "Z").location, value.range(of: "Z", options: .backwards).location]
+                .map { NSRange(location: $0, length: 0) }
+            let scroll = try XCTUnwrap(editor.enclosingScrollView)
+            @MainActor func insertionPixels(_ range: NSRange) throws -> FindGlyphPixels {
+                let prior = editor.textSelection
+                editor.textSelection = parking
+                defer { editor.textSelection = prior }
+                window.displayIfNeeded()
+                let onscreen = editor.firstRect(forCharacterRange: range, actualRange: nil)
+                let caret = scroll.convert(window.convertFromScreen(onscreen), from: nil)
+                let area = CGRect(x: caret.midX - 2, y: caret.minY, width: 4, height: caret.height)
+                return try FindGlyphPixels(FindGlyphPixels.bitmap(area, on: scroll))
+            }
+            let clear = try zeroes.map { try insertionPixels($0) }
+            find.options.regex = true
+            find.query = "(?=Z)"
+            try await settle { find.total == 2 }
+            XCTAssertEqual(find.currentMatch, zeroes[0])
+            XCTAssertGreaterThan(try insertionPixels(zeroes[0]).changedInterior(comparedTo: clear[0]), 0.5)
+            XCTAssertEqual(try insertionPixels(zeroes[1]).changedInterior(comparedTo: clear[1]), 0)
+            find.navigate(forward: true)
+            XCTAssertEqual(find.currentMatch, zeroes[1])
+            XCTAssertEqual(try insertionPixels(zeroes[0]).changedInterior(comparedTo: clear[0]), 0)
+            XCTAssertGreaterThan(try insertionPixels(zeroes[1]).changedInterior(comparedTo: clear[1]), 0.5)
+            find.dismiss()
+            XCTAssertEqual(try insertionPixels(zeroes[1]).changedInterior(comparedTo: clear[1]), 0)
+            XCTAssertEqual(editor.string, source)
+        }
     }
 
     func testDenseLongLineFindPaintsWithoutReflowOrExhaustingTheViewport() async throws {
@@ -400,5 +611,116 @@ final class TextFindTests: XCTestCase {
             XCTAssertNil(find.total)
             XCTAssertNil(editor.findOwner)
         }
+    }
+}
+
+@MainActor
+struct FindGlyphPixels {
+    let width: Int
+    let height: Int
+    private let rowBytes: Int
+    private let bytes: [UInt8]
+
+    init(_ bitmap: NSBitmapImageRep) throws {
+        let image = try XCTUnwrap(bitmap.cgImage)
+        width = image.width
+        height = image.height
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: 0, space: colorSpace,
+            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let buffer = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        rowBytes = context.bytesPerRow
+        bytes = Array(UnsafeBufferPointer(start: buffer, count: rowBytes * height))
+    }
+
+    func rgb(x: Int, y: Int) -> [Int] {
+        let offset = y * rowBytes + x * 4
+        return (0..<3).map { Int(bytes[offset + $0]) }
+    }
+
+    static func bitmap(for range: NSRange, in editor: NativeCodeTextView, on surface: NSView) throws -> NSBitmapImageRep {
+        let layout = editor.nativeLayoutManager
+        let manager = editor.nativeContentManager
+        let textRange = try XCTUnwrap(NSTextRange(range, in: manager))
+        var frame: NSRect = .null
+        layout.enumerateTextSegments(in: textRange, type: .standard, options: .rangeNotRequired) { _, rect, _, _ in
+            frame = frame.union(rect.offsetBy(dx: editor.textContainerOrigin.x, dy: editor.textContainerOrigin.y))
+            return true
+        }
+        return try bitmap(surface.convert(frame.intersection(editor.visibleRect), from: editor), on: surface)
+    }
+
+    static func bitmap(_ box: NSRect, on surface: NSView) throws -> NSBitmapImageRep {
+        XCTAssertFalse(box.isEmpty, "The test match must be rendered in the actual viewport")
+        let bitmap = try XCTUnwrap(surface.bitmapImageRepForCachingDisplay(in: box))
+        surface.cacheDisplay(in: box, to: bitmap)
+        return bitmap
+    }
+
+    private var interiorX: Range<Int> { (width / 8)..<(width * 7 / 8) }
+    private var interiorY: Range<Int> { (height / 3)..<(height * 2 / 3) }
+
+    func contrast(in pixels: CGRect) throws -> CGFloat {
+        let box = pixels.insetBy(dx: 2, dy: 2).integral.intersection(CGRect(x: 0, y: 0, width: width, height: height))
+        XCTAssertGreaterThan(box.width, 7)
+        XCTAssertGreaterThan(box.height, 7)
+        guard !box.isNull, !box.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+        var histogram: [[Int]: Int] = [:]
+        for y in Int(box.minY)..<Int(box.maxY) {
+            for x in Int(box.minX)..<Int(box.maxX) { histogram[rgb(x: x, y: y), default: 0] += 1 }
+        }
+        let background = try XCTUnwrap(histogram.max(by: { $0.value < $1.value })?.key)
+        let paper = Self.luminance(background.map { CGFloat($0) / 255 })
+        let samples = histogram.map { (rgb, count) in
+            let ink = Self.luminance(rgb.map { CGFloat($0) / 255 })
+            return (ratio: (max(ink, paper) + 0.05) / (min(ink, paper) + 0.05), count: count)
+        }.sorted { $0.ratio > $1.ratio }
+        var count = 0
+        for sample in samples {
+            count += sample.count
+            if count >= Int(box.width * box.height) / 10 { return sample.ratio }
+        }
+        throw CocoaError(.fileReadCorruptFile)
+    }
+
+    func changedInterior(comparedTo reference: Self, minimumChannelDifference: Int = 32) throws -> CGFloat {
+        try checkDimensions(reference)
+        let count = interiorY.reduce(0) { sum, y in
+            sum + interiorX.count { x in
+                zip(rgb(x: x, y: y), reference.rgb(x: x, y: y)).contains {
+                    abs($0.0 - $0.1) >= minimumChannelDifference
+                }
+            }
+        }
+        return CGFloat(count) / CGFloat(interiorX.count * interiorY.count)
+    }
+
+    var backgroundRGB: [Int] {
+        var histogram: [[Int]: Int] = [:]
+        for y in interiorY {
+            for x in interiorX { histogram[rgb(x: x, y: y), default: 0] += 1 }
+        }
+        return histogram.max(by: { $0.value < $1.value })?.key ?? [0, 0, 0]
+    }
+
+    var interiorContrast: CGFloat {
+        let levels = interiorY.flatMap { y in
+            interiorX.map { x in Self.luminance(rgb(x: x, y: y).map { CGFloat($0) / 255 }) }
+        }.sorted()
+        return (levels[levels.count * 9 / 10] + 0.05) / (levels[levels.count / 10] + 0.05)
+    }
+
+    static func luminance(_ rgb: [CGFloat]) -> CGFloat {
+        func linear(_ value: CGFloat) -> CGFloat {
+            value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2])
+    }
+
+    private func checkDimensions(_ reference: Self) throws {
+        _ = try XCTUnwrap(width == reference.width && height == reference.height && height > 6 ? true : nil,
+                         "The actual glyph frame must be unchanged by search: \(width)x\(height) vs. \(reference.width)x\(reference.height)")
     }
 }

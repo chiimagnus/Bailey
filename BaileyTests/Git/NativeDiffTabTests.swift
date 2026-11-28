@@ -729,6 +729,179 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), Data(changed.utf8))
     }
 
+    func testFindFillsKeepStagedWordTintsAndFollowTheFocusedDiffColumn() async throws {
+        let directory = try repository()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("find-fills.swift")
+        let old = "let method = stablePrefix(redneedle1, redneedle2, commonSuffix)\n"
+        let new = "let method = stablePrefix(greenneedle1, greenneedle2, greenneedle3, commonSuffix)\n"
+        try Data(old.utf8).write(to: path)
+        for command in [["add", path.lastPathComponent], ["commit", "-qm", "baseline"]] {
+            XCTAssertEqual(GitCommandExecution.run(command, in: directory.path).status, 0)
+        }
+        try Data(new.utf8).write(to: path)
+        XCTAssertEqual(GitCommandExecution.run(["add", path.lastPathComponent], in: directory.path).status, 0)
+        let application = WorkspaceApplication()
+        let manager = application.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([directory])
+        manager.openDiff(repoRoot: directory.path, path: path.lastPathComponent, staged: true,
+                         untracked: false, origPath: nil)
+        guard case .diff(let diff)? = manager.selectedProject?.focusedContent else {
+            return XCTFail("Expected a real staged Diff")
+        }
+        try await wait({ diff.canPresentNativeContent }, timeout: 15)
+        let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 1400, height: 360),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let surface = DiffNativeSurface(diff: diff)
+        diff.nativeSurface = surface
+        window.contentView = surface
+        window.orderFront(nil)
+        let find = diff.textFind
+        let savedThemes = (Theme.terminal(dark: false).name, Theme.terminal(dark: true).name)
+        Theme.reloadSelection(light: Theme.defaultLightThemeName, dark: Theme.defaultDarkThemeName)
+        defer { Theme.reloadSelection(light: savedThemes.0, dark: savedThemes.1) }
+
+        @MainActor func visiblePanes() -> [DiffCodePaneView] {
+            surface.render()
+            surface.layoutSubtreeIfNeeded()
+            return surface.subviews.compactMap { $0 as? DiffCodePaneView }
+                .filter { !$0.isHidden }.sorted { $0.frame.minX < $1.frame.minX }
+        }
+        @MainActor func parkCaret(_ pane: DiffCodePaneView) {
+            pane.textView.textSelection = NSRange(location: pane.textView.string.utf16.count, length: 0)
+        }
+        @MainActor func capture(_ pane: DiffCodePaneView, word: String, part: String = "needle") throws -> FindGlyphPixels {
+            let source = pane.textView.string as NSString
+            let token = source.range(of: word)
+            XCTAssertNotEqual(token.location, NSNotFound)
+            let range = source.range(of: part, range: token)
+            XCTAssertNotEqual(range.location, NSNotFound)
+            pane.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            return try FindGlyphPixels(FindGlyphPixels.bitmap(for: range, in: pane.textView, on: pane))
+        }
+        @MainActor func attach(_ view: NSView, name: String, width: CGFloat = 640) throws {
+            let bounds = view.bounds
+            let box = CGRect(x: bounds.minX, y: view.isFlipped ? bounds.minY : bounds.maxY - 82,
+                             width: min(width, bounds.width), height: 82)
+            let image = try FindGlyphPixels.bitmap(box, on: view)
+            let attachment = XCTAttachment(data: try XCTUnwrap(image.representation(using: .png, properties: [:])),
+                                           uniformTypeIdentifier: "public.png")
+            attachment.name = "Find-fills-diff-" + name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        @MainActor func tintCount(_ expected: NSColor, in sample: FindGlyphPixels) throws -> Int {
+            let color = try XCTUnwrap(expected.usingColorSpace(.sRGB))
+            let expected = [color.redComponent, color.greenComponent, color.blueComponent].map { Int($0 * 255) }
+            return ((sample.height / 3)..<(sample.height * 2 / 3)).reduce(0) { count, y in
+                count + (0..<sample.width).count { x in
+                    zip(sample.rgb(x: x, y: y), expected).allSatisfy { abs($0.0 - $0.1) < 12 }
+                }
+            }
+        }
+
+        let originalAppearance = NSApp.appearance
+        defer { NSApp.appearance = originalAppearance }
+        for dark in [false, true] {
+            let appearance = try XCTUnwrap(NSAppearance(named: dark ? .darkAqua : .aqua))
+            NSApp.appearance = appearance
+            window.appearance = appearance
+            diff.refreshNativeAppearance()
+            diff.setDiffStyle(.unified)
+            let unifiedPanes = visiblePanes()
+            XCTAssertEqual(unifiedPanes.count, 1)
+            let unified = try XCTUnwrap(unifiedPanes.first)
+            parkCaret(unified)
+            let red = try capture(unified, word: "redneedle2")
+            let green = try capture(unified, word: "greenneedle1")
+            let colors = DiffColorScheme.current(dark: dark)
+            let redOutside = try capture(unified, word: "redneedle2", part: "red")
+            let greenOutside = try capture(unified, word: "greenneedle1", part: "green")
+            XCTAssertGreaterThan(try tintCount(colors.removedEmphasis, in: redOutside), 12)
+            XCTAssertGreaterThan(try tintCount(colors.addedEmphasis, in: greenOutside), 12)
+            let appearanceName = dark ? "dark" : "light"
+            try attach(unified, name: "unified-\(appearanceName)-clear")
+            surface.presentFind()
+            find.query = "needle"
+            try await wait { find.total == 5 && find.current == 0 }
+            // Inspect the actual transparent native text surface above the red/green underlay.
+            parkCaret(unified)
+            let redMarked = try capture(unified, word: "redneedle2")
+            let greenMarked = try capture(unified, word: "greenneedle1")
+            let current = try capture(unified, word: "redneedle1").backgroundRGB
+            let ordinary = redMarked.backgroundRGB
+            XCTAssertGreaterThan(current[0] - current[1], ordinary[0] - ordinary[1] + 12)
+            XCTAssertGreaterThan(try redMarked.changedInterior(comparedTo: red, minimumChannelDifference: 18), 0.25)
+            XCTAssertGreaterThan(try greenMarked.changedInterior(comparedTo: green, minimumChannelDifference: 18), 0.25)
+            XCTAssertGreaterThan(redMarked.interiorContrast, 4.5)
+            XCTAssertGreaterThan(greenMarked.interiorContrast, 4.5)
+            XCTAssertLessThan(zip(ordinary, greenMarked.backgroundRGB).map { abs($0.0 - $0.1) }.max() ?? 0, 6,
+                              "The same match should read as yellow on both sides of the diff")
+            XCTAssertEqual(try capture(unified, word: "redneedle2", part: "red")
+                .changedInterior(comparedTo: redOutside, minimumChannelDifference: 6), 0,
+                           "Find must leave the removed word tint outside the exact match")
+            XCTAssertEqual(try capture(unified, word: "greenneedle1", part: "green")
+                .changedInterior(comparedTo: greenOutside, minimumChannelDifference: 6), 0,
+                           "Find must leave the added word tint outside the exact match")
+            try attach(unified, name: "unified-\(appearanceName)")
+            print("FIND_STAGED_DIFF dark=\(dark) removed=\(red.backgroundRGB) → \(ordinary) "
+                + "added=\(green.backgroundRGB) → \(greenMarked.backgroundRGB) "
+                + "contrast=\(redMarked.interiorContrast)/\(greenMarked.interiorContrast), "
+                + "unmarked=\(red.interiorContrast)/\(green.interiorContrast)")
+            find.dismiss()
+
+            diff.setDiffStyle(.split)
+            let split = visiblePanes()
+            XCTAssertEqual(split.count, 2)
+            let left = try XCTUnwrap(split.first)
+            let right = try XCTUnwrap(split.last)
+            XCTAssertTrue(left !== right)
+            parkCaret(left)
+            parkCaret(right)
+            let leftBefore = try capture(left, word: "redneedle1")
+            let rightBefore = try capture(right, word: "greenneedle1")
+            XCTAssertTrue(window.makeFirstResponder(left.textView))
+            surface.presentFind()
+            try await wait { find.target === left.textView && find.total == 2 && find.current == 0 }
+            find.navigate(forward: false)
+            XCTAssertEqual(find.current, 1)
+            find.navigate(forward: true)
+            XCTAssertEqual(find.current, 0)
+            parkCaret(left)
+            XCTAssertGreaterThan(try capture(left, word: "redneedle1")
+                .changedInterior(comparedTo: leftBefore, minimumChannelDifference: 18), 0.25)
+            XCTAssertEqual(try capture(right, word: "greenneedle1")
+                .changedInterior(comparedTo: rightBefore, minimumChannelDifference: 8), 0)
+            XCTAssertTrue(window.makeFirstResponder(right.textView))
+            try await wait { find.target === right.textView && find.total == 3 && find.current == 0 }
+            XCTAssertNil(left.textView.findOwner)
+            XCTAssertEqual(try capture(left, word: "redneedle1")
+                .changedInterior(comparedTo: leftBefore, minimumChannelDifference: 8), 0)
+            // Switching focus does not change that pane's caret. Explicit navigation now stays local.
+            find.navigate(forward: true)
+            XCTAssertEqual(find.current, 0)
+            find.navigate(forward: false)
+            XCTAssertEqual(find.current, 2)
+            find.navigate(forward: true)
+            XCTAssertEqual(find.current, 0)
+            parkCaret(right)
+            XCTAssertGreaterThan(try capture(right, word: "greenneedle1")
+                .changedInterior(comparedTo: rightBefore, minimumChannelDifference: 18), 0.25)
+            try attach(surface, name: "split-\(appearanceName)", width: surface.bounds.width)
+            find.dismiss()
+            XCTAssertEqual(try capture(right, word: "greenneedle1")
+                .changedInterior(comparedTo: rightBefore, minimumChannelDifference: 8), 0)
+        }
+        XCTAssertEqual(try Data(contentsOf: path), Data(new.utf8))
+        let index = GitCommandExecution.run(["show", ":\(path.lastPathComponent)"], in: directory.path)
+        XCTAssertEqual(index.status, 0)
+        XCTAssertEqual(index.stdout, new)
+    }
+
     func testNativeDiffAccessibilityAllowsOnlyEditableTextChanges() {
         // AppKit API-level contract: XCUIApplication exercises the full user
         // interaction separately in GitHistoryUITests and WorkspaceGitUITests.

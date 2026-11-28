@@ -29,7 +29,12 @@ class NativeCodeTextView: NSTextView {
         return stops.count > 1 ? stops[1].location - stops[0].location : 28
     }()
     weak var findOwner: TextFind?
+    private var findMarks: NativeFindMarks?
     private let documentUndoManager: UndoManager
+
+    override var backgroundColor: NSColor {
+        didSet { findMarks?.needsDisplay = true }
+    }
     override var undoManager: UndoManager? { documentUndoManager }
     var text: String? {
         get { string }
@@ -230,11 +235,24 @@ class NativeCodeTextView: NSTextView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard window != nil else { return }
+        if findOwner?.isPresented == true { refreshFindMarks() }
         if isHiddenOrHasHiddenAncestor {
             suspendSyntaxHighlighting()
         } else {
             resumeSyntaxHighlighting()
         }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { findMarks?.needsDisplay = true }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let accepted = super.resignFirstResponder()
+        if accepted { findMarks?.needsDisplay = true }
+        return accepted
     }
 
     override func viewDidHide() {
@@ -668,75 +686,166 @@ class NativeCodeTextView: NSTextView {
         return super.firstRect(forCharacterRange: range, actualRange: actualRange)
     }
 
-    private func drawFindMatches(in dirty: NSRect) {
-        guard let findOwner, findOwner.isPresented, let layout = textLayoutManager,
-              let manager = textContentStorage,
-              let viewport = layout.textViewportLayoutController.viewportRange else { return }
+    func refreshFindMarks() {
+        needsDisplay = true
+        guard findOwner?.isPresented == true, (findOwner?.total ?? 0) > 0,
+              selectedRanges.contains(where: { $0.rangeValue.length > 0 }),
+              let scroll = enclosingScrollView, scroll.documentView === self else {
+            findMarks?.removeFromSuperview()
+            findMarks = nil
+            return
+        }
+        if findMarks?.superview !== scroll {
+            findMarks?.removeFromSuperview()
+            let overlay = NativeFindMarks(editor: self, clip: scroll.contentView)
+            scroll.addSubview(overlay, positioned: .above, relativeTo: scroll.contentView)
+            findMarks = overlay
+        }
+        findMarks?.needsDisplay = true
+    }
+
+    fileprivate func drawFindMatches(in dirty: NSRect, context: CGContext, selectedOnly: Bool) {
+        guard let findOwner, findOwner.isPresented, let current = findOwner.currentMatch,
+              let layout = textLayoutManager, let manager = textContentStorage else { return }
+        let selections = selectedRanges.map(\.rangeValue).filter { $0.length > 0 }.sorted { $0.location < $1.location }
+        if selectedOnly && selections.isEmpty { return }
         let origin = textContainerOrigin
-        let clip = dirty.intersection(visibleRect).offsetBy(dx: -origin.x, dy: -origin.y)
+        let viewport = layout.textViewportLayoutController.viewportRange
+        let visibleRect = dirty.intersection(self.visibleRect)
+        let clip = visibleRect.offsetBy(dx: -origin.x, dy: -origin.y)
         guard !clip.isEmpty else { return }
-        NSColor.systemYellow.withAlphaComponent(0.30).setFill()
-        func draw(_ range: NSRange) {
+
+        let normal = CGMutablePath()
+        let active = CGMutablePath()
+
+        func mark(_ range: NSRange, current: Bool) {
             guard let textRange = NSTextRange(range, in: manager) else { return }
             layout.enumerateTextSegments(in: textRange, type: .standard, options: .rangeNotRequired) { _, frame, _, _ in
                 let box = frame.offsetBy(dx: origin.x, dy: origin.y)
-                if box.intersects(dirty) { box.intersection(dirty).fill() }
+                if box.intersects(visibleRect) { (current ? active : normal).addRect(box) }
                 return true
             }
         }
-        func drawMatches(in visible: NSRange) {
+        func markMatches(in range: NSRange) {
+            var start = range.location
+            for selection in selections {
+                let overlap = NSIntersectionRange(selection, range)
+                guard overlap.length > 0 else { continue }
+                if selectedOnly {
+                    markWithin(overlap)
+                } else {
+                    if overlap.location > start {
+                        markWithin(NSRange(location: start, length: overlap.location - start))
+                    }
+                    start = max(start, NSMaxRange(overlap))
+                }
+            }
+            if !selectedOnly, start < NSMaxRange(range) {
+                markWithin(NSRange(location: start, length: NSMaxRange(range) - start))
+            }
+        }
+
+        func markWithin(_ visible: NSRange) {
             var pending: NSRange?
             for match in findOwner.visibleMatches(in: visible) {
                 let range = NSIntersectionRange(match, visible)
                 guard range.length > 0 else { continue }
-                if let previous = pending {
-                    if NSMaxRange(previous) == range.location {
-                        pending = NSUnionRange(previous, range)
-                        continue
+                if match == current {
+                    if let previous = pending {
+                        mark(previous, current: false)
+                        pending = nil
                     }
-                    draw(previous)
+                    mark(range, current: true)
+                } else if let previous = pending, NSMaxRange(previous) == range.location {
+                    pending = NSUnionRange(previous, range)
+                } else {
+                    if let previous = pending { mark(previous, current: false) }
+                    pending = range
                 }
-                pending = range
             }
-            if let pending { draw(pending) }
+            if let pending { mark(pending, current: false) }
         }
+
         // A TextKit viewport can include an entire truncated or wrapped
         // paragraph. Only its actual visible line fragments need decoration.
-        layout.enumerateTextLayoutFragments(in: viewport) { fragment in
-            let offset = manager.offset(from: manager.documentRange.location, to: fragment.rangeInElement.location)
-            for line in fragment.textLineFragments {
-                let frame = line.typographicBounds.offsetBy(dx: fragment.layoutFragmentFrame.minX,
-                                                           dy: fragment.layoutFragmentFrame.minY)
-                let visible = frame.intersection(clip)
-                guard !visible.isEmpty, line.characterRange.length > 0 else { continue }
-                let full = NSRange(location: offset + line.characterRange.location, length: line.characterRange.length)
-                // Native visual selection maps the clipped horizontal band to
-                // document ranges, including bidirectional glyph runs. Expand
-                // the band slightly to retain partially visible edge glyphs.
-                if full.length > 4_096, visible.width < frame.width {
-                    let padding = (font?.pointSize ?? 13) * 2
-                    let left = NSPoint(x: max(frame.minX, visible.minX - padding), y: frame.midY)
-                    let right = NSPoint(x: min(frame.maxX, visible.maxX + padding), y: frame.midY)
-                    let navigation = layout.textSelectionNavigation
-                    let bounds = frame.union(clip)
-                    let anchors = navigation.textSelections(interactingAt: left,
-                        inContainerAt: manager.documentRange.location, anchors: [],
-                        modifiers: [], selecting: false, bounds: bounds)
-                    let ranges = navigation.textSelections(interactingAt: right,
-                        inContainerAt: manager.documentRange.location, anchors: anchors,
-                        modifiers: [.extend, .visual, .multiple], selecting: true, bounds: bounds)
-                        .flatMap(\.textRanges)
-                        .map { NSIntersectionRange(NSRange($0, in: manager), full) }
-                        .filter { $0.length > 0 }
-                    if !ranges.isEmpty {
-                        for range in ranges { drawMatches(in: range) }
-                        continue
+        if let viewport {
+            layout.enumerateTextLayoutFragments(in: viewport) { fragment in
+                let offset = manager.offset(from: manager.documentRange.location, to: fragment.rangeInElement.location)
+                for line in fragment.textLineFragments {
+                    let frame = line.typographicBounds.offsetBy(dx: fragment.layoutFragmentFrame.minX,
+                                                               dy: fragment.layoutFragmentFrame.minY)
+                    let visible = frame.intersection(clip)
+                    guard !visible.isEmpty, line.characterRange.length > 0 else { continue }
+                    let full = NSRange(location: offset + line.characterRange.location, length: line.characterRange.length)
+                    // Native visual selection maps the clipped horizontal band to
+                    // document ranges, including bidirectional glyph runs. Expand
+                    // the band slightly to retain partially visible edge glyphs.
+                    if full.length > 4_096, visible.width < frame.width {
+                        let padding = (font?.pointSize ?? 13) * 2
+                        let left = NSPoint(x: max(frame.minX, visible.minX - padding), y: frame.midY)
+                        let right = NSPoint(x: min(frame.maxX, visible.maxX + padding), y: frame.midY)
+                        let navigation = layout.textSelectionNavigation
+                        let bounds = frame.union(clip)
+                        let anchors = navigation.textSelections(interactingAt: left,
+                            inContainerAt: manager.documentRange.location, anchors: [],
+                            modifiers: [], selecting: false, bounds: bounds)
+                        let ranges = navigation.textSelections(interactingAt: right,
+                            inContainerAt: manager.documentRange.location, anchors: anchors,
+                            modifiers: [.extend, .visual, .multiple], selecting: true, bounds: bounds)
+                            .flatMap(\.textRanges)
+                            .map { NSIntersectionRange(NSRange($0, in: manager), full) }
+                            .filter { $0.length > 0 }
+                        if !ranges.isEmpty {
+                            for range in ranges { markMatches(in: range) }
+                            continue
+                        }
                     }
+                    markMatches(in: full)
                 }
-                drawMatches(in: full)
+                return true
             }
-            return true
         }
+        if !selectedOnly, current.length == 0, let window {
+            // Zero-width regex hits have no glyph span; use the actual
+            // native insertion geometry without requesting offscreen layout.
+            let visibleOffsets = viewport.map { NSRange($0, in: manager) }
+            if visibleOffsets.map({ current.location >= $0.location && current.location <= NSMaxRange($0) })
+                ?? (manager.documentRange.isEmpty && current.location == 0) {
+                let caret = super.firstRect(forCharacterRange: current, actualRange: nil)
+                if caret.height > 0 {
+                    let local = convert(window.convertFromScreen(caret), from: nil)
+                    let box = CGRect(x: local.midX - 2, y: local.minY, width: 4, height: local.height)
+                    if box.intersects(visibleRect) { active.addRect(box) }
+                }
+            }
+        }
+        guard !normal.isEmpty || !active.isEmpty else { return }
+        let appearance = effectiveAppearance
+        let dark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        let increased = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            || appearance.name == .accessibilityHighContrastAqua
+            || appearance.name == .accessibilityHighContrastDarkAqua
+        var style: FindMatchStyle?
+        appearance.performAsCurrentDrawingAppearance {
+            if selectedOnly {
+                let focused = window?.isKeyWindow == true && window?.firstResponder === self
+                let background = focused ? selectedTextAttributes[.backgroundColor] as? NSColor ?? .selectedTextBackgroundColor
+                    : .unemphasizedSelectedTextBackgroundColor
+                let foreground = focused ? selectedTextAttributes[.foregroundColor] as? NSColor ?? .selectedTextColor
+                    : .unemphasizedSelectedTextColor
+                style = FindMatchStyle(background: background, foreground: foreground,
+                                       increasedContrast: increased, overText: true)
+            } else {
+                let theme = Theme.terminal(dark: dark)
+                style = FindMatchStyle(background: drawsBackground ? backgroundColor : theme.backgroundNSColor,
+                                       foreground: theme.foregroundNSColor, increasedContrast: increased, overText: false)
+            }
+        }
+        guard let style else { return }
+        context.saveGState()
+        context.clip(to: visibleRect)
+        style.draw(ordinary: normal, current: active, in: context)
+        context.restoreGState()
     }
 
     override func cancelOperation(_ sender: Any?) {
@@ -747,7 +856,11 @@ class NativeCodeTextView: NSTextView {
 
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
-        defer { drawFindMatches(in: rect) }
+        defer {
+            if let context = NSGraphicsContext.current?.cgContext {
+                drawFindMatches(in: rect, context: context, selectedOnly: false)
+            }
+        }
         guard highlightSelectedLine, selectedRange().length == 0,
               let manager = textContentStorage, let layout = textLayoutManager else { return }
         if manager.documentRange.isEmpty {
@@ -797,6 +910,7 @@ class NativeCodeTextView: NSTextView {
 
     override func layout() {
         super.layout()
+        defer { findMarks?.needsDisplay = true }
         if let height = overrideContentHeight, height > 0 {
             updatePinnedContentHeight()
             return
@@ -1069,6 +1183,67 @@ class NativeCodeTextView: NSTextView {
     /// changes, already measured by the shared incremental UTF-16 index.
     func storageCharactersDidChange(in previousRange: NSRange, replacement: String,
                                    nativeParagraphGeometryChanged: Bool) {}
+}
+
+/// TextKit 2 paints selection above the editor's background. Fill only
+/// selected intersections here so ordinary glyphs keep their native colors.
+private final class NativeFindMarks: NSView {
+    private weak var editor: NativeCodeTextView?
+    private weak var clip: NSClipView?
+
+    init(editor: NativeCodeTextView, clip: NSClipView) {
+        self.editor = editor
+        self.clip = clip
+        super.init(frame: clip.frame)
+        setAccessibilityElement(false)
+        clip.postsBoundsChangedNotifications = true
+        clip.postsFrameChangedNotifications = true
+        for event in [NSView.boundsDidChangeNotification, NSView.frameDidChangeNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(viewportChanged(_:)),
+                                                   name: event, object: clip)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    deinit { NotificationCenter.default.removeObserver(self) }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        let center = NotificationCenter.default
+        for event in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            if let window { center.removeObserver(self, name: event, object: window) }
+            if let newWindow {
+                center.addObserver(self, selector: #selector(windowFocusChanged(_:)), name: event, object: newWindow)
+            }
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    @objc private func windowFocusChanged(_ notification: Notification) { needsDisplay = true }
+
+    @objc private func viewportChanged(_ notification: Notification) {
+        guard let clip else { return }
+        if frame != clip.frame { frame = clip.frame }
+        needsDisplay = true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let editor, let context = NSGraphicsContext.current?.cgContext else { return }
+        let origin = convert(NSPoint.zero, from: editor)
+        context.saveGState()
+        context.translateBy(x: origin.x, y: origin.y)
+        editor.drawFindMatches(in: editor.convert(dirtyRect, from: self), context: context, selectedOnly: true)
+        context.restoreGState()
+    }
 }
 
 /// Cached natural line widths, updated only for the rows affected by an edit.

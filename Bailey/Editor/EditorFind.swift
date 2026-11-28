@@ -188,6 +188,7 @@ final class TextFind {
     private(set) var focusRequest = 0
     private(set) var total: Int?
     private(set) var current: Int?
+    var currentMatch: NSRange? { current.flatMap { ranges.range(at: $0) } }
     private(set) var invalidPattern = false
     @ObservationIgnored private(set) weak var target: NativeCodeTextView?
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -208,7 +209,7 @@ final class TextFind {
         if scope != nil { dismiss() }
         removeSelectionObserver()
         target?.findOwner = nil
-        target?.needsDisplay = true
+        target?.refreshFindMarks()
         scope = nil
         selectionCandidate = nil
         target = view
@@ -228,6 +229,7 @@ final class TextFind {
             MainActor.assumeIsolated {
                 guard let self, let view, self.target === view, self.isPresented, !self.selectingMatch else { return }
                 self.captureSelection()
+                view.refreshFindMarks()
             }
         }
         captureSelection()
@@ -238,7 +240,7 @@ final class TextFind {
         if scope != nil { dismiss() }
         removeSelectionObserver()
         target?.findOwner = nil
-        target?.needsDisplay = true
+        target?.refreshFindMarks()
         scope = nil
         selectionCandidate = nil
         target = nil
@@ -344,7 +346,7 @@ final class TextFind {
         current = nil
         invalidPattern = false
         ranges = TextFindMatchIndex()
-        target?.needsDisplay = true
+        target?.refreshFindMarks()
     }
 
     private func refresh(reveal: Bool) {
@@ -367,7 +369,6 @@ final class TextFind {
             if let range = result.range(at: index) {
                 select(range, index: index, reveal: reveal && target.selectedRange() == selection)
             }
-            target.needsDisplay = true
         }
     }
 
@@ -389,14 +390,14 @@ final class TextFind {
 
     private func select(_ range: NSRange, index: Int, reveal: Bool) {
         current = index
-        guard reveal, let target else { return }
+        guard let target else { return }
+        defer { target.refreshFindMarks() }
+        guard reveal else { return }
         lastRevealedRange = range
         selectingMatch = true
         target.textSelection = range
         selectingMatch = false
         target.scrollRangeToVisible(range)
-        target.showFindIndicator(for: range)
-        target.needsDisplay = true
     }
 
     func visibleMatches(in range: NSRange) -> TextFindMatchIndex.Iterator {
@@ -417,7 +418,7 @@ final class TextFind {
               let total, total > 0, !target.hasMarkedText() else { return }
         let text = target.string, query = query, options = options, replacement = replacement
         let scope = scope, preserveCase = preserveCase
-        let range = all ? nil : current.flatMap { ranges.range(at: $0) }
+        let range = all ? nil : currentMatch
         if !all, target.selectedRange() != range {
             navigate(forward: true)
             return
