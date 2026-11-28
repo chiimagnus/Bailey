@@ -2,14 +2,16 @@ import Foundation
 import Markdown
 
 /// Protect only the inline semantics missing from the locked CommonMark
-/// converter. The same source rewrite and final AST serve math and GFM links.
+/// converter. Math, footnotes and GFM links share one protection pass.
 nonisolated enum MarkdownProse {
     struct Protected {
         enum Token {
             case math(String, display: Bool)
             case link(String, runs: [(text: String, source: NSRange)])
+            case footnote(MarkdownFootnoteReference)
 
-            func inline(source: NSRange?) -> MarkdownInline {
+            func inline(source: NSRange?, projectFootnote: (MarkdownFootnoteReference) -> MarkdownInline)
+                -> MarkdownInline {
                 switch self {
                 case .math(let latex, let display):
                     return .math(latex, display: display, source: source)
@@ -19,6 +21,8 @@ nonisolated enum MarkdownProse {
                             NSRange(location: $0.location + run.source.location, length: run.source.length)
                         })
                     }, source: source)
+                case .footnote(let reference):
+                    return projectFootnote(reference)
                 }
             }
         }
@@ -28,9 +32,17 @@ nonisolated enum MarkdownProse {
         let tokens: [String: Token]
         let tokenPrefix: String
 
+        var footnoteReferences: [MarkdownFootnoteReference] {
+            tokens.values.compactMap {
+                if case .footnote(let reference) = $0 { return reference }
+                return nil
+            }
+        }
+
         func inlines(_ text: String,
                      projectText: (Substring) -> [MarkdownInline] = { [.text(String($0))] },
-                     tokenSource: (Range<String.Index>) -> NSRange? = { _ in nil })
+                     tokenSource: (Range<String.Index>) -> NSRange? = { _ in nil },
+                     projectFootnote: (MarkdownFootnoteReference) -> MarkdownInline)
             -> [MarkdownInline] {
             guard !tokens.isEmpty,
                   let first = text.range(of: tokenPrefix)
@@ -51,7 +63,8 @@ nonisolated enum MarkdownProse {
                 if cursor < open.lowerBound {
                     result.append(contentsOf: projectText(text[cursor..<open.lowerBound]))
                 }
-                result.append(value.inline(source: tokenSource(open.lowerBound..<end)))
+                result.append(value.inline(source: tokenSource(open.lowerBound..<end),
+                                           projectFootnote: projectFootnote))
                 cursor = end
                 searching = end
             }
@@ -64,9 +77,10 @@ nonisolated enum MarkdownProse {
 
     /// The first AST locates prose, excluding code, raw HTML and explicit
     /// links/images. Only documents requiring protection are parsed again.
-    static func protect(_ source: String, ast: Markdown.Document) -> Protected {
+    static func protect(_ source: String, ast: Markdown.Document,
+                        footnotes: [MarkdownFootnoteReference]) -> Protected {
         let hasMath = source.contains("$")
-        guard hasMath || MarkdownAutolink.mayContain(in: source)
+        guard hasMath || !footnotes.isEmpty || MarkdownAutolink.mayContain(in: source)
                 || source.contains("&") || source.contains("\\") else {
             return Protected(rewrite: MarkdownSourceRewrite(source), tokens: [:], tokenPrefix: "")
         }
@@ -167,6 +181,7 @@ nonisolated enum MarkdownProse {
             replacements.append(Replacement(range: range, token: token, value: value))
         }
 
+        var footnoteIndex = 0
         for entry in prose {
             let region = entry.range
             let raw = String(decoding: bytes[region], as: UTF8.self)
@@ -211,22 +226,33 @@ nonisolated enum MarkdownProse {
             links = links.compactMap { link in
                 let range = (region.lowerBound + link.range.lowerBound)..<(region.lowerBound + link.range.upperBound)
                 return intersectsExcluded(range) ? nil : (range, link.value)
-            }.sorted { $0.range.lowerBound < $1.range.lowerBound }
-            var linkIndex = 0
+            }
+            var candidates = links
+            while footnoteIndex < footnotes.count, footnotes[footnoteIndex].bytes.lowerBound < region.upperBound {
+                let reference = footnotes[footnoteIndex]
+                footnoteIndex += 1
+                guard reference.bytes.lowerBound >= region.lowerBound,
+                      reference.bytes.upperBound <= region.upperBound else { continue }
+                // A full footnote label may contain punctuation which cmark
+                // interprets as inline formatting. The reference owns that span.
+                candidates.append((reference.bytes, .footnote(reference)))
+            }
+            candidates.sort { $0.range.lowerBound < $1.range.lowerBound }
+            var candidateIndex = 0
             var index = region.lowerBound
             while index < region.upperBound {
-                while linkIndex < links.count, links[linkIndex].range.lowerBound < index { linkIndex += 1 }
-                if linkIndex < links.count, links[linkIndex].range.lowerBound == index {
-                    let link = links[linkIndex]
-                    append(link.range, link.value)
-                    index = link.range.upperBound
-                    linkIndex += 1
+                while candidateIndex < candidates.count, candidates[candidateIndex].range.lowerBound < index { candidateIndex += 1 }
+                if candidateIndex < candidates.count, candidates[candidateIndex].range.lowerBound == index {
+                    let candidate = candidates[candidateIndex]
+                    append(candidate.range, candidate.value)
+                    index = candidate.range.upperBound
+                    candidateIndex += 1
                     continue
                 }
                 if !hasMath {
-                    // Without a math candidate, jump directly to the next link.
-                    guard linkIndex < links.count else { break }
-                    index = links[linkIndex].range.lowerBound
+                    // Without a math candidate, jump directly to the next inline token.
+                    guard candidateIndex < candidates.count else { break }
+                    index = candidates[candidateIndex].range.lowerBound
                     continue
                 }
                 guard bytes[index] == 36, !excludedAt(index) else {

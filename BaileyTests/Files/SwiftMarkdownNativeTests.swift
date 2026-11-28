@@ -2127,6 +2127,42 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         XCTAssertTrue(visible.contains("Main content"))
     }
 
+    func testFootnoteProtectionDoesNotInventImagesOrConsumeMath() async throws {
+        let source = """
+            Bang![^note] and $x[^note]$, $y[^math-only]$, [^a$b$] and [^note](other.md).
+
+            [^note]: This is a note with **formatting**.
+            [^math-only]: This definition must remain hidden.
+            [^a$b$]: The dollar signs belong to the label.
+            """
+        let document = try await MarkdownDocument.parse(source)
+        guard case .paragraph(let inline) = document.blocks.first?.content else {
+            return XCTFail("Expected prose")
+        }
+        let references = inline.compactMap { node -> (MarkdownFootnoteLink, String)? in
+            guard case .footnote(let link, let range?) = node else { return nil }
+            return (link, (source as NSString).substring(with: range))
+        }
+        XCTAssertEqual(references.map(\.0), [
+            .citation(name: .init("note"), number: 1, occurrence: 1),
+            .citation(name: .init("a$b$"), number: 2, occurrence: 1)
+        ])
+        XCTAssertEqual(references.map(\.1), ["[^note]", "[^a$b$]"])
+        XCTAssertFalse(inline.contains { if case .image = $0 { return true }; return false })
+        let math = inline.compactMap { node -> (String, String)? in
+            guard case .math(let latex, _, let range?) = node else { return nil }
+            return (latex, (source as NSString).substring(with: range))
+        }
+        XCTAssertEqual(math.map(\.0), ["x[^note]", "y[^math-only]"])
+        XCTAssertEqual(math.map(\.1), ["$x[^note]$", "$y[^math-only]$"])
+        XCTAssertNil(document.anchorTarget("fn-math-only"))
+        XCTAssertNil(document.anchorTarget("fnref-note-2"))
+        XCTAssertTrue(inline.contains {
+            if case .link("other.md", _, _) = $0 { return true }
+            return false
+        })
+    }
+
     func testFootnotesUseSuperscriptReferencesAndSeparatedDefinitionArea() async throws {
         let source = "Read this[^note] and another reference[^note].\n\n[^note]: A **rich** note."
         let document = try await MarkdownDocument.parse(source)
