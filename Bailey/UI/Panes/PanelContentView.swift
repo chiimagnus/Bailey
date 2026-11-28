@@ -9,6 +9,7 @@ struct PanelContentView: View {
     var onFocused: () -> Void
     var onNewBrowserTab: (String?) -> Void
     var onNewFileTab: (String) -> Void
+    var presentationWindow: () -> NSWindow? = { nil }
     var resourceDirectory: String?
     var rendersOnlyPreview = false
     var onMarkdownLink: (FileTab, URL) async -> Bool = { _, _ in false }
@@ -36,6 +37,7 @@ struct PanelContentView: View {
             case .file(let file):
                 FileViewerView(
                     file: file, isFocused: isFocused, canFocus: canFocus, onFocused: onFocused,
+                    presentationWindow: presentationWindow,
                     resourceDirectory: resourceDirectory,
                     rendersOnlyPreview: rendersOnlyPreview,
                     onMarkdownLink: { url in await onMarkdownLink(file, url) },

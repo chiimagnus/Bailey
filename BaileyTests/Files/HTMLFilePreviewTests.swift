@@ -1611,9 +1611,9 @@ final class HTMLFilePreviewTests: XCTestCase {
             for item in [window, imageWindow, markdownWindow] { item.close() }
             for file in [page, image, markdown] { file.retireContent() }
         }
-        window.contentView = NSHostingView(rootView: FileViewerView(file: page, resourceDirectory: root.path))
-        imageWindow.contentView = NSHostingView(rootView: FileViewerView(file: image))
-        markdownWindow.contentView = NSHostingView(rootView: FileViewerView(file: markdown, resourceDirectory: root.path))
+        window.contentView = NSHostingView(rootView: FileViewerView(file: page, presentationWindow: { [weak window] in window }, resourceDirectory: root.path))
+        imageWindow.contentView = NSHostingView(rootView: FileViewerView(file: image, presentationWindow: { [weak imageWindow] in imageWindow }))
+        markdownWindow.contentView = NSHostingView(rootView: FileViewerView(file: markdown, presentationWindow: { [weak markdownWindow] in markdownWindow }, resourceDirectory: root.path))
         for item in [window, imageWindow, markdownWindow] { item.orderFront(nil) }
 
         func htmlWidth(_ view: WKWebView?) async -> Int? {
