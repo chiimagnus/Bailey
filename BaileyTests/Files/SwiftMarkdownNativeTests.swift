@@ -10,6 +10,47 @@ import XCTest
 
 @MainActor
 final class SwiftMarkdownNativeTests: XCTestCase {
+    func testGFMPipeTableKeepsLiteralCaretsAndEmptyCells() async throws {
+        for ending in ["\n", "\r\n", "\r"] {
+            for prefix in ["", "> ", "    "] {
+                let lines = [
+                    "| 中文 🧪 | B | C |", "| :--- | :---: | ---: |",
+                    "| one || three |", "| ^ | \" | end |",
+                    "| x | ^ | z |", "|^|^|^|", "| \\^ | `^` | ^^ |"
+                ]
+                let opening = prefix == "    " ? ["- intro", ""] : []
+                let source = (["\u{FEFF}---", "title: table", "---", ""] + opening
+                              + lines.map { prefix + $0 }).joined(separator: ending)
+                let document = try await MarkdownDocument.parse(source)
+                let content = try XCTUnwrap(document.blocks.first?.content)
+                let table: MarkdownNativeBlock
+                switch content {
+                case .quote(let children): table = try XCTUnwrap(children.first)
+                case .list(_, _, let items): table = try XCTUnwrap(items.first?.blocks.last)
+                default: table = content
+                }
+                guard case .table(let head, let rows, let alignments) = table else {
+                    return XCTFail("Expected GFM table: \(content)")
+                }
+                XCTAssertEqual(head.count, 3)
+                XCTAssertEqual(alignments, [.leading, .center, .trailing])
+                XCTAssertEqual(rows.count, 5)
+                XCTAssertTrue(rows.allSatisfy { $0.count == 3 })
+                XCTAssertTrue(rows[0][1].isEmpty)
+                let original = source as NSString
+                for row in [rows[1][0], rows[2][1]] + rows[3] {
+                    guard row.count == 1, case .text("^", let range?) = row.first else {
+                        XCTFail("A literal caret must be preserved, not a row-span marker: \(row)")
+                        continue
+                    }
+                    XCTAssertEqual(original.substring(with: range), "^")
+                    XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), "^")
+                }
+                XCTAssertEqual(rows[4].map { String(describing: $0).contains("^") }, [true, true, true])
+            }
+        }
+    }
+
     func testLinkNodesRetainOriginalMarkdownAndHTMLTokens() async throws {
         let source = "\u{FEFF}---\r\ntitle: 中文 🧪\r\n---\r\n\r\n前 [same](one.md) <a href=\"two.md\">same</a> [same][ref]\r\n\r\n[ref]: three.md"
         let document = try await MarkdownDocument.parse(source)

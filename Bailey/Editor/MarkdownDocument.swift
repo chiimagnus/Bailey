@@ -593,14 +593,21 @@ nonisolated struct MarkdownDocument: Sendable {
                          items: projectItems(list.children, projectChildren: projectChildren))
         }
         if let table = node as? Markdown.Table {
-            let head = table.head.children.compactMap { $0 as? Markdown.Table.Cell }
-                .map { projectInline($0.children, projectText: projectText,
-                                     projectCode: projectCode, markupRange: markupRange, originalSource: originalSource) }
+            func projectCell(_ cell: Markdown.Table.Cell) -> [MarkdownInline] {
+                // The locked Swift parser clears ^ in its non-GFM rowspan extension.
+                if cell.rowspan == 0, cell.childCount == 0,
+                   let source = markupRange(cell),
+                   originalSource.substring(with: source).trimmingCharacters(in: .whitespaces) == "^" {
+                    return [.text("^", source: originalSource.range(of: "^", options: [], range: source))]
+                }
+                return projectInline(cell.children, projectText: projectText,
+                                     projectCode: projectCode, markupRange: markupRange,
+                                     originalSource: originalSource)
+            }
+            let head = table.head.children.compactMap { $0 as? Markdown.Table.Cell }.map(projectCell)
             var rows: [[[MarkdownInline]]] = []
             for row in table.body.rows {
-                rows.append(row.children.compactMap { $0 as? Markdown.Table.Cell }
-                    .map { projectInline($0.children, projectText: projectText,
-                                     projectCode: projectCode, markupRange: markupRange, originalSource: originalSource) })
+                rows.append(row.children.compactMap { $0 as? Markdown.Table.Cell }.map(projectCell))
             }
             let alignments: [MarkdownColumnAlignment] = table.columnAlignments.map {
                 switch $0 {
