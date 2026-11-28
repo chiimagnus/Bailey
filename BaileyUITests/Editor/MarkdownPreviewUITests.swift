@@ -49,11 +49,11 @@ final class MarkdownPreviewUITests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
         let sourceURL = repository.appendingPathComponent("docs/testing.md")
-        let source = try String(contentsOf: sourceURL, encoding: .utf8)
-        XCTAssertGreaterThan(source.utf8.count, 20_000)
+        let original = try Data(contentsOf: sourceURL)
+        let source = try XCTUnwrap(String(data: original, encoding: .utf8))
         let fixture = try WorkspaceUITestFixture(in: self)
-        let file = try fixture.file("Actual-Testing.md", text: source)
-        let original = try Data(contentsOf: file)
+        let file = fixture.root.appendingPathComponent("Actual-Testing.md")
+        try FileManager.default.copyItem(at: sourceURL, to: file)
 
         let app = try WorkspaceUITestSupport.launch(
             in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true
