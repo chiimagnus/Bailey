@@ -163,16 +163,28 @@ nonisolated final class LocalWorkspaceBackend: WorkspaceBackend {
     }
 
     @concurrent func read(path: String, maxBytes: Int, confinedTo directory: String) async throws -> Data {
-        try Self.readSync(path: path, maxBytes: maxBytes, confinedTo: Self.canonicalPath(directory))
+        let (candidate, root) = try Self.confinedCandidate(path, in: directory)
+        return try Self.readSync(path: candidate, maxBytes: maxBytes, confinedTo: root)
     }
 
-    @concurrent func checkConfinedFile(_ path: String, in directory: String) async throws {
-        let root = try Self.canonicalPath(directory)
-        let resolved = try Self.canonicalPath(path)
-        guard LocalPathScope.contains(resolved, in: root),
-              Self.statSync(resolved)?.isRegular == true else {
+    @concurrent func confinedFilePath(_ path: String, in directory: String) async throws -> String {
+        let (candidate, root) = try Self.confinedCandidate(path, in: directory)
+        let resolved = try Self.readableFile(at: candidate).path
+        guard LocalPathScope.contains(resolved, in: root) else {
             throw CocoaError(.fileReadNoPermission)
         }
+        let prefix = root.hasSuffix("/") ? root : root + "/"
+        return (directory as NSString).appendingPathComponent(String(resolved.dropFirst(prefix.count)))
+    }
+
+    private static func confinedCandidate(_ path: String, in directory: String) throws
+        -> (candidate: String, root: String) {
+        let root = try canonicalPath(directory)
+        let candidate = try canonicalPath(path)
+        guard LocalPathScope.contains(candidate, in: root) else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        return (candidate, root)
     }
 
     private static func canonicalPath(_ path: String) throws -> String {

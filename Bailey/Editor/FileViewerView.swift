@@ -330,6 +330,7 @@ final class FileTab: nonisolated Identifiable {
     private var targetGeneration: UInt = 0 {
         didSet {
             htmlPreview?.invalidate()
+            cachedMarkdownResource = nil
             svgPreview = nil
             gifPlayback?.reset()
         }
@@ -362,6 +363,7 @@ final class FileTab: nonisolated Identifiable {
     private(set) var delimitedDraft: DelimitedDraft?
     var hasPendingDelimitedEdit: Bool { delimitedEditingGrid != nil || delimitedEditTask != nil || delimitedDraft != nil }
     private var textEditRevision: UInt = 0
+    @ObservationIgnored private var cachedMarkdownResource: (refresh: UInt, resource: PreviewResource)?
     @ObservationIgnored var markdownReadingOffset: Int?
     @ObservationIgnored var markdownReadingViewportY: CGFloat = 0
     var markdownScrollSyncEnabled = true
@@ -637,7 +639,17 @@ final class FileTab: nonisolated Identifiable {
         // Its own parent is the narrowest authorized scope for relative assets.
         let scope = directory.flatMap { LocalPathScope.contains(path, in: $0) ? $0 : nil }
             ?? (path as NSString).deletingLastPathComponent
-        return PreviewResource(path: path, directory: readOnlyReason == nil ? scope : nil, backend: backend)
+        let authorized = readOnlyReason == nil ? scope : nil
+        if previewKind == .markdown,
+           let cached = cachedMarkdownResource, cached.refresh == previewAssetRevision,
+           cached.resource.path == path, cached.resource.directory == authorized {
+            return cached.resource
+        }
+        let resource = PreviewResource(path: path, directory: authorized, backend: backend)
+        if previewKind == .markdown {
+            cachedMarkdownResource = (previewAssetRevision, resource)
+        }
+        return resource
     }
 
     func showSVGPreview(request: String) async {

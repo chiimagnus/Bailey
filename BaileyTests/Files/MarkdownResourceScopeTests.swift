@@ -635,6 +635,73 @@ final class MarkdownResourceScopeTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: document), original)
     }
 
+    func testMarkdownRootReferencesUseTheNearestRepositoryAndKeepTheOriginalScope() async throws {
+        let workspace = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let repository = workspace.appending(path: "nested repo")
+        let docs = repository.appending(path: "docs")
+        let assets = repository.appending(path: "assets")
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let git = await GitCommandExecution.run(["init", "-q"], in: repository.path,
+                                                 backend: LocalWorkspaceBackend.shared)
+        XCTAssertEqual(git.status, 0, git.stderr)
+        let document = docs.appending(path: "README.md")
+        let image = assets.appending(path: "图 #100%.dat")
+        let link = assets.appending(path: "Guide.md")
+        try Data("# Index".utf8).write(to: document)
+        try Data("root asset".utf8).write(to: image)
+        try Data("# Guide".utf8).write(to: link)
+        let project = Project(customDirectory: workspace.path, layout: .init())
+        project.openFile(document.path)
+        guard case .file(let file)? = project.focusedContent else { return XCTFail("Missing document") }
+        try await file.waitForText()
+        let resource = file.previewResource(in: workspace.path)
+        let url = try XCTUnwrap(URL(string: "/assets/%E5%9B%BE%20%23100%25.dat?raw=true#preview"))
+        let bytes = try await resource.read(url, maxBytes: 128)
+        XCTAssertEqual(bytes, Data("root asset".utf8))
+        let opened = await project.openMarkdownLink(try XCTUnwrap(URL(string: "/assets/Guide.md#guide")), from: file) { true }
+        XCTAssertTrue(opened)
+        guard case .file(let target)? = project.focusedContent else { return XCTFail("Missing linked file") }
+        try await target.waitForText()
+        XCTAssertEqual(target.path, link.path)
+        XCTAssertEqual(target.pendingMarkdownFragment, "guide")
+        let narrow = file.previewResource(in: docs.path)
+        do {
+            _ = try await narrow.read(url, maxBytes: 128)
+            XCTFail("Repository discovery must not expand the document's authorized directory")
+        } catch {}
+        let outside = workspace.appending(path: "private.dat")
+        try Data("outside repo".utf8).write(to: outside)
+        for forbidden in ["/../private.dat", "/assets/%00", "//example.invalid/image", "file:///etc/passwd"] {
+            do {
+                _ = try await resource.read(XCTUnwrap(URL(string: forbidden)), maxBytes: 128)
+                XCTFail("Forbidden root resource: \(forbidden)")
+            } catch {}
+        }
+    }
+
+    func testMarkdownRelativePathPreservesFilesystemSymlinkParentSemantics() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let docs = root.appending(path: "docs")
+        let actual = root.appending(path: "actual")
+        let child = actual.appending(path: "child")
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createSymbolicLink(at: docs.appending(path: "alias"), withDestinationURL: child)
+        try Data("lexical decoy".utf8).write(to: docs.appending(path: "asset.txt"))
+        let intended = actual.appending(path: "asset.txt")
+        try Data("physical target".utf8).write(to: intended)
+        let resource = PreviewResource(path: docs.appending(path: "README.md").path,
+                                       directory: root.path, backend: LocalWorkspaceBackend.shared)
+        let url = try XCTUnwrap(URL(string: "alias/../asset.txt"))
+        let bytes = try await resource.read(url, maxBytes: 128)
+        XCTAssertEqual(bytes, Data("physical target".utf8))
+        let resolved = try await resource.resolvedFile(url)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: resolved)), bytes)
+    }
+
     func testMarkdownInsideProjectKeepsCrossFolderRelativeResources() async throws {
         let temporary = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         let docs = temporary.appending(path: "docs")
