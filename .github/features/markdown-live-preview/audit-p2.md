@@ -27,6 +27,19 @@
 
 ## 发现项
 
+## 发现 F-04
+
+- 任务：`P2-T5`
+- 严重级别：`Low`
+- 状态：`Resolved`
+- 位置：`Bailey/Editor/MarkdownFilePreview.swift / Bailey/Editor/MarkdownPreview.swift (e867845c)`
+- 摘要：`块目标与 UTF-16 偏移重复传递；旧监听要求块存在且偏移为空，真实调用方永不产生该组合`
+- 风险：`保留同一目标的第二套表达和不可达分支，增加同步路径的维护成本`
+- 预期修复：`从同一原文偏移在阅读端推导布局块；保留惰性布局尚无字形时的回报、原有锚点优先级及版本边界`
+- 验证：`5 项 SwiftMarkdownLayoutTests 定向运行，含实际字形、图片、公式及 500/5000/20000 行跳转；正式 Debug 构建和严格验签`
+- 解决证据：`845dff99；.build/markdown-audit-single-scroll-target-host.log 5/5 测试及退出码 0，.build/markdown-audit-single-scroll-target-build.log 正式 Debug 构建和严格验签退出码 0；未将宿主结果算作完整 App E2E。`
+
+
 ## 发现 F-03
 
 - 任务：`P2-T9`

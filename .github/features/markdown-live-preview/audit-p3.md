@@ -18,6 +18,58 @@
 
 ## 发现项
 
+## 发现 F-16
+
+- 任务：`P3-T4`
+- 严重级别：`High`
+- 状态：`Resolved`
+- 位置：`Bailey/Editor/MarkdownNavigation.swift、NativeCodeTextView.swift、SourceTextEditor.swift`
+- 摘要：`文件名引号被误当作分隔符并可命中错误文件；无扩展名文档链接的行列后缀被误当作 URL scheme`
+- 风险：`明确导航可能打开同名错误目标，或不定位 README、Makefile 等文件；极端单行扫描不能占住主线程`
+- 预期修复：`统一字面 token 边界及已支持的无扩展名规则；复用物理行索引，后台解析不可变行文本，用当前文档版本校验结果`
+- 验证：`对照实现前原生宿主双重 Red，实际文件和源码／阅读入口，六种换行、等长修改、取消与 32 MiB 长行；复验正式 Debug 和 Dev 签名`
+- 解决证据：`7c9c347c；.build/markdown-audit-navigation-final-red.log 复现两类故障；.build/markdown-audit-integrated-host.log 165 项通过，另 1 条真实 README 夹具用例在 .build/markdown-audit-integrated-readmes-host.log 补跑通过（6 仓库原始 README），共 166/166。实际 32 MiB 富文档、34 帧 GIF、Dev 严格验签和退出状态通过；.build/markdown-audit-integrated-debug.log 正式 Debug 严格验签。32 MiB 密集引号隔离探针主线程冻结中位 13.17ms，后台解析约 182ms。北京时间 11 月 29 日 00:00，真实 Dev UI 6/6 通过，包括源码⌘点击与右键、精确定位、行内 HTML、真实 GitHub 徽章；见 .build/markdown-audit-integrated-ui.log 和 .build/markdown-audit-results-7c9c347c/。本项核销不等于完整 M/R 组合或物理触控板已通过。`
+
+
+## 发现 F-15
+
+- 任务：`P3-T4`
+- 严重级别：`Low`
+- 状态：`Resolved`
+- 位置：`Bailey/Editor/PreviewResource.swift:resolvedFile（审计基线 e867845c）`
+- 摘要：`生产导航切换到 resolvedNavigation 后，旧文件定位入口仅被三处测试调用`
+- 风险：`资源与导航验收绕开真正生产入口，重复保留定位契约`
+- 预期修复：`删除旧入口，让原有测试直接使用阅读器导航，保留原始路径、字节和 SSH 同代次断言`
+- 验证：`隔离 Mac MarkdownResourceScopeTests 全组，明确启用真实 Windows Tailscale SSH`
+- 解决证据：`18dfe85c；MarkdownResourceScopeTests 15/15，真实 Windows SSH 2/2、出口码 0 且 Dev 严格验签通过，见 .build/markdown-audit-routed-resource-host-retry.log。`
+
+
+## 发现 F-14
+
+- 任务：`P3-T4`
+- 严重级别：`High`
+- 状态：`Resolved`
+- 位置：`Bailey/Editor/MarkdownNavigation.swift:documentURL; MarkdownHTML.reference`
+- 摘要：`真实 README GUI 路径中已有 %20 与未编码 Unicode 并存时 Foundation 自动将 %20 重编码为 %2520`
+- 风险：`已有空格编码与中文文件名/片段组合无法打开真实文件，或误打开同名百分号路径`
+- 预期修复：`共享文档 URL 入口一次编码合法百分号转义及其余字符；HTML 与 Markdown 共用同一语义，保留后端范围校验`
+- 验证：`.build/p3-expanded-badge-ui.log 实际 GUI 红；URL 编码组合和真实文件身份回归、原 README 徽章点击到重复标题`
+- 解决证据：`969a7dba；真实错误文件身份红测，编码及 Markdown/HTML 导航宿主测试 6/6 通过；真实 GitHub 徽章 GUI 1/1 通过，打开正确文档与重复标题锚点，源文件字节不变。日志 .build/p3-expanded-url-encoding-green.log 与 .build/p3-expanded-badge-ui-final.log。`
+
+
+## 发现 F-13
+
+- 任务：`P3-T5`
+- 严重级别：`High`
+- 状态：`Resolved`
+- 位置：`Bailey/Editor/SVGArtwork.swift:178-266; Vendor/SwiftDraw/SwiftDraw/Sources/LayerTree/LayerTree.Builder.Layer.swift:266`
+- 摘要：`真实 Shields.io 徽章中的 data:image/svg+xml 品牌矢量图标及 a 容器内容被共享 SVG 净化器删除`
+- 风险：`GitHub README 的语言/社交徽章视觉信息缺失；独立 SVG 与 Markdown 同根因`
+- 预期修复：`将链接容器转换为无动作分组；自包含嵌入 SVG 独立净化、共享展开预算并原生矢量绘制，不加载外链、不改写原文件`
+- 验证：`.build/p3-expanded-readme-host-red.log：Swift 11.16%/Stars 20.43% 像素差异；实际徽章、独立矢量、重复引用/非法/跨 ID 预算及图文混排回归`
+- 解决证据：`cd16d78d；6 项宿主全过，10 实际徽章参考像素、真实公网 Swift 图标、独立矢量/缩放、递归节点/深度/位图预算及六份 README 原字节；.build/p3-expanded-badge-security-host-retry.log。真实 UI 另暴露混合 URL 编码问题，单独跟踪。`
+
+
 ## 发现 F-12
 
 - 任务：`P3-T2`
