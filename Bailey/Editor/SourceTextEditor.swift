@@ -369,8 +369,14 @@ struct SourceTextEditor: NSViewRepresentable {
                     node = ancestor.parent
                 }
             }
-            guard !Task.isCancelled, currentEditor(request: request) === editor else { return nil }
-            return MarkdownSourceLink.literal(at: offset, in: file.nativeTextStorage.mutableString)
+            guard !Task.isCancelled, currentEditor(request: request) === editor,
+                  let range = editor.nativeLineRange(containingUTF16: offset) else { return nil }
+            // NSTextStorage's mutable string must not escape the main actor.
+            let line = file.nativeTextStorage.mutableString.substring(with: range)
+            let hit = await MarkdownSourceLink.literal(at: offset, inLine: line, startingAt: range.location)
+            guard !Task.isCancelled, currentEditor(request: request) === editor,
+                  file.currentMarkdownSnapshot === snapshot else { return nil }
+            return hit
         }
 
         func updateNavigationHover(at offset: Int) {
