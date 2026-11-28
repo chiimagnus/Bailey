@@ -819,7 +819,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             <script>fetch("https://example.invalid")</script>
             """)
         XCTAssertNotNil(html)
-        XCTAssertTrue(containsImageOrDetails(try XCTUnwrap(html)))
+        XCTAssertTrue(containsImageOrDetails(try XCTUnwrap(html).nodes))
 
         let svg = """
         <svg xmlns="http://www.w3.org/2000/svg" width="20" height="10">

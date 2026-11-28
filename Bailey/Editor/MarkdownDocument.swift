@@ -136,23 +136,27 @@ nonisolated struct MarkdownDocument: Sendable {
         func originalRange(_ range: Markdown.SourceRange) -> NSRange? {
             renderedCoordinates.bytes(range).flatMap(originalByteRange)
         }
-        func projectHTML(_ node: Markdown.HTMLBlock) -> MarkdownNativeBlock? {
-            let raw = node.rawHTML
-            let positions = node.range.flatMap { renderedCoordinates.htmlByteMapping(raw, at: $0) }
-            let nodes = MarkdownHTML.parse(raw, mapText: positions.map { positions in
+        func htmlNodes(_ raw: String, positions: MarkdownHTMLByteMapping?,
+                       opaqueBlocks: [Int: [MarkdownHTML]] = [:]) -> MarkdownHTML.Projection? {
+            MarkdownHTML.parse(raw, mapText: positions.map { positions in
                 { text, bytes in
                     guard let bytes else { return [.text(text)] }
                     return positions.textNodes(text, bytes: bytes, remap: originalByteRange)
                 }
             }, mapElement: positions.map { positions in
                 { bytes in positions.sourceBytes(bytes).flatMap(originalByteRange) }
-            })
-            guard let nodes else {
-                return .rawHTML(node.range.flatMap(originalRange).map {
+            }, opaqueBlocks: opaqueBlocks)
+        }
+        func projectHTML(_ node: Markdown.HTMLBlock) -> (content: MarkdownNativeBlock?, hasOpenDetails: Bool) {
+            let raw = node.rawHTML
+            let positions = node.range.flatMap { renderedCoordinates.htmlByteMapping(raw, at: $0) }
+            guard let projection = htmlNodes(raw, positions: positions) else {
+                return (.rawHTML(node.range.flatMap(originalRange).map {
                     (source as NSString).substring(with: $0)
-                } ?? raw)
+                } ?? raw), false)
             }
-            return MarkdownHTML.groupedForPresentation(nodes).isEmpty ? nil : .html(nodes)
+            let nodes = projection.nodes
+            return (MarkdownHTML.groupedForPresentation(nodes).isEmpty ? nil : .html(nodes), projection.hasOpenDetails)
         }
         func projectText(_ node: Markdown.Text) -> [MarkdownInline] {
             let value = node.string
@@ -260,15 +264,80 @@ nonisolated struct MarkdownDocument: Sendable {
             return .code(node.code, language: node.language, sourceRuns: runs)
         }
 
+        func projectSiblings(_ children: Markdown.MarkupChildren, allowsAlert: Bool = false)
+            -> [(content: MarkdownNativeBlock, range: Markdown.SourceRange?)] {
+            let nodes = Array(children)
+            var fragments: [String?]?
+            func projectOne(_ node: any Markdown.Markup) -> MarkdownNativeBlock? {
+                project(node, math: math, projectText: projectText, projectCode: projectCode,
+                        markupRange: { $0.range.flatMap(originalRange) }, projectBlockCode: projectBlockCode,
+                        projectChildren: { projectSiblings($0).map(\.content) },
+                        allowsAlert: allowsAlert)
+            }
+            func continuedDetails(_ indices: Range<Int>) -> MarkdownNativeBlock? {
+                var fragment = ""
+                var runs: [MarkdownHTMLByteMapping.Run] = []
+                var opaque: [Int: [MarkdownHTML]] = [:]
+                for index in indices {
+                    guard !Task.isCancelled, let range = nodes[index].range,
+                          let bytes = renderedCoordinates.bytes(range) else { return nil }
+                    let offset = fragment.utf8.count
+                    let raw = (nodes[index] as? Markdown.HTMLBlock)?.rawHTML
+                    let part = MarkdownHTML.blockFragment(raw)
+                    let mappedLength: Int
+                    if let raw {
+                        guard let mapping = renderedCoordinates.htmlByteMapping(raw, at: range) else { return nil }
+                        runs += mapping.runs.map {
+                            .init(rendered: (offset + $0.rendered.lowerBound)..<(offset + $0.rendered.upperBound),
+                                  source: $0.source)
+                        }
+                        mappedLength = raw.utf8.count
+                    } else {
+                        opaque[offset] = projectOne(nodes[index]).map {
+                            [.markdown($0, source: originalRange(range))]
+                        } ?? []
+                        mappedLength = part.utf8.count - 1
+                    }
+                    // The generated separator has no displayed source glyph.
+                    if mappedLength < part.utf8.count {
+                        runs.append(.init(rendered: (offset + mappedLength)..<(offset + part.utf8.count),
+                                          source: bytes.upperBound..<bytes.upperBound))
+                    }
+                    fragment += part
+                }
+                guard let projection = htmlNodes(fragment, positions: .init(runs: runs), opaqueBlocks: opaque),
+                      !projection.hasOpenDetails else { return nil }
+                return .html(projection.nodes)
+            }
+            var projected: [(content: MarkdownNativeBlock, range: Markdown.SourceRange?)] = []
+            var index = 0
+            while index < nodes.count, !Task.isCancelled {
+                if let html = nodes[index] as? Markdown.HTMLBlock {
+                    let projection = projectHTML(html)
+                    if projection.hasOpenDetails {
+                        if fragments == nil { fragments = nodes.map { ($0 as? Markdown.HTMLBlock)?.rawHTML } }
+                        if let count = fragments.flatMap({ MarkdownHTML.continuedDetailsCount($0[index...]) }),
+                           let first = html.range, let last = nodes[index + count - 1].range,
+                           let content = continuedDetails(index..<(index + count)) {
+                            projected.append((content, first.lowerBound..<last.upperBound))
+                            index += count
+                            continue
+                        }
+                    }
+                    if let content = projection.content { projected.append((content, html.range)) }
+                } else if let content = projectOne(nodes[index]) {
+                    projected.append((content, nodes[index].range))
+                }
+                index += 1
+            }
+            return projected
+        }
+
         var occupiedAnchors = Set<String>()
         var nextAnchorSuffix: [String: Int] = [:]
-        var blocks = try document.children.compactMap { node -> Block? in
+        var blocks = try projectSiblings(document.children, allowsAlert: true).map { entry -> Block in
             try Task.checkCancellation()
-            guard let rendered = project(
-                node, math: math, projectText: projectText,
-                projectCode: projectCode, markupRange: { $0.range.flatMap(originalRange) },
-                projectBlockCode: projectBlockCode, projectHTML: projectHTML, allowsAlert: true
-            ) else { return nil }
+            let rendered = entry.content
             let anchor: String?
             if case let .heading(_, inline) = rendered {
                 let initial = inlinePlainText(inline).lowercased()
@@ -288,9 +357,10 @@ nonisolated struct MarkdownDocument: Sendable {
                 anchor = nil
             }
             return Block(anchor: anchor,
-                         line: (node.range?.lowerBound.line ?? 1) + headerLineCount,
-                         content: rendered, sourceRange: node.range.flatMap(originalRange))
+                         line: (entry.range?.lowerBound.line ?? 1) + headerLineCount,
+                         content: rendered, sourceRange: entry.range.flatMap(originalRange))
         }
+        try Task.checkCancellation()
         let notes = footnotes.definitions
         if let first = notes.first {
             blocks.append(Block(anchor: nil, line: first.line + headerLineCount,
@@ -323,7 +393,6 @@ nonisolated struct MarkdownDocument: Sendable {
     private typealias CodeProjection = (Markdown.InlineCode) -> [MarkdownInline]
     private typealias MarkupRangeProjection = (any Markdown.Markup) -> NSRange?
     private typealias BlockCodeProjection = (Markdown.CodeBlock) -> MarkdownNativeBlock
-    private typealias HTMLProjection = (Markdown.HTMLBlock) -> MarkdownNativeBlock?
 
     private static func project(_ node: any Markdown.Markup,
                                 math: MarkdownMath.Source,
@@ -331,7 +400,7 @@ nonisolated struct MarkdownDocument: Sendable {
                                 projectCode: CodeProjection,
                                 markupRange: MarkupRangeProjection,
                                 projectBlockCode: BlockCodeProjection,
-                                projectHTML: HTMLProjection,
+                                projectChildren: (Markdown.MarkupChildren) -> [MarkdownNativeBlock],
                                 allowsAlert: Bool = false) -> MarkdownNativeBlock? {
         if let heading = node as? Markdown.Heading {
             return .heading(heading.level, projectInline(
@@ -357,11 +426,7 @@ nonisolated struct MarkdownDocument: Sendable {
             return inline.isEmpty ? nil : .paragraph(inline)
         }
         if let quote = node as? Markdown.BlockQuote {
-            let blocks = quote.children.compactMap {
-                project($0, math: math, projectText: projectText,
-                        projectCode: projectCode, markupRange: markupRange,
-                        projectBlockCode: projectBlockCode, projectHTML: projectHTML)
-            }
+            let blocks = projectChildren(quote.children)
             guard allowsAlert,
                   let opening = quote.child(at: 0) as? Markdown.Paragraph,
                   opening.childCount == 1 || opening.child(at: 1) is Markdown.SoftBreak
@@ -377,15 +442,11 @@ nonisolated struct MarkdownDocument: Sendable {
         }
         if let list = node as? Markdown.UnorderedList {
             return .list(ordered: false, start: 1,
-                         items: projectItems(list.children, math: math, projectText: projectText,
-                                             projectCode: projectCode, markupRange: markupRange,
-                                             projectBlockCode: projectBlockCode, projectHTML: projectHTML))
+                         items: projectItems(list.children, projectChildren: projectChildren))
         }
         if let list = node as? Markdown.OrderedList {
             return .list(ordered: true, start: Int(clamping: list.startIndex),
-                         items: projectItems(list.children, math: math, projectText: projectText,
-                                             projectCode: projectCode, markupRange: markupRange,
-                                             projectBlockCode: projectBlockCode, projectHTML: projectHTML))
+                         items: projectItems(list.children, projectChildren: projectChildren))
         }
         if let table = node as? Markdown.Table {
             let head = table.head.children.compactMap { $0 as? Markdown.Table.Cell }
@@ -412,24 +473,15 @@ nonisolated struct MarkdownDocument: Sendable {
             }
             return projectBlockCode(code)
         }
-        if let html = node as? Markdown.HTMLBlock { return projectHTML(html) }
         if node is Markdown.ThematicBreak { return .rule }
         // Unsupported extensions stay visible as source rather than silently disappearing.
         return .rawHTML(node.format())
     }
 
     private static func projectItems(_ nodes: Markdown.MarkupChildren,
-                                     math: MarkdownMath.Source,
-                                     projectText: TextProjection,
-                                     projectCode: CodeProjection,
-                                     markupRange: MarkupRangeProjection,
-                                     projectBlockCode: BlockCodeProjection,
-                                     projectHTML: HTMLProjection) -> [MarkdownListItem] {
+                                     projectChildren: (Markdown.MarkupChildren) -> [MarkdownNativeBlock]) -> [MarkdownListItem] {
         nodes.compactMap { $0 as? Markdown.ListItem }.map { item in
-            var blocks = item.children.compactMap {
-                project($0, math: math, projectText: projectText, projectCode: projectCode,
-                        markupRange: markupRange, projectBlockCode: projectBlockCode, projectHTML: projectHTML)
-            }
+            var blocks = projectChildren(item.children)
             let checked: Bool?
             switch item.checkbox {
             case .checked: checked = true
@@ -1073,12 +1125,12 @@ nonisolated struct MarkdownSourceRun: Sendable, Hashable {
     let original: NSRange
 }
 
-nonisolated struct MarkdownListItem: Sendable {
+nonisolated struct MarkdownListItem: Sendable, Equatable {
     let checked: Bool?
     let blocks: [MarkdownNativeBlock]
 }
 
-nonisolated enum MarkdownColumnAlignment: Sendable {
+nonisolated enum MarkdownColumnAlignment: Sendable, Equatable {
     case leading, center, trailing
 }
 
@@ -1090,7 +1142,7 @@ nonisolated enum MarkdownAlert: String, Sendable {
     case caution = "[!CAUTION]"
 }
 
-nonisolated indirect enum MarkdownNativeBlock: Sendable {
+nonisolated indirect enum MarkdownNativeBlock: Sendable, Equatable {
     case heading(Int, [MarkdownInline])
     case paragraph([MarkdownInline])
     case image(String, String, source: NSRange? = nil)

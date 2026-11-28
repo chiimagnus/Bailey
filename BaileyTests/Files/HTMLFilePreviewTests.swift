@@ -895,7 +895,7 @@ final class HTMLFilePreviewTests: XCTestCase {
               <source media="(prefers-color-scheme: light)" srcset="\(lightEndpoint)/light">
               <img src="\(fallbackEndpoint)/fallback" alt="Theme badge" width="96" height="96">
             </picture>
-            """))
+            """)).nodes
         let bounds = NSRect(x: 0, y: 0, width: 96, height: 96)
         func view(dark: Bool, refresh: UInt) -> some View {
             MarkdownHTMLContent(nodes: nodes, resource: resource, assetRefresh: refresh)

@@ -34,6 +34,9 @@ struct MarkdownHTMLContent: View {
                 }
             case .inline(let children):
                 nativeInline(children).pointerStyle(.horizontalText)
+            case .markdown(let block, let source):
+                MarkdownNativeBlockView(block: block, resource: resource, assetRefresh: assetRefresh,
+                                        selectionPath: selectionPath + [index], sourceRange: source)
             case .paragraph(let children):
                 if MarkdownHTML.isInline(children) {
                     inlineText(children).pointerStyle(.horizontalText)

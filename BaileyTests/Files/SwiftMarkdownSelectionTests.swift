@@ -217,6 +217,88 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
                                                  details: [key: false]), "Read more")
     }
 
+    func testDetailsContinuationInsideQuotesAndLists() async throws {
+        for (prefix, source) in [
+            ("quoted", """
+            > <details><summary>Quoted summary</summary>
+            >
+            > **quoted hidden body**
+            >
+            > </details>
+
+            Outside
+            """),
+            ("listed", """
+            - <details><summary>Listed summary</summary>
+
+              **listed hidden body**
+
+              </details>
+
+            Outside
+            """)
+        ] {
+            let document = try await MarkdownDocument.parse(source)
+            let original = source as NSString
+            let range = NSRange(location: 0, length: original.length)
+            let copied = MarkdownSelectionText.copy(range, from: document)
+            XCTAssertTrue(copied.contains("summary"), copied)
+            XCTAssertTrue(copied.contains("Outside"), copied)
+            XCTAssertFalse(copied.contains("hidden body"), copied)
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: prefix + " hidden body"), from: document), "")
+            let openSource = source.replacingOccurrences(of: "<details>", with: "<details open>")
+            let openDocument = try await MarkdownDocument.parse(openSource)
+            let body = (openSource as NSString).range(of: prefix + " hidden body")
+            XCTAssertEqual(MarkdownSelectionText.copy(body, from: openDocument), prefix + " hidden body")
+        }
+    }
+
+    func testAdjacentDetailsSharingHTMLBlockKeepIndependentVisibility() async throws {
+        let source = """
+            <details><summary>First</summary>
+
+            First hidden
+
+            </details>
+            <details><summary>Second</summary>
+
+            Second hidden
+
+            </details>
+
+            After
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        let full = NSRange(location: 0, length: original.length)
+        XCTAssertEqual(document.blocks.count, 2)
+        XCTAssertEqual(MarkdownSelectionText.copy(full, from: document), "First\n\nSecond\n\nAfter")
+        for index in 0...1 {
+            let open = [MarkdownHTML.detailKey([0, index]): true]
+            let copied = MarkdownSelectionText.copy(full, from: document, details: open)
+            XCTAssertEqual(copied.contains("First hidden"), index == 0, copied)
+            XCTAssertEqual(copied.contains("Second hidden"), index == 1, copied)
+        }
+    }
+
+    func testUnclosedDetailsDoNotConsumeFollowingMarkdown() async throws {
+        let source = """
+            <details><summary>Summary</summary>
+
+            **Preserved body**
+
+            <!-- </details> -->
+
+            Following paragraph
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        let copied = MarkdownSelectionText.copy(NSRange(location: 0, length: original.length), from: document)
+        XCTAssertTrue(copied.contains("Preserved body"), copied)
+        XCTAssertTrue(copied.contains("Following paragraph"), copied)
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "Preserved body"), from: document), "Preserved body")
+    }
+
     func testRepeatedDetailsHaveIndependentCopyVisibility() async throws {
         let source = """
             <details><summary>First</summary><p>FIRST_SECRET</p></details>
@@ -242,6 +324,46 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
         XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "&amp;"), from: document), "&")
         XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "next"), from: document), "next")
         XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "Hidden body"), from: document), "")
+    }
+
+    func testDetailsKeepMarkdownBlocksAcrossBlankLinesAndRealClosingTags() async throws {
+        let source = """
+            Before
+
+            <details>
+            <summary>Outer <strong>summary</strong></summary>
+
+            **Bold body** and [link](README.md)
+
+            ```html
+            </details>
+            ```
+
+            <details open><summary>Inner summary</summary>
+
+            - Nested list
+
+            </details>
+
+            Tail inside
+
+            </details>
+
+            After
+            """.replacingOccurrences(of: "\n", with: "\r\n")
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        let full = NSRange(location: 0, length: original.length)
+        XCTAssertEqual(document.blocks.count, 3)
+        XCTAssertEqual(MarkdownSelectionText.copy(full, from: document), "Before\n\nOuter summary\n\nAfter")
+        let open = [MarkdownHTML.detailKey([1, 0]): true]
+        let expanded = MarkdownSelectionText.copy(full, from: document, details: open)
+        XCTAssertTrue(expanded.contains("Bold body and link"), expanded)
+        XCTAssertTrue(expanded.contains("</details>"), "Literal code must not close the container")
+        XCTAssertTrue(expanded.contains("- Nested list"), expanded)
+        XCTAssertTrue(expanded.contains("Tail inside"), expanded)
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "Bold body"), from: document, details: open), "Bold body")
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "Bold body"), from: document), "")
     }
 
     func testClosedHTMLDetailsCopiesOnlyVisibleSummary() async throws {

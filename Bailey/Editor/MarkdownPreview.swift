@@ -1073,7 +1073,7 @@ private extension MarkdownAlert {
     }
 }
 
-private struct MarkdownNativeBlockView: View {
+struct MarkdownNativeBlockView: View {
     @Environment(\.panelFontScale) private var fontScale
     let block: MarkdownNativeBlock
     let resource: PreviewResource

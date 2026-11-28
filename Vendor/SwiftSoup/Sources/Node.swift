@@ -1170,9 +1170,10 @@ open class Node: Equatable, Hashable {
         return source[range.start..<range.end]
     }
 
-    /// The original token or element bytes, when still backed by unchanged input.
-    public func originalSourceBytes() -> Range<Int>? {
-        guard !sourceRangeDirty, let range = sourceRange, sourceSliceUTF8() != nil else {
+    /// The original token or element bytes, optionally requiring the complete element.
+    public func originalSourceBytes(requireComplete: Bool = false) -> Range<Int>? {
+        guard !sourceRangeDirty, !requireComplete || sourceRangeIsComplete,
+              let range = sourceRange, sourceSliceUTF8() != nil else {
             return nil
         }
         return range.start..<range.end

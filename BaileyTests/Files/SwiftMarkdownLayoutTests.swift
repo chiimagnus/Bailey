@@ -658,6 +658,49 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         }
     }
 
+    func testDetailsContinuationMountsOnlyExpandedMarkdownLinks() async throws {
+        let source = """
+            <details><summary>Summary</summary>
+
+            **Body** [linked text](guide.md)
+
+            </details>
+            """
+        let closed = try await MarkdownDocument.parse(source)
+        let opened = try await MarkdownDocument.parse(source.replacingOccurrences(of: "<details>", with: "<details open>"))
+        let resource = PreviewResource(path: "/tmp/Bailey-Markdown-Layout/Details.md",
+                                       directory: "/tmp/Bailey-Markdown-Layout",
+                                       backend: LocalWorkspaceBackend.shared)
+        func view(_ document: MarkdownDocument, revision: String) -> AnyView {
+            AnyView(MarkdownPreview(document: document, revision: revision, resource: resource, assetRefresh: 0))
+        }
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 720, height: 350),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: view(closed, revision: "closed-details"))
+        host.sizingOptions = []
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        func linkRects(in view: NSView) -> [CGRect] {
+            ((view as? MarkdownCursorRectView)?.linkRects ?? []) + view.subviews.flatMap(linkRects)
+        }
+        for _ in 0..<10 {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            await Task.yield()
+        }
+        XCTAssertTrue(linkRects(in: host).isEmpty, "Collapsed Markdown must not mount its link")
+        host.rootView = view(opened, revision: "opened-details")
+        for _ in 0..<20 {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            if !linkRects(in: host).isEmpty { break }
+            await Task.yield()
+        }
+        XCTAssertFalse(linkRects(in: host).isEmpty, "Expanded Markdown must render its actual link glyphs")
+    }
+
     func testLinkPointerRectanglesComeFromVisibleSwiftUITextRuns() async throws {
         let document = try await MarkdownDocument.parse(
             "Before [**linked text**](guide.md) and after.\n\nAnother paragraph."
