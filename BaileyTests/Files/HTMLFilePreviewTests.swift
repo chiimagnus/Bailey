@@ -874,6 +874,34 @@ final class HTMLFilePreviewTests: XCTestCase {
         XCTAssertEqual(localSVG.poster.width, 62)
     }
 
+    func testAuthorizedPublicHTTPSMarkdownPicturesUseSystemNetworkingAndRealDecoders() async throws {
+        guard ProcessInfo.processInfo.environment["BAILEY_PUBLIC_HTTPS_ACCEPTANCE"] == "1" else {
+            throw XCTSkip("Set BAILEY_PUBLIC_HTTPS_ACCEPTANCE=1 for the live public-image test")
+        }
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let resource = PreviewResource(path: root.appendingPathComponent("README.md").path,
+                                       directory: root.path, backend: LocalWorkspaceBackend.shared)
+        let pngURL = try XCTUnwrap(URL(string: "https://raw.githubusercontent.com/github/explore/main/topics/swift/swift.png"))
+        let badgeURL = try XCTUnwrap(URL(string: "https://img.shields.io/badge/Bailey-native-blue?style=flat-square"))
+        let png = try await resource.picture(pngURL)
+        XCTAssertNil(png.pointSize)
+        XCTAssertGreaterThan(png.poster.width, 1)
+        XCTAssertGreaterThan(png.poster.height, 1)
+        let badge = try await resource.picture(badgeURL)
+        let pointSize = try XCTUnwrap(badge.pointSize)
+        XCTAssertGreaterThan(pointSize.width, pointSize.height)
+        let vector = try await badge.vectorArtwork()
+        XCTAssertEqual(vector.image.size, pointSize)
+        let bitmap = NSBitmapImageRep(cgImage: badge.poster)
+        let pixels = (0..<bitmap.pixelsWide).compactMap { x in
+            bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 4)?.usingColorSpace(.sRGB)
+        }
+        XCTAssertTrue(pixels.contains { $0.alphaComponent > 0.9 && $0.blueComponent > $0.redComponent + 0.15 },
+                      "A successful HTTPS response must produce the real blue badge, not only a decoded header")
+        print("MARKDOWN_PUBLIC_HTTPS png=\(png.poster.width)x\(png.poster.height) badge=\(badge.poster.width)x\(badge.poster.height)")
+    }
+
     func testRichParagraphWrapsSmallImagesAndFormulaWithoutRemountingRequests() async throws {
         let root = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
