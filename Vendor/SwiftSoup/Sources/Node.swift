@@ -574,6 +574,7 @@ open class Node: Equatable, Hashable {
     @usableFromInline
     internal func setSourceRange(_ range: SourceRange, complete: Bool) {
         sourceRange = range
+        (self as? Element)?.sourceOpeningTagEnd = range.end
         sourceRangeIsComplete = complete
         sourceRangeDirty = false
     }

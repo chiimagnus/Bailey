@@ -158,6 +158,7 @@ final class FileTab: nonisolated Identifiable {
         delimitedEditingGrid?.cancelEditing()
         delimitedEditTask?.cancel()
         delimitedTable.retire()
+        markdownDetailsState.reset()
         delimitedSeparator = nil
         svgPreview = nil
         retireImageAnnotations()
@@ -240,6 +241,7 @@ final class FileTab: nonisolated Identifiable {
 
     private func installNativeDocument(_ text: String) {
         markdownCollapsedHeadings.removeAll()
+        markdownDetailsState.reset()
         markdownHeadingOutline.removeAll()
         markdownOutlineRequest = nil
         let storage = NSTextStorage(string: text)
@@ -286,6 +288,7 @@ final class FileTab: nonisolated Identifiable {
                 $0.moved(by: edited, delta: delta)
             })
         }
+        markdownDetailsState.move(by: edited, delta: delta)
         textEditRevision &+= 1
         markdownSourceOffset = nil
         preparedLineWidths = nil
@@ -371,6 +374,7 @@ final class FileTab: nonisolated Identifiable {
     @ObservationIgnored var markdownSourceIndex: (request: String, index: MarkdownBlockIndex)?
     @ObservationIgnored var pendingMarkdownSource: (request: String, offset: Int, focus: Bool)?
     var pendingMarkdownFragment: String?
+    @ObservationIgnored let markdownDetailsState = MarkdownDetailsState()
     var markdownCollapsedHeadings: Set<MarkdownDocument.HeadingIdentity> = []
     var markdownHeadingOutline: [MarkdownDocument.OutlineHeading] = []
     @ObservationIgnored var markdownOutlineRequest: String?

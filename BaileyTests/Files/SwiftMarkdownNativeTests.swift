@@ -675,7 +675,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
                 return []
             }
             let details = nativeHTML.compactMap { node -> ([MarkdownHTML], [MarkdownHTML], Bool)? in
-                guard case let .details(label, children, open) = node else { return nil }
+                guard case let .details(label, children, open, _) = node else { return nil }
                 return (label, children, open)
             }
             XCTAssertEqual(details.count, 1)

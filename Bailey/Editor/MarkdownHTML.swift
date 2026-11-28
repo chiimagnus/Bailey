@@ -46,15 +46,24 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
     case svg(String, alt: String, source: NSRange? = nil)
     case table(caption: [Self], rows: [TableRow])
     case media([URL], video: Bool, source: NSRange? = nil)
-    case details([Self], [Self], open: Bool)
+    case details([Self], [Self], open: Bool, identity: DetailIdentity)
     case format([Self], MarkdownInline.Format)
     case link(URL, [Self], source: NSRange? = nil)
     case heading(Int, [Self])
     case list(ordered: Bool, start: Int, items: [[Self]])
     case horizontalRule
 
-    static func detailKey(_ path: [Int]) -> String {
-        path.map(String.init).joined(separator: ".")
+    enum DetailIdentity: Sendable, Hashable {
+        case source(NSRange)
+        case transient(UUID)
+
+        func moved(by editing: NSRange, delta: Int) -> Self? {
+            guard case .source(let range) = self else { return nil }
+            if NSMaxRange(editing) - delta <= range.location {
+                return .source(NSRange(location: range.location + delta, length: range.length))
+            }
+            return editing.location >= NSMaxRange(range) ? self : nil
+        }
     }
 
     /// Structural grouping shared by the SwiftUI renderer and semantic text selection.
@@ -365,7 +374,9 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             let label = try summary.map { try children(of: $0) } ?? [.text(String(localized: "Details"))]
             let children = try element.getChildNodes().filter { $0 !== summary }
                 .flatMap { try render($0, depth: depth + 1, mapText: mapText, mapElement: mapElement, opaqueBlocks: &opaqueBlocks) }
-            return [.details(label, children, open: element.hasAttr("open"))]
+            let opening = element.originalOpeningTagBytes().flatMap { mapElement?($0) }
+            return [.details(label, children, open: element.hasAttr("open"),
+                             identity: opening.map(DetailIdentity.source) ?? .transient(UUID()))]
         case "a":
             let children = try children(of: element)
             guard let url = try reference(element.attr("href")),
@@ -492,9 +503,9 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
                 case .heading(let level, let children):
                     reset()
                     result.append(.heading(level, normalizeWhitespace(children)))
-                case .details(let label, let children, let open):
+                case .details(let label, let children, let open, let identity):
                     reset()
-                    result.append(.details(normalizeWhitespace(label), normalizeWhitespace(children), open: open))
+                    result.append(.details(normalizeWhitespace(label), normalizeWhitespace(children), open: open, identity: identity))
                 case .list(let ordered, let start, let items):
                     reset()
                     result.append(.list(ordered: ordered, start: start, items: items.map(normalizeWhitespace)))

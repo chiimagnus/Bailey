@@ -299,6 +299,14 @@ final class SelectorQueryStats {
 
 open class Element: Node {
     var _tag: Tag
+    internal var sourceOpeningTagEnd: Int?
+
+    /// Original opening token, excluding children and the closing token.
+    public func originalOpeningTagBytes() -> Range<Int>? {
+        guard let range = originalSourceBytes(), let end = sourceOpeningTagEnd,
+              end > range.lowerBound, end <= range.upperBound else { return nil }
+        return range.lowerBound..<end
+    }
     
     @usableFromInline
     internal static let classString = "class".utf8Array

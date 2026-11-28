@@ -205,11 +205,76 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
         XCTAssertTrue(original.contains("SECRET_TEXT_NOT_VISIBLE"))
     }
 
+    func testDisclosureStateFollowsUnrelatedSourceInsertion() async throws {
+        let source = "<details><summary>Notes</summary><p>Retained body</p></details>"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
+        try Data(source.utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        let state = file.markdownDetailsState
+        let key = MarkdownHTML.DetailIdentity.source((source as NSString).range(of: "<details>"))
+        let initial = try await MarkdownDocument.parse(source)
+        XCTAssertEqual(initial.detailIdentities, [key])
+        state.toggle(key, initiallyOpen: false)
+        let prefix = "# Added heading 🧪\n\n"
+        file.nativeTextStorage.replaceCharacters(in: NSRange(location: 0, length: 0), with: prefix)
+        let edited = prefix + source
+        let document = try await MarkdownDocument.parse(edited)
+        state.reconcile(with: document)
+        let moved = MarkdownHTML.DetailIdentity.source((edited as NSString).range(of: "<details>"))
+        XCTAssertEqual(state.expanded, [moved: true])
+        let copied = MarkdownSelectionText.copy(NSRange(location: 0, length: edited.utf16.count),
+                                                 from: document, details: state.expanded)
+        XCTAssertTrue(copied.contains("Retained body"), "A source insertion must not lose the manually expanded disclosure")
+
+        let body = (edited as NSString).range(of: "Retained body")
+        file.nativeTextStorage.replaceCharacters(in: body, with: "Updated body")
+        let updated = try await MarkdownDocument.parse(file.nativeTextStorage.string)
+        state.reconcile(with: updated)
+        XCTAssertEqual(state.expanded, [moved: true])
+
+        file.nativeTextStorage.replaceCharacters(in: (edited as NSString).range(of: "<details>"),
+                                                 with: "<details open>")
+        let changed = try await MarkdownDocument.parse(file.nativeTextStorage.string)
+        state.reconcile(with: changed)
+        XCTAssertTrue(state.expanded.isEmpty, "Editing the opening token must discard the previous override")
+        XCTAssertTrue(MarkdownSelectionText.copy(try XCTUnwrap(MarkdownSelectionText.fullRange(in: changed)),
+                                                from: changed, details: state.expanded).contains("Updated body"))
+    }
+
+    func testDisclosureOpeningTokenIdentityAndContextRemoval() async throws {
+        let opening = "<details title=\"🧪 > example\" open>"
+        let source = "> " + opening + "<summary>Same</summary><p>First</p></details>\r\n\r\n"
+            + opening + "<summary>Same</summary><p>Second</p></details>"
+        let original = source as NSString
+        let first = MarkdownHTML.DetailIdentity.source(original.range(of: opening))
+        let second = MarkdownHTML.DetailIdentity.source(original.range(of: opening, options: .backwards))
+        let document = try await MarkdownDocument.parse(source)
+        XCTAssertEqual(document.detailIdentities, [first, second])
+
+        let state = MarkdownDetailsState()
+        state.toggle(first, initiallyOpen: true)
+        XCTAssertEqual(state.expanded, [first: false])
+        let copied = MarkdownSelectionText.copy(NSRange(location: 0, length: original.length),
+                                                from: document, details: state.expanded)
+        XCTAssertFalse(copied.contains("First"))
+        XCTAssertTrue(copied.contains("Second"))
+
+        // A change outside the opening token can turn a disclosure into literal code.
+        let prefix = "```html\r\n"
+        state.move(by: NSRange(location: 0, length: prefix.utf16.count), delta: prefix.utf16.count)
+        let code = try await MarkdownDocument.parse(prefix + source + "\r\n```")
+        state.reconcile(with: code)
+        XCTAssertTrue(code.detailIdentities.isEmpty)
+        XCTAssertTrue(state.expanded.isEmpty)
+    }
+
     func testDetailsToggleChangesCopyAndKeepsOriginalDocument() async throws {
         let source = "<details><summary>Read more</summary><p>Secret body</p></details>"
         let document = try await MarkdownDocument.parse(source)
         let range = try XCTUnwrap(document.blocks.first?.sourceRange)
-        let key = MarkdownHTML.detailKey([0, 0])
+        let key = MarkdownHTML.DetailIdentity.source((source as NSString).range(of: "<details>"))
         XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), "Read more")
         XCTAssertTrue(MarkdownSelectionText.copy(range, from: document,
                                                 details: [key: true]).contains("Secret body"))
@@ -274,7 +339,7 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
         XCTAssertEqual(document.blocks.count, 2)
         XCTAssertEqual(MarkdownSelectionText.copy(full, from: document), "First\n\nSecond\n\nAfter")
         for index in 0...1 {
-            let open = [MarkdownHTML.detailKey([0, index]): true]
+            let open = [MarkdownHTML.DetailIdentity.source(original.range(of: "<details>", options: index == 0 ? [] : .backwards)): true]
             let copied = MarkdownSelectionText.copy(full, from: document, details: open)
             XCTAssertEqual(copied.contains("First hidden"), index == 0, copied)
             XCTAssertEqual(copied.contains("Second hidden"), index == 1, copied)
@@ -309,7 +374,7 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
         let baseline = MarkdownSelectionText.copy(copiedRange, from: document)
         XCTAssertFalse(baseline.contains("FIRST_SECRET") || baseline.contains("SECOND_SECRET"))
         let expanded = MarkdownSelectionText.copy(copiedRange, from: document,
-                                                 details: [MarkdownHTML.detailKey([0, 0]): true])
+                                                 details: [MarkdownHTML.DetailIdentity.source((source as NSString).range(of: "<details>")): true])
         XCTAssertTrue(expanded.contains("FIRST_SECRET"), expanded)
         XCTAssertFalse(expanded.contains("SECOND_SECRET"), expanded)
     }
@@ -433,7 +498,7 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
         let full = NSRange(location: 0, length: original.length)
         XCTAssertEqual(document.blocks.count, 3)
         XCTAssertEqual(MarkdownSelectionText.copy(full, from: document), "Before\n\nOuter summary\n\nAfter")
-        let open = [MarkdownHTML.detailKey([1, 0]): true]
+        let open = [MarkdownHTML.DetailIdentity.source(original.range(of: "<details>")): true]
         let expanded = MarkdownSelectionText.copy(full, from: document, details: open)
         XCTAssertTrue(expanded.contains("Bold body and link"), expanded)
         XCTAssertTrue(expanded.contains("</details>"), "Literal code must not close the container")

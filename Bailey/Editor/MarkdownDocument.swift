@@ -21,6 +21,63 @@ nonisolated struct MarkdownDocument: Sendable {
     let warning: String?
     let blocks: [Block]
 
+    /// Only accepted semantic nodes can retain a disclosure override.
+    var detailIdentities: Set<MarkdownHTML.DetailIdentity> {
+        var identities: Set<MarkdownHTML.DetailIdentity> = []
+        func visitHTML(_ nodes: [MarkdownHTML]) {
+            for node in nodes {
+                switch node {
+                case .details(let label, let children, _, let identity):
+                    identities.insert(identity)
+                    visitHTML(label)
+                    visitHTML(children)
+                case .paragraph(let children), .preformatted(let children), .quote(let children),
+                     .definition(let children, _), .heading(_, let children),
+                     .format(let children, _), .link(_, let children, _):
+                    visitHTML(children)
+                case .table(let caption, let rows):
+                    visitHTML(caption)
+                    for row in rows {
+                        for cell in row.cells { visitHTML(cell.nodes) }
+                    }
+                case .list(_, _, let items):
+                    for item in items { visitHTML(item) }
+                case .inline(let children): visitInline(children)
+                case .markdown(let block, _): visitBlock(block)
+                default: break
+                }
+            }
+        }
+        func visitInline(_ nodes: [MarkdownInline]) {
+            for node in nodes {
+                switch node {
+                case .strong(let children), .emphasis(let children), .strike(let children),
+                     .format(_, let children), .link(_, let children, _):
+                    visitInline(children)
+                case .html(let children): visitHTML(children)
+                default: break
+                }
+            }
+        }
+        func visitBlock(_ block: MarkdownNativeBlock) {
+            switch block {
+            case .heading(_, let children), .paragraph(let children):
+                visitInline(children)
+            case .quote(let blocks), .alert(_, let blocks):
+                for block in blocks { visitBlock(block) }
+            case .list(_, _, let items):
+                for item in items { for block in item.blocks { visitBlock(block) } }
+            case .table(let head, let rows, _):
+                for cell in head { visitInline(cell) }
+                for row in rows { for cell in row { visitInline(cell) } }
+            case .html(let children): visitHTML(children)
+            default: break
+            }
+        }
+        for block in blocks { visitBlock(block.content) }
+        return identities
+    }
+
     struct HeadingIdentity: Sendable, Hashable {
         let offset: Int
         let anchor: String

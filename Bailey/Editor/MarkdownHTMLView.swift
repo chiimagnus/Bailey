@@ -3,15 +3,42 @@ import SwiftUI
 @Observable
 @MainActor
 final class MarkdownDetailsState {
-    var expanded: [String: Bool] = [:]
+    private(set) var expanded: [MarkdownHTML.DetailIdentity: Bool] = [:]
 
-    func isExpanded(_ path: [Int], initiallyOpen: Bool) -> Bool {
-        expanded[MarkdownHTML.detailKey(path)] ?? initiallyOpen
+    func isExpanded(_ identity: MarkdownHTML.DetailIdentity, initiallyOpen: Bool) -> Bool {
+        expanded[identity] ?? initiallyOpen
     }
 
-    func toggle(_ path: [Int], initiallyOpen: Bool) {
-        let key = MarkdownHTML.detailKey(path)
-        expanded[key] = !(expanded[key] ?? initiallyOpen)
+    func toggle(_ identity: MarkdownHTML.DetailIdentity, initiallyOpen: Bool) {
+        if expanded.removeValue(forKey: identity) == nil {
+            expanded[identity] = !initiallyOpen
+        }
+    }
+
+    func move(by editing: NSRange, delta: Int) {
+        guard !expanded.isEmpty else { return }
+        expanded = Dictionary(uniqueKeysWithValues: expanded.compactMap { identity, open in
+            identity.moved(by: editing, delta: delta).map { ($0, open) }
+        })
+    }
+
+    func reconcile(with document: MarkdownDocument) {
+        guard !expanded.isEmpty else { return }
+        let identities = document.detailIdentities
+        expanded = expanded.filter { identities.contains($0.key) }
+    }
+
+    func reset() { expanded.removeAll() }
+}
+
+private struct MarkdownCanToggleDetailsKey: EnvironmentKey {
+    static let defaultValue: (@MainActor () -> Bool)? = nil
+}
+
+extension EnvironmentValues {
+    var markdownCanToggleDetails: (@MainActor () -> Bool)? {
+        get { self[MarkdownCanToggleDetailsKey.self] }
+        set { self[MarkdownCanToggleDetailsKey.self] = newValue }
     }
 }
 
@@ -19,7 +46,6 @@ struct MarkdownHTMLContent: View {
     let nodes: [MarkdownHTML]
     let resource: PreviewResource
     let assetRefresh: UInt
-    var selectionPath: [Int] = []
     var linkTarget: URL? = nil
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.panelFontScale) private var fontScale
@@ -36,14 +62,14 @@ struct MarkdownHTMLContent: View {
                 nativeInline(children).pointerStyle(.horizontalText)
             case .markdown(let block, let source):
                 MarkdownNativeBlockView(block: block, resource: resource, assetRefresh: assetRefresh,
-                                        selectionPath: selectionPath + [index], sourceRange: source)
+                                        sourceRange: source)
             case .paragraph(let children):
                 if MarkdownHTML.isInline(children) {
                     inlineText(children).pointerStyle(.horizontalText)
                 } else {
                     VStack(alignment: .leading, spacing: 16) {
                         MarkdownHTMLContent(nodes: children, resource: resource,
-                                            assetRefresh: assetRefresh, selectionPath: selectionPath + [index], linkTarget: linkTarget)
+                                            assetRefresh: assetRefresh, linkTarget: linkTarget)
                     }
                 }
             case .preformatted(let children):
@@ -54,7 +80,7 @@ struct MarkdownHTMLContent: View {
                             .fixedSize(horizontal: true, vertical: false)
                     } else {
                         MarkdownHTMLContent(nodes: children, resource: resource,
-                                            assetRefresh: assetRefresh, selectionPath: selectionPath + [index], linkTarget: linkTarget)
+                                            assetRefresh: assetRefresh, linkTarget: linkTarget)
                             .fontDesign(.monospaced)
                     }
                 }
@@ -63,7 +89,7 @@ struct MarkdownHTMLContent: View {
                 HStack(alignment: .top, spacing: 0) {
                     MarkdownReaderColors.border(dark: colorScheme == .dark).frame(width: 4)
                     MarkdownHTMLContent(nodes: children, resource: resource,
-                                        assetRefresh: assetRefresh, selectionPath: selectionPath + [index], linkTarget: linkTarget)
+                                        assetRefresh: assetRefresh, linkTarget: linkTarget)
                         .foregroundStyle(MarkdownReaderColors.secondary(dark: colorScheme == .dark))
                         .padding(.leading, 16)
                 }
@@ -74,7 +100,7 @@ struct MarkdownHTMLContent: View {
                         inlineText(children)
                     } else {
                         MarkdownHTMLContent(nodes: children, resource: resource, assetRefresh: assetRefresh,
-                                            selectionPath: selectionPath + [index], linkTarget: linkTarget)
+                                            linkTarget: linkTarget)
                     }
                 }
                 .fontWeight(term ? .semibold : nil)
@@ -103,7 +129,7 @@ struct MarkdownHTMLContent: View {
                                 inlineText(caption)
                             } else {
                                 MarkdownHTMLContent(nodes: caption, resource: resource, assetRefresh: assetRefresh,
-                                                    selectionPath: selectionPath + [index, -1], linkTarget: linkTarget)
+                                                    linkTarget: linkTarget)
                             }
                         }
                         MarkdownHTMLTableLayout(rows: rows) {
@@ -116,7 +142,7 @@ struct MarkdownHTMLContent: View {
                                         } else {
                                             MarkdownHTMLContent(nodes: cell.nodes, resource: resource,
                                                                 assetRefresh: assetRefresh,
-                                                                selectionPath: selectionPath + [index, row, column], linkTarget: linkTarget)
+                                                                linkTarget: linkTarget)
                                         }
                                     }
                                     .fontWeight(cell.isHeader ? .semibold : .regular)
@@ -150,7 +176,7 @@ struct MarkdownHTMLContent: View {
                         } else {
                             MarkdownHTMLContent(nodes: children, resource: resource,
                                                 assetRefresh: assetRefresh,
-                                                selectionPath: selectionPath + [index], linkTarget: linkTarget)
+                                                linkTarget: linkTarget)
                         }
                     }
                     .font(.system(size: [32, 24, 20, 16, 14, 13.6][max(1, min(level, 6)) - 1] * fontScale,
@@ -175,7 +201,7 @@ struct MarkdownHTMLContent: View {
                             } else {
                                 MarkdownHTMLContent(nodes: items[item], resource: resource,
                                                     assetRefresh: assetRefresh,
-                                                    selectionPath: selectionPath + [index, item], linkTarget: linkTarget)
+                                                    linkTarget: linkTarget)
                             }
                         }
                     }
@@ -187,10 +213,10 @@ struct MarkdownHTMLContent: View {
                 MarkdownMediaView(candidates: candidates, video: video, resource: resource)
                     .id(MarkdownMediaView.Identity(candidates: candidates, resource: resource))
                     .modifier(MarkdownEmbeddedSourceMapping(source: source))
-            case .details(let label, let children, let open):
-                MarkdownHTMLDetails(label: label, children: children, initiallyOpen: open,
+            case .details(let label, let children, let open, let identity):
+                MarkdownHTMLDetails(label: label, children: children, initiallyOpen: open, identity: identity,
                                     resource: resource, assetRefresh: assetRefresh,
-                                    selectionPath: selectionPath + [index], linkTarget: linkTarget)
+                                    linkTarget: linkTarget)
             case .link(let url, let children, let source):
                 if MarkdownHTML.isInline(children) {
                     inlineText([.link(url, children, source: source)])
@@ -198,8 +224,7 @@ struct MarkdownHTMLContent: View {
                         .pointerStyle(.horizontalText)
                 } else {
                     MarkdownHTMLContent(nodes: children, resource: resource,
-                                        assetRefresh: assetRefresh, selectionPath: selectionPath + [index],
-                                        linkTarget: url)
+                                        assetRefresh: assetRefresh, linkTarget: url)
                         .foregroundStyle(MarkdownReaderColors.link(dark: colorScheme == .dark))
                 }
             case .format(let children, let style):
@@ -207,7 +232,7 @@ struct MarkdownHTMLContent: View {
                     inlineText([layoutNodes[index]]).pointerStyle(.horizontalText)
                 } else {
                     MarkdownHTMLContent(nodes: children, resource: resource,
-                                        assetRefresh: assetRefresh, selectionPath: selectionPath + [index], linkTarget: linkTarget)
+                                        assetRefresh: assetRefresh, linkTarget: linkTarget)
                         .fontWeight(style == .bold ? .bold : nil)
                         .italic(style == .italic)
                         .strikethrough(style == .strikethrough)
@@ -328,15 +353,16 @@ private struct MarkdownHTMLDetails: View {
     let label: [MarkdownHTML]
     let children: [MarkdownHTML]
     let initiallyOpen: Bool
+    let identity: MarkdownHTML.DetailIdentity
     let resource: PreviewResource
     let assetRefresh: UInt
-    let selectionPath: [Int]
     var linkTarget: URL? = nil
     @Environment(MarkdownDetailsState.self) private var disclosure
+    @Environment(\.markdownCanToggleDetails) private var canToggle
     @Environment(\.panelFontScale) private var fontScale
 
     private var expanded: Bool {
-        disclosure.isExpanded(selectionPath, initiallyOpen: initiallyOpen)
+        disclosure.isExpanded(identity, initiallyOpen: initiallyOpen)
     }
 
     private var indicator: some View {
@@ -347,7 +373,10 @@ private struct MarkdownHTMLDetails: View {
     }
 
     private func toggle<Label: View>(@ViewBuilder label: () -> Label) -> some View {
-        Button(action: { disclosure.toggle(selectionPath, initiallyOpen: initiallyOpen) }, label: label)
+        Button(action: {
+            guard canToggle?() != false else { return }
+            disclosure.toggle(identity, initiallyOpen: initiallyOpen)
+        }, label: label)
             .buttonStyle(.plain)
             .pointerStyle(.link)
             .accessibilityLabel(MarkdownSelectionText.plainHTMLText(self.label))
@@ -369,12 +398,12 @@ private struct MarkdownHTMLDetails: View {
                 HStack(alignment: .top, spacing: 6) {
                     toggle { indicator }
                     MarkdownHTMLContent(nodes: label, resource: resource, assetRefresh: assetRefresh,
-                                        selectionPath: selectionPath + [-1], linkTarget: linkTarget)
+                                        linkTarget: linkTarget)
                 }
             }
             if expanded {
                 MarkdownHTMLContent(nodes: children, resource: resource,
-                                    assetRefresh: assetRefresh, selectionPath: selectionPath, linkTarget: linkTarget)
+                                    assetRefresh: assetRefresh, linkTarget: linkTarget)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }

@@ -7,6 +7,8 @@ struct MarkdownPreview: View {
     let revision: String
     let resource: PreviewResource
     let assetRefresh: UInt
+    var detailsState = MarkdownDetailsState()
+    var canToggleDetails: (@MainActor () -> Bool)? = nil
     var collapsedHeadings: Set<MarkdownDocument.HeadingIdentity> = []
     var onToggleHeading: (MarkdownDocument.HeadingIdentity) -> Void = { _ in }
     var onRevealHeading: (MarkdownDocument.HeadingIdentity) -> Void = { _ in }
@@ -29,7 +31,6 @@ struct MarkdownPreview: View {
     @State private var failedLink = false
     @State private var readerIsScrolling = false
     @State private var sourceCoordinates = MarkdownReaderCoordinates()
-    @State private var detailsState = MarkdownDetailsState()
     @State private var selectedSource: NSRange?
     @State private var pendingReveal: (index: Int, sourceOffset: Int?)?
     private let settings = AppSettings.shared
@@ -58,7 +59,6 @@ struct MarkdownPreview: View {
                                     MarkdownNativeBlockView(block: document.blocks[row.start].content,
                                                             resource: resource, assetRefresh: assetRefresh,
                                                             anchor: document.blocks[row.start].anchor,
-                                                            selectionPath: [row.start],
                                                             sourceRange: document.blocks[row.start].sourceRange,
                                                             headingIdentity: headingIdentity(at: row.start),
                                                             collapsed: headingIdentity(at: row.start)
@@ -94,6 +94,7 @@ struct MarkdownPreview: View {
                 .accessibilityIdentifier("bailey.markdown.preview")
                 .coordinateSpace(name: "bailey.markdown.reader")
                 .environment(detailsState)
+                .environment(\.markdownCanToggleDetails, canToggleDetails)
                 .environment(\.panelFontScale, fontScale)
                 .overlay {
                     Canvas { context, size in
@@ -221,7 +222,6 @@ struct MarkdownPreview: View {
         .environment(\.markdownSourceLocation, onLocateSource)
         .onChange(of: revision) { _, _ in
             sourceCoordinates.clearSelection()
-            detailsState.expanded.removeAll()
             selectedSource = nil
             linkToOpen = nil
             failedLink = false
@@ -422,7 +422,7 @@ private final class MarkdownReaderCoordinates {
         return closest
     }
 
-    func copySelection(details: [String: Bool],
+    func copySelection(details: [MarkdownHTML.DetailIdentity: Bool],
                        collapsed: Set<MarkdownDocument.HeadingIdentity>) -> String? {
         guard let selectedRange, let document else { return nil }
         return MarkdownSelectionText.copy(
@@ -1079,7 +1079,6 @@ struct MarkdownNativeBlockView: View {
     let resource: PreviewResource
     let assetRefresh: UInt
     var anchor: String? = nil
-    var selectionPath: [Int] = []
     var sourceRange: NSRange? = nil
     var headingIdentity: MarkdownDocument.HeadingIdentity?
     var collapsed = false
@@ -1207,8 +1206,7 @@ struct MarkdownNativeBlockView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(items[index].blocks.indices, id: \.self) { blockIndex in
                                 MarkdownNativeBlockView(block: items[index].blocks[blockIndex],
-                                                        resource: resource, assetRefresh: assetRefresh,
-                                                        selectionPath: selectionPath + [index, blockIndex])
+                                                        resource: resource, assetRefresh: assetRefresh)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1250,8 +1248,7 @@ struct MarkdownNativeBlockView: View {
                 .padding(.vertical, 6)
                 .frame(maxWidth: .infinity, alignment: .center)
         case .html(let nodes):
-            MarkdownHTMLContent(nodes: nodes, resource: resource, assetRefresh: assetRefresh,
-                                selectionPath: selectionPath)
+            MarkdownHTMLContent(nodes: nodes, resource: resource, assetRefresh: assetRefresh)
         case .rawHTML(let source):
             MarkdownNativeText.make([.text(source, source: sourceRange)], fontScale: fontScale)
                 .panelFont(size: 14, design: .monospaced)
@@ -1282,8 +1279,7 @@ struct MarkdownNativeBlockView: View {
             }
             ForEach(blocks.indices, id: \.self) { index in
                 MarkdownNativeBlockView(block: blocks[index], resource: resource,
-                                        assetRefresh: assetRefresh,
-                                        selectionPath: selectionPath + [index])
+                                        assetRefresh: assetRefresh)
             }
         }
         .foregroundStyle(alert == nil ? MarkdownReaderColors.secondary(dark: dark)
