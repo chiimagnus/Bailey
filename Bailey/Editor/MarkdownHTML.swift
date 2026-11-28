@@ -41,7 +41,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
     case svg(String, alt: String, source: NSRange? = nil)
     case table([TableRow])
     case media([URL], video: Bool, source: NSRange? = nil)
-    case details(String, [Self], open: Bool)
+    case details([Self], [Self], open: Bool)
     case format([Self], MarkdownInline.Format)
     case link(URL, [Self], source: NSRange? = nil)
     case heading(Int, [Self])
@@ -235,7 +235,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             throw ProjectionError.unsupportedMarkup
         case "details":
             let summary = element.children().first { $0.tagNameNormal() == "summary" }
-            let label = try summary?.text() ?? String(localized: "Details")
+            let label = try summary.map { try children(of: $0) } ?? [.text(String(localized: "Details"))]
             let children = try element.getChildNodes().filter { $0 !== summary }
                 .flatMap { try render($0, depth: depth + 1, mapText: mapText, mapElement: mapElement) }
             return [.details(label, children, open: element.hasAttr("open"))]
@@ -362,7 +362,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
                     result.append(.heading(level, normalizeWhitespace(children)))
                 case .details(let label, let children, let open):
                     reset()
-                    result.append(.details(label, normalizeWhitespace(children), open: open))
+                    result.append(.details(normalizeWhitespace(label), normalizeWhitespace(children), open: open))
                 case .list(let ordered, let start, let items):
                     reset()
                     result.append(.list(ordered: ordered, start: start, items: items.map(normalizeWhitespace)))

@@ -232,6 +232,18 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
         XCTAssertFalse(expanded.contains("SECOND_SECRET"), expanded)
     }
 
+    func testDetailsSummaryUsesVisibleFormattingAndExactSourceRanges() async throws {
+        let source = "<details><summary>Read <strong>重复 &amp; more</strong> <code>next</code></summary>Hidden body</details>"
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        XCTAssertEqual(MarkdownSelectionText.copy(NSRange(location: 0, length: original.length), from: document),
+                       "Read 重复 & more next")
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "重复"), from: document), "重复")
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "&amp;"), from: document), "&")
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "next"), from: document), "next")
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "Hidden body"), from: document), "")
+    }
+
     func testClosedHTMLDetailsCopiesOnlyVisibleSummary() async throws {
         let source = "<details><summary>Read more</summary><p>SECRET content</p></details>"
         let document = try await MarkdownDocument.parse(source)

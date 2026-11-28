@@ -213,7 +213,7 @@ struct MarkdownHTMLContent: View {
 }
 
 private struct MarkdownHTMLDetails: View {
-    let label: String
+    let label: [MarkdownHTML]
     let children: [MarkdownHTML]
     let initiallyOpen: Bool
     let resource: PreviewResource
@@ -221,26 +221,45 @@ private struct MarkdownHTMLDetails: View {
     let selectionPath: [Int]
     var linkTarget: URL? = nil
     @Environment(MarkdownDetailsState.self) private var disclosure
+    @Environment(\.panelFontScale) private var fontScale
 
     private var expanded: Bool {
         disclosure.isExpanded(selectionPath, initiallyOpen: initiallyOpen)
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Button { disclosure.toggle(selectionPath, initiallyOpen: initiallyOpen) } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: expanded ? "arrowtriangle.down.fill" : "arrowtriangle.right.fill")
-                        .font(.system(size: 9))
-                        .frame(width: 12)
-                    Text(verbatim: label)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
+    private var indicator: some View {
+        Image(systemName: expanded ? "arrowtriangle.down.fill" : "arrowtriangle.right.fill")
+            .font(.system(size: 9))
+            .frame(width: 12)
+            .accessibilityHidden(true)
+    }
+
+    private func toggle<Label: View>(@ViewBuilder label: () -> Label) -> some View {
+        Button(action: { disclosure.toggle(selectionPath, initiallyOpen: initiallyOpen) }, label: label)
             .buttonStyle(.plain)
             .pointerStyle(.link)
+            .accessibilityLabel(MarkdownSelectionText.plainHTMLText(self.label))
             .accessibilityIdentifier("bailey.markdown.details")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if let inline = MarkdownHTML.nativeInline(label), !MarkdownMixedParagraph.containsEmbedded(inline) {
+                toggle {
+                    HStack(spacing: 6) {
+                        indicator
+                        MarkdownNativeText.make(inline, fontScale: fontScale)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+            } else {
+                HStack(alignment: .top, spacing: 6) {
+                    toggle { indicator }
+                    MarkdownHTMLContent(nodes: label, resource: resource, assetRefresh: assetRefresh,
+                                        selectionPath: selectionPath + [-1], linkTarget: linkTarget)
+                }
+            }
             if expanded {
                 MarkdownHTMLContent(nodes: children, resource: resource,
                                     assetRefresh: assetRefresh, selectionPath: selectionPath, linkTarget: linkTarget)

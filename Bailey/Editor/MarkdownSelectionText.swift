@@ -190,11 +190,11 @@ nonisolated enum MarkdownSelectionText {
                 return visible(children, grouped: !MarkdownHTML.isInline(children),
                                path: childPath, details: details)
             case .details(let label, let children, let open):
-                guard details[MarkdownHTML.detailKey(childPath)] ?? open else {
-                    return [Piece(text: label, source: nil)]
-                }
-                return [Piece(text: label + "\n", source: nil)]
-                    + visible(children, grouped: true, path: childPath, details: details)
+                let summary = visible(label, grouped: !MarkdownHTML.isInline(label),
+                                      path: childPath + [-1], details: details)
+                guard details[MarkdownHTML.detailKey(childPath)] ?? open else { return summary }
+                return separated([summary, visible(children, grouped: true, path: childPath, details: details)],
+                                 by: "\n")
             case .lineBreak:
                 return [Piece(text: "\n", source: nil)]
             case .image(let image):

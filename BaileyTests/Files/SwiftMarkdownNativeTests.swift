@@ -666,7 +666,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
 
             <span>Alpha </span><strong>Beta</strong><span> Gamma</span>
 
-            <details open><summary>Notes</summary><span>One </span><em>Two</em> Three</details>
+            <details open><summary><strong>Notes</strong></summary><span>One </span><em>Two</em> Three</details>
             """
         for _ in 0..<10 {
             let document = try await MarkdownDocument.parse(source)
@@ -674,13 +674,14 @@ final class SwiftMarkdownNativeTests: XCTestCase {
                 if case let .html(nodes) = block.content { return nodes }
                 return []
             }
-            let details = nativeHTML.compactMap { node -> (String, [MarkdownHTML], Bool)? in
+            let details = nativeHTML.compactMap { node -> ([MarkdownHTML], [MarkdownHTML], Bool)? in
                 guard case let .details(label, children, open) = node else { return nil }
                 return (label, children, open)
             }
             XCTAssertEqual(details.count, 1)
             let detail = try XCTUnwrap(details.first)
-            XCTAssertEqual(detail.0, "Notes")
+            XCTAssertEqual(MarkdownSelectionText.plainHTMLText(detail.0), "Notes")
+            XCTAssertTrue(detail.0.contains { if case .format(_, .bold) = $0 { return true }; return false })
             XCTAssertTrue(detail.2, "The native HTML AST must preserve the open attribute")
             XCTAssertTrue(detail.1.contains {
                 if case .format(_, .italic) = $0 { return true }
