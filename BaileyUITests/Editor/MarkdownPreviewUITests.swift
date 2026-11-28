@@ -818,9 +818,9 @@ final class MarkdownPreviewUITests: XCTestCase {
         let repository = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let fixture = try WorkspaceUITestFixture(in: self)
-        let paths = ["SECURITY.md", "AGENTS.md", "docs/testing.md", "docs/features/ssh.md",
-                     "docs/features/editor.md", "docs/features/git.md", "docs/features/tunnels.md",
-                     "docs/signing.md"]
+        let paths = ["SECURITY.md", "AGENTS.md", "docs/testing-environment.md", "docs/features/ssh.md",
+                     "docs/features/file-viewer.md", "docs/features/file-saving.md",
+                     "docs/features/git.md", "docs/features/tunnels.md", "docs/signing.md"]
         var files: [String: URL] = [:]
         for path in paths {
             let original = try String(contentsOf: repository.appending(path: path), encoding: .utf8)
@@ -841,21 +841,27 @@ final class MarkdownPreviewUITests: XCTestCase {
         XCTAssertTrue(sourceTab.exists)
 
         for _ in 0..<2 {
-            for (title, path) in [("编辑器", "docs/features/editor.md"),
+            for (title, path) in [("文件访问", "docs/features/file-viewer.md"),
+                                  ("文件保存", "docs/features/file-saving.md"),
                                   ("SSH", "docs/features/ssh.md"),
                                   ("AGENTS.md", "AGENTS.md"),
-                                  ("docs/testing.md", "docs/testing.md"),
+                                  ("docs/testing.md", "docs/testing-environment.md"),
                                   ("Git", "docs/features/git.md"),
                                   ("隧道", "docs/features/tunnels.md"),
                                   ("签名", "docs/signing.md")] {
                 let link = preview.links[title]
-                XCTAssertTrue(link.waitForExistence(timeout: 10), "Missing \(title): \(preview.debugDescription)")
+                for _ in 0..<8 {
+                    if link.exists, link.frame.intersection(preview.frame).height > 12 { break }
+                    preview.swipeUp()
+                }
+                XCTAssertTrue(link.exists && link.frame.intersection(preview.frame).height > 12,
+                              "Missing visible \(title): \(preview.debugDescription)")
                 link.click()
                 let destination = try XCTUnwrap(files[path])
                 let destinationTab = WorkspaceUITestSupport.fileTab(destination, in: window)
                 XCTAssertTrue(destinationTab.waitForExistence(timeout: 10),
                               "SECURITY.md link \(title) must open \(path)")
-                if path == "docs/testing.md" {
+                if path == "docs/testing-environment.md" {
                     // This source link includes #隔离环境. An anchored file link opens
                     // the authorized Markdown preview at its requested heading.
                     XCTAssertTrue(preview.waitForExistence(timeout: 15))
@@ -881,6 +887,11 @@ final class MarkdownPreviewUITests: XCTestCase {
                 sourceTab.click()
                 XCTAssertTrue(preview.waitForExistence(timeout: 10),
                               "Re-selecting SECURITY.md must restore its own preview")
+                for _ in 0..<8 {
+                    let heading = preview.staticTexts["安全"]
+                    if heading.exists, heading.frame.intersection(preview.frame).height > 12 { break }
+                    preview.swipeDown()
+                }
             }
         }
     }
