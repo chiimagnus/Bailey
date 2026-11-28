@@ -7,6 +7,8 @@ struct MarkdownPreview: View {
     let revision: String
     let resource: PreviewResource
     let assetRefresh: UInt
+    var detailsState = MarkdownDetailsState()
+    var canToggleDetails: (@MainActor () -> Bool)? = nil
     var collapsedHeadings: Set<MarkdownDocument.HeadingIdentity> = []
     var onToggleHeading: (MarkdownDocument.HeadingIdentity) -> Void = { _ in }
     var onRevealHeading: (MarkdownDocument.HeadingIdentity) -> Void = { _ in }
@@ -29,7 +31,6 @@ struct MarkdownPreview: View {
     @State private var failedLink = false
     @State private var readerIsScrolling = false
     @State private var sourceCoordinates = MarkdownReaderCoordinates()
-    @State private var detailsState = MarkdownDetailsState()
     @State private var selectedSource: NSRange?
     @State private var pendingReveal: (index: Int, sourceOffset: Int?)?
     private let settings = AppSettings.shared
@@ -58,7 +59,6 @@ struct MarkdownPreview: View {
                                     MarkdownNativeBlockView(block: document.blocks[row.start].content,
                                                             resource: resource, assetRefresh: assetRefresh,
                                                             anchor: document.blocks[row.start].anchor,
-                                                            selectionPath: [row.start],
                                                             sourceRange: document.blocks[row.start].sourceRange,
                                                             headingIdentity: headingIdentity(at: row.start),
                                                             collapsed: headingIdentity(at: row.start)
@@ -94,6 +94,7 @@ struct MarkdownPreview: View {
                 .accessibilityIdentifier("bailey.markdown.preview")
                 .coordinateSpace(name: "bailey.markdown.reader")
                 .environment(detailsState)
+                .environment(\.markdownCanToggleDetails, canToggleDetails)
                 .environment(\.panelFontScale, fontScale)
                 .overlay {
                     Canvas { context, size in
@@ -221,7 +222,6 @@ struct MarkdownPreview: View {
         .environment(\.markdownSourceLocation, onLocateSource)
         .onChange(of: revision) { _, _ in
             sourceCoordinates.clearSelection()
-            detailsState.expanded.removeAll()
             selectedSource = nil
             linkToOpen = nil
             failedLink = false
@@ -422,7 +422,7 @@ private final class MarkdownReaderCoordinates {
         return closest
     }
 
-    func copySelection(details: [String: Bool],
+    func copySelection(details: [MarkdownHTML.DetailIdentity: Bool],
                        collapsed: Set<MarkdownDocument.HeadingIdentity>) -> String? {
         guard let selectedRange, let document else { return nil }
         return MarkdownSelectionText.copy(
@@ -1073,13 +1073,12 @@ private extension MarkdownAlert {
     }
 }
 
-private struct MarkdownNativeBlockView: View {
+struct MarkdownNativeBlockView: View {
     @Environment(\.panelFontScale) private var fontScale
     let block: MarkdownNativeBlock
     let resource: PreviewResource
     let assetRefresh: UInt
     var anchor: String? = nil
-    var selectionPath: [Int] = []
     var sourceRange: NSRange? = nil
     var headingIdentity: MarkdownDocument.HeadingIdentity?
     var collapsed = false
@@ -1207,8 +1206,7 @@ private struct MarkdownNativeBlockView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(items[index].blocks.indices, id: \.self) { blockIndex in
                                 MarkdownNativeBlockView(block: items[index].blocks[blockIndex],
-                                                        resource: resource, assetRefresh: assetRefresh,
-                                                        selectionPath: selectionPath + [index, blockIndex])
+                                                        resource: resource, assetRefresh: assetRefresh)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1250,8 +1248,7 @@ private struct MarkdownNativeBlockView: View {
                 .padding(.vertical, 6)
                 .frame(maxWidth: .infinity, alignment: .center)
         case .html(let nodes):
-            MarkdownHTMLContent(nodes: nodes, resource: resource, assetRefresh: assetRefresh,
-                                selectionPath: selectionPath)
+            MarkdownHTMLContent(nodes: nodes, resource: resource, assetRefresh: assetRefresh)
         case .rawHTML(let source):
             MarkdownNativeText.make([.text(source, source: sourceRange)], fontScale: fontScale)
                 .panelFont(size: 14, design: .monospaced)
@@ -1263,11 +1260,7 @@ private struct MarkdownNativeBlockView: View {
 
     private func aligned(at index: Int, in alignments: [MarkdownColumnAlignment]) -> Alignment {
         guard alignments.indices.contains(index) else { return .leading }
-        switch alignments[index] {
-        case .leading: return .leading
-        case .center: return .center
-        case .trailing: return .trailing
-        }
+        return alignments[index].viewAlignment
     }
 
     private func quotation(_ blocks: [MarkdownNativeBlock], alert: MarkdownAlert? = nil) -> some View {
@@ -1286,8 +1279,7 @@ private struct MarkdownNativeBlockView: View {
             }
             ForEach(blocks.indices, id: \.self) { index in
                 MarkdownNativeBlockView(block: blocks[index], resource: resource,
-                                        assetRefresh: assetRefresh,
-                                        selectionPath: selectionPath + [index])
+                                        assetRefresh: assetRefresh)
             }
         }
         .foregroundStyle(alert == nil ? MarkdownReaderColors.secondary(dark: dark)
@@ -1325,12 +1317,24 @@ private struct MarkdownNativeBlockView: View {
 }
 
 
-private struct MarkdownMixedParagraph: View {
+struct MarkdownMixedParagraph: View {
     @Environment(\.panelFontScale) private var fontScale
+    @Environment(\.openURL) private var openURL
     private enum Segment {
         case text([MarkdownInline])
-        case image(String, String, source: NSRange?)
-        case math(String, display: Bool, source: NSRange?)
+        case image(String, String, source: NSRange?, link: URL?)
+        case math(String, display: Bool, source: NSRange?, link: URL?)
+        case html([MarkdownHTML], link: URL?)
+        case lineBreak
+
+        var role: MarkdownRichParagraphLayout.Role {
+            switch self {
+            case .lineBreak: .lineBreak
+            case .math(_, true, _, _): .block
+            case .html(let nodes, _): MarkdownHTML.isInline(nodes) ? .inline : .block
+            default: .inline
+            }
+        }
     }
 
     let inline: [MarkdownInline]
@@ -1341,9 +1345,9 @@ private struct MarkdownMixedParagraph: View {
     static func containsEmbedded(_ nodes: [MarkdownInline]) -> Bool {
         nodes.contains { node in
             switch node {
-            case .math, .image: true
+            case .math, .image, .html: true
             case .strong(let children), .emphasis(let children), .strike(let children),
-                 .link(_, let children): containsEmbedded(children)
+                 .format(_, let children), .link(_, let children, _): containsEmbedded(children)
             default: false
             }
         }
@@ -1355,24 +1359,32 @@ private struct MarkdownMixedParagraph: View {
         func flush() {
             if !text.isEmpty { result.append(.text(text)); text.removeAll() }
         }
-        func collect(_ nodes: [MarkdownInline],
+        func collect(_ nodes: [MarkdownInline], link: URL? = nil,
                      decorated: @escaping (MarkdownInline) -> MarkdownInline) {
             for node in nodes {
                 switch node {
                 case .image(let source, let alt, let range):
                     flush()
-                    result.append(.image(source, alt, source: range))
+                    result.append(.image(source, alt, source: range, link: link))
                 case .math(let latex, let display, let source):
                     flush()
-                    result.append(.math(latex, display: display, source: source))
+                    result.append(.math(latex, display: display, source: source, link: link))
+                case .html(let nodes):
+                    flush()
+                    result.append(.html(nodes, link: link))
+                case .lineBreak:
+                    flush()
+                    result.append(.lineBreak)
+                case .format(let style, let children):
+                    collect(children, link: link) { decorated(.format(style, [$0])) }
                 case .strong(let children):
-                    collect(children) { decorated(.strong([$0])) }
+                    collect(children, link: link) { decorated(.strong([$0])) }
                 case .emphasis(let children):
-                    collect(children) { decorated(.emphasis([$0])) }
+                    collect(children, link: link) { decorated(.emphasis([$0])) }
                 case .strike(let children):
-                    collect(children) { decorated(.strike([$0])) }
-                case .link(let destination, let children):
-                    collect(children) { decorated(.link(destination, [$0])) }
+                    collect(children, link: link) { decorated(.strike([$0])) }
+                case .link(let destination, let children, let source):
+                    collect(children, link: URL(string: destination) ?? link) { decorated(.link(destination, [$0], source: source)) }
                 default:
                     text.append(decorated(node))
                 }
@@ -1384,39 +1396,126 @@ private struct MarkdownMixedParagraph: View {
     }
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                ForEach(segments.indices, id: \.self) { index in
-                    content(segments[index], inline: true)
-                }
-            }
-            .fixedSize(horizontal: true, vertical: false)
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(segments.indices, id: \.self) { index in
-                    content(segments[index], inline: false)
-                }
+        let segments = segments
+        MarkdownRichParagraphLayout(lineSpacing: 4 * fontScale) {
+            ForEach(segments.indices, id: \.self) { index in
+                content(segments[index])
+                    .layoutValue(key: MarkdownRichParagraphLayout.RoleKey.self, value: segments[index].role)
             }
         }
     }
 
     @ViewBuilder
-    private func content(_ segment: Segment, inline: Bool) -> some View {
+    private func content(_ segment: Segment) -> some View {
         switch segment {
         case .text(let inlines):
             MarkdownNativeText.make(inlines, fontScale: fontScale)
-                .fixedSize(horizontal: inline, vertical: true)
+                .fixedSize(horizontal: false, vertical: true)
                 .pointerStyle(.horizontalText)
-        case .image(let source, let alt, let range):
+        case .image(let source, let alt, let range, let link):
             if let url = URL(string: source) {
                 MarkdownResourceImage(url: url, alt: alt, resource: resource, refresh: assetRefresh,
-                                      sourceRange: range)
-                    .fixedSize(horizontal: inline, vertical: false)
+                                      sourceRange: range, link: link)
             } else {
-                Text(verbatim: alt).foregroundStyle(.secondary)
+                MarkdownNativeImage(picture: nil, alt: alt, url: nil, link: link)
             }
-        case .math(let latex, let display, let source):
-            MarkdownFormulaView(latex: latex, display: display,
-                                fontSize: formulaFontSize, source: source)
+        case .math(let latex, let display, let source, let link):
+            let formula = MarkdownFormulaView(latex: latex, display: display,
+                                              fontSize: formulaFontSize, source: source)
+            if let link {
+                Button { openURL(link) } label: { formula }
+                    .buttonStyle(.plain)
+                    .pointerStyle(.link)
+            } else {
+                formula
+            }
+        case .html(let nodes, let link):
+            VStack(alignment: .leading, spacing: 4 * fontScale) {
+                MarkdownHTMLContent(nodes: nodes, resource: resource, assetRefresh: assetRefresh, linkTarget: link)
+            }
+        case .lineBreak:
+            Text(verbatim: " ").hidden()
+        }
+    }
+}
+
+/// Keep a single mounted view per rich segment. Native Text still wraps its own
+/// glyphs; only the placement of independent images, formulas and text runs is ours.
+private struct MarkdownRichParagraphLayout: Layout {
+    enum Role { case inline, block, lineBreak }
+    struct RoleKey: LayoutValueKey {
+        static let defaultValue: Role = .inline
+    }
+
+    let lineSpacing: CGFloat
+
+    private func arrange(width: CGFloat?, subviews: Subviews) -> (CGSize, [CGRect]) {
+        let limit = width.map { max(0, $0) } ?? .infinity
+        var frames = Array(repeating: CGRect.zero, count: subviews.count)
+        var row: [(index: Int, x: CGFloat, size: CGSize, baseline: CGFloat)] = []
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var usedWidth: CGFloat = 0
+        var hasLine = false
+
+        func flush() {
+            guard !row.isEmpty else { return }
+            if hasLine { y += lineSpacing }
+            for item in row {
+                frames[item.index] = CGRect(origin: CGPoint(x: item.x, y: y + ascent - item.baseline),
+                                             size: item.size)
+            }
+            y += ascent + descent
+            usedWidth = max(usedWidth, x)
+            hasLine = true
+            row.removeAll(keepingCapacity: true)
+            x = 0
+            ascent = 0
+            descent = 0
+        }
+
+        for index in subviews.indices {
+            let view = subviews[index]
+            let role = view[RoleKey.self]
+            if role == .lineBreak {
+                if row.isEmpty {
+                    if hasLine { y += lineSpacing }
+                    y += view.sizeThatFits(.unspecified).height
+                    hasLine = true
+                } else {
+                    flush()
+                }
+                continue
+            }
+
+            let ideal = view.sizeThatFits(.unspecified)
+            let offered = min(ideal.width, limit)
+            if role == .block || (!row.isEmpty && x + offered > limit) { flush() }
+            let dimensions = view.dimensions(in: ProposedViewSize(width: offered, height: nil))
+            let size = CGSize(width: dimensions.width, height: dimensions.height)
+            let baseline = dimensions[VerticalAlignment.firstTextBaseline]
+            row.append((index, x, size, baseline))
+            x += size.width
+            ascent = max(ascent, baseline)
+            descent = max(descent, size.height - baseline)
+            if role == .block { flush() }
+        }
+        flush()
+        return (CGSize(width: usedWidth, height: y), frames)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(width: proposal.width, subviews: subviews).0
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (_, frames) = arrange(width: bounds.width, subviews: subviews)
+        for index in subviews.indices {
+            let frame = frames[index]
+            subviews[index].place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                                 anchor: .topLeading, proposal: ProposedViewSize(frame.size))
         }
     }
 }
@@ -1561,100 +1660,82 @@ struct MarkdownCodeText: View {
 
 /// Compose adjacent AST inline fragments as one Text so selection remains native.
 enum MarkdownNativeText {
-    private struct ActiveHTML {
-        let name: String
-        let href: URL?
+    private static var highlightColor: Color { Color(nsColor: Theme.accent).opacity(0.25) }
+
+    static func make(_ nodes: [MarkdownInline], fontScale: CGFloat = 1, highlighted: Bool = false) -> Text {
+        nodes.reduce(Text(verbatim: "")) { $0 + part($1, fontScale: fontScale, highlighted: highlighted) }
     }
 
-    static func make(_ nodes: [MarkdownInline], fontScale: CGFloat = 1) -> Text {
-        let (tags, matched) = MarkdownInlineHTML.scan(nodes)
+    private static func plain(_ value: String, highlighted: Bool) -> Text {
+        guard highlighted else { return Text(verbatim: value) }
+        var text = AttributedString(value)
+        text.backgroundColor = highlightColor
+        return Text(text)
+    }
 
-        var active: [ActiveHTML] = []
-        var result = Text(verbatim: "")
-        for (index, node) in nodes.enumerated() {
-            if let tag = tags[index] {
-                if tag.name == "br", !tag.closing {
-                    result = result + Text(verbatim: "\n")
-                    continue
-                }
-                if matched.contains(index) {
-                    if tag.closing {
-                        active.removeLast()
-                    } else {
-                        active.append(ActiveHTML(
-                            name: tag.name,
-                            href: tag.name == "a" ? validLink(in: tag.raw) : nil
-                        ))
-                    }
-                    continue
-                }
-            }
-            var text = part(node, fontScale: fontScale)
-            for tag in active {
-                switch tag.name {
-                case "b", "strong": text = text.bold()
-                case "i", "em": text = text.italic()
-                case "s", "del": text = text.strikethrough()
-                case "code", "kbd": text = text.font(.system(size: 13.5 * fontScale, design: .monospaced))
-                case "a":
-                    if let url = tag.href {
-                        text = linkedText([node], url: url, fontScale: fontScale)
-                    }
-                default: break
-                }
-            }
-            result = result + text
+    private static func formatted(_ text: Text, style: MarkdownInline.Format, fontScale: CGFloat) -> Text {
+        switch style {
+        case .bold: text.bold()
+        case .italic: text.italic()
+        case .strikethrough: text.strikethrough()
+        case .monospaced: text.font(.system(size: 13.5 * fontScale, design: .monospaced))
+        case .underline: text.underline()
+        case .superscript: text.font(.system(size: 10.5 * fontScale)).baselineOffset(5 * fontScale)
+        case .subscriptText: text.font(.system(size: 10.5 * fontScale)).baselineOffset(-3 * fontScale)
+        case .small: text.font(.system(size: 12 * fontScale))
+        case .highlighted: text
         }
-        return result
     }
 
-    private static func validLink(in openTag: String) -> URL? {
-        guard let elements = MarkdownHTML.parse(openTag + "link</a>"),
-              case let .link(url, _) = elements.first else { return nil }
-        return url
-    }
-
-    private static func part(_ node: MarkdownInline, fontScale: CGFloat) -> Text {
+    private static func part(_ node: MarkdownInline, fontScale: CGFloat, highlighted: Bool) -> Text {
         switch node {
         case .text(let content, let source):
+            let text = plain(content, highlighted: highlighted)
             if let source {
-                return Text(verbatim: content).customAttribute(
+                return text.customAttribute(
                     MarkdownSourceGlyph(source: source, displayLength: content.utf16.count)
                 )
             }
-            return Text(verbatim: content)
+            return text
         case .code(let content, let source):
-            let text = Text(attributed([node], fontScale: fontScale))
+            var attributes = attributed([node], fontScale: fontScale)
+            if highlighted { attributes.backgroundColor = highlightColor }
+            let text = Text(attributes)
             guard let source else { return text }
             return text.customAttribute(
                 MarkdownSourceGlyph(source: source, displayLength: content.utf16.count)
             )
         case .emphasis(let children):
-            return make(children, fontScale: fontScale).italic()
+            return make(children, fontScale: fontScale, highlighted: highlighted).italic()
         case .strong(let children):
-            return make(children, fontScale: fontScale).bold()
+            return make(children, fontScale: fontScale, highlighted: highlighted).bold()
         case .strike(let children):
-            return make(children, fontScale: fontScale).strikethrough()
-        case .link(let destination, let children):
-            guard let url = URL(string: destination) else { return make(children, fontScale: fontScale) }
-            return linkedText(children, url: url, fontScale: fontScale)
+            return make(children, fontScale: fontScale, highlighted: highlighted).strikethrough()
+        case .link(let destination, let children, _):
+            guard let url = URL(string: destination) else { return make(children, fontScale: fontScale, highlighted: highlighted) }
+            return linkedText(children, url: url, fontScale: fontScale, highlighted: highlighted)
         case .image(_, let alt, let source):
-            let text = Text(verbatim: alt)
+            let text = plain(alt, highlighted: highlighted)
             guard let source, !alt.isEmpty else { return text }
             return text.customAttribute(MarkdownSourceGlyph(
                 source: source, displayLength: alt.utf16.count
             ))
         case .math(let latex, let display, _):
             return Text(verbatim: display ? "$$\(latex)$$" : "$\(latex)$")
-        case .html(let source):
-            return Text(verbatim: source)
+        case .format(let style, let children):
+            return formatted(make(children, fontScale: fontScale, highlighted: highlighted || style == .highlighted),
+                             style: style, fontScale: fontScale)
+        case .html(let nodes):
+            return Text(verbatim: MarkdownSelectionText.plainHTMLText(nodes))
         case .lineBreak:
             return Text(verbatim: "\n")
         }
     }
 
-    private static func linkedText(_ nodes: [MarkdownInline], url: URL, fontScale: CGFloat) -> Text {
+    private static func linkedText(_ nodes: [MarkdownInline], url: URL, fontScale: CGFloat,
+                                   highlighted: Bool) -> Text {
         var linked = attributed(nodes, fontScale: fontScale)
+        if highlighted { linked.backgroundColor = highlightColor }
         linked.link = url
         let text = Text(linked).customAttribute(MarkdownLinkGlyph())
         var runs: [MarkdownSourceRun] = []
@@ -1680,14 +1761,14 @@ enum MarkdownNativeText {
                 }
                 position += length
             case .strong(let children), .emphasis(let children), .strike(let children),
-                 .link(_, let children):
+                 .format(_, let children), .link(_, let children, _):
                 collectSourceRuns(children, position: &position, runs: &runs)
             case .image(_, let alt, _):
                 position += alt.utf16.count
             case .math(let latex, let display, _):
                 position += latex.utf16.count + (display ? 4 : 2)
-            case .html(let raw):
-                position += raw.utf16.count
+            case .html(let nodes):
+                position += MarkdownSelectionText.plainHTMLText(nodes).utf16.count
             case .lineBreak:
                 position += 1
             }
@@ -1698,8 +1779,10 @@ enum MarkdownNativeText {
         nodes.reduce(into: AttributedString()) { result, node in
             var part: AttributedString
             switch node {
-            case .text(let value, _), .html(let value):
+            case .text(let value, _):
                 part = AttributedString(value)
+            case .html(let nodes):
+                part = AttributedString(MarkdownSelectionText.plainHTMLText(nodes))
             case .code(let value, _):
                 part = AttributedString(value)
                 add(.code, to: &part)
@@ -1713,7 +1796,25 @@ enum MarkdownNativeText {
             case .strike(let children):
                 part = attributed(children, fontScale: fontScale)
                 add(.strikethrough, to: &part)
-            case .link(let destination, let children):
+            case .format(let style, let children):
+                part = attributed(children, fontScale: fontScale)
+                switch style {
+                case .bold: add(.stronglyEmphasized, to: &part)
+                case .italic: add(.emphasized, to: &part)
+                case .strikethrough: add(.strikethrough, to: &part)
+                case .monospaced: add(.code, to: &part)
+                case .underline: part.underlineStyle = .single
+                case .superscript:
+                    part.font = .system(size: 10.5 * fontScale)
+                    part.baselineOffset = 5 * fontScale
+                case .subscriptText:
+                    part.font = .system(size: 10.5 * fontScale)
+                    part.baselineOffset = -3 * fontScale
+                case .small:
+                    part.font = .system(size: 12 * fontScale)
+                case .highlighted: part.backgroundColor = highlightColor
+                }
+            case .link(let destination, let children, _):
                 part = attributed(children, fontScale: fontScale)
                 part.link = URL(string: destination)
                 if destination.hasPrefix("#bailey-note:"), !part.characters.isEmpty,

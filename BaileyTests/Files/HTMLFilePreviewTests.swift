@@ -11,6 +11,9 @@ import XCTest
 final class HTMLFilePreviewTests: XCTestCase {
     @MainActor private final class ConnectionProbe {
         var count = 0
+        var request = ""
+        var partialSent = false
+        var peerClosed = false
     }
 
     private actor SuspendedAssetRunner: RemoteCommandRunner {
@@ -842,6 +845,553 @@ final class HTMLFilePreviewTests: XCTestCase {
         try await waitUntil { probe.count == 1 }
     }
 
+    func testMarkdownOnlinePicturesDecodeActualBytesWithoutExpandingFileScope() async throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let resource = PreviewResource(path: root.appendingPathComponent("README.md").path,
+                                       directory: root.path, backend: LocalWorkspaceBackend.shared)
+        let png = try solidPNG(width: 11, height: 7)
+        let svg = Data(#"<svg xmlns="http://www.w3.org/2000/svg" width="31" height="19"><rect width="31" height="19" fill="green"/></svg>"#.utf8)
+        for (path, bytes, expectedWidth) in [("badge?style=flat", svg, 62), ("wrong.svg", png, 11)] {
+            let response = Data("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: \(bytes.count)\r\nConnection: close\r\n\r\n".utf8) + bytes
+            let (listener, endpoint, probe) = try await serveImageResponse(response)
+            defer { listener.cancel() }
+            let url = try XCTUnwrap(URL(string: endpoint + "/" + path))
+            do {
+                _ = try await resource.read(url, maxBytes: 16 << 20)
+                XCTFail("General file reads must not fetch online images")
+            } catch {}
+            XCTAssertEqual(probe.count, 0)
+            let image = try await resource.picture(url)
+            XCTAssertEqual(image.poster.width, expectedWidth)
+            XCTAssertEqual(probe.count, 1)
+        }
+        try png.write(to: root.appendingPathComponent("misleading.svg"))
+        try svg.write(to: root.appendingPathComponent("badge"))
+        let localPNG = try await resource.picture(XCTUnwrap(URL(string: "misleading.svg")))
+        let localSVG = try await resource.picture(XCTUnwrap(URL(string: "badge")))
+        XCTAssertEqual(localPNG.poster.width, 11)
+        XCTAssertEqual(localSVG.poster.width, 62)
+    }
+
+    func testAuthorizedPublicHTTPSMarkdownPicturesUseSystemNetworkingAndRealDecoders() async throws {
+        guard ProcessInfo.processInfo.environment["BAILEY_PUBLIC_HTTPS_ACCEPTANCE"] == "1" else {
+            throw XCTSkip("Set BAILEY_PUBLIC_HTTPS_ACCEPTANCE=1 for the live public-image test")
+        }
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let resource = PreviewResource(path: root.appendingPathComponent("README.md").path,
+                                       directory: root.path, backend: LocalWorkspaceBackend.shared)
+        let pngURL = try XCTUnwrap(URL(string: "https://raw.githubusercontent.com/github/explore/main/topics/swift/swift.png"))
+        let badgeURL = try XCTUnwrap(URL(string: "https://img.shields.io/badge/Bailey-native-blue?style=flat-square"))
+        let png = try await resource.picture(pngURL)
+        XCTAssertNil(png.pointSize)
+        XCTAssertGreaterThan(png.poster.width, 1)
+        XCTAssertGreaterThan(png.poster.height, 1)
+        let badge = try await resource.picture(badgeURL)
+        let pointSize = try XCTUnwrap(badge.pointSize)
+        XCTAssertGreaterThan(pointSize.width, pointSize.height)
+        let vector = try await badge.vectorArtwork()
+        XCTAssertEqual(vector.image.size, pointSize)
+        let bitmap = NSBitmapImageRep(cgImage: badge.poster)
+        let pixels = (0..<bitmap.pixelsWide).compactMap { x in
+            bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 4)?.usingColorSpace(.sRGB)
+        }
+        XCTAssertTrue(pixels.contains { $0.alphaComponent > 0.9 && $0.blueComponent > $0.redComponent + 0.15 },
+                      "A successful HTTPS response must produce the real blue badge, not only a decoded header")
+        print("MARKDOWN_PUBLIC_HTTPS png=\(png.poster.width)x\(png.poster.height) badge=\(badge.poster.width)x\(badge.poster.height)")
+    }
+
+    func testStandaloneMarkdownImagesKeepIntrinsicHitFramesWhenAssetsChange() async throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let asset = root.appendingPathComponent("badge.svg")
+        func writeSVG(width: Int, height: Int) throws {
+            try Data("""
+                <svg xmlns="http://www.w3.org/2000/svg" width="\(width)" height="\(height)">
+                    <rect width="\(width)" height="\(height)" fill="red"/>
+                </svg>
+                """.utf8).write(to: asset)
+        }
+        try writeSVG(width: 120, height: 60)
+        let first = "<img src=\"badge.svg\" alt=\"HTML badge\">"
+        let second = "![Markdown badge](badge.svg)"
+        let source = first + "\n\n" + second
+        let document = try await MarkdownDocument.parse(source)
+        XCTAssertEqual(document.blocks.count, 2)
+        let ranges = [first, second].map { (source as NSString).range(of: $0) }
+        let resource = PreviewResource(path: root.appendingPathComponent("README.md").path,
+                                       directory: root.path, backend: LocalWorkspaceBackend.shared)
+        var hits: [MarkdownEmbeddedSourceHit] = []
+        func view(refresh: UInt) -> some View {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(document.blocks.indices, id: \.self) { index in
+                    MarkdownNativeBlockView(block: document.blocks[index].content,
+                                            resource: resource, assetRefresh: refresh)
+                }
+            }
+            .frame(width: 600, alignment: .leading)
+            .coordinateSpace(name: "bailey.markdown.content")
+            .coordinateSpace(name: "bailey.markdown.reader")
+            .onPreferenceChange(MarkdownEmbeddedSourceHitPreference.self) { hits = $0 }
+        }
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 600, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: view(refresh: 0))
+        host.sizingOptions = []
+        window.contentView = host
+        window.orderFront(nil)
+        for (refresh, width, height) in [(0, 120, 60), (1, 50, 50)] {
+            if refresh > 0 {
+                try writeSVG(width: width, height: height)
+                host.rootView = view(refresh: UInt(refresh))
+            }
+            try await waitUntil {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                return ranges.allSatisfy { range in
+                    hits.contains { $0.source == range && abs($0.viewportFrame.height - CGFloat(height)) < 1 }
+                }
+            }
+            for range in ranges {
+                let hit = try XCTUnwrap(hits.first { $0.source == range })
+                XCTAssertEqual(hit.viewportFrame.width, CGFloat(width), accuracy: 1,
+                               "The source hit area must equal the real image, not the whole paragraph")
+                XCTAssertEqual(hit.viewportFrame.height, CGFloat(height), accuracy: 1)
+            }
+        }
+    }
+
+    func testRichParagraphWrapsSmallImagesAndFormulaWithoutRemountingRequests() async throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let resource = PreviewResource(path: root.appendingPathComponent("README.md").path,
+                                       directory: root.path, backend: LocalWorkspaceBackend.shared)
+        let png = try solidPNG(width: 28, height: 22, red: 1, green: 0, blue: 0)
+        let response = Data("HTTP/1.1 200 OK\r\nContent-Length: \(png.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".utf8) + png
+        let (firstServer, firstEndpoint, firstProbe) = try await serveImageResponse(response)
+        defer { firstServer.cancel() }
+        let (secondServer, secondEndpoint, secondProbe) = try await serveImageResponse(response)
+        defer { secondServer.cancel() }
+        let prefix = String(repeating: "Long 中文 paragraph 👩‍🚀 with words. ", count: 4)
+        let first = "![First](\(firstEndpoint)/first)"
+        let formula = "$x^2$"
+        let second = "<img src=\"\(secondEndpoint)/second\" alt=\"Second\" width=\"28\" height=\"22\">"
+        let source = prefix + first + " " + formula + " " + second + " [Guide](guide.md)"
+        let document = try await MarkdownDocument.parse(source)
+        XCTAssertEqual(document.blocks.count, 1)
+        let block = try XCTUnwrap(document.blocks.first)
+        let ranges = [first, formula, second].map { (source as NSString).range(of: $0) }
+        var hits: [MarkdownEmbeddedSourceHit] = []
+        func view(width: CGFloat, dark: Bool, refresh: UInt) -> some View {
+            MarkdownNativeBlockView(block: block.content, resource: resource, assetRefresh: refresh)
+                .frame(width: width, alignment: .leading)
+                .coordinateSpace(name: "bailey.markdown.content")
+                .coordinateSpace(name: "bailey.markdown.reader")
+                .environment(\.colorScheme, dark ? .dark : .light)
+                .onPreferenceChange(MarkdownEmbeddedSourceHitPreference.self) { hits = $0 }
+        }
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 260, height: 650),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: view(width: 260, dark: false, refresh: 0))
+        host.sizingOptions = []
+        let container = NSView(frame: NSRect(origin: .zero, size: window.contentRect(forFrameRect: window.frame).size))
+        host.frame = container.bounds
+        host.autoresizingMask = [.width, .height]
+        container.addSubview(host)
+        window.contentView = container
+        window.orderFront(nil)
+        func frames() -> [CGRect] {
+            ranges.compactMap { range in
+                hits.first { $0.source == range }?.viewportFrame
+            }
+        }
+        let widths: [CGFloat] = [260, 960, 100, 340, 1200, 260]
+        let conditions = widths.flatMap { width in
+            [false, true].map { (width, $0) }
+        }
+        for (refresh, condition) in conditions.enumerated() {
+            let (width, dark) = condition
+            window.setContentSize(CGSize(width: width, height: 650))
+            host.rootView = view(width: width, dark: dark, refresh: UInt(refresh))
+            do {
+                try await waitUntil {
+                    host.layoutSubtreeIfNeeded()
+                    window.displayIfNeeded()
+                    let boxes = frames()
+                    return firstProbe.count > 0 && secondProbe.count > 0
+                        && boxes.count == 3 && boxes[0].height >= 21 && boxes[2].height >= 21
+                        && boxes.allSatisfy { $0.maxX <= width + 1 }
+                }
+            } catch {
+                XCTFail("Width \(width), dark \(dark), refresh \(refresh), host \(host.bounds), requests \(firstProbe.count)/\(secondProbe.count), hits \(hits)")
+                throw error
+            }
+            let boxes = frames()
+            XCTAssertEqual(boxes.count, 3)
+            XCTAssertEqual(boxes[0].width, 28, accuracy: 1)
+            XCTAssertEqual(boxes[2].width, 28, accuracy: 1)
+            XCTAssertTrue(boxes.allSatisfy { $0.width > 0 && $0.minX >= -1 && $0.maxX <= width + 1 })
+            // At intermediate widths the long prefix may leave room for only
+            // some of the rich content. Check reading order, not a forced row.
+            for (earlier, later) in zip(boxes, boxes.dropFirst()) {
+                XCTAssertTrue(later.minX >= earlier.maxX - 1
+                              || later.minY >= earlier.maxY - 1, "Rich segments overlap or reverse: \(boxes)")
+            }
+            if width == 260 || width == 340 || width == 1200 {
+                XCTAssertLessThan(boxes[0].minX, boxes[1].minX, "Image and math must share a native line: \(boxes)")
+                XCTAssertLessThan(boxes[1].minX, boxes[2].minX, "HTML image must share the same rich line: \(boxes)")
+                XCTAssertLessThan(abs(boxes[0].midY - boxes[2].midY), 10)
+            }
+            XCTAssertEqual(firstProbe.count, 1, "Layout and theme changes must not remount Markdown images")
+            XCTAssertEqual(secondProbe.count, 1, "Layout and theme changes must not remount HTML images")
+        }
+    }
+
+    func testRichParagraphHardBreaksAndOversizedImagesKeepActualFrames() async throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try solidPNG(width: 20, height: 18).write(to: root.appendingPathComponent("badge.png"))
+        try solidPNG(width: 1600, height: 320).write(to: root.appendingPathComponent("wide.png"))
+        let resource = PreviewResource(path: root.appendingPathComponent("README.md").path,
+                                       directory: root.path, backend: LocalWorkspaceBackend.shared)
+        let first = "![First](badge.png)"
+        let second = "<img src=\"badge.png\" alt=\"Second\">"
+        let wide = "![Wide](wide.png)"
+        let source = "Before " + first + "  \n" + second + " $x^2$ " + wide + " after"
+        let document = try await MarkdownDocument.parse(source)
+        let block = try XCTUnwrap(document.blocks.first)
+        XCTAssertEqual(document.blocks.count, 1)
+        let ranges = [first, second, "$x^2$", wide].map { (source as NSString).range(of: $0) }
+        var hits: [MarkdownEmbeddedSourceHit] = []
+        func view(width: CGFloat) -> some View {
+            MarkdownNativeBlockView(block: block.content, resource: resource, assetRefresh: 0)
+                .frame(width: width, alignment: .leading)
+                .coordinateSpace(name: "bailey.markdown.content")
+                .coordinateSpace(name: "bailey.markdown.reader")
+                .onPreferenceChange(MarkdownEmbeddedSourceHitPreference.self) { hits = $0 }
+        }
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 320, height: 500),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: view(width: 320))
+        host.sizingOptions = []
+        window.contentView = host
+        window.orderFront(nil)
+        func frames() -> [CGRect] {
+            ranges.compactMap { range in hits.first { $0.source == range }?.viewportFrame }
+        }
+        let widths: [CGFloat] = [320, 180, 900, 100, 320]
+        for width in widths {
+            window.setContentSize(CGSize(width: width, height: 500))
+            host.rootView = view(width: width)
+            try await waitUntil {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                let boxes = frames()
+                return boxes.count == 4 && abs(boxes[0].width - 20) < 1
+                    && abs(boxes[1].width - 20) < 1 && abs(boxes[3].width - width) < 1
+            }
+            let boxes = frames()
+            XCTAssertGreaterThanOrEqual(boxes[1].minY, boxes[0].maxY, "Explicit hard break was lost")
+            XCTAssertLessThan(boxes[1].minX, boxes[2].minX)
+            XCTAssertGreaterThanOrEqual(boxes[3].minY, boxes[2].maxY)
+            XCTAssertEqual(boxes[3].height, width / 5, accuracy: 1)
+            XCTAssertTrue(boxes.allSatisfy { $0.minX >= -1 && $0.maxX <= width + 1 })
+        }
+        let copied = MarkdownSelectionText.copy(NSRange(location: 0, length: source.utf16.count), from: document)
+        XCTAssertEqual(copied, "Before First\nSecond x^2 Wide after")
+    }
+
+    func testMarkdownOnlineImageLifecycleCancelsOnCollapseAndReopens() async throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let png = try solidPNG(width: 42, height: 31, red: 0, green: 1, blue: 0)
+        let header = Data("HTTP/1.1 200 OK\r\nContent-Length: \(png.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".utf8)
+        let (server, endpoint, probe) = try await serveStalledImage(header: header, png: png)
+        defer { server.cancel() }
+        let token = "<img src=\"\(endpoint)/image\" alt=\"Online image\" width=\"42\" height=\"31\">"
+        let source = "# Heading\n\n<details><summary>Picture</summary>\n\n" + token + "\n\n</details>"
+        let url = root.appendingPathComponent("README.md")
+        try Data(source.utf8).write(to: url)
+        let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        let identity = MarkdownHTML.DetailIdentity.source((source as NSString).range(of: "<details>"))
+        let range = (source as NSString).range(of: token)
+        var hits: [MarkdownEmbeddedSourceHit] = []
+        func view(_ mode: Int) -> some View {
+            Group {
+                switch mode {
+                case 0:
+                    SourceTextEditor(file: file, font: .monospacedSystemFont(ofSize: 13, weight: .regular),
+                                     palette: .theme(dark: false), wrapLines: true, isFocused: false)
+                case 1:
+                    MarkdownOutlineView(file: file, onChoose: { _ in }, onDismiss: {})
+                default:
+                    MarkdownFilePreview(file: file, directory: root.path, assetRefresh: 0, onOpenLink: { _ in false })
+                        .onPreferenceChange(MarkdownEmbeddedSourceHitPreference.self) { hits = $0 }
+                }
+            }
+        }
+        let bounds = NSRect(x: 0, y: 0, width: 420, height: 450)
+        let window = NSWindow(contentRect: bounds.offsetBy(dx: -2000, dy: -2000),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: view(0))
+        host.sizingOptions = []
+        let container = NSView(frame: bounds)
+        host.frame = bounds
+        host.autoresizingMask = [.width, .height]
+        container.addSubview(host)
+        window.contentView = container
+        window.orderFront(nil)
+        func layout() {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+        }
+        layout()
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(probe.count, 0, "Source-only mode must not load images")
+        host.rootView = view(1)
+        try await waitUntil {
+            layout()
+            return file.markdownOutlineRequest == file.textPreviewRequestID
+        }
+        XCTAssertEqual(file.markdownHeadingOutline.count, 1)
+        XCTAssertEqual(probe.count, 0, "Outline must not load images")
+        host.rootView = view(2)
+        try await waitUntil {
+            layout()
+            return file.markdownSourceIndex?.request == file.textPreviewRequestID
+        }
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(probe.count, 0, "A collapsed disclosure must not mount its image")
+        file.markdownDetailsState.toggle(identity, initiallyOpen: false)
+        try await waitUntil {
+            layout()
+            return probe.partialSent
+        }
+        XCTAssertEqual(probe.count, 1)
+        file.markdownDetailsState.toggle(identity, initiallyOpen: false)
+        try await waitUntil {
+            layout()
+            return probe.peerClosed
+        }
+        XCTAssertEqual(probe.count, 1, "Collapsing must cancel the in-flight transport, not retry it")
+        file.markdownDetailsState.toggle(identity, initiallyOpen: false)
+        try await waitUntil {
+            layout()
+            return probe.count == 2 && hits.contains {
+                $0.source == range && abs($0.viewportFrame.height - 31) < 1
+            }
+        }
+        XCTAssertEqual(file.text, source)
+        XCTAssertFalse(file.isDirty)
+        host.rootView = view(0)
+        layout()
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertEqual(probe.count, 2)
+    }
+
+    private func serveStalledImage(header: Data, png: Data) async throws -> (NWListener, String, ConnectionProbe) {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: parameters)
+        let probe = ConnectionProbe()
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .main)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, _, _ in
+                Task { @MainActor in
+                    probe.count += 1
+                    if probe.count == 1 {
+                        connection.send(content: header + png.prefix(8), completion: .contentProcessed { error in
+                            Task { @MainActor in
+                                probe.partialSent = error == nil
+                            }
+                        })
+                        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, complete, error in
+                            Task { @MainActor in
+                                probe.peerClosed = complete || error != nil
+                                connection.cancel()
+                            }
+                        }
+                    } else {
+                        connection.send(content: header + png, isComplete: true,
+                                        completion: .contentProcessed { _ in connection.cancel() })
+                    }
+                }
+            }
+        }
+        listener.start(queue: .main)
+        do {
+            try await waitUntil { (listener.port?.rawValue ?? 0) != 0 }
+            return (listener, "http://127.0.0.1:\(try XCTUnwrap(listener.port).rawValue)", probe)
+        } catch {
+            listener.cancel()
+            throw error
+        }
+    }
+
+    func testMarkdownPictureMountRequestsOnlyTheEffectiveThemeCandidate() async throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let resource = PreviewResource(path: root.appendingPathComponent("README.md").path,
+                                       directory: root.path, backend: LocalWorkspaceBackend.shared)
+        func response(_ png: Data) -> Data {
+            Data("HTTP/1.1 200 OK\r\nContent-Length: \(png.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".utf8) + png
+        }
+        let (darkServer, darkEndpoint, darkProbe) = try await serveImageResponse(
+            response(solidPNG(width: 24, height: 24, red: 1, green: 0, blue: 0)))
+        defer { darkServer.cancel() }
+        let (lightServer, lightEndpoint, lightProbe) = try await serveImageResponse(
+            response(solidPNG(width: 24, height: 24, red: 0, green: 1, blue: 0)))
+        defer { lightServer.cancel() }
+        let (fallbackServer, fallbackEndpoint, fallbackProbe) = try await serveImageResponse(
+            response(solidPNG(width: 24, height: 24, red: 0, green: 0, blue: 1)))
+        defer { fallbackServer.cancel() }
+        let nodes = try XCTUnwrap(MarkdownHTML.parse("""
+            <picture>
+              <source media="(prefers-color-scheme: dark)" srcset="\(darkEndpoint)/dark">
+              <source media="(prefers-color-scheme: light)" srcset="\(lightEndpoint)/light">
+              <img src="\(fallbackEndpoint)/fallback" alt="Theme badge" width="96" height="96">
+            </picture>
+            """)).nodes
+        let bounds = NSRect(x: 0, y: 0, width: 96, height: 96)
+        func view(dark: Bool, refresh: UInt) -> some View {
+            MarkdownHTMLContent(nodes: nodes, resource: resource, assetRefresh: refresh)
+                .frame(width: bounds.width, height: bounds.height)
+                .environment(\.colorScheme, dark ? .dark : .light)
+        }
+        let window = NSWindow(contentRect: bounds.offsetBy(dx: -2000, dy: -2000),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: view(dark: true, refresh: 0))
+        host.sizingOptions = []
+        let container = NSView(frame: bounds)
+        host.frame = bounds
+        host.autoresizingMask = [.width, .height]
+        container.addSubview(host)
+        window.contentView = container
+        window.setContentSize(bounds.size)
+        window.orderFront(nil)
+        func centerColor() -> NSColor? {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return nil }
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            return bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB)
+        }
+        try await waitUntil {
+            guard let color = centerColor() else { return false }
+            return color.alphaComponent > 0.9 && color.redComponent > 0.7
+                && color.redComponent - color.greenComponent > 0.35
+                && color.redComponent - color.blueComponent > 0.35
+        }
+        XCTAssertEqual(darkProbe.count, 1)
+        XCTAssertEqual(lightProbe.count, 0)
+        XCTAssertEqual(fallbackProbe.count, 0)
+        host.rootView = view(dark: false, refresh: 0)
+        try await waitUntil {
+            guard let color = centerColor() else { return false }
+            return color.alphaComponent > 0.9 && color.greenComponent > 0.7
+                && color.greenComponent - color.redComponent > 0.35
+                && color.greenComponent - color.blueComponent > 0.35
+        }
+        XCTAssertEqual(darkProbe.count, 1)
+        XCTAssertEqual(lightProbe.count, 1)
+        XCTAssertEqual(fallbackProbe.count, 0)
+        host.rootView = view(dark: false, refresh: 1)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(lightProbe.count, 1, "Window refresh must not refetch the same online candidate")
+    }
+
+    func testMarkdownOnlinePictureRedirectsAndLimits() async throws {
+        let png = try solidPNG(width: 17, height: 9)
+        let (target, endpoint, targetProbe) = try await serveImageResponse(
+            Data("HTTP/1.1 200 OK\r\nContent-Length: \(png.count)\r\nConnection: close\r\n\r\n".utf8) + png
+        )
+        defer { target.cancel() }
+        let (redirect, redirectEndpoint, _) = try await serveImageResponse(Data(
+            "HTTP/1.1 302 Found\r\nLocation: \(endpoint)/image\r\nSet-Cookie: private=not-forwarded; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8
+        ))
+        defer { redirect.cancel() }
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let resource = PreviewResource(path: root.appendingPathComponent("README.md").path,
+                                       directory: root.path, backend: LocalWorkspaceBackend.shared)
+        let image = try await resource.picture(XCTUnwrap(URL(string: redirectEndpoint + "/redirect")))
+        XCTAssertEqual(image.poster.width, 17)
+        try await waitUntil { targetProbe.count == 1 }
+        let request = targetProbe.request.lowercased()
+        XCTAssertTrue(request.hasPrefix("get /image "))
+        XCTAssertTrue(request.contains("\r\n\r\n"))
+        for field in ["cookie:", "authorization:", "referer:"] {
+            XCTAssertFalse(request.contains("\r\n" + field))
+        }
+        var userInfo = try XCTUnwrap(URLComponents(string: endpoint))
+        userInfo.user = "not-allowed"
+        do {
+            _ = try await resource.picture(XCTUnwrap(userInfo.url))
+            XCTFail("URL credentials must not reach the server")
+        } catch let error as URLError {
+            XCTAssertEqual(error.code, .badURL)
+        }
+        XCTAssertEqual(targetProbe.count, 1)
+
+        let oversized = Data(repeating: 0x20, count: (16 << 20) + 1)
+        let responses: [(Data, Bool)] = [
+            (Data("HTTP/1.1 404 Not Found\r\nContent-Length: \(png.count)\r\nConnection: close\r\n\r\n".utf8) + png, false),
+            (Data("HTTP/1.1 200 OK\r\nContent-Length: \(oversized.count)\r\nConnection: close\r\n\r\n".utf8) + oversized, true),
+            (Data("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".utf8) + oversized, true),
+        ]
+        for (response, tooLarge) in responses {
+            let (server, address, _) = try await serveImageResponse(response)
+            defer { server.cancel() }
+            do {
+                _ = try await resource.picture(XCTUnwrap(URL(string: address + "/invalid")))
+                XCTFail("Invalid HTTP response must not publish a picture")
+            } catch WorkspaceError.tooLarge {
+                XCTAssertTrue(tooLarge)
+            } catch let error as URLError {
+                XCTAssertFalse(tooLarge)
+                XCTAssertEqual(error.code, .badServerResponse)
+            }
+        }
+    }
+
+    private func serveImageResponse(_ response: Data) async throws -> (NWListener, String, ConnectionProbe) {
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: parameters)
+        let probe = ConnectionProbe()
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: .main)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { bytes, _, _, _ in
+                let request = String(decoding: bytes ?? Data(), as: UTF8.self)
+                Task { @MainActor in
+                    probe.count += 1
+                    probe.request = request
+                }
+                connection.send(content: response, completion: .contentProcessed { _ in connection.cancel() })
+            }
+        }
+        listener.start(queue: .main)
+        do {
+            try await waitUntil { (listener.port?.rawValue ?? 0) != 0 }
+            return (listener, "http://127.0.0.1:\(try XCTUnwrap(listener.port).rawValue)", probe)
+        } catch {
+            listener.cancel()
+            throw error
+        }
+    }
+
     func testSharedSVGSubresourcesCannotReachOutsideFileOrNetwork() async throws {
         let root = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1123,9 +1673,9 @@ final class HTMLFilePreviewTests: XCTestCase {
             for item in [window, imageWindow, markdownWindow] { item.close() }
             for file in [page, image, markdown] { file.retireContent() }
         }
-        window.contentView = NSHostingView(rootView: FileViewerView(file: page, resourceDirectory: root.path))
-        imageWindow.contentView = NSHostingView(rootView: FileViewerView(file: image))
-        markdownWindow.contentView = NSHostingView(rootView: FileViewerView(file: markdown, resourceDirectory: root.path))
+        window.contentView = NSHostingView(rootView: FileViewerView(file: page, presentationWindow: { [weak window] in window }, resourceDirectory: root.path))
+        imageWindow.contentView = NSHostingView(rootView: FileViewerView(file: image, presentationWindow: { [weak imageWindow] in imageWindow }))
+        markdownWindow.contentView = NSHostingView(rootView: FileViewerView(file: markdown, presentationWindow: { [weak markdownWindow] in markdownWindow }, resourceDirectory: root.path))
         for item in [window, imageWindow, markdownWindow] { item.orderFront(nil) }
 
         func htmlWidth(_ view: WKWebView?) async -> Int? {

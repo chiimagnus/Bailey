@@ -5,8 +5,8 @@ import SwiftDraw
 import UniformTypeIdentifiers
 
 nonisolated enum SVGArtwork {
-    static let byteLimit = 1 << 20
-    private static let nodeLimit = 8_192
+    static let byteLimit = 2 << 20
+    private static let nodeLimit = 16_384
     private static let depthLimit = 48
     private static let referenceDepthLimit = 16
 
@@ -32,6 +32,14 @@ nonisolated enum SVGArtwork {
               svg.size.width > 0, svg.size.height > 0 else { throw CocoaError(.fileReadCorruptFile) }
         try Task.checkCancellation()
         return Vector(image: svg, omitted: cleaned.omitted)
+    }
+
+    static func viewport(_ data: Data) throws -> Vector {
+        let artwork = try parse(data)
+        let size = artwork.image.size
+        guard max(size.width, size.height) <= 32_768,
+              size.width * size.height <= 8_000_000 else { throw WorkspaceError.tooLarge }
+        return artwork
     }
 
     static func render(_ data: Data) throws -> Raster {

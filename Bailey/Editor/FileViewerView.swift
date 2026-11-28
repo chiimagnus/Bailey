@@ -158,6 +158,7 @@ final class FileTab: nonisolated Identifiable {
         delimitedEditingGrid?.cancelEditing()
         delimitedEditTask?.cancel()
         delimitedTable.retire()
+        markdownDetailsState.reset()
         delimitedSeparator = nil
         svgPreview = nil
         retireImageAnnotations()
@@ -240,6 +241,7 @@ final class FileTab: nonisolated Identifiable {
 
     private func installNativeDocument(_ text: String) {
         markdownCollapsedHeadings.removeAll()
+        markdownDetailsState.reset()
         markdownHeadingOutline.removeAll()
         markdownOutlineRequest = nil
         let storage = NSTextStorage(string: text)
@@ -286,6 +288,7 @@ final class FileTab: nonisolated Identifiable {
                 $0.moved(by: edited, delta: delta)
             })
         }
+        markdownDetailsState.move(by: edited, delta: delta)
         textEditRevision &+= 1
         markdownSourceOffset = nil
         preparedLineWidths = nil
@@ -330,6 +333,7 @@ final class FileTab: nonisolated Identifiable {
     private var targetGeneration: UInt = 0 {
         didSet {
             htmlPreview?.invalidate()
+            cachedMarkdownResource = nil
             svgPreview = nil
             gifPlayback?.reset()
         }
@@ -362,6 +366,7 @@ final class FileTab: nonisolated Identifiable {
     private(set) var delimitedDraft: DelimitedDraft?
     var hasPendingDelimitedEdit: Bool { delimitedEditingGrid != nil || delimitedEditTask != nil || delimitedDraft != nil }
     private var textEditRevision: UInt = 0
+    @ObservationIgnored private var cachedMarkdownResource: (refresh: UInt, resource: PreviewResource)?
     @ObservationIgnored var markdownReadingOffset: Int?
     @ObservationIgnored var markdownReadingViewportY: CGFloat = 0
     var markdownScrollSyncEnabled = true
@@ -369,6 +374,7 @@ final class FileTab: nonisolated Identifiable {
     @ObservationIgnored var markdownSourceIndex: (request: String, index: MarkdownBlockIndex)?
     @ObservationIgnored var pendingMarkdownSource: (request: String, offset: Int, focus: Bool)?
     var pendingMarkdownFragment: String?
+    @ObservationIgnored let markdownDetailsState = MarkdownDetailsState()
     var markdownCollapsedHeadings: Set<MarkdownDocument.HeadingIdentity> = []
     var markdownHeadingOutline: [MarkdownDocument.OutlineHeading] = []
     @ObservationIgnored var markdownOutlineRequest: String?
@@ -637,7 +643,17 @@ final class FileTab: nonisolated Identifiable {
         // Its own parent is the narrowest authorized scope for relative assets.
         let scope = directory.flatMap { LocalPathScope.contains(path, in: $0) ? $0 : nil }
             ?? (path as NSString).deletingLastPathComponent
-        return PreviewResource(path: path, directory: readOnlyReason == nil ? scope : nil, backend: backend)
+        let authorized = readOnlyReason == nil ? scope : nil
+        if previewKind == .markdown,
+           let cached = cachedMarkdownResource, cached.refresh == previewAssetRevision,
+           cached.resource.path == path, cached.resource.directory == authorized {
+            return cached.resource
+        }
+        let resource = PreviewResource(path: path, directory: authorized, backend: backend)
+        if previewKind == .markdown {
+            cachedMarkdownResource = (previewAssetRevision, resource)
+        }
+        return resource
     }
 
     func showSVGPreview(request: String) async {
@@ -1865,28 +1881,6 @@ final class FileTab: nonisolated Identifiable {
     }
 }
 
-/// Weakly tracks the actual AppKit window for every file content type,
-/// including images that do not mount a native text editor.
-@MainActor
-private final class FileWindowReference {
-    weak var view: NSView?
-    var window: NSWindow? { view?.window }
-}
-
-private struct FileWindowReader: NSViewRepresentable {
-    let reference: FileWindowReference
-
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
-        reference.view = view
-        return view
-    }
-
-    func updateNSView(_ view: NSView, context: Context) {
-        reference.view = view
-    }
-}
-
 /// Content of a file tab: a native NSTextView editor (line numbers, system find
 /// bar), an image preview, or a placeholder for anything binary or
 /// oversized.
@@ -1898,6 +1892,7 @@ struct FileViewerView: View {
     /// Called when the editor takes focus itself (e.g. a click), so the
     /// selected work tab can follow.
     var onFocused: () -> Void = {}
+    var presentationWindow: () -> NSWindow? = { nil }
     var resourceDirectory: String?
     var rendersOnlyPreview = false
     var onMarkdownLink: (URL) async -> Bool = { _ in false }
@@ -1905,7 +1900,6 @@ struct FileViewerView: View {
 
     private let settings = AppSettings.shared
     private let themeChanges = Theme.changes
-    @State private var windowReference = FileWindowReference()
     @Environment(\.appearsActive) private var appearsActive
     @Environment(\.colorScheme) private var colorScheme
 
@@ -2043,13 +2037,12 @@ struct FileViewerView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(FileWindowReader(reference: windowReference).frame(width: 0, height: 0))
         .onAppear {
             if rendersOnlyPreview { file.loadIfNeeded() }
             else { file.refreshWhenSelected() }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
-            guard notification.object as? NSWindow === windowReference.window else { return }
+            guard let window = presentationWindow(), notification.object as? NSWindow === window else { return }
             if rendersOnlyPreview || file.showsFilePreview { file.refreshPreviewAssets() }
             if !rendersOnlyPreview, file.readOnlyReason == nil { file.refreshWhenSelected() }
         }

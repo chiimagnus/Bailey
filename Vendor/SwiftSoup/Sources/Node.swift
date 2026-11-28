@@ -574,16 +574,21 @@ open class Node: Equatable, Hashable {
     @usableFromInline
     internal func setSourceRange(_ range: SourceRange, complete: Bool) {
         sourceRange = range
+        if let element = self as? Element {
+            element.sourceOpeningTagEnd = range.end
+            element.sourceClosingTagStart = nil
+        }
         sourceRangeIsComplete = complete
         sourceRangeDirty = false
     }
 
     @inline(__always)
     @usableFromInline
-    internal func setSourceRangeEnd(_ end: Int) {
+    internal func setSourceRangeEnd(_ end: Int, closingTagStart: Int? = nil) {
         guard var range = sourceRange else { return }
         range.end = end
         sourceRange = range
+        if let closingTagStart { (self as? Element)?.sourceClosingTagStart = closingTagStart }
         sourceRangeIsComplete = true
         sourceRangeDirty = false
     }
@@ -1168,6 +1173,15 @@ open class Node: Equatable, Hashable {
             return nil
         }
         return source[range.start..<range.end]
+    }
+
+    /// The original token or element bytes, optionally requiring the complete element.
+    public func originalSourceBytes(requireComplete: Bool = false) -> Range<Int>? {
+        guard !sourceRangeDirty, !requireComplete || sourceRangeIsComplete,
+              let range = sourceRange, sourceSliceUTF8() != nil else {
+            return nil
+        }
+        return range.start..<range.end
     }
 
     private struct SerializationFrame {

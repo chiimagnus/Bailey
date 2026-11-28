@@ -18,6 +18,8 @@ struct MarkdownFilePreview: View {
                 MarkdownPreview(
                     document: parsed.document, revision: parsed.request,
                     resource: file.previewResource(in: directory), assetRefresh: assetRefresh,
+                    detailsState: file.markdownDetailsState,
+                    canToggleDetails: { parsed.request == file.textPreviewRequestID },
                     collapsedHeadings: file.markdownCollapsedHeadings,
                     onToggleHeading: { heading in
                         guard parsed.request == file.textPreviewRequestID else { return }
@@ -92,6 +94,7 @@ struct MarkdownFilePreview: View {
                 guard !Task.isCancelled, request == file?.textPreviewRequestID else { return }
                 file?.markdownSourceIndex = (request: request, index: MarkdownBlockIndex(document))
                 file?.installMarkdownOutline(document.headingOutline, request: request)
+                file?.markdownDetailsState.reconcile(with: document)
                 if file?.markdownReadingOffset == nil {
                     file?.editorCoordinator?.refreshMarkdownViewport()
                 }

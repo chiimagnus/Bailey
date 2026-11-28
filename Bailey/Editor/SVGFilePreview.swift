@@ -16,11 +16,7 @@ struct SVGPreviewSnapshot {
 
     @concurrent static func parse(_ text: String) async throws -> SVGArtwork.Vector {
         guard text.utf8.count <= SVGArtwork.byteLimit else { throw WorkspaceError.tooLarge }
-        let artwork = try SVGArtwork.parse(Data(text.utf8))
-        let size = artwork.image.size
-        guard max(size.width, size.height) <= 32_768,
-              size.width * size.height <= 8_000_000 else { throw WorkspaceError.tooLarge }
-        return artwork
+        return try SVGArtwork.viewport(Data(text.utf8))
     }
 }
 
@@ -85,8 +81,8 @@ struct SVGFilePreview: View {
 
 }
 
-private struct NativeSVGViewport: NSViewRepresentable {
-    let file: FileTab
+struct NativeSVGViewport: NSViewRepresentable {
+    let file: FileTab?
     let svg: SVG
     let request: String
     let viewportPosition: PreviewScrollView.Position?
@@ -99,7 +95,7 @@ private struct NativeSVGViewport: NSViewRepresentable {
         scroll.onFocused = onFocused
         scroll.install(svg, request: request, position: viewportPosition,
                        onPositionChange: onViewportPositionChange)
-        scroll.setOutputTarget(file, request: file.svgOutputDrawing(request: request) == nil ? nil : request)
+        scroll.setOutputTarget(file, request: file?.svgOutputDrawing(request: request) == nil ? nil : request)
     }
 
     static func dismantleNSView(_ scroll: SVGPreviewScrollView, coordinator: ()) { scroll.clear() }

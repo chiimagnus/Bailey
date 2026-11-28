@@ -4771,8 +4771,8 @@ final class NativeFileTabTests: XCTestCase {
         windowA.isReleasedWhenClosed = false
         windowB.isReleasedWhenClosed = false
         defer { windowA.close(); windowB.close() }
-        let hostA = NSHostingView(rootView: FileViewerView(file: fileA))
-        let hostB = NSHostingView(rootView: FileViewerView(file: fileB))
+        let hostA = NSHostingView(rootView: FileViewerView(file: fileA, presentationWindow: { [weak windowA] in windowA }))
+        let hostB = NSHostingView(rootView: FileViewerView(file: fileB, presentationWindow: { [weak windowB] in windowB }))
         windowA.contentView = hostA
         windowB.contentView = hostB
         windowA.orderFront(nil)
@@ -4809,7 +4809,7 @@ final class NativeFileTabTests: XCTestCase {
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        let host = NSHostingView(rootView: FileViewerView(file: file))
+        let host = NSHostingView(rootView: FileViewerView(file: file, presentationWindow: { [weak window] in window }))
         window.contentView = host
         window.orderFront(nil)
         try await waitForFileTabState {
@@ -4894,10 +4894,10 @@ final class NativeFileTabTests: XCTestCase {
         let backend = EditorWorkspaceFixture(path: path, contents: Data("initial".utf8))
         await backend.pauseOneRead()
         let file = FileTab(path: path, backend: backend, workspaceIdentity: nil)
-        let host = NSHostingView(rootView: FileViewerView(file: file))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: FileViewerView(file: file, presentationWindow: { [weak window] in window }))
         defer { window.close() }
         window.contentView = host
         window.orderFront(nil)

@@ -35,12 +35,83 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
         }
     }
 
+    func testHTMLCommentsAndExecutableContentAreNotReadableBlocks() async throws {
+        let source = """
+            Before <!-- inline secret --> after.
+
+            <!-- block secret -->
+
+            <script>script secret</script>
+
+            <style>style secret</style>
+
+            <div><p>Visible</p><!-- nested secret --><script>nested script</script></div>
+
+            End.
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let range = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
+        XCTAssertEqual(MarkdownSelectionText.copy(range, from: document),
+                       "Before  after.\n\nVisible\n\nEnd.")
+        XCTAssertEqual(document.blocks.count, 3, "Hidden HTML must not leave empty reader rows")
+    }
+
+    func testDeepHTMLDoesNotSilentlyLoseVisibleContent() async throws {
+        let source = String(repeating: "<div>", count: 40) + "Deep visible text"
+            + String(repeating: "</div>", count: 40) + "\n\nAfter."
+        let document = try await MarkdownDocument.parse(source)
+        let range = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
+        let copied = MarkdownSelectionText.copy(range, from: document)
+        XCTAssertTrue(copied.contains("Deep visible text"), copied)
+        XCTAssertTrue(copied.contains("After."), copied)
+    }
+
     func testHTMLCopySeparatesVisibleParagraphsWithoutCopyingMarkup() async throws {
         let source = "<div><p>First paragraph</p><p>Second paragraph<br>next line</p></div>"
         let document = try await MarkdownDocument.parse(source)
         let range = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
         XCTAssertEqual(MarkdownSelectionText.copy(range, from: document),
                        "First paragraph\n\nSecond paragraph\nnext line")
+    }
+
+    func testHTMLCollapsesOrdinaryWhitespaceAcrossFormatsButPreservesPreformattedText() async throws {
+        let source = "<p>  First \t \r\n <strong>  second  </strong>  third<br>  fourth &nbsp; fifth </p>\n\n<pre>  a\t b\n    c &amp; d  </pre>"
+        let document = try await MarkdownDocument.parse(source)
+        let range = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
+        XCTAssertEqual(MarkdownSelectionText.copy(range, from: document),
+                       "First second third\nfourth \u{00a0} fifth\n\n  a\t b\n    c & d  ")
+        let original = source as NSString
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: " \t \r\n "), from: document), " ")
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "&nbsp;"), from: document), "\u{00a0}")
+    }
+
+    func testHTMLInlineImageCopyPreservesWhitespaceAndExactTokens() async throws {
+        let image = "<img src=\"badge.png\" alt=\"Badge\">"
+        let cases = [
+            ("Before " + image + " after", "Before Badge after"),
+            ("<p>Before  " + image + "  after</p>", "Before Badge after"),
+            ("<p>Before<a href=\"guide.md\">" + image + "</a>after</p>", "BeforeBadgeafter"),
+            ("<p>Before " + image + "<br>after</p>", "Before Badge\nafter"),
+            ("> Before " + image + " after", "Before Badge after")
+        ]
+        for (source, expected) in cases {
+            let document = try await MarkdownDocument.parse(source)
+            let original = source as NSString
+            XCTAssertEqual(MarkdownSelectionText.copy(NSRange(location: 0, length: original.length), from: document),
+                           expected, source)
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: image), from: document), "Badge", source)
+        }
+    }
+
+    func testHTMLImageAltCopyUsesOriginalTokenRanges() async throws {
+        let source = "\u{FEFF}---\r\nname: 中文 🧪\r\n---\r\n\r\n前文 <img src=\"one.png\" alt=\"First\"> 中间 <img src=\"two.svg\" alt=\"Second\"> 后文。\r\n\r\n> <div>文字 <img src=\"three.png\" alt=\"Third\"> 尾</div>"
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        for (token, alt) in [("<img src=\"one.png\" alt=\"First\">", "First"),
+                             ("<img src=\"two.svg\" alt=\"Second\">", "Second"),
+                             ("<img src=\"three.png\" alt=\"Third\">", "Third")] {
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: token), from: document), alt, token)
+        }
     }
 
     func testImageAltCopyUsesOriginalImageTokenRanges() async throws {
@@ -152,16 +223,163 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
         XCTAssertTrue(original.contains("SECRET_TEXT_NOT_VISIBLE"))
     }
 
+    func testDisclosureStateFollowsUnrelatedSourceInsertion() async throws {
+        let source = "<details><summary>Notes</summary><p>Retained body</p></details>"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
+        try Data(source.utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        let state = file.markdownDetailsState
+        let key = MarkdownHTML.DetailIdentity.source((source as NSString).range(of: "<details>"))
+        let initial = try await MarkdownDocument.parse(source)
+        XCTAssertEqual(initial.detailIdentities, [key])
+        state.toggle(key, initiallyOpen: false)
+        let prefix = "# Added heading 🧪\n\n"
+        file.nativeTextStorage.replaceCharacters(in: NSRange(location: 0, length: 0), with: prefix)
+        let edited = prefix + source
+        let document = try await MarkdownDocument.parse(edited)
+        state.reconcile(with: document)
+        let moved = MarkdownHTML.DetailIdentity.source((edited as NSString).range(of: "<details>"))
+        XCTAssertEqual(state.expanded, [moved: true])
+        let copied = MarkdownSelectionText.copy(NSRange(location: 0, length: edited.utf16.count),
+                                                 from: document, details: state.expanded)
+        XCTAssertTrue(copied.contains("Retained body"), "A source insertion must not lose the manually expanded disclosure")
+
+        let body = (edited as NSString).range(of: "Retained body")
+        file.nativeTextStorage.replaceCharacters(in: body, with: "Updated body")
+        let updated = try await MarkdownDocument.parse(file.nativeTextStorage.string)
+        state.reconcile(with: updated)
+        XCTAssertEqual(state.expanded, [moved: true])
+
+        file.nativeTextStorage.replaceCharacters(in: (edited as NSString).range(of: "<details>"),
+                                                 with: "<details open>")
+        let changed = try await MarkdownDocument.parse(file.nativeTextStorage.string)
+        state.reconcile(with: changed)
+        XCTAssertTrue(state.expanded.isEmpty, "Editing the opening token must discard the previous override")
+        XCTAssertTrue(MarkdownSelectionText.copy(try XCTUnwrap(MarkdownSelectionText.fullRange(in: changed)),
+                                                from: changed, details: state.expanded).contains("Updated body"))
+    }
+
+    func testDisclosureOpeningTokenIdentityAndContextRemoval() async throws {
+        let opening = "<details title=\"🧪 > example\" open>"
+        let source = "> " + opening + "<summary>Same</summary><p>First</p></details>\r\n\r\n"
+            + opening + "<summary>Same</summary><p>Second</p></details>"
+        let original = source as NSString
+        let first = MarkdownHTML.DetailIdentity.source(original.range(of: opening))
+        let second = MarkdownHTML.DetailIdentity.source(original.range(of: opening, options: .backwards))
+        let document = try await MarkdownDocument.parse(source)
+        XCTAssertEqual(document.detailIdentities, [first, second])
+
+        let state = MarkdownDetailsState()
+        state.toggle(first, initiallyOpen: true)
+        XCTAssertEqual(state.expanded, [first: false])
+        let copied = MarkdownSelectionText.copy(NSRange(location: 0, length: original.length),
+                                                from: document, details: state.expanded)
+        XCTAssertFalse(copied.contains("First"))
+        XCTAssertTrue(copied.contains("Second"))
+
+        // A change outside the opening token can turn a disclosure into literal code.
+        let prefix = "```html\r\n"
+        state.move(by: NSRange(location: 0, length: prefix.utf16.count), delta: prefix.utf16.count)
+        let code = try await MarkdownDocument.parse(prefix + source + "\r\n```")
+        state.reconcile(with: code)
+        XCTAssertTrue(code.detailIdentities.isEmpty)
+        XCTAssertTrue(state.expanded.isEmpty)
+    }
+
     func testDetailsToggleChangesCopyAndKeepsOriginalDocument() async throws {
         let source = "<details><summary>Read more</summary><p>Secret body</p></details>"
         let document = try await MarkdownDocument.parse(source)
         let range = try XCTUnwrap(document.blocks.first?.sourceRange)
-        let key = MarkdownHTML.detailKey([0, 0])
+        let key = MarkdownHTML.DetailIdentity.source((source as NSString).range(of: "<details>"))
         XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), "Read more")
         XCTAssertTrue(MarkdownSelectionText.copy(range, from: document,
                                                 details: [key: true]).contains("Secret body"))
         XCTAssertEqual(MarkdownSelectionText.copy(range, from: document,
                                                  details: [key: false]), "Read more")
+    }
+
+    func testDetailsContinuationInsideQuotesAndLists() async throws {
+        for (prefix, source) in [
+            ("quoted", """
+            > <details><summary>Quoted summary</summary>
+            >
+            > **quoted hidden body**
+            >
+            > </details>
+
+            Outside
+            """),
+            ("listed", """
+            - <details><summary>Listed summary</summary>
+
+              **listed hidden body**
+
+              </details>
+
+            Outside
+            """)
+        ] {
+            let document = try await MarkdownDocument.parse(source)
+            let original = source as NSString
+            let range = NSRange(location: 0, length: original.length)
+            let copied = MarkdownSelectionText.copy(range, from: document)
+            XCTAssertTrue(copied.contains("summary"), copied)
+            XCTAssertTrue(copied.contains("Outside"), copied)
+            XCTAssertFalse(copied.contains("hidden body"), copied)
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: prefix + " hidden body"), from: document), "")
+            let openSource = source.replacingOccurrences(of: "<details>", with: "<details open>")
+            let openDocument = try await MarkdownDocument.parse(openSource)
+            let body = (openSource as NSString).range(of: prefix + " hidden body")
+            XCTAssertEqual(MarkdownSelectionText.copy(body, from: openDocument), prefix + " hidden body")
+        }
+    }
+
+    func testAdjacentDetailsSharingHTMLBlockKeepIndependentVisibility() async throws {
+        let source = """
+            <details><summary>First</summary>
+
+            First hidden
+
+            </details>
+            <details><summary>Second</summary>
+
+            Second hidden
+
+            </details>
+
+            After
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        let full = NSRange(location: 0, length: original.length)
+        XCTAssertEqual(document.blocks.count, 2)
+        XCTAssertEqual(MarkdownSelectionText.copy(full, from: document), "First\n\nSecond\n\nAfter")
+        for index in 0...1 {
+            let open = [MarkdownHTML.DetailIdentity.source(original.range(of: "<details>", options: index == 0 ? [] : .backwards)): true]
+            let copied = MarkdownSelectionText.copy(full, from: document, details: open)
+            XCTAssertEqual(copied.contains("First hidden"), index == 0, copied)
+            XCTAssertEqual(copied.contains("Second hidden"), index == 1, copied)
+        }
+    }
+
+    func testUnclosedDetailsDoNotConsumeFollowingMarkdown() async throws {
+        let source = """
+            <details><summary>Summary</summary>
+
+            **Preserved body**
+
+            <!-- </details> -->
+
+            Following paragraph
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        let copied = MarkdownSelectionText.copy(NSRange(location: 0, length: original.length), from: document)
+        XCTAssertTrue(copied.contains("Preserved body"), copied)
+        XCTAssertTrue(copied.contains("Following paragraph"), copied)
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "Preserved body"), from: document), "Preserved body")
     }
 
     func testRepeatedDetailsHaveIndependentCopyVisibility() async throws {
@@ -174,9 +392,138 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
         let baseline = MarkdownSelectionText.copy(copiedRange, from: document)
         XCTAssertFalse(baseline.contains("FIRST_SECRET") || baseline.contains("SECOND_SECRET"))
         let expanded = MarkdownSelectionText.copy(copiedRange, from: document,
-                                                 details: [MarkdownHTML.detailKey([0, 0]): true])
+                                                 details: [MarkdownHTML.DetailIdentity.source((source as NSString).range(of: "<details>")): true])
         XCTAssertTrue(expanded.contains("FIRST_SECRET"), expanded)
         XCTAssertFalse(expanded.contains("SECOND_SECRET"), expanded)
+    }
+
+    func testDefinitionListsAndCaptionedFiguresKeepTheirVisibleTextAndSourceRanges() async throws {
+        let source = """
+            <dl>
+            <dt>Term <strong>重复</strong></dt>
+            <dd>Definition &amp; explanation</dd>
+            <dt>Second term</dt>
+            <dd><a href="guide.md">Guide</a></dd>
+            </dl>
+
+            <table>
+
+            <tr>
+
+            <td><figure>
+
+            <img src="plot.png" alt="Plot"><br>
+
+            <figcaption>Figure <strong>caption</strong></figcaption></figure></td>
+
+            </tr>
+
+            </table>
+
+            After
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        let full = NSRange(location: 0, length: original.length)
+        XCTAssertEqual(document.blocks.count, 3)
+        let copied = MarkdownSelectionText.copy(full, from: document)
+        for text in ["Term 重复", "Definition & explanation", "Second term", "Guide", "Plot", "Figure caption", "After"] {
+            XCTAssertTrue(copied.contains(text), copied)
+        }
+        XCTAssertFalse(copied.contains("<"), copied)
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "&amp;"), from: document), "&")
+        let caption = original.range(of: "caption", options: .backwards, range: original.range(of: "Figure <strong>caption"))
+        XCTAssertEqual(MarkdownSelectionText.copy(caption, from: document), "caption")
+    }
+
+    func testHTMLContainersRetainMarkdownASTAcrossBlankLines() async throws {
+        let tags = [("div", ""), ("blockquote", ""), ("figure", "figcaption"),
+                    ("dl", "dd"), ("ul", "li"), ("ol", "li")]
+        for (outer, inner) in tags {
+            let opening = "<\(outer)>" + (inner.isEmpty ? "" : "<\(inner)>")
+            let closing = (inner.isEmpty ? "" : "</\(inner)>") + "</\(outer)>"
+            let source = opening + "\n\n**中文 body** [Guide](guide.md)\n\n" + closing + "\n\nAfter"
+            let document = try await MarkdownDocument.parse(source)
+            let original = source as NSString
+            XCTAssertEqual(document.blocks.count, 2, source)
+            let copied = MarkdownSelectionText.copy(NSRange(location: 0, length: original.length), from: document)
+            XCTAssertTrue(copied.contains("中文 body Guide"), copied)
+            XCTAssertTrue(copied.hasSuffix("After"), copied)
+            XCTAssertFalse(copied.contains("<"), copied)
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "中文 body"), from: document), "中文 body")
+        }
+    }
+
+    func testHTMLTableCaptionAndMergedCellsCopyActualContentOnce() async throws {
+        let source = """
+            <table>
+            <caption>试验 &amp; result</caption>
+            <thead><tr><th colspan="2">Group</th><th>Score</th></tr></thead>
+            <tbody><tr><th rowspan="2">Material</th><td>First</td><td align="right">10</td></tr>
+            <tr><td>Second</td><td>20</td></tr></tbody>
+            <tfoot><tr><td colspan="3">Total</td></tr></tfoot>
+            </table>
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        let full = NSRange(location: 0, length: original.length)
+        XCTAssertEqual(MarkdownSelectionText.copy(full, from: document),
+                       "试验 & result\n\nGroup\tScore\nMaterial\tFirst\t10\nSecond\t20\nTotal")
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "试验"), from: document), "试验")
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "&amp;"), from: document), "&")
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "Material"), from: document), "Material")
+    }
+
+    func testDetailsSummaryUsesVisibleFormattingAndExactSourceRanges() async throws {
+        let source = "<details><summary>Read <strong>重复 &amp; more</strong> <code>next</code></summary>Hidden body</details>"
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        XCTAssertEqual(MarkdownSelectionText.copy(NSRange(location: 0, length: original.length), from: document),
+                       "Read 重复 & more next")
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "重复"), from: document), "重复")
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "&amp;"), from: document), "&")
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "next"), from: document), "next")
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "Hidden body"), from: document), "")
+    }
+
+    func testDetailsKeepMarkdownBlocksAcrossBlankLinesAndRealClosingTags() async throws {
+        let source = """
+            Before
+
+            <details>
+            <summary>Outer <strong>summary</strong></summary>
+
+            **Bold body** and [link](README.md)
+
+            ```html
+            </details>
+            ```
+
+            <details open><summary>Inner summary</summary>
+
+            - Nested list
+
+            </details>
+
+            Tail inside
+
+            </details>
+
+            After
+            """.replacingOccurrences(of: "\n", with: "\r\n")
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        let full = NSRange(location: 0, length: original.length)
+        XCTAssertEqual(document.blocks.count, 3)
+        XCTAssertEqual(MarkdownSelectionText.copy(full, from: document), "Before\n\nOuter summary\n\nAfter")
+        let open = [MarkdownHTML.DetailIdentity.source(original.range(of: "<details>")): true]
+        let expanded = MarkdownSelectionText.copy(full, from: document, details: open)
+        XCTAssertTrue(expanded.contains("Bold body and link"), expanded)
+        XCTAssertTrue(expanded.contains("</details>"), "Literal code must not close the container")
+        XCTAssertTrue(expanded.contains("- Nested list"), expanded)
+        XCTAssertTrue(expanded.contains("Tail inside"), expanded)
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "Bold body"), from: document, details: open), "Bold body")
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "Bold body"), from: document), "")
     }
 
     func testClosedHTMLDetailsCopiesOnlyVisibleSummary() async throws {
@@ -236,6 +583,66 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
         let full = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
         XCTAssertEqual(MarkdownSelectionText.copy(full, from: document),
                        "- [x] 完成 🧪\n  - [ ] Nested\n- [ ] Pending\n- [x] Literal\n- [x] Entity\n- [x]unseparated")
+    }
+
+    func testGitHubStaticQuotesRubyAndHighlightsKeepTheirVisibleContent() async throws {
+        let markup = #"<mark>高亮 &amp; **bold**</mark> <q>outer <q>inner</q></q> <ruby>漢<rp>(</rp><rt>かん</rt><rp>)</rp></ruby> word<wbr>break"#
+        let inline = "Before " + markup + " after."
+        let block = "<p>" + markup.replacingOccurrences(of: "**bold**", with: "<b>bold</b>") + "</p>"
+        let expected = "高亮 & bold “outer ‘inner’” 漢かん wordbreak"
+        for (source, visible) in [(inline, "Before " + expected + " after."), (block, expected)] {
+            let document = try await MarkdownDocument.parse(source)
+            let original = source as NSString
+            let range = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
+            XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), visible)
+            for text in ["高亮", "inner", "かん"] {
+                XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: text), from: document), text)
+            }
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "&amp;"), from: document), "&")
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "<rp>(</rp>"), from: document), "")
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "<wbr>"), from: document), "")
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "<q>"), from: document), "“")
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "</q>"), from: document), "’")
+        }
+    }
+
+    func testInlineAndBlockHTMLShareVisibleFormattingAndSourceCoordinates() async throws {
+        let source = """
+            # Stress <sup>2</sup>
+
+            Before <ins>**Bold** &amp; `code`</ins> and <sub>重复 🧪</sub>.
+
+            <p>Block <ins>underlined</ins> and <sup>重复 🧪</sup>.</p>
+            """
+        let document = try await MarkdownDocument.parse(source)
+        XCTAssertEqual(document.headingOutline.first?.title, "Stress 2")
+        let range = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
+        XCTAssertEqual(MarkdownSelectionText.copy(range, from: document),
+                       "Stress 2\n\nBefore Bold & code and 重复 🧪.\n\nBlock underlined and 重复 🧪.")
+        let original = source as NSString
+        for selected in [original.range(of: "重复 🧪"), original.range(of: "重复 🧪", options: .backwards)] {
+            XCTAssertEqual(MarkdownSelectionText.copy(selected, from: document), "重复 🧪")
+        }
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "&amp;"), from: document), "&")
+    }
+
+    func testInlineHTMLRetainsMarkdownChildrenAndHidesExecutableNodes() async throws {
+        let source = """
+            Before <a href="Guide.md"><strong>**Nested** `code`</strong></a> after.
+            Inline <script>not visible</script> and <style>not visible either</style> text.
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let range = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
+        XCTAssertEqual(MarkdownSelectionText.copy(range, from: document),
+                       "Before Nested code after. Inline  and  text.")
+    }
+
+    func testLongInlineHTMLAttributeDoesNotDisableValidFormatting() async throws {
+        let source = "Before <span title=\"" + String(repeating: "a", count: 9_000)
+            + "\">Visible</span> after."
+        let document = try await MarkdownDocument.parse(source)
+        let range = try XCTUnwrap(MarkdownSelectionText.fullRange(in: document))
+        XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), "Before Visible after.")
     }
 
     func testInlineHTMLCopyMatchesRenderedTagsAndLineBreaks() async throws {

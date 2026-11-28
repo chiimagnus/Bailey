@@ -1201,7 +1201,9 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
                     return file.markdownSourceIndex?.request == file.textPreviewRequestID
                         && mounted(NSScrollView.self, in: host) != nil
                 case 1:
-                    return mounted(DelimitedGrid.self, in: host)?.table.numberOfRows == 5
+                    // The comprehensive fixture has five named records and
+                    // one all-empty logical record; none may disappear.
+                    return mounted(DelimitedGrid.self, in: host)?.table.numberOfRows == 6
                 case 2:
                     return mounted(SVGPreviewScrollView.self, in: host)?.documentView?.subviews.isEmpty == false
                 case 3:

@@ -9,6 +9,21 @@ import XCTest
 
 @MainActor
 final class SwiftMarkdownNativeTests: XCTestCase {
+    func testLinkNodesRetainOriginalMarkdownAndHTMLTokens() async throws {
+        let source = "\u{FEFF}---\r\ntitle: 中文 🧪\r\n---\r\n\r\n前 [same](one.md) <a href=\"two.md\">same</a> [same][ref]\r\n\r\n[ref]: three.md"
+        let document = try await MarkdownDocument.parse(source)
+        guard case .paragraph(let inline) = document.blocks.first?.content else {
+            return XCTFail("Missing link paragraph")
+        }
+        let links = inline.compactMap { item -> (String, NSRange)? in
+            guard case .link(let target, _, source: let range?) = item else { return nil }
+            return (target, range)
+        }
+        XCTAssertEqual(links.map(\.0), ["one.md", "two.md", "three.md"])
+        XCTAssertEqual(links.map { (source as NSString).substring(with: $0.1) },
+                       ["[same](one.md)", "<a href=\"two.md\">", "[same][ref]"])
+    }
+
     func testImageNodesRetainDistinctOriginalUTF16RangesInsideOneParagraph() async throws {
         let source = "\u{FEFF}# Images\r\n\r\n前文 🧪 ![First](one.png) 中间 ![Second](two.svg) 末尾。\r\n"
         let document = try await MarkdownDocument.parse(source)
@@ -96,7 +111,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         let document = try await MarkdownDocument.parse(source)
         let footnote = try XCTUnwrap(document.blocks.first { $0.anchor == "bailey-note:ref" })
         guard case .paragraph(let inlines) = footnote.content,
-              case .link(let target, let label) = inlines.last else {
+              case .link(let target, let label, _) = inlines.last else {
             return XCTFail("Footnote definitions need a native return link")
         }
         let offset = (source as NSString).range(of: "[^ref]").location
@@ -269,7 +284,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         XCTAssertTrue(inline.contains { if case .emphasis = $0 { true } else { false } })
         XCTAssertTrue(inline.contains { if case .strike = $0 { true } else { false } })
         XCTAssertTrue(inline.contains {
-            if case .link("Guide.md", _) = $0 { true } else { false }
+            if case .link("Guide.md", _, _) = $0 { true } else { false }
         })
 
         guard case let .list(ordered: false, start: _, items) = document.blocks[3].content else {
@@ -359,7 +374,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         XCTAssertTrue(inlines.contains { if case .text(let text, _) = $0 { text.contains("前文 before") } else { false } })
         XCTAssertTrue(inlines.contains { if case .image("assets/plot%20one.svg", "示意图", source: _) = $0 { true } else { false } })
         XCTAssertTrue(inlines.contains { if case .text(let text, _) = $0 { text.contains("后文 after") } else { false } })
-        XCTAssertTrue(inlines.contains { if case .link("docs/a.md", _) = $0 { true } else { false } })
+        XCTAssertTrue(inlines.contains { if case .link("docs/a.md", _, _) = $0 { true } else { false } })
     }
 
     func testFencedCodeUsesExistingNativeSyntaxHighlighting() async throws {
@@ -446,6 +461,34 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         }
     }
 
+    func testLiteralAndEntityMathMarkersDoNotDisableOrInventFormulas() async throws {
+        let marker = "\u{E000}BAILEY_MATH_0\u{E001}"
+        for literal in [marker, "&#57344;BAILEY_MATH_0&#57345;"] {
+            let source = "前 👩‍🚀 " + literal + " and $x_i$ and $y^2$."
+            let document = try await MarkdownDocument.parse(source)
+            guard case .paragraph(let inline) = document.blocks.first?.content else {
+                return XCTFail("Missing prose")
+            }
+            let expressions = inline.compactMap { node -> (String, NSRange?)? in
+                guard case .math(let latex, false, let source) = node else { return nil }
+                return (latex, source)
+            }
+            XCTAssertEqual(expressions.map(\.0), ["x_i", "y^2"])
+            XCTAssertEqual(expressions.compactMap(\.1), ["$x_i$", "$y^2$"].map {
+                (source as NSString).range(of: $0)
+            })
+            XCTAssertEqual(MarkdownSelectionText.copy(NSRange(location: 0, length: source.utf16.count),
+                                                      from: document),
+                           "前 👩‍🚀 " + marker + " and x_i and y^2.")
+            XCTAssertEqual(MarkdownSelectionText.copy((source as NSString).range(of: literal), from: document),
+                           marker)
+        }
+        let source = "[&#57344;BAILEY_MATH_0&#57345;](guide.md) and $x$"
+        let document = try await MarkdownDocument.parse(source)
+        XCTAssertEqual(MarkdownSelectionText.copy(NSRange(location: 0, length: source.utf16.count),
+                                                  from: document), marker + " and x")
+    }
+
     func testMathTokenizationHonorsSourceEscapesAndDoesNotInventFormulae() async throws {
         let document = try await MarkdownDocument.parse("escaped \\$x\\$ and $y$")
         guard case let .paragraph(inline) = document.blocks.first?.content else {
@@ -504,7 +547,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             return false
         }, "Inline code must survive math tokenization")
         XCTAssertTrue(inline.contains {
-            if case .link("guide.md", _) = $0 { return true }
+            if case .link("guide.md", _, _) = $0 { return true }
             return false
         }, "Links inside a rejected formula candidate must remain interactive Markdown")
     }
@@ -641,8 +684,8 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         })
         // Neither the parser nor renderer may turn MDX into executable components.
         let renderText = document.blocks.map(describe).joined(separator: "\n")
-        XCTAssertTrue(renderText.contains("Chart"))
-        XCTAssertTrue(renderText.contains("score + 1"))
+        XCTAssertTrue(renderText.contains("Chart"), renderText)
+        XCTAssertTrue(renderText.contains("score + 1"), renderText)
     }
 
     func testInlineHTMLDetailsOpenStateSurvivesNativeASTProjection() async throws {
@@ -651,7 +694,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
 
             <span>Alpha </span><strong>Beta</strong><span> Gamma</span>
 
-            <details open><summary>Notes</summary><span>One </span><em>Two</em> Three</details>
+            <details open><summary><strong>Notes</strong></summary><span>One </span><em>Two</em> Three</details>
             """
         for _ in 0..<10 {
             let document = try await MarkdownDocument.parse(source)
@@ -659,16 +702,17 @@ final class SwiftMarkdownNativeTests: XCTestCase {
                 if case let .html(nodes) = block.content { return nodes }
                 return []
             }
-            let details = nativeHTML.compactMap { node -> (String, [MarkdownHTML], Bool)? in
-                guard case let .details(label, children, open) = node else { return nil }
+            let details = nativeHTML.compactMap { node -> ([MarkdownHTML], [MarkdownHTML], Bool)? in
+                guard case let .details(label, children, open, _) = node else { return nil }
                 return (label, children, open)
             }
             XCTAssertEqual(details.count, 1)
             let detail = try XCTUnwrap(details.first)
-            XCTAssertEqual(detail.0, "Notes")
+            XCTAssertEqual(MarkdownSelectionText.plainHTMLText(detail.0), "Notes")
+            XCTAssertTrue(detail.0.contains { if case .format(_, .bold) = $0 { return true }; return false })
             XCTAssertTrue(detail.2, "The native HTML AST must preserve the open attribute")
             XCTAssertTrue(detail.1.contains {
-                if case .emphasis(_, tag: "em") = $0 { return true }
+                if case .format(_, .italic) = $0 { return true }
                 return false
             }, "Inline emphasis nested inside details must remain in the native AST")
         }
@@ -679,6 +723,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             "<details><summary>Notes</summary><p>Editable content</p></details>",
             "<p><img src=\"badge.svg\" alt=\"Small badge\" width=\"48\" height=\"32\"></p>",
             "<img src=\"badge.svg\" alt=\"Responsive badge\">",
+            "<picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"dark.svg\"><img src=\"light.svg\" alt=\"Theme badge\"></picture>",
         ]
         for html in cases {
             let document = try await MarkdownDocument.parse("# Heading\n\n" + html + "\n")
@@ -705,16 +750,133 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         }
     }
 
+    func testHTMLTableSpansRespectRowGroupsAndKeepNestedTablesSeparate() throws {
+        let source = """
+            <table><caption>Experiment</caption>
+            <thead><tr><th colspan="2" align="right">Group</th><th>Score</th></tr></thead>
+            <tbody><tr><th rowspan="0">Material</th><td>First</td><td>10</td></tr>
+            <tr><td colspan="2">Second</td></tr></tbody>
+            <tbody><tr><td rowspan="999999999999999999999">Third</td>
+            <td><table><tr><td>Nested</td></tr></table></td></tr></tbody>
+            <tfoot><tr><td colspan="999999999999999999999">Total</td></tr></tfoot>
+            </table>
+            """
+        let projection = try XCTUnwrap(MarkdownHTML.parse(source))
+        guard case .table(let caption, let rows)? = projection.nodes.first else {
+            return XCTFail("Missing table")
+        }
+        XCTAssertEqual(MarkdownSelectionText.plainHTMLText(caption), "Experiment")
+        XCTAssertEqual(rows.count, 5)
+        XCTAssertEqual(rows.map { $0.cells.map(\.columns) },
+                       [[0..<2, 2..<3], [0..<1, 1..<2, 2..<3], [1..<3], [0..<1, 1..<2], [0..<1000]])
+        XCTAssertEqual(rows[1].cells[0].rowSpan, 2)
+        XCTAssertEqual(rows[3].cells[0].rowSpan, 1)
+        XCTAssertEqual(rows[0].cells[0].alignment, .trailing)
+        XCTAssertEqual(rows[0].cells[1].alignment, .center)
+        XCTAssertEqual(rows[1].cells[1].alignment, .leading)
+        XCTAssertEqual(rows.map(\.shaded), [false, false, true, false, false])
+        guard case .table(_, let nested)? = rows[3].cells[1].nodes.first else {
+            return XCTFail("Missing nested table")
+        }
+        XCTAssertEqual(nested.count, 1)
+        XCTAssertEqual(MarkdownSelectionText.plainHTMLText(nested[0].cells[0].nodes), "Nested")
+
+        let invalid = try XCTUnwrap(MarkdownHTML.parse("""
+            <table><tr><td colspan="0" rowspan="-1">A</td><td colspan=" +2junk">B</td></tr></table>
+            """))
+        guard case .table(_, let invalidRows)? = invalid.nodes.first else { return XCTFail("Missing implicit body") }
+        XCTAssertEqual(invalidRows[0].cells.map(\.columns), [0..<1, 1..<3])
+        XCTAssertEqual(invalidRows[0].cells.map(\.rowSpan), [1, 1])
+    }
+
+    func testHTMLPictureSourceOrderAndFallbackKeepOriginalTokens() async throws {
+        let source = """
+            <picture>
+              <source media="(min-width: 1000px)" srcset="unsupported.svg">
+              <source media="(prefers-color-scheme: dark)" srcset="first.svg">
+              <source media="(prefers-color-scheme: dark)" srcset="second.svg">
+              <img src="fallback.svg" alt="Badge" width="48">
+            </picture>
+            """
+        let document = try await MarkdownDocument.parse(source)
+        guard case .html(let nodes) = document.blocks.first?.content,
+              case .image(let image) = nodes.first else {
+            return XCTFail("Expected a native picture")
+        }
+        XCTAssertEqual(image.url(dark: true)?.relativeString, "first.svg")
+        XCTAssertEqual(image.url(dark: false)?.relativeString, "fallback.svg")
+        XCTAssertEqual(image.alt, "Badge")
+        XCTAssertEqual(image.width, 48)
+        XCTAssertEqual(image.candidates.count, 2)
+        let original = source as NSString
+        XCTAssertEqual(original.substring(with: try XCTUnwrap(image.candidates.first?.source)),
+                       "<source media=\"(prefers-color-scheme: dark)\" srcset=\"first.svg\">")
+        XCTAssertEqual(original.substring(with: try XCTUnwrap(image.source)),
+                       "<img src=\"fallback.svg\" alt=\"Badge\" width=\"48\">")
+    }
+
     func testStandaloneInlineAudioUsesNativeMediaInsteadOfRawHTML() async throws {
         let source = "# Audio\n\n<audio controls src=\"sound.wav\" autoplay loop></audio>\n"
         let document = try await MarkdownDocument.parse(source)
         XCTAssertEqual(document.blocks.count, 2)
         guard case let .html(nodes) = document.blocks[1].content,
-              case let .media(url, video) = nodes.first else {
+              case let .media(candidates, video, _) = nodes.first else {
             return XCTFail("Expected native audio from inline HTML, got \(document.blocks[1].content)")
         }
         XCTAssertFalse(video)
-        XCTAssertEqual(url.relativeString, "sound.wav")
+        XCTAssertEqual(candidates.map(\.relativeString), ["sound.wav"])
+    }
+
+    func testMediaDeclarationDoesNotRejectPlayableCandidatesByExtension() async throws {
+        for source in [
+            "<video controls src=\"sound.m4a\"></video>",
+            "<audio controls><source src=\"clip.mp4\"></audio>",
+            "<audio controls><source src=\"unknown.bin\"></audio>",
+        ] {
+            let document = try await MarkdownDocument.parse(source)
+            guard case .html(let nodes)? = document.blocks.first?.content,
+                  case .media? = nodes.first else {
+                XCTFail("Media must be projected before attempting native decoding: \(source)")
+                continue
+            }
+        }
+    }
+
+    func testMediaFallbackUsesActualDecodedKindAndReleasesStaging() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appending(path: "TestFixtures/Media/demo-audio.m4a")
+        let original = try Data(contentsOf: fixture)
+        try Data("not a media container".utf8).write(to: root.appending(path: "invalid.mp4"))
+        try original.write(to: root.appending(path: "audio.mp4"))
+        let resource = PreviewResource(path: root.appending(path: "README.md").path,
+                                       directory: root.path, backend: LocalWorkspaceBackend.shared)
+        let source = """
+            <video controls src="invalid.mp4">
+              <source src="missing.mp4">
+              <source src="audio.mp4">
+              <source src="unused.mov">
+            </video>
+            """
+        let document = try await MarkdownDocument.parse(source)
+        guard case .html(let nodes)? = document.blocks.first?.content,
+              case .media(let candidates, let video, _)? = nodes.first else {
+            return XCTFail("Missing ordered native media candidates")
+        }
+        XCTAssertTrue(video)
+        XCTAssertEqual(candidates.map(\.relativeString), ["invalid.mp4", "missing.mp4", "audio.mp4", "unused.mov"])
+        let directory: URL
+        do {
+            let accepted = try await MarkdownMedia.load(candidates, from: resource)
+            XCTAssertEqual(accepted.url.relativeString, "audio.mp4")
+            XCTAssertEqual(accepted.media.kind, .audio)
+            XCTAssertEqual(try Data(contentsOf: accepted.stagedFile), original)
+            directory = accepted.stagedFile.deletingLastPathComponent()
+            XCTAssertTrue(FileManager.default.fileExists(atPath: directory.path))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
     }
 
     func testHTMLAndSVGStayNativeWithoutExecutingScripts() async throws {
@@ -724,7 +886,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             <script>fetch("https://example.invalid")</script>
             """)
         XCTAssertNotNil(html)
-        XCTAssertTrue(containsImageOrDetails(try XCTUnwrap(html)))
+        XCTAssertTrue(containsImageOrDetails(try XCTUnwrap(html).nodes))
 
         let svg = """
         <svg xmlns="http://www.w3.org/2000/svg" width="20" height="10">
@@ -1639,7 +1801,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         guard case let .paragraph(inline) = document.blocks.first?.content else {
             return XCTFail("Expected a paragraph")
         }
-        let links = inline.filter { if case .link("#bailey-note:same", _) = $0 { true } else { false } }
+        let links = inline.filter { if case .link("#bailey-note:same", _, _) = $0 { true } else { false } }
         XCTAssertEqual(links.count, 1, "Only the unescaped reference is a footnote")
         XCTAssertTrue(String(describing: inline).contains("[^same]"),
                       "Escaped reference must remain visible as literal text")
@@ -1672,7 +1834,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             return XCTFail("Missing reference paragraph")
         }
         let links = inline.compactMap { node -> String? in
-            guard case let .link(target, _) = node else { return nil }
+            guard case let .link(target, _, _) = node else { return nil }
             return target
         }
         XCTAssertEqual(links, ["#bailey-note:ref", "#bailey-note:ref", "#bailey-note:second"])

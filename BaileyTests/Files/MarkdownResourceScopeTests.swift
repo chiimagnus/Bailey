@@ -11,6 +11,27 @@ import XCTest
 
 @MainActor
 final class MarkdownResourceScopeTests: XCTestCase {
+    /// The fixture's realpath publishes the valid path, then swaps that entry
+    /// before the production resource command opens it.
+    private nonisolated struct AssetRaceRunner: RemoteCommandRunner {
+        let base: SSHHostCommandRunner
+        let tools: String
+
+        func run(_ argv: [String], stdin: Data?, timeout: TimeInterval) async throws
+            -> (status: Int32, stdout: Data, stderr: Data) {
+            try await base.run(argv, stdin: stdin, timeout: timeout)
+        }
+
+        func runLimited(_ argv: [String], stdin: Data?, timeout: TimeInterval,
+                        stdoutLimit: Int, stderrLimit: Int) async throws
+            -> (status: Int32, stdout: Data, stderr: Data) {
+            var command = argv
+            command[0] = "PATH=\(RemoteCommands.doubleQuote(tools)):$PATH " + command[0]
+            return try await base.runLimited(command, stdin: stdin, timeout: timeout,
+                                             stdoutLimit: stdoutLimit, stderrLimit: stderrLimit)
+        }
+    }
+
     func testAuthorizedSSHMarkdownKeepsScopedResourcesAndOriginalBytes() async throws {
         guard let host = ProcessInfo.processInfo.environment["BAILEY_P4_TEST_SSH_HOST"] else {
             throw XCTSkip("Set BAILEY_P4_TEST_SSH_HOST to an explicitly authorized SSH test host")
@@ -239,6 +260,44 @@ final class MarkdownResourceScopeTests: XCTestCase {
             } catch let failure as CocoaError {
                 XCTAssertEqual(failure.code, .fileReadNoPermission)
             }
+            let raceTools = fixture + "/race-tools"
+            let raceTarget = directory + "/race.svg"
+            let raceOutside = fixture + "/race-outside.svg"
+            let raceContents = Data("authorized".utf8)
+            let outsideContents = Data("outside".utf8)
+            let toolsCreated = try await backend.run(argv: ["mkdir", "--", raceTools],
+                                                     cwd: nil, env: nil, stdin: nil, timeout: 20)
+            XCTAssertEqual(toolsCreated.status, 0)
+            try await backend.write(path: raceTarget, data: raceContents)
+            try await backend.write(path: raceOutside, data: outsideContents)
+            let raceTool = raceTools + "/realpath"
+            try await backend.write(path: raceTool, data: Data("""
+                #!/bin/sh
+                /usr/bin/realpath "$@" || exit $?
+                if [ "$2" = \(RemoteCommands.quote(raceTarget)) ]; then
+                    mv -- "$2" "$2.before" || exit 1
+                    MSYS=winsymlinks:nativestrict ln -s -- \(RemoteCommands.quote(raceOutside)) "$2" || exit 1
+                fi
+                """.utf8))
+            let executable = try await backend.run(argv: ["chmod", "+x", raceTool],
+                                                   cwd: nil, env: nil, stdin: nil, timeout: 20)
+            XCTAssertEqual(executable.status, 0)
+            let racingBackend = SSHWorkspaceBackend(runner: AssetRaceRunner(
+                base: SSHHostCommandRunner(host: host, socket: socket), tools: raceTools
+            ))
+            let racingResource = PreviewResource(path: path, directory: directory, backend: racingBackend)
+            do {
+                _ = try await racingResource.read(try XCTUnwrap(URL(string: "race.svg")), maxBytes: 1024)
+                XCTFail("A resource replaced after canonicalization must never expose outside bytes")
+            } catch let failure as CocoaError {
+                XCTAssertEqual(failure.code, .fileReadNoPermission)
+            }
+            let replaced = try await backend.readSymlinkDestination(path: raceTarget)
+            XCTAssertEqual(replaced, raceOutside, "The fixture must actually trigger the replacement")
+            let displaced = try await backend.read(path: raceTarget + ".before", maxBytes: 1024)
+            XCTAssertEqual(displaced, raceContents)
+            let unchangedOutside = try await backend.read(path: raceOutside, maxBytes: 1024)
+            XCTAssertEqual(unchangedOutside, outsideContents)
             let stillOnDisk = try await backend.read(path: path, maxBytes: original.count)
             XCTAssertEqual(stillOnDisk, original, "Reading and parsing must preserve remote source bytes")
 
@@ -633,6 +692,73 @@ final class MarkdownResourceScopeTests: XCTestCase {
         XCTAssertEqual(project.tabs.count, 1, "A stale async result cannot create a destination tab")
         XCTAssertTrue(source.isDirty)
         XCTAssertEqual(try Data(contentsOf: document), original)
+    }
+
+    func testMarkdownRootReferencesUseTheNearestRepositoryAndKeepTheOriginalScope() async throws {
+        let workspace = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let repository = workspace.appending(path: "nested repo")
+        let docs = repository.appending(path: "docs")
+        let assets = repository.appending(path: "assets")
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let git = await GitCommandExecution.run(["init", "-q"], in: repository.path,
+                                                 backend: LocalWorkspaceBackend.shared)
+        XCTAssertEqual(git.status, 0, git.stderr)
+        let document = docs.appending(path: "README.md")
+        let image = assets.appending(path: "图 #100%.dat")
+        let link = assets.appending(path: "Guide.md")
+        try Data("# Index".utf8).write(to: document)
+        try Data("root asset".utf8).write(to: image)
+        try Data("# Guide".utf8).write(to: link)
+        let project = Project(customDirectory: workspace.path, layout: .init())
+        project.openFile(document.path)
+        guard case .file(let file)? = project.focusedContent else { return XCTFail("Missing document") }
+        try await file.waitForText()
+        let resource = file.previewResource(in: workspace.path)
+        let url = try XCTUnwrap(URL(string: "/assets/%E5%9B%BE%20%23100%25.dat?raw=true#preview"))
+        let bytes = try await resource.read(url, maxBytes: 128)
+        XCTAssertEqual(bytes, Data("root asset".utf8))
+        let opened = await project.openMarkdownLink(try XCTUnwrap(URL(string: "/assets/Guide.md#guide")), from: file) { true }
+        XCTAssertTrue(opened)
+        guard case .file(let target)? = project.focusedContent else { return XCTFail("Missing linked file") }
+        try await target.waitForText()
+        XCTAssertEqual(target.path, link.path)
+        XCTAssertEqual(target.pendingMarkdownFragment, "guide")
+        let narrow = file.previewResource(in: docs.path)
+        do {
+            _ = try await narrow.read(url, maxBytes: 128)
+            XCTFail("Repository discovery must not expand the document's authorized directory")
+        } catch {}
+        let outside = workspace.appending(path: "private.dat")
+        try Data("outside repo".utf8).write(to: outside)
+        for forbidden in ["/../private.dat", "/assets/%00", "//example.invalid/image", "file:///etc/passwd"] {
+            do {
+                _ = try await resource.read(XCTUnwrap(URL(string: forbidden)), maxBytes: 128)
+                XCTFail("Forbidden root resource: \(forbidden)")
+            } catch {}
+        }
+    }
+
+    func testMarkdownRelativePathPreservesFilesystemSymlinkParentSemantics() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let docs = root.appending(path: "docs")
+        let actual = root.appending(path: "actual")
+        let child = actual.appending(path: "child")
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createSymbolicLink(at: docs.appending(path: "alias"), withDestinationURL: child)
+        try Data("lexical decoy".utf8).write(to: docs.appending(path: "asset.txt"))
+        let intended = actual.appending(path: "asset.txt")
+        try Data("physical target".utf8).write(to: intended)
+        let resource = PreviewResource(path: docs.appending(path: "README.md").path,
+                                       directory: root.path, backend: LocalWorkspaceBackend.shared)
+        let url = try XCTUnwrap(URL(string: "alias/../asset.txt"))
+        let bytes = try await resource.read(url, maxBytes: 128)
+        XCTAssertEqual(bytes, Data("physical target".utf8))
+        let resolved = try await resource.resolvedFile(url)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: resolved)), bytes)
     }
 
     func testMarkdownInsideProjectKeepsCrossFolderRelativeResources() async throws {

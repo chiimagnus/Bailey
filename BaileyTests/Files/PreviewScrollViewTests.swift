@@ -305,6 +305,47 @@ final class PreviewScrollViewTests: XCTestCase {
         XCTAssertFalse(accessibleResume(), "A retired animation action must not resume a closed file")
     }
 
+    func testMarkdownInspectorUsesOriginalGeometryAndNativeVectorViewport() async throws {
+        let originalSize = CGSize(width: 3072, height: 128)
+        let bytes = NSMutableData()
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithData(
+            bytes, UTType.png.identifier as CFString, 1, nil
+        ))
+        CGImageDestinationAddImage(destination, try solidRaster(size: originalSize, color: .green), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let raster = try MarkdownPicture.decode(bytes as Data)
+        XCTAssertLessThan(raster.poster.width, Int(originalSize.width))
+        let detail = try await raster.originalRaster()
+        XCTAssertEqual(detail.bounds.size, originalSize)
+        let region = CGRect(x: 2800, y: 40, width: 32, height: 32)
+        let patch = try await detail.render(region)
+        XCTAssertEqual(patch.rect, region)
+        XCTAssertEqual(patch.image.width, 32)
+        XCTAssertEqual(patch.image.height, 32)
+        XCTAssertTrue(isGreen(NSBitmapImageRep(cgImage: patch.image)))
+        let vectorSize = CGSize(width: 80, height: 40)
+        let svg = try MarkdownPicture.decode(Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">
+                <rect width="80" height="40" fill="green"/>
+            </svg>
+            """.utf8))
+        let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 480, height: 360),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        for (picture, size, vector) in [(raster, originalSize, false), (svg, vectorSize, true)] {
+            let host = NSHostingView(rootView: MarkdownPictureInspector(picture: picture))
+            window.contentView = host
+            window.orderBack(nil)
+            try await waitFor { previewScroll(in: host) != nil }
+            host.layoutSubtreeIfNeeded()
+            let scroll = try XCTUnwrap(previewScroll(in: host))
+            XCTAssertEqual(scroll.documentView?.frame.size, size)
+            XCTAssertEqual(scroll.isScalableVector, vector)
+            window.contentView = nil
+        }
+    }
+
     func testInlineGIFFollowsTheSystemAnimationPreferenceAndPausesWhenInactive() async throws {
         let picture = try MarkdownPicture.decode(makeLongGIF(count: 2))
         XCTAssertEqual(picture.animation.count, 2)

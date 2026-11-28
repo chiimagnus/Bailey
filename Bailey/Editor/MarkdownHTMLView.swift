@@ -3,15 +3,42 @@ import SwiftUI
 @Observable
 @MainActor
 final class MarkdownDetailsState {
-    var expanded: [String: Bool] = [:]
+    private(set) var expanded: [MarkdownHTML.DetailIdentity: Bool] = [:]
 
-    func isExpanded(_ path: [Int], initiallyOpen: Bool) -> Bool {
-        expanded[MarkdownHTML.detailKey(path)] ?? initiallyOpen
+    func isExpanded(_ identity: MarkdownHTML.DetailIdentity, initiallyOpen: Bool) -> Bool {
+        expanded[identity] ?? initiallyOpen
     }
 
-    func toggle(_ path: [Int], initiallyOpen: Bool) {
-        let key = MarkdownHTML.detailKey(path)
-        expanded[key] = !(expanded[key] ?? initiallyOpen)
+    func toggle(_ identity: MarkdownHTML.DetailIdentity, initiallyOpen: Bool) {
+        if expanded.removeValue(forKey: identity) == nil {
+            expanded[identity] = !initiallyOpen
+        }
+    }
+
+    func move(by editing: NSRange, delta: Int) {
+        guard !expanded.isEmpty else { return }
+        expanded = Dictionary(uniqueKeysWithValues: expanded.compactMap { identity, open in
+            identity.moved(by: editing, delta: delta).map { ($0, open) }
+        })
+    }
+
+    func reconcile(with document: MarkdownDocument) {
+        guard !expanded.isEmpty else { return }
+        let identities = document.detailIdentities
+        expanded = expanded.filter { identities.contains($0.key) }
+    }
+
+    func reset() { expanded.removeAll() }
+}
+
+private struct MarkdownCanToggleDetailsKey: EnvironmentKey {
+    static let defaultValue: (@MainActor () -> Bool)? = nil
+}
+
+extension EnvironmentValues {
+    var markdownCanToggleDetails: (@MainActor () -> Bool)? {
+        get { self[MarkdownCanToggleDetailsKey.self] }
+        set { self[MarkdownCanToggleDetailsKey.self] = newValue }
     }
 }
 
@@ -19,9 +46,8 @@ struct MarkdownHTMLContent: View {
     let nodes: [MarkdownHTML]
     let resource: PreviewResource
     let assetRefresh: UInt
-    var selectionPath: [Int] = []
+    var linkTarget: URL? = nil
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.openURL) private var openURL
     @Environment(\.panelFontScale) private var fontScale
 
     var body: some View {
@@ -32,36 +58,82 @@ struct MarkdownHTMLContent: View {
                 if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     inlineText([layoutNodes[index]]).pointerStyle(.horizontalText)
                 }
+            case .inline(let children):
+                nativeInline(children).pointerStyle(.horizontalText)
+            case .markdown(let block, let source):
+                MarkdownNativeBlockView(block: block, resource: resource, assetRefresh: assetRefresh,
+                                        sourceRange: source)
             case .paragraph(let children):
                 if MarkdownHTML.isInline(children) {
                     inlineText(children).pointerStyle(.horizontalText)
                 } else {
                     VStack(alignment: .leading, spacing: 16) {
                         MarkdownHTMLContent(nodes: children, resource: resource,
-                                            assetRefresh: assetRefresh, selectionPath: selectionPath + [index])
+                                            assetRefresh: assetRefresh, linkTarget: linkTarget)
                     }
                 }
+            case .preformatted(let children):
+                ScrollView(.horizontal) {
+                    if MarkdownHTML.isInline(children) {
+                        inlineText(children)
+                            .fontDesign(.monospaced)
+                            .fixedSize(horizontal: true, vertical: false)
+                    } else {
+                        MarkdownHTMLContent(nodes: children, resource: resource,
+                                            assetRefresh: assetRefresh, linkTarget: linkTarget)
+                            .fontDesign(.monospaced)
+                    }
+                }
+                .pointerStyle(.horizontalText)
             case .quote(let children):
                 HStack(alignment: .top, spacing: 0) {
                     MarkdownReaderColors.border(dark: colorScheme == .dark).frame(width: 4)
                     MarkdownHTMLContent(nodes: children, resource: resource,
-                                        assetRefresh: assetRefresh, selectionPath: selectionPath + [index])
+                                        assetRefresh: assetRefresh, linkTarget: linkTarget)
                         .foregroundStyle(MarkdownReaderColors.secondary(dark: colorScheme == .dark))
                         .padding(.leading, 16)
                 }
                 .fixedSize(horizontal: false, vertical: true)
+            case .definition(let children, let term):
+                Group {
+                    if MarkdownHTML.isInline(children) {
+                        inlineText(children)
+                    } else {
+                        MarkdownHTMLContent(nodes: children, resource: resource, assetRefresh: assetRefresh,
+                                            linkTarget: linkTarget)
+                    }
+                }
+                .fontWeight(term ? .semibold : nil)
+                .italic(term)
+                .padding(.leading, term ? 0 : 16 * fontScale)
+                .pointerStyle(.horizontalText)
             case .lineBreak:
                 Text(verbatim: "\n")
-            case .image(let url, let alt, let width, let height):
-                MarkdownHTMLImage(source: .file(url), alt: alt, resource: resource,
-                                  width: width, height: height, assetRefresh: assetRefresh)
-            case .svg(let source, let alt):
-                MarkdownHTMLImage(source: .svg(source), alt: alt, resource: resource)
-            case .table(let rows):
+            case .image(let image):
+                if let url = image.url(dark: colorScheme == .dark) {
+                    MarkdownResourceImage(url: url, alt: image.alt, resource: resource, refresh: assetRefresh,
+                                          width: image.width.map(CGFloat.init), height: image.height.map(CGFloat.init),
+                                          sourceRange: image.source, link: linkTarget)
+                } else {
+                    MarkdownNativeImage(picture: nil, alt: image.alt, url: nil, link: linkTarget)
+                        .modifier(MarkdownEmbeddedSourceMapping(source: image.source))
+                }
+            case .svg(let xml, let alt, let source):
+                MarkdownInlineSVG(xml: xml, alt: alt, link: linkTarget)
+                    .modifier(MarkdownEmbeddedSourceMapping(source: source))
+            case .table(let caption, let rows):
                 ScrollView(.horizontal) {
-                    Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                        ForEach(rows.indices, id: \.self) { row in
-                            GridRow {
+                    VStack(alignment: .center, spacing: 6) {
+                        if !caption.isEmpty {
+                            if MarkdownHTML.isInline(caption) {
+                                inlineText(caption)
+                            } else {
+                                MarkdownHTMLContent(nodes: caption, resource: resource, assetRefresh: assetRefresh,
+                                                    linkTarget: linkTarget)
+                            }
+                        }
+                        MarkdownHTMLTableLayout(rows: rows) {
+                            ForEach(rows.indices, id: \.self) { row in
                                 ForEach(rows[row].cells.indices, id: \.self) { column in
                                     let cell = rows[row].cells[column]
                                     Group {
@@ -70,31 +142,30 @@ struct MarkdownHTMLContent: View {
                                         } else {
                                             MarkdownHTMLContent(nodes: cell.nodes, resource: resource,
                                                                 assetRefresh: assetRefresh,
-                                                                selectionPath: selectionPath + [index, row, column])
+                                                                linkTarget: linkTarget)
                                         }
                                     }
                                     .fontWeight(cell.isHeader ? .semibold : .regular)
                                     .monospacedDigit()
+                                    .multilineTextAlignment(cell.alignment.textAlignment)
                                     .accessibilityAddTraits(cell.isHeader ? .isHeader : [])
                                     .padding(.horizontal, 13)
                                     .padding(.vertical, 6)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: cell.alignment.viewAlignment)
+                                    .background(rows[row].shaded
+                                        ? MarkdownReaderColors.muted(dark: colorScheme == .dark)
+                                        : MarkdownReaderColors.background(dark: colorScheme == .dark))
                                     .overlay(alignment: .trailing) {
-                                        MarkdownReaderColors.border(dark: colorScheme == .dark)
-                                            .frame(width: 1)
+                                        MarkdownReaderColors.border(dark: colorScheme == .dark).frame(width: 1)
+                                    }
+                                    .overlay(alignment: .bottom) {
+                                        MarkdownReaderColors.border(dark: colorScheme == .dark).frame(height: 1)
                                     }
                                 }
                             }
-                            .background(rows[row].shaded
-                                ? MarkdownReaderColors.muted(dark: colorScheme == .dark)
-                                : MarkdownReaderColors.background(dark: colorScheme == .dark))
-                            .overlay(alignment: .bottom) {
-                                MarkdownReaderColors.border(dark: colorScheme == .dark)
-                                    .frame(height: 1)
-                            }
                         }
+                        .border(MarkdownReaderColors.border(dark: colorScheme == .dark), width: 1)
                     }
-                    .border(MarkdownReaderColors.border(dark: colorScheme == .dark), width: 1)
                     .pointerStyle(.horizontalText)
                 }
             case .heading(let level, let children):
@@ -105,7 +176,7 @@ struct MarkdownHTMLContent: View {
                         } else {
                             MarkdownHTMLContent(nodes: children, resource: resource,
                                                 assetRefresh: assetRefresh,
-                                                selectionPath: selectionPath + [index])
+                                                linkTarget: linkTarget)
                         }
                     }
                     .font(.system(size: [32, 24, 20, 16, 14, 13.6][max(1, min(level, 6)) - 1] * fontScale,
@@ -130,7 +201,7 @@ struct MarkdownHTMLContent: View {
                             } else {
                                 MarkdownHTMLContent(nodes: items[item], resource: resource,
                                                     assetRefresh: assetRefresh,
-                                                    selectionPath: selectionPath + [index, item])
+                                                    linkTarget: linkTarget)
                             }
                         }
                     }
@@ -138,109 +209,201 @@ struct MarkdownHTMLContent: View {
                 .padding(.leading, 8)
             case .horizontalRule:
                 Divider().overlay(MarkdownReaderColors.border(dark: colorScheme == .dark))
-            case .media(let url, let video):
-                MarkdownMediaView(url: url, video: video, resource: resource).id(url)
-            case .details(let label, let children, let open):
-                MarkdownHTMLDetails(label: label, children: children, initiallyOpen: open,
+            case .media(let candidates, let video, let source):
+                MarkdownMediaView(candidates: candidates, video: video, resource: resource)
+                    .id(MarkdownMediaView.Identity(candidates: candidates, resource: resource))
+                    .modifier(MarkdownEmbeddedSourceMapping(source: source))
+            case .details(let label, let children, let open, let identity):
+                MarkdownHTMLDetails(label: label, children: children, initiallyOpen: open, identity: identity,
                                     resource: resource, assetRefresh: assetRefresh,
-                                    selectionPath: selectionPath + [index])
-            case .link(let url, let children):
+                                    linkTarget: linkTarget)
+            case .link(let url, let children, let source):
                 if MarkdownHTML.isInline(children) {
-                    inlineText([.link(url, children)])
+                    inlineText([.link(url, children, source: source)])
                         .tint(MarkdownReaderColors.link(dark: colorScheme == .dark))
                         .pointerStyle(.horizontalText)
                 } else {
-                    Button { openURL(url) } label: {
-                        MarkdownHTMLContent(nodes: children, resource: resource,
-                                            assetRefresh: assetRefresh, selectionPath: selectionPath + [index])
-                    }
-                    .buttonStyle(.plain)
-                    .pointerStyle(.link)
-                    .foregroundStyle(MarkdownReaderColors.link(dark: colorScheme == .dark))
+                    MarkdownHTMLContent(nodes: children, resource: resource,
+                                        assetRefresh: assetRefresh, linkTarget: url)
+                        .foregroundStyle(MarkdownReaderColors.link(dark: colorScheme == .dark))
                 }
-            case .emphasis(let children, let tag):
+            case .format(let children, let style):
                 if MarkdownHTML.isInline(children) {
-                    styledText(inlineText(children), tag: tag).pointerStyle(.horizontalText)
+                    inlineText([layoutNodes[index]]).pointerStyle(.horizontalText)
                 } else {
                     MarkdownHTMLContent(nodes: children, resource: resource,
-                                        assetRefresh: assetRefresh, selectionPath: selectionPath + [index])
-                        .fontWeight(["b", "strong"].contains(tag) ? .bold : nil)
-                        .italic(["em", "i"].contains(tag))
-                        .strikethrough(["s", "del"].contains(tag))
-                        .fontDesign(["code", "kbd"].contains(tag) ? .monospaced : nil)
+                                        assetRefresh: assetRefresh, linkTarget: linkTarget)
+                        .fontWeight(style == .bold ? .bold : nil)
+                        .italic(style == .italic)
+                        .strikethrough(style == .strikethrough)
+                        .fontDesign(style == .monospaced ? .monospaced : nil)
                 }
             }
         }
     }
 
-    private func inlineText(_ nodes: [MarkdownHTML], link: URL? = nil) -> Text {
-        nodes.reduce(Text(verbatim: "")) { result, node in
-            switch node {
-            case .text(let value, let source):
-                let text: Text
-                if let link {
-                    var attributed = AttributedString(value)
-                    attributed.link = link
-                    text = Text(attributed).customAttribute(MarkdownLinkGlyph())
-                } else {
-                    text = Text(verbatim: value)
-                }
-                guard let source else { return result + text }
-                return result + text.customAttribute(
-                    MarkdownSourceGlyph(source: source, displayLength: value.utf16.count)
-                )
-            case .lineBreak: return result + Text(verbatim: "\n")
-            case .emphasis(let children, let tag):
-                return result + styledText(inlineText(children, link: link), tag: tag)
-            case .link(let destination, let children):
-                return result + inlineText(children, link: destination)
-            default: return result
-            }
+    @ViewBuilder
+    private func inlineText(_ nodes: [MarkdownHTML]) -> some View {
+        if let inline = MarkdownHTML.nativeInline(nodes) {
+            nativeInline(inline)
         }
     }
 
-    private func styledText(_ text: Text, tag: String) -> Text {
-        switch tag {
-        case "b", "strong": text.bold()
-        case "em", "i": text.italic()
-        case "s", "del": text.strikethrough()
-        case "code", "kbd": text.font(.system(size: 13.6 * fontScale, design: .monospaced))
-        default: text
+    @ViewBuilder
+    private func nativeInline(_ inline: [MarkdownInline]) -> some View {
+        let effective = linkTarget.map { [MarkdownInline.link($0.relativeString, inline)] } ?? inline
+        if MarkdownMixedParagraph.containsEmbedded(effective) {
+            MarkdownMixedParagraph(inline: effective, resource: resource, assetRefresh: assetRefresh)
+        } else {
+            MarkdownNativeText.make(effective, fontScale: fontScale)
+        }
+    }
+}
+
+extension MarkdownColumnAlignment {
+    var viewAlignment: Alignment {
+        switch self {
+        case .leading: .leading
+        case .center: .center
+        case .trailing: .trailing
+        }
+    }
+
+    var textAlignment: TextAlignment {
+        switch self {
+        case .leading: .leading
+        case .center: .center
+        case .trailing: .trailing
+        }
+    }
+}
+
+// SwiftUI Grid cannot span rows. Keep one native subview per real cell,
+// measuring both axes against the same rectangular regions.
+struct MarkdownHTMLTableLayout: Layout {
+    private struct Region {
+        let columns: Range<Int>
+        let rows: Range<Int>
+    }
+
+    private let regions: [Region]
+    private let columnCount: Int
+    private let rowCount: Int
+
+    init(rows: [MarkdownHTML.TableRow]) {
+        rowCount = rows.count
+        let cells = rows.enumerated().flatMap { row, value in
+            value.cells.map { cell in
+                Region(columns: cell.columns, rows: row..<(row + cell.rowSpan))
+            }
+        }
+        // Compress unused logical tracks; a large span never creates thousands
+        // of placeholder views or width entries.
+        let edges = Set(cells.flatMap { [$0.columns.lowerBound, $0.columns.upperBound] }).sorted()
+        let index = Dictionary(uniqueKeysWithValues: edges.enumerated().map { ($0.element, $0.offset) })
+        columnCount = max(0, edges.count - 1)
+        regions = cells.map {
+            Region(columns: index[$0.columns.lowerBound, default: 0]..<index[$0.columns.upperBound, default: 0],
+                   rows: $0.rows)
+        }
+    }
+
+    func makeCache(subviews: Subviews) -> [CGRect] { [] }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGRect]) -> CGSize {
+        func tracks(_ spans: [Range<Int>], count: Int, lengths: [CGFloat]) -> [CGFloat] {
+            var sizes = Array(repeating: CGFloat.zero, count: count)
+            for index in spans.indices.sorted(by: { spans[$0].count < spans[$1].count }) {
+                let span = spans[index]
+                let deficit = lengths[index] - sizes[span].reduce(0, +)
+                if deficit > 0 {
+                    let extra = deficit / CGFloat(span.count)
+                    for track in span { sizes[track] += extra }
+                }
+            }
+            return sizes.reduce(into: [CGFloat.zero]) { result, size in
+                result.append((result.last ?? 0) + size)
+            }
+        }
+
+        let x = tracks(regions.map(\.columns), count: columnCount,
+                       lengths: subviews.map { $0.sizeThatFits(.unspecified).width })
+        let widths = regions.map { x[$0.columns.upperBound] - x[$0.columns.lowerBound] }
+        let y = tracks(regions.map(\.rows), count: rowCount, lengths: subviews.indices.map {
+            subviews[$0].sizeThatFits(ProposedViewSize(width: widths[$0], height: nil)).height
+        })
+        cache = regions.enumerated().map { index, region in
+            CGRect(x: x[region.columns.lowerBound], y: y[region.rows.lowerBound],
+                   width: widths[index], height: y[region.rows.upperBound] - y[region.rows.lowerBound])
+        }
+        return CGSize(width: x.last ?? 0, height: y.last ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGRect]) {
+        if cache.count != subviews.count { _ = sizeThatFits(proposal: proposal, subviews: subviews, cache: &cache) }
+        for index in subviews.indices {
+            let frame = cache[index]
+            subviews[index].place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                                 anchor: .topLeading, proposal: ProposedViewSize(frame.size))
         }
     }
 }
 
 private struct MarkdownHTMLDetails: View {
-    let label: String
+    let label: [MarkdownHTML]
     let children: [MarkdownHTML]
     let initiallyOpen: Bool
+    let identity: MarkdownHTML.DetailIdentity
     let resource: PreviewResource
     let assetRefresh: UInt
-    let selectionPath: [Int]
+    var linkTarget: URL? = nil
     @Environment(MarkdownDetailsState.self) private var disclosure
+    @Environment(\.markdownCanToggleDetails) private var canToggle
+    @Environment(\.panelFontScale) private var fontScale
 
     private var expanded: Bool {
-        disclosure.isExpanded(selectionPath, initiallyOpen: initiallyOpen)
+        disclosure.isExpanded(identity, initiallyOpen: initiallyOpen)
+    }
+
+    private var indicator: some View {
+        Image(systemName: expanded ? "arrowtriangle.down.fill" : "arrowtriangle.right.fill")
+            .font(.system(size: 9))
+            .frame(width: 12)
+            .accessibilityHidden(true)
+    }
+
+    private func toggle<Label: View>(@ViewBuilder label: () -> Label) -> some View {
+        Button(action: {
+            guard canToggle?() != false else { return }
+            disclosure.toggle(identity, initiallyOpen: initiallyOpen)
+        }, label: label)
+            .buttonStyle(.plain)
+            .pointerStyle(.link)
+            .accessibilityLabel(MarkdownSelectionText.plainHTMLText(self.label))
+            .accessibilityIdentifier("bailey.markdown.details")
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Button { disclosure.toggle(selectionPath, initiallyOpen: initiallyOpen) } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: expanded ? "arrowtriangle.down.fill" : "arrowtriangle.right.fill")
-                        .font(.system(size: 9))
-                        .frame(width: 12)
-                    Text(verbatim: label)
+            if let inline = MarkdownHTML.nativeInline(label), !MarkdownMixedParagraph.containsEmbedded(inline) {
+                toggle {
+                    HStack(spacing: 6) {
+                        indicator
+                        MarkdownNativeText.make(inline, fontScale: fontScale)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+            } else {
+                HStack(alignment: .top, spacing: 6) {
+                    toggle { indicator }
+                    MarkdownHTMLContent(nodes: label, resource: resource, assetRefresh: assetRefresh,
+                                        linkTarget: linkTarget)
+                }
             }
-            .buttonStyle(.plain)
-            .pointerStyle(.link)
-            .accessibilityIdentifier("bailey.markdown.details")
             if expanded {
                 MarkdownHTMLContent(nodes: children, resource: resource,
-                                    assetRefresh: assetRefresh, selectionPath: selectionPath)
+                                    assetRefresh: assetRefresh, linkTarget: linkTarget)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -248,47 +411,25 @@ private struct MarkdownHTMLDetails: View {
     }
 }
 
-private struct MarkdownHTMLImage: View {
-    enum Source: Hashable {
-        case file(URL)
-        case svg(String)
-    }
-    private struct Request: Hashable {
-        let source: Source
-        let assetRefresh: UInt
-    }
-
-    let source: Source
+private struct MarkdownInlineSVG: View {
+    let xml: String
     let alt: String
-    let resource: PreviewResource
-    var width: Int? = nil
-    var height: Int? = nil
-    var assetRefresh: UInt = 0
+    var link: URL? = nil
     @State private var picture: MarkdownPicture?
     @State private var loaded = false
 
     var body: some View {
         Group {
             if loaded {
-                MarkdownNativeImage(
-                    picture: picture, alt: alt,
-                    url: { if case .file(let url) = source { return url }; return nil }(),
-                    width: width.map(CGFloat.init), height: height.map(CGFloat.init)
-                )
+                MarkdownNativeImage(picture: picture, alt: alt, url: nil, link: link)
             } else {
                 ProgressView().controlSize(.small)
             }
         }
-        .task(id: Request(source: source, assetRefresh: assetRefresh)) {
+        .task(id: xml) {
             loaded = false
             picture = nil
-            let decoded: MarkdownPicture?
-            switch source {
-            case .file(let url):
-                decoded = try? await resource.picture(url)
-            case .svg(let xml):
-                decoded = try? await Self.svgPicture(xml)
-            }
+            let decoded = try? await Self.svgPicture(xml)
             guard !Task.isCancelled else { return }
             picture = decoded
             loaded = true
@@ -296,7 +437,6 @@ private struct MarkdownHTMLImage: View {
     }
 
     @concurrent private static func svgPicture(_ xml: String) async throws -> MarkdownPicture {
-        let raster = try SVGArtwork.render(Data(xml.utf8))
-        return MarkdownPicture(poster: raster.image, pointSize: raster.pointSize)
+        try MarkdownPicture.decode(Data(xml.utf8))
     }
 }

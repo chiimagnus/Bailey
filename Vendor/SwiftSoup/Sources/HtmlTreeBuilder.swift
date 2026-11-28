@@ -681,7 +681,7 @@ class HtmlTreeBuilder: TreeBuilder {
            let endRange = endTag.sourceRange,
            let endName = endTag.normalName(),
            endName == element.nodeNameUTF8() {
-            element.setSourceRangeEnd(endRange.end)
+            element.setSourceRangeEnd(endRange.end, closingTagStart: endRange.start)
         }
         return element
     }
@@ -881,7 +881,7 @@ class HtmlTreeBuilder: TreeBuilder {
               let element = getFromStack(elementName) else {
             return
         }
-        element.setSourceRangeEnd(endRange.end)
+        element.setSourceRangeEnd(endRange.end, closingTagStart: endRange.start)
     }
 
     
@@ -907,7 +907,7 @@ class HtmlTreeBuilder: TreeBuilder {
                let endRange = endTag.sourceRange,
                let endName = endTag.normalName(),
                endName == elName {
-                stack[index].setSourceRangeEnd(endRange.end)
+                stack[index].setSourceRangeEnd(endRange.end, closingTagStart: endRange.start)
             }
             truncateStack(to: index)
         }

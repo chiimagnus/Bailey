@@ -580,7 +580,8 @@ private nonisolated enum HTMLPreviewAsset {
 
     var byteLimit: Int {
         switch self {
-        case .style, .svg: SVGArtwork.byteLimit
+        case .style: 1 << 20
+        case .svg: SVGArtwork.byteLimit
         case .font: 4 << 20
         case .raster: 16 << 20
         }

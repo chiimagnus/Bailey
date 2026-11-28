@@ -658,6 +658,144 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         }
     }
 
+    func testDefinitionAndFigureCaptionLinksMountInNativeReader() async throws {
+        let source = """
+            <dl><dt>Term</dt><dd><a href="guide.md">Definition link</a></dd></dl>
+
+            <table>
+
+            <tr><td><figure>
+
+            <figcaption><a href="caption.md">Caption link</a></figcaption>
+
+            </figure></td></tr>
+
+            </table>
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let resource = PreviewResource(path: "/tmp/Bailey-Markdown-Layout/Structures.md",
+                                       directory: "/tmp/Bailey-Markdown-Layout",
+                                       backend: LocalWorkspaceBackend.shared)
+        let preview = MarkdownPreview(document: document, revision: "structures", resource: resource, assetRefresh: 0)
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 720, height: 350),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: preview)
+        host.sizingOptions = []
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        func linkRects(in view: NSView) -> [CGRect] {
+            ((view as? MarkdownCursorRectView)?.linkRects ?? []) + view.subviews.flatMap(linkRects)
+        }
+        for _ in 0..<20 {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            if linkRects(in: host).count >= 2 { break }
+            await Task.yield()
+        }
+        let links = linkRects(in: host)
+        XCTAssertEqual(links.count, 2)
+        XCTAssertTrue(links.allSatisfy { $0.width > 0 && $0.height > 0 })
+    }
+
+    func testHTMLTableLayoutPlacesMergedCellsAtRealTrackBoundaries() async throws {
+        let projection = try XCTUnwrap(MarkdownHTML.parse("""
+            <table><tr><th colspan="2">Group</th><th>Score</th></tr>
+            <tr><th rowspan="2">Material</th><td>First</td><td>10</td></tr>
+            <tr><td colspan="2">Second</td></tr></table>
+            """))
+        guard case .table(_, let rows)? = projection.nodes.first else { return XCTFail("Missing table") }
+        var frames: [String: CGRect] = [:]
+        let surface = MarkdownHTMLTableLayout(rows: rows) {
+            ForEach(rows.indices, id: \.self) { row in
+                ForEach(rows[row].cells.indices, id: \.self) { column in
+                    Text(verbatim: MarkdownSelectionText.plainHTMLText(rows[row].cells[column].nodes))
+                        .padding(8)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .onGeometryChange(for: CGRect.self, of: {
+                            $0.frame(in: .named("table"))
+                        }, action: { frames["\(row):\(column)"] = $0 })
+                }
+            }
+        }
+        .coordinateSpace(name: "table")
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 500, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: surface)
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        for _ in 0..<20 {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            if frames.count == 6 { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(frames.count, 6)
+        let group = try XCTUnwrap(frames["0:0"])
+        let score = try XCTUnwrap(frames["0:1"])
+        let material = try XCTUnwrap(frames["1:0"])
+        let first = try XCTUnwrap(frames["1:1"])
+        let number = try XCTUnwrap(frames["1:2"])
+        let second = try XCTUnwrap(frames["2:0"])
+        XCTAssertGreaterThan(first.width, 16)
+        XCTAssertGreaterThan(first.height, 16)
+        XCTAssertEqual(group.minX, material.minX, accuracy: 0.5)
+        XCTAssertEqual(group.maxX, first.maxX, accuracy: 0.5)
+        XCTAssertEqual(score.minX, number.minX, accuracy: 0.5)
+        XCTAssertEqual(material.maxX, first.minX, accuracy: 0.5)
+        XCTAssertEqual(material.maxX, second.minX, accuracy: 0.5)
+        XCTAssertEqual(second.maxX, number.maxX, accuracy: 0.5)
+        XCTAssertEqual(group.maxY, first.minY, accuracy: 0.5)
+        XCTAssertEqual(first.maxY, second.minY, accuracy: 0.5)
+        XCTAssertEqual(material.maxY, second.maxY, accuracy: 0.5)
+    }
+
+    func testDetailsContinuationMountsOnlyExpandedMarkdownLinks() async throws {
+        let source = """
+            <details><summary>Summary</summary>
+
+            **Body** [linked text](guide.md)
+
+            </details>
+            """
+        let closed = try await MarkdownDocument.parse(source)
+        let opened = try await MarkdownDocument.parse(source.replacingOccurrences(of: "<details>", with: "<details open>"))
+        let resource = PreviewResource(path: "/tmp/Bailey-Markdown-Layout/Details.md",
+                                       directory: "/tmp/Bailey-Markdown-Layout",
+                                       backend: LocalWorkspaceBackend.shared)
+        func view(_ document: MarkdownDocument, revision: String) -> AnyView {
+            AnyView(MarkdownPreview(document: document, revision: revision, resource: resource, assetRefresh: 0))
+        }
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 720, height: 350),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: view(closed, revision: "closed-details"))
+        host.sizingOptions = []
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        func linkRects(in view: NSView) -> [CGRect] {
+            ((view as? MarkdownCursorRectView)?.linkRects ?? []) + view.subviews.flatMap(linkRects)
+        }
+        for _ in 0..<10 {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            await Task.yield()
+        }
+        XCTAssertTrue(linkRects(in: host).isEmpty, "Collapsed Markdown must not mount its link")
+        host.rootView = view(opened, revision: "opened-details")
+        for _ in 0..<20 {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            if !linkRects(in: host).isEmpty { break }
+            await Task.yield()
+        }
+        XCTAssertFalse(linkRects(in: host).isEmpty, "Expanded Markdown must render its actual link glyphs")
+    }
+
     func testLinkPointerRectanglesComeFromVisibleSwiftUITextRuns() async throws {
         let document = try await MarkdownDocument.parse(
             "Before [**linked text**](guide.md) and after.\n\nAnother paragraph."
@@ -714,6 +852,79 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         window.displayIfNeeded()
         XCTAssertTrue(activeLinkAreas(in: host).isEmpty,
                       "Switching documents must release the old link tracking areas")
+    }
+
+    func testHTMLMarkPaintsNativeTextAndRetainsLinkAttributesAcrossAppearances() async throws {
+        let savedLight = Theme.terminal(dark: false).name
+        let savedDark = Theme.terminal(dark: true).name
+        Theme.reloadSelection(light: Theme.defaultLightThemeName, dark: Theme.defaultDarkThemeName)
+        defer { Theme.reloadSelection(light: savedLight, dark: savedDark) }
+        let source = "Before <mark>MMMMMMMM</mark> [<mark>Guide</mark>](guide.md) <q>中文</q>."
+        let document = try await MarkdownDocument.parse(source)
+        guard case .paragraph(let inline) = document.blocks.first?.content else {
+            return XCTFail("Expected native formatted paragraph")
+        }
+        let attributed = MarkdownNativeText.attributed(inline)
+        let marked = attributed.runs.filter { $0.backgroundColor != nil }
+        XCTAssertEqual(marked.map { String(attributed[$0.range].characters) }, ["MMMMMMMM", "Guide"])
+        XCTAssertEqual(marked.last?.link?.relativeString, "guide.md")
+        let markedText: [MarkdownInline] = [.format(.highlighted, [.text("MMMMMMMM")])]
+        let plainText: [MarkdownInline] = [.text("MMMMMMMM")]
+        for dark in [false, true] {
+            let theme = Theme.terminal(dark: dark)
+            func view(_ nodes: [MarkdownInline]) -> some View {
+                MarkdownNativeText.make(nodes)
+                    .font(.system(size: 24, weight: .regular))
+                    .foregroundStyle(Color(nsColor: theme.foregroundNSColor))
+                    .frame(width: 320, height: 80)
+                    .background(Color(nsColor: theme.backgroundNSColor))
+                    .environment(\.colorScheme, dark ? .dark : .light)
+            }
+            func bitmap(_ nodes: [MarkdownInline]) throws -> NSBitmapImageRep {
+                let window = try visibleRenderingWindow(width: 320, height: 80)
+                window.isReleasedWhenClosed = false
+                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                let host = NSHostingView(rootView: view(nodes))
+                host.sizingOptions = []
+                window.contentView = host
+                window.orderFront(nil)
+                defer { window.close() }
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                return bitmap
+            }
+            let plain = try bitmap(plainText)
+            let highlight = try bitmap(markedText)
+            XCTAssertEqual(plain.pixelsWide, highlight.pixelsWide)
+            XCTAssertEqual(plain.pixelsHigh, highlight.pixelsHigh)
+            var changedBackgroundPixels = 0
+            let base = try XCTUnwrap(plain.colorAt(x: 8, y: 8)?.usingColorSpace(.sRGB))
+            for y in stride(from: 0, to: plain.pixelsHigh, by: 2) {
+                for x in stride(from: 0, to: plain.pixelsWide, by: 2) {
+                    guard let original = plain.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                          let revised = highlight.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                    let originalDelta = abs(original.redComponent - base.redComponent)
+                        + abs(original.greenComponent - base.greenComponent)
+                        + abs(original.blueComponent - base.blueComponent)
+                    let revisedDelta = abs(revised.redComponent - original.redComponent)
+                        + abs(revised.greenComponent - original.greenComponent)
+                        + abs(revised.blueComponent - original.blueComponent)
+                    if originalDelta < 0.04, revisedDelta > 0.08 { changedBackgroundPixels += 1 }
+                }
+            }
+            XCTAssertGreaterThan(changedBackgroundPixels, 100,
+                                 "Marked native Text must visibly paint its background (dark=\(dark), base=\(base))")
+            if changedBackgroundPixels <= 100 {
+                for (name, bitmap) in [("plain", plain), ("marked", highlight)] {
+                    let attachment = XCTAttachment(data: try XCTUnwrap(bitmap.representation(using: .png, properties: [:])), uniformTypeIdentifier: "public.png")
+                    attachment.name = "\(name)-dark=\(dark)"
+                    attachment.lifetime = .keepAlways
+                    add(attachment)
+                }
+            }
+        }
     }
 
     func testGitHubStylePreviewRendersAcrossLightDarkAndNarrowWidths() async throws {

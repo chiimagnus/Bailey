@@ -4,14 +4,13 @@ import SwiftUI
 
 nonisolated enum MarkdownMedia {
     @concurrent static func stage(_ url: URL, from resource: PreviewResource) async throws -> URL {
-        guard NativeMedia.candidate(url.pathExtension) != nil else { throw CocoaError(.fileReadUnsupportedScheme) }
         let bytes = try await resource.read(url, maxBytes: 64 << 20)
         try Task.checkCancellation()
         let folder = FileManager.default.temporaryDirectory.appending(path: "Bailey-Markdown-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
         do {
-            let destination = folder.appending(path: "media." + url.pathExtension.lowercased())
+            let destination = folder.appending(path: "media").appendingPathExtension(url.pathExtension)
             try bytes.write(to: destination, options: .atomic)
             try Task.checkCancellation()
             return destination
@@ -20,28 +19,81 @@ nonisolated enum MarkdownMedia {
             throw error
         }
     }
+
+    final class Accepted: Sendable {
+        let url: URL
+        let stagedFile: URL
+        let media: NativeMedia
+
+        init(url: URL, stagedFile: URL, media: NativeMedia) {
+            self.url = url
+            self.stagedFile = stagedFile
+            self.media = media
+        }
+
+        deinit { try? FileManager.default.removeItem(at: stagedFile.deletingLastPathComponent()) }
+    }
+
+    @concurrent static func load(_ candidates: [URL], from resource: PreviewResource) async throws -> Accepted {
+        var lastError: Error = NativeMedia.Failure.unsupported
+        for url in candidates {
+            try Task.checkCancellation()
+            var staged: URL?
+            do {
+                let file = try await stage(url, from: resource)
+                staged = file
+                let media = try await NativeMedia.open(file.path)
+                try Task.checkCancellation()
+                return Accepted(url: url, stagedFile: file, media: media)
+            } catch {
+                if let staged { try? FileManager.default.removeItem(at: staged.deletingLastPathComponent()) }
+                try Task.checkCancellation()
+                lastError = error
+            }
+        }
+        throw lastError
+    }
 }
 
 struct MarkdownMediaView: View {
-    let url: URL
+    struct Identity: Hashable {
+        let candidates: [URL]
+        let path: String
+        let directory: String?
+        let backend: ObjectIdentifier
+
+        init(candidates: [URL], resource: PreviewResource) {
+            self.candidates = candidates
+            path = resource.path
+            directory = resource.directory
+            backend = ObjectIdentifier(resource.backend as AnyObject)
+        }
+    }
+
+    private struct Playback {
+        let source: MarkdownMedia.Accepted
+        let player: AVPlayer
+    }
+
+    let candidates: [URL]
     let video: Bool
     let resource: PreviewResource
     @State private var loading = false
     @State private var failed = false
-    @State private var player: AVPlayer?
-    @State private var stagedFile: URL?
+    @State private var playback: Playback?
     @Environment(\.appearsActive) private var windowAppearsActive
     @Environment(\.openURL) private var openURL
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if let player {
+            if let playback {
+                let actualVideo = playback.source.media.kind == .video
                 VStack {
-                    NativePlayerView(player: player)
-                        .frame(height: video ? 220 : 46)
+                    NativePlayerView(player: playback.player)
+                        .frame(height: actualVideo ? 220 : 46)
                 }
                 .accessibilityElement(children: .contain)
-                .accessibilityLabel(video ? Text("Video") : Text("Audio"))
+                .accessibilityLabel(actualVideo ? Text("Video") : Text("Audio"))
                 .accessibilityIdentifier("bailey.markdown.media")
             } else if loading {
                 ProgressView()
@@ -53,33 +105,29 @@ struct MarkdownMediaView: View {
                 Button(video ? "Load Video" : "Load Audio") { loading = true }
                     .accessibilityIdentifier("bailey.markdown.media.load")
             }
-            Button("Open File") { openURL(url) }
-                .buttonStyle(.link)
+            if let url = playback?.source.url ?? candidates.first {
+                Button("Open File") { openURL(url) }
+                    .buttonStyle(.link)
+            }
         }
         .task(id: loading) {
             guard loading else { return }
-            var temporary: URL?
             do {
-                let localFile = try await MarkdownMedia.stage(url, from: resource)
-                temporary = localFile
-                let media = try await NativeMedia.open(localFile.path)
+                let source = try await MarkdownMedia.load(candidates, from: resource)
                 try Task.checkCancellation()
-                stagedFile = localFile
-                player = media.makePlayer()
+                playback = Playback(source: source, player: source.media.makePlayer())
                 failed = false
             } catch {
-                if let temporary { try? FileManager.default.removeItem(at: temporary.deletingLastPathComponent()) }
                 if !Task.isCancelled { failed = true }
             }
-            loading = false
+            if !Task.isCancelled { loading = false }
         }
-        .onChange(of: windowAppearsActive) { _, active in if !active { player?.pause() } }
+        .onChange(of: windowAppearsActive) { _, active in if !active { playback?.player.pause() } }
         .onDisappear {
-            player?.pause()
-            player?.replaceCurrentItem(with: nil)
-            player = nil
-            if let stagedFile { try? FileManager.default.removeItem(at: stagedFile.deletingLastPathComponent()) }
-            stagedFile = nil
+            loading = false
+            playback?.player.pause()
+            playback?.player.replaceCurrentItem(with: nil)
+            playback = nil
         }
     }
 }

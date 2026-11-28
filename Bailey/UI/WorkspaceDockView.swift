@@ -887,6 +887,7 @@ struct DockTabGroupView: View {
                         else { return }
                         project.openLocalFile($0, inGroup: group.id)
                     },
+                    presentationWindow: { [weak manager] in manager?.attachedWindow },
                     resourceDirectory: resourceDirectory(for: tab),
                     rendersOnlyPreview: active == .filePreview(id),
                     onMarkdownLink: { file, url in
