@@ -40,6 +40,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
     case paragraph([Self])
     case preformatted([Self])
     case quote([Self])
+    case definition([Self], term: Bool)
     case lineBreak
     case image(ImageReference)
     case svg(String, alt: String, source: NSRange? = nil)
@@ -138,28 +139,32 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
         return raw.hasSuffix("\n") || raw.hasSuffix("\r") ? raw : raw + "\n"
     }
 
-    private struct DetailRange {
+    // These block containers require an explicit close and can straddle
+    // CommonMark's blank-line HTML block boundary.
+    private static let blockContainers = ["details", "table", "dl", "figure", "ul", "ol", "div", "blockquote"]
+
+    private struct ContainerRange {
         let start: Int
         let end: Int?
     }
 
-    private static func detailRanges(in body: Element) throws -> [DetailRange] {
-        try body.select("details").compactMap { element in
+    private static func containerRanges(in body: Element) throws -> [ContainerRange] {
+        try body.select(blockContainers.joined(separator: ",")).compactMap { element in
             guard let range = element.originalSourceBytes() else { return nil }
-            return DetailRange(start: range.lowerBound,
+            return ContainerRange(start: range.lowerBound,
                                end: element.originalSourceBytes(requireComplete: true)?.upperBound)
         }.sorted { $0.start < $1.start }
     }
 
     struct Projection {
         let nodes: [MarkdownHTML]
-        let hasOpenDetails: Bool
+        let hasOpenContainers: Bool
     }
 
-    /// Find a real details element spanning multiple sibling AST blocks. The
+    /// Find explicitly closed HTML containers spanning sibling AST blocks. The
     /// HTML parser sees only HTML blocks and opaque placeholders, never Markdown
     /// code, links or other syntax serialized as HTML.
-    static func continuedDetailsCount(_ fragments: ArraySlice<String?>) -> Int? {
+    static func continuedContainerCount(_ fragments: ArraySlice<String?>) -> Int? {
         var source = ""
         var boundaries: [Int] = []
         var nextProbe = 0
@@ -168,7 +173,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
         func resolvedCount(_ prefix: String, ends: ArraySlice<Int>) -> Int? {
             guard let firstEnd = ends.first,
                   let document = try? Parser.htmlParser().settings(.preserveCase).parseInput(prefix, ""),
-                  let body = document.body(), let ranges = try? detailRanges(in: body) else { return nil }
+                  let body = document.body(), let ranges = try? containerRanges(in: body) else { return nil }
             var limit = firstEnd
             var count = 1
             for range in ranges {
@@ -188,7 +193,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             source += fragment
             boundaries.append(source.utf8.count)
             guard boundaries.count > 1,
-                  raw?.range(of: "</details", options: .caseInsensitive) != nil else { continue }
+                  let raw, raw.contains("</") else { continue }
             lastCandidate = boundaries.count
             guard source.utf8.count >= nextProbe else { continue }
             lastProbe = lastCandidate
@@ -212,15 +217,16 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             let document = try parser.parseInput(source, "")
             _ = document.outputSettings().prettyPrint(pretty: false)
             guard let body = document.body() else { return nil }
-            let hasOpenDetails = try source.range(of: "<details", options: .caseInsensitive) != nil
-                && detailRanges(in: body).contains { $0.end == nil }
+            let hasOpenContainers = try blockContainers.contains { tag in
+                source.range(of: "<" + tag, options: .caseInsensitive) != nil
+            } && containerRanges(in: body).contains { $0.end == nil }
             var remaining = opaqueBlocks
             let nodes = try body.getChildNodes().flatMap {
                 try render($0, depth: 0, mapText: mapText, mapElement: mapElement, opaqueBlocks: &remaining)
             }
             // A repaired DOM must not swallow an original Markdown child.
             guard remaining.isEmpty else { return nil }
-            return Projection(nodes: normalizeWhitespace(nodes), hasOpenDetails: hasOpenDetails)
+            return Projection(nodes: normalizeWhitespace(nodes), hasOpenContainers: hasOpenContainers)
         } catch {
             return nil
         }
@@ -383,8 +389,10 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             return [.paragraph(try children(of: element))]
         case "pre":
             return [.preformatted(try children(of: element))]
-        case "p", "div":
+        case "p", "div", "dl", "figure", "figcaption":
             return [.paragraph(try children(of: element))]
+        case "dt", "dd":
+            return [.definition(try children(of: element), term: tag == "dt")]
         case "blockquote":
             return [.quote(try children(of: element))]
         case "span", "summary", "abbr", "time":
@@ -478,6 +486,9 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
                 case .quote(let children):
                     reset()
                     result.append(.quote(normalizeWhitespace(children)))
+                case .definition(let children, let term):
+                    reset()
+                    result.append(.definition(normalizeWhitespace(children), term: term))
                 case .heading(let level, let children):
                     reset()
                     result.append(.heading(level, normalizeWhitespace(children)))

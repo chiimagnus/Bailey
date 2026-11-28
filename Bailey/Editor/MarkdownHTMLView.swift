@@ -68,6 +68,19 @@ struct MarkdownHTMLContent: View {
                         .padding(.leading, 16)
                 }
                 .fixedSize(horizontal: false, vertical: true)
+            case .definition(let children, let term):
+                Group {
+                    if MarkdownHTML.isInline(children) {
+                        inlineText(children)
+                    } else {
+                        MarkdownHTMLContent(nodes: children, resource: resource, assetRefresh: assetRefresh,
+                                            selectionPath: selectionPath + [index], linkTarget: linkTarget)
+                    }
+                }
+                .fontWeight(term ? .semibold : nil)
+                .italic(term)
+                .padding(.leading, term ? 0 : 16 * fontScale)
+                .pointerStyle(.horizontalText)
             case .lineBreak:
                 Text(verbatim: "\n")
             case .image(let image):

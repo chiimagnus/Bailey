@@ -658,6 +658,47 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         }
     }
 
+    func testDefinitionAndFigureCaptionLinksMountInNativeReader() async throws {
+        let source = """
+            <dl><dt>Term</dt><dd><a href="guide.md">Definition link</a></dd></dl>
+
+            <table>
+
+            <tr><td><figure>
+
+            <figcaption><a href="caption.md">Caption link</a></figcaption>
+
+            </figure></td></tr>
+
+            </table>
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let resource = PreviewResource(path: "/tmp/Bailey-Markdown-Layout/Structures.md",
+                                       directory: "/tmp/Bailey-Markdown-Layout",
+                                       backend: LocalWorkspaceBackend.shared)
+        let preview = MarkdownPreview(document: document, revision: "structures", resource: resource, assetRefresh: 0)
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 720, height: 350),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: preview)
+        host.sizingOptions = []
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        func linkRects(in view: NSView) -> [CGRect] {
+            ((view as? MarkdownCursorRectView)?.linkRects ?? []) + view.subviews.flatMap(linkRects)
+        }
+        for _ in 0..<20 {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            if linkRects(in: host).count >= 2 { break }
+            await Task.yield()
+        }
+        let links = linkRects(in: host)
+        XCTAssertEqual(links.count, 2)
+        XCTAssertTrue(links.allSatisfy { $0.width > 0 && $0.height > 0 })
+    }
+
     func testHTMLTableLayoutPlacesMergedCellsAtRealTrackBoundaries() async throws {
         let projection = try XCTUnwrap(MarkdownHTML.parse("""
             <table><tr><th colspan="2">Group</th><th>Score</th></tr>

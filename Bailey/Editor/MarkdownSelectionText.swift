@@ -187,7 +187,7 @@ nonisolated enum MarkdownSelectionText {
                 return visible(children, grouped: false, path: childPath, details: details)
             case .quote(let children):
                 return visible(children, grouped: true, path: childPath, details: details)
-            case .paragraph(let children), .heading(_, let children),
+            case .paragraph(let children), .heading(_, let children), .definition(let children, _),
                  .format(let children, _), .link(_, let children, _):
                 return visible(children, grouped: !MarkdownHTML.isInline(children),
                                path: childPath, details: details)

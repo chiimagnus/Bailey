@@ -147,7 +147,7 @@ nonisolated struct MarkdownDocument: Sendable {
                 { bytes in positions.sourceBytes(bytes).flatMap(originalByteRange) }
             }, opaqueBlocks: opaqueBlocks)
         }
-        func projectHTML(_ node: Markdown.HTMLBlock) -> (content: MarkdownNativeBlock?, hasOpenDetails: Bool) {
+        func projectHTML(_ node: Markdown.HTMLBlock) -> (content: MarkdownNativeBlock?, hasOpenContainers: Bool) {
             let raw = node.rawHTML
             let positions = node.range.flatMap { renderedCoordinates.htmlByteMapping(raw, at: $0) }
             guard let projection = htmlNodes(raw, positions: positions) else {
@@ -156,7 +156,7 @@ nonisolated struct MarkdownDocument: Sendable {
                 } ?? raw), false)
             }
             let nodes = projection.nodes
-            return (MarkdownHTML.groupedForPresentation(nodes).isEmpty ? nil : .html(nodes), projection.hasOpenDetails)
+            return (MarkdownHTML.groupedForPresentation(nodes).isEmpty ? nil : .html(nodes), projection.hasOpenContainers)
         }
         func projectText(_ node: Markdown.Text) -> [MarkdownInline] {
             let value = node.string
@@ -274,7 +274,7 @@ nonisolated struct MarkdownDocument: Sendable {
                         projectChildren: { projectSiblings($0).map(\.content) },
                         allowsAlert: allowsAlert)
             }
-            func continuedDetails(_ indices: Range<Int>) -> MarkdownNativeBlock? {
+            func continuedContainer(_ indices: Range<Int>) -> MarkdownNativeBlock? {
                 var fragment = ""
                 var runs: [MarkdownHTMLByteMapping.Run] = []
                 var opaque: [Int: [MarkdownHTML]] = [:]
@@ -306,7 +306,7 @@ nonisolated struct MarkdownDocument: Sendable {
                     fragment += part
                 }
                 guard let projection = htmlNodes(fragment, positions: .init(runs: runs), opaqueBlocks: opaque),
-                      !projection.hasOpenDetails else { return nil }
+                      !projection.hasOpenContainers else { return nil }
                 return .html(projection.nodes)
             }
             var projected: [(content: MarkdownNativeBlock, range: Markdown.SourceRange?)] = []
@@ -314,11 +314,11 @@ nonisolated struct MarkdownDocument: Sendable {
             while index < nodes.count, !Task.isCancelled {
                 if let html = nodes[index] as? Markdown.HTMLBlock {
                     let projection = projectHTML(html)
-                    if projection.hasOpenDetails {
+                    if projection.hasOpenContainers {
                         if fragments == nil { fragments = nodes.map { ($0 as? Markdown.HTMLBlock)?.rawHTML } }
-                        if let count = fragments.flatMap({ MarkdownHTML.continuedDetailsCount($0[index...]) }),
+                        if let count = fragments.flatMap({ MarkdownHTML.continuedContainerCount($0[index...]) }),
                            let first = html.range, let last = nodes[index + count - 1].range,
-                           let content = continuedDetails(index..<(index + count)) {
+                           let content = continuedContainer(index..<(index + count)) {
                             projected.append((content, first.lowerBound..<last.upperBound))
                             index += count
                             continue

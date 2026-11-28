@@ -314,6 +314,63 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
         XCTAssertFalse(expanded.contains("SECOND_SECRET"), expanded)
     }
 
+    func testDefinitionListsAndCaptionedFiguresKeepTheirVisibleTextAndSourceRanges() async throws {
+        let source = """
+            <dl>
+            <dt>Term <strong>重复</strong></dt>
+            <dd>Definition &amp; explanation</dd>
+            <dt>Second term</dt>
+            <dd><a href="guide.md">Guide</a></dd>
+            </dl>
+
+            <table>
+
+            <tr>
+
+            <td><figure>
+
+            <img src="plot.png" alt="Plot"><br>
+
+            <figcaption>Figure <strong>caption</strong></figcaption></figure></td>
+
+            </tr>
+
+            </table>
+
+            After
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        let full = NSRange(location: 0, length: original.length)
+        XCTAssertEqual(document.blocks.count, 3)
+        let copied = MarkdownSelectionText.copy(full, from: document)
+        for text in ["Term 重复", "Definition & explanation", "Second term", "Guide", "Plot", "Figure caption", "After"] {
+            XCTAssertTrue(copied.contains(text), copied)
+        }
+        XCTAssertFalse(copied.contains("<"), copied)
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "&amp;"), from: document), "&")
+        let caption = original.range(of: "caption", options: .backwards, range: original.range(of: "Figure <strong>caption"))
+        XCTAssertEqual(MarkdownSelectionText.copy(caption, from: document), "caption")
+    }
+
+    func testHTMLContainersRetainMarkdownASTAcrossBlankLines() async throws {
+        let tags = [("div", ""), ("blockquote", ""), ("figure", "figcaption"),
+                    ("dl", "dd"), ("ul", "li"), ("ol", "li")]
+        for (outer, inner) in tags {
+            let opening = "<\(outer)>" + (inner.isEmpty ? "" : "<\(inner)>")
+            let closing = (inner.isEmpty ? "" : "</\(inner)>") + "</\(outer)>"
+            let source = opening + "\n\n**中文 body** [Guide](guide.md)\n\n" + closing + "\n\nAfter"
+            let document = try await MarkdownDocument.parse(source)
+            let original = source as NSString
+            XCTAssertEqual(document.blocks.count, 2, source)
+            let copied = MarkdownSelectionText.copy(NSRange(location: 0, length: original.length), from: document)
+            XCTAssertTrue(copied.contains("中文 body Guide"), copied)
+            XCTAssertTrue(copied.hasSuffix("After"), copied)
+            XCTAssertFalse(copied.contains("<"), copied)
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "中文 body"), from: document), "中文 body")
+        }
+    }
+
     func testHTMLTableCaptionAndMergedCellsCopyActualContentOnce() async throws {
         let source = """
             <table>
