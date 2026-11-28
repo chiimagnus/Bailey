@@ -345,7 +345,8 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
                     continuation + $0
                 }.joined(separator: "\n") + "\n" + continuation + "~~~"
             }
-            return [fenced("", ""), fenced("> ", "> "), fenced("- ", "  "),
+            return ["# Diagram One", fenced("", ""), "# Diagram Two", fenced("> ", "> "),
+                    "# Diagram Three", fenced("- ", "  "), "# Diagram Four",
                     "<details open><summary>Summary</summary>\n\n" + fenced("", "") + "\n\n</details>",
                     "# Formula", "~~~math\n" + latex + "\n~~~", "Plain text"].joined(separator: "\n\n")
         }
@@ -382,15 +383,34 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         let find = try XCTUnwrap(file.markdownFind)
         let formulaFallback = "$$\n\\unknowncommand\n$$"
         // Independently derive ranges from each actual fenced source token.
-        let raw = original as NSString
-        let opening = ["~~~mermaid\ninvalid diagramneedle\n~~~",
-                       "~~~mermaid\n> invalid diagramneedle\n> ~~~",
-                       "~~~mermaid\n  invalid diagramneedle\n  ~~~"]
-        var ranges = opening.map { raw.range(of: $0) }
-        let last = raw.range(of: opening[0], options: .backwards)
-        ranges.append(last)
+        func diagramRanges(in text: String, diagram: String) -> [NSRange] {
+            let raw = text as NSString
+            let openings = ["", "> ", "  "].map { prefix in
+                "~~~mermaid\n" + diagram.components(separatedBy: "\n").map { prefix + $0 }.joined(separator: "\n") + "\n" + prefix + "~~~"
+            }
+            return openings.map { raw.range(of: $0) } + [raw.range(of: openings[0], options: .backwards)]
+        }
+        let ranges = diagramRanges(in: original, diagram: broken)
+        let recoveredRanges = diagramRanges(in: recovered, diagram: valid)
         XCTAssertEqual(Set(ranges).count, 4)
-        let formula = raw.range(of: "~~~math\n\\unknowncommand\n~~~")
+        XCTAssertEqual(Set(recoveredRanges).count, 4)
+        let formula = (original as NSString).range(of: "~~~math\n\\unknowncommand\n~~~")
+        let recoveredFormula = (recovered as NSString).range(of: "~~~math\nx^2+y^2\n~~~")
+        // Resource views are lazy. Observe actual outcomes by navigating the reader to
+        // each section instead of requiring all five views to be mounted at once.
+        let anchors = ["diagram-one", "diagram-two", "diagram-three", "diagram-four", "formula"]
+        func visit(_ ranges: [NSRange], expected: (NSRange) -> String?) async throws {
+            try await wait { file.currentMarkdownSnapshot != nil }
+            for (anchor, range) in zip(anchors, ranges) {
+                XCTAssertNotEqual(range.location, NSNotFound)
+                file.pendingMarkdownFragment = anchor
+                try await wait {
+                    file.pendingMarkdownFragment == nil && reports.contains {
+                        $0.revision == file.textPreviewRequestID && $0.source == range && $0.text == expected(range)
+                    }
+                }
+            }
+        }
         var fallbacks = Dictionary(uniqueKeysWithValues: ranges.map { ($0, broken + "\n") })
         fallbacks[formula] = formulaFallback
         func request(_ fallbacks: [NSRange: String]) -> MarkdownReaderFind.Request {
@@ -400,10 +420,10 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         }
         find.present()
         find.query = "diagramneedle"
+        try await visit(ranges + [formula]) { fallbacks[$0] }
         try await wait { find.result(for: request(fallbacks))?.count == 4 }
         let match = try XCTUnwrap(find.result(for: request(fallbacks)))
         XCTAssertEqual((0..<match.count).flatMap { match.sourceRanges(at: $0) }, ranges)
-        XCTAssertEqual(reports.filter { $0.revision == file.textPreviewRequestID && $0.text != nil }.count, 5)
         find.query = "unknowncommand"
         try await wait { find.result(for: request(fallbacks))?.count == 1 }
         XCTAssertEqual(find.result(for: request(fallbacks))?.sourceRanges(at: 0), [formula])
@@ -414,21 +434,14 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
             file.currentMarkdownSnapshot != nil && find.result(for: request([:]))?.count == 0
         }
         // A zero count alone could still be loading; require actual resolved successes.
-        try await wait { reports.filter { $0.revision == file.textPreviewRequestID && $0.text == nil }.count >= 5 }
+        try await visit(recoveredRanges + [recoveredFormula]) { _ in nil }
         XCTAssertEqual(file.text, recovered)
         file.nativeTextStorage.replaceCharacters(in: NSRange(location: 0, length: recovered.utf16.count), with: original)
-        try await wait {
-            file.currentMarkdownSnapshot != nil && reports.filter {
-                $0.revision == file.textPreviewRequestID && $0.text == broken + "\n"
-            }.count == 4
-        }
-        // A long successful diagram may move the last formula outside the lazy viewport.
-        // Explicit reader navigation, not Find, mounts the resource again.
-        file.pendingMarkdownFragment = "formula"
-        try await wait {
-            reports.contains { $0.revision == file.textPreviewRequestID && $0.source == formula && $0.text == formulaFallback }
-                && find.result(for: request(fallbacks))?.count == 4
-        }
+        try await visit(ranges + [formula]) { fallbacks[$0] }
+        try await wait { find.result(for: request(fallbacks))?.count == 4 }
+        find.query = "unknowncommand"
+        try await wait { find.result(for: request(fallbacks))?.count == 1 }
+        XCTAssertEqual(find.result(for: request(fallbacks))?.sourceRanges(at: 0), [formula])
         try await wait { !file.isDirty }
         XCTAssertEqual(try Data(contentsOf: path), Data(original.utf8))
     }
