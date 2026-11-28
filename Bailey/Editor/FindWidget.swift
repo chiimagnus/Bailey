@@ -305,15 +305,7 @@ nonisolated struct FindMatchStyle {
                 let canvas = background.blended(withFraction: alpha, of: color) ?? background
                 return Self.contrast(text, canvas) >= minimum
             }
-            var alpha = opacity
-            if !preservesContrast(alpha) {
-                var upper = opacity
-                alpha = 0
-                for _ in 0..<7 {
-                    let middle = (alpha + upper) / 2
-                    if preservesContrast(middle) { alpha = middle } else { upper = middle }
-                }
-            }
+            let alpha = preservesContrast(opacity) ? opacity : Self.strongest(below: opacity, allowed: preservesContrast)
             // An unselected match is one resolved surface, including over
             // the Diff word tint. Only native selection requires a true overlay.
             return overText ? color.withAlphaComponent(alpha)
@@ -330,13 +322,19 @@ nonisolated struct FindMatchStyle {
         let minimum: CGFloat = increasedContrast ? 5.5 : 4.85
         guard Self.contrast(preferred, canvas) < minimum else { return nil }
         let endpoint: NSColor = Self.contrast(.black, canvas) >= Self.contrast(.white, canvas) ? .black : .white
-        var lower: CGFloat = 0, upper: CGFloat = 1
+        func ink(_ strength: CGFloat) -> NSColor {
+            preferred.blended(withFraction: 1 - strength, of: endpoint) ?? endpoint
+        }
+        return Color(nsColor: ink(Self.strongest(below: 1) { Self.contrast(ink($0), canvas) >= minimum }))
+    }
+
+    private static func strongest(below limit: CGFloat, allowed: (CGFloat) -> Bool) -> CGFloat {
+        var lower: CGFloat = 0, upper = limit
         for _ in 0..<7 {
             let middle = (lower + upper) / 2
-            let adjusted = preferred.blended(withFraction: middle, of: endpoint) ?? endpoint
-            if Self.contrast(adjusted, canvas) >= minimum { upper = middle } else { lower = middle }
+            if allowed(middle) { lower = middle } else { upper = middle }
         }
-        return Color(nsColor: preferred.blended(withFraction: upper, of: endpoint) ?? endpoint)
+        return lower
     }
 
     func draw(ordinary matches: CGPath, current active: CGPath, in context: CGContext) {
