@@ -73,17 +73,15 @@ struct MarkdownHTMLContent: View {
         let layoutNodes = MarkdownHTML.groupedForPresentation(nodes)
         ForEach(layoutNodes.indices, id: \.self) { index in
             switch layoutNodes[index] {
-            case .text(let text, _):
-                if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    inlineText([layoutNodes[index]]).pointerStyle(.horizontalText)
-                }
+            case .text(let text, let source):
+                nativeInline([.text(text, source: source)]).pointerStyle(.horizontalText)
             case .inline(let children):
                 nativeInline(children).pointerStyle(.horizontalText)
             case .markdown(let block, _):
                 MarkdownNativeBlockView(block: block, resource: resource, assetRefresh: assetRefresh)
             case .paragraph(let children):
-                if MarkdownHTML.isInline(children) {
-                    inlineText(children).pointerStyle(.horizontalText)
+                if let inline = MarkdownHTML.nativeInline(children) {
+                    nativeInline(inline).pointerStyle(.horizontalText)
                 } else {
                     VStack(alignment: .leading, spacing: 16) {
                         MarkdownHTMLContent(nodes: children, resource: resource,
@@ -92,8 +90,8 @@ struct MarkdownHTMLContent: View {
                 }
             case .preformatted(let children):
                 MarkdownHorizontalScroll {
-                    if MarkdownHTML.isInline(children) {
-                        inlineText(children)
+                    if let inline = MarkdownHTML.nativeInline(children) {
+                        nativeInline(inline)
                             .fontDesign(.monospaced)
                             .fixedSize(horizontal: true, vertical: false)
                     } else {
@@ -113,18 +111,11 @@ struct MarkdownHTMLContent: View {
                 }
                 .fixedSize(horizontal: false, vertical: true)
             case .definition(let children, let term):
-                Group {
-                    if MarkdownHTML.isInline(children) {
-                        inlineText(children)
-                    } else {
-                        MarkdownHTMLContent(nodes: children, resource: resource, assetRefresh: assetRefresh,
-                                            linkTarget: linkTarget)
-                    }
-                }
-                .fontWeight(term ? .semibold : nil)
-                .italic(term)
-                .padding(.leading, term ? 0 : 16 * fontScale)
-                .pointerStyle(.horizontalText)
+                inlineOrBlock(children)
+                    .fontWeight(term ? .semibold : nil)
+                    .italic(term)
+                    .padding(.leading, term ? 0 : 16 * fontScale)
+                    .pointerStyle(.horizontalText)
             case .lineBreak:
                 Text(verbatim: "\n")
             case .image(let image):
@@ -145,42 +136,29 @@ struct MarkdownHTMLContent: View {
                 MarkdownHorizontalScroll {
                     VStack(alignment: .center, spacing: 6) {
                         if !caption.isEmpty {
-                            if MarkdownHTML.isInline(caption) {
-                                inlineText(caption)
-                            } else {
-                                MarkdownHTMLContent(nodes: caption, resource: resource, assetRefresh: assetRefresh,
-                                                    linkTarget: linkTarget)
-                            }
+                            inlineOrBlock(caption)
                         }
                         MarkdownHTMLTableLayout(rows: rows) {
                             ForEach(rows.indices, id: \.self) { row in
                                 ForEach(rows[row].cells.indices, id: \.self) { column in
                                     let cell = rows[row].cells[column]
-                                    Group {
-                                        if MarkdownHTML.isInline(cell.nodes) {
-                                            inlineText(cell.nodes)
-                                        } else {
-                                            MarkdownHTMLContent(nodes: cell.nodes, resource: resource,
-                                                                assetRefresh: assetRefresh,
-                                                                linkTarget: linkTarget)
+                                    inlineOrBlock(cell.nodes)
+                                        .fontWeight(cell.isHeader ? .semibold : .regular)
+                                        .monospacedDigit()
+                                        .multilineTextAlignment(cell.alignment.textAlignment)
+                                        .accessibilityAddTraits(cell.isHeader ? .isHeader : [])
+                                        .padding(.horizontal, 13)
+                                        .padding(.vertical, 6)
+                                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: cell.alignment.viewAlignment)
+                                        .background(rows[row].shaded
+                                            ? MarkdownReaderColors.muted(dark: colorScheme == .dark)
+                                            : MarkdownReaderColors.background(dark: colorScheme == .dark))
+                                        .overlay(alignment: .trailing) {
+                                            MarkdownReaderColors.border(dark: colorScheme == .dark).frame(width: 1)
                                         }
-                                    }
-                                    .fontWeight(cell.isHeader ? .semibold : .regular)
-                                    .monospacedDigit()
-                                    .multilineTextAlignment(cell.alignment.textAlignment)
-                                    .accessibilityAddTraits(cell.isHeader ? .isHeader : [])
-                                    .padding(.horizontal, 13)
-                                    .padding(.vertical, 6)
-                                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: cell.alignment.viewAlignment)
-                                    .background(rows[row].shaded
-                                        ? MarkdownReaderColors.muted(dark: colorScheme == .dark)
-                                        : MarkdownReaderColors.background(dark: colorScheme == .dark))
-                                    .overlay(alignment: .trailing) {
-                                        MarkdownReaderColors.border(dark: colorScheme == .dark).frame(width: 1)
-                                    }
-                                    .overlay(alignment: .bottom) {
-                                        MarkdownReaderColors.border(dark: colorScheme == .dark).frame(height: 1)
-                                    }
+                                        .overlay(alignment: .bottom) {
+                                            MarkdownReaderColors.border(dark: colorScheme == .dark).frame(height: 1)
+                                        }
                                 }
                             }
                         }
@@ -199,21 +177,14 @@ struct MarkdownHTMLContent: View {
                                             resource: resource, assetRefresh: assetRefresh)
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
-                        Group {
-                            if MarkdownHTML.isInline(children) {
-                                inlineText(children)
-                            } else {
-                                MarkdownHTMLContent(nodes: children, resource: resource,
-                                                    assetRefresh: assetRefresh,
-                                                    linkTarget: linkTarget)
-                            }
-                        }
-                        .font(.system(size: [32, 24, 20, 16, 14, 13.6][max(1, min(level, 6)) - 1] * fontScale,
-                                      weight: .semibold))
-                        .foregroundStyle(level == 6
-                            ? MarkdownReaderColors.secondary(dark: colorScheme == .dark)
-                            : MarkdownReaderColors.text(dark: colorScheme == .dark))
-                        .pointerStyle(.horizontalText)
+                        MarkdownHTMLContent(nodes: children, resource: resource,
+                                            assetRefresh: assetRefresh, linkTarget: linkTarget)
+                            .font(.system(size: [32, 24, 20, 16, 14, 13.6][max(1, min(level, 6)) - 1] * fontScale,
+                                          weight: .semibold))
+                            .foregroundStyle(level == 6
+                                ? MarkdownReaderColors.secondary(dark: colorScheme == .dark)
+                                : MarkdownReaderColors.text(dark: colorScheme == .dark))
+                            .pointerStyle(.horizontalText)
                         if level <= 2 {
                             Divider().overlay(MarkdownReaderColors.border(dark: colorScheme == .dark))
                         }
@@ -227,8 +198,8 @@ struct MarkdownHTMLContent: View {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text(ordered ? "\(start + item)." : "•")
                                 .frame(width: 24 * fontScale, alignment: .trailing)
-                            if MarkdownHTML.isInline(items[item]) {
-                                inlineText(items[item]).pointerStyle(.horizontalText)
+                            if let inline = MarkdownHTML.nativeInline(items[item]) {
+                                nativeInline(inline).pointerStyle(.horizontalText)
                             } else {
                                 MarkdownHTMLContent(nodes: items[item], resource: resource,
                                                     assetRefresh: assetRefresh,
@@ -248,9 +219,9 @@ struct MarkdownHTMLContent: View {
                 MarkdownHTMLDetails(label: label, children: children, initiallyOpen: open, identity: identity,
                                     resource: resource, assetRefresh: assetRefresh,
                                     linkTarget: linkTarget)
-            case .link(let url, let children, let source):
-                if MarkdownHTML.isInline(children) {
-                    inlineText([.link(url, children, source: source)])
+            case .link(let url, let children, _):
+                if let inline = MarkdownHTML.nativeInline([layoutNodes[index]]) {
+                    nativeInline(inline)
                         .tint(MarkdownReaderColors.link(dark: colorScheme == .dark))
                         .pointerStyle(.horizontalText)
                 } else {
@@ -259,8 +230,8 @@ struct MarkdownHTMLContent: View {
                         .foregroundStyle(MarkdownReaderColors.link(dark: colorScheme == .dark))
                 }
             case .format(let children, let style):
-                if MarkdownHTML.isInline(children) {
-                    inlineText([layoutNodes[index]]).pointerStyle(.horizontalText)
+                if let inline = MarkdownHTML.nativeInline([layoutNodes[index]]) {
+                    nativeInline(inline).pointerStyle(.horizontalText)
                 } else {
                     MarkdownHTMLContent(nodes: children, resource: resource,
                                         assetRefresh: assetRefresh, linkTarget: linkTarget)
@@ -274,9 +245,12 @@ struct MarkdownHTMLContent: View {
     }
 
     @ViewBuilder
-    private func inlineText(_ nodes: [MarkdownHTML]) -> some View {
+    private func inlineOrBlock(_ nodes: [MarkdownHTML]) -> some View {
         if let inline = MarkdownHTML.nativeInline(nodes) {
             nativeInline(inline)
+        } else {
+            MarkdownHTMLContent(nodes: nodes, resource: resource, assetRefresh: assetRefresh,
+                                linkTarget: linkTarget)
         }
     }
 
