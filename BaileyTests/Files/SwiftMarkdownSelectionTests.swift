@@ -130,6 +130,61 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
         XCTAssertLessThan(matches.matches.storageBytes, 50_000)
     }
 
+    func testFindScaleAcrossMixedDocumentsAndRepeatedQueries() async throws {
+        let template = """
+            ## Heading
+
+            needle **needle** [needle](hidden-target)
+
+            > needle
+
+            | needle | needle |
+            | --- | --- |
+
+            ```swift
+            needle
+            ```
+
+            <details><summary>needle</summary><p>hidden needle</p></details>
+
+            """ + "\n"
+        for sections in [1, 500, 5_000, 12_500] {
+            let source = String(repeating: template, count: sections)
+            let document = try await MarkdownDocument.parse(source)
+            let started = ContinuousClock.now
+            let result = await MarkdownSelectionText.find("needle", in: document)
+            let matches = try XCTUnwrap(result)
+            let elapsed = started.duration(to: .now)
+            XCTAssertEqual(matches.count, sections * 8)
+            XCTAssertLessThan(matches.matches.storageBytes, sections * 24 + 1024)
+            let original = source as NSString
+            for index in [0, matches.count / 2, matches.count - 1] {
+                let ranges = matches.sourceRanges(at: index)
+                XCTAssertEqual(ranges.map { original.substring(with: $0) }.joined(), "needle")
+            }
+            var usage = rusage()
+            _ = getrusage(RUSAGE_SELF, &usage)
+            print("MARKDOWN_FIND_SCALE sections=\(sections) matches=\(matches.count) index_bytes=\(matches.matches.storageBytes) search=\(elapsed) peak_rss_mib=\(Double(usage.ru_maxrss) / 1_048_576)")
+            if sections == 500 {
+                var samples: [Duration] = []
+                for index in 0..<30 {
+                    let start = ContinuousClock.now
+                    let found = await MarkdownSelectionText.find(index.isMultiple(of: 2) ? "NEEDLE" : "hidden-target", in: document)
+                    XCTAssertEqual(found?.count, index.isMultiple(of: 2) ? sections * 8 : 0)
+                    samples.append(start.duration(to: .now))
+                }
+                samples.sort()
+                print("MARKDOWN_FIND_HOT n=30 p50=\(samples[15]) p95=\(samples[28]) worst=\(samples[29])")
+            }
+            if sections == 12_500 {
+                let cancelled = Task { await MarkdownSelectionText.find("needle", in: document) }
+                cancelled.cancel()
+                let value = await cancelled.value
+                XCTAssertNil(value)
+            }
+        }
+    }
+
     func testPartialSelectionInHTMLUsesOriginalTextNodeAndEntityRanges() async throws {
         let source = [
             "---", "name: 中文 🧪", "---", "",

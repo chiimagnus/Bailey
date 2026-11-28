@@ -138,6 +138,102 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         XCTAssertFalse(companion.isPresented)
     }
 
+    func testMarkdownFindNativeFieldEditorCompositionIsIndependentAcrossWindows() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Markdown-Find-Windows-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let application = WorkspaceApplication()
+        let sources = ["中文 needle 中文", "Independent needle"]
+        var managers: [WorkspaceWindowModel] = []
+        var windows: [NSWindow] = []
+        var files: [FileTab] = []
+        var paths: [URL] = []
+        defer {
+            for (window, manager) in zip(windows, managers) {
+                window.contentView = nil
+                window.close()
+                manager.windowClosed()
+            }
+        }
+        func wait(line: UInt = #line, _ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(8)
+            while true {
+                for window in windows { window.contentView?.layoutSubtreeIfNeeded() }
+                if condition() { return }
+                guard ContinuousClock.now < deadline else {
+                    XCTFail("Native reader find did not settle", line: line)
+                    throw CancellationError()
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        for (index, source) in sources.enumerated() {
+            let directory = root.appendingPathComponent(String(index), isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let path = directory.appendingPathComponent("find.md")
+            try Data(source.utf8).write(to: path)
+            let manager = application.makeWindow()
+            manager.addLocalFolders([directory])
+            manager.openFile(path.path)
+            let project = try XCTUnwrap(manager.selectedProject)
+            let tab = try XCTUnwrap(project.selectedTab)
+            guard case .file(let file) = tab.content else { return XCTFail("Expected file") }
+            try await file.waitForText()
+            project.setFilePreviewMode(.preview, for: tab)
+            let window = try visibleRenderingWindow(width: 550, height: 320)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: FileViewerView(file: file, canFocus: { false }, resourceDirectory: directory.path))
+            manager.attach(to: window)
+            managers.append(manager)
+            windows.append(window)
+            files.append(file)
+            paths.append(path)
+            window.orderFront(nil)
+            try await wait { manager.canFind && file.markdownFind?.window === window }
+        }
+        let first = try XCTUnwrap(files[0].markdownFind)
+        let second = try XCTUnwrap(files[1].markdownFind)
+        XCTAssertFalse(first === second)
+        func result(_ index: Int) -> Int? {
+            let file = files[index]
+            guard let find = file.markdownFind else { return nil }
+            return find.result(for: .init(revision: file.textPreviewRequestID, query: find.query,
+                                         presented: find.isPresented, expanded: [:], collapsed: []))?.count
+        }
+        windows[0].makeKeyAndOrderFront(nil)
+        managers[0].showFind()
+        XCTAssertFalse(second.isPresented)
+        func field(in view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.isEditable, !field.isHiddenOrHasHiddenAncestor { return field }
+            return view.subviews.lazy.compactMap { field(in: $0) }.first
+        }
+        try await wait { windows[0].contentView.flatMap(field(in:)) != nil }
+        let input = try XCTUnwrap(windows[0].contentView.flatMap(field(in:)))
+        input.selectText(nil)
+        let editor = try XCTUnwrap(windows[0].firstResponder as? NSTextView)
+        XCTAssertTrue(editor.isFieldEditor)
+        editor.setMarkedText("zhongwen", selectedRange: NSRange(location: 8, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(editor.hasMarkedText())
+        editor.insertText("中文", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertFalse(editor.hasMarkedText())
+        try await wait { first.query == "中文" && result(0) == 2 }
+        windows[1].makeKeyAndOrderFront(nil)
+        managers[1].showFind()
+        second.query = "needle"
+        try await wait { result(1) == 1 }
+        XCTAssertEqual(first.query, "中文")
+        XCTAssertEqual(result(0), 2)
+        first.dismiss()
+        XCTAssertTrue(second.isPresented)
+        XCTAssertEqual(second.query, "needle")
+        XCTAssertEqual(result(1), 1)
+        for (index, file) in files.enumerated() {
+            XCTAssertFalse(file.isDirty)
+            XCTAssertEqual(try Data(contentsOf: paths[index]), Data(sources[index].utf8))
+        }
+    }
+
     func testFindTracksActualImageFailureRecoveryAndDisclosureWithoutChangingBytes() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("Markdown-Find-Assets-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
