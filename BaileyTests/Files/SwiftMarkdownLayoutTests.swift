@@ -56,10 +56,10 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         window.contentView = host
         manager.attach(to: window)
         window.orderBack(nil)
-        func wait(_ condition: () -> Bool) async throws {
+        func wait(line: UInt = #line, _ condition: () -> Bool) async throws {
             let deadline = ContinuousClock.now + .seconds(8)
             while !condition() {
-                if ContinuousClock.now >= deadline { XCTFail("Timed out waiting for reader find"); throw CancellationError() }
+                if ContinuousClock.now >= deadline { XCTFail("Timed out waiting for reader find: fileRevision=\(file.textPreviewRequestID), snapshot=\(file.currentMarkdownSnapshot?.request ?? "none"), query=\(file.markdownFind?.query ?? "none"), textLength=\(file.text.utf16.count), current=\(String(describing: file.markdownFind?.current))", line: line); throw CancellationError() }
                 host.layoutSubtreeIfNeeded()
                 try await Task.sleep(for: .milliseconds(20))
             }
@@ -114,12 +114,130 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         companion.query = needle
         try await wait { companion.result(for: request(companion))?.count == 2 }
         XCTAssertNotEqual(file.textFind.query, companion.query)
+        // Native editing changes the accepted preview version, not the query owner.
+        let editor = try XCTUnwrap(file.textView)
+        file.autoSaveSuspendedForClose = true
+        let insertion = "\n\nVisible &amp; 中文 🧪"
+        editor.breakUndoCoalescing()
+        editor.insertText(insertion, replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
+        editor.breakUndoCoalescing()
+        XCTAssertEqual(editor.string, source + insertion)
+        try await wait { companion.result(for: request(companion))?.count == 3 }
+        let edited = editor.string
+        let caret = editor.selectedRange()
+        companion.navigate(forward: true, request: request(companion))
+        XCTAssertEqual(editor.selectedRange(), caret)
+        XCTAssertEqual(editor.string, edited)
+        editor.undoManager?.undo()
+        try await wait { editor.string == source && companion.result(for: request(companion))?.count == 2 }
         XCTAssertFalse(file.isDirty)
         XCTAssertEqual(try Data(contentsOf: path), Data(source.utf8))
         project.close(tab)
         host.rootView = AnyView(EmptyView())
         try await wait { file.markdownFind == nil }
         XCTAssertFalse(companion.isPresented)
+    }
+
+    func testFindTracksActualImageFailureRecoveryAndDisclosureWithoutChangingBytes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Markdown-Find-Assets-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("find.md")
+        let asset = root.appendingPathComponent("asset.svg")
+        let svg = Data("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"90\" height=\"36\"><rect width=\"90\" height=\"36\" fill=\"#ff00ff\"/></svg>".utf8)
+        let source = "needle\n\n![needle needle](asset.svg)\n\n# Section\n\nneedle\n\n<details><summary>Summary</summary><p>needle</p></details>"
+        try Data(source.utf8).write(to: path)
+        let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        XCTAssertTrue(file.setFilePreview(true))
+        let window = try visibleRenderingWindow(width: 650, height: 500)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: FileViewerView(file: file, canFocus: { false }, resourceDirectory: root.path))
+        host.sizingOptions = []
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.contentView = nil; window.close(); file.retireContent() }
+        func wait(line: UInt = #line, _ condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(10)
+            while true {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                if condition() { return }
+                if ContinuousClock.now >= deadline { XCTFail("Timed out awaiting actual resource or find state: query=\(file.markdownFind?.query ?? "none"), current=\(String(describing: file.markdownFind?.current)), assetRevision=\(file.previewAssetRevision), folded=\(file.markdownCollapsedHeadings.count), expanded=\(file.markdownDetailsState.expanded)", line: line); throw CancellationError() }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        try await wait { file.currentMarkdownSnapshot != nil && file.markdownFind?.window === window }
+        let document = try XCTUnwrap(file.currentMarkdownSnapshot?.document)
+        let find = try XCTUnwrap(file.markdownFind)
+        let image = try XCTUnwrap(document.blocks.compactMap { block -> NSRange? in
+            if case .image(_, _, let source) = block.content { return source }
+            return nil
+        }.first)
+        let heading = try XCTUnwrap(document.headingOutline.first)
+        let detail = try XCTUnwrap(document.detailIdentities.first)
+        func request(failed: Bool) -> MarkdownReaderFind.Request {
+            .init(revision: file.textPreviewRequestID, query: find.query, presented: true,
+                  expanded: file.markdownDetailsState.expanded, collapsed: file.markdownCollapsedHeadings,
+                  fallbacks: failed ? [image: "needle needle"] : [:])
+        }
+        func imageIsDrawn() -> Bool {
+            guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return false }
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            var pixels = 0
+            for y in stride(from: 0, to: bitmap.pixelsHigh, by: 4) {
+                for x in stride(from: 0, to: bitmap.pixelsWide, by: 4) {
+                    guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                          min(color.redComponent, color.blueComponent) > 0.6,
+                          min(color.redComponent, color.blueComponent) - color.greenComponent > 0.35 else { continue }
+                    pixels += 1
+                    if pixels >= 24 { return true }
+                }
+            }
+            return false
+        }
+        find.present()
+        find.query = "needle"
+        try await wait { find.result(for: request(failed: true))?.count == 4 }
+        XCTAssertFalse(imageIsDrawn())
+        // A real failed attachment, not an injected fallback, supplies both matches.
+        find.navigate(forward: true, request: request(failed: true))
+        let first = try XCTUnwrap(find.result(for: request(failed: true))?.presentation(at: find.current))
+        XCTAssertEqual(first.range.location, 0)
+        find.navigate(forward: true, request: request(failed: true))
+        XCTAssertEqual(find.result(for: request(failed: true))?.presentation(at: find.current)?.range.location, 7)
+        try svg.write(to: asset, options: .atomic)
+        file.refreshPreviewAssets()
+        try await wait { find.result(for: request(failed: false))?.count == 2 }
+        XCTAssertNil(find.result(for: request(failed: true)))
+        if find.current != 0 { find.navigate(forward: true, request: request(failed: false)) }
+        let actual = try await file.previewResource(in: root.path).picture(try XCTUnwrap(URL(string: "asset.svg")))
+        XCTAssertEqual(actual.pointSize, CGSize(width: 90, height: 36))
+        do { try await wait { imageIsDrawn() } } catch {
+            if let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                if let data = bitmap.representation(using: .png, properties: [:]) {
+                    let attachment = XCTAttachment(data: data, uniformTypeIdentifier: "public.png")
+                    attachment.name = "FindAssetRecovery"
+                    attachment.lifetime = .keepAlways
+                    add(attachment)
+                }
+            }
+            throw error
+        }
+        file.markdownDetailsState.toggle(detail, initiallyOpen: false)
+        try await wait { find.result(for: request(failed: false))?.count == 3 }
+        file.markdownCollapsedHeadings.insert(heading.identity)
+        try await wait { find.result(for: request(failed: false))?.count == 1 }
+        file.markdownCollapsedHeadings.remove(heading.identity)
+        try await wait { find.result(for: request(failed: false))?.count == 3 }
+        try FileManager.default.removeItem(at: asset)
+        file.refreshPreviewAssets()
+        try await wait { !imageIsDrawn() && find.result(for: request(failed: true))?.count == 5 }
+        XCTAssertFalse(file.isDirty)
+        XCTAssertEqual(try Data(contentsOf: path), Data(source.utf8))
+        find.dismiss()
+        XCTAssertNil(find.result(for: request(failed: true)))
     }
 
     func testCodeBlockLayoutDoesNotDrawItsTerminatingLineEndingAsAnExtraRow() async throws {
