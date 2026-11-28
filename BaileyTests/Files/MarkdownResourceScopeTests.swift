@@ -204,6 +204,27 @@ final class MarkdownResourceScopeTests: XCTestCase {
             let document = try await MarkdownDocument.parse(tab.text)
             XCTAssertEqual(document.headingOutline.first?.title, "测试 🧪")
             let resource = tab.previewResource(in: directory)
+            // The actual remote filesystem decides whether the complete colon
+            // filename exists. Only a confirmed missing path is a location.
+            let guidePath = directory + "/Guide.txt"
+            let guideBytes = Data("first\r\n🧪second\r\nlast".utf8)
+            try await channel.write(path: guidePath, data: guideBytes)
+            try await channel.write(path: guidePath + ":2", data: Data("literal colon name".utf8))
+            let literal = try await resource.resolvedNavigation(.sourcePath("Guide.txt:2"))
+            XCTAssertEqual(literal.path, guidePath + ":2")
+            XCTAssertNil(literal.location)
+            let located = try await resource.resolvedNavigation(.sourcePath("Guide.txt:2:3"))
+            XCTAssertEqual(located.path, guidePath)
+            let location = try XCTUnwrap(located.location)
+            let linked = FileTab(path: located.path, backend: channel, workspaceIdentity: "ssh:\(host)",
+                                 openingReadDirectory: resource.directory)
+            try await linked.waitForText()
+            XCTAssertEqual(location.offset(in: linked.text as NSString), 9)
+            XCTAssertEqual(linked.text, String(decoding: guideBytes, as: UTF8.self))
+            XCTAssertFalse(linked.isDirty)
+            let originalGuide = try await channel.read(path: guidePath, maxBytes: guideBytes.count)
+            XCTAssertEqual(originalGuide, guideBytes)
+            linked.retireContent()
             let table = FileTab(path: tablePath, backend: channel, workspaceIdentity: "ssh:\(host)")
             try await table.waitForText()
             let tableSnapshot = try await table.delimitedSnapshot()
@@ -573,6 +594,203 @@ final class MarkdownResourceScopeTests: XCTestCase {
         await cleanup()
     }
 
+    private func openLink(_ url: URL, from file: FileTab, in project: Project,
+                          isCurrent: @escaping () -> Bool = { true }) async -> Bool {
+        guard let tab = project.tabs.first(where: { $0.content.id == file.id }),
+              let group = project.dock.group(containing: .tab(tab.id)) else { return false }
+        return await project.openMarkdownLink(.reader(url), from: file, origin: .tab(tab.id), in: group.id,
+                                              isCurrent: isCurrent)
+    }
+
+    func testMarkdownFileLinkLineSuffixUsesRealFileBeforeLocation() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let readme = root.appending(path: "README.md")
+        let guide = root.appending(path: "Guide.txt")
+        let literal = root.appending(path: "Guide.txt:2")
+        try Data("# Navigation".utf8).write(to: readme)
+        try Data("first\r\n🧪second\r\nlast".utf8).write(to: guide)
+        try Data("literal colon file".utf8).write(to: literal)
+        let project = Project(customDirectory: root.path, layout: .init())
+        project.openLocalFile(readme.path)
+        guard case .file(let source)? = project.focusedContent else { return XCTFail("Missing source") }
+        try await source.waitForText()
+        let whole = await openLink(try XCTUnwrap(URL(string: "./Guide.txt:2")), from: source, in: project)
+        XCTAssertTrue(whole)
+        guard case .file(let wholeFile)? = project.focusedContent else { return XCTFail("Missing literal file") }
+        XCTAssertEqual(wholeFile.path, literal.path)
+        project.openLocalFile(readme.path)
+        let located = await openLink(try XCTUnwrap(URL(string: "./Guide.txt:2:3")), from: source, in: project)
+        XCTAssertTrue(located)
+        guard case .file(let target)? = project.focusedContent else { return XCTFail("Missing destination") }
+        XCTAssertEqual(target.path, guide.path)
+        try await target.waitForText()
+        XCTAssertEqual(target.pendingMarkdownSource?.offset, 9)
+        XCTAssertEqual(target.pendingMarkdownSource?.request, target.textPreviewRequestID)
+        XCTAssertEqual(try Data(contentsOf: guide), Data("first\r\n🧪second\r\nlast".utf8))
+        XCTAssertFalse(target.isDirty)
+    }
+
+    func testMarkdownDestinationOwnsLocationAfterReaderUnmountCancelsSourceTask() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let index = root.appending(path: "Index.md")
+        let guide = root.appending(path: "Guide.txt")
+        let bytes = Data("first\n🧪second\nlast".utf8)
+        try Data("[Open](Guide.txt:2:3)".utf8).write(to: index)
+        try bytes.write(to: guide)
+        let project = Project(customDirectory: root.path, layout: .init())
+        defer { project.closeAll() }
+        project.openFile(index.path)
+        let origin = try XCTUnwrap(project.focusedTab)
+        guard case .file(let source) = origin.content else { return XCTFail("Missing reader") }
+        try await source.waitForText()
+        project.setFilePreviewMode(.preview, for: origin)
+        var navigation: Task<Bool, Never>?
+        var cancelled = false
+        // Model the actual SwiftUI reader .task cancellation at the precise
+        // transfer boundary, without relying on file size or UI timing.
+        project.dock.onActiveItemChange = { _, selected in
+            if let selected, selected.contentTabID != origin.id {
+                navigation?.cancel()
+                cancelled = true
+            }
+        }
+        defer { project.dock.onActiveItemChange = nil }
+        let url = try XCTUnwrap(MarkdownNavigation.documentURL("Guide.txt:2:3"))
+        navigation = Task {
+            await self.openLink(url, from: source, in: project)
+        }
+        let opened = await navigation?.value
+        XCTAssertTrue(cancelled)
+        XCTAssertEqual(opened, true)
+        guard case .file(let target)? = project.focusedContent, target !== source else {
+            return XCTFail("Missing actual destination")
+        }
+        try await target.waitForText()
+        XCTAssertEqual(target.pendingMarkdownSource?.offset, 8)
+        XCTAssertEqual(target.pendingMarkdownSource?.request, target.textPreviewRequestID)
+        XCTAssertEqual(try Data(contentsOf: guide), bytes)
+        XCTAssertFalse(target.isDirty)
+    }
+
+    func testMarkdownDestinationDepartureCancelsPendingLocationEvenAfterReturning() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let index = root.appending(path: "Index.md")
+        let guide = root.appending(path: "Guide.txt")
+        let bytes = Data("first\nsecond\nlast".utf8)
+        try Data("[Open](Guide.txt:2:3)".utf8).write(to: index)
+        try bytes.write(to: guide)
+        let project = Project(customDirectory: root.path, layout: .init())
+        defer { project.closeAll() }
+        project.openFile(index.path)
+        let origin = try XCTUnwrap(project.focusedTab)
+        guard case .file(let source) = origin.content else { return XCTFail("Missing reader") }
+        try await source.waitForText()
+        var departed = false
+        let url = try XCTUnwrap(MarkdownNavigation.documentURL("Guide.txt:2:3"))
+        let opened = await openLink(url, from: source, in: project) {
+            if !departed, let target = project.focusedTab, target.id != origin.id {
+                departed = true
+                project.dock.select(.tab(origin.id))
+                project.dock.select(.tab(target.id))
+            }
+            return true
+        }
+        XCTAssertTrue(departed)
+        XCTAssertFalse(opened)
+        guard case .file(let target)? = project.focusedContent, target !== source else {
+            return XCTFail("Missing destination")
+        }
+        XCTAssertNil(target.pendingMarkdownSource)
+        XCTAssertFalse(target.markdownNavigationFailed)
+        XCTAssertFalse(target.isDirty)
+        XCTAssertEqual(try Data(contentsOf: guide), bytes)
+    }
+
+    func testMarkdownNavigationReadCannotFollowReplacedTargetOutsideScope() async throws {
+        let parent = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = parent.appending(path: "project")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let index = root.appending(path: "Index.md")
+        let target = root.appending(path: "Guide.txt")
+        let outside = parent.appending(path: "private.txt")
+        let original = Data("[Guide](Guide.txt)".utf8)
+        try original.write(to: index)
+        try Data("original target".utf8).write(to: target)
+        let privateBytes = Data("outside scope".utf8)
+        try privateBytes.write(to: outside)
+        let project = Project(customDirectory: root.path, layout: .init())
+        defer { project.closeAll() }
+        project.openFile(index.path)
+        guard case .file(let source)? = project.focusedContent else { return XCTFail("Missing source") }
+        try await source.waitForText()
+        var replaced = false
+        var checks = 0
+        _ = await openLink(try XCTUnwrap(URL(string: "Guide.txt")), from: source, in: project) {
+            checks += 1
+            if checks == 2 {
+                do {
+                    try FileManager.default.removeItem(at: target)
+                    try FileManager.default.createSymbolicLink(at: target, withDestinationURL: outside)
+                    replaced = true
+                } catch { XCTFail("Cannot install race fixture: \(error)") }
+            }
+            return true
+        }
+        XCTAssertTrue(replaced)
+        guard case .file(let destination)? = project.focusedContent, destination !== source else {
+            return XCTFail("Expected destination tab with a rejected read")
+        }
+        do {
+            try await destination.waitForText()
+            XCTFail("An authorized name must not publish an out-of-scope replacement")
+        } catch {}
+        guard case .unavailable = destination.content else {
+            return XCTFail("The replaced target must be unavailable")
+        }
+        XCTAssertTrue(destination.text.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: outside), privateBytes)
+        XCTAssertEqual(try Data(contentsOf: index), original)
+    }
+
+    func testMarkdownSourcePathsKeepLiteralAndURLSemanticsDistinct() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appending(path: "Index.md")
+        let literal = root.appending(path: "中文 100%23#(test)?.txt")
+        let decoded = root.appending(path: "中文 100##(test)?.txt")
+        let directory = root.appending(path: "中文 100%23#(test)?.txt:2")
+        for target in [source, literal, decoded] { try Data("body".utf8).write(to: target) }
+        let resource = PreviewResource(path: source.path, directory: root.path, backend: LocalWorkspaceBackend.shared)
+        let raw = try await resource.resolvedNavigation(.sourcePath(literal.lastPathComponent))
+        XCTAssertEqual(raw.path, literal.path)
+        let absolute = try await resource.resolvedNavigation(.sourcePath(literal.path))
+        XCTAssertEqual(absolute.path, literal.path)
+        let fileURL = try await resource.resolvedNavigation(.sourceURL(literal))
+        XCTAssertEqual(fileURL.path, literal.path)
+        let encoded = try XCTUnwrap(URL(string: "%E4%B8%AD%E6%96%87%20100%23%23(test)%3F.txt"))
+        let resolved = try await resource.resolvedNavigation(.reader(encoded))
+        XCTAssertEqual(resolved.path, decoded.path)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        do {
+            _ = try await resource.resolvedNavigation(.sourcePath(directory.lastPathComponent))
+            XCTFail("An existing directory must not fall back to a line suffix")
+        } catch {}
+        let dangling = root.appending(path: literal.lastPathComponent + ":3")
+        try FileManager.default.createSymbolicLink(at: dangling, withDestinationURL: root.appending(path: "missing"))
+        do {
+            _ = try await resource.resolvedNavigation(.sourcePath(dangling.lastPathComponent))
+            XCTFail("A dangling link must not fall back to a line suffix")
+        } catch {}
+    }
+
     func testFinderMarkdownOutsideCurrentProjectCanReadOwnAssetsAndLinksOnlyInsideItsFolder() async throws {
         let temporary = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         let projectRoot = temporary.appending(path: "Workspace")
@@ -602,7 +820,7 @@ final class MarkdownResourceScopeTests: XCTestCase {
         let resource = source.previewResource(in: project.customDirectory)
         let bytes = try await resource.read(try XCTUnwrap(URL(string: "asset.txt")), maxBytes: 128)
         XCTAssertEqual(bytes, Data("safe resource".utf8))
-        let opened = await project.openMarkdownLink(try XCTUnwrap(URL(string: "Guide.md")), from: source) { true }
+        let opened = await openLink(try XCTUnwrap(URL(string: "Guide.md")), from: source, in: project)
         XCTAssertTrue(opened)
         XCTAssertEqual(project.tabs.count, 2)
         guard case .file(let target)? = project.focusedContent else {
@@ -611,11 +829,13 @@ final class MarkdownResourceScopeTests: XCTestCase {
         try await target.waitForText()
         XCTAssertEqual(target.path, linked.path)
         XCTAssertNil(target.workspaceIdentity)
-        let escaped = await project.openMarkdownLink(try XCTUnwrap(URL(string: "../secret.md")), from: source) { true }
+        project.openLocalFile(document.path)
+        XCTAssertEqual(project.focusedContent?.id, source.id)
+        let escaped = await openLink(try XCTUnwrap(URL(string: "../secret.md")), from: source, in: project)
         XCTAssertFalse(escaped)
-        let symlinkEscape = await project.openMarkdownLink(
-            try XCTUnwrap(URL(string: "escaped.md")), from: source
-        ) { true }
+        let symlinkEscape = await openLink(
+            try XCTUnwrap(URL(string: "escaped.md")), from: source, in: project
+        )
         XCTAssertFalse(symlinkEscape)
         XCTAssertEqual(project.tabs.count, 2)
     }
@@ -641,11 +861,11 @@ final class MarkdownResourceScopeTests: XCTestCase {
         XCTAssertNil(source.workspaceIdentity)
         XCTAssertNotNil(project.workspaceIdentity)
 
-        let escaped = await project.openMarkdownLink(try XCTUnwrap(URL(string: "../secret.md")), from: source) { true }
+        let escaped = await openLink(try XCTUnwrap(URL(string: "../secret.md")), from: source, in: project)
         XCTAssertFalse(escaped, "The unrelated SSH project root must not authorize reading local parent files")
         XCTAssertEqual(project.tabs.count, 1)
 
-        let sibling = await project.openMarkdownLink(try XCTUnwrap(URL(string: "Guide.md")), from: source) { true }
+        let sibling = await openLink(try XCTUnwrap(URL(string: "Guide.md")), from: source, in: project)
         XCTAssertTrue(sibling, "An explicitly Finder-opened local file should still open local sibling links")
         guard case .file(let target)? = project.focusedContent else {
             return XCTFail("Expected a local native file tab")
@@ -675,8 +895,8 @@ final class MarkdownResourceScopeTests: XCTestCase {
         let previousRequest = source.textPreviewRequestID
         var identityChecks = 0
 
-        let opened = await project.openMarkdownLink(try XCTUnwrap(URL(string: "Guide.md")),
-                                                    from: source) {
+        let opened = await openLink(try XCTUnwrap(URL(string: "Guide.md")),
+                                                    from: source, in: project) {
             identityChecks += 1
             if identityChecks == 2 {
                 source.nativeTextStorage.replaceCharacters(
@@ -692,6 +912,61 @@ final class MarkdownResourceScopeTests: XCTestCase {
         XCTAssertEqual(project.tabs.count, 1, "A stale async result cannot create a destination tab")
         XCTAssertTrue(source.isDirty)
         XCTAssertEqual(try Data(contentsOf: document), original)
+    }
+
+    func testMarkdownLinkPreservesAnExistingDestinationCompanion() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let guide = root.appendingPathComponent("Guide.md")
+        let index = root.appendingPathComponent("Index.md")
+        try Data("# Guide\n".utf8).write(to: guide)
+        try Data("[Guide](Guide.md#guide)\n".utf8).write(to: index)
+        let project = Project(customDirectory: root.path, layout: .init())
+        defer { project.closeAll() }
+        project.openFile(guide.path)
+        let destinationTab = try XCTUnwrap(project.focusedTab)
+        guard case .file(let destination) = destinationTab.content else { return XCTFail("Missing destination") }
+        try await destination.waitForText()
+        project.setFilePreviewMode(.sideBySide, for: destinationTab)
+        let companion = DockItem.filePreview(destinationTab.id)
+        let group = try XCTUnwrap(project.dock.group(containing: companion)?.id)
+        project.openFile(index.path)
+        guard case .file(let source)? = project.focusedContent else { return XCTFail("Missing source") }
+        try await source.waitForText()
+        source.setFilePreview(true)
+        let opened = await openLink(try XCTUnwrap(URL(string: "Guide.md#guide")), from: source, in: project)
+        XCTAssertTrue(opened)
+        XCTAssertFalse(destination.showsFilePreview, "The source surface of a split file must remain a source editor")
+        XCTAssertEqual(project.filePreviewMode(for: destinationTab), .sideBySide)
+        XCTAssertEqual(project.dock.activeGroupID, group)
+        XCTAssertEqual(project.dock.activeGroup?.selected, companion)
+        XCTAssertEqual(destination.pendingMarkdownFragment, "guide")
+        XCTAssertEqual(project.tabs.count, 2)
+        XCTAssertFalse(destination.isDirty)
+    }
+
+    func testMarkdownLinkFromInactiveFileCannotOpenInAnotherGroup() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for name in ["Index.md", "Guide.md", "Other.md"] {
+            try Data("# \(name)\n".utf8).write(to: root.appendingPathComponent(name))
+        }
+        let project = Project(customDirectory: root.path, layout: .init())
+        defer { project.closeAll() }
+        project.openFile(root.appendingPathComponent("Index.md").path)
+        guard case .file(let source)? = project.focusedContent else { return XCTFail("Missing source") }
+        try await source.waitForText()
+        source.setFilePreview(true)
+        project.openFile(root.appendingPathComponent("Other.md").path)
+        let selected = project.dock.activeGroup?.selected
+        let group = project.dock.activeGroupID
+        let opened = await openLink(try XCTUnwrap(URL(string: "Guide.md")), from: source, in: project)
+        XCTAssertFalse(opened, "Membership in the project is not authorization from the current Dock surface")
+        XCTAssertEqual(project.tabs.count, 2)
+        XCTAssertEqual(project.dock.activeGroupID, group)
+        XCTAssertEqual(project.dock.activeGroup?.selected, selected)
     }
 
     func testMarkdownRootReferencesUseTheNearestRepositoryAndKeepTheOriginalScope() async throws {
@@ -719,7 +994,7 @@ final class MarkdownResourceScopeTests: XCTestCase {
         let url = try XCTUnwrap(URL(string: "/assets/%E5%9B%BE%20%23100%25.dat?raw=true#preview"))
         let bytes = try await resource.read(url, maxBytes: 128)
         XCTAssertEqual(bytes, Data("root asset".utf8))
-        let opened = await project.openMarkdownLink(try XCTUnwrap(URL(string: "/assets/Guide.md#guide")), from: file) { true }
+        let opened = await openLink(try XCTUnwrap(URL(string: "/assets/Guide.md#guide")), from: file, in: project)
         XCTAssertTrue(opened)
         guard case .file(let target)? = project.focusedContent else { return XCTFail("Missing linked file") }
         try await target.waitForText()

@@ -7,45 +7,44 @@ struct MarkdownFilePreview: View {
     let onOpenLink: (URL) async -> Bool
     var onLocateSource: (Int) -> Void = { _ in }
 
-    @State private var parsed: (document: MarkdownDocument, request: String, target: String)?
-    @State private var failed = false
+    @State private var consumer = UUID()
 
     var body: some View {
         let request = file.textPreviewRequestID
         let target = file.fileContentRevision
         Group {
-            if let parsed, parsed.target == target {
+            if let parsed = file.markdownSnapshot, parsed.target == target {
                 MarkdownPreview(
                     document: parsed.document, revision: parsed.request,
                     resource: file.previewResource(in: directory), assetRefresh: assetRefresh,
                     detailsState: file.markdownDetailsState,
-                    canToggleDetails: { parsed.request == file.textPreviewRequestID },
+                    isCurrent: { file.currentMarkdownSnapshot === parsed },
                     collapsedHeadings: file.markdownCollapsedHeadings,
                     onToggleHeading: { heading in
-                        guard parsed.request == file.textPreviewRequestID else { return }
+                        guard file.currentMarkdownSnapshot === parsed else { return }
                         if !file.markdownCollapsedHeadings.insert(heading).inserted {
                             file.markdownCollapsedHeadings.remove(heading)
                         }
                     },
                     onRevealHeading: { heading in
-                        guard parsed.request == file.textPreviewRequestID else { return }
+                        guard file.currentMarkdownSnapshot === parsed else { return }
                         file.markdownCollapsedHeadings.remove(heading)
                     },
                     restoredBlock: parsed.request == request
                         ? file.markdownReadingOffset.flatMap {
-                            file.markdownSourceIndex?.index.block(atUTF16Offset: $0)
+                            parsed.document.sourceIndex.block(atUTF16Offset: $0)
                         }
                         : nil,
                     sourceBlock: file.markdownScrollSyncEnabled && parsed.request == request
                         ? file.markdownSourceOffset.flatMap {
-                            file.markdownSourceIndex?.index.block(atUTF16Offset: $0)
+                            parsed.document.sourceIndex.block(atUTF16Offset: $0)
                         } : nil,
                     restoredSourceOffset: parsed.request == request ? file.markdownReadingOffset : nil,
                     synchronizedSourceOffset: file.markdownScrollSyncEnabled && parsed.request == request
                         ? file.markdownSourceOffset : nil,
                     restoredViewportY: file.markdownReadingViewportY,
                     onReadingPosition: { block in
-                        guard parsed.request == file.textPreviewRequestID,
+                        guard file.currentMarkdownSnapshot === parsed,
                               parsed.document.blocks.indices.contains(block),
                               let source = parsed.document.blocks[block].sourceRange else { return }
                         file.markdownReadingOffset = source.location
@@ -54,66 +53,46 @@ struct MarkdownFilePreview: View {
                     onReaderScroll: { block in
                         guard parsed.document.blocks.indices.contains(block),
                               let source = parsed.document.blocks[block].sourceRange else { return }
-                        followReader(offset: source.location, request: parsed.request)
+                        followReader(offset: source.location, snapshot: parsed)
                     },
                     onReadingSourceAnchor: { offset, viewportY in
-                        guard parsed.request == file.textPreviewRequestID else { return }
+                        guard file.currentMarkdownSnapshot === parsed else { return }
                         file.markdownReadingOffset = offset
                         file.markdownReadingViewportY = viewportY
                     },
                     onReaderSourceScroll: { offset in
-                        followReader(offset: offset, request: parsed.request)
+                        followReader(offset: offset, snapshot: parsed)
                     },
                     onLocateSource: { offset in
-                        guard parsed.request == file.textPreviewRequestID else { return }
+                        guard file.currentMarkdownSnapshot === parsed else { return }
                         onLocateSource(offset)
                     },
                     openLink: { url in
-                        guard file.textPreviewRequestID == parsed.request else { return false }
+                        guard file.currentMarkdownSnapshot === parsed else { return false }
                         return await onOpenLink(url)
                     },
                     navigation: parsed.request == request
-                        ? Binding(get: { file.pendingMarkdownFragment },
-                                  set: { file.pendingMarkdownFragment = $0 })
+                        ? Binding(get: { file.currentMarkdownSnapshot === parsed ? file.pendingMarkdownFragment : nil },
+                                  set: { if file.currentMarkdownSnapshot === parsed { file.pendingMarkdownFragment = $0 } })
                         : .constant(nil)
                 )
                 .id("\(target)-\(directory ?? "")")
-            } else if failed {
+            } else if file.markdownFailed {
                 ContentUnavailableView("Could not render Markdown.", systemImage: "doc.text")
             } else {
                 ProgressView()
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: request) { [weak file] in
-            failed = false
-            do {
-                if parsed?.target == target { try await Task.sleep(for: .milliseconds(150)) }
-                guard let source = file?.text else { return }
-                let document = try await MarkdownDocument.parse(source)
-                guard !Task.isCancelled, request == file?.textPreviewRequestID else { return }
-                file?.markdownSourceIndex = (request: request, index: MarkdownBlockIndex(document))
-                file?.installMarkdownOutline(document.headingOutline, request: request)
-                file?.markdownDetailsState.reconcile(with: document)
-                if file?.markdownReadingOffset == nil {
-                    file?.editorCoordinator?.refreshMarkdownViewport()
-                }
-                parsed = (document, request, target)
-            } catch {
-                guard !Task.isCancelled, request == file?.textPreviewRequestID else { return }
-                parsed = nil
-                failed = true
-            }
-        }
+        .onAppear { file.retainMarkdown(consumer) }
+        .onChange(of: request) { _, _ in file.refreshMarkdown(for: consumer) }
+        .onDisappear { file.releaseMarkdown(consumer) }
     }
 
-    private func followReader(offset: Int, request: String) {
-        guard file.markdownScrollSyncEnabled,
-              request == file.textPreviewRequestID else { return }
-        file.pendingMarkdownSource = (request: request, offset: offset, focus: false)
-        if file.editorCoordinator?.showMarkdownSource(atUTF16Offset: offset) == true {
-            file.pendingMarkdownSource = nil
-        }
+    private func followReader(offset: Int, snapshot: FileTab.MarkdownSnapshot) {
+        guard file.markdownScrollSyncEnabled, file.currentMarkdownSnapshot === snapshot else { return }
+        file.pendingMarkdownSource = (request: snapshot.request, offset: offset, focus: false)
+        file.editorCoordinator?.consumePendingMarkdownSource()
     }
 }
 
@@ -123,21 +102,21 @@ struct MarkdownOutlineView: View {
     let onDismiss: () -> Void
 
     @State private var selected: MarkdownDocument.HeadingIdentity?
-    @State private var loading = true
-    @State private var failed = false
+    @State private var consumer = UUID()
     @FocusState private var focused: Bool
 
     private var headings: [MarkdownDocument.OutlineHeading] {
-        file.markdownOutlineRequest == file.textPreviewRequestID ? file.markdownHeadingOutline : []
+        file.currentMarkdownSnapshot?.document.headingOutline ?? []
     }
 
     var body: some View {
+        let snapshot = file.currentMarkdownSnapshot
         VStack(alignment: .leading, spacing: 10) {
             Text("Outline", tableName: "Editor").font(.headline)
-            if loading {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if failed {
+            if file.markdownFailed {
                 ContentUnavailableView("Could not render Markdown.", systemImage: "doc.text")
+            } else if snapshot == nil {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if headings.isEmpty {
                 ContentUnavailableView(String(localized: "No headings", table: "Editor"), systemImage: "list.bullet.indent")
             } else {
@@ -145,7 +124,10 @@ struct MarkdownOutlineView: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 2) {
                             ForEach(headings) { heading in
-                                Button { onChoose(heading) } label: {
+                                Button {
+                                    guard file.currentMarkdownSnapshot === snapshot else { return }
+                                    onChoose(heading)
+                                } label: {
                                     HStack(spacing: 8) {
                                         Text("H\(heading.level)")
                                             .font(.caption.monospacedDigit())
@@ -200,23 +182,10 @@ struct MarkdownOutlineView: View {
         }
         .padding(14)
         .frame(width: 320, height: 410)
-        .task(id: file.textPreviewRequestID) {
-            let request = file.textPreviewRequestID
-            failed = false
-            loading = file.markdownOutlineRequest != request
-            if loading {
-                do {
-                    let document = try await MarkdownDocument.parse(file.text)
-                    guard !Task.isCancelled, request == file.textPreviewRequestID else { return }
-                    file.installMarkdownOutline(document.headingOutline, request: request)
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    failed = true
-                }
-            }
-            selected = headings.first?.id
-            loading = false
-        }
+        .onAppear { file.retainMarkdown(consumer) }
+        .onChange(of: file.textPreviewRequestID) { _, _ in file.refreshMarkdown(for: consumer) }
+        .onChange(of: file.currentMarkdownSnapshot?.request) { _, _ in selected = headings.first?.id }
+        .onDisappear { file.releaseMarkdown(consumer) }
     }
 
     private func moveSelection(by delta: Int) {

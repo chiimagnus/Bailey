@@ -631,6 +631,33 @@ class NativeCodeTextView: NSTextView {
         return super.characterIndex(for: point)
     }
 
+    /// AppKit's nearest insertion point may be in empty space or at the
+    /// ellipsis of a truncated line. Require a real native segment under the
+    /// pointer, including the preceding glyph when it returned the trailing caret.
+    func characterHit(atWindowPoint point: NSPoint) -> Int? {
+        guard let window, let storage = textStorage,
+              let layout = textLayoutManager, let content = textContentStorage else { return nil }
+        let local = convert(point, from: nil)
+        guard visibleRect.contains(local) else { return nil }
+        let nearest = characterIndex(for: window.convertPoint(toScreen: point))
+        guard nearest != NSNotFound, nearest >= 0, nearest <= storage.length else { return nil }
+        let string = storage.mutableString
+        for offset in [nearest, nearest - 1] where offset >= 0 && offset < storage.length {
+            let range = string.rangeOfComposedCharacterSequence(at: offset)
+            let value = string.substring(with: range)
+            guard !value.contains(where: { $0.isNewline }),
+                  let target = NSTextRange(range, in: content) else { continue }
+            var hit = false
+            layout.enumerateTextSegments(in: target, type: .standard, options: .rangeNotRequired) { _, rect, _, _ in
+                let frame = rect.offsetBy(dx: self.textContainerOrigin.x, dy: self.textContainerOrigin.y)
+                if frame.width > 0, frame.height > 0, frame.contains(local) { hit = true; return false }
+                return true
+            }
+            if hit { return range.location }
+        }
+        return nil
+    }
+
     override func firstRect(forCharacterRange range: NSRange,
                             actualRange: NSRangePointer?) -> NSRect {
         guard window != nil else { return .zero }

@@ -1000,7 +1000,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
                 host.layoutSubtreeIfNeeded()
                 window.displayIfNeeded()
                 return media.mediaPlayer?.currentItem?.status == .readyToPlay
-                    && file.markdownSourceIndex?.request == file.textPreviewRequestID
+                    && file.currentMarkdownSnapshot != nil
             }
             let independent = try XCTUnwrap(media.mediaPlayer)
             let mountedPlayers = nativePlayers(in: host).compactMap(\.player)
@@ -1069,8 +1069,15 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
             XCTAssertNotEqual(independent.rate, 0, "Pausing Markdown must not pause the independent media tab")
             project.closeContent(.file(file))
             try await settle {
-                embedded.currentItem == nil && !FileManager.default.fileExists(atPath: stagedFolder.path)
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                return embedded.currentItem == nil
             }
+            XCTAssertNil(embedded.currentItem, "Closing the Markdown reader must retire its own AVPlayerItem")
+            XCTAssertFalse(nativePlayers(in: host).contains { $0.player === embedded },
+                           "The retired player must no longer be mounted")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: stagedFolder.path),
+                           "Staging must be removed at retirement, even while AppKit retains the old view")
             XCTAssertEqual(embedded.rate, 0)
             XCTAssertTrue(independent.currentItem === independentItem)
             XCTAssertTrue(media.mediaPlayer === independent)
@@ -1198,7 +1205,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
                 guard project.selectedTabID == tab.id else { return false }
                 switch index {
                 case 0:
-                    return file.markdownSourceIndex?.request == file.textPreviewRequestID
+                    return file.currentMarkdownSnapshot != nil
                         && mounted(NSScrollView.self, in: host) != nil
                 case 1:
                     // The comprehensive fixture has five named records and

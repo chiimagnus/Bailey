@@ -3,12 +3,54 @@ import AVFoundation
 import Foundation
 import ImageIO
 import SwiftUI
+import SwiftSoup
 import UniformTypeIdentifiers
 import XCTest
 @testable import Bailey
 
 @MainActor
 final class SwiftMarkdownNativeTests: XCTestCase {
+    func testGFMPipeTableKeepsLiteralCaretsAndEmptyCells() async throws {
+        for ending in ["\n", "\r\n", "\r"] {
+            for prefix in ["", "> ", "    "] {
+                let lines = [
+                    "| 中文 🧪 | B | C |", "| :--- | :---: | ---: |",
+                    "| one || three |", "| ^ | \" | end |",
+                    "| x | ^ | z |", "|^|^|^|", "| \\^ | `^` | ^^ |"
+                ]
+                let opening = prefix == "    " ? ["- intro", ""] : []
+                let source = (["\u{FEFF}---", "title: table", "---", ""] + opening
+                              + lines.map { prefix + $0 }).joined(separator: ending)
+                let document = try await MarkdownDocument.parse(source)
+                let content = try XCTUnwrap(document.blocks.first?.content)
+                let table: MarkdownNativeBlock
+                switch content {
+                case .quote(let children): table = try XCTUnwrap(children.first)
+                case .list(_, _, let items): table = try XCTUnwrap(items.first?.blocks.last)
+                default: table = content
+                }
+                guard case .table(let head, let rows, let alignments) = table else {
+                    return XCTFail("Expected GFM table: \(content)")
+                }
+                XCTAssertEqual(head.count, 3)
+                XCTAssertEqual(alignments, [.leading, .center, .trailing])
+                XCTAssertEqual(rows.count, 5)
+                XCTAssertTrue(rows.allSatisfy { $0.count == 3 })
+                XCTAssertTrue(rows[0][1].isEmpty)
+                let original = source as NSString
+                for row in [rows[1][0], rows[2][1]] + rows[3] {
+                    guard row.count == 1, case .text("^", let range?) = row.first else {
+                        XCTFail("A literal caret must be preserved, not a row-span marker: \(row)")
+                        continue
+                    }
+                    XCTAssertEqual(original.substring(with: range), "^")
+                    XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), "^")
+                }
+                XCTAssertEqual(rows[4].map { String(describing: $0).contains("^") }, [true, true, true])
+            }
+        }
+    }
+
     func testLinkNodesRetainOriginalMarkdownAndHTMLTokens() async throws {
         let source = "\u{FEFF}---\r\ntitle: 中文 🧪\r\n---\r\n\r\n前 [same](one.md) <a href=\"two.md\">same</a> [same][ref]\r\n\r\n[ref]: three.md"
         let document = try await MarkdownDocument.parse(source)
@@ -22,6 +64,215 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         XCTAssertEqual(links.map(\.0), ["one.md", "two.md", "three.md"])
         XCTAssertEqual(links.map { (source as NSString).substring(with: $0.1) },
                        ["[same](one.md)", "<a href=\"two.md\">", "[same][ref]"])
+    }
+
+    func testSourceNavigationIndexUsesResolvedASTAndExactOriginalTokens() async throws {
+        let source = "前🧪 [same](one.md) [same][ref] [ref][] [ref] [![image](图.png)](outer.md) <a href=\"two.md\">label</a> https://example.org/word $a.b$\n\n[ref]: three.md"
+        let document = try await MarkdownDocument.parse(source)
+        let text = source as NSString
+        let cases: [(String, String)] = [
+            ("[same](one.md)", "one.md"), ("[same][ref]", "three.md"),
+            ("[ref][]", "three.md"), ("![image](图.png)", "%E5%9B%BE.png"),
+            ("outer.md", "outer.md"), ("href=\"two.md\"", "two.md"),
+            ("https://example.org/word", "https://example.org/word")
+        ]
+        for (token, destination) in cases {
+            let range = text.range(of: token)
+            let match = try XCTUnwrap(document.sourceLinks.link(at: range.location + range.length / 2), token)
+            XCTAssertEqual(match.action?.url?.absoluteString, destination, token)
+            XCTAssertTrue(NSIntersectionRange(match.range, range).length > 0, token)
+        }
+        let math = text.range(of: "$a.b$")
+        XCTAssertNotNil(document.sourceLinks.link(at: math.location + 2))
+        XCTAssertNil(document.sourceLinks.link(at: math.location + 2)?.action)
+        XCTAssertNil(document.sourceLinks.link(at: text.range(of: "前").location))
+    }
+
+    func testNestedDisplayMathDoesNotBecomeSourceFileNavigation() async throws {
+        let source = "> $$file.txt$$\n\n- Math\n\n  ```math\n  other.txt\n  ```"
+        let document = try await MarkdownDocument.parse(source)
+        for token in ["file.txt", "other.txt"] {
+            let offset = (source as NSString).range(of: token).location
+            let match = try XCTUnwrap(document.sourceLinks.link(at: offset), token)
+            XCTAssertNil(match.action, token)
+        }
+    }
+
+    func testMarkdownNumericFileLocationIsNotAnArbitraryURIScheme() async throws {
+        for source in ["[Guide](Guide.md:2:3)", "[Guide][ref]\n\n[ref]: <Guide.md:2:3>",
+                       "<p><a href='Guide.md:2:3'>Guide</a></p>"] {
+            let document = try await MarkdownDocument.parse(source)
+            let range = (source as NSString).range(of: "Guide")
+            let hit = try XCTUnwrap(document.sourceLinks.link(at: range.location), source)
+            let url = try XCTUnwrap(hit.action?.url, source)
+            XCTAssertNil(url.scheme, source)
+            XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.path, "./Guide.md:2:3")
+        }
+    }
+
+    func testSourcePathCandidatesPreserveLiteralNamesAndValidateUTF16Positions() throws {
+        let text = "普通词 \"中文 #100%23?.txt\" ./Guide.md:12:3 (a(b).txt) `some file.md`" as NSString
+        let cases = ["中文 #100%23?.txt", "./Guide.md:12:3", "a(b).txt", "some file.md"]
+        for name in cases {
+            let range = text.range(of: name)
+            let match = try XCTUnwrap(MarkdownSourceLink.literal(at: range.location + range.length / 2, in: text), name)
+            XCTAssertEqual(match.action, .sourcePath(name))
+            XCTAssertEqual(match.range, range)
+        }
+        XCTAssertNil(MarkdownSourceLink.literal(at: 1, in: text))
+        let input = "a\r\n🧪bc\r\n" as NSString
+        XCTAssertEqual(MarkdownFileLocation(line: 2, column: 3).offset(in: input), 5)
+        XCTAssertNil(MarkdownFileLocation(line: 2, column: 2).offset(in: input))
+        XCTAssertNil(MarkdownFileLocation(line: 0, column: 1).offset(in: input))
+        XCTAssertNil(MarkdownFileLocation(line: 2, column: 6).offset(in: input))
+        XCTAssertEqual(MarkdownFileLocation(line: 3, column: 1).offset(in: input), input.length)
+        for invalid in ["a.txt:0", "a.txt:-1:2", "a.txt:1:0", "a.txt:9999999999999999999999"] {
+            XCTAssertNil(MarkdownFileLocation.split(invalid), invalid)
+        }
+    }
+
+    func testGFMAutolinkSpecificationExamplesRetainExactSourceRanges() async throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let spec = try String(contentsOf: root.appendingPathComponent(
+            "Vendor/swift-cmark/test/autolink-spec.txt"
+        ), encoding: .utf8)
+        let marker = String(repeating: "`", count: 32)
+        let examples = spec.components(separatedBy: marker + " example autolink\n").dropFirst()
+        XCTAssertEqual(examples.count, 11)
+        for example in examples {
+            let boundary = try XCTUnwrap(example.range(of: "\n.\n"))
+            let finish = try XCTUnwrap(example.range(of: "\n" + marker, range: boundary.upperBound..<example.endIndex))
+            let source = String(example[..<boundary.lowerBound])
+            let html = String(example[boundary.upperBound..<finish.lowerBound])
+            let expected = try SwiftSoup.parseBodyFragment(html).select("a").array()
+            let document = try await MarkdownDocument.parse(source)
+            var links: [(String, String, NSRange?)] = []
+            for block in document.blocks {
+                guard case .paragraph(let nodes) = block.content else { continue }
+                links += nativeLinks(nodes)
+            }
+            XCTAssertEqual(links.map(\.0), try expected.map { try $0.attr("href") }, source)
+            XCTAssertEqual(links.map(\.1), try expected.map { try $0.text() }, source)
+            for (_, label, range) in links {
+                let token = try XCTUnwrap(range, source)
+                XCTAssertEqual((source as NSString).substring(with: token), label, source)
+            }
+        }
+    }
+
+    func testGFMAutolinksKeepExplicitLinksCodeAndOriginalEntityTokens() async throws {
+        let source = "\u{FEFF}---\r\ntitle: 测试\r\n---\r\n\r\n前🧪 **www&#46;example.com** a&#64;b.c www.example.com [www.example.com](one.md) <a href=\"two.md\">www.example.com</a> `www.example.com` www.invalid._host.com x@y.123."
+        let document = try await MarkdownDocument.parse(source)
+        guard case .paragraph(let nodes) = document.blocks.first?.content else {
+            return XCTFail("Missing GFM paragraph")
+        }
+        let links = nativeLinks(nodes)
+        XCTAssertEqual(links.map(\.0), [
+            "http://www.example.com", "mailto:a@b.c", "http://www.example.com", "one.md", "two.md"
+        ])
+        XCTAssertEqual(try links.map {
+            (source as NSString).substring(with: try XCTUnwrap($0.2))
+        }, ["www&#46;example.com", "a&#64;b.c", "www.example.com", "[www.example.com](one.md)", "<a href=\"two.md\">"])
+        let entityLink = try XCTUnwrap(links.first?.2)
+        XCTAssertEqual(MarkdownSelectionText.copy(entityLink, from: document), "www.example.com")
+    }
+
+    func testAutolinkLiteralPunctuationPrecedesInlineFormattingAndMath() async throws {
+        let source = "See https://example.org/a_*b*_c and https://example.org/$name$ then $x+y$. **https://example.org/a_b** <a href=\"guide.md\">https://example.org/a**b**c</a> https://example.org/a&amp;b."
+        let document = try await MarkdownDocument.parse(source)
+        guard case .paragraph(let nodes) = document.blocks.first?.content else { return XCTFail("Missing paragraph") }
+        let links = nativeLinks(nodes)
+        XCTAssertEqual(links.map(\.0), [
+            "https://example.org/a_*b*_c", "https://example.org/$name$", "https://example.org/a_b",
+            "guide.md", "https://example.org/a&amp;b"
+        ])
+        XCTAssertEqual(links.map(\.1), [
+            "https://example.org/a_*b*_c", "https://example.org/$name$", "https://example.org/a_b",
+            "https://example.org/a**b**c", "https://example.org/a&amp;b"
+        ])
+        XCTAssertEqual(nodes.compactMap { node -> String? in
+            if case .math(let latex, _, _) = node { return latex }
+            return nil
+        }, ["x+y"])
+        for (_, label, range) in links where label != "https://example.org/a**b**c" {
+            XCTAssertEqual((source as NSString).substring(with: try XCTUnwrap(range)), label)
+        }
+        XCTAssertEqual(MarkdownSelectionText.copy(NSRange(location: 0, length: source.utf16.count), from: document),
+            "See https://example.org/a_*b*_c and https://example.org/$name$ then x+y. https://example.org/a_b https://example.org/a**b**c https://example.org/a&amp;b.")
+    }
+
+    func testAutolinksDoNotRewriteDisplayMathOrStructuralDelimiters() async throws {
+        let source = """
+            # www.example.com
+
+            > www.example.com
+
+            - a@b.c
+
+            | Website | Mail |
+            | --- | --- |
+            |www.example.com|a@b.c|
+
+            $$
+            \\text{www.example.com}
+            $$
+            """
+        let document = try await MarkdownDocument.parse(source)
+        guard case .heading(_, let title, _) = document.blocks.first?.content,
+              case .quote(let quoted) = document.blocks.dropFirst().first?.content,
+              case .paragraph(let quotation) = quoted.first,
+              case .list(_, _, let items) = document.blocks.dropFirst(2).first?.content,
+              case .paragraph(let list) = items.first?.blocks.first,
+              case .table(_, let rows, _) = document.blocks.dropFirst(3).first?.content,
+              case .mathBlock(let formula, _) = document.blocks.last?.content else {
+            return XCTFail("Autolinking changed the Markdown structure: \(document.blocks)")
+        }
+        XCTAssertEqual(nativeLinks(title).map(\.0), ["http://www.example.com"])
+        XCTAssertEqual(nativeLinks(quotation).map(\.0), ["http://www.example.com"])
+        XCTAssertEqual(nativeLinks(list).map(\.0), ["mailto:a@b.c"])
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.count, 2)
+        XCTAssertEqual(nativeLinks(rows[0][0]).map(\.0), ["http://www.example.com"])
+        XCTAssertEqual(nativeLinks(rows[0][1]).map(\.0), ["mailto:a@b.c"])
+        XCTAssertEqual(formula, "\\text{www.example.com}")
+    }
+
+    func testRepeatedAutolinksKeepLinearSourceProjection() async throws {
+        let unit = "中文🧪 e\u{301} www.example.com/p(a). a@b.c "
+        let clock = ContinuousClock()
+        var times: [Duration] = []
+        for count in [2_500, 5_000, 10_000] {
+            let source = String(repeating: unit, count: count)
+            let start = clock.now
+            let document = try await MarkdownDocument.parse(source)
+            guard case .paragraph(let nodes) = document.blocks.first?.content else {
+                return XCTFail("Missing long paragraph")
+            }
+            let links = nativeLinks(nodes)
+            XCTAssertEqual(links.count, count * 2)
+            let original = source as NSString
+            for (_, label, sourceRange) in links {
+                XCTAssertEqual(original.substring(with: try XCTUnwrap(sourceRange)), label)
+            }
+            times.append(start.duration(to: clock.now))
+            print("MARKDOWN_AUTOLINKS_\(count * 2) elapsed=\(times.last!)")
+        }
+        XCTAssertLessThan(times[2], times[0] * 6 + .milliseconds(250),
+                          "Four times as many source tokens must not approach quadratic work")
+    }
+
+    private func nativeLinks(_ nodes: [MarkdownInline]) -> [(String, String, NSRange?)] {
+        nodes.flatMap { node -> [(String, String, NSRange?)] in
+            switch node {
+            case .link(let destination, let children, let source):
+                [(destination, String(MarkdownNativeText.attributed(children).characters), source)]
+            case .emphasis(let children), .strong(let children), .strike(let children),
+                 .format(_, let children):
+                nativeLinks(children)
+            default: []
+            }
+        }
     }
 
     func testImageNodesRetainDistinctOriginalUTF16RangesInsideOneParagraph() async throws {
@@ -83,7 +334,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         let heading = try XCTUnwrap(document.headingOutline.first)
         let collapsed: Set<MarkdownDocument.HeadingIdentity> = [heading.identity]
         let footnoteIndex = try XCTUnwrap(document.blocks.firstIndex {
-            $0.anchor == "bailey-note:note"
+            $0.anchor == "fn-note"
         })
         let visible = document.visibleBlockIndices(collapsed: collapsed)
         XCTAssertTrue(visible.contains(heading.blockIndex))
@@ -93,12 +344,47 @@ final class SwiftMarkdownNativeTests: XCTestCase {
                       "The global footnote separator must stay visible")
         XCTAssertTrue(document.collapsedAncestors(of: footnoteIndex, collapsed: collapsed).isEmpty)
         XCTAssertTrue(MarkdownSelectionText.copy(
-            try XCTUnwrap(MarkdownSelectionText.fullRange(in: document, collapsed: collapsed)),
+            try XCTUnwrap(MarkdownSelectionText.fullSelection(in: document, collapsed: collapsed)),
             from: document, collapsed: collapsed
         ).contains("The final footnote must remain accessible."))
     }
 
-    func testFootnoteDefinitionHasReturnLinkToFirstSourceReference() async throws {
+    func testFootnoteAnchorsKeepEveryReferenceAndDoNotStealUserFragments() async throws {
+        let source = """
+            # fn-ref
+
+            <a name="fnref-ref"></a>
+
+            First 🧪[^ref] and second[^ref].
+
+            # Later
+
+            Third[^ref].
+
+            [^ref]: Definition.
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        let heading = try XCTUnwrap(document.anchorTarget("fn-ref"))
+        XCTAssertEqual(document.blocks[heading.blockIndex].line, 1)
+        let custom = try XCTUnwrap(document.anchorTarget("fnref-ref"))
+        XCTAssertEqual(custom.source.map { original.substring(with: $0) }, "<a name=\"fnref-ref\">")
+        let definition = try XCTUnwrap(document.blocks.last)
+        XCTAssertEqual(definition.anchor, "fn-ref-1")
+        for (fragment, label) in [
+            ("fnref-ref-1", "First 🧪"), ("fnref-ref-2", "second"), ("fnref-ref-3", "Third")
+        ] {
+            let target = try XCTUnwrap(document.anchorTarget(fragment), fragment)
+            let range = try XCTUnwrap(target.source)
+            XCTAssertEqual(original.substring(with: range), "[^ref]")
+            XCTAssertTrue(original.substring(to: range.location).hasSuffix(label))
+            XCTAssertEqual(document.sourceIndex.block(containing: range), target.blockIndex)
+        }
+        XCTAssertNil(document.anchorTarget("bailey-return:0"))
+        XCTAssertNil(document.anchorTarget("bailey-note:ref"))
+    }
+
+    func testFootnoteDefinitionHasReturnLinksToEverySourceReference() async throws {
         let source = """
             # Citation
 
@@ -109,16 +395,30 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             [^ref]: Footnote definition.
             """
         let document = try await MarkdownDocument.parse(source)
-        let footnote = try XCTUnwrap(document.blocks.first { $0.anchor == "bailey-note:ref" })
-        guard case .paragraph(let inlines) = footnote.content,
-              case .link(let target, let label, _) = inlines.last else {
-            return XCTFail("Footnote definitions need a native return link")
+        let footnote = try XCTUnwrap(document.blocks.first { $0.anchor == "fn-ref" })
+        guard case .list(ordered: true, start: 1, items: let items) = footnote.content,
+              case .paragraph(let inlines)? = items.first?.blocks.last else {
+            return XCTFail("Footnote definitions need native return links")
         }
-        let offset = (source as NSString).range(of: "[^ref]").location
-        XCTAssertEqual(target, "#bailey-return:\(offset)")
-        guard case .text("↩", _) = label.first else {
-            return XCTFail("Return control must have a visible navigation label")
+        let back = inlines.compactMap { node -> MarkdownFootnoteLink? in
+            guard case .footnote(let link, _) = node else { return nil }
+            return link
         }
+        XCTAssertEqual(back, [.backlink(name: .init("ref"), occurrence: 1), .backlink(name: .init("ref"), occurrence: 2)])
+        let rendered = MarkdownNativeText.attributed(inlines, fragments: document.footnoteFragments)
+        let targets = Set(rendered.runs.compactMap { $0.link?.fragment })
+        XCTAssertEqual(targets, ["fnref-ref", "fnref-ref-2"])
+        XCTAssertTrue(String(rendered.characters).hasSuffix(" ↩ ↩2"))
+        let sourceText = source as NSString
+        let first = sourceText.range(of: "[^ref]")
+        let second = sourceText.range(of: "[^ref]", options: [],
+                                      range: NSRange(location: NSMaxRange(first),
+                                                     length: sourceText.length - NSMaxRange(first)))
+        XCTAssertEqual(document.anchorTarget("fnref-ref")?.source, first)
+        XCTAssertEqual(document.anchorTarget("fnref-ref-2")?.source, second)
+        XCTAssertTrue(rendered.runs.contains { run in
+            run.link?.fragment == "fnref-ref-2" && (run.baselineOffset ?? 0) > 2
+        })
     }
 
     func testHeadingOutlineKeepsOrderDepthAndUniqueAnchors() async throws {
@@ -151,6 +451,73 @@ final class SwiftMarkdownNativeTests: XCTestCase {
                        ["root", "second-bold", "deep", "second-bold-1", "final"])
         XCTAssertEqual(Set(outline.map(\.identity)).count, 5)
         XCTAssertTrue(outline.allSatisfy { $0.blockIndex < document.blocks.count })
+    }
+
+    func testGitHubUnicodeSlugsAndNestedCustomAnchorIndex() async throws {
+        // Actual GitHub /markdown/raw rendering: normalization is not folded,
+        // only ASCII spaces become hyphens, ZWJ and combining marks remain.
+        let source = """
+            # é
+
+            # e\u{301}
+
+            # a\tb\u{00A0}c  D_+
+
+            # 👩‍🚀
+
+            # ²Ⅲ 3
+
+            # [Visible](guide.md) ![Alt](image.png) `code` $x^2$
+
+            <a name="exact:ID" id="Other"></a>
+
+            <h2 id="own">HTML heading</h2>
+
+            > ## HTML heading
+
+            <details>
+            <summary>Outer</summary>
+
+            <details>
+            <summary>Inner</summary>
+
+            ## HTML heading
+
+            <a name="hidden-anchor"></a>
+
+            Target body.
+
+            </details>
+
+            </details>
+
+            # HTML heading
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let expected = ["é", "e\u{301}", "abc--d_", "\u{200D}", "ⅲ-3",
+                        "visible--code-x2", "html-heading", "html-heading-1",
+                        "html-heading-2", "html-heading-3"]
+        XCTAssertEqual(document.headingOutline.map { Data($0.anchor.utf8) },
+                       expected.map { Data($0.utf8) })
+        XCTAssertNotEqual(document.anchorTarget("é")?.blockIndex,
+                          document.anchorTarget("e\u{301}")?.blockIndex)
+        let original = source as NSString
+        for (name, token) in [("exact:ID", "<a name=\"exact:ID\" id=\"Other\">"),
+                              ("Other", "<a name=\"exact:ID\" id=\"Other\">"),
+                              ("own", "<h2 id=\"own\">"),
+                              ("hidden-anchor", "<a name=\"hidden-anchor\">")] {
+            let target = try XCTUnwrap(document.anchorTarget(name), name)
+            let range = try XCTUnwrap(target.source, name)
+            XCTAssertEqual(original.substring(with: range), token)
+        }
+        XCTAssertNil(document.anchorTarget("other"), "Custom anchors are case-sensitive")
+        XCTAssertFalse(document.headingOutline.contains { $0.anchor == "hidden-anchor" })
+        let nested = try XCTUnwrap(document.anchorTarget("html-heading-2"))
+        XCTAssertEqual(nested.disclosures.count, 2)
+        XCTAssertEqual(nested.source.map { original.substring(with: $0) }, "## HTML heading")
+        XCTAssertEqual(document.anchorTarget("hidden-anchor")?.disclosures.count, 2)
+        XCTAssertNil(document.anchorTarget("missing"))
+        XCTAssertEqual(document.headingOutline.filter(\.isRoot).count, 7)
     }
 
     func testRepeatedHeadingAnchorsPreserveSuffixCollisionsWithoutQuadraticWork() async throws {
@@ -322,6 +689,111 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         }
     }
 
+    func testHTMLWhitespaceKeepsOriginalFormattingAndLinkOwnership() async throws {
+        let source = "<p>Before  <a href='Guide.md'>Link </a>  <mark>Marked </mark>after <b> bold</b> end </p>"
+        let document = try await MarkdownDocument.parse(source)
+        guard case .html(let nodes) = document.blocks.first?.content,
+              case .paragraph(let children) = nodes.first else {
+            return XCTFail("Expected the native HTML paragraph")
+        }
+        let inline = try XCTUnwrap(MarkdownHTML.nativeInline(children))
+        let attributed = MarkdownNativeText.attributed(inline)
+        XCTAssertEqual(String(attributed.characters), "Before Link Marked after bold end")
+        XCTAssertEqual(attributed.runs.filter { $0.link != nil }.map {
+            String(attributed[$0.range].characters)
+        }.joined(), "Link ", "External whitespace must not become clickable; internal whitespace stays in the link")
+        XCTAssertEqual(attributed.runs.filter { $0.backgroundColor != nil }.map {
+            String(attributed[$0.range].characters)
+        }.joined(), "Marked ", "A trailing space must not migrate out of the original format")
+        XCTAssertEqual(attributed.runs.filter {
+            $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true
+        }.map { String(attributed[$0.range].characters) }.joined(), "bold")
+        let original = source as NSString
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "Before  "), from: document), "Before ")
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "Link "), from: document), "Link ")
+        XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "Marked "), from: document), "Marked ")
+    }
+
+    func testHTMLMailLinksKeepTheSameNativeActionAsMarkdown() async throws {
+        let target = "mailto:research@example.org?subject=Question%20one"
+        let cases = [
+            ("Before [Contact](" + target + ") after.", false),
+            ("Before <a href='" + target + "'>Contact</a> after.", false),
+            ("<p>Before <A HREF='" + target + "'>Contact</A> after.</p>", true)
+        ]
+        for (source, isHTMLBlock) in cases {
+            let document = try await MarkdownDocument.parse(source)
+            let block = try XCTUnwrap(document.blocks.first?.content)
+            let inline: [MarkdownInline]
+            if isHTMLBlock {
+                guard case .html(let nodes) = block, case .paragraph(let children) = nodes.first else {
+                    XCTFail("Expected block HTML: \(source)"); continue
+                }
+                inline = try XCTUnwrap(MarkdownHTML.nativeInline(children))
+            } else {
+                guard case .paragraph(let children) = block else {
+                    XCTFail("Expected inline paragraph: \(source)"); continue
+                }
+                inline = children
+            }
+            let links = nativeLinks(inline)
+            XCTAssertEqual(links.map(\.0), [target], source)
+            XCTAssertEqual(links.map(\.1), ["Contact"], source)
+            let attributed = MarkdownNativeText.attributed(inline)
+            XCTAssertEqual(attributed.runs.filter { $0.link != nil }.map {
+                $0.link?.absoluteString
+            }, [target], source)
+        }
+    }
+
+    func testHTMLTagCaseDoesNotChangeStaticTreeOrSVGBytes() async throws {
+        let tags = ["b", "strong", "i", "em", "cite", "dfn", "var", "s", "del", "strike",
+                    "code", "kbd", "tt", "samp", "ins", "u", "sup", "sub", "small", "mark",
+                    "span", "abbr", "time", "ruby", "q", "a"]
+        for tag in tags {
+            let attributes = tag == "a" ? " href='Guide.md'" : ""
+            let lower = "<p>Before <\(tag)\(attributes)>word</\(tag)> after.</p>"
+            let expected = try XCTUnwrap(MarkdownHTML.parse(lower)).nodes
+            for opening in [tag, tag.uppercased()] {
+                for closing in [tag, tag.uppercased()] {
+                    let input = "<p>Before <\(opening)\(attributes)>word</\(closing)> after.</p>"
+                    XCTAssertEqual(try XCTUnwrap(MarkdownHTML.parse(input)).nodes, expected, input)
+                }
+            }
+        }
+        for (lower, upper) in [
+            ("<p>one<img src='one.svg' alt='图'>two</p>", "<P>one<IMG SRC='one.svg' ALT='图'>two</P>"),
+            ("<ul><li>one</li><li>two</li></ul><p>after</p>", "<UL><LI>one</LI><LI>two</LI></UL><P>after</P>"),
+            ("<table><tr><td>one</td><td>two</td></tr></table><p>after</p>", "<TABLE><TR><TD>one</TD><TD>two</TD></TR></TABLE><P>after</P>"),
+            ("<p><ruby>字<rt>zì</rt><rp>(</rp></ruby> after.</p>", "<P><RUBY>字<RT>zì</RT><RP>(</RP></RUBY> after.</P>"),
+            ("<p><a href='first.md' href='second.md'>link</a> after</p>", "<P><A HREF='first.md' href='second.md'>link</A> after</P>"),
+            ("<p>before<script>secret</script>after</p>", "<P>before<SCRIPT>secret</SCRIPT>after</P>")
+        ] {
+            XCTAssertEqual(try XCTUnwrap(MarkdownHTML.parse(upper)).nodes,
+                           try XCTUnwrap(MarkdownHTML.parse(lower)).nodes, upper)
+        }
+        let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='10' viewBox='0 0 20 10'><defs><linearGradient id='g'><stop offset='0' stop-color='red'/><stop offset='1' stop-color='blue'/></linearGradient></defs><rect width='20' height='10' fill='url(#g)'/></svg>"
+        let nodes = try XCTUnwrap(MarkdownHTML.parse(svg)).nodes
+        guard case .svg(let xml, _, _) = nodes.first else { return XCTFail("Missing SVG") }
+        XCTAssertEqual(xml, svg, "The XML source, including case-sensitive names, is not reserialized HTML")
+        let raster = try SVGArtwork.render(Data(xml.utf8))
+        XCTAssertGreaterThan(raster.image.width, 0)
+    }
+
+    func testUnsupportedHTMLAndMarkdownLinksRemainPlainText() async throws {
+        for destination in ["javascript:alert", "file:///etc/passwd", "//other.invalid/a", "custom:run"] {
+            for source in ["Before [label](\(destination)) after.",
+                           "Before <a href='\(destination)'>label</a> after."] {
+                let document = try await MarkdownDocument.parse(source)
+                guard case .paragraph(let inline) = document.blocks.first?.content else {
+                    return XCTFail(source)
+                }
+                XCTAssertTrue(nativeLinks(inline).isEmpty, source)
+                XCTAssertEqual(String(MarkdownNativeText.attributed(inline).characters), "Before label after.")
+            }
+        }
+    }
+
     func testNestedStyledLinkPreservesInlineAttributes() async throws {
         let document = try await MarkdownDocument.parse(
             "[**粗体** *斜体* ~~删除~~](docs/guide.md)"
@@ -427,11 +899,11 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         XCTAssertEqual(expressions, ["E=mc^2", "a+b"])
         XCTAssertTrue(String(MarkdownNativeText.attributed(inline).characters).contains("$5"),
                       "Escaped currency must not turn into a math expression")
-        guard case let .mathBlock(first) = document.blocks[1].content else {
+        guard case let .mathBlock(first, _) = document.blocks[1].content else {
             return XCTFail("Expected same-line display math block: \(document.blocks[1].content)")
         }
         XCTAssertTrue(first.contains("\\frac"))
-        guard case let .mathBlock(second) = document.blocks[2].content else {
+        guard case let .mathBlock(second, _) = document.blocks[2].content else {
             return XCTFail("Expected multiline display math block: \(document.blocks[2].content)")
         }
         XCTAssertTrue(second.contains("\\sum"))
@@ -462,8 +934,8 @@ final class SwiftMarkdownNativeTests: XCTestCase {
     }
 
     func testLiteralAndEntityMathMarkersDoNotDisableOrInventFormulas() async throws {
-        let marker = "\u{E000}BAILEY_MATH_0\u{E001}"
-        for literal in [marker, "&#57344;BAILEY_MATH_0&#57345;"] {
+        let marker = "\u{E000}BAILEY_PROSE_0\u{E001}"
+        for literal in [marker, "&#57344;BAILEY_PROSE_0&#57345;"] {
             let source = "前 👩‍🚀 " + literal + " and $x_i$ and $y^2$."
             let document = try await MarkdownDocument.parse(source)
             guard case .paragraph(let inline) = document.blocks.first?.content else {
@@ -483,7 +955,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             XCTAssertEqual(MarkdownSelectionText.copy((source as NSString).range(of: literal), from: document),
                            marker)
         }
-        let source = "[&#57344;BAILEY_MATH_0&#57345;](guide.md) and $x$"
+        let source = "[&#57344;BAILEY_PROSE_0&#57345;](guide.md) and $x$"
         let document = try await MarkdownDocument.parse(source)
         XCTAssertEqual(MarkdownSelectionText.copy(NSRange(location: 0, length: source.utf16.count),
                                                   from: document), marker + " and x")
@@ -585,33 +1057,97 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         }
     }
 
-    func testMermaidKeepsSourceAndRejectsExecutableCallbacks() async throws {
-        let diagrams = [
-            "flowchart TD\n  A[Start] --> B[Done]",
-            "sequenceDiagram\n  Alice->>Bob: Hello",
-            "classDiagram\n  Animal <|-- Dog",
-            "stateDiagram-v2\n  [*] --> Idle\n  Idle --> Running",
-        ]
-        for diagram in diagrams {
-            let markdown = "```mermaid\n\(diagram)\n```"
+    func testMermaidSourceAndAllDependencyDiagramTypesRender() async throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let directory = root.appendingPathComponent(".build/SourcePackages/checkouts/MermaidKit/Fixtures/diagrams")
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "mmd" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        XCTAssertEqual(files.count, 30, "Verify every diagram type from the pinned dependency")
+        var sources: [(name: String, code: String)] = []
+        for file in files {
+            let source = try String(contentsOf: file, encoding: .utf8)
+            let markdown = "```mermaid\n\(source)\n```"
             let document = try await MarkdownDocument.parse(markdown)
-            guard case let .mermaid(source, _) = document.blocks.first?.content else {
-                return XCTFail("Mermaid must remain a native AST block: \(diagram)")
+            guard case let .mermaid(code, _) = document.blocks.first?.content else {
+                return XCTFail("Mermaid must remain a native AST block: \(file.lastPathComponent)")
             }
-            XCTAssertEqual(source.trimmingCharacters(in: .whitespacesAndNewlines), diagram)
-            let picture = await MarkdownMermaid.image(source, dark: false)
-            let rendered = try XCTUnwrap(picture, "Supported Mermaid diagram must render: \(diagram)")
-            XCTAssertGreaterThan(rendered.size.width, 0)
-            XCTAssertGreaterThan(rendered.size.height, 0)
+            XCTAssertEqual(code.trimmingCharacters(in: .whitespacesAndNewlines),
+                           source.trimmingCharacters(in: .whitespacesAndNewlines))
+            sources.append((file.lastPathComponent, code))
         }
-        for unsafe in [
-            "flowchart TD\n  click A \"https://example.com\"",
-            "flowchart TD\n  link A https://example.com",
-            "flowchart TD\n  links A https://example.com",
-        ] {
-            let image = await MarkdownMermaid.image(unsafe, dark: false)
-            XCTAssertNil(image, "Mermaid's actionable link directives must be rejected")
+        let savedLight = Theme.terminal(dark: false).name
+        let savedDark = Theme.terminal(dark: true).name
+        defer { Theme.reloadSelection(light: savedLight, dark: savedDark) }
+        let clock = ContinuousClock()
+        let start = clock.now
+        var renderedCount = 0
+        for dark in [false, true] {
+            let themes = dark ? Theme.commonDarkThemes : Theme.commonLightThemes
+            XCTAssertFalse(themes.isEmpty)
+            for palette in themes {
+                Theme.reloadSelection(light: dark ? savedLight : palette.name,
+                                      dark: dark ? palette.name : savedDark)
+                let theme = MarkdownMermaid.theme(dark: dark)
+                XCTAssertEqual(theme.canvas, palette.backgroundNSColor)
+                XCTAssertEqual(theme.ink, palette.foregroundNSColor)
+                XCTAssertEqual(theme.accent, palette.accentNSColor)
+                for (name, code) in sources {
+                    let picture = await MarkdownMermaid.image(code, theme: theme)
+                    try autoreleasepool {
+                        let rendered = try XCTUnwrap(picture, "\(name), \(palette.name)")
+                        let pixels = try XCTUnwrap(rendered.cgImage(forProposedRect: nil, context: nil, hints: nil))
+                        XCTAssertGreaterThan(pixels.width, 0)
+                        XCTAssertGreaterThan(pixels.height, 0)
+                    }
+                    renderedCount += 1
+                }
+            }
         }
+        XCTAssertEqual(renderedCount, files.count * (Theme.commonLightThemes.count + Theme.commonDarkThemes.count))
+        print("MERMAID_MATRIX renders=\(renderedCount) elapsed=\(start.duration(to: clock.now))")
+    }
+
+    func testMermaidUsesDependencyLimitsAndIgnoresInertDirectives() async throws {
+        let source = "flowchart TD\nA[Start] --> B[Done]"
+        let original = await MarkdownMermaid.image(source, theme: MarkdownMermaid.theme(dark: false))
+        let base = try XCTUnwrap(original)
+        let cases = [
+            source + "\nclick A \"https://example.invalid\"",
+            source + "\nclick A callback",
+            source + "\n" + String(repeating: "%% harmless comment\n", count: 200),
+            source + "\n%% " + String(repeating: "a", count: 20_000),
+        ]
+        for code in cases {
+            let result = await MarkdownMermaid.image(code, theme: MarkdownMermaid.theme(dark: false))
+            XCTAssertEqual(try XCTUnwrap(result).size, base.size)
+        }
+        let oversized = await MarkdownMermaid.image(source + "\n%% " + String(repeating: "a", count: 50_001), theme: MarkdownMermaid.theme(dark: false))
+        XCTAssertNil(oversized)
+        let invalid = await MarkdownMermaid.image("not a diagram", theme: MarkdownMermaid.theme(dark: false))
+        XCTAssertNil(invalid)
+        let theme = MarkdownMermaid.theme(dark: false)
+        let cancelled = Task { await MarkdownMermaid.image(source, theme: theme) }
+        cancelled.cancel()
+        let cancelledImage = await cancelled.value
+        XCTAssertNil(cancelledImage)
+    }
+
+    func testMermaidDiagnosticUsesOriginalLineAndMathFence() async throws {
+        let source = "\u{FEFF}---\r\ntitle: 中文\r\n---\r\n\r\nA note[^ref].\r\n\r\n[^ref]: Definition.\r\n\r\n```mermaid\r\ninvalid\r\n```\r\n\r\n> ```mermaid\r\n> invalid\r\n> ```\r\n\r\n```math\r\nx^2+y^2\r\n```"
+        let doc = try await MarkdownDocument.parse(source)
+        let mermaid = try XCTUnwrap(doc.blocks.first { if case .mermaid = $0.content { return true }; return false })
+        guard case let .mermaid(_, line) = mermaid.content else { return XCTFail("Missing Mermaid block") }
+        XCTAssertEqual(line, 9)
+        XCTAssertEqual(mermaid.line, line)
+        let quote = try XCTUnwrap(doc.blocks.first { if case .quote = $0.content { return true }; return false })
+        guard case .quote(let children) = quote.content,
+              case .mermaid(_, let nestedLine) = children.first else { return XCTFail("Missing nested Mermaid") }
+        XCTAssertEqual(nestedLine, 13)
+        guard case .mathBlock(let latex, _) = doc.blocks.first(where: {
+            if case .mathBlock = $0.content { return true }; return false
+        })?.content else { return XCTFail("GitHub math fence must use the existing formula renderer") }
+        XCTAssertEqual(latex.trimmingCharacters(in: .whitespacesAndNewlines), "x^2+y^2")
     }
 
     func testFencedCodeLanguageAndLiteralUnsafeText() async throws {
@@ -879,6 +1415,101 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
     }
 
+    func testInlineSVGPreservesLiteralXMLAndCompleteSourceRange() async throws {
+        let svg = #"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="24" viewBox="0 0 80 24"><title>图 *A* &amp; B</title><rect width="80" height="24" fill="white"/><text x="2" y="16" fill="black">a_b * x &lt; y</text></svg>"#
+        // A line beginning with <title> starts a CommonMark HTML block.
+        // Keep the inline island inside a real paragraph across physical lines.
+        let multiline = svg.replacingOccurrences(of: "x &lt;", with: "x\n&lt;")
+        let nestedMultiline = svg.replacingOccurrences(of: "*A*", with: "*A\nB*")
+        for xml in [svg, multiline, nestedMultiline] {
+            for ending in ["\n", "\r\n", "\r"] {
+                for (prefix, continuation) in [("", ""), ("> ", "> "), ("- ", "  ")] {
+                    let lines = ("前 **before** " + xml + " **after** 后").components(separatedBy: "\n")
+                    let source = lines.enumerated().map {
+                        ($0.offset == 0 ? prefix : continuation) + $0.element
+                    }.joined(separator: ending)
+                    let document = try await MarkdownDocument.parse(source)
+                    let content = try XCTUnwrap(document.blocks.first?.content)
+                    let paragraph: MarkdownNativeBlock
+                    switch content {
+                    case .quote(let children): paragraph = try XCTUnwrap(children.first)
+                    case .list(_, _, let items): paragraph = try XCTUnwrap(items.first?.blocks.first)
+                    default: paragraph = content
+                    }
+                    guard case .paragraph(let inline) = paragraph else {
+                        XCTFail("Expected native mixed paragraph: \(source)"); continue
+                    }
+                    let nodes = inline.flatMap { value -> [MarkdownHTML] in
+                        if case .html(let html) = value { return html }
+                        return []
+                    }
+                    guard case .svg(let literal, let alt, let range)? = nodes.first else {
+                        XCTFail("Expected native inline SVG: \(inline)"); continue
+                    }
+                    XCTAssertEqual(literal, xml, source)
+                    XCTAssertEqual(alt, xml == nestedMultiline ? "图 *A\nB* & B" : "图 *A* & B", source)
+                    let original = source as NSString
+                    let begin = original.range(of: "<svg").location
+                    let end = NSMaxRange(original.range(of: "</svg>"))
+                    XCTAssertEqual(range, NSRange(location: begin, length: end - begin), source)
+                    let image = try SVGArtwork.render(Data(literal.utf8))
+                    XCTAssertEqual(image.pointSize, CGSize(width: 80, height: 24))
+                    let expected = try SVGArtwork.render(Data(xml.utf8))
+                    XCTAssertEqual(image.image.dataProvider?.data as Data?, expected.image.dataProvider?.data as Data?, source)
+                }
+            }
+        }
+    }
+
+    func testBlockSVGAndProtectedProseShareOriginalXMLAndSourceRanges() async throws {
+        let svg = """
+            <svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
+            <title>原始 *title* &amp; 中文</title>
+            <rect width="40" height="20" fill="red"/>
+            </svg>
+            """
+        for ending in ["\n", "\r\n", "\r"] {
+            for (prefix, continuation) in [("", ""), ("> ", "> "), ("- ", "  ")] {
+                let source = svg.components(separatedBy: "\n").enumerated().map {
+                    ($0.offset == 0 ? prefix : continuation) + $0.element
+                }.joined(separator: ending)
+                let document = try await MarkdownDocument.parse(source)
+                let content = try XCTUnwrap(document.blocks.first?.content)
+                let block: MarkdownNativeBlock
+                switch content {
+                case .quote(let children): block = try XCTUnwrap(children.first)
+                case .list(_, _, let items): block = try XCTUnwrap(items.first?.blocks.first)
+                default: block = content
+                }
+                guard case .html(let nodes) = block, case .svg(let xml, let alt, let range)? = nodes.first else {
+                    XCTFail("Expected block SVG: \(block)"); continue
+                }
+                XCTAssertEqual(xml, svg, source)
+                XCTAssertEqual(alt, "原始 *title* & 中文", source)
+                let raw = source as NSString
+                let begin = raw.range(of: "<svg").location
+                XCTAssertEqual(range, NSRange(location: begin, length: raw.length - begin), source)
+                XCTAssertEqual(try SVGArtwork.render(Data(xml.utf8)).pointSize, CGSize(width: 40, height: 20))
+            }
+        }
+        let inline = svg.replacingOccurrences(of: "\n", with: "")
+        let source = "---\ntitle: Test\n---\n\nBefore $x^2$ " + inline + " after[^note].\n\n[^note]: 中文"
+        let document = try await MarkdownDocument.parse(source)
+        guard case .paragraph(let inlines)? = document.blocks.first?.content else {
+            return XCTFail("Expected original paragraph")
+        }
+        let nodes = inlines.flatMap { value -> [MarkdownHTML] in
+            if case .html(let html) = value { return html }
+            return []
+        }
+        guard case .svg(let xml, let alt, let range)? = nodes.first else {
+            return XCTFail("Expected SVG after prose rewrite")
+        }
+        XCTAssertEqual(xml, inline)
+        XCTAssertEqual(alt, "原始 *title* & 中文")
+        XCTAssertEqual(range, (source as NSString).range(of: inline))
+    }
+
     func testHTMLAndSVGStayNativeWithoutExecutingScripts() async throws {
         let html = MarkdownHTML.parse("""
             <p><img src="logo.svg" alt="Logo" width="40" height="24"></p>
@@ -984,7 +1615,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         let original = source as NSString
         let heading = try XCTUnwrap(document.blocks.first)
         XCTAssertEqual(heading.sourceRange, original.range(of: "## Destination 👩‍🚀"))
-        guard case .heading(_, let title) = heading.content, case .text(_, let headingText) = title.first
+        guard case .heading(_, let title, _) = heading.content, case .text(_, let headingText) = title.first
         else { return XCTFail("Expected original heading text") }
         XCTAssertEqual(headingText, original.range(of: "Destination 👩‍🚀"),
                        "Double-click navigation must not position the caret on heading markers")
@@ -1011,7 +1642,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             [^note]: 真实脚注
             """
         let document = try await MarkdownDocument.parse(source)
-        let index = MarkdownBlockIndex(document)
+        let index = document.sourceIndex
         let nsSource = source as NSString
         for (text, number) in [("# Same 🧪", 0), ("第一段 e\u{301}", 0),
                                ("# Same 🧪", 1), ("第二段[^note]", 0),
@@ -1045,7 +1676,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             XCTAssertNotEqual(expected.location, NSNotFound)
             let block: MarkdownDocument.Block?
             if label == "note" {
-                block = document.blocks.first { $0.anchor == "bailey-note:note" }
+                block = document.blocks.first { $0.anchor == "fn-note" }
             } else {
                 block = document.blocks.first { $0.line == (label == "heading" ? 4 : 6) }
             }
@@ -1262,8 +1893,8 @@ final class SwiftMarkdownNativeTests: XCTestCase {
                     let block = document.blocks.first { $0.sourceRange == expected }
                     XCTAssertNotNil(block, "Expected untouched source range for \(text.debugDescription)")
                 }
-                XCTAssertEqual(document.blocks.first { $0.anchor == "destination-" }?.line, 3)
-                XCTAssertNotNil(document.blocks.first { $0.anchor == "bailey-note:note" })
+                XCTAssertEqual(document.blocks.first { $0.anchor == "destination-\u{200D}" }?.line, 3)
+                XCTAssertNotNil(document.blocks.first { $0.anchor == "fn-note" })
                 XCTAssertTrue(document.blocks.contains {
                     guard case .paragraph(let inline) = $0.content else { return false }
                     return inline.contains { if case .math("x^2", display: false, source: _) = $0 { true } else { false } }
@@ -1758,26 +2389,112 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         XCTAssertTrue(visible.contains("Main content"))
     }
 
+    func testFootnoteProtectionDoesNotInventImagesOrConsumeMath() async throws {
+        let source = """
+            Bang![^note] and $x[^note]$, $y[^math-only]$, [^a$b$] and [^note](other.md).
+
+            [^note]: This is a note with **formatting**.
+            [^math-only]: This definition must remain hidden.
+            [^a$b$]: The dollar signs belong to the label.
+            """
+        let document = try await MarkdownDocument.parse(source)
+        guard case .paragraph(let inline) = document.blocks.first?.content else {
+            return XCTFail("Expected prose")
+        }
+        let references = inline.compactMap { node -> (MarkdownFootnoteLink, String)? in
+            guard case .footnote(let link, let range?) = node else { return nil }
+            return (link, (source as NSString).substring(with: range))
+        }
+        XCTAssertEqual(references.map(\.0), [
+            .citation(name: .init("note"), number: 1, occurrence: 1),
+            .citation(name: .init("a$b$"), number: 2, occurrence: 1)
+        ])
+        XCTAssertEqual(references.map(\.1), ["[^note]", "[^a$b$]"])
+        XCTAssertFalse(inline.contains { if case .image = $0 { return true }; return false })
+        let math = inline.compactMap { node -> (String, String)? in
+            guard case .math(let latex, _, let range?) = node else { return nil }
+            return (latex, (source as NSString).substring(with: range))
+        }
+        XCTAssertEqual(math.map(\.0), ["x[^note]", "y[^math-only]"])
+        XCTAssertEqual(math.map(\.1), ["$x[^note]$", "$y[^math-only]$"])
+        XCTAssertNil(document.anchorTarget("fn-math-only"))
+        XCTAssertNil(document.anchorTarget("fnref-note-2"))
+        XCTAssertTrue(inline.contains {
+            if case .link("other.md", _, _) = $0 { return true }
+            return false
+        })
+    }
+
+    func testLiteralAndHiddenHTMLCannotInventReachableFootnotes() async throws {
+        let source = """
+            Before <script>[^script]</script> <style>[^style]</style> <iframe>[^frame]</iframe> <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><title>[^svg]</title><rect width="20" height="20"/></svg> <strong>[^visible]</strong> [^visible].
+
+            [^script]: hidden script [^nested]
+            [^style]: hidden style
+            [^frame]: hidden frame
+            [^svg]: literal title
+            [^nested]: unreachable descendant
+            [^visible]: visible definition
+            """
+        let document = try await MarkdownDocument.parse(source)
+        for name in ["script", "style", "frame", "svg", "nested"] {
+            XCTAssertNil(document.anchorTarget("fn-" + name), name)
+        }
+        let visible = MarkdownFootnoteName("visible")
+        XCTAssertNotNil(document.footnoteFragments[.definition(visible)])
+        XCTAssertNotNil(document.footnoteFragments[.reference(visible, 1)])
+        XCTAssertNotNil(document.footnoteFragments[.reference(visible, 2)])
+        XCTAssertNil(document.footnoteFragments[.reference(visible, 3)])
+        guard let index = document.anchorTarget("fn-visible")?.blockIndex,
+              case .list(_, let start, _) = document.blocks[index].content else {
+            return XCTFail("Missing visible definition")
+        }
+        XCTAssertEqual(start, 1)
+    }
+
+    func testFootnoteResolutionUsesActualLinkAndDisclosureOwnership() async throws {
+        for ending in ["\n", "\r\n", "\r"] {
+            let source = [
+                "\u{FEFF}---", "title: Note", "---", "",
+                "Before <a href=\"Guide.md\">[^owned]</a> [^visible].", "",
+                "<details><summary>Notes</summary>", "", "Hidden until expanded [^folded].", "", "</details>", "",
+                "[^owned]: not a separate link", "[^visible]: Visible note <script>[^discarded]</script> [^child].",
+                "[^discarded]: not a visible descendant", "[^folded]: Folded note.", "[^child]: Child note."
+            ].joined(separator: ending)
+            let original = source as NSString
+            let document = try await MarkdownDocument.parse(source)
+            XCTAssertNil(document.anchorTarget("fn-owned"))
+            XCTAssertNil(document.anchorTarget("fn-discarded"))
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "[^owned]"), from: document), "[^owned]")
+            let folded = try XCTUnwrap(document.anchorTarget("fnref-folded"))
+            XCTAssertEqual(folded.disclosures.count, 1)
+            XCTAssertFalse(folded.disclosures[0].initiallyOpen)
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "[^visible]"), from: document), "1")
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "[^child]"), from: document), "3")
+            XCTAssertNotNil(document.anchorTarget("fn-child"))
+        }
+    }
+
     func testFootnotesUseSuperscriptReferencesAndSeparatedDefinitionArea() async throws {
         let source = "Read this[^note] and another reference[^note].\n\n[^note]: A **rich** note."
         let document = try await MarkdownDocument.parse(source)
         guard case let .paragraph(inline) = document.blocks.first?.content else {
             return XCTFail("Expected paragraph containing footnotes")
         }
-        let rendered = MarkdownNativeText.attributed(inline)
+        let rendered = MarkdownNativeText.attributed(inline, fragments: document.footnoteFragments)
         let references = rendered.runs.filter {
-            $0.link?.fragment == "bailey-note:note"
+            $0.link?.fragment == "fn-note"
         }
         XCTAssertEqual(references.count, 2)
         for ref in references {
             XCTAssertGreaterThan(ref.baselineOffset ?? 0, 2,
                                  "GitHub-style footnote references must be superscript")
         }
-        let regular = MarkdownNativeText.attributed([.link("#bailey-note:note", [.text("See note")])])
+        let regular = MarkdownNativeText.attributed([.link("#fn-note", [.text("1")])])
         XCTAssertNil(regular.runs.first?.baselineOffset,
                      "An explicit Markdown link to the note must remain normal link text")
         let index = try XCTUnwrap(document.blocks.firstIndex {
-            $0.anchor == "bailey-note:note"
+            $0.anchor == "fn-note"
         })
         XCTAssertGreaterThan(index, 0)
         if case .rule = document.blocks[index - 1].content {
@@ -1785,8 +2502,8 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         } else {
             XCTFail("Footnotes must start after the native section separator")
         }
-        guard case let .paragraph(definition) = document.blocks[index].content,
-              case .text("1. ", _) = definition.first else {
+        guard case .list(ordered: true, start: 1, items: let items) = document.blocks[index].content,
+              case .paragraph(let definition)? = items.first?.blocks.first else {
             return XCTFail("The footnote definition must use GitHub's ordered-list number")
         }
         XCTAssertTrue(definition.contains {
@@ -1801,7 +2518,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         guard case let .paragraph(inline) = document.blocks.first?.content else {
             return XCTFail("Expected a paragraph")
         }
-        let links = inline.filter { if case .link("#bailey-note:same", _, _) = $0 { true } else { false } }
+        let links = inline.filter { if case .footnote(.citation(let name, number: 1, occurrence: 1), _) = $0 { name == .init("same") } else { false } }
         XCTAssertEqual(links.count, 1, "Only the unescaped reference is a footnote")
         XCTAssertTrue(String(describing: inline).contains("[^same]"),
                       "Escaped reference must remain visible as literal text")
@@ -1827,22 +2544,465 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             }
             return false
         })
-        let noteBlocks = document.blocks.filter { $0.anchor?.hasPrefix("bailey-note:") == true }
+        let noteBlocks = document.blocks.filter { $0.anchor?.hasPrefix("fn-") == true }
         XCTAssertEqual(noteBlocks.count, 2, "Expected two distinct linked footnote blocks")
-        XCTAssertEqual(noteBlocks.map(\.anchor), ["bailey-note:ref", "bailey-note:second"])
+        XCTAssertEqual(noteBlocks.map(\.anchor), ["fn-ref", "fn-second"])
         guard case let .paragraph(inline) = document.blocks.first?.content else {
             return XCTFail("Missing reference paragraph")
         }
-        let links = inline.compactMap { node -> String? in
-            guard case let .link(target, _, _) = node else { return nil }
-            return target
+        let links = inline.compactMap { node -> MarkdownFootnoteLink? in
+            guard case let .footnote(link, _) = node else { return nil }
+            return link
         }
-        XCTAssertEqual(links, ["#bailey-note:ref", "#bailey-note:ref", "#bailey-note:second"])
+        XCTAssertEqual(links, [.citation(name: .init("ref"), number: 1, occurrence: 1),
+                               .citation(name: .init("ref"), number: 1, occurrence: 2),
+                               .citation(name: .init("second"), number: 2, occurrence: 1)])
         XCTAssertTrue(String(describing: noteBlocks).contains("Continued line"))
         XCTAssertTrue(document.blocks.contains {
             if case let .code(source, _, _) = $0.content { source.contains("[^fake]") }
             else { false }
         })
+    }
+
+    func testFootnoteLabelsUseUnicodeCaseFoldingWithoutCanonicalMerging() async throws {
+        for ending in ["\n", "\r\n", "\r"] {
+            let source = [
+                "\u{FEFF}---", "title: 中文 🧪", "---", "",
+                "Refs [^STRASSE] [^中文] [^a.b] [^a*b] [^é] [^e\u{301}] [^ς] [^σ].", "",
+                "[^Straße]: German note.", "[^中文]: Chinese note.", "[^a.b]: Dot note.",
+                "[^a*b]: Star note.", "[^é]: Composed note.", "[^e\u{301}]: Decomposed note.",
+                "[^Σ]: Greek note."
+            ].joined(separator: ending)
+            let document = try await MarkdownDocument.parse(source)
+            let names = ["strasse", "中文", "a.b", "a*b", "é", "e\u{301}", "σ"]
+            let labels = ["[^STRASSE]", "[^中文]", "[^a.b]", "[^a*b]", "[^é]", "[^e\u{301}]", "[^ς]", "[^σ]"]
+            let original = source as NSString
+            let notes = document.blocks.filter { $0.anchor?.hasPrefix("fn-") == true }
+            XCTAssertEqual(notes.map { Data(($0.anchor ?? "").utf8) }, names.map { Data("fn-\($0)".utf8) })
+            for (index, label) in labels.enumerated() {
+                let name = names[min(index, names.count - 1)]
+                let fragment = index == labels.count - 1 ? "fnref-\(name)-2" : "fnref-\(name)"
+                let target = try XCTUnwrap(document.anchorTarget(fragment), fragment)
+                let range = try XCTUnwrap(target.source)
+                XCTAssertEqual(Data(original.substring(with: range).utf8), Data(label.utf8))
+                XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), String(min(index + 1, names.count)))
+                XCTAssertEqual(document.sourceIndex.block(containing: range), target.blockIndex)
+            }
+        }
+    }
+
+    func testFootnoteDefinitionsResolveTheirReferencesAndDiscardDuplicateBodies() async throws {
+        let source = """
+            Read[^parent] and again[^parent].
+
+            [^parent]: First note references [^child] and [^child].
+
+                **Nested** [^parent], code `[^child]`, escaped \\[^child].
+
+            [^PARENT]: DUPLICATE_DEFINITION.
+
+                DUPLICATE_CONTINUATION.
+
+            [^child]: Second note references [^parent].
+
+            Trailing text[^child].
+
+            [^unused]: UNUSED_DEFINITION [^orphan].
+
+            [^orphan]: ORPHAN_DEFINITION [^unused].
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        let names = document.blocks.compactMap(\.anchor).filter { $0.hasPrefix("fn-") }
+        XCTAssertEqual(names, ["fn-parent", "fn-child"])
+        let visible = MarkdownSelectionText.fullSelection(in: document).flatMap {
+            MarkdownSelectionText.copy($0, from: document)
+        } ?? ""
+        XCTAssertFalse(visible.contains("DUPLICATE_DEFINITION"))
+        XCTAssertFalse(visible.contains("DUPLICATE_CONTINUATION"))
+        XCTAssertFalse(visible.contains("UNUSED_DEFINITION"))
+        XCTAssertTrue(visible.contains("First note references 2 and 2."))
+        XCTAssertTrue(visible.contains("Nested 1, code [^child], escaped [^child]."))
+        XCTAssertTrue(visible.contains("Second note references 1."))
+        for (name, count) in [("parent", 4), ("child", 3)] {
+            for occurrence in 1...count {
+                let fragment = "fnref-\(name)" + (occurrence == 1 ? "" : "-\(occurrence)")
+                let target = try XCTUnwrap(document.anchorTarget(fragment), fragment)
+                let range = try XCTUnwrap(target.source)
+                XCTAssertEqual(original.substring(with: range), "[^\(name)]")
+                XCTAssertEqual(document.sourceIndex.block(containing: range), target.blockIndex)
+            }
+            XCTAssertNil(document.anchorTarget("fnref-\(name)-\(count + 1)"))
+        }
+        XCTAssertNil(document.anchorTarget("fn-unused"))
+        XCTAssertNil(document.anchorTarget("fn-orphan"))
+        XCTAssertFalse(visible.contains("ORPHAN_DEFINITION"))
+    }
+
+    func testFootnoteReferencesAcrossProseStructuresKeepExactRanges() async throws {
+        for ending in ["\n", "\r\n", "\r"] {
+            let source = [
+                "# Heading[^中文]", "",
+                "> Quote[^中文]", "> next[^中文]", "",
+                "- List[^中文]", "  - nested[^中文]", "",
+                "| A | B |", "|---|---|", "| [^中文] | [^中文] |", "",
+                "Literal `[^中文]`, escaped \\[^中文], [^中文](other.md), [^missing].",
+                "<span title=\"[^中文]\">HTML</span>", "",
+                "[^中文]: First **formatted** note.", "",
+                "[^bad name]: Invalid definition."
+            ].joined(separator: ending)
+            let document = try await MarkdownDocument.parse(source)
+            let original = source as NSString
+            for occurrence in 1...7 {
+                let fragment = "fnref-中文" + (occurrence == 1 ? "" : "-\(occurrence)")
+                let target = try XCTUnwrap(document.anchorTarget(fragment), fragment)
+                let range = try XCTUnwrap(target.source)
+                XCTAssertEqual(original.substring(with: range), "[^中文]")
+                XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), "1")
+                XCTAssertEqual(document.sourceIndex.block(containing: range), target.blockIndex)
+            }
+            XCTAssertNil(document.anchorTarget("fnref-中文-8"))
+            XCTAssertNil(document.anchorTarget("fn-bad name"))
+            XCTAssertTrue(String(describing: document.blocks).contains("other.md"))
+        }
+    }
+
+    func testDenseFootnoteGraphKeepsAllReferencesAndSourceCoordinates() async throws {
+        let count = 1_000
+        let references = (0..<count).map { "[^备注\($0)]" }
+        let body = "Read " + (0..<5).map { _ in references.joined(separator: " ") }.joined(separator: " ")
+        let definitions = (0..<count).map {
+            "[^备注\($0)]: Note \($0) with [^备注\(($0 + 1) % count)]."
+        }.joined(separator: "\n\n")
+        let source = body + "\n\n" + definitions
+        let start = ContinuousClock.now
+        let document = try await MarkdownDocument.parse(source)
+        print("SWIFTMARKDOWN_FOOTNOTE notes=\(count) references=\(count * 6) elapsed=\(start.duration(to: .now))")
+        XCTAssertEqual(document.footnoteFragments.count, count * 7)
+        for number in [0, count / 2, count - 1] {
+            let name = "备注\(number)"
+            let target = try XCTUnwrap(document.anchorTarget("fn-\(name)"))
+            XCTAssertEqual(document.blocks[target.blockIndex].anchor, "fn-\(name)")
+            for occurrence in [1, 5, 6] {
+                let fragment = "fnref-\(name)" + (occurrence == 1 ? "" : "-\(occurrence)")
+                let anchor = try XCTUnwrap(document.anchorTarget(fragment), fragment)
+                let range = try XCTUnwrap(anchor.source)
+                XCTAssertEqual((source as NSString).substring(with: range), "[^\(name)]")
+                XCTAssertEqual(document.sourceIndex.block(containing: range), anchor.blockIndex)
+            }
+        }
+    }
+
+    func testFootnoteDefinitionsFollowNativeContainerAndLazyContinuationRules() async throws {
+        for ending in ["\n", "\r\n", "\r"] {
+            let source = [
+                "Read[^root], [^list], [^quote], [^child], [^empty].", "",
+                "  [^root]: ROOT_NOTE",
+                "ROOT_LAZY [^child]", "",
+                "- LIST_BEFORE", "",
+                "  [^list]: LIST_NOTE",
+                "      LIST_CONTINUATION", "",
+                "  LIST_AFTER [^root]", "",
+                "> QUOTE_BEFORE", ">",
+                "> [^quote]: QUOTE_NOTE",
+                ">     QUOTE_CONTINUATION",
+                "> QUOTE_LAZY", ">",
+                "> QUOTE_AFTER", "",
+                "[^child]: CHILD_NOTE", "",
+                "[^empty]:", "",
+                "    EMPTY_FIRST_PARAGRAPH", "",
+                "    ```text", "    CODE_LITERAL [^not-defined]: keep me", "    ```", "",
+                "TAIL_VISIBLE"
+            ].joined(separator: ending)
+            let document = try await MarkdownDocument.parse(source)
+            let original = source as NSString
+            let notes = ["root", "list", "quote", "child", "empty"]
+            XCTAssertEqual(document.blocks.compactMap(\.anchor).filter { $0.hasPrefix("fn-") },
+                           notes.map { "fn-\($0)" })
+            for (name, text) in [
+                ("root", "ROOT_NOTE"), ("root", "ROOT_LAZY"),
+                ("list", "LIST_NOTE"), ("list", "LIST_CONTINUATION"),
+                ("quote", "QUOTE_NOTE"), ("quote", "QUOTE_CONTINUATION"),
+                ("quote", "QUOTE_LAZY"), ("child", "CHILD_NOTE"),
+                ("empty", "EMPTY_FIRST_PARAGRAPH"), ("empty", "CODE_LITERAL")
+            ] {
+                let range = original.range(of: text)
+                let target = try XCTUnwrap(document.anchorTarget("fn-\(name)"))
+                XCTAssertEqual(document.sourceIndex.block(containing: range), target.blockIndex, text)
+                XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), text, text)
+            }
+            for text in ["LIST_BEFORE", "LIST_AFTER", "QUOTE_BEFORE", "QUOTE_AFTER", "TAIL_VISIBLE"] {
+                let range = original.range(of: text)
+                let index = try XCTUnwrap(document.sourceIndex.block(containing: range), text)
+                XCTAssertNil(document.blocks[index].anchor, text)
+                XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), text, text)
+            }
+            let target = try XCTUnwrap(document.anchorTarget("fnref-root-2"))
+            XCTAssertEqual(original.substring(with: try XCTUnwrap(target.source)), "[^root]")
+            XCTAssertNil(document.anchorTarget("fn-not-defined"))
+        }
+    }
+
+    func testNestedFootnoteDefinitionsHaveDisjointReadingOwnership() async throws {
+        let source = """
+            Read[^outer] and [^inner].
+
+            [^outer]: OUTER_BEFORE
+
+                [^inner]: INNER_NOTE
+
+                    INNER_CONTINUATION
+
+                OUTER_AFTER [^inner].
+
+            END_BODY
+            """
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        let outer = try XCTUnwrap(document.anchorTarget("fn-outer")).blockIndex
+        let inner = try XCTUnwrap(document.anchorTarget("fn-inner")).blockIndex
+        for (text, expected) in [("OUTER_BEFORE", outer), ("INNER_NOTE", inner),
+                                 ("INNER_CONTINUATION", inner), ("OUTER_AFTER", outer)] {
+            let range = original.range(of: text)
+            XCTAssertEqual(document.sourceIndex.block(containing: range), expected, text)
+            XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), text)
+        }
+        let target = try XCTUnwrap(document.anchorTarget("fnref-inner-2"))
+        XCTAssertEqual(target.blockIndex, outer)
+        let visible = MarkdownSelectionText.copy(try XCTUnwrap(MarkdownSelectionText.fullSelection(in: document)), from: document)
+        for text in ["OUTER_BEFORE", "INNER_NOTE", "INNER_CONTINUATION", "OUTER_AFTER", "END_BODY"] {
+            XCTAssertEqual(visible.components(separatedBy: text).count, 2, text)
+        }
+    }
+
+    func testFootnoteTabsAndEmptyOrUnclosedDefinitionsKeepLiteralContent() async throws {
+        for ending in ["\n", "\r\n", "\r"] {
+            let source = [
+                "Read[^tab], [^outer], [^inner], [^empty], [^fence].", "",
+                "- [^tab]: TAB_NOTE", "\t  TAB_CONTINUATION", "",
+                "[^outer]: [^inner]: INLINE_NESTED_NOTE", "",
+                "[^empty]:", "",
+                "[^fence]:", "    ```text", "    FENCED_CONTENT", "    ", "    "
+            ].joined(separator: ending) + ending
+            let document = try await MarkdownDocument.parse(source)
+            for name in ["tab", "outer", "inner", "empty", "fence"] {
+                XCTAssertNotNil(document.anchorTarget("fn-\(name)"), name)
+            }
+            let original = source as NSString
+            for (name, text) in [
+                ("tab", "TAB_NOTE"), ("tab", "TAB_CONTINUATION"),
+                ("inner", "INLINE_NESTED_NOTE"), ("fence", "FENCED_CONTENT")
+            ] {
+                let target = try XCTUnwrap(document.anchorTarget("fn-\(name)"))
+                let range = original.range(of: text)
+                XCTAssertEqual(document.sourceIndex.block(containing: range), target.blockIndex)
+                XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), text)
+            }
+            let target = try XCTUnwrap(document.anchorTarget("fn-fence"))
+            guard case .list(_, _, let items) = document.blocks[target.blockIndex].content,
+                  case .code(let code, _, _)? = items.first?.blocks.first else {
+                return XCTFail("Expected the native fenced code block")
+            }
+            XCTAssertEqual(code, "FENCED_CONTENT\n\n\n")
+        }
+    }
+
+    func testInlineLinkSuffixesAndHardBreaksAdvanceOriginalCoordinates() async throws {
+        for ending in ["\n", "\r\n", "\r"] {
+            let source = [
+                "[reference][multi", "line] AFTER_REFERENCE [ordinary](next.md)",
+                "[inline](", "destination.md", "\"title\") AFTER_INLINE",
+                "![picture][image", "label] AFTER_IMAGE",
+                "Hard break\\", "AFTER_BREAK [final](final.md)",
+                "", "[multi line]: guide.md", "[image label]: img.png"
+            ].joined(separator: ending)
+            let document = try await MarkdownDocument.parse(source)
+            let original = source as NSString
+            let nodes = document.blocks.flatMap { block -> [MarkdownInline] in
+                if case let .paragraph(inlines) = block.content { return inlines }
+                return []
+            }
+            for (raw, destination) in [
+                ("[reference][multi" + ending + "line]", "guide.md"),
+                ("[ordinary](next.md)", "next.md"),
+                ("[inline](" + ending + "destination.md" + ending + "\"title\")", "destination.md"),
+                ("[final](final.md)", "final.md")
+            ] {
+                let expected = original.range(of: raw)
+                XCTAssertTrue(nodes.contains { node in
+                    guard case let .link(url, _, range) = node else { return false }
+                    return url == destination && range == expected
+                }, raw)
+            }
+            XCTAssertTrue(nodes.contains { node in
+                guard case let .image(url, _, range) = node else { return false }
+                return url == "img.png" && range == original.range(of: "![picture][image" + ending + "label]")
+            })
+            for text in ["AFTER_REFERENCE", "AFTER_INLINE", "AFTER_IMAGE", "AFTER_BREAK"] {
+                XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: text), from: document), text)
+            }
+        }
+    }
+
+    func testReferenceDefinitionsAndContainerPrefixesKeepPhysicalInlinePositions() async throws {
+        for ending in ["\n", "\r\n", "\r"] {
+            let source = [
+                "[root]: root.md", "  ROOT_VISIBLE [root]", "ROOT_CONTINUATION", "",
+                "> [quote]: quote.md", ">  QUOTE_VISIBLE [quote]", "QUOTE_LAZY", "",
+                "- [item]: item.md", "   ITEM_VISIBLE [item]", "ITEM_LAZY", "",
+                "[section]: section.md", "Heading [section]", "---", "",
+                "Read[^note].", "",
+                "[^note]: [local]: local.md", "    NOTE_VISIBLE [local]"
+            ].joined(separator: ending)
+            let original = source as NSString
+            let document = try await MarkdownDocument.parse(source)
+            for text in ["ROOT_VISIBLE", "ROOT_CONTINUATION", "QUOTE_VISIBLE", "QUOTE_LAZY",
+                         "ITEM_VISIBLE", "ITEM_LAZY", "Heading", "NOTE_VISIBLE"] {
+                let range = original.range(of: text)
+                XCTAssertNotNil(document.sourceIndex.block(containing: range), text)
+                XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), text, text)
+            }
+            let heading = try XCTUnwrap(document.headingOutline.first)
+            XCTAssertEqual(heading.identity.offset, original.range(of: "Heading").location)
+            let note = try XCTUnwrap(document.anchorTarget("fn-note"))
+            XCTAssertEqual(document.sourceIndex.block(containing: original.range(of: "NOTE_VISIBLE")),
+                           note.blockIndex)
+        }
+    }
+
+    func testFootnoteProjectionsShareNativeReferenceExpansionBudget() async throws {
+        let destination = String(repeating: "x", count: 40_000) + ".md"
+        for (first, second) in [("first", "second"), ("second", "first")] {
+            let source = """
+                Body [body][shared] and [^\(first)] [^\(second)].
+
+                [^first]: Note [first][shared] $x$.
+
+                [^second]: Note [second][shared] $y$.
+
+                [shared]: \(destination)
+                """
+            let original = source as NSString
+            // The native minimum 100KB reference expansion budget permits two
+            // 40KB targets in citation order, even with another AST pass.
+            for _ in 0..<4 {
+                let document = try await MarkdownDocument.parse(source)
+                XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "[body][shared]"), from: document), "body")
+                XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "[\(first)][shared]"), from: document), first)
+                XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "[\(second)][shared]"), from: document),
+                               "[\(second)][shared]")
+                XCTAssertNotNil(document.anchorTarget("fn-first"))
+                XCTAssertNotNil(document.anchorTarget("fn-second"))
+            }
+        }
+    }
+
+    func testFootnoteReferencesShareDocumentWideLinkDefinitions() async throws {
+        let source = [
+            "\u{FEFF}---", "name: References", "---", "",
+            "[Body][inside], [Duplicate][dup], note[^note].", "",
+            "[^note]:",
+            "    [inside]: docs/inside.md",
+            "    [dup]: first.md",
+            "",
+            "    Note [**Shared**][shared], [Shortcut], ![alt][pic], [multiline][multi",
+            "    line], [escaped][a\\]b], [Straße], [missing].",
+            "",
+            "[dup]: later.md",
+            "[shared]: <docs/guide with space.md> \"title\"",
+            "[Shortcut]: shortcut.md",
+            "[pic]: img.png",
+            "[multi line]: multi.md",
+            "[a\\]b]: escaped.md",
+            "[STRASSE]: unicode.md"
+        ].joined(separator: "\r\n")
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        let body = try XCTUnwrap(document.blocks.first { $0.anchor == nil })
+        guard case let .paragraph(bodyNodes) = body.content else {
+            return XCTFail("Expected body paragraph")
+        }
+        let definition = try XCTUnwrap(document.blocks.first { $0.anchor == "fn-note" })
+        guard case let .list(_, _, items) = definition.content,
+              let item = items.first else { return XCTFail("Expected note list") }
+        let noteNodes = item.blocks.flatMap { block -> [MarkdownInline] in
+            if case let .paragraph(nodes) = block { return nodes }
+            return []
+        }
+        let expected = [
+            ("[Body][inside]", "docs/inside.md"),
+            ("[Duplicate][dup]", "first.md"),
+            ("[**Shared**][shared]", "docs/guide with space.md"),
+            ("[Shortcut]", "shortcut.md"),
+            ("[multiline][multi\r\n    line]", "multi.md"),
+            ("[escaped][a\\]b]", "escaped.md"),
+            ("[Straße]", "unicode.md")
+        ]
+        let links = (bodyNodes + noteNodes).compactMap { node -> (String, NSRange)? in
+            if case let .link(destination, _, source) = node, let source {
+                return (destination, source)
+            }
+            return nil
+        }
+        for (raw, destination) in expected {
+            let range = original.range(of: raw)
+            XCTAssertTrue(links.contains { $0.0 == destination && $0.1 == range }, raw)
+        }
+        XCTAssertTrue(noteNodes.contains {
+            if case let .image(destination, alt, range) = $0 {
+                return destination == "img.png" && alt == "alt" && range == original.range(of: "![alt][pic]")
+            }
+            return false
+        })
+        for (raw, visible) in [("[Body][inside]", "Body"), ("[**Shared**][shared]", "Shared"),
+                               ("[Shortcut]", "Shortcut"), ("[missing]", "[missing]")] {
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: raw), from: document), visible)
+        }
+    }
+
+    func testFootnoteDefinitionsProjectAllBlocksAndOriginalCoordinates() async throws {
+        let source = [
+            "\u{FEFF}---", "name: 中文 🧪", "---", "",
+            "Read[^rich].", "",
+            "[^rich]: First **bold**.",
+            "",
+            "    Second [label](other.md) and $x_i$.",
+            "",
+            "    - List item",
+            "      - Nested item",
+            "",
+            "    ```swift",
+            "    let value = 42",
+            "    ```",
+            "",
+            "    > Quoted text",
+            "",
+            "    <div>HTML &amp; 中文</div>",
+            "",
+            "TRAILING_BODY"
+        ].joined(separator: "\r\n")
+        let document = try await MarkdownDocument.parse(source)
+        let original = source as NSString
+        let definition = try XCTUnwrap(document.blocks.first { $0.anchor == "fn-rich" })
+        let whole = try XCTUnwrap(definition.sourceRange)
+        XCTAssertEqual(original.substring(with: whole),
+                       String(source[source.range(of: "[^rich]:")!.lowerBound..<source.range(of: "\r\n\r\nTRAILING_BODY")!.lowerBound]))
+        XCTAssertTrue(String(describing: definition.content).contains("strong"))
+        XCTAssertTrue(String(describing: definition.content).contains("list"))
+        XCTAssertTrue(String(describing: definition.content).contains("code"))
+        XCTAssertTrue(String(describing: definition.content).contains("quote"))
+        XCTAssertTrue(String(describing: definition.content).contains("html"))
+        for (raw, visible) in [
+            ("bold", "bold"), ("Second", "Second"), ("label", "label"),
+            ("$x_i$", "x_i"), ("Nested item", "Nested item"),
+            ("let value = 42", "let value = 42"), ("Quoted text", "Quoted text"),
+            ("&amp;", "&"), ("TRAILING_BODY", "TRAILING_BODY")
+        ] {
+            XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: raw), from: document), visible, raw)
+        }
+        let body = document.blocks.filter { $0.anchor != "fn-rich" }
+        XCTAssertFalse(body.contains { String(describing: $0.content).contains("Nested item") },
+                       "Continuation blocks belong only to their definition")
     }
 
     func testFootnotesRespectCodeFencesAndUnresolvedReferences() async throws {
@@ -1858,9 +3018,9 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             Text references[^visible].
             """
         let document = try await MarkdownDocument.parse(source)
-        XCTAssertEqual(document.blocks.filter { $0.anchor?.hasPrefix("bailey-note:") == true }.count, 1)
-        XCTAssertTrue(document.blocks.contains { $0.anchor == "bailey-note:visible" })
-        XCTAssertFalse(document.blocks.contains { $0.anchor == "bailey-note:hidden" })
+        XCTAssertEqual(document.blocks.filter { $0.anchor?.hasPrefix("fn-") == true }.count, 1)
+        XCTAssertTrue(document.blocks.contains { $0.anchor == "fn-visible" })
+        XCTAssertFalse(document.blocks.contains { $0.anchor == "fn-hidden" })
         XCTAssertTrue(String(describing: document.blocks.first?.content).contains("[^missing]"))
     }
 
@@ -1894,7 +3054,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         switch block.content {
         case .rawHTML(let source): source
         case .html(let nodes): String(describing: nodes)
-        case .paragraph(let inline), .heading(_, let inline): String(describing: inline)
+        case .paragraph(let inline), .heading(_, let inline, _): String(describing: inline)
         default: String(describing: block.content)
         }
     }

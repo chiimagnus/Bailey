@@ -309,7 +309,7 @@ final class MarkdownPreviewUITests: XCTestCase {
         let index = try fixture.file("Index.md", text: [
             "# Index", "",
             "[Second repeated heading](Notes.md#duplicate-1)", "",
-            "[Linked footnote](Notes.md#bailey-note:ref)", "",
+            "[Linked footnote](Notes.md#fn-ref)", "",
             "[Invalid fragment](Notes.md#heading-does-not-exist)"
         ].joined(separator: "\n"))
         let app = try WorkspaceUITestSupport.launch(
@@ -357,6 +357,41 @@ final class MarkdownPreviewUITests: XCTestCase {
         XCTAssertGreaterThan(warning.frame.intersection(window.frame).height, 1,
                              "An invalid cross-file fragment must show an immediately visible error")
         XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), targetSource)
+    }
+
+    func testFootnoteReferenceLinkOpensActualCrossFileHeading() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let destinationText = "# Guide\n\n" + (0..<60).map { "Paragraph \($0)." }
+            .joined(separator: "\n\n") + "\n\n## Reached section\n\nUnmodified target."
+        let destination = try fixture.file("Guide 中文.md", text: destinationText)
+        let source = [
+            "# Index", "", "Read the note[^note].", "",
+            "[^note]: Open [the guide][guide", "    label].", "",
+            "[guide label]: <Guide 中文.md#reached-section>"
+        ].joined(separator: "\r\n")
+        let index = try fixture.file("Index.md", text: source)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true
+        )
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(index, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        XCTAssertTrue(window.textViews.firstMatch.waitForExistence(timeout: 15))
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
+        let note = preview.links["1"].firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        note.click()
+        let link = preview.links["the guide"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 10))
+        link.click()
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(destination, in: window).waitForExistence(timeout: 15))
+        let heading = markdownHeading("reached-section", in: preview)
+        XCTAssertTrue(heading.waitForExistence(timeout: 20))
+        XCTAssertGreaterThan(heading.frame.intersection(window.frame).height, 1)
+        XCTAssertEqual(try String(contentsOf: index, encoding: .utf8), source)
+        XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), destinationText)
     }
 
     func testRelativeMarkdownUnicodeFileFragmentOpensItsTargetHeading() throws {
@@ -443,6 +478,58 @@ final class MarkdownPreviewUITests: XCTestCase {
         XCTAssertGreaterThan(missingAtBottom.frame.intersection(window.frame).height, 1,
                              "An invalid anchor must not jump the reader away from the clicked link")
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8).contains("## 章节 中文"), true)
+    }
+
+    func testCustomFragmentRevealsNestedDisclosureAndExactHeading() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let filler = (0..<40).map { "Paragraph \($0) before the target." }
+            .joined(separator: "\n\n")
+        let file = try fixture.file("Nested-Anchors.md", text: """
+            # Navigation
+
+            [Go to custom](#custom-target)
+
+            \(filler)
+
+            <details>
+            <summary>Outer</summary>
+
+            <details>
+            <summary>Inner</summary>
+
+            <a name="custom-target"></a>
+
+            ## Hidden heading
+
+            Target paragraph.
+
+            [Return to top](#navigation)
+
+            </details>
+
+            </details>
+            """)
+        let original = try Data(contentsOf: file)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        XCTAssertTrue(window.textViews.firstMatch.waitForExistence(timeout: 10))
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
+        let link = preview.links["Go to custom"]
+        XCTAssertTrue(link.waitForExistence(timeout: 15))
+        link.click()
+        let heading = markdownHeading("hidden-heading", in: preview)
+        XCTAssertTrue(heading.waitForExistence(timeout: 15), preview.debugDescription)
+        XCTAssertGreaterThan(heading.frame.intersection(preview.frame).height, 1)
+        let back = preview.links["Return to top"]
+        XCTAssertTrue(back.waitForExistence(timeout: 10))
+        back.click()
+        XCTAssertTrue(markdownHeading("navigation", in: preview).waitForExistence(timeout: 10))
+        XCTAssertEqual(try Data(contentsOf: file), original)
     }
 
     func testHeadingLinkScrollsToAnchorAndProvidesCopyablePointerTarget() throws {
@@ -731,9 +818,9 @@ final class MarkdownPreviewUITests: XCTestCase {
         let repository = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let fixture = try WorkspaceUITestFixture(in: self)
-        let paths = ["SECURITY.md", "AGENTS.md", "docs/testing.md", "docs/features/ssh.md",
-                     "docs/features/editor.md", "docs/features/git.md", "docs/features/tunnels.md",
-                     "docs/signing.md"]
+        let paths = ["SECURITY.md", "AGENTS.md", "docs/testing-environment.md", "docs/features/ssh.md",
+                     "docs/features/file-viewer.md", "docs/features/file-saving.md",
+                     "docs/features/git.md", "docs/features/tunnels.md", "docs/signing.md"]
         var files: [String: URL] = [:]
         for path in paths {
             let original = try String(contentsOf: repository.appending(path: path), encoding: .utf8)
@@ -754,21 +841,27 @@ final class MarkdownPreviewUITests: XCTestCase {
         XCTAssertTrue(sourceTab.exists)
 
         for _ in 0..<2 {
-            for (title, path) in [("编辑器", "docs/features/editor.md"),
+            for (title, path) in [("文件访问", "docs/features/file-viewer.md"),
+                                  ("文件保存", "docs/features/file-saving.md"),
                                   ("SSH", "docs/features/ssh.md"),
                                   ("AGENTS.md", "AGENTS.md"),
-                                  ("docs/testing.md", "docs/testing.md"),
+                                  ("docs/testing.md", "docs/testing-environment.md"),
                                   ("Git", "docs/features/git.md"),
                                   ("隧道", "docs/features/tunnels.md"),
                                   ("签名", "docs/signing.md")] {
                 let link = preview.links[title]
-                XCTAssertTrue(link.waitForExistence(timeout: 10), "Missing \(title): \(preview.debugDescription)")
+                for _ in 0..<8 {
+                    if link.exists, link.frame.intersection(preview.frame).height > 12 { break }
+                    preview.swipeUp()
+                }
+                XCTAssertTrue(link.exists && link.frame.intersection(preview.frame).height > 12,
+                              "Missing visible \(title): \(preview.debugDescription)")
                 link.click()
                 let destination = try XCTUnwrap(files[path])
                 let destinationTab = WorkspaceUITestSupport.fileTab(destination, in: window)
                 XCTAssertTrue(destinationTab.waitForExistence(timeout: 10),
                               "SECURITY.md link \(title) must open \(path)")
-                if path == "docs/testing.md" {
+                if path == "docs/testing-environment.md" {
                     // This source link includes #隔离环境. An anchored file link opens
                     // the authorized Markdown preview at its requested heading.
                     XCTAssertTrue(preview.waitForExistence(timeout: 15))
@@ -794,6 +887,11 @@ final class MarkdownPreviewUITests: XCTestCase {
                 sourceTab.click()
                 XCTAssertTrue(preview.waitForExistence(timeout: 10),
                               "Re-selecting SECURITY.md must restore its own preview")
+                for _ in 0..<8 {
+                    let heading = preview.staticTexts["安全"]
+                    if heading.exists, heading.frame.intersection(preview.frame).height > 12 { break }
+                    preview.swipeDown()
+                }
             }
         }
     }
@@ -905,6 +1003,49 @@ final class MarkdownPreviewUITests: XCTestCase {
         let copied = NSPasteboard.general.string(forType: .string) ?? ""
         XCTAssertTrue(copied.contains("paragraph has original text.") && copied.contains("OMEGA paragraph"),
                       "The native preview must support one selection across blocks; actual copied: \(copied)")
+    }
+
+    func testDragFromTrailingBodyIntoEarlierFootnoteUsesReadingOrder() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let source = """
+            # Reading order
+
+            Reference[^note].
+
+            [^note]: NOTE_ALPHA NOTE_OMEGA.
+
+            ## UNSELECTED_INTERVENING_BODY
+
+            TAIL_ALPHA TAIL_OMEGA.
+            """
+        let file = try fixture.file("ReadingOrder.md", text: source)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        XCTAssertTrue(window.textViews.firstMatch.waitForExistence(timeout: 10))
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
+        let tail = preview.staticTexts.containing(NSPredicate(format: "value CONTAINS %@", "TAIL_ALPHA")).firstMatch
+        let note = preview.staticTexts.containing(NSPredicate(format: "value CONTAINS %@", "NOTE_ALPHA")).firstMatch
+        XCTAssertTrue(tail.waitForExistence(timeout: 10), preview.debugDescription)
+        XCTAssertTrue(note.waitForExistence(timeout: 10), preview.debugDescription)
+        XCTAssertGreaterThan(note.frame.minY, tail.frame.minY)
+        XCTAssertTrue(preview.frame.intersects(note.frame))
+        let origin = tail.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+        let target = note.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
+        NSPasteboard.general.clearContents()
+        XCTAssertTrue(NSPasteboard.general.setString("Unchanged selection", forType: .string))
+        origin.click(forDuration: 0.1, thenDragTo: target)
+        app.typeKey("c", modifierFlags: .command)
+        let copied = NSPasteboard.general.string(forType: .string) ?? ""
+        XCTAssertTrue(copied.contains("TAIL_OMEGA."), copied)
+        XCTAssertTrue(copied.contains("NOTE_ALPHA"), copied)
+        XCTAssertFalse(copied.contains("UNSELECTED_INTERVENING_BODY"), copied)
+        XCTAssertLessThan(try XCTUnwrap(copied.range(of: "TAIL_OMEGA.")).lowerBound,
+                          try XCTUnwrap(copied.range(of: "NOTE_ALPHA")).lowerBound)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), source)
     }
 
     func testSecurityMarkdownSelectionCopiesOriginalText() throws {
@@ -1130,7 +1271,13 @@ final class MarkdownPreviewUITests: XCTestCase {
 
     func testSVGUsesIntrinsicPointSizeWithoutLosingRetinaPixels() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
-        let document = try fixture.file("Retina.md", text: "# Retina\n\n![Red SVG](red.svg)\n")
+        let document = try fixture.file("Retina.md", text: """
+            # Retina
+
+            ![Red SVG](red.svg)
+
+            Before <svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><title>Inline *literal*</title><rect width="40" height="20" fill="#ff0000"/></svg> after.
+            """)
         _ = try fixture.file("red.svg", text: """
             <svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
               <rect width="40" height="20" fill="#ff0000"/>
@@ -1146,15 +1293,16 @@ final class MarkdownPreviewUITests: XCTestCase {
         XCTAssertTrue(app.windows.firstMatch.textViews.firstMatch.waitForExistence(timeout: 10))
         app.typeKey("v", modifierFlags: [.command, .shift])
         let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
-        let picture = preview.buttons["Red SVG"]
-        XCTAssertTrue(picture.waitForExistence(timeout: 10), preview.debugDescription)
-        let tiff = try XCTUnwrap(picture.screenshot().image.tiffRepresentation)
-        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: tiff))
-        XCTAssertEqual(picture.frame.width, 40, accuracy: 2,
-                       "Retina SVG rasterization must not double the declared CSS display width")
-        XCTAssertEqual(CGFloat(bitmap.pixelsWide) / picture.frame.width,
-                       try XCTUnwrap(NSScreen.main).backingScaleFactor, accuracy: 0.2,
-                       "The SVG must render at the actual display backing scale without blurring")
+        for title in ["Red SVG", "Inline *literal*"] {
+            let picture = preview.buttons[title]
+            XCTAssertTrue(picture.waitForExistence(timeout: 10), preview.debugDescription)
+            let tiff = try XCTUnwrap(picture.screenshot().image.tiffRepresentation)
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: tiff))
+            XCTAssertEqual(picture.frame.width, 40, accuracy: 2,
+                           "Retina SVG rasterization must not double the declared display width")
+            XCTAssertEqual(CGFloat(bitmap.pixelsWide) / picture.frame.width,
+                           try XCTUnwrap(NSScreen.main).backingScaleFactor, accuracy: 0.2)
+        }
     }
 
     func testAnimatedGIFChangesVisibleFramesAndSourceBytesStayUntouched() throws {
@@ -1945,6 +2093,7 @@ final class MarkdownPreviewUITests: XCTestCase {
             ```mermaid
             flowchart TD
               A[Start] --> B[Finish]
+              click A "https://example.invalid"
             ```
             """
         let file = try fixture.file("Inspect.md", text: source)
@@ -2175,11 +2324,59 @@ final class MarkdownPreviewUITests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), source)
     }
 
+    func testUnicodeFootnoteReferencesInsideDefinitionsNavigateBothWays() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let source = "# Notes\n\nBODY_REFERENCE[^父注].\n\n"
+            + (0..<40).map { "Body paragraph \($0)." }.joined(separator: "\n\n")
+            + "\n\n[^父注]: FIRST_NESTED_REFERENCE[^STRASSE].\n\n"
+            + (0..<30).map { "    Note paragraph \($0)." }.joined(separator: "\n\n")
+            + "\n\n    SECOND_NESTED_REFERENCE[^Straße].\n\n"
+            + (0..<30).map { "    Later note paragraph \($0)." }.joined(separator: "\n\n")
+            + "\n\n    [^Straße]: CHILD_DEFINITION."
+        let file = try fixture.file("NestedNotes.md", text: source)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true
+        )
+        let row = WorkspaceUITestSupport.fileRow(file, in: app.windows.firstMatch)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        app.activate()
+        row.doubleClick()
+        XCTAssertTrue(app.windows.firstMatch.textViews.firstMatch.waitForExistence(timeout: 10))
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
+        func visible(_ text: String) {
+            let element = preview.staticTexts.matching(
+                NSPredicate(format: "value CONTAINS %@", text)
+            ).firstMatch
+            XCTAssertTrue(element.waitForExistence(timeout: 10), text)
+            let predicate = NSPredicate { _, _ in
+                element.exists && element.frame.intersection(preview.frame).height > 1
+            }
+            let expectation = XCTNSPredicateExpectation(predicate: predicate, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 5), .completed, text)
+        }
+        let parent = preview.links["1"].firstMatch
+        XCTAssertTrue(parent.waitForExistence(timeout: 10))
+        parent.click()
+        visible("FIRST_NESTED_REFERENCE")
+        let child = preview.links["2"].firstMatch
+        XCTAssertTrue(child.waitForExistence(timeout: 10))
+        child.click()
+        visible("CHILD_DEFINITION")
+        let back = preview.links["↩2"].firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 10))
+        back.click()
+        visible("SECOND_NESTED_REFERENCE")
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), source)
+    }
+
     func testFootnoteReturnNavigatesBackToOriginalReference() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let source = "# Footnotes\n\nRETURN_TARGET_TEXT[^note] at the beginning.\n\n"
             + (0..<50).map { "A long intervening paragraph \($0) with 中文 content." }
                 .joined(separator: "\n\n")
+            + "\n\nSECOND_RETURN_TARGET[^note] near the end.\n\n"
+            + (0..<30).map { "Another paragraph \($0)." }.joined(separator: "\n\n")
             + "\n\n[^note]: Definition at the end."
         let file = try fixture.file("Return.md", text: source)
         let app = try WorkspaceUITestSupport.launch(
@@ -2211,6 +2408,15 @@ final class MarkdownPreviewUITests: XCTestCase {
         XCTAssertTrue(reference.waitForExistence(timeout: 10))
         XCTAssertGreaterThan(reference.frame.intersection(preview.frame).height, 1,
                              "Return link must actually restore the original reference's viewport")
+        preview.links["1"].firstMatch.click()
+        let secondBack = preview.links["↩2"].firstMatch
+        XCTAssertTrue(secondBack.waitForExistence(timeout: 10), preview.debugDescription)
+        secondBack.click()
+        let second = preview.staticTexts.matching(
+            NSPredicate(format: "value CONTAINS %@", "SECOND_RETURN_TARGET")
+        ).firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 10))
+        XCTAssertGreaterThan(second.frame.intersection(preview.frame).height, 1)
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), source)
     }
 

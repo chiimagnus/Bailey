@@ -69,24 +69,57 @@ nonisolated struct PreviewResource: Sendable {
         return try await readScoped(candidate, directory: directory, maxBytes: maxBytes)
     }
 
-    func read(path absolutePath: String, maxBytes: Int) async throws -> Data {
+    func read(path absolutePath: String, maxBytes: Int, prefixOnly: Bool = false) async throws -> Data {
         let directory = try authorizedDirectory()
         guard absolutePath.hasPrefix("/"), !absolutePath.contains("\\"), !absolutePath.utf8.contains(0) else {
             throw CocoaError(.fileReadNoPermission)
         }
-        return try await readScoped(absolutePath, directory: directory, maxBytes: maxBytes)
+        return try await readScoped(absolutePath, directory: directory, maxBytes: maxBytes, prefixOnly: prefixOnly)
     }
 
     // Preserve symlink/.. until the backend resolves the actual file.
-    private func readScoped(_ candidate: String, directory: String, maxBytes: Int) async throws -> Data {
+    private func readScoped(_ candidate: String, directory: String, maxBytes: Int, prefixOnly: Bool = false) async throws -> Data {
         if let local = backend as? LocalWorkspaceBackend {
-            return try await local.read(path: candidate, maxBytes: maxBytes, confinedTo: directory)
+            return try await local.read(path: candidate, maxBytes: maxBytes, confinedTo: directory, prefixOnly: prefixOnly)
         }
-        return try await remoteResource(candidate, directory: directory, maxBytes: maxBytes)
+        return try await remoteResource(candidate, directory: directory, maxBytes: maxBytes, prefixOnly: prefixOnly)
     }
 
     func resolvedFile(_ url: URL) async throws -> String {
         let (candidate, directory) = try await markdownPath(for: url)
+        return try await confinedFile(candidate, directory: directory)
+    }
+
+    func resolvedNavigation(_ action: MarkdownNavigation) async throws -> (path: String, location: MarkdownFileLocation?) {
+        let candidate: String
+        let directory: String
+        switch action {
+        case .sourcePath(let path):
+            directory = try authorizedDirectory()
+            guard !path.isEmpty, !path.hasPrefix("~"), !path.hasPrefix("//"),
+                  !path.contains("\\"), !path.utf8.contains(0) else { throw CocoaError(.fileReadNoPermission) }
+            candidate = path.hasPrefix("/") ? path : (self.path as NSString).deletingLastPathComponent + "/" + path
+        case .sourceURL(let url) where url.isFileURL:
+            directory = try authorizedDirectory()
+            guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  components.host == nil || components.host == "" || components.host == "localhost",
+                  components.query == nil, components.path.hasPrefix("/"),
+                  !components.path.contains("\\"), !components.path.utf8.contains(0) else {
+                throw CocoaError(.fileReadNoPermission)
+            }
+            candidate = components.path
+        case .reader(let url), .sourceURL(let url):
+            (candidate, directory) = try await markdownPath(for: url)
+        }
+        do {
+            return (try await confinedFile(candidate, directory: directory), nil)
+        } catch WorkspaceError.notFound {
+            guard let (path, location) = MarkdownFileLocation.split(candidate) else { throw WorkspaceError.notFound }
+            return (try await confinedFile(path, directory: directory), location)
+        }
+    }
+
+    private func confinedFile(_ candidate: String, directory: String) async throws -> String {
         if let local = backend as? LocalWorkspaceBackend {
             return try await local.confinedFilePath(candidate, in: directory)
         }
@@ -98,34 +131,41 @@ nonisolated struct PreviewResource: Sendable {
         return resolved
     }
 
-    private func remoteResource(_ candidate: String, directory: String, maxBytes: Int?) async throws -> Data {
+    private func remoteResource(_ candidate: String, directory: String, maxBytes: Int?, prefixOnly: Bool = false) async throws -> Data {
         if let maxBytes, maxBytes < 0 || maxBytes == .max { throw WorkspaceError.tooLarge }
-        let count = maxBytes.map { String($0 + 1) } ?? ""
+        let limit = maxBytes.map { $0 + (prefixOnly ? 0 : 1) }
+        let count = limit.map(String.init) ?? ""
         let result = try await backend.runLimited(
             argv: ["sh", "-c", """
                 root=$(realpath -- "$1" && printf '.') || exit 1
                 root=${root%?}; root=${root%?}
                 candidate=$(realpath -- "$2" && printf '.') || exit 1
                 candidate=${candidate%?}; candidate=${candidate%?}
-                [ -n "$root" ] && [ -d "$root" ] && [ -f "$candidate" ] || exit 1
+                [ -n "$root" ] && [ -d "$root" ] || exit 1
                 case "$candidate" in "${root%/}/"*) ;; *) exit 1;; esac
+                if [ ! -e "$candidate" ]; then
+                    [ ! -L "$2" ] && [ -d "${candidate%/*}" ] && [ -x "${candidate%/*}" ] && exit 2
+                    exit 1
+                fi
+                [ -f "$candidate" ] || exit 1
+                exec 3< "$candidate" || exit 1
+                descriptor=/proc/$$/fd/3
+                [ -f "$descriptor" ] || exit 1
+                opened=$(realpath -- "$descriptor" && printf '.') || exit 1
+                opened=${opened%?}; opened=${opened%?}
+                case "$opened" in "${root%/}/"*) ;; *) exit 1;; esac
+                [ "$descriptor" -ef "$opened" ] || exit 1
                 if [ -n "$3" ]; then
-                    exec 3< "$candidate" || exit 1
-                    descriptor=/proc/$$/fd/3
-                    [ -f "$descriptor" ] || exit 1
-                    opened=$(realpath -- "$descriptor" && printf '.') || exit 1
-                    opened=${opened%?}; opened=${opened%?}
-                    case "$opened" in "${root%/}/"*) ;; *) exit 1;; esac
-                    [ "$descriptor" -ef "$opened" ] || exit 1
                     head -c "$3" <&3
                 else
-                    relative=${candidate#"${root%/}/"}
+                    relative=${opened#"${root%/}/"}
                     printf '%s/%s' "${1%/}" "$relative"
                 fi
                 """, "bailey-preview", directory, candidate, count],
-            cwd: nil, env: nil, stdin: nil, timeout: 25, stdoutLimit: maxBytes.map { $0 + 1 } ?? 16_384,
+            cwd: nil, env: nil, stdin: nil, timeout: 25, stdoutLimit: max(1, limit ?? 16_384),
             stderrLimit: 16_384
         )
+        if result.status == 2 { throw WorkspaceError.notFound }
         guard result.status == 0 else { throw CocoaError(.fileReadNoPermission) }
         if let maxBytes, result.stdout.count > maxBytes { throw WorkspaceError.tooLarge }
         return result.stdout

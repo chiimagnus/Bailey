@@ -158,7 +158,7 @@ final class Project: nonisolated Identifiable {
 
     func setFilePreviewMode(_ mode: FilePreviewMode, for tab: PaneTab) {
         guard tabs.contains(where: { $0 === tab }), case .file(let file) = tab.content,
-              file.canPreviewFile, file.setFilePreview(mode == .preview) else { return }
+              file.setFilePreview(mode == .preview) else { return }
         dock.setFilePreview(of: tab.id, visible: mode == .sideBySide)
     }
 
@@ -329,39 +329,90 @@ final class Project: nonisolated Identifiable {
         openFile(path, backend: LocalWorkspaceBackend.shared, workspace: nil, inGroup: groupID)
     }
 
-    func openMarkdownLink(_ url: URL, from file: FileTab, isCurrent: () -> Bool) async -> Bool {
-        guard isCurrent(), file.canPreviewMarkdown, tabs.contains(where: { $0.content.id == file.id }) else {
-            return false
-        }
-        if let scheme = url.scheme?.lowercased() {
-            guard scheme == "http" || scheme == "https", url.host != nil else { return false }
-            newBrowserTab(initialURL: url.absoluteString, initialFocus: .webContent)
-            return true
-        }
-        guard file.workspaceIdentity == nil || file.workspaceIdentity == workspaceIdentity else { return false }
+    func openMarkdownLink(_ action: MarkdownNavigation, from file: FileTab, origin: DockItem, in sourceGroup: UUID,
+                          isCurrent: @escaping () -> Bool) async -> Bool {
+        guard file.canPreviewMarkdown, let tabID = origin.contentTabID,
+              let sourceTab = tabs.first(where: { $0.id == tabID }),
+              case .file(let ownedFile) = sourceTab.content, ownedFile === file,
+              file.workspaceIdentity == nil || file.workspaceIdentity == workspaceIdentity else { return false }
         let directory = customDirectory
-        // A Finder file in an SSH project remains on the Mac even when the
-        // project directory has the same spelling on two different machines.
-        let resourceDirectory = file.workspaceIdentity == workspaceIdentity ? directory : nil
-        let resource = file.previewResource(in: resourceDirectory)
-        let target = file.textPreviewRequestID
         let sourceWorkspace = file.workspaceIdentity
-        do {
-            let resolved = try await resource.resolvedFile(url)
-            guard !Task.isCancelled, isCurrent(), file.textPreviewRequestID == target,
-                  directory == customDirectory, file.workspaceIdentity == sourceWorkspace,
-                  (sourceWorkspace == nil || sourceWorkspace == workspaceIdentity),
-                  tabs.contains(where: { $0.content.id == file.id }) else { return false }
-            openFile(resolved, backend: resource.backend, workspace: sourceWorkspace,
-                     inGroup: dock.activeGroupID)
-            if let fragment = URLComponents(url: url, resolvingAgainstBaseURL: false)?.fragment,
-               !fragment.isEmpty, MarkdownDocument.supports(resolved),
-               let tab = findFileTab(path: resolved, workspace: sourceWorkspace),
-               case let .file(destination) = tab.content {
-                destination.pendingMarkdownFragment = fragment
-                destination.setFilePreview(true)
+        let request = file.textPreviewRequestID
+        let mode = filePreviewMode(for: sourceTab)
+        let connection = sourceWorkspace == nil ? 0 : panelContext.connectionRevision
+
+        func originIsCurrent() -> Bool {
+            !Task.isCancelled && isCurrent() && file.textPreviewRequestID == request
+                && file.workspaceIdentity == sourceWorkspace && customDirectory == directory
+                && (sourceWorkspace == nil || (sourceWorkspace == workspaceIdentity
+                    && panelContext.connectionRevision == connection))
+                && tabs.contains(where: { $0 === sourceTab })
+                && dock.activeGroupID == sourceGroup && dock.root.group(id: sourceGroup)?.selected == origin
+                && filePreviewMode(for: sourceTab) == mode
+        }
+        guard originIsCurrent() else { return false }
+        let url = action.url
+        if let url, let scheme = url.scheme?.lowercased() {
+            switch scheme {
+            case "http", "https":
+                guard url.host != nil else { return false }
+                newBrowserTab(initialURL: url.absoluteString, initialFocus: .webContent)
+                return true
+            case "mailto": return NSWorkspace.shared.open(url)
+            case "file" where action.fromSource: break
+            default: return false
             }
-            return true
+        }
+        let fragment = url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.fragment }
+        // A same-document source fragment has no filesystem dependency.
+        if action.fromSource, let url, url.scheme == nil,
+           URLComponents(url: url, resolvingAgainstBaseURL: false)?.path.isEmpty == true,
+           let fragment, !fragment.isEmpty {
+            guard let snapshot = file.currentMarkdownSnapshot,
+                  let offset = snapshot.document.sourceOffset(forFragment: fragment) else { return false }
+            return file.locateMarkdownSource(offset)
+        }
+        // A Finder file in an SSH project stays on the Mac, even for paths
+        // spelled identically on both machines.
+        let resource = file.previewResource(in: sourceWorkspace == workspaceIdentity ? directory : nil)
+        do {
+            let resolved = try await resource.resolvedNavigation(action)
+            guard originIsCurrent() else { return false }
+            openFile(resolved.path, backend: resource.backend, workspace: sourceWorkspace,
+                     inGroup: sourceGroup, openingReadDirectory: resource.directory)
+            guard let tab = findFileTab(path: resolved.path, workspace: sourceWorkspace),
+                  case .file(let destination) = tab.content else { return false }
+            if let fragment, !fragment.isEmpty, MarkdownDocument.supports(resolved.path),
+               !action.fromSource, resolved.location == nil {
+                destination.pendingMarkdownFragment = fragment
+                if filePreviewMode(for: tab) == .sideBySide {
+                    dock.select(.filePreview(tab.id))
+                } else {
+                    setFilePreviewMode(.preview, for: tab)
+                }
+                return true
+            }
+            guard resolved.location != nil || (fragment?.isEmpty == false && MarkdownDocument.supports(resolved.path))
+            else { return true }
+            if filePreviewMode(for: tab) == .preview { setFilePreviewMode(.source, for: tab) }
+            dock.select(.tab(tab.id))
+            // The intended new target may live in another existing group.
+            // Verify the new actual selected surface, not the old active group.
+            let destinationGroup = dock.activeGroupID
+            let destinationID = tab.id
+            return await destination.resolveMarkdownLocation(resolved.location, fragment: fragment) { [weak self, weak file, weak destination] in
+                guard let self, let file, let destination else { return false }
+                return isCurrent() && file.textPreviewRequestID == request
+                    && file.workspaceIdentity == sourceWorkspace && self.customDirectory == directory
+                    && (sourceWorkspace == nil || (sourceWorkspace == self.workspaceIdentity
+                        && self.panelContext.connectionRevision == connection))
+                    && self.tabs.contains(where: { $0.id == tabID })
+                    && self.tabs.contains(where: { $0.id == destinationID }) && destination.path == resolved.path
+                    && destination.workspaceIdentity == sourceWorkspace
+                    && self.dock.activeGroupID == destinationGroup
+                    && self.dock.activeGroup?.selected == .tab(destinationID)
+                    && !destination.showsFilePreview
+            }
         } catch {
             return false
         }
@@ -370,7 +421,7 @@ final class Project: nonisolated Identifiable {
     private func openFile(
         _ path: String, backend: WorkspaceBackend, workspace: String?,
         editorState: EditorState? = nil, inGroup groupID: UUID? = nil,
-        activating: Bool = true
+        activating: Bool = true, openingReadDirectory: String? = nil
     ) {
         if let tab = findFileTab(path: path, workspace: workspace) {
             if activating, selectedTabID == tab.id, let workspace {
@@ -380,7 +431,7 @@ final class Project: nonisolated Identifiable {
             return
         }
         let file = FileTab(
-            path: path, backend: backend, workspaceIdentity: workspace
+            path: path, backend: backend, workspaceIdentity: workspace, openingReadDirectory: openingReadDirectory
         )
         if let editorState {
             file.editorState = editorState

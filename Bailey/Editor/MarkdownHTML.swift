@@ -49,7 +49,8 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
     case details([Self], [Self], open: Bool, identity: DetailIdentity)
     case format([Self], MarkdownInline.Format)
     case link(URL, [Self], source: NSRange? = nil)
-    case heading(Int, [Self])
+    case heading(Int, [Self], source: NSRange? = nil)
+    case anchor(String, source: NSRange)
     case list(ordered: Bool, start: Int, items: [[Self]])
     case horizontalRule
 
@@ -98,7 +99,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
     static func isInline(_ nodes: [Self]) -> Bool {
         nodes.allSatisfy {
             switch $0 {
-            case .text, .lineBreak, .inline, .image, .svg: return true
+            case .text, .lineBreak, .inline, .image, .svg, .anchor: return true
             case .format(let children, _), .link(_, let children, _): return isInline(children)
             default: return false
             }
@@ -116,13 +117,13 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             case .text(let text, let source): result.append(.text(text, source: source))
             case .lineBreak: result.append(.lineBreak)
             case .inline(let children): result.append(contentsOf: children)
-            case .image, .svg: result.append(.html([node]))
+            case .image, .svg, .anchor: result.append(.html([node]))
             case .format(let children, let style):
                 guard let inline = nativeInline(children) else { return nil }
                 result.append(style.wrap(inline))
             case .link(let url, let children, let source):
                 guard let inline = nativeInline(children) else { return nil }
-                result.append(.link(url.relativeString, inline, source: source))
+                result.append(.link(url.relativeString, inline.flatMap(\.unlinked), source: source))
             default: return nil
             }
         }
@@ -130,7 +131,8 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
     }
 
     static func parseInline(_ source: String, opaque: [Int: [MarkdownInline]],
-                            tagRanges: [Int: NSRange]) -> [MarkdownInline]? {
+                            tagRanges: [Int: NSRange],
+                            mapLiteralElement: @escaping (Range<Int>) -> (String, NSRange)?) -> [MarkdownInline]? {
         guard let projection = parse(source, mapText: { text, bytes in
             guard !text.isEmpty else { return [] }
             guard let bytes, bytes.count == text.utf8.count,
@@ -141,7 +143,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
                 inline.append(contentsOf: values)
             }
             return [.inline(inline)]
-        }, mapElement: { tagRanges[$0.lowerBound] }) else { return nil }
+        }, mapElement: { tagRanges[$0.lowerBound] }, mapLiteralElement: mapLiteralElement) else { return nil }
         return nativeInline(projection.nodes) ?? [.html(projection.nodes)]
     }
 
@@ -185,7 +187,7 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
         var lastProbe = 0
         func resolvedCount(_ prefix: String, ends: ArraySlice<Int>) -> Int? {
             guard let firstEnd = ends.first,
-                  let document = try? Parser.htmlParser().settings(.preserveCase).parseInput(prefix, ""),
+                  let document = try? Parser.htmlParser().parseInput(prefix, ""),
                   let body = document.body(), let ranges = try? containerRanges(in: body) else { return nil }
             var limit = firstEnd
             var count = 1
@@ -223,19 +225,20 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
 
     static func parse(_ source: String, mapText: ((String, Range<Int>?) throws -> [Self])? = nil,
                       mapElement: ((Range<Int>) -> NSRange?)? = nil,
+                      mapLiteralElement: ((Range<Int>) -> (String, NSRange)?)? = nil,
                       opaqueBlocks: [Int: [Self]] = [:]) -> Projection? {
         guard source.utf8.count <= byteLimit else { return nil }
         do {
-            let parser = Parser.htmlParser().settings(.preserveCase)
+            let parser = Parser.htmlParser()
             let document = try parser.parseInput(source, "")
-            _ = document.outputSettings().prettyPrint(pretty: false)
             guard let body = document.body() else { return nil }
             let hasOpenContainers = try blockContainers.contains { tag in
                 source.range(of: "<" + tag, options: .caseInsensitive) != nil
             } && containerRanges(in: body).contains { $0.end == nil }
             var remaining = opaqueBlocks
             let nodes = try body.getChildNodes().flatMap {
-                try render($0, depth: 0, mapText: mapText, mapElement: mapElement, opaqueBlocks: &remaining)
+                try render($0, depth: 0, original: source.utf8, mapText: mapText, mapElement: mapElement,
+                           mapLiteralElement: mapLiteralElement, opaqueBlocks: &remaining)
             }
             // A repaired DOM must not swallow an original Markdown child.
             guard remaining.isEmpty else { return nil }
@@ -245,8 +248,10 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
         }
     }
 
-    private static func render(_ node: SwiftSoup.Node, depth: Int, mapText: TextProjection?,
+    private static func render(_ node: SwiftSoup.Node, depth: Int, original: String.UTF8View,
+                               mapText: TextProjection?,
                                mapElement: ((Range<Int>) -> NSRange?)?,
+                               mapLiteralElement: ((Range<Int>) -> (String, NSRange)?)?,
                                opaqueBlocks: inout [Int: [Self]]) throws -> [Self] {
         if let text = node as? TextNode {
             if let mapText {
@@ -264,7 +269,8 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
         }
         guard depth < 32 else { throw WorkspaceError.tooLarge }
         func children(of container: Element) throws -> [Self] {
-            try container.getChildNodes().flatMap { try render($0, depth: depth + 1, mapText: mapText, mapElement: mapElement, opaqueBlocks: &opaqueBlocks) }
+            try container.getChildNodes().flatMap { try render($0, depth: depth + 1, original: original, mapText: mapText, mapElement: mapElement,
+                           mapLiteralElement: mapLiteralElement, opaqueBlocks: &opaqueBlocks) }
         }
         let tag = element.tagNameNormal()
         let source = elementBytes.flatMap { mapElement?($0) }
@@ -312,9 +318,23 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
                 source: image.originalSourceBytes().flatMap { mapElement?($0) }
             ))]
         case "svg":
-            let title = element.children().first { $0.tagNameNormal() == "title" }
-            let alt = try title?.text() ?? String(localized: "SVG image")
-            return [.svg(try element.outerHtml(), alt: alt, source: source)]
+            // SVG is a literal XML island. The inline HTML projection's
+            // opaque Markdown markers are not its text, title or geometry.
+            guard let range = element.originalSourceBytes(requireComplete: true),
+                  range.upperBound <= original.count else { throw ProjectionError.unsupportedMarkup }
+            let xml: String
+            let sourceRange: NSRange?
+            if let mapLiteralElement {
+                guard let literal = mapLiteralElement(range) else { throw ProjectionError.unsupportedMarkup }
+                (xml, sourceRange) = literal
+            } else {
+                let start = original.index(original.startIndex, offsetBy: range.lowerBound)
+                let end = original.index(start, offsetBy: range.count)
+                xml = String(decoding: original[start..<end], as: UTF8.self)
+                sourceRange = mapElement?(range)
+            }
+            let alt = (try? SVGArtwork.title(Data(xml.utf8))) ?? String(localized: "SVG image")
+            return [.svg(xml, alt: alt, source: sourceRange)]
         case "table":
             let caption = try element.children().first { $0.tagNameNormal() == "caption" }
                 .map { try children(of: $0) } ?? []
@@ -377,19 +397,28 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             let summary = element.children().first { $0.tagNameNormal() == "summary" }
             let label = try summary.map { try children(of: $0) } ?? [.text(String(localized: "Details"))]
             let children = try element.getChildNodes().filter { $0 !== summary }
-                .flatMap { try render($0, depth: depth + 1, mapText: mapText, mapElement: mapElement, opaqueBlocks: &opaqueBlocks) }
+                .flatMap { try render($0, depth: depth + 1, original: original, mapText: mapText, mapElement: mapElement,
+                           mapLiteralElement: mapLiteralElement, opaqueBlocks: &opaqueBlocks) }
             let opening = element.originalOpeningTagBytes().flatMap { mapElement?($0) }
             return [.details(label, children, open: element.hasAttr("open"),
                              identity: opening.map(DetailIdentity.source) ?? .transient(UUID()))]
         case "a":
             let children = try children(of: element)
+            let opening = element.originalOpeningTagBytes().flatMap { mapElement?($0) }
+            let anchors = try ["id", "name"].compactMap { attribute -> Self? in
+                let name = try element.attr(attribute)
+                guard !name.isEmpty, let opening else { return nil }
+                return .anchor(name, source: opening)
+            }
             guard let url = try reference(element.attr("href")),
-                  url.scheme == nil || (["http", "https"].contains(url.scheme?.lowercased() ?? "")
-                                        && url.host != nil) else { return children }
-            return [.link(url, children, source: source)]
+                  MarkdownInline.isNavigable(url) else { return anchors + children }
+            return anchors + [.link(url, children, source: source)]
         case "h1", "h2", "h3", "h4", "h5", "h6":
             let children = try children(of: element)
-            return [.heading(Int(String(tag.suffix(1))) ?? 6, children)]
+            let opening = element.originalOpeningTagBytes().flatMap { mapElement?($0) }
+            let id = try element.attr("id")
+            let anchors: [Self] = !id.isEmpty ? opening.map { [.anchor(id, source: $0)] } ?? [] : []
+            return anchors + [.heading(Int(String(tag.suffix(1))) ?? 6, children, source: opening)]
         case "ul", "ol":
             let items = try element.children().filter { $0.tagNameNormal() == "li" }.map { child in
                 try children(of: child)
@@ -446,27 +475,20 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
         }
     }
 
-    /// Normalize only HTML text, preserving opaque Markdown AST children and preformatted blocks.
-    /// A pending space is emitted only between actual inline content, not at block edges.
+    /// Collapse HTML whitespace at its original semantic node. A second,
+    /// reverse pass trims block ends without moving spaces across format/link boundaries.
     private static func normalizeWhitespace(_ nodes: [Self]) -> [Self] {
         var hasContent = false
-        var pending: Self?
+        var spaceEmitted = false
         func reset() {
             hasContent = false
-            pending = nil
-        }
-        func flush(into result: inout [Self]) {
-            if let space = pending {
-                result.append(space)
-                pending = nil
-            }
+            spaceEmitted = false
         }
         func isWhitespace(_ unit: UInt16) -> Bool {
             unit == 0x20 || unit == 0x09 || unit == 0x0A || unit == 0x0C || unit == 0x0D
         }
-        func textNodes(_ text: String, source: NSRange?) -> [Self] {
+        func appendText(_ text: String, source: NSRange?, to result: inout [Self]) {
             let value = text as NSString
-            var result: [Self] = []
             var cursor = 0
             func original(_ range: NSRange) -> NSRange? {
                 guard let source else { return nil }
@@ -481,11 +503,12 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
                     repeat { cursor += 1 } while cursor < value.length && isWhitespace(value.character(at: cursor))
                     guard hasContent else { continue }
                     let range = original(NSRange(location: start, length: cursor - start))
-                    if case .text(_, let previous?) = pending, let range,
-                       NSMaxRange(previous) == range.location {
-                        pending = .text(" ", source: NSUnionRange(previous, range))
-                    } else if pending == nil {
-                        pending = .text(" ", source: range)
+                    if !spaceEmitted {
+                        result.append(.text(" ", source: range))
+                        spaceEmitted = true
+                    } else if case .text(" ", let previous?) = result.last, let range,
+                              NSMaxRange(previous) == range.location {
+                        result[result.count - 1] = .text(" ", source: NSUnionRange(previous, range))
                     }
                 } else {
                     // Keep ordinary single spaces inside a contiguous, unchanged text run.
@@ -496,20 +519,19 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
                             cursor += 1
                         }
                     } while cursor < value.length && !isWhitespace(value.character(at: cursor))
-                    flush(into: &result)
                     let range = NSRange(location: start, length: cursor - start)
                     result.append(.text(value.substring(with: range), source: original(range)))
                     hasContent = true
+                    spaceEmitted = false
                 }
             }
-            return result
         }
         func walk(_ items: [Self]) -> [Self] {
             var result: [Self] = []
             for item in items {
                 switch item {
                 case .text(let text, let source):
-                    result.append(contentsOf: textNodes(text, source: source))
+                    appendText(text, source: source, to: &result)
                 case .format(let children, let style):
                     let normalized = walk(children)
                     if !normalized.isEmpty { result.append(.format(normalized, style)) }
@@ -517,9 +539,9 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
                     let normalized = walk(children)
                     if !normalized.isEmpty { result.append(.link(url, normalized, source: source)) }
                 case .inline:
-                    flush(into: &result)
                     result.append(item)
                     hasContent = true
+                    spaceEmitted = false
                 case .paragraph(let children):
                     reset()
                     result.append(.paragraph(normalizeWhitespace(children)))
@@ -529,9 +551,9 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
                 case .definition(let children, let term):
                     reset()
                     result.append(.definition(normalizeWhitespace(children), term: term))
-                case .heading(let level, let children):
+                case .heading(let level, let children, let source):
                     reset()
-                    result.append(.heading(level, normalizeWhitespace(children)))
+                    result.append(.heading(level, normalizeWhitespace(children), source: source))
                 case .details(let label, let children, let open, let identity):
                     reset()
                     result.append(.details(normalizeWhitespace(label), normalizeWhitespace(children), open: open, identity: identity))
@@ -547,10 +569,12 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
                             return normalized
                         }, shaded: row.shaded)
                     }))
+                case .anchor:
+                    result.append(item)
                 case .image, .svg:
-                    flush(into: &result)
                     result.append(item)
                     hasContent = true
+                    spaceEmitted = false
                 case .lineBreak, .preformatted, .media, .markdown, .horizontalRule:
                     reset()
                     result.append(item)
@@ -558,7 +582,33 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             }
             return result
         }
-        return walk(nodes)
+        let normalized = walk(nodes)
+        hasContent = false
+        func trimTrailing(_ items: [Self]) -> [Self] {
+            var result: [Self] = []
+            for item in items.reversed() {
+                switch item {
+                case .text(" ", _):
+                    if !hasContent { continue }
+                case .format(let children, let style):
+                    let trimmed = trimTrailing(children)
+                    if !trimmed.isEmpty { result.append(.format(trimmed, style)) }
+                    continue
+                case .link(let url, let children, let source):
+                    let trimmed = trimTrailing(children)
+                    if !trimmed.isEmpty { result.append(.link(url, trimmed, source: source)) }
+                    continue
+                case .anchor: break
+                case .text, .inline, .image, .svg:
+                    hasContent = true
+                default:
+                    hasContent = false
+                }
+                result.append(item)
+            }
+            return Array(result.reversed())
+        }
+        return trimTrailing(normalized)
     }
 
     // HTML's non-negative integer parsing and declared span bounds.
@@ -580,6 +630,6 @@ nonisolated indirect enum MarkdownHTML: Sendable, Equatable {
             withAllowedCharacters: .urlFragmentAllowed.union(CharacterSet(charactersIn: "%#[]"))
         )
         guard let encoded, !encoded.isEmpty else { return nil }
-        return URL(string: encoded)
+        return MarkdownNavigation.documentURL(encoded)
     }
 }

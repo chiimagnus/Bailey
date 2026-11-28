@@ -159,6 +159,10 @@ final class FileTab: nonisolated Identifiable {
         delimitedEditTask?.cancel()
         delimitedTable.retire()
         markdownDetailsState.reset()
+        invalidateMarkdown()
+        pendingMarkdownSource = nil
+        markdownNavigationFailed = false
+        if case .text = content { pendingMarkdownFragment = nil }
         delimitedSeparator = nil
         svgPreview = nil
         retireImageAnnotations()
@@ -186,6 +190,7 @@ final class FileTab: nonisolated Identifiable {
 
     func retireContent() {
         isRetired = true
+        markdownConsumers.removeAll()
         delimitedDraft = nil
         saveError = nil
         htmlPreview = nil
@@ -200,6 +205,8 @@ final class FileTab: nonisolated Identifiable {
     }
 
     func deactivate() {
+        cancelMarkdownLocation()
+        editorCoordinator?.invalidateSourceNavigation()
         mediaPlayer?.pause()
         autoSaveOnFocusLoss()
     }
@@ -242,8 +249,6 @@ final class FileTab: nonisolated Identifiable {
     private func installNativeDocument(_ text: String) {
         markdownCollapsedHeadings.removeAll()
         markdownDetailsState.reset()
-        markdownHeadingOutline.removeAll()
-        markdownOutlineRequest = nil
         let storage = NSTextStorage(string: text)
         let contentStorage = NSTextContentStorage()
         contentStorage.textStorage = storage
@@ -290,7 +295,12 @@ final class FileTab: nonisolated Identifiable {
         }
         markdownDetailsState.move(by: edited, delta: delta)
         textEditRevision &+= 1
-        markdownSourceOffset = nil
+        invalidateMarkdown(keepingLast: true)
+        editorCoordinator?.invalidateSourceNavigation()
+        cancelMarkdownLocation()
+        markdownNavigationFailed = false
+        pendingMarkdownSource = nil
+        if pendingMarkdownFragment != nil { pendingMarkdownFragment = nil }
         preparedLineWidths = nil
         pendingStorageChange = true
         if !isDirty {
@@ -310,6 +320,7 @@ final class FileTab: nonisolated Identifiable {
     }
 
     isolated deinit {
+        markdownTask?.task.cancel()
         htmlPreview?.retire()
         if let nativeEditObserver { NotificationCenter.default.removeObserver(nativeEditObserver) }
     }
@@ -334,6 +345,12 @@ final class FileTab: nonisolated Identifiable {
         didSet {
             htmlPreview?.invalidate()
             cachedMarkdownResource = nil
+            invalidateMarkdown()
+            editorCoordinator?.invalidateSourceNavigation()
+            cancelMarkdownLocation()
+            pendingMarkdownSource = nil
+            pendingMarkdownFragment = nil
+            markdownNavigationFailed = false
             svgPreview = nil
             gifPlayback?.reset()
         }
@@ -351,6 +368,10 @@ final class FileTab: nonisolated Identifiable {
     /// The workspace this file lives on. The tab keeps its own, so it never
     /// follows the session onto another machine — and re-binds to a new
     /// connection to the same machine when one arrives.
+    // A link's authorization must also apply to the actual first content
+    // read, not just to its earlier path resolution. Once accepted, the
+    // explicitly opened document is an ordinary file tab.
+    @ObservationIgnored private var openingReadDirectory: String?
     @ObservationIgnored private var backend: WorkspaceBackend
     /// The workspace this file belongs to: nil for this Mac, else the machine
     /// it was opened from. Part of the tab's identity, so the same path on two
@@ -371,19 +392,139 @@ final class FileTab: nonisolated Identifiable {
     @ObservationIgnored var markdownReadingViewportY: CGFloat = 0
     var markdownScrollSyncEnabled = true
     var markdownSourceOffset: Int?
-    @ObservationIgnored var markdownSourceIndex: (request: String, index: MarkdownBlockIndex)?
     @ObservationIgnored var pendingMarkdownSource: (request: String, offset: Int, focus: Bool)?
     var pendingMarkdownFragment: String?
+    var markdownNavigationFailed = false
+    private var markdownLocationTask: Task<Bool, Never>?
+    var isPreparingMarkdownLocation: Bool { markdownLocationTask != nil && editorView == nil }
     @ObservationIgnored let markdownDetailsState = MarkdownDetailsState()
     var markdownCollapsedHeadings: Set<MarkdownDocument.HeadingIdentity> = []
-    var markdownHeadingOutline: [MarkdownDocument.OutlineHeading] = []
-    @ObservationIgnored var markdownOutlineRequest: String?
 
-    func installMarkdownOutline(_ headings: [MarkdownDocument.OutlineHeading], request: String) {
-        guard request == textPreviewRequestID else { return }
-        markdownCollapsedHeadings.formIntersection(Set(headings.map(\.identity)))
-        markdownHeadingOutline = headings
-        markdownOutlineRequest = request
+    final class MarkdownSnapshot {
+        let document: MarkdownDocument
+        let request: String
+        let target: String
+
+        init(document: MarkdownDocument, request: String, target: String) {
+            self.document = document
+            self.request = request
+            self.target = target
+        }
+    }
+
+    private(set) var markdownSnapshot: MarkdownSnapshot?
+    private var markdownFailedRequest: String?
+    @ObservationIgnored private var markdownConsumers: Set<UUID> = []
+    @ObservationIgnored private var markdownTask: (request: String, task: Task<Void, Never>)?
+
+    var currentMarkdownSnapshot: MarkdownSnapshot? {
+        guard let markdownSnapshot, markdownSnapshot.request == textPreviewRequestID else { return nil }
+        return markdownSnapshot
+    }
+
+    var markdownFailed: Bool { markdownFailedRequest == textPreviewRequestID }
+
+    @discardableResult
+    func retainMarkdown(_ consumer: UUID) -> Task<Void, Never>? {
+        guard !isRetired, canPreviewMarkdown else { return nil }
+        markdownConsumers.insert(consumer)
+        return refreshMarkdown(for: consumer)
+    }
+
+    func releaseMarkdown(_ consumer: UUID) {
+        guard markdownConsumers.remove(consumer) != nil, markdownConsumers.isEmpty else { return }
+        invalidateMarkdown()
+    }
+
+    @discardableResult
+    func refreshMarkdown(for consumer: UUID) -> Task<Void, Never>? {
+        guard !isRetired, canPreviewMarkdown, markdownConsumers.contains(consumer),
+              currentMarkdownSnapshot == nil, !markdownFailed else { return nil }
+        let request = textPreviewRequestID
+        if let markdownTask, markdownTask.request == request { return markdownTask.task }
+        markdownTask?.task.cancel()
+        let target = fileContentRevision
+        let debounce = markdownSnapshot?.target == target
+        let task = Task { [weak self] in
+            do {
+                if debounce { try await Task.sleep(for: .milliseconds(150)) }
+                guard !Task.isCancelled, let source = self?.text else { return }
+                let document = try await MarkdownDocument.parse(source)
+                guard !Task.isCancelled, let self, self.textPreviewRequestID == request,
+                      !self.markdownConsumers.isEmpty else { return }
+                self.markdownCollapsedHeadings.formIntersection(Set(document.headingOutline.map(\.identity)))
+                self.markdownDetailsState.reconcile(with: document)
+                self.markdownSnapshot = MarkdownSnapshot(document: document, request: request, target: target)
+                self.markdownTask = nil
+                if self.markdownReadingOffset == nil { self.editorCoordinator?.refreshMarkdownViewport() }
+            } catch {
+                guard !Task.isCancelled, let self, self.textPreviewRequestID == request else { return }
+                self.invalidateMarkdown()
+                self.markdownFailedRequest = request
+            }
+        }
+        markdownTask = (request, task)
+        return task
+    }
+
+    private func cancelMarkdownLocation() {
+        markdownLocationTask?.cancel()
+        markdownLocationTask = nil
+        if pendingMarkdownSource?.focus == true { pendingMarkdownSource = nil }
+        if pendingMarkdownFragment != nil { pendingMarkdownFragment = nil }
+    }
+
+    @discardableResult
+    func locateMarkdownSource(_ offset: Int) -> Bool {
+        guard offset >= 0, offset <= nativeTextStorage.length else { return false }
+        markdownNavigationFailed = false
+        pendingMarkdownSource = (request: textPreviewRequestID, offset: offset, focus: true)
+        editorCoordinator?.consumePendingMarkdownSource()
+        return true
+    }
+
+    /// Once a user action selects this file, loading and locating belong to
+    /// the destination. Unmounting the old reader is not a cancellation.
+    func resolveMarkdownLocation(_ location: MarkdownFileLocation?, fragment: String?,
+                                 isCurrent: @escaping () -> Bool) async -> Bool {
+        cancelMarkdownLocation()
+        markdownNavigationFailed = false
+        let task = Task { [weak self] in
+            guard let self else { return false }
+            defer { if !Task.isCancelled { self.markdownLocationTask = nil } }
+            do {
+                try await self.waitForText()
+                guard isCurrent(), !Task.isCancelled else { return false }
+                let request = self.textPreviewRequestID
+                let offset: Int?
+                if let location {
+                    offset = await location.offset(in: self.text)
+                } else if let fragment {
+                    let consumer = UUID()
+                    defer { self.releaseMarkdown(consumer) }
+                    await self.retainMarkdown(consumer)?.value
+                    offset = self.currentMarkdownSnapshot?.document.sourceOffset(forFragment: fragment)
+                } else { return true }
+                guard isCurrent(), !Task.isCancelled, self.textPreviewRequestID == request else { return false }
+                guard let offset else {
+                    self.markdownNavigationFailed = true
+                    return false
+                }
+                return self.locateMarkdownSource(offset)
+            } catch {
+                return false
+            }
+        }
+        markdownLocationTask = task
+        return await task.value
+    }
+
+    private func invalidateMarkdown(keepingLast: Bool = false) {
+        markdownTask?.task.cancel()
+        markdownTask = nil
+        if !keepingLast, markdownSnapshot != nil { markdownSnapshot = nil }
+        if markdownFailedRequest != nil { markdownFailedRequest = nil }
+        if markdownSourceOffset != nil { markdownSourceOffset = nil }
     }
 
     var previewKind: FilePreviewKind? { FilePreviewKind(path: path) }
@@ -815,9 +956,11 @@ final class FileTab: nonisolated Identifiable {
     init(
         path: String,
         backend: WorkspaceBackend,
-        workspaceIdentity: String?
+        workspaceIdentity: String?,
+        openingReadDirectory: String? = nil
     ) {
         self.path = path
+        self.openingReadDirectory = openingReadDirectory
         // Files opened from a remote session keep reading and writing over
         // that connection even while the panels follow another session.
         self.backend = backend
@@ -1563,6 +1706,7 @@ final class FileTab: nonisolated Identifiable {
         let currentMedia: NativeMedia? = if case .media(let media) = content { media } else { nil }
 
         let backend = self.backend
+        let openingReadDirectory = self.openingReadDirectory
         reloadTask = Task { [weak self] in
             defer {
                 if let self, self.reloadGeneration == generation {
@@ -1588,7 +1732,7 @@ final class FileTab: nonisolated Identifiable {
             do {
                 loaded = try await Self.readContent(
                     path: expectedPath, backend: backend, override: self?.preferredEncoding,
-                    isLocal: isLocal, currentMedia: reusableMedia
+                    isLocal: isLocal, currentMedia: reusableMedia, confinedTo: openingReadDirectory
                 )
             } catch {
                 let missingOrOversized: Bool
@@ -1665,6 +1809,10 @@ final class FileTab: nonisolated Identifiable {
             self.retireNativeEditor()
             self.graphicViewportPosition = nil
             self.content = loaded.content
+            switch loaded.content {
+            case .text, .image, .media: self.openingReadDirectory = nil
+            case .loading, .unavailable: break
+            }
             self.gifPlayback?.reset()
             if case .image(let image) = loaded.content, image.animationFrameCount > 1 {
                 self.gifPlayback = GIFPlayback()
@@ -1777,20 +1925,23 @@ final class FileTab: nonisolated Identifiable {
     }
 
     @concurrent private static func readLargeRaster(
-        _ path: String, backend: WorkspaceBackend, info: WorkspaceStat
+        _ path: String, backend: WorkspaceBackend, info: WorkspaceStat, resource: PreviewResource?
     ) async throws -> Data {
         guard (info.isRegular || info.isSymlink), info.size > maxTextBytes, info.size <= maxImageBytes else {
             throw WorkspaceError.tooLarge
         }
-        let prefix = try await backend.readPrefix(path: path, maxBytes: 65_536)
+        let prefix: Data
+        if let resource { prefix = try await resource.read(path: path, maxBytes: 65_536, prefixOnly: true) }
+        else { prefix = try await backend.readPrefix(path: path, maxBytes: 65_536) }
         guard RasterPreview.recognizesHeader(prefix) else { throw WorkspaceError.tooLarge }
         // Use the observed length, not the image ceiling, in case the path grows.
+        if let resource { return try await resource.read(path: path, maxBytes: info.size) }
         return try await backend.read(path: path, maxBytes: info.size)
     }
 
     @concurrent private static func readContent(
         path: String, backend: WorkspaceBackend, override: TextFileEncoding?,
-        isLocal: Bool, currentMedia: NativeMedia?
+        isLocal: Bool, currentMedia: NativeMedia?, confinedTo directory: String?
     ) async throws -> LoadedContent {
         guard !path.utf8.contains(0) else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(EINVAL))
@@ -1800,7 +1951,7 @@ final class FileTab: nonisolated Identifiable {
             let content: Content
             if isLocal, backend is LocalWorkspaceBackend {
                 do {
-                    content = .media(try await NativeMedia.open(path, reusing: currentMedia))
+                    content = .media(try await NativeMedia.open(path, reusing: currentMedia, confinedTo: directory))
                 } catch NativeMedia.Failure.unsupported {
                     content = .unavailable(String(localized: "This media file is damaged or uses an unsupported format.", table: "Editor"))
                 } catch WorkspaceError.changedExternally {
@@ -1812,17 +1963,19 @@ final class FileTab: nonisolated Identifiable {
             return LoadedContent(content: content, text: "", encoding: nil, decodingFailed: false, sourceVersion: nil)
         }
         let data: Data
+        let resource = directory.map { PreviewResource(path: path, directory: $0, backend: backend) }
         // The suffix is only a size-probe hint, not the format decision. Avoid
         // transferring the first 32 MiB twice for ordinary large SSH images.
         if imageExtensionHints.contains(suffix), let info = try await backend.stat(path: path),
            info.size > maxTextBytes {
-            data = try await readLargeRaster(path, backend: backend, info: info)
+            data = try await readLargeRaster(path, backend: backend, info: info, resource: resource)
         } else {
             do {
-                data = try await backend.read(path: path, maxBytes: maxTextBytes)
+                if let resource { data = try await resource.read(path: path, maxBytes: maxTextBytes) }
+                else { data = try await backend.read(path: path, maxBytes: maxTextBytes) }
             } catch WorkspaceError.tooLarge {
                 guard let info = try await backend.stat(path: path) else { throw WorkspaceError.tooLarge }
-                data = try await readLargeRaster(path, backend: backend, info: info)
+                data = try await readLargeRaster(path, backend: backend, info: info, resource: resource)
             }
         }
         try Task.checkCancellation()
@@ -1895,7 +2048,7 @@ struct FileViewerView: View {
     var presentationWindow: () -> NSWindow? = { nil }
     var resourceDirectory: String?
     var rendersOnlyPreview = false
-    var onMarkdownLink: (URL) async -> Bool = { _ in false }
+    var onMarkdownLink: (MarkdownNavigation) async -> Bool = { _ in false }
     var onRevealFileSource: () -> Void = {}
 
     private let settings = AppSettings.shared
@@ -1929,17 +2082,13 @@ struct FileViewerView: View {
                         case .markdown:
                             MarkdownFilePreview(
                                 file: file, directory: resourceDirectory, assetRefresh: file.previewAssetRevision,
-                                onOpenLink: onMarkdownLink,
+                                onOpenLink: { await onMarkdownLink(.reader($0)) },
                                 onLocateSource: { offset in
                                     file.pendingMarkdownSource = (
                                         request: file.textPreviewRequestID, offset: offset, focus: true
                                     )
                                     revealSource()
-                                    if file.editorCoordinator?.locateMarkdownSource(
-                                        atUTF16Offset: offset
-                                    ) == true {
-                                        file.pendingMarkdownSource = nil
-                                    }
+                                    file.editorCoordinator?.consumePendingMarkdownSource()
                                 }
                             )
                         case .delimited:
@@ -1950,7 +2099,14 @@ struct FileViewerView: View {
                             HTMLFilePreview(file: file, directory: resourceDirectory, canFocus: canFocus,
                                             onFocused: onFocused, onShowSource: revealSource)
                         }
+                    } else if !rendersOnlyPreview && file.isPreparingMarkdownLocation {
+                        // Do not expose an editable first frame before the requested
+                        // caret has been resolved against the accepted document.
+                        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if !rendersOnlyPreview {
+                        if file.markdownNavigationFailed {
+                            errorBar(String(localized: "Could not open this link.", table: "Editor"))
+                        }
                         HStack {
                             Spacer()
                             encodingMenu
@@ -1965,7 +2121,8 @@ struct FileViewerView: View {
                             longLineDisplayWidth: settings.longLineDisplayWidth,
                             isFocused: isFocused,
                             canFocus: canFocus,
-                            onFocused: onFocused
+                            onFocused: onFocused,
+                            onMarkdownNavigation: file.canPreviewMarkdown ? onMarkdownLink : nil
                         )
                         .id(file.reloadRevision)
                         .overlay(alignment: .topTrailing) {

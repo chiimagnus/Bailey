@@ -916,7 +916,7 @@ class HtmlTreeBuilder: TreeBuilder {
     
     func popStackToClose(_ elName: ParsingStrings) {
         if let index = lastIndexOfStackName(in: elName) {
-            truncateStack(to: index)
+            popStackToClose(stack[index].nodeNameUTF8())
         }
     }
     

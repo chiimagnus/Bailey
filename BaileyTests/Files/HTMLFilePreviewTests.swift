@@ -1161,14 +1161,14 @@ final class HTMLFilePreviewTests: XCTestCase {
         host.rootView = view(1)
         try await waitUntil {
             layout()
-            return file.markdownOutlineRequest == file.textPreviewRequestID
+            return file.currentMarkdownSnapshot != nil
         }
-        XCTAssertEqual(file.markdownHeadingOutline.count, 1)
+        XCTAssertEqual(file.currentMarkdownSnapshot?.document.headingOutline.count, 1)
         XCTAssertEqual(probe.count, 0, "Outline must not load images")
         host.rootView = view(2)
         try await waitUntil {
             layout()
-            return file.markdownSourceIndex?.request == file.textPreviewRequestID
+            return file.currentMarkdownSnapshot != nil
         }
         try await Task.sleep(for: .milliseconds(250))
         XCTAssertEqual(probe.count, 0, "A collapsed disclosure must not mount its image")
@@ -1197,6 +1197,7 @@ final class HTMLFilePreviewTests: XCTestCase {
         layout()
         try await Task.sleep(for: .milliseconds(250))
         XCTAssertEqual(probe.count, 2)
+        XCTAssertNil(file.markdownSnapshot, "Closing the last reader must release its semantic snapshot")
     }
 
     private func serveStalledImage(header: Data, png: Data) async throws -> (NWListener, String, ConnectionProbe) {
@@ -1236,6 +1237,67 @@ final class HTMLFilePreviewTests: XCTestCase {
             listener.cancel()
             throw error
         }
+    }
+
+    func testMountedMarkdownDoesNotFetchNonImageHTMLOrLinkTargets() async throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let png = try solidPNG(width: 24, height: 24, red: 0, green: 1, blue: 0)
+        let response = Data("HTTP/1.1 200 OK\r\nContent-Length: \(png.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".utf8) + png
+        let (server, endpoint, probe) = try await serveImageResponse(response)
+        defer { server.cancel() }
+        let source = """
+            # Static reader
+
+            <p><a href="\(endpoint)/link" onclick="fetch('\(endpoint)/event')">Visible link</a></p>
+            <script src="\(endpoint)/script">fetch('\(endpoint)/body')</script>
+            <style>p { background-image: url('\(endpoint)/style'); }</style>
+            <iframe src="\(endpoint)/frame"></iframe>
+            <audio controls src="\(endpoint)/audio"></audio>
+            <video controls src="\(endpoint)/video"></video>
+
+            <form action="\(endpoint)/form"><input type="image" src="\(endpoint)/input"></form>
+
+            <img src="\(endpoint)/allowed-image" alt="Allowed" width="24" height="24">
+
+            Visible tail.
+            """
+        let url = root.appendingPathComponent("README.md")
+        let bytes = Data(source.utf8)
+        try bytes.write(to: url)
+        let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        let view = MarkdownFilePreview(file: file, directory: root.path, assetRefresh: 0, onOpenLink: { _ in false })
+        let bounds = NSRect(x: 0, y: 0, width: 700, height: 800)
+        let window = NSWindow(contentRect: bounds.offsetBy(dx: -2000, dy: -2000),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: view)
+        host.sizingOptions = []
+        let container = NSView(frame: bounds)
+        host.frame = bounds
+        host.autoresizingMask = [.width, .height]
+        container.addSubview(host)
+        window.contentView = container
+        window.setContentSize(bounds.size)
+        window.orderFront(nil)
+        try await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            return probe.count > 0
+        }
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(probe.count, 1, "Only the explicitly embedded image may initiate transport")
+        XCTAssertTrue(probe.request.hasPrefix("GET /allowed-image "), probe.request)
+        let document = try XCTUnwrap(file.currentMarkdownSnapshot?.document)
+        let all = try XCTUnwrap(MarkdownSelectionText.fullSelection(in: document))
+        let text = MarkdownSelectionText.copy(all, from: document)
+        XCTAssertTrue(text.contains("Visible link") && text.contains("Visible tail."))
+        XCTAssertFalse(text.contains("fetch("))
+        XCTAssertEqual(file.text, source)
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+        XCTAssertFalse(file.isDirty)
     }
 
     func testMarkdownPictureMountRequestsOnlyTheEffectiveThemeCandidate() async throws {
@@ -1727,7 +1789,7 @@ final class HTMLFilePreviewTests: XCTestCase {
                     add(attachment)
                 }
             }
-            return XCTFail("Initial image versions: file=\(fileWidth() as Any), HTML=\(html as Any), Markdown=\(markdownShowsRevisedImage(false)), parsed=\(markdown.markdownSourceIndex != nil), error=\(error)")
+            return XCTFail("Initial image versions: file=\(fileWidth() as Any), HTML=\(html as Any), Markdown=\(markdownShowsRevisedImage(false)), parsed=\(markdown.currentMarkdownSnapshot != nil), error=\(error)")
         }
         let webView = try XCTUnwrap(page.htmlPreview?.webView)
         let documentRequest = page.textPreviewRequestID

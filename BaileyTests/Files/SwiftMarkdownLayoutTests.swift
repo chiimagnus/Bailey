@@ -304,6 +304,209 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
                              "Source offsets changing inside the same block must move the reader viewport")
     }
 
+    func testFileTabSharesMarkdownRequestsAndReleasesLastConsumer() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
+        let original = "# Original 中文\n\n[link](guide.md)\n"
+        try Data(original.utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        XCTAssertNil(file.markdownSnapshot)
+        let storage = file.nativeTextStorage
+        let undo = file.documentUndoManager
+        let reader = UUID(), outline = UUID()
+        let readerTask = try XCTUnwrap(file.retainMarkdown(reader))
+        let outlineTask = try XCTUnwrap(file.retainMarkdown(outline))
+        XCTAssertEqual(readerTask, outlineTask, "Concurrent consumers must join the actual same parse task")
+        await readerTask.value
+        weak var first = file.currentMarkdownSnapshot
+        XCTAssertEqual(first?.document.headingOutline.first?.title, "Original 中文")
+        XCTAssertNil(file.refreshMarkdown(for: reader), "Current snapshots must not start another parse")
+        file.releaseMarkdown(reader)
+        XCTAssertTrue(file.currentMarkdownSnapshot === first)
+
+        storage.replaceCharacters(in: NSRange(location: 2, length: 8), with: "Changed")
+        XCTAssertNil(file.currentMarkdownSnapshot, "An edit invalidates navigation synchronously")
+        XCTAssertTrue(file.markdownSnapshot === first, "The same target may keep its last readable result")
+        let obsolete = try XCTUnwrap(file.refreshMarkdown(for: outline))
+        storage.replaceCharacters(in: NSRange(location: 2, length: 7), with: "Current")
+        let current = try XCTUnwrap(file.refreshMarkdown(for: outline))
+        XCTAssertNotEqual(obsolete, current)
+        XCTAssertTrue(obsolete.isCancelled)
+        await obsolete.value
+        await current.value
+        XCTAssertEqual(file.currentMarkdownSnapshot?.document.headingOutline.first?.title, "Current 中文")
+        XCTAssertNil(first, "Replacing the snapshot must release the previous semantic result")
+        weak var latest = file.currentMarkdownSnapshot
+        file.releaseMarkdown(outline)
+        XCTAssertNil(file.markdownSnapshot)
+        XCTAssertNil(latest)
+        storage.replaceCharacters(in: NSRange(location: 2, length: 7), with: "Source only")
+        XCTAssertNil(file.refreshMarkdown(for: reader), "An unmounted consumer cannot start a parse")
+        XCTAssertNil(file.markdownSnapshot)
+        XCTAssertTrue(file.nativeTextStorage === storage)
+        XCTAssertTrue(file.documentUndoManager === undo)
+        XCTAssertEqual(try Data(contentsOf: url), Data(original.utf8))
+        XCTAssertTrue(file.isDirty)
+
+        let abandoned = try XCTUnwrap(file.retainMarkdown(reader))
+        file.releaseMarkdown(reader)
+        XCTAssertTrue(abandoned.isCancelled)
+        let reopened = try XCTUnwrap(file.retainMarkdown(reader))
+        XCTAssertNotEqual(abandoned, reopened)
+        await abandoned.value
+        await reopened.value
+        XCTAssertEqual(file.currentMarkdownSnapshot?.document.headingOutline.first?.title, "Source only 中文")
+        file.retireContent()
+        XCTAssertNil(file.markdownSnapshot)
+        XCTAssertNil(file.retainMarkdown(reader))
+    }
+
+    func testMarkdownSnapshotRejectsReloadedAndRenamedFileIdentity() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = root.appendingPathComponent("old.md")
+        let renamed = root.appendingPathComponent("new.md")
+        try Data("# Before\n".utf8).write(to: original)
+        let file = FileTab(path: original.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        let consumer = UUID()
+        await file.retainMarkdown(consumer)?.value
+        defer { file.releaseMarkdown(consumer) }
+        weak var beforeRename = file.currentMarkdownSnapshot
+        XCTAssertNotNil(beforeRename)
+        let storage = file.nativeTextStorage
+        file.pendingMarkdownFragment = "before"
+        file.pendingMarkdownSource = (file.textPreviewRequestID, 2, true)
+        try FileManager.default.moveItem(at: original, to: renamed)
+        file.updatePath(renamed.path)
+        XCTAssertNil(file.markdownSnapshot)
+        XCTAssertNil(beforeRename)
+        XCTAssertNil(file.pendingMarkdownFragment)
+        XCTAssertNil(file.pendingMarkdownSource)
+        XCTAssertTrue(file.nativeTextStorage === storage)
+        await file.refreshMarkdown(for: consumer)?.value
+        XCTAssertEqual(file.currentMarkdownSnapshot?.document.headingOutline.first?.title, "Before")
+
+        let changed = Data("# After reload 中文\n".utf8)
+        try changed.write(to: renamed)
+        weak var beforeReload = file.currentMarkdownSnapshot
+        file.pendingMarkdownFragment = "before"
+        file.reloadFromDiskIfClean()
+        try await file.waitForText()
+        XCTAssertNil(file.markdownSnapshot)
+        XCTAssertNil(beforeReload)
+        XCTAssertNil(file.pendingMarkdownFragment)
+        XCTAssertFalse(file.nativeTextStorage === storage)
+        await file.refreshMarkdown(for: consumer)?.value
+        XCTAssertEqual(file.currentMarkdownSnapshot?.document.headingOutline.first?.title, "After reload 中文")
+        let plain = root.appendingPathComponent("new.txt")
+        try FileManager.default.moveItem(at: renamed, to: plain)
+        file.updatePath(plain.path)
+        XCTAssertNil(file.markdownSnapshot)
+        XCTAssertNil(file.refreshMarkdown(for: consumer))
+        XCTAssertEqual(try Data(contentsOf: plain), changed)
+        XCTAssertFalse(file.isDirty)
+    }
+
+    func testFirstSourceMountWaitsForResolvedMarkdownLocation() async throws {
+        let original = "first\n🧪second\nlast\n"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
+        try Data(original.utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        let host = NSHostingView(rootView: FileViewerView(file: file, isFocused: false))
+        host.sizingOptions = []
+        host.frame = NSRect(x: 0, y: 0, width: 400, height: 180)
+        var checked = false
+        let resolved = await file.resolveMarkdownLocation(.init(line: 2, column: 3), fragment: nil) {
+            if !checked {
+                checked = true
+                XCTAssertTrue(file.isPreparingMarkdownLocation)
+                _ = host.fittingSize
+                host.layoutSubtreeIfNeeded()
+                XCTAssertNil(file.editorView, "A loaded document must not expose a default caret during navigation")
+            }
+            return true
+        }
+        XCTAssertTrue(checked)
+        XCTAssertTrue(resolved)
+        XCTAssertFalse(file.isPreparingMarkdownLocation)
+        XCTAssertEqual(file.pendingMarkdownSource?.offset, 8)
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 400, height: 180),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        for _ in 0..<30 {
+            host.layoutSubtreeIfNeeded()
+            file.editorView?.layoutSubtreeIfNeeded()
+            if file.editorView != nil, file.pendingMarkdownSource == nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let scroll = try XCTUnwrap(file.editorView as? NSScrollView)
+        let editor = try XCTUnwrap(scroll.documentView as? NativeCodeTextView)
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 8, length: 0))
+        XCTAssertNil(file.pendingMarkdownSource)
+        XCTAssertEqual(try Data(contentsOf: url), Data(original.utf8))
+    }
+
+    func testPendingSourceLocationUsesTheActualMountedDocumentVersion() async throws {
+        let original = (0..<120).map { "Line \($0) 中文 👩‍🚀" }.joined(separator: "\n")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
+        try Data(original.utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        let offset = (original as NSString).range(of: "Line 80").location
+        file.pendingMarkdownSource = (file.textPreviewRequestID, offset, true)
+        let host = NSHostingView(rootView: SourceTextEditor(
+            file: file, font: .monospacedSystemFont(ofSize: 13, weight: .regular),
+            palette: .theme(dark: false), wrapLines: false, isFocused: false
+        ))
+        host.sizingOptions = []
+        host.frame = NSRect(x: 0, y: 0, width: 400, height: 180)
+        _ = host.fittingSize
+        host.layoutSubtreeIfNeeded()
+        let scroll = try XCTUnwrap(file.editorView as? NSScrollView)
+        let editor = try XCTUnwrap(scroll.documentView as? NativeCodeTextView)
+        XCTAssertNil(scroll.window)
+        XCTAssertNotNil(file.pendingMarkdownSource, "Constructing the native editor does not consume a location")
+        file.nativeTextStorage.replaceCharacters(in: NSRange(location: 0, length: 0), with: "New revision\n")
+        XCTAssertNil(file.pendingMarkdownSource)
+        editor.textSelection = NSRange(location: 2, length: 0)
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 400, height: 180),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        scroll.layoutSubtreeIfNeeded()
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 2, length: 0),
+                       "An edit between construction and the first real layout invalidates the old location")
+
+        file.markdownScrollSyncEnabled = false
+        let currentOffset = (file.text as NSString).range(of: "Line 80").location
+        file.pendingMarkdownSource = (file.textPreviewRequestID, currentOffset, true)
+        let coordinator = try XCTUnwrap(file.editorCoordinator)
+        XCTAssertTrue(coordinator.consumePendingMarkdownSource(),
+                      "Explicit navigation does not depend on scroll synchronization")
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: currentOffset, length: 0))
+        XCTAssertNil(file.pendingMarkdownSource)
+
+        file.pendingMarkdownSource = (file.textPreviewRequestID, file.nativeTextStorage.length + 1, true)
+        XCTAssertFalse(coordinator.consumePendingMarkdownSource())
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: currentOffset, length: 0),
+                       "Out-of-bounds navigation must not clamp to unrelated source")
+        XCTAssertNil(file.pendingMarkdownSource)
+        XCTAssertEqual(try Data(contentsOf: url), Data(original.utf8))
+    }
+
     func testMarkdownSourceReportsDifferentUTF16OffsetsInsideOneWrappedParagraph() async throws {
         let source = String(repeating: "Long 中文 👩‍🚀 wrapped source text ", count: 160)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).md")
@@ -312,9 +515,10 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
 
         let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
         try await file.waitForText()
-        file.markdownSourceIndex = (file.textPreviewRequestID, MarkdownBlockIndex(
-            try await MarkdownDocument.parse(source)
-        ))
+        let consumer = UUID()
+        await file.retainMarkdown(consumer)?.value
+        defer { file.releaseMarkdown(consumer) }
+        XCTAssertNotNil(file.currentMarkdownSnapshot)
         let host = NSHostingView(rootView: SourceTextEditor(
             file: file, font: .monospacedSystemFont(ofSize: 13, weight: .regular),
             palette: .theme(dark: false), wrapLines: true, isFocused: false
@@ -382,7 +586,10 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         for wraps in [false, true] {
             let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
             try await file.waitForText()
-            file.markdownSourceIndex = (file.textPreviewRequestID, MarkdownBlockIndex(document))
+            let consumer = UUID()
+            await file.retainMarkdown(consumer)?.value
+            defer { file.releaseMarkdown(consumer) }
+            XCTAssertNotNil(file.currentMarkdownSnapshot)
             let host = NSHostingView(rootView: SourceTextEditor(
                 file: file, font: .monospacedSystemFont(ofSize: 13, weight: .regular),
                 palette: .theme(dark: false), wrapLines: wraps, isFocused: false
@@ -859,7 +1066,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         let savedDark = Theme.terminal(dark: true).name
         Theme.reloadSelection(light: Theme.defaultLightThemeName, dark: Theme.defaultDarkThemeName)
         defer { Theme.reloadSelection(light: savedLight, dark: savedDark) }
-        let source = "Before <mark>MMMMMMMM</mark> [<mark>Guide</mark>](guide.md) <q>中文</q>."
+        let source = "Before <MARK>MMMMMMMM</mark> [<MARK>Guide</MARK>](guide.md) <Q>中文</Q>."
         let document = try await MarkdownDocument.parse(source)
         guard case .paragraph(let inline) = document.blocks.first?.content else {
             return XCTFail("Expected native formatted paragraph")

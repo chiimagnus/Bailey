@@ -239,7 +239,7 @@ final class FileTabPersistenceTests: XCTestCase {
             let document = try await MarkdownDocument.parse(file.text)
             XCTAssertEqual(document.blocks.count, count + 1,
                            "The newest source must retain every long-document block")
-            guard case let .heading(_, heading) = document.blocks.first?.content else {
+            guard case let .heading(_, heading, _) = document.blocks.first?.content else {
                 return XCTFail("Edited document heading missing for \(count) lines")
             }
             XCTAssertTrue(heading.contains {

@@ -12,7 +12,7 @@ struct PanelContentView: View {
     var presentationWindow: () -> NSWindow? = { nil }
     var resourceDirectory: String?
     var rendersOnlyPreview = false
-    var onMarkdownLink: (FileTab, URL) async -> Bool = { _, _ in false }
+    var onMarkdownLink: (FileTab, MarkdownNavigation) async -> Bool = { _, _ in false }
     var onRevealFileSource: () -> Void = {}
     var onExternalFilesDropped: ([NSItemProvider]) -> Bool = { _ in false }
 

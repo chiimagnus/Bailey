@@ -1,0 +1,4 @@
+# Imported upstream source retains original whitespace, including Markdown hard breaks.
+Vendor/swift-cmark/src/** whitespace=-blank-at-eol,-blank-at-eof
+Vendor/swift-cmark/extensions/** whitespace=-blank-at-eol,-blank-at-eof
+Vendor/swift-markdown/Sources/** whitespace=-blank-at-eol,-blank-at-eof
