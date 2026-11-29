@@ -81,6 +81,8 @@ final class GitBranchActionTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        model?.sync(root: "")
+        model = nil
         try FileManager.default.removeItem(at: directory)
     }
 
