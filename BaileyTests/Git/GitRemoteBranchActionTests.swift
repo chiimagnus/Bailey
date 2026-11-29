@@ -22,6 +22,8 @@ final class GitRemoteBranchActionTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        model?.sync(root: "")
+        model = nil
         for folder in remoteFolders { try? FileManager.default.removeItem(at: folder) }
         try FileManager.default.removeItem(at: directory)
     }

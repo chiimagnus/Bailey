@@ -17,7 +17,11 @@ final class GitWorkspaceActionTests: XCTestCase {
         try git(["config", "commit.gpgsign", "false"])
     }
 
-    override func tearDown() async throws { try FileManager.default.removeItem(at: root) }
+    override func tearDown() async throws {
+        model?.sync(root: "")
+        model = nil
+        try FileManager.default.removeItem(at: root)
+    }
 
     @discardableResult
     private func git(_ args: [String]) throws -> String {
