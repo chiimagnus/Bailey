@@ -76,14 +76,14 @@ nonisolated enum GitWorktreeComparison {
         old: String, worktree: String, patch: String,
         oldOID: String, newOID: String
     ) -> Content? {
-        let (oldLines, oldTrailing) = DiffLineSplitter.lines(of: old)
-        let (rawLines, rawTrailing) = DiffLineSplitter.lines(of: worktree)
         if patch.isEmpty {
             return oldOID == newOID
                 ? Content(old: worktree, new: worktree, editBaseline: nil)
                 : nil
         }
 
+        let (oldLines, oldTrailing) = DiffLineSplitter.lines(of: old)
+        let (rawLines, rawTrailing) = DiffLineSplitter.lines(of: worktree)
         var files = 0
         var hunks = 0
         var pair: (String, String)?
@@ -91,8 +91,8 @@ nonisolated enum GitWorktreeComparison {
         var newCursor = 0
         var oldRemaining = 0
         var newRemaining = 0
-        var projected = oldLines.map { String($0.text) }
-        var canonical: [String] = []
+        var projected = oldLines.map(\.text)
+        var canonical: [Substring] = []
         var lastChangedOldEnd = 0
         var newTrailing = oldTrailing
         var operations = DiffEngine.OpsBuilder()
@@ -115,9 +115,9 @@ nonisolated enum GitWorktreeComparison {
             operations.equal(oldStart: oldCursor, newStart: newCursor,
                              count: oldEnd - oldCursor)
             for offset in 0..<(oldEnd - oldCursor) {
-                canonical.append(String(oldLines[oldCursor + offset].text))
+                canonical.append(oldLines[oldCursor + offset].text)
                 if newCursor + offset < rawLines.count {
-                    projected[oldCursor + offset] = String(rawLines[newCursor + offset].text)
+                    projected[oldCursor + offset] = rawLines[newCursor + offset].text
                 }
             }
             oldCursor = oldEnd
@@ -153,7 +153,7 @@ nonisolated enum GitWorktreeComparison {
                 if lastChangedOldEnd == oldLines.count { newTrailing = true }
                 lastKind = nil
             } else if hunks > 0, let kind = line.first, kind == "-" || kind == "+" || kind == " " {
-                let content = String(line.dropFirst())
+                let content = line.dropFirst()
                 switch kind {
                 case "-":
                     guard oldRemaining > 0, oldCursor < oldLines.count,
@@ -198,21 +198,27 @@ nonisolated enum GitWorktreeComparison {
               unchanged(until: oldLines.count,
                         newEnd: newCursor + oldLines.count - oldCursor) else { return nil }
 
-        let canonicalNew = canonical.joined(separator: "\n")
-            + (!canonical.isEmpty && newTrailing ? "\n" : "")
-        let projectedTrailing = lastChangedOldEnd < oldLines.count ? rawTrailing : oldTrailing
-        let projectedOld = projected.joined(separator: "\n") + (projectedTrailing ? "\n" : "")
-        let (cleanedLines, cleanedTrailing) = DiffLineSplitter.lines(of: canonicalNew)
-        let rawMatchesGit = rawTrailing == cleanedTrailing && rawLines.count == cleanedLines.count
-            && zip(rawLines, cleanedLines).allSatisfy { raw, cleaned in
-                raw.text == cleaned.text || raw.text == String(cleaned.text) + "\r"
+        // Patch rows already carry LF boundaries. A final empty row without
+        // its own terminator becomes the preceding LF, not a second row.
+        let emptyTail = !newTrailing && canonical.last?.isEmpty == true
+        let cleanedTrailing = !canonical.isEmpty && (newTrailing || (emptyTail && canonical.count > 1))
+        let cleanedCount = canonical.count - (emptyTail ? 1 : 0)
+        let rawMatchesGit = rawTrailing == cleanedTrailing && rawLines.count == cleanedCount
+            && zip(rawLines, canonical).allSatisfy { raw, cleaned in
+                raw.text == cleaned || (raw.text.last == "\r" && raw.text.dropLast() == cleaned)
             }
-        if rawMatchesGit && !projectedOld.utf8.elementsEqual(worktree.utf8) {
-            return Content(old: projectedOld, new: worktree, editBaseline: nil,
-                           operations: operations.finish())
+        if rawMatchesGit {
+            let projectedTrailing = lastChangedOldEnd < oldLines.count ? rawTrailing : oldTrailing
+            let projectedOld = projected.joined(separator: "\n") + (projectedTrailing ? "\n" : "")
+            if !DiffEngine.haveSameUTF8(projectedOld, worktree) {
+                return Content(old: projectedOld, new: worktree, editBaseline: nil,
+                               operations: operations.finish())
+            }
         }
         // Clean filters are not generally invertible (they can erase lines).
         // Render the two canonical sides Git compared; edit the raw file.
+        let canonicalNew = canonical.joined(separator: "\n")
+            + (!canonical.isEmpty && newTrailing ? "\n" : "")
         return Content(old: old, new: canonicalNew, editBaseline: worktree,
                        operations: operations.finish())
     }

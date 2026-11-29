@@ -2980,6 +2980,8 @@ final class NativeDiffTabTests: XCTestCase {
         let variants: [(label: String, value: String)] = [
             ("prepend", "new\n" + original),
             ("append", original + "new\n"),
+            ("append blank rows", original + "\n\n"),
+            ("only one empty row", "\n"),
             ("delete first", "beta\nsame\nsame\nsame\nlast\n"),
             ("delete all", ""),
             ("change repeated", "alpha\nbeta\nsame\nchanged\nsame\nlast\n"),
@@ -3019,7 +3021,7 @@ final class NativeDiffTabTests: XCTestCase {
                               preferences: preferences)
             try await wait { !tab.isLoading && tab.display != nil }
             XCTAssertNil(tab.error, variant.label)
-            XCTAssertEqual(tab.newContent, variant.value, variant.label)
+            XCTAssertEqual(Data(tab.newContent.utf8), Data(variant.value.utf8), variant.label)
             let actual = try XCTUnwrap(tab.display, variant.label).computation
             let direct = DiffComputation.build(core: expected, revealedLines: [])
             XCTAssertEqual(rowSignatures(actual.unified.rows),
