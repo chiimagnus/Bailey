@@ -165,6 +165,12 @@ final class DiffTab: nonisolated Identifiable {
     let textFind = TextFind()
 
     func retireNativeSurface() {
+        // Dock/SwiftUI may still retain the closed tab. Stop its real work now, not at deinit.
+        invalidateReload()
+        syntaxContextTask.cancel()
+        displayTask?.cancel()
+        displayCoreTask?.cancel()
+        editTask?.cancel()
         saveError = nil
         targetGeneration &+= 1
         pendingTextPublication = nil

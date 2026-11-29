@@ -5521,6 +5521,18 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertNil(tab.error)
     }
 
+    func testRetiringDiffCancelsInFlightGitWhileTheModelIsStillRetained() async throws {
+        let backend = DiffWorkspaceFixture()
+        await backend.holdNextGitTree()
+        let tab = DiffTab(repoRoot: "/fixture", path: "paused.txt", source: .staged,
+                          untracked: false, origPath: nil, backend: backend,
+                          workspaceIdentity: nil, preferences: try isolatedPreferences())
+        try await wait({ await backend.heldGitStats().active == 1 }, timeout: 3)
+        tab.retireNativeSurface()
+        try await wait({ await backend.heldGitStats().cancelled == 1 }, timeout: 2)
+        XCTAssertFalse(tab.isLoading)
+    }
+
     func testClosingDiffCancelsActualBackendReadWithoutRetainingTab() async throws {
         let backend = DiffWorkspaceFixture()
         await backend.holdNextGitTree()
