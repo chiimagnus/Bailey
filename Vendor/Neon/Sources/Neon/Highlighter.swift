@@ -122,12 +122,11 @@ extension Highlighter {
 		// determine what parts of that set are actually invalid
 		let expandedVisibleInvalidSet = invalidSet.intersection(expandedVisibleSet)
 
-		// here's a trick. Create a set with a single range, and then remove
-		// any pending ranges from it. The result can be used to determine the longest
-		// ranges that do not overlap pending.
-		let spanSet = expandedVisibleInvalidSet
-			.limitSpanningRange
-			.map({ IndexSet(integersIn: $0) }) ?? IndexSet()
+		// Span the invalid ranges before subtracting pending requests. IndexSet
+		// is ordered: walking every UTF-16 index with min/max would repeat
+		// the entire visible paragraph for every bounded token request.
+		guard let first = expandedVisibleInvalidSet.first, let last = expandedVisibleInvalidSet.last else { return nil }
+		let spanSet = IndexSet(integersIn: NSRange(first...last))
 
 		let candidateSet = spanSet.subtracting(pendingSet)
 

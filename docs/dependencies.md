@@ -48,6 +48,7 @@ SVG 共用 [本地 SwiftDraw](../Vendor/SwiftDraw/README.md)；版本、许可�
 [Vendor/Neon](../Vendor/Neon/README.md) 保留当前固定依赖的最小核心与原始许可证，
 以同一 package 身份替换远程 Neon，不引入第二份 parser 或队列。
 补丁让异步失效范围随尚未完成的编辑转换后再交付；只校验 token 版本不能补救旧坐标被当作有效的样式。
+视口高亮以有序索引集的端点确定请求跨度，不为每个分批请求逐个扫描 UTF-16 索引；不改变待处理区间的排除规则。
 
 不引入未使用的旧 NSTextView／UIKit 适配，旧系统 actor／队列兼容桥由当前平台原生能力替代；
 不删除真实主队列约束。
