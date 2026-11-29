@@ -1,16 +1,6 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "Open Link or File" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "打开链接或文件"
-          }
-        }
-      }
-    },
     "Could not render Mermaid at line %lld." : {
       "localizations" : {
         "zh-Hans" : {

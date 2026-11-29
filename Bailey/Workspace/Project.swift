@@ -333,20 +333,22 @@ final class Project: nonisolated Identifiable {
                           isCurrent: @escaping () -> Bool) async -> Bool {
         guard file.canPreviewMarkdown, let tabID = origin.contentTabID,
               let sourceTab = tabs.first(where: { $0.id == tabID }),
-              case .file(let ownedFile) = sourceTab.content, ownedFile === file,
-              file.workspaceIdentity == nil || file.workspaceIdentity == workspaceIdentity else { return false }
+              case .file(let ownedFile) = sourceTab.content, ownedFile === file else { return false }
         let directory = customDirectory
         let sourceWorkspace = file.workspaceIdentity
         let request = file.textPreviewRequestID
         let mode = filePreviewMode(for: sourceTab)
         let connection = sourceWorkspace == nil ? 0 : panelContext.connectionRevision
 
+        let sourceIsCurrent = { [weak self, weak file] in
+            guard let self, let file else { return false }
+            return isCurrent() && file.textPreviewRequestID == request && self.customDirectory == directory
+                && (sourceWorkspace == nil || (sourceWorkspace == self.workspaceIdentity
+                    && self.panelContext.connectionRevision == connection))
+                && self.tabs.contains(where: { $0.id == tabID })
+        }
         func originIsCurrent() -> Bool {
-            !Task.isCancelled && isCurrent() && file.textPreviewRequestID == request
-                && file.workspaceIdentity == sourceWorkspace && customDirectory == directory
-                && (sourceWorkspace == nil || (sourceWorkspace == workspaceIdentity
-                    && panelContext.connectionRevision == connection))
-                && tabs.contains(where: { $0 === sourceTab })
+            !Task.isCancelled && sourceIsCurrent()
                 && dock.activeGroupID == sourceGroup && dock.root.group(id: sourceGroup)?.selected == origin
                 && filePreviewMode(for: sourceTab) == mode
         }
@@ -363,13 +365,13 @@ final class Project: nonisolated Identifiable {
             default: return false
             }
         }
-        let fragment = url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.fragment }
+        let components = url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
+        let fragment = components?.fragment
         // A same-document source fragment has no filesystem dependency.
-        if action.fromSource, let url, url.scheme == nil,
-           URLComponents(url: url, resolvingAgainstBaseURL: false)?.path.isEmpty == true,
+        if action.fromSource, url?.scheme == nil, components?.path.isEmpty == true,
            let fragment, !fragment.isEmpty {
-            guard let snapshot = file.currentMarkdownSnapshot,
-                  let offset = snapshot.document.sourceOffset(forFragment: fragment) else { return false }
+            let index = await file.sourceNavigation()
+            guard originIsCurrent(), let offset = index?.anchorTarget(fragment)?.sourceOffset else { return false }
             return file.locateMarkdownSource(offset)
         }
         // A Finder file in an SSH project stays on the Mac, even for paths
@@ -378,10 +380,9 @@ final class Project: nonisolated Identifiable {
         do {
             let resolved = try await resource.resolvedNavigation(action)
             guard originIsCurrent() else { return false }
-            openFile(resolved.path, backend: resource.backend, workspace: sourceWorkspace,
-                     inGroup: sourceGroup, openingReadDirectory: resource.directory)
-            guard let tab = findFileTab(path: resolved.path, workspace: sourceWorkspace),
-                  case .file(let destination) = tab.content else { return false }
+            let tab = openFile(resolved.path, backend: resource.backend, workspace: sourceWorkspace,
+                               inGroup: sourceGroup, openingReadDirectory: resource.directory)
+            guard case .file(let destination) = tab.content else { return false }
             if let fragment, !fragment.isEmpty, MarkdownDocument.supports(resolved.path),
                !action.fromSource, resolved.location == nil {
                 destination.pendingMarkdownFragment = fragment
@@ -400,15 +401,10 @@ final class Project: nonisolated Identifiable {
             // Verify the new actual selected surface, not the old active group.
             let destinationGroup = dock.activeGroupID
             let destinationID = tab.id
-            return await destination.resolveMarkdownLocation(resolved.location, fragment: fragment) { [weak self, weak file, weak destination] in
-                guard let self, let file, let destination else { return false }
-                return isCurrent() && file.textPreviewRequestID == request
-                    && file.workspaceIdentity == sourceWorkspace && self.customDirectory == directory
-                    && (sourceWorkspace == nil || (sourceWorkspace == self.workspaceIdentity
-                        && self.panelContext.connectionRevision == connection))
-                    && self.tabs.contains(where: { $0.id == tabID })
+            return await destination.resolveMarkdownLocation(resolved.location, fragment: fragment) { [weak self, weak destination] in
+                guard let self, let destination else { return false }
+                return sourceIsCurrent()
                     && self.tabs.contains(where: { $0.id == destinationID }) && destination.path == resolved.path
-                    && destination.workspaceIdentity == sourceWorkspace
                     && self.dock.activeGroupID == destinationGroup
                     && self.dock.activeGroup?.selected == .tab(destinationID)
                     && !destination.showsFilePreview
@@ -418,17 +414,18 @@ final class Project: nonisolated Identifiable {
         }
     }
 
+    @discardableResult
     private func openFile(
         _ path: String, backend: WorkspaceBackend, workspace: String?,
         editorState: EditorState? = nil, inGroup groupID: UUID? = nil,
         activating: Bool = true, openingReadDirectory: String? = nil
-    ) {
+    ) -> PaneTab {
         if let tab = findFileTab(path: path, workspace: workspace) {
             if activating, selectedTabID == tab.id, let workspace {
                 SSHHostWorkspaces.retryConnection(for: workspace, path: path)
             }
             selectTab(tab.id, activating: activating)
-            return
+            return tab
         }
         let file = FileTab(
             path: path, backend: backend, workspaceIdentity: workspace, openingReadDirectory: openingReadDirectory
@@ -439,6 +436,7 @@ final class Project: nonisolated Identifiable {
         let tab = makeTab(content: .file(file))
         insertNextToSelected(tab, inGroup: groupID)
         selectTab(tab.id, activating: activating)
+        return tab
     }
 
     private func findFileTab(path: String, workspace: String?) -> PaneTab? {
