@@ -141,9 +141,35 @@ final class NativeGitHistoryFileTests: XCTestCase {
         XCTAssertEqual(diff.resolvedWorktreePath, "new.txt")
         XCTAssertFalse(diff.isEditableNow)
         try Data("edited again\n".utf8).write(to: root.appendingPathComponent("new.txt"))
+        // Simulate selecting the tab in the same turn that starts a background
+        // projection of the already accepted snapshot.
+        diff.recomputeDisplay()
         diff.refreshWhenSelected()
-        try await wait { diff.newContent == "edited again\n" }
+        XCTAssertTrue(diff.isLoading, "Reselecting must start reading the current renamed path")
+        try await wait {
+            diff.newContent == "edited again\n"
+                && diff.display?.computation.unified.text.contains("edited again") == true
+        }
+        XCTAssertNil(diff.error)
+        XCTAssertEqual(diff.resolvedWorktreePath, "new.txt")
+        XCTAssertFalse(diff.isEditableNow)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("new.txt")), Data("edited again\n".utf8))
         XCTAssertEqual(try git(["show", selected + ":old.txt"], in: root), "old bytes")
+
+        // An unsuccessful reselection must leave the last accepted review intact.
+        let review = try XCTUnwrap(diff.display?.computation.unified.text)
+        let gitFolder = root.appendingPathComponent(".git")
+        let suspended = root.appendingPathComponent(".git-suspended")
+        try FileManager.default.moveItem(at: gitFolder, to: suspended)
+        defer { try? FileManager.default.moveItem(at: suspended, to: gitFolder) }
+        diff.recomputeDisplay()
+        diff.refreshWhenSelected()
+        XCTAssertTrue(diff.isLoading)
+        try await wait { !diff.isLoading }
+        XCTAssertNotNil(diff.error)
+        XCTAssertEqual(diff.display?.computation.unified.text, review)
+        XCTAssertEqual(diff.resolvedWorktreePath, "new.txt")
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("new.txt")), Data("edited again\n".utf8))
     }
 
     func testHistoricalDeletedFileReplacedByDirectoryOpensEmptyDeletionDiff() async throws {

@@ -586,7 +586,11 @@ final class Project: nonisolated Identifiable {
             let changed = diff.untracked != untracked || diff.origPath != origPath
             diff.untracked = untracked
             diff.origPath = origPath
-            if changed { diff.reload() } else { diff.refreshWhenSelected() }
+            if changed {
+                diff.reload()
+            } else {
+                diff.refreshWhenSelected(preservePendingDisplay: true)
+            }
             selectTab(tab.id, activating: activating)
             return
         }

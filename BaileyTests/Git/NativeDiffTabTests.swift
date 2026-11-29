@@ -3287,13 +3287,23 @@ final class NativeDiffTabTests: XCTestCase {
         let keyword = try XCTUnwrap(SyntaxHighlightCoordinator.themeColor(
             for: "keyword", theme: SyntaxHighlighting.theme
         ))
-        try await wait({
+        func hasColoredKeyword() -> Bool {
             guard let colored = diff.display?.unifiedText else { return false }
             let location = (colored.string as NSString).range(of: "let value12000").location
             guard location != NSNotFound else { return false }
             return (colored.attribute(.foregroundColor, at: location,
                                       effectiveRange: nil) as? NSColor) == keyword
+        }
+        try await wait({ hasColoredKeyword() }, timeout: 20)
+
+        let previous = try XCTUnwrap(diff.display?.id)
+        diff.recomputeDisplay()
+        diff.refreshWhenSelected()
+        XCTAssertTrue(diff.isLoading, "An explicit reselection is not a duplicate Git row click")
+        try await wait({
+            !diff.isLoading && diff.display?.id != previous && hasColoredKeyword()
         }, timeout: 20)
+        XCTAssertNil(diff.error)
 
         lines[13_000] = "let value13000 = 43\n"
         let latest = lines.joined()
