@@ -303,7 +303,8 @@ nonisolated private final class DiffFixedRowFragment: NSTextLayoutFragment {
 /// Keep the complete writable NSTextStorage while allowing TextKit to skip
 /// whole hidden paragraph ranges. Its ordinary delegate filter still visited
 /// every hidden paragraph, making initial layout proportional to source size.
-nonisolated private final class FoldedDiffContentStorage: NSTextContentStorage {
+nonisolated private final class FoldedDiffContentStorage: SourceContentStorage {
+    override var usesOnlyVerifiedTruncation: Bool { true }
     var hiddenRanges: [Range<Int>] = []
 
     override func enumerateTextElements(
@@ -1568,7 +1569,7 @@ final class DiffCodePaneView: NSView {
         let prefix: Int
     }
     private var wrappedExtras: [WrappedExtra] = []
-    private var lastLayoutWidth: CGFloat = 0
+    private var lastWrappedContainerWidth: CGFloat?
     private enum ReviewScrollTarget {
         case anchor(old: Int?, new: Int?, viewportY: CGFloat)
         case offset(CGFloat)
@@ -1641,26 +1642,41 @@ final class DiffCodePaneView: NSView {
         guard let storage = textView.textStorage else { return }
         var prefix = 0
         var mapped: [WrappedExtra] = []
-        for candidate in textView.nativeWrapCandidates() {
-            guard candidate.offset < length,
-                  !textView.isNativeParagraphHidden(atUTF16: candidate.offset) else { continue }
+        var firstShiftedLocation: (any NSTextLocation)?
+        var measuredThrough = 0
+        for offset in textView.nativeWrapCandidates() {
+            guard offset >= measuredThrough, offset < length,
+                  !textView.isNativeParagraphHidden(atUTF16: offset) else { continue }
             // A wrapped paragraph must be laid out through its final line;
             // asking TextKit for only its first character is insufficient.
             let paragraph = storage.mutableString.paragraphRange(
-                for: NSRange(location: candidate.offset, length: 0))
+                for: NSRange(location: offset, length: 0))
+            measuredThrough = NSMaxRange(paragraph)
             guard let range = NSTextRange(paragraph, in: content) else { continue }
             layout.ensureLayout(for: range)
             guard let fragment = layout.textLayoutFragment(for: range.location) else { continue }
-            let extra = max(0, fragment.textLineFragments.filter {
-                $0.characterRange.length > 0
-            }.count - 1)
+            // A hard break like U+2028 can share one native paragraph across
+            // multiple logical lines, all already counted by the line index.
+            let firstRow = textView.lineNumber(atUTF16Offset: paragraph.location) - 1
+            let lastRow = textView.lineNumber(atUTF16Offset: measuredThrough - 1) - 1
+            let visualRows = fragment.textLineFragments.filter { $0.characterRange.length > 0 }.count
+            let extra = visualRows - (lastRow - firstRow + 1)
             guard extra > 0 else { continue }
+            if firstShiftedLocation == nil {
+                firstShiftedLocation = range.endLocation
+            }
             prefix += extra
-            mapped.append(WrappedExtra(nativeRow: candidate.row, prefix: prefix))
+            mapped.append(WrappedExtra(nativeRow: lastRow, prefix: prefix))
         }
         if wrappedExtras != mapped {
             wrappedExtras = mapped
-            layout.invalidateLayout(for: layout.documentRange)
+            // Added visual rows move later fragments, not the paragraph that
+            // contributed them. Keep that first paragraph's native shaping.
+            if let firstShiftedLocation,
+               let shifted = NSTextRange(location: firstShiftedLocation,
+                                         end: layout.documentRange.endLocation), !shifted.isEmpty {
+                layout.invalidateLayout(for: shifted)
+            }
         }
     }
 
@@ -1946,12 +1962,16 @@ final class DiffCodePaneView: NSView {
             width: max(0, bounds.width - gutterWidth), height: bounds.height
         )
         scrollView.frame = contentFrame
-        textView.configureWrapping(false, viewportWidth: scrollView.contentView.bounds.width)
-        let width = scrollView.contentView.bounds.width
-        if textView.wrapsLines && abs(width - lastLayoutWidth) > 0.5 {
-            invalidateDocumentLayout()
+        let viewportWidth = scrollView.contentView.bounds.width
+        textView.configureWrapping(false, viewportWidth: viewportWidth)
+        if viewportWidth > 0 {
+            // Show All can keep the same native wrap width as the viewport resizes.
+            let wrappedWidth = textView.wrapsLines ? textView.textContainer?.size.width : nil
+            if wrappedWidth != lastWrappedContainerWidth {
+                lastWrappedContainerWidth = wrappedWidth
+                invalidateDocumentLayout()
+            }
         }
-        lastLayoutWidth = width
         if needsCompleteDocumentLayout, bounds.width > 0, bounds.height > 0 {
             needsCompleteDocumentLayout = false
             let fixedLF = rowHeight > 0 && !textView.wrapsLines

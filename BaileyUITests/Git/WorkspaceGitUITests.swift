@@ -470,6 +470,136 @@ final class WorkspaceGitUITests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), updated)
     }
 
+    func testCompactWorktreeDiffFindReplacesLongHTMLTailWithoutLosingOriginalBytes() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let block = #"<span data-k="10">ASCII 日本語 👩🏽‍💻 é שלום</span>"# + "\t"
+        let marker = "BAILEY_DIFF_ORIGINAL_TAIL"
+        let body = String(repeating: block, count: 4_000) + "<!--\(marker)-->\n"
+        let original = "<html>\n" + body + "<p>deleted before saving</p>\n</html>\n"
+        let changed = "<html>\n" + body + "</html>\n"
+        let expected = changed.replacingOccurrences(of: marker, with: "BAILEY_DIFF_SAVED_TAIL")
+        let file = try fixture.file("minified.html", text: original)
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "editor.long-line-width = 8192\n")
+        try fixture.initializeGit()
+        try Data(changed.utf8).write(to: file, options: .atomic)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            configurationHome: fixture.root, project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let gitDock = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
+        XCTAssertTrue(gitDock.waitForExistence(timeout: 20))
+        let row = WorkspaceUITestSupport.fileRow(file, in: window, relativeTo: fixture.root)
+        XCTAssertTrue(row.waitForExistence(timeout: 25))
+        row.click()
+        let editor = window.textViews["bailey.diff.worktree"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 20))
+        let layout = window.radioGroups["bailey.diff.layout"]
+        XCTAssertTrue(layout.waitForExistence(timeout: 15))
+        layout.radioButtons.element(boundBy: 1).click()
+        XCTAssertTrue(window.textViews["bailey.diff.baseline"].waitForExistence(timeout: 15))
+        XCTAssertTrue(editor.isHittable)
+        editor.click()
+        app.typeKey("f", modifierFlags: .command)
+        let find = window.textFields["bailey.find.query"]
+        XCTAssertTrue(find.waitForExistence(timeout: 10))
+        find.click()
+        find.typeKey("a", modifierFlags: .command)
+        find.typeText(marker)
+        let next = window.buttons["bailey.find.next"]
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: next)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 12), .completed)
+        next.click()
+
+        window.buttons["bailey.find.replace-toggle"].click()
+        let replace = window.textFields["bailey.find.replacement"]
+        XCTAssertTrue(replace.waitForExistence(timeout: 10))
+        replace.click()
+        replace.typeText("BAILEY_DIFF_SAVED_TAIL")
+        window.buttons["bailey.find.replace-all"].click()
+        app.typeKey("s", modifierFlags: .command)
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (try? Data(contentsOf: file)) == Data(expected.utf8)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 25), .completed,
+                       "Replace and save must change only the original tail bytes, even when clipped")
+        layout.radioButtons.element(boundBy: 0).click()
+        XCTAssertTrue(editor.waitForExistence(timeout: 15))
+        XCTAssertFalse(window.textViews["bailey.diff.baseline"].exists)
+        XCTAssertEqual(try Data(contentsOf: file), Data(expected.utf8))
+    }
+
+    func testUnifiedShowAllDiffKeepsVisibleLongLineWhenWindowWidens() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let marker = "WARM_SHOW_ALL_TAIL"
+        let fragment = #"<span>ASCII 日本語 👩🏽‍💻 é שלום</span>"# + "\t"
+        let contents = "<main>\n" + String(repeating: fragment, count: 1_800)
+            + "<!--\(marker)--></main>\n<p>following Git row</p>\n"
+        let file = try fixture.file("warm-wrap.html", text: "<main>before</main>\n<p>removed row</p>\n")
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: """
+            theme = "light"
+            editor.long-line-width = -1
+            """)
+        try fixture.initializeGit()
+        let expected = Data(contents.utf8)
+        try expected.write(to: file, options: .atomic)
+
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            configurationHome: fixture.root, project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 15))
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let change = WorkspaceUITestSupport.fileRow(file, in: window, relativeTo: fixture.root)
+        XCTAssertTrue(change.waitForExistence(timeout: 25))
+        change.click()
+        let layout = window.radioGroups["bailey.diff.layout"]
+        XCTAssertTrue(layout.waitForExistence(timeout: 20))
+        layout.radioButtons.element(boundBy: 0).click()
+        let editor = window.textViews["bailey.diff.worktree"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 20))
+        XCTAssertFalse(window.textViews["bailey.diff.baseline"].exists)
+        XCTAssertEqual(editor.value as? String, contents)
+
+        editor.click()
+        app.typeKey("f", modifierFlags: .command)
+        let query = window.textFields["bailey.find.query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 10))
+        try WorkspaceUITestSupport.selectASCIIInputSource()
+        query.click()
+        query.typeKey("a", modifierFlags: .command)
+        query.typeText(marker)
+        let count = window.staticTexts["bailey.find.count"]
+        let found = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (count.value as? String ?? count.label) == "1 of 1"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [found], timeout: 15), .completed)
+        window.buttons["bailey.find.next"].click()
+
+        func capture(_ title: String) {
+            let shot = XCTAttachment(screenshot: window.screenshot())
+            shot.name = title
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+        let before = window.frame
+        capture("Unified Show All Diff, matched tail before window resize")
+        let corner = window.coordinate(withNormalizedOffset: CGVector(dx: 0.004, dy: 0.995))
+        corner.click(forDuration: 0.25,
+                     thenDragTo: corner.withOffset(CGVector(dx: -135, dy: 0)))
+        let widened = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.frame.width > before.width + 75
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [widened], timeout: 12), .completed,
+                       "A real window resize must change the allocated Diff viewport width")
+        print("DIFF_SHOW_ALL_WINDOW before=\(before.size) after=\(window.frame.size)")
+        XCTAssertEqual(window.frame.height, before.height, accuracy: 8)
+        XCTAssertEqual(query.value as? String, marker)
+        XCTAssertEqual(count.value as? String ?? count.label, "1 of 1")
+        XCTAssertEqual(editor.value as? String, contents)
+        capture("Unified Show All Diff, matched tail after window resize")
+        XCTAssertEqual(try Data(contentsOf: file), expected)
+    }
+
     func testFoldedWorktreeFindNextReplacesHiddenMatchWithoutChangingOtherLines() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         var lines = (0..<320).map { "line \($0)\n" }
