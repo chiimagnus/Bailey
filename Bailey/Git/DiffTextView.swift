@@ -1450,7 +1450,7 @@ final class DiffGutterView: NSView {
 /// appears, which can silently detach a bounds-change notification observer;
 /// an override cannot be bypassed, so split-pane scroll sync and decoration
 /// repaints survive.
-private final class DiffClipView: NSClipView {
+private final class DiffClipView: NativeCodeClipView {
     var onBoundsChange: (() -> Void)?
 
     override func setBoundsOrigin(_ newOrigin: NSPoint) {

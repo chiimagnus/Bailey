@@ -95,6 +95,7 @@ struct SourceTextEditor: NSViewRepresentable {
 
     private func makeScrollView(coordinator: Coordinator) -> NSScrollView {
         let scrollView = RestorableScrollView()
+        scrollView.contentView = NativeCodeClipView()
         file.nativeContentStorage.wrapsLongParagraphs = wrapLines || longLineDisplayWidth == .showAll
         let textView = FocusReportingTextView(contentStorage: file.nativeContentStorage,
                                               undoManager: file.documentUndoManager)
