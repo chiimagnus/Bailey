@@ -142,7 +142,7 @@ final class GitBranchActionTests: XCTestCase {
         XCTAssertEqual(model.branch, "main")
         XCTAssertEqual(model.refsByName["refs/heads/feature"]?.oid, featureOID)
 
-        file.text = "unsaved buffer\n"
+        file.replaceFixtureText("unsaved buffer\n")
         file.refreshDirtyState()
         XCTAssertTrue(file.isDirty)
         XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), "main revision\n")
@@ -156,7 +156,7 @@ final class GitBranchActionTests: XCTestCase {
         XCTAssertFalse(file.isDirty)
         XCTAssertNotNil(model.lastError)
 
-        file.text = "main revision\n"
+        file.replaceFixtureText("main revision\n")
         file.refreshDirtyState()
         XCTAssertTrue(file.isDirty)
         manager.switchGitBranch(to: "feature", expectedOID: featureOID,
@@ -208,7 +208,7 @@ final class GitBranchActionTests: XCTestCase {
         other.append(PaneTab(content: .file(otherFile)))
         first.syncGitStatus(model)
         try await settle()
-        otherFile.text = "second window draft\n"
+        otherFile.replaceFixtureText("second window draft\n")
         otherFile.refreshDirtyState()
         XCTAssertTrue(otherFile.isDirty)
 
@@ -258,9 +258,9 @@ final class GitBranchActionTests: XCTestCase {
         other.append(PaneTab(content: .file(otherFile)))
         first.syncGitStatus(model)
         try await settle()
-        firstFile.text = "first draft\n"
+        firstFile.replaceFixtureText("first draft\n")
         firstFile.refreshDirtyState()
-        otherFile.text = "second draft\n"
+        otherFile.replaceFixtureText("second draft\n")
         otherFile.refreshDirtyState()
         XCTAssertTrue(firstFile.isDirty && otherFile.isDirty)
 

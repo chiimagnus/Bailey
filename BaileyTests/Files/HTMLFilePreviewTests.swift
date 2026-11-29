@@ -182,7 +182,7 @@ final class HTMLFilePreviewTests: XCTestCase {
         } catch {}
         XCTAssertEqual(project.tabs.count, 2)
 
-        local.text = "<title>dirty draft</title>"
+        local.replaceFixtureText("<title>dirty draft</title>")
         XCTAssertTrue(local.isDirty)
         let date = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: path.path)[.modificationDate] as? Date)
         try external.write(to: path)

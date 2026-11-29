@@ -431,7 +431,7 @@ final class NativeEditorLayoutTests: XCTestCase {
     ) -> (window: NSWindow, scroll: NSScrollView, editor: NativeCodeTextView) {
         let editor = NativeCodeTextView()
         editor.font = font
-        editor.text = text
+        editor.string = text
         let scroll = NSScrollView(frame: CGRect(x: 0, y: 0, width: width, height: viewportHeight))
         scroll.automaticallyAdjustsContentInsets = false
         scroll.contentInsets = NSEdgeInsets()
@@ -549,7 +549,7 @@ final class NativeEditorLayoutTests: XCTestCase {
         let median = (samples[14] + samples[15]) / 2
         print("BAILEY_AX_LINE_20000 p50_ms=\(median) p95_ms=\(samples[28]) max_ms=\(samples[29]) paragraphs=\(counter.requested)")
         XCTAssertEqual(counter.requested, 0, "A line query must not realize offscreen paragraphs")
-        XCTAssertEqual(editor.text, source)
+        XCTAssertEqual(editor.string, source)
     }
 
     func testAccessibilityLineQueriesMatchAppKitAcrossEditsAndWrapping() throws {
@@ -566,8 +566,9 @@ final class NativeEditorLayoutTests: XCTestCase {
                 reference.textContainerInset = editor.textContainerInset
                 reference.textContainer?.size = editor.textContainer?.size ?? .zero
                 reference.textContainer?.lineBreakMode = editor.textContainer?.lineBreakMode ?? .byWordWrapping
+                let storage = try XCTUnwrap(editor.textStorage)
                 func check() {
-                    reference.textStorage?.setAttributedString(editor.attributedText)
+                    reference.textStorage?.setAttributedString(storage)
                     for offset in 0...editor.nativeContentManager.length {
                         XCTAssertEqual(editor.accessibilityLine(for: offset),
                                        reference.accessibilityLine(for: offset),
@@ -612,7 +613,7 @@ final class NativeEditorLayoutTests: XCTestCase {
         let median = (samples[14] + samples[15]) / 2
         print("BAILEY_AX_RANGE_20000 p50_ms=\(median) p95_ms=\(samples[28]) max_ms=\(samples[29]) paragraphs=\(counter.requested)")
         XCTAssertEqual(counter.requested, 0, "A range query must not realize offscreen paragraphs")
-        XCTAssertEqual(editor.text, source)
+        XCTAssertEqual(editor.string, source)
     }
 
     func testCurrentSourceFileKeepsCorrectViewportAndHitTesting() async throws {
@@ -631,7 +632,7 @@ final class NativeEditorLayoutTests: XCTestCase {
             XCTAssertTrue(rect.minY.isFinite)
             XCTAssertGreaterThanOrEqual(scroll.contentView.bounds.minY, -1)
         }
-        XCTAssertEqual(editor.text, source)
+        XCTAssertEqual(editor.string, source)
     }
 
     func testGutterParagraphNumbersMatchNativeSeparatorsAndCRLF() throws {
@@ -689,7 +690,7 @@ final class NativeEditorLayoutTests: XCTestCase {
         let gutter = try XCTUnwrap(editor.gutterView)
         let activeRow = NSColor(calibratedRed: 0.73, green: 0.15, blue: 0.28, alpha: 1)
         gutter.selectedLineHighlightColor = activeRow
-        editor.textSelection = NSRange(location: 0, length: 0)
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
         scroll.layoutSubtreeIfNeeded()
         gutter.needsDisplay = true
         window.displayIfNeeded()
@@ -705,7 +706,7 @@ final class NativeEditorLayoutTests: XCTestCase {
         XCTAssertTrue(found, "The selected line must retain its gutter background highlight")
         let digitWidth = ("8" as NSString).size(withAttributes: [.font: editor.gutterNumberFont]).width
         XCTAssertEqual(gutter.preferredWidth, ceil(digitWidth + 12), accuracy: 1)
-        editor.text = String(repeating: "x\n", count: 100_000)
+        editor.string = String(repeating: "x\n", count: 100_000)
         XCTAssertGreaterThan(gutter.preferredWidth, 35,
                              "Six-digit line numbers must not be clipped by a fixed gutter width")
     }
@@ -724,7 +725,7 @@ final class NativeEditorLayoutTests: XCTestCase {
             gutter.selectedLineHighlightColor = .black
             // Selected text tints its line numbers; only the insertion caret
             // receives a row background.
-            editor.textSelection = NSRange(location: 2, length: 7)
+            editor.setSelectedRange(NSRange(location: 2, length: 7))
             scroll.layoutSubtreeIfNeeded()
             gutter.needsDisplay = true
             window.displayIfNeeded()
@@ -754,7 +755,7 @@ final class NativeEditorLayoutTests: XCTestCase {
 
             // Selection ending exactly at the next line's first offset must
             // not tint that untouched line or add the caret-only row fill.
-            editor.textSelection = NSRange(location: 0, length: 6)
+            editor.setSelectedRange(NSRange(location: 0, length: 6))
             gutter.needsDisplay = true
             window.displayIfNeeded()
             let edge = try XCTUnwrap(gutter.bitmapImageRepForCachingDisplay(in: gutter.bounds))
@@ -799,7 +800,7 @@ final class NativeEditorLayoutTests: XCTestCase {
             gutter.textColor = .white
             gutter.selectedLineTextColor = .white
             gutter.selectedLineHighlightColor = .black
-            editor.textSelection = NSRange(location: source.utf16.count, length: 0)
+            editor.setSelectedRange(NSRange(location: source.utf16.count, length: 0))
             scroll.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
             let bitmap = try XCTUnwrap(gutter.bitmapImageRepForCachingDisplay(in: gutter.bounds))
@@ -827,7 +828,7 @@ final class NativeEditorLayoutTests: XCTestCase {
         editor.backgroundColor = .black
         editor.selectedLineHighlightColor = NSColor(srgbRed: 0.75, green: 0.13, blue: 0.27, alpha: 1)
         editor.highlightSelectedLine = true
-        editor.textSelection = NSRange(location: source.utf16.count, length: 0)
+        editor.setSelectedRange(NSRange(location: source.utf16.count, length: 0))
         scroll.layoutSubtreeIfNeeded()
         editor.needsDisplay = true
         window.displayIfNeeded()
@@ -859,7 +860,7 @@ final class NativeEditorLayoutTests: XCTestCase {
             srgbRed: 0.75, green: 0.13, blue: 0.27, alpha: 1
         )
         editor.highlightSelectedLine = true
-        editor.textSelection = NSRange(location: 0, length: 0)
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
         scroll.layoutSubtreeIfNeeded()
         editor.needsDisplay = true
         window.displayIfNeeded()
@@ -896,7 +897,7 @@ final class NativeEditorLayoutTests: XCTestCase {
             let digitWidth = ("8" as NSString).size(withAttributes: [.font: font]).width
             for rowCount in [1, 9, 10, 99, 100, 999, 1_000, 9_999, 10_000, 1] {
                 let source = String(repeating: "q\n", count: rowCount - 1) + "last"
-                editor.text = source
+                editor.string = source
                 editor.configureWrapping(wraps, viewportWidth: 340)
                 window.contentView?.layoutSubtreeIfNeeded()
                 scroll.layoutSubtreeIfNeeded()
@@ -1010,7 +1011,7 @@ final class NativeEditorLayoutTests: XCTestCase {
         XCTAssertEqual(gutter.frame, fixedGutterFrame,
                        "Vertical scrolling must not move or resize the gutter")
         XCTAssertEqual(editor.textContainerInset.width, 0, accuracy: 0.5)
-        XCTAssertEqual(editor.text, source)
+        XCTAssertEqual(editor.string, source)
     }
 
     func testWrappingAndUnwrappedLongUnicodeLinesKeepRealCharacterHitTargets() async throws {
@@ -1116,7 +1117,7 @@ final class NativeEditorLayoutTests: XCTestCase {
 
             try assertSVGPathsPaint(in: XCTUnwrap(window.contentView), editor: editor,
                                     paneWidth: width)
-            XCTAssertEqual(editor.text, source)
+            XCTAssertEqual(editor.string, source)
         }
     }
 
@@ -1154,12 +1155,12 @@ final class NativeEditorLayoutTests: XCTestCase {
             await Task.yield()
             host.layoutSubtreeIfNeeded()
             scroll.layoutSubtreeIfNeeded()
-            editor.textSelection = NSRange(location: path33 + 12, length: 6)
+            editor.setSelectedRange(NSRange(location: path33 + 12, length: 6))
             window.displayIfNeeded()
 
             try assertSVGPathsPaint(in: host, editor: editor, paneWidth: width)
             XCTAssertTrue(scroll.documentView === editor)
-            XCTAssertEqual(editor.text, source)
+            XCTAssertEqual(editor.string, source)
         }
     }
 
@@ -1197,7 +1198,7 @@ final class NativeEditorLayoutTests: XCTestCase {
                     )
                 }
             }
-            XCTAssertEqual(editor.text, source)
+            XCTAssertEqual(editor.string, source)
         }
     }
 
@@ -1229,11 +1230,11 @@ final class NativeEditorLayoutTests: XCTestCase {
             XCTAssertEqual(fragment.layoutFragmentFrame.height, lineHeight, accuracy: 1)
         }
         let tail = NSRange(location: index.offset(atLine: 33) - 80, length: 50)
-        editor.textSelection = tail
-        XCTAssertEqual(editor.textSelection, tail)
+        editor.setSelectedRange(tail)
+        XCTAssertEqual(editor.selectedRange(), tail)
         XCTAssertEqual(editor.textStorage?.attributedSubstring(from: tail).string,
                        (source as NSString).substring(with: tail))
-        XCTAssertEqual(editor.text, source, "Display truncation cannot change the document")
+        XCTAssertEqual(editor.string, source, "Display truncation cannot change the document")
 
         editor.configureWrapping(true, viewportWidth: 480)
         XCTAssertFalse(editor.truncatesLongLines)
@@ -1246,7 +1247,7 @@ final class NativeEditorLayoutTests: XCTestCase {
             .textLineFragments.count, 1, "Word wrap must recover the complete SVG path")
         editor.configureWrapping(false, viewportWidth: 480)
         XCTAssertTrue(editor.truncatesLongLines)
-        XCTAssertEqual(editor.text, source)
+        XCTAssertEqual(editor.string, source)
     }
 
     func testTruncatedLongLineSupportsHiddenTextEditsUndoAndDocumentReplacement() throws {
@@ -1257,44 +1258,44 @@ final class NativeEditorLayoutTests: XCTestCase {
         XCTAssertEqual(editor.frame.width, 12288, accuracy: 1)
 
         let hidden = NSRange(location: 17_000, length: 4)
-        editor.textSelection = hidden
-        XCTAssertEqual(editor.textSelection, hidden)
+        editor.setSelectedRange(hidden)
+        XCTAssertEqual(editor.selectedRange(), hidden)
         XCTAssertEqual(editor.textStorage?.attributedSubstring(from: hidden).string, "0123")
         editor.insertText("ABCD", replacementRange: hidden)
-        XCTAssertEqual((try XCTUnwrap(editor.text) as NSString)
+        XCTAssertEqual((editor.string as NSString)
             .substring(with: hidden), "ABCD")
         XCTAssertTrue(editor.truncatesLongLines)
         editor.undoManager?.undo()
-        XCTAssertEqual(editor.text, full, "Undo must recover hidden content, not only visible glyphs")
+        XCTAssertEqual(editor.string, full, "Undo must recover hidden content, not only visible glyphs")
 
         editor.breakUndoCoalescing()
         editor.insertText("tiny\n", replacementRange: NSRange(location: 0, length: 23_001))
         XCTAssertFalse(editor.truncatesLongLines)
         XCTAssertEqual(editor.frame.width, scroll.contentView.bounds.width, accuracy: 1)
         editor.undoManager?.undo()
-        XCTAssertEqual(editor.text, full)
+        XCTAssertEqual(editor.string, full)
         XCTAssertTrue(editor.truncatesLongLines)
 
-        editor.text = "short\n"
+        editor.string = "short\n"
         editor.configureWrapping(false, viewportWidth: 480)
         XCTAssertFalse(editor.truncatesLongLines)
-        editor.text = full
+        editor.string = full
         editor.configureWrapping(false, viewportWidth: 480)
         XCTAssertTrue(editor.truncatesLongLines)
 
         let originalStyle = NSMutableParagraphStyle()
         originalStyle.minimumLineHeight = 22
         originalStyle.maximumLineHeight = 22
-        editor.attributedText = NSAttributedString(string: full, attributes: [
+        try XCTUnwrap(editor.textStorage).setAttributedString(NSAttributedString(string: full, attributes: [
             .font: try XCTUnwrap(editor.font), .paragraphStyle: originalStyle
-        ])
+        ]))
         editor.configureWrapping(false, viewportWidth: 480)
         let applied = try XCTUnwrap(editor.textStorage?.attribute(
             .paragraphStyle, at: 0, effectiveRange: nil
         ) as? NSParagraphStyle)
         XCTAssertEqual(applied.lineBreakMode, .byTruncatingTail)
         XCTAssertEqual(applied.maximumLineHeight, 22)
-        XCTAssertEqual(editor.text, full)
+        XCTAssertEqual(editor.string, full)
     }
 
     func testTruncatedTextKeepsOneVisualRowAfterNewlineInsertion() throws {
@@ -1305,7 +1306,7 @@ final class NativeEditorLayoutTests: XCTestCase {
         XCTAssertTrue(editor.truncatesLongLines)
         editor.insertText("\n" + suffix, replacementRange: NSRange(location: prefix.utf16.count, length: 0))
         XCTAssertTrue(editor.truncatesLongLines)
-        XCTAssertEqual(editor.text, prefix + "\n" + suffix)
+        XCTAssertEqual(editor.string, prefix + "\n" + suffix)
         let manager = editor.nativeContentManager
         let layout = editor.nativeLayoutManager
         let location = try XCTUnwrap(manager.location(
@@ -1352,7 +1353,7 @@ final class NativeEditorLayoutTests: XCTestCase {
                 XCTAssertEqual(fragment.textLineFragments.count, 1, "\(mode)")
                 XCTAssertEqual(fragment.layoutFragmentFrame.height, rowHeight, accuracy: 1)
             }
-            XCTAssertEqual(editor.text, source)
+            XCTAssertEqual(editor.string, source)
         }
         editor.longLineDisplayWidth = .compact
         editor.configureWrapping(true, viewportWidth: 480)
@@ -1360,10 +1361,10 @@ final class NativeEditorLayoutTests: XCTestCase {
         XCTAssertEqual(editor.frame.width, scroll.contentView.bounds.width, accuracy: 1)
         editor.configureWrapping(false, viewportWidth: 480)
         XCTAssertTrue(editor.truncatesLongLines)
-        editor.textSelection = NSRange(location: 3_000, length: 6)
-        editor.insertText("UPDATE", replacementRange: editor.textSelection)
+        editor.setSelectedRange(NSRange(location: 3_000, length: 6))
+        editor.insertText("UPDATE", replacementRange: editor.selectedRange())
         editor.undoManager?.undo()
-        XCTAssertEqual(editor.text, source)
+        XCTAssertEqual(editor.string, source)
     }
 
     func testFullLineModeShowsRealSVGAndCanRestoreDefaultOnSameNativeView() async throws {
@@ -1409,7 +1410,7 @@ final class NativeEditorLayoutTests: XCTestCase {
         XCTAssertTrue(scroll.documentView === editor)
         XCTAssertTrue(editor.truncatesLongLines)
         XCTAssertEqual(editor.frame.width, 12_288, accuracy: 1)
-        XCTAssertEqual(editor.text, source)
+        XCTAssertEqual(editor.string, source)
         try assertSVGPathsPaint(in: host, editor: editor, paneWidth: 1200)
     }
 
@@ -1437,12 +1438,12 @@ final class NativeEditorLayoutTests: XCTestCase {
                       "The distant target must actually be visible: \(glyph), \(screenBounds)")
         XCTAssertEqual(editor.textStorage?.attributedSubstring(from: target).string,
                        (source as NSString).substring(with: target))
-        XCTAssertEqual(editor.text, source)
+        XCTAssertEqual(editor.string, source)
         editor.longLineDisplayWidth = .standard
         editor.configureWrapping(false, viewportWidth: scroll.contentView.bounds.width)
         XCTAssertTrue(editor.truncatesLongLines)
         XCTAssertEqual(editor.frame.width, 12_288, accuracy: 1)
-        XCTAssertEqual(editor.text, source)
+        XCTAssertEqual(editor.string, source)
     }
 
     func testFullDisplayMixedUnicodeTabsAndCRLFKeepSourceAndLogicalLineNumbers() throws {
@@ -1455,7 +1456,7 @@ final class NativeEditorLayoutTests: XCTestCase {
         XCTAssertFalse(editor.truncatesLongLines)
         XCTAssertTrue(editor.wrapsLines)
         XCTAssertEqual(editor.frame.width, 24_576, accuracy: 1)
-        XCTAssertEqual(editor.text, source)
+        XCTAssertEqual(editor.string, source)
         let layout = editor.nativeLayoutManager
         layout.ensureLayout(for: try XCTUnwrap(NSTextRange(
             NSRange(location: 0, length: 1), in: editor.nativeContentManager
@@ -1468,10 +1469,10 @@ final class NativeEditorLayoutTests: XCTestCase {
         editor.longLineDisplayWidth = .compact
         editor.configureWrapping(false, viewportWidth: scroll.contentView.bounds.width)
         XCTAssertTrue(editor.truncatesLongLines)
-        XCTAssertEqual(editor.text, source)
+        XCTAssertEqual(editor.string, source)
         editor.longLineDisplayWidth = .showAll
         editor.configureWrapping(false, viewportWidth: scroll.contentView.bounds.width)
-        XCTAssertEqual(editor.text, source)
+        XCTAssertEqual(editor.string, source)
         XCTAssertEqual(editor.lineNumber(atUTF16Offset: offset), 2)
     }
 
@@ -1495,7 +1496,7 @@ final class NativeEditorLayoutTests: XCTestCase {
         editor.configureWrapping(false, viewportWidth: 480)
         XCTAssertTrue(editor.truncatesLongLines)
         XCTAssertEqual(editor.frame.width, 12_288, accuracy: 1)
-        XCTAssertEqual(editor.text, source)
+        XCTAssertEqual(editor.string, source)
     }
 
     func testMegabyteUnwrappedLineDoesNotAllocateUnboundedDocumentWidth() throws {
@@ -1512,7 +1513,7 @@ final class NativeEditorLayoutTests: XCTestCase {
             for: layout.documentRange.location
         ))
         XCTAssertEqual(fragment.textLineFragments.count, 1)
-        XCTAssertEqual(editor.text, source)
+        XCTAssertEqual(editor.string, source)
         XCTAssertEqual(scroll.contentView.bounds.width, 480, accuracy: 1)
     }
 
@@ -1541,7 +1542,7 @@ final class NativeEditorLayoutTests: XCTestCase {
                 host.layoutSubtreeIfNeeded()
                 let editor = try XCTUnwrap((file.editorView as? NSScrollView)?.documentView
                                            as? NativeCodeTextView)
-                XCTAssertEqual(editor.text, source)
+                XCTAssertEqual(editor.string, source)
                 let gutter = try XCTUnwrap(editor.gutterView)
                 let firstFragment = try XCTUnwrap(editor.nativeLayoutManager.textLayoutFragment(
                     for: editor.nativeLayoutManager.documentRange.location
@@ -1587,7 +1588,7 @@ final class NativeEditorLayoutTests: XCTestCase {
                            3 * source.utf16.count / 4, source.utf16.count - 1, 0] {
                 try await reveal(NSRange(location: offset, length: 1), in: editor)
                 XCTAssertTrue(scroll.contentView.bounds.minY.isFinite)
-                XCTAssertEqual(editor.text, source)
+                XCTAssertEqual(editor.string, source)
             }
         }
     }
@@ -1602,12 +1603,12 @@ final class NativeEditorLayoutTests: XCTestCase {
         editor.insertText(NSAttributedString(
             string: "tall\n", attributes: [.font: NSFont.systemFont(ofSize: 32)]), replacementRange: NSRange(location: 0, length: 0))
         editor.undoManager?.undo()
-        XCTAssertEqual(editor.text, source)
+        XCTAssertEqual(editor.string, source)
         try await reveal(NSRange(location: source.utf16.count - 1, length: 1), in: editor)
         editor.insertText("x", replacementRange: NSRange(location: 0, length: source.utf16.count))
-        XCTAssertEqual(editor.text, "x")
+        XCTAssertEqual(editor.string, "x")
         editor.undoManager?.undo()
-        XCTAssertEqual(editor.text, source)
+        XCTAssertEqual(editor.string, source)
         XCTAssertGreaterThanOrEqual(editor.frame.height, scroll.contentView.bounds.height)
     }
 
@@ -1631,7 +1632,7 @@ final class NativeEditorLayoutTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         let scroll = try XCTUnwrap(file.editorView as? NSScrollView)
         let editor = try XCTUnwrap(scroll.documentView as? NativeCodeTextView)
-        XCTAssertEqual(editor.text, text)
+        XCTAssertEqual(editor.string, text)
         XCTAssertEqual(scroll.contentView.bounds.minY, 5_000, accuracy: 2,
                        "Initial restoration: editor=\(editor.frame), clip=\(scroll.contentView.bounds), state=\(String(describing: file.editorState.scrollY)), selected=\(editor.selectedRange())")
         for size in [NSSize(width: 280, height: 300), NSSize(width: 900, height: 700),
@@ -1659,7 +1660,7 @@ final class NativeEditorLayoutTests: XCTestCase {
             XCTAssertTrue(editor.textContainer?.widthTracksTextView == true)
             XCTAssertEqual(editor.frame.width, editor.textContainer?.size.width ?? -1, accuracy: 1)
             XCTAssertGreaterThanOrEqual(editor.frame.width, scroll.contentView.bounds.width - 1)
-            XCTAssertEqual(editor.text, source)
+            XCTAssertEqual(editor.string, source)
         }
     }
 
@@ -1670,7 +1671,7 @@ final class NativeEditorLayoutTests: XCTestCase {
         for offset in [0, text.utf16.count / 2, text.utf16.count - 1, 0] {
             try await reveal(NSRange(location: offset, length: 0), in: editor)
             XCTAssertTrue(scroll.contentView.bounds.minY.isFinite)
-            XCTAssertEqual(editor.text, text)
+            XCTAssertEqual(editor.string, text)
         }
     }
 
@@ -1702,7 +1703,7 @@ final class NativeEditorLayoutTests: XCTestCase {
                 editor.insertText("x", replacementRange: NSRange(location: 0, length: 0))
                 costs.append((CFAbsoluteTimeGetCurrent() - before) * 1000)
                 editor.insertText("", replacementRange: NSRange(location: 0, length: 1))
-                XCTAssertEqual(editor.text, source)
+                XCTAssertEqual(editor.string, source)
             }
             costs.sort()
             print("NATIVE_SOURCE rows=\(rows) insertMedian=\(costs[15]) insertP95=\(costs[28])")
@@ -1739,7 +1740,7 @@ final class NativeEditorLayoutTests: XCTestCase {
                                          length: 2), in: editor)
             }
         }
-        XCTAssertEqual(editor.text, source)
+        XCTAssertEqual(editor.string, source)
     }
 
     func testFourSizesWrappingAndThreeInputPositionsKeepDataAndLatency() async throws {
@@ -1781,7 +1782,7 @@ final class NativeEditorLayoutTests: XCTestCase {
                             "100k native editor must retain its agreed p95 latency budget")
                     }
                 }
-                XCTAssertEqual(editor.text, source)
+                XCTAssertEqual(editor.string, source)
             }
         }
     }
@@ -2034,7 +2035,7 @@ final class NativeEditorLayoutTests: XCTestCase {
                 try await reveal(NSRange(location: offset, length: 0), in: editor)
             }
             XCTAssertGreaterThanOrEqual(editor.frame.height, scroll.contentView.bounds.height)
-            XCTAssertEqual(editor.text, source)
+            XCTAssertEqual(editor.string, source)
         }
     }
 

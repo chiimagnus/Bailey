@@ -669,7 +669,7 @@ final class SSHFileTreeLiveTests: XCTestCase {
 
             var revised = file.text
             revised.replaceSubrange(revised.startIndex...revised.startIndex, with: "Z")
-            file.text = revised
+            file.replaceFixtureText(revised)
             file.refreshDirtyState()
             await file.save()
             XCTAssertFalse(file.isDirty)

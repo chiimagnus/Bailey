@@ -78,7 +78,7 @@ final class WindowCloseIntegrationTests: XCTestCase {
         try await file.waitForText()
         let tab = PaneTab(content: .file(file))
         project.append(tab)
-        file.text = "unsaved draft"
+        file.replaceFixtureText("unsaved draft")
         file.refreshDirtyState()
 
         // Dismiss an unexpected legacy application-modal panel so this regression
@@ -170,12 +170,12 @@ final class WindowCloseIntegrationTests: XCTestCase {
         window.orderFront(nil)
         project.onPresentationWindow = { window }
         defer { window.close() }
-        first.text = "saved first draft"
+        first.replaceFixtureText("saved first draft")
         first.refreshDirtyState()
         await firstBackend.pauseOneWrite()
         project.closePanels([.tab(firstTab.id), .tab(browser.id), .tab(lateTab.id), .files])
         try await wait { await firstBackend.awaitingWrite }
-        late.text = "late unsaved 中文"
+        late.replaceFixtureText("late unsaved 中文")
         late.refreshDirtyState()
         await firstBackend.releaseWrite()
         try await wait { window.attachedSheet != nil }
@@ -217,7 +217,7 @@ final class WindowCloseIntegrationTests: XCTestCase {
         manager.attach(to: window)
         window.orderFront(nil)
         defer { window.close() }
-        file.text = "unsaved 中文 😀"
+        file.replaceFixtureText("unsaved 中文 😀")
         file.refreshDirtyState()
         manager.closePanel(.files, in: project)
         manager.closePanel(.tab(browser.id), in: project)
@@ -407,7 +407,7 @@ final class WindowCloseIntegrationTests: XCTestCase {
         secondWindow.orderFront(nil)
         secondWindow.makeMain()
 
-        file.text = "unsaved 中文 😀"
+        file.replaceFixtureText("unsaved 中文 😀")
         file.refreshDirtyState()
         XCTAssertTrue(file.isDirty)
         project.close(tab)
@@ -440,7 +440,7 @@ final class WindowCloseIntegrationTests: XCTestCase {
             backend: secondBackend, workspaceIdentity: nil
         )
         try await secondFile.waitForText()
-        secondFile.text = "second unsaved"
+        secondFile.replaceFixtureText("second unsaved")
         secondFile.refreshDirtyState()
         file.autoSaveSuspendedForClose = true
         project.append(PaneTab(content: .file(secondFile)))
@@ -509,7 +509,7 @@ final class WindowCloseIntegrationTests: XCTestCase {
         }
         manager.attach(to: window)
         window.orderFront(nil)
-        dirtyFile.text = "edited while awaiting confirmation"
+        dirtyFile.replaceFixtureText("edited while awaiting confirmation")
         dirtyFile.refreshDirtyState()
         XCTAssertTrue(dirtyFile.isDirty)
 
@@ -553,7 +553,7 @@ final class WindowCloseIntegrationTests: XCTestCase {
         }
         manager.attach(to: window)
         window.orderFront(nil)
-        file.text = "edited"
+        file.replaceFixtureText("edited")
         file.refreshDirtyState()
         XCTAssertTrue(file.isDirty)
 
@@ -634,7 +634,7 @@ final class WindowCloseIntegrationTests: XCTestCase {
             host?.layoutSubtreeIfNeeded()
             return manager.attachedWindow === window
         }
-        tab.text = "edited, do not discard"
+        tab.replaceFixtureText("edited, do not discard")
         tab.refreshDirtyState()
         XCTAssertTrue(tab.isDirty)
 

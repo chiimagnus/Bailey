@@ -8,7 +8,7 @@ final class DiffFoldLiveMutationTests: XCTestCase {
         let text = (0..<32).map { "line \($0)\n" }.joined()
         for replacement in ["edited 14", "edited\n14"] {
             let editor = DiffTextView()
-            editor.text = text
+            editor.string = text
             let index = NativeTextLineIndex(text as NSString, breakMode: .gitLF)
             let starts = (0..<index.lineCount).map(index.offset(atLine:))
             let originalFold = DiffEditFold(
@@ -288,7 +288,7 @@ final class DiffFoldLiveMutationTests: XCTestCase {
             pane?.applyLiveNativeEdit(previousRange: range, replacement: replacement)
         }
         func ghostGap() throws -> CGFloat {
-            let attributes = try XCTUnwrap(pane.textView.attributedText)
+            let attributes = try XCTUnwrap(pane.textView.textStorage)
             let style = attributes.attribute(.paragraphStyle, at: second,
                                              effectiveRange: nil) as? NSParagraphStyle
             return style?.paragraphSpacingBefore ?? 0

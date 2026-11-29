@@ -47,7 +47,7 @@ final class NativeEditorCompositionTests: XCTestCase {
         ]
         for (label, expected, apply) in cases {
             let editor = NativeCodeTextView()
-            editor.text = original
+            editor.string = original
             let delegate = EditDelegate()
             editor.delegate = delegate
             var previous = original
@@ -91,7 +91,7 @@ final class NativeEditorCompositionTests: XCTestCase {
     }
 
     private func beginComposition(_ editor: NativeCodeTextView) {
-        editor.text = "before after"
+        editor.string = "before after"
         editor.setMarkedText("中文", selectedRange: NSRange(location: 2, length: 0),
                              replacementRange: NSRange(location: 7, length: 0))
         editor.setMarkedText("中文👋", selectedRange: NSRange(location: 4, length: 0),
@@ -116,18 +116,18 @@ final class NativeEditorCompositionTests: XCTestCase {
                                       .foregroundColor: NSColor.systemRed]
         beginComposition(editor)
         beginComposition(reference)
-        XCTAssertEqual(Data((editor.text ?? "").utf8), Data(reference.string.utf8))
+        XCTAssertEqual(Data(editor.string.utf8), Data(reference.string.utf8))
         reference.unmarkText()
         editor.unmarkText()
         XCTAssertEqual(reference.string, "before 中文👋after")
-        XCTAssertEqual(Data((editor.text ?? "").utf8), Data(reference.string.utf8))
+        XCTAssertEqual(Data(editor.string.utf8), Data(reference.string.utf8))
         XCTAssertFalse(editor.hasMarkedText())
         let text = try XCTUnwrap(editor.nativeContentManager.attributedString(in: nil))
         XCTAssertNil(text.attribute(.underlineStyle, at: 7, effectiveRange: nil))
         XCTAssertEqual(text.attribute(.foregroundColor, at: 7, effectiveRange: nil) as? NSColor, .systemBlue)
         XCTAssertEqual(text.attribute(.font, at: 7, effectiveRange: nil) as? NSFont, font)
         editor.unmarkText()
-        XCTAssertEqual(Data((editor.text ?? "").utf8), Data(reference.string.utf8))
+        XCTAssertEqual(Data(editor.string.utf8), Data(reference.string.utf8))
     }
 
     func testCompositionWithImplicitReplacementReplacesSelectedTextAndRestoresUndo() throws {
@@ -142,21 +142,21 @@ final class NativeEditorCompositionTests: XCTestCase {
         native.contentView = reference
         editor.allowsUndo = true
         reference.allowsUndo = true
-        editor.text = "before after"
+        editor.string = "before after"
         reference.string = "before after"
-        editor.textSelection = NSRange(location: 7, length: 5)
+        editor.setSelectedRange(NSRange(location: 7, length: 5))
         reference.setSelectedRange(NSRange(location: 7, length: 5))
         XCTAssertEqual(editor.selectedRange(), reference.selectedRange())
         editor.setMarkedText("中文👋", selectedRange: NSRange(location: 4, length: 0), replacementRange: .notFound)
         reference.setMarkedText("中文👋", selectedRange: NSRange(location: 4, length: 0), replacementRange: .notFound)
-        XCTAssertEqual(editor.text, reference.string, "Composing over a selection must replace, not duplicate it")
+        XCTAssertEqual(editor.string, reference.string, "Composing over a selection must replace, not duplicate it")
         editor.unmarkText()
         reference.unmarkText()
-        XCTAssertEqual(editor.text, reference.string)
+        XCTAssertEqual(editor.string, reference.string)
         editor.undoManager?.undo()
         reference.undoManager?.undo()
-        XCTAssertEqual(editor.text, reference.string)
-        XCTAssertEqual(editor.text, "before after")
+        XCTAssertEqual(editor.string, reference.string)
+        XCTAssertEqual(editor.string, "before after")
     }
 
     func testAttachedInputGeometryRemainsUsable() throws {
@@ -167,23 +167,23 @@ final class NativeEditorCompositionTests: XCTestCase {
         window.isReleasedWhenClosed = false
         defer { window.close() }
         window.contentView = scroll
-        editor.text = "hello 中文 👋\nsecond line\n"
+        editor.string = "hello 中文 👋\nsecond line\n"
         window.orderFront(nil)
         scroll.layoutSubtreeIfNeeded()
         editor.nativeLayoutManager.ensureLayout(for: editor.nativeContentManager.documentRange)
         var actual = NSRange(location: NSNotFound, length: 0)
-        let requested = NSRange(location: 0, length: (editor.text ?? "").utf16.count)
+        let requested = NSRange(location: 0, length: editor.string.utf16.count)
         let rect = editor.firstRect(forCharacterRange: requested, actualRange: &actual)
         XCTAssertFalse(rect.isEmpty)
         XCTAssertNotEqual(actual.location, NSNotFound, "Multiline queries must return the first line's actual range")
         XCTAssertLessThan(actual.length, requested.length)
         let index = editor.characterIndex(for: CGPoint(x: rect.minX + 2, y: rect.midY))
-        XCTAssertTrue(index >= 0 && index < (editor.text ?? "").utf16.count, "\(index)")
+        XCTAssertTrue(index >= 0 && index < editor.string.utf16.count, "\(index)")
     }
 
     func testInputGeometryAfterEditorDetachesDoesNotUseDisposedWindow() {
         let editor = NativeCodeTextView()
-        editor.text = "中文 👋"
+        editor.string = "中文 👋"
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = editor
@@ -215,16 +215,16 @@ final class NativeEditorCompositionTests: XCTestCase {
                 defer { host.close(); native.close() }
                 host.contentView = editor
                 native.contentView = reference
-                editor.text = initial
+                editor.string = initial
                 reference.string = initial
-                editor.textSelection = range
+                editor.setSelectedRange(range)
                 reference.setSelectedRange(range)
                 let candidate = "👋e\u{301}"
                 editor.setMarkedText(candidate, selectedRange: NSRange(location: (candidate as NSString).length, length: 0), replacementRange: .notFound)
                 reference.setMarkedText(candidate, selectedRange: NSRange(location: (candidate as NSString).length, length: 0), replacementRange: .notFound)
                 editor.setMarkedText("中文", selectedRange: NSRange(location: 2, length: 0), replacementRange: .notFound)
                 reference.setMarkedText("中文", selectedRange: NSRange(location: 2, length: 0), replacementRange: .notFound)
-                XCTAssertEqual(Data((editor.text ?? "").utf8), Data(reference.string.utf8), "mark \(range)")
+                XCTAssertEqual(Data(editor.string.utf8), Data(reference.string.utf8), "mark \(range)")
                 if completesWithInsert {
                     editor.insertText("完成", replacementRange: .notFound)
                     reference.insertText("完成", replacementRange: .notFound)
@@ -232,13 +232,13 @@ final class NativeEditorCompositionTests: XCTestCase {
                     editor.unmarkText()
                     reference.unmarkText()
                 }
-                XCTAssertEqual(Data((editor.text ?? "").utf8), Data(reference.string.utf8), "finish \(range), \(completesWithInsert)")
+                XCTAssertEqual(Data(editor.string.utf8), Data(reference.string.utf8), "finish \(range), \(completesWithInsert)")
                 editor.undoManager?.undo()
                 reference.undoManager?.undo()
-                XCTAssertEqual(Data((editor.text ?? "").utf8), Data(reference.string.utf8), "undo \(range), \(completesWithInsert)")
+                XCTAssertEqual(Data(editor.string.utf8), Data(reference.string.utf8), "undo \(range), \(completesWithInsert)")
                 editor.undoManager?.redo()
                 reference.undoManager?.redo()
-                XCTAssertEqual(Data((editor.text ?? "").utf8), Data(reference.string.utf8), "redo \(range), \(completesWithInsert)")
+                XCTAssertEqual(Data(editor.string.utf8), Data(reference.string.utf8), "redo \(range), \(completesWithInsert)")
             }
         }
     }
@@ -258,7 +258,7 @@ final class NativeEditorCompositionTests: XCTestCase {
             defer { editorWindow.close(); referenceWindow.close() }
             editorWindow.contentView = editor
             referenceWindow.contentView = reference
-            editor.text = "before after"
+            editor.string = "before after"
             reference.string = "before after"
             let range = NSRange(location: 7, length: replacedLength)
             editor.setMarkedText("中文", selectedRange: NSRange(location: 2, length: 0), replacementRange: range)
@@ -267,17 +267,17 @@ final class NativeEditorCompositionTests: XCTestCase {
             reference.setMarkedText("中文👋", selectedRange: NSRange(location: 4, length: 0), replacementRange: .notFound)
             editor.unmarkText()
             reference.unmarkText()
-            XCTAssertEqual(editor.text, reference.string)
+            XCTAssertEqual(editor.string, reference.string)
             let expectedUndo = reference.undoManager?.canUndo ?? false
             XCTAssertEqual(editor.undoManager?.canUndo ?? false, expectedUndo,
                            "Accepting a completed composition should keep native undo semantics")
             if expectedUndo {
                 editor.undoManager?.undo()
                 reference.undoManager?.undo()
-                XCTAssertEqual(editor.text, reference.string)
+                XCTAssertEqual(editor.string, reference.string)
                 editor.undoManager?.redo()
                 reference.undoManager?.redo()
-                XCTAssertEqual(editor.text, reference.string)
+                XCTAssertEqual(editor.string, reference.string)
             }
         }
     }
@@ -296,7 +296,7 @@ final class NativeEditorCompositionTests: XCTestCase {
         defer { host.close(); native.close() }
         host.contentView = editor
         native.contentView = reference
-        editor.text = "before after"
+        editor.string = "before after"
         reference.string = "before after"
         let range = NSRange(location: 7, length: 5)
         editor.setMarkedText("中文", selectedRange: NSRange(location: 2, length: 0), replacementRange: range)
@@ -305,14 +305,14 @@ final class NativeEditorCompositionTests: XCTestCase {
         reference.setMarkedText("中文👋", selectedRange: NSRange(location: 4, length: 0), replacementRange: .notFound)
         editor.insertText("完成", replacementRange: .notFound)
         reference.insertText("完成", replacementRange: .notFound)
-        XCTAssertEqual(editor.text, reference.string)
+        XCTAssertEqual(editor.string, reference.string)
         editor.undoManager?.undo()
         reference.undoManager?.undo()
-        XCTAssertEqual(editor.text, reference.string)
+        XCTAssertEqual(editor.string, reference.string)
         XCTAssertEqual(reference.string, "before after")
         editor.undoManager?.redo()
         reference.undoManager?.redo()
-        XCTAssertEqual(editor.text, reference.string)
+        XCTAssertEqual(editor.string, reference.string)
     }
 
     func testFinalCompositionDefaultAndExplicitRangesMatchSystemAndKeepUndo() throws {
@@ -324,15 +324,15 @@ final class NativeEditorCompositionTests: XCTestCase {
             beginComposition(reference)
             reference.insertText("完成", replacementRange: replacement)
             editor.insertText("完成", replacementRange: replacement)
-            XCTAssertEqual(Data((editor.text ?? "").utf8), Data(reference.string.utf8), "\(replacement)")
+            XCTAssertEqual(Data(editor.string.utf8), Data(reference.string.utf8), "\(replacement)")
             XCTAssertFalse(editor.hasMarkedText())
             editor.breakUndoCoalescing()
             let undo = try XCTUnwrap(editor.undoManager)
             XCTAssertTrue(undo.canUndo)
             undo.undo()
-            XCTAssertEqual(editor.text, "before after")
+            XCTAssertEqual(editor.string, "before after")
             undo.redo()
-            XCTAssertEqual(Data((editor.text ?? "").utf8), Data(reference.string.utf8))
+            XCTAssertEqual(Data(editor.string.utf8), Data(reference.string.utf8))
         }
     }
 
@@ -357,7 +357,7 @@ final class NativeEditorCompositionTests: XCTestCase {
         for final in [NSRange.notFound, NSRange(location: 0, length: 6),
                       NSRange(location: 22, length: 4)] {
             let editor = TracedView()
-            editor.text = original
+            editor.string = original
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 200),
                                   styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
@@ -388,7 +388,7 @@ final class NativeEditorCompositionTests: XCTestCase {
         let original = String(repeating: line, count: 2048)
         XCTAssertEqual(original.utf8.count, 8 << 20)
         let editor = NativeCodeTextView()
-        editor.text = original
+        editor.string = original
         for offset in [4, original.utf16.count / 2, original.utf16.count - 4] {
             editor.setSelectedRange(NSRange(location: offset, length: 0))
             editor.setMarkedText("n", selectedRange: NSRange(location: 1, length: 0),
@@ -413,37 +413,37 @@ final class NativeEditorCompositionTests: XCTestCase {
 
     func testNativeMultipleSelectionsShareDocumentAndUndo() throws {
         let editor = NativeCodeTextView()
-        editor.text = "first second third"
+        editor.string = "first second third"
         editor.selectedRanges = [NSValue(range: NSRange(location: 0, length: 5)),
                                  NSValue(range: NSRange(location: 13, length: 5))]
         XCTAssertEqual(editor.selectedRanges.map(\.rangeValue),
                        [NSRange(location: 0, length: 5), NSRange(location: 13, length: 5)])
         editor.insertText("X", replacementRange: .notFound)
         editor.breakUndoCoalescing()
-        XCTAssertEqual(editor.text, "X second X")
+        XCTAssertEqual(editor.string, "X second X")
         XCTAssertEqual(editor.nativeLayoutManager.textSelections.count, 2)
         editor.insertText("Y", replacementRange: .notFound)
-        XCTAssertEqual(editor.text, "XY second XY")
+        XCTAssertEqual(editor.string, "XY second XY")
         editor.undoManager?.undo()
-        XCTAssertEqual(editor.text, "X second X")
+        XCTAssertEqual(editor.string, "X second X")
         editor.undoManager?.undo()
-        XCTAssertEqual(editor.text, "first second third")
+        XCTAssertEqual(editor.string, "first second third")
         editor.undoManager?.redo()
         editor.undoManager?.redo()
-        XCTAssertEqual(editor.text, "XY second XY")
+        XCTAssertEqual(editor.string, "XY second XY")
     }
 
     func testOrdinaryInputAndSelectedReplacementKeepUndo() throws {
         let editor = NativeCodeTextView()
-        editor.text = "before after"
+        editor.string = "before after"
         editor.insertText("中文👋", replacementRange: NSRange(location: 0, length: 6))
         editor.breakUndoCoalescing()
-        XCTAssertEqual(editor.text, "中文👋 after")
+        XCTAssertEqual(editor.string, "中文👋 after")
         let undo = try XCTUnwrap(editor.undoManager)
         undo.undo()
-        XCTAssertEqual(editor.text, "before after")
+        XCTAssertEqual(editor.string, "before after")
         undo.redo()
-        XCTAssertEqual(editor.text, "中文👋 after")
+        XCTAssertEqual(editor.string, "中文👋 after")
     }
 }
 

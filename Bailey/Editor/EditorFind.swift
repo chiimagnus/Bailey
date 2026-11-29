@@ -392,7 +392,7 @@ final class TextFind {
         guard reveal else { return }
         lastRevealedRange = range
         selectingMatch = true
-        target.textSelection = range
+        target.setSelectedRange(range)
         selectingMatch = false
         target.scrollRangeToVisible(range)
     }

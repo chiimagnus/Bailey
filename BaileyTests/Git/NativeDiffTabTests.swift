@@ -804,7 +804,7 @@ final class NativeDiffTabTests: XCTestCase {
                 .filter { !$0.isHidden }.sorted { $0.frame.minX < $1.frame.minX }
         }
         @MainActor func parkCaret(_ pane: DiffCodePaneView) {
-            pane.textView.textSelection = NSRange(location: pane.textView.string.utf16.count, length: 0)
+            pane.textView.setSelectedRange(NSRange(location: pane.textView.string.utf16.count, length: 0))
         }
         @MainActor func capture(_ pane: DiffCodePaneView, word: String, part: String = "needle") throws -> FindGlyphPixels {
             let source = pane.textView.string as NSString
@@ -940,14 +940,14 @@ final class NativeDiffTabTests: XCTestCase {
         // interaction separately in GitHistoryUITests and WorkspaceGitUITests.
         let editor = DiffTextView()
         editor.frame = .init(x: 0, y: 0, width: 300, height: 150)
-        editor.text = "original"
+        editor.string = "original"
         for editable in [false, true, false] {
             editor.isEditable = editable
             XCTAssertEqual(editor.isAccessibilitySelectorAllowed(#selector(editor.setAccessibilityValue(_:))), editable)
-            let previous = editor.text
+            let previous = editor.string
             let replacement = editable ? "editable change" : "readonly change"
             editor.setAccessibilityValue(replacement)
-            XCTAssertEqual(editor.text, editable ? replacement : previous)
+            XCTAssertEqual(editor.string, editable ? replacement : previous)
             XCTAssertTrue(editor.isSelectable)
         }
     }
@@ -1236,7 +1236,7 @@ final class NativeDiffTabTests: XCTestCase {
     func testHundredThousandGitLFRowsReuseNativeIndexButPreserveOtherSeparators() {
         let view = DiffTextView()
         let source = (0..<100_000).map { "let row\($0) = \($0)\n" }.joined()
-        view.text = source
+        view.string = source
         let started = CFAbsoluteTimeGetCurrent()
         view.resetLiveGitLineIndex()
         let initialMs = (CFAbsoluteTimeGetCurrent() - started) * 1_000
@@ -1251,7 +1251,7 @@ final class NativeDiffTabTests: XCTestCase {
 
         // CRLF has the same native/Git LF boundaries, including Unicode content.
         let crlf = String(repeating: "中文👋\r\n", count: 100_000)
-        view.text = crlf
+        view.string = crlf
         view.resetLiveGitLineIndex()
         let crlfExpected = NativeTextLineIndex(gitLF: crlf)
         for row in [0, 1, 50_000, 99_999, 100_000] {
@@ -1262,7 +1262,7 @@ final class NativeDiffTabTests: XCTestCase {
 
         // Bare CR and Unicode separators belong to native paragraphs, not Git LF.
         let mixed = "a\rb\r\nc\u{2028}d\n猫"
-        view.text = mixed
+        view.string = mixed
         view.resetLiveGitLineIndex()
         let mixedIndex = NativeTextLineIndex(gitLF: mixed)
         for offset in 0...mixed.utf16.count {
@@ -1270,7 +1270,7 @@ final class NativeDiffTabTests: XCTestCase {
         }
 
         // Both snapshots must continue to track genuine source edits independently.
-        view.text = source
+        view.string = source
         view.resetLiveGitLineIndex()
         let edit = NSRange(location: 0, length: 0)
         view.textStorage?.replaceCharacters(in: edit, with: "插入\n")
@@ -2255,7 +2255,7 @@ final class NativeDiffTabTests: XCTestCase {
         let last = try XCTUnwrap(pane.textView.nativeLayoutManager.textLayoutFragment(for: target.location))
         XCTAssertTrue((last.textElement as? NSTextParagraph)?.attributedString.string
             .contains("revision \(count - 1)") == true)
-        XCTAssertEqual(pane.textView.text, source)
+        XCTAssertEqual(pane.textView.string, source)
     }
 
     func testNativeCRGhostsKeepExactHeightWithoutWholeDocumentLayout() throws {
@@ -2306,7 +2306,7 @@ final class NativeDiffTabTests: XCTestCase {
                                                decorations: pane.decorations)
         XCTAssertTrue(rows.contains { $0.index == 1 && $0.frame.intersects(
             pane.scrollView.contentView.bounds) }, "The last Git row must remain reachable")
-        XCTAssertEqual(pane.textView.text, source)
+        XCTAssertEqual(pane.textView.string, source)
     }
 
     func testFoldedNativeCRParagraphsAndGhostsKeepExactColdScrollGeometry() {
@@ -2360,7 +2360,7 @@ final class NativeDiffTabTests: XCTestCase {
         pane.setVerticalScrollOffset(1_000_000)
         pane.layoutSubtreeIfNeeded()
         XCTAssertEqual(pane.textView.frame.height, expected, accuracy: 1)
-        XCTAssertEqual(pane.textView.text, source)
+        XCTAssertEqual(pane.textView.string, source)
     }
 
     func testShowAllSparseLongLinesAndGhostsAvoidFullTextKitLayout() throws {
@@ -2443,7 +2443,7 @@ final class NativeDiffTabTests: XCTestCase {
             XCTAssertTrue(hit, "Wrapped deep jump must hit row \(row)")
             XCTAssertEqual(pane.textView.frame.height, initialHeight, accuracy: 1)
         }
-        XCTAssertEqual(pane.textView.text, source)
+        XCTAssertEqual(pane.textView.string, source)
     }
 
     func testSparseWrapsWithNativeSeparatorsFoldsAndGhostsRetainGeometryAcrossTypography() throws {
@@ -2533,7 +2533,7 @@ final class NativeDiffTabTests: XCTestCase {
                                accuracy: style.maximumLineHeight)
             }
         }
-        XCTAssertEqual(pane.textView.text, source)
+        XCTAssertEqual(pane.textView.string, source)
     }
 
     func testHundredThousandGitRowsWithWrappedNativeParagraphsAndGhostsStayReachable() throws {
@@ -2689,7 +2689,7 @@ final class NativeDiffTabTests: XCTestCase {
             "A direct scrollbar jump must not omit the source's final row or EOF ghost")
         XCTAssertEqual(pane.textView.frame.height, expectedHeight,
                        accuracy: style.maximumLineHeight)
-        XCTAssertEqual(pane.textView.text, source)
+        XCTAssertEqual(pane.textView.string, source)
     }
 
     func testWrappedNativeSeparatorEditsSurviveSwitchToBoundedDisplay() {
@@ -2750,7 +2750,7 @@ final class NativeDiffTabTests: XCTestCase {
                                  longLineDisplayWidth: .standard)
             pane.layoutSubtreeIfNeeded()
             XCTAssertFalse(pane.textView.wrapsLines)
-            XCTAssertEqual(pane.textView.text, source)
+            XCTAssertEqual(pane.textView.string, source)
         }
         for separator in ["\r", "\u{0085}", "\u{2028}", "\u{2029}"] {
             verify(separator)
@@ -2788,7 +2788,7 @@ final class NativeDiffTabTests: XCTestCase {
         pane.setVerticalScrollOffset(1_000_000)
         pane.layoutSubtreeIfNeeded()
         XCTAssertEqual(pane.textView.frame.height, initialHeight, accuracy: 0.5)
-        XCTAssertEqual(pane.textView.text, source)
+        XCTAssertEqual(pane.textView.string, source)
     }
 
     func testDenseIntralineProjectionCancellationLatency() async throws {
@@ -3425,7 +3425,7 @@ final class NativeDiffTabTests: XCTestCase {
         try await wait({ tab.display != nil }, timeout: 20)
         host.layoutSubtreeIfNeeded()
         XCTAssertFalse(editor.isHidden)
-        XCTAssertEqual(editor.textView.text, modified)
+        XCTAssertEqual(editor.textView.string, modified)
         XCTAssertFalse(tab.isDirty)
         XCTAssertEqual(try Data(contentsOf: path), Data(modified.utf8))
 
@@ -3454,7 +3454,7 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertFalse(editor.isHidden)
         try await wait({ tab.display != nil && tab.newContent == latest }, timeout: 20)
         XCTAssertTrue(tab.nativeSurface === surface)
-        XCTAssertEqual(editor.textView.text, latest)
+        XCTAssertEqual(editor.textView.string, latest)
     }
 
     func testFoldedGitLineHidesAllItsNativeCRParagraphsExceptSeparator() throws {
@@ -4025,7 +4025,7 @@ final class NativeDiffTabTests: XCTestCase {
             XCTAssertFalse(editor.editingFolds.isEmpty)
             XCTAssertEqual(Data(editor.string.utf8), Data(modified.utf8))
             let reference = NativeCodeTextView()
-            reference.text = modified
+            reference.string = modified
             command(reference)
             if label == "multipleSelections" {
                 XCTAssertEqual(Data(reference.string.utf8), Data(modified
@@ -4206,8 +4206,8 @@ final class NativeDiffTabTests: XCTestCase {
         let panes = surface.subviews.compactMap { $0 as? DiffCodePaneView }
         let left = try XCTUnwrap(panes.first { !$0.isHidden && !$0.textView.isEditable })
         let right = try XCTUnwrap(panes.first { !$0.isHidden && $0.textView.isEditable })
-        let originalLeft = left.textView.attributedText.copy() as! NSAttributedString
         let storage = try XCTUnwrap(left.textView.textStorage)
+        let originalLeft = NSAttributedString(attributedString: storage)
         let didReplaceText = expectation(
             forNotification: NSTextStorage.didProcessEditingNotification, object: storage
         ) { notification in
@@ -4225,7 +4225,7 @@ final class NativeDiffTabTests: XCTestCase {
         }
         XCTAssertEqual(left.textView.string, originalLeft.string,
                        "Right-side edits must not rewrite the unchanged left source")
-        XCTAssertTrue(left.textView.attributedText.isEqual(to: try XCTUnwrap(tab.editableBaseline).text),
+        XCTAssertTrue(storage.isEqual(to: try XCTUnwrap(tab.editableBaseline).text),
                       "Left-side emphasis changes must still be applied")
         XCTAssertTrue(window.makeFirstResponder(left.textView))
         host.layoutSubtreeIfNeeded()
@@ -4248,7 +4248,7 @@ final class NativeDiffTabTests: XCTestCase {
         }
         XCTAssertNotEqual(left.textView.string, updatedLeft)
         XCTAssertTrue(left.textView.textStorage === storage)
-        XCTAssertTrue(left.textView.attributedText.isEqual(to: try XCTUnwrap(tab.editableBaseline).text))
+        XCTAssertTrue(storage.isEqual(to: try XCTUnwrap(tab.editableBaseline).text))
         XCTAssertTrue(left.textView.textLayoutManager != nil)
         XCTAssertEqual(try Data(contentsOf: file), Data(modified.utf8))
 
@@ -4285,7 +4285,7 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertEqual(unavailableCount, 0,
                        "Autosave and Git reload must keep both native Split panes visible")
         XCTAssertTrue(left.textView.textStorage === storage)
-        XCTAssertTrue(left.textView.attributedText.isEqual(to: try XCTUnwrap(tab.editableBaseline).text))
+        XCTAssertTrue(storage.isEqual(to: try XCTUnwrap(tab.editableBaseline).text))
         let deletion = try XCTUnwrap(left.decorations.rows.firstIndex { $0.kind == .removed })
         left.scrollToRow(deletion)
         host.layoutSubtreeIfNeeded()
@@ -4955,12 +4955,12 @@ final class NativeDiffTabTests: XCTestCase {
 
         pane.applyTypography(font: font, paragraphStyle: style, textColor: .black)
         XCTAssertEqual(editor.defaultParagraphStyle?.lineBreakMode, .byTruncatingTail)
-        XCTAssertEqual(editor.text, current)
+        XCTAssertEqual(editor.string, current)
 
         pane.setEditBufferText("short\nlast\n")
         pane.layoutSubtreeIfNeeded()
         XCTAssertFalse(editor.truncatesLongLines)
-        XCTAssertEqual(editor.text, "short\nlast\n")
+        XCTAssertEqual(editor.string, "short\nlast\n")
     }
 
     func testDiffLongLineWidthModesPreserveEditGhostsAndReviewText() throws {
@@ -5008,7 +5008,7 @@ final class NativeDiffTabTests: XCTestCase {
                            "Deleted rows belong to virtual geometry, not paragraph styles")
             XCTAssertEqual(pane.decorations.positionedGhosts.first?.visibleStartRow, 1,
                            "Changing line width must not move the removed source row")
-            XCTAssertEqual(editor.text, full)
+            XCTAssertEqual(editor.string, full)
             if mode == .showAll {
                 XCTAssertTrue(editor.wrapsLines)
                 let fragment = try XCTUnwrap(editor.nativeLayoutManager.textLayoutFragment(
@@ -5031,7 +5031,7 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertGreaterThan(review.textView.overrideContentHeight ?? 0,
                              CGFloat(document.rows.count) * style.maximumLineHeight,
                              "Wrapped review must use measured native layout height, not Git row count")
-        XCTAssertEqual(review.textView.text, document.text)
+        XCTAssertEqual(review.textView.string, document.text)
         review.applyTypography(font: font, paragraphStyle: style, textColor: .black,
                                longLineDisplayWidth: .standard)
         XCTAssertTrue(review.textView.truncatesLongLines)
@@ -5044,7 +5044,7 @@ final class NativeDiffTabTests: XCTestCase {
         review.layoutSubtreeIfNeeded()
         XCTAssertGreaterThan(review.textView.overrideContentHeight ?? 0,
                              CGFloat(document.rows.count) * style.maximumLineHeight)
-        XCTAssertEqual(review.textView.text, document.text)
+        XCTAssertEqual(review.textView.string, document.text)
     }
 
     func testFullDisplayDiffScrollToGitRowUsesWrappedParagraphGeometry() throws {
@@ -5079,7 +5079,7 @@ final class NativeDiffTabTests: XCTestCase {
                                                  decorations: pane.decorations)
         XCTAssertTrue(bottom.contains { $0.index >= document.rows.count - 1 },
                       "The final wrapped review line must remain reachable")
-        XCTAssertEqual(pane.textView.text, document.text)
+        XCTAssertEqual(pane.textView.string, document.text)
     }
 
     func testLongCRLogicalRowDoesNotPutEOFGhostsAtViewportBoundary() {
@@ -5201,7 +5201,7 @@ final class NativeDiffTabTests: XCTestCase {
             3 * DiffTypography.paragraphStyle(for: font).maximumLineHeight,
             "An empty edit buffer still needs enough native scroll height to show deleted lines"
         )
-        XCTAssertEqual(pane.textView.text, "")
+        XCTAssertEqual(pane.textView.string, "")
         pane.setEditBufferText("restored\n")
         XCTAssertNil(pane.textView.overrideContentHeight,
                      "Replacing source bytes must retire the previous file's ghost height")
@@ -5237,7 +5237,7 @@ final class NativeDiffTabTests: XCTestCase {
                 .init(anchorLine: 0, firstOldLine: 1, lines: [NSAttributedString(string: "deleted")])
             ]
         )
-        let attributed = try XCTUnwrap(pane.textView.attributedText)
+        let attributed = try XCTUnwrap(pane.textView.textStorage)
         let firstStyle = try XCTUnwrap(
             attributed.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
         )
@@ -5256,7 +5256,7 @@ final class NativeDiffTabTests: XCTestCase {
                       lines: [NSAttributedString(string: "deleted")])
             ]
         )
-        let endAttributes = try XCTUnwrap(pane.textView.attributedText)
+        let endAttributes = try XCTUnwrap(pane.textView.textStorage)
         let firstAtEnd = try XCTUnwrap(
             endAttributes.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
         )
@@ -5272,7 +5272,7 @@ final class NativeDiffTabTests: XCTestCase {
             state: state, snapshotOffsets: split.lines.map(\.utf16Range.location),
             lineCount: split.lines.count, ghostBlocks: []
         )
-        let cleared = try XCTUnwrap(pane.textView.attributedText)
+        let cleared = try XCTUnwrap(pane.textView.textStorage)
         for offset in [0, 6, 13] {
             let style = try XCTUnwrap(
                 cleared.attribute(.paragraphStyle, at: offset, effectiveRange: nil)
@@ -5281,7 +5281,7 @@ final class NativeDiffTabTests: XCTestCase {
             XCTAssertEqual(style.paragraphSpacingBefore, 0)
             XCTAssertEqual(style.paragraphSpacing, 0)
         }
-        XCTAssertEqual(pane.textView.text, source)
+        XCTAssertEqual(pane.textView.string, source)
     }
 
     func testEditGeometryUsesGitLFLinesAcrossNativeBareCRParagraphs() async throws {
@@ -5453,7 +5453,7 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertGreaterThan(pane.textView.overrideContentHeight ?? 0,
                              CGFloat(unusual.rows.count) * 15,
                              "Native CR paragraph height must be measured, not inferred from Git LF rows")
-        XCTAssertEqual(pane.textView.attributedText.string, unusual.text)
+        XCTAssertEqual(pane.textView.string, unusual.text)
 
         let unicode = DiffComputation.compute(
             oldText: "before\u{2028}after\n", newText: "before\u{2028}updated\n"
@@ -5498,7 +5498,7 @@ final class NativeDiffTabTests: XCTestCase {
         window.orderFront(nil)
         host.layoutSubtreeIfNeeded()
         try await wait {
-            self.findNativeTextView(in: host, editable: false)?.attributedText.string
+            self.findNativeTextView(in: host, editable: false)?.string
                 == display.unifiedText.string
         }
     }
@@ -5637,7 +5637,7 @@ final class NativeDiffTabTests: XCTestCase {
         window.orderFront(nil)
         host.layoutSubtreeIfNeeded()
         try await wait {
-            self.findNativeTextView(in: host, editable: true)?.text == "after\n"
+            self.findNativeTextView(in: host, editable: true)?.string == "after\n"
         }
         let git = root.appendingPathComponent(".git")
         let unavailable = root.appendingPathComponent(".git-unavailable")
@@ -5650,7 +5650,7 @@ final class NativeDiffTabTests: XCTestCase {
         try await wait({ diff.display?.id != before.id && diff.display != nil }, timeout: 3)
         XCTAssertEqual(diff.display?.computation.unified.text, before.computation.unified.text)
         try await wait {
-            self.findNativeTextView(in: host, editable: false)?.attributedText.string
+            self.findNativeTextView(in: host, editable: false)?.string
                 == diff.display?.unifiedText.string
                 && diff.nativeSurface?.superview != nil
         }
@@ -5799,7 +5799,7 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertFalse(file.isDirty)
         XCTAssertFalse(diff.isDirty)
 
-        file.text = "let item = 2\n"
+        file.replaceFixtureText("let item = 2\n")
         try replaceNativeDiffText(diff, with: "let item = 3\n")
         XCTAssertTrue(file.isDirty)
         XCTAssertTrue(diff.isDirty)
@@ -6582,7 +6582,7 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertFalse(diff.isDirty)
         try await wait { diff.newContent.utf8.elementsEqual(decomposed.utf8) }
         XCTAssertTrue(editor.isEditable)
-        XCTAssertEqual(editor.text, decomposed)
+        XCTAssertEqual(editor.string, decomposed)
         try Data(composed.utf8).write(to: path)
         diff.reload()
         try await wait { !diff.isLoading }
@@ -7204,7 +7204,7 @@ final class NativeDiffTabTests: XCTestCase {
         try await wait { diff.nativeSurface != nil && self.findNativeTextView(in: first) != nil }
         let surface = try XCTUnwrap(diff.nativeSurface)
         let textView = try XCTUnwrap(findNativeTextView(in: surface))
-        XCTAssertTrue(textView.attributedText.string.contains("baseline") == true)
+        XCTAssertTrue(textView.string.contains("baseline") == true)
         XCTAssertTrue(textView.isEditable)
         XCTAssertTrue(textView.window === window)
 
@@ -7213,7 +7213,7 @@ final class NativeDiffTabTests: XCTestCase {
         try await wait { self.findNativeTextView(in: second) === textView }
         XCTAssertTrue(diff.nativeSurface === surface)
         XCTAssertTrue(findNativeTextView(in: second) === textView)
-        XCTAssertTrue(textView.attributedText.string.contains("baseline") == true)
+        XCTAssertTrue(textView.string.contains("baseline") == true)
         second.removeFromSuperview()
     }
 
@@ -7251,7 +7251,7 @@ final class NativeDiffTabTests: XCTestCase {
         let changed = DiffComputation.compute(oldText: oldLine + "\n", newText: newLine + "\n").unified
         pane.setReviewDocument(NSAttributedString(string: changed.text), decorations: .review(changed))
         XCTAssertEqual(clip.bounds.origin.x, 0, accuracy: 2)
-        XCTAssertEqual(pane.textView.text, changed.text)
+        XCTAssertEqual(pane.textView.string, changed.text)
     }
 
     func testWrappedReviewReloadKeepsRealLineAnchorRatherThanFixedPixelEstimate() throws {
@@ -7295,7 +7295,7 @@ final class NativeDiffTabTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(visible, max(0, index - 2))
             XCTAssertLessThanOrEqual(visible, index + 1)
         }
-        XCTAssertEqual(pane.textView.text, second.text)
+        XCTAssertEqual(pane.textView.string, second.text)
     }
 
     func testReviewReloadPreservesLogicalRowWithCRLFUnicodeSeparatorsAndFontChanges() throws {
@@ -7336,7 +7336,7 @@ final class NativeDiffTabTests: XCTestCase {
         window.displayIfNeeded()
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(pane.firstVisibleRowIndex), before - 2)
         XCTAssertLessThanOrEqual(try XCTUnwrap(pane.firstVisibleRowIndex), before + 2)
-        XCTAssertEqual(pane.textView.text, changed.text)
+        XCTAssertEqual(pane.textView.string, changed.text)
     }
 
     func testReviewCompactFoldStartsAtTopAndKeepsContextAfterDeepScroll() throws {
@@ -7379,7 +7379,7 @@ final class NativeDiffTabTests: XCTestCase {
         let layout = pane.textView.nativeLayoutManager
         let first = try XCTUnwrap(layout.textLayoutFragment(for: layout.documentRange.location))
         XCTAssertLessThan(first.layoutFragmentFrame.minY, 2)
-        XCTAssertEqual(pane.textView.text, compact.text)
+        XCTAssertEqual(pane.textView.string, compact.text)
     }
 
     func testReviewTypographyUpdatesDoNotEraseTreeSitterForegroundColors() throws {
@@ -7404,7 +7404,7 @@ final class NativeDiffTabTests: XCTestCase {
             XCTAssertEqual(storage.attribute(.foregroundColor, at: keyword.location,
                                              effectiveRange: nil) as? NSColor, .systemPink,
                            "Review colors belong to the immutable attributed document, not NSTextView.textColor")
-            XCTAssertEqual(pane.textView.text, document.text)
+            XCTAssertEqual(pane.textView.string, document.text)
         }
     }
 
@@ -8478,7 +8478,7 @@ final class NativeDiffTabTests: XCTestCase {
             try await file.waitForText()
             XCTAssertEqual(file.text, stagedText)
             XCTAssertEqual(file.fileEncoding, .gbk)
-            file.text = changed
+            file.replaceFixtureText(changed)
             file.refreshDirtyState()
             await file.save()
             XCTAssertNil(file.saveError)
@@ -8698,7 +8698,7 @@ final class NativeDiffTabTests: XCTestCase {
             XCTAssertEqual(hidden, 0, "Remote focus-loss save must keep both Split panes visible")
             XCTAssertNil(raw.saveError)
             XCTAssertTrue(left.textView.textStorage === storage)
-            XCTAssertTrue(left.textView.attributedText.isEqual(
+            XCTAssertTrue(storage.isEqual(
                 to: try XCTUnwrap(raw.editableBaseline).text
             ))
             let remoteBytes = try await backend.read(path: root + "/raw.txt", maxBytes: 512)
@@ -8802,7 +8802,7 @@ final class NativeDiffTabTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         try await wait { self.findNativeTextView(in: host, editable: true) != nil }
         let editor = try XCTUnwrap(findNativeTextView(in: host, editable: true))
-        XCTAssertEqual(Data((editor.text ?? "").utf8), Data(new.utf8))
+        XCTAssertEqual(Data(editor.string.utf8), Data(new.utf8))
         try await wait { diff.editDecorations.ghostsByAnchor.values.reduce(0) { $0 + $1.lines.count } == 1 }
         let surface = try XCTUnwrap(diff.nativeSurface)
         diff.setDiffStyle(.split)
@@ -8815,7 +8815,7 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertTrue(surface.subviews.compactMap { $0 as? DiffCodePaneView }
             .contains { !$0.isHidden && !$0.textView.isEditable })
         diff.setDiffStyle(.unified)
-        let replacement = (try XCTUnwrap(editor.text) as NSString).range(of: "new")
+        let replacement = (editor.string as NSString).range(of: "new")
         XCTAssertNotEqual(replacement.location, NSNotFound)
         editor.insertText("newer", replacementRange: replacement)
         let edited = "one\r\nnewer\r\nlast\n"
@@ -9075,7 +9075,7 @@ final class NativeDiffTabTests: XCTestCase {
         try await wait { diff.nativeSurface != nil && self.findNativeTextView(in: host) != nil }
         let surface = try XCTUnwrap(diff.nativeSurface)
         let editor = try XCTUnwrap(findNativeTextView(in: surface, editable: true))
-        XCTAssertEqual(editor.text, diff.newContent)
+        XCTAssertEqual(editor.string, diff.newContent)
 
         // The worktree has one editable TextKit document independent of the
         // layout preference; changing the preference cannot replace its undo stack.
@@ -9259,7 +9259,7 @@ final class NativeDiffTabTests: XCTestCase {
         try Data("after Git\n".utf8).write(to: file)
         diff.reload()
         try await wait {
-            !diff.isLoading && diff.canPresentNativeContent && editor.text == "after Git\n"
+            !diff.isLoading && diff.canPresentNativeContent && editor.string == "after Git\n"
                 && self.findNativeTextView(in: window.contentView!, editable: true) === editor
         }
         XCTAssertTrue(findNativeTextView(in: window.contentView!, editable: true) === editor)
@@ -9269,13 +9269,13 @@ final class NativeDiffTabTests: XCTestCase {
         editor.breakUndoCoalescing()
         XCTAssertTrue(undo.canUndo)
         XCTAssertTrue(NSApp.sendAction(#selector(UndoManager.undo), to: undo, from: nil))
-        XCTAssertEqual(editor.text, "after Git\n")
+        XCTAssertEqual(editor.string, "after Git\n")
         XCTAssertFalse(undo.canUndo, "No older generation may remain below the current edit")
         XCTAssertTrue(NSApp.sendAction(#selector(UndoManager.redo), to: undo, from: nil))
         try await wait { diff.isDirty }
         try Data("external\n".utf8).write(to: file)
         diff.reload()
-        XCTAssertEqual(editor.text, "draft after Git\n")
+        XCTAssertEqual(editor.string, "draft after Git\n")
         XCTAssertTrue(diff.isDirty)
     }
 
@@ -9316,13 +9316,13 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertTrue(window.firstResponder === editor)
         editor.insertText("E", replacementRange: NSRange(location: 0, length: 0))
         try await wait { diff.isDirty }
-        XCTAssertEqual(editor.text, "E" + original)
+        XCTAssertEqual(editor.string, "E" + original)
         // Keep the native insertion point inside the viewport before
         // checking that reparenting preserves the reader's scroll offset.
-        editor.textSelection = NSRange(
-            location: (editor.text! as NSString).range(of: "line 45").location,
+        editor.setSelectedRange(NSRange(
+            location: (editor.string as NSString).range(of: "line 45").location,
             length: 0
-        )
+        ))
         let scroll = try XCTUnwrap(editor.enclosingScrollView)
         scroll.contentView.setBoundsOrigin(NSPoint(x: 0, y: 700))
         scroll.reflectScrolledClipView(scroll.contentView)
@@ -9348,10 +9348,10 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertTrue(routedUndo.canUndo)
         routedUndo.undo()
         try await wait { !diff.isDirty }
-        XCTAssertEqual(editor.text, original)
+        XCTAssertEqual(editor.string, original)
         routedUndo.redo()
         try await wait { diff.isDirty }
-        XCTAssertEqual(editor.text, "E" + original)
+        XCTAssertEqual(editor.string, "E" + original)
         await diff.save()
         XCTAssertFalse(diff.isDirty)
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "E" + original)

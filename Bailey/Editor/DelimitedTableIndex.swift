@@ -53,7 +53,6 @@ nonisolated struct DelimitedTableIndex: Sendable {
 
     struct Record: Sendable {
         let source: NSRange
-        let physicalLine: Int
         let lineEndingLength: Int
         let displayLineCount: Int
         fileprivate let fieldIndices: Range<Int>
@@ -301,7 +300,7 @@ nonisolated struct DelimitedTableIndex: Sendable {
                               line: recordLine, column: 1)
             }
             records.append(Record(source: NSRange(location: recordStart, length: end - recordStart),
-                                  physicalLine: recordLine, lineEndingLength: endingLength,
+                                  lineEndingLength: endingLength,
                                   displayLineCount: recordDisplayLines, fieldIndices: indices))
             recordDisplayLines = 1
             recordStart = end

@@ -1373,7 +1373,7 @@ final class ImageAnnotationTests: XCTestCase {
         defer { vector.retireContent() }
         try await vector.waitForText()
         vector.autoSaveSuspendedForClose = true
-        vector.text = oldSVG.replacingOccurrences(of: "red", with: "blue")
+        vector.replaceFixtureText(oldSVG.replacingOccurrences(of: "red", with: "blue"))
         await vector.showSVGPreview(request: vector.textPreviewRequestID)
         let csv = root.appending(path: "table.csv")
         let html = root.appending(path: "page.html")
@@ -1390,7 +1390,7 @@ final class ImageAnnotationTests: XCTestCase {
             try await file.waitForText()
             file.autoSaveSuspendedForClose = true
             let text = originalText.replacingOccurrences(of: "old", with: "new 中文")
-            file.text = text
+            file.replaceFixtureText(text)
             tabs.append((file, url, bytes, text))
         }
 

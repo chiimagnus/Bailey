@@ -277,12 +277,12 @@ final class WorkspaceIdentityTests: XCTestCase {
         try await wait { if case .text = remoteFile.content { return true }; return false }
         XCTAssertNotNil(remoteFile.workspaceIdentity)
 
-        localFile.text = "local save\n"
+        localFile.replaceFixtureText("local save\n")
         localFile.refreshDirtyState()
         await localFile.save()
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), Data("local save\n".utf8))
 
-        remoteFile.text = "remote unsaved\n"
+        remoteFile.replaceFixtureText("remote unsaved\n")
         remoteFile.refreshDirtyState()
         first.markDisconnected(reason: "fixture")
         session.remoteConnection = first
@@ -727,7 +727,7 @@ final class WorkspaceIdentityTests: XCTestCase {
         try await local.waitForText()
         XCTAssertEqual(local.text, "mac disk")
         XCTAssertEqual(macTabs.count, 1)
-        local.text = "Mac edit from an SSH project 🪨"
+        local.replaceFixtureText("Mac edit from an SSH project 🪨")
         local.refreshDirtyState()
         XCTAssertTrue(local.isDirty)
         await local.save()

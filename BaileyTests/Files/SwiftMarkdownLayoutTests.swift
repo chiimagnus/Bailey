@@ -1145,7 +1145,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         XCTAssertNotNil(file.pendingMarkdownSource, "Constructing the native editor does not consume a location")
         file.nativeTextStorage.replaceCharacters(in: NSRange(location: 0, length: 0), with: "New revision\n")
         XCTAssertNil(file.pendingMarkdownSource)
-        editor.textSelection = NSRange(location: 2, length: 0)
+        editor.setSelectedRange(NSRange(location: 2, length: 0))
         let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 400, height: 180),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false

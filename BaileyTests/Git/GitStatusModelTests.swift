@@ -1217,9 +1217,9 @@ final class GitStatusModelTests: XCTestCase {
         try await otherFile.waitForText()
         otherProject.append(PaneTab(content: .file(file)))
         otherProject.append(PaneTab(content: .file(otherFile)))
-        file.text = "unsaved elsewhere\n"
+        file.replaceFixtureText("unsaved elsewhere\n")
         file.refreshDirtyState()
-        otherFile.text = "unrelated draft\n"
+        otherFile.replaceFixtureText("unrelated draft\n")
         otherFile.refreshDirtyState()
         XCTAssertTrue(file.isDirty && otherFile.isDirty)
 
@@ -3141,7 +3141,7 @@ final class GitStatusModelTests: XCTestCase {
         while await !backend.awaitingGit, Date() < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
-        file.text = "new edit during preflight"
+        file.replaceFixtureText("new edit during preflight")
         file.refreshDirtyState()
         await backend.releaseGitRequest()
         try await wait { !model.isBusy && !model.isRefreshing }

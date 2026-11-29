@@ -1775,7 +1775,7 @@ final class DiffCodePaneView: NSView {
         textView.setFixedLayoutRowHeight(nil)
         textView.textContainerInset = .zero
         invalidateDocumentLayout()
-        textView.text = text
+        textView.string = text
         textView.resetLiveGitLineIndex()
         textView.configureWrapping(false, viewportWidth: scrollView.contentView.bounds.width)
         applyContentHeightOverride()
