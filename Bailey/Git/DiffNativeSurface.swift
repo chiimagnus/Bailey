@@ -296,25 +296,17 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
         needsLayout = true
     }
 
-    private var paneHasSyntaxPlugin = false
-
     /// Both a historical source and a live worktree use the same native
     /// source editor and token provider; only the write permission differs.
     private func loadSourceText(_ text: String, revision: UInt, path: String,
                                 into pane: DiffCodePaneView) {
-        if renderedEditRevision != revision {
-            renderedEditRevision = revision
-            let onEdit = pane.textView.onCharacterEdit
-            pane.textView.onCharacterEdit = nil
-            pane.setEditBufferText(text)
-            pane.textView.onCharacterEdit = onEdit
-        }
-        if !paneHasSyntaxPlugin {
-            paneHasSyntaxPlugin = true
-            if let configuration = SyntaxHighlighting.configuration(for: path) {
-                pane.textView.installSyntaxHighlighting(configuration)
-            }
-        }
+        guard renderedEditRevision != revision else { return }
+        renderedEditRevision = revision
+        let onEdit = pane.textView.onCharacterEdit
+        pane.textView.onCharacterEdit = nil
+        pane.setEditBufferText(text)
+        pane.textView.onCharacterEdit = onEdit
+        pane.textView.updateSyntaxHighlighting(for: path)
     }
 
     func detachFind() { diff?.textFind.detach() }

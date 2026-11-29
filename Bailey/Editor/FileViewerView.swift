@@ -96,7 +96,7 @@ final class FileTab: nonisolated Identifiable {
     @ObservationIgnored private(set) var nativeTextStorage = NSTextStorage()
     @ObservationIgnored private(set) var nativeContentStorage = SourceContentStorage()
     @ObservationIgnored private(set) var documentUndoManager = UndoManager()
-    @ObservationIgnored private var nativeCodeUnitDelta: [UInt16: Int]? = [:]
+    @ObservationIgnored private var textEditDelta = TextEditDelta()
     @ObservationIgnored private var nativeEditObserver: (any NSObjectProtocol)?
     @ObservationIgnored private var pendingStorageChange = false
     @ObservationIgnored private var pendingStorageChangeCheck = false
@@ -104,7 +104,7 @@ final class FileTab: nonisolated Identifiable {
         get { nativeTextStorage.string }
         set {
             nativeTextStorage.setAttributedString(NSAttributedString(string: newValue))
-            nativeCodeUnitDelta = nil
+            textEditDelta.invalidate()
             pendingStorageChange = false
             refreshDirtyState()
         }
@@ -119,7 +119,7 @@ final class FileTab: nonisolated Identifiable {
     /// Proof about the accepted disk baseline, not the derived table index.
     private(set) var savedTextPreservesOriginalBytes = false
     @ObservationIgnored private var pendingTextPublication: (
-        snapshot: TextFileEncoding.Publication, delta: [UInt16: Int]?
+        snapshot: TextFileEncoding.Publication, delta: TextEditDelta
     )?
     /// Scroll position and cursor, written back by the editor as they
     /// change. Lives here (not in the view) so the state survives tab
@@ -185,7 +185,7 @@ final class FileTab: nonisolated Identifiable {
         savedTextPreservesOriginalBytes = false
         pendingTextPublication = nil
         pendingStorageChange = false
-        nativeCodeUnitDelta = [:]
+        textEditDelta = .init()
     }
 
     func retireContent() {
@@ -317,7 +317,7 @@ final class FileTab: nonisolated Identifiable {
             self.pendingStorageChangeCheck = false
             guard self.pendingStorageChange else { return }
             self.pendingStorageChange = false
-            self.nativeCodeUnitDelta = nil
+            self.textEditDelta.invalidate()
             self.refreshDirtyState()
         }
     }
@@ -1063,7 +1063,7 @@ final class FileTab: nonisolated Identifiable {
            editorCoordinator?.appendText(suffix) == true { return }
         let range = NSRange(location: nativeTextStorage.length, length: 0)
         nativeTextStorage.replaceCharacters(in: range, with: suffix)
-        recordNativeReplacement(at: range, removing: "", inserting: suffix)
+        recordNativeReplacement(removing: "", inserting: suffix)
         refreshDirtyState()
     }
 
@@ -1151,44 +1151,21 @@ final class FileTab: nonisolated Identifiable {
         }
     }
 
-    /// A changed UTF-16 frequency proves the bytes differ. Equal frequencies
-    /// are only a filter: reorders and canonically equivalent text must still
-    /// be checked byte-for-byte before clearing the dirty state.
-    func recordNativeReplacement(at range: NSRange, removing old: String, inserting new: String) {
+    func recordNativeReplacement(removing old: String, inserting new: String) {
         pendingStorageChange = false
-        guard nativeCodeUnitDelta != nil else { return }
-        adjustNativeDelta(old, by: -1)
-        adjustNativeDelta(new, by: 1)
+        textEditDelta.record(removing: old, inserting: new)
     }
 
     func nativeTextChangedWithoutReplacement() {
         pendingStorageChange = false
-        nativeCodeUnitDelta = nil
+        textEditDelta.invalidate()
     }
 
-    private func adjustNativeDelta(_ string: String, by direction: Int) {
-        guard var delta = nativeCodeUnitDelta else { return }
-        for unit in string.utf16 {
-            let count = (delta[unit] ?? 0) + direction
-            if count == 0 { delta.removeValue(forKey: unit) }
-            else { delta[unit] = count }
-        }
-        nativeCodeUnitDelta = delta
-    }
-
-    /// Known local edits update the small delta; untracked native Undo/IME
-    /// changes require a strict comparison, not a 32 MiB dictionary rebuild.
     func refreshDirtyState() {
         let dirty: Bool
         if case .text = content {
-            let textDirty: Bool
-            if nativeTextStorage.length != (savedText as NSString).length
-                || nativeCodeUnitDelta?.isEmpty == false {
-                textDirty = true
-            } else {
-                textDirty = !TextFileEncoding.hasIdenticalCodeUnits(nativeTextStorage.string, savedText)
-                if !textDirty { nativeCodeUnitDelta = [:] }
-            }
+            let storage = nativeTextStorage
+            let textDirty = textEditDelta.differs(length: storage.length, text: storage.string, from: savedText)
             // Undo to the old base is not clean if a different revision may
             // already be on disk. Encoding-only saves still use isSaving/error.
             dirty = textDirty || pendingTextPublication?.snapshot.changesText == true
@@ -1596,7 +1573,7 @@ final class FileTab: nonisolated Identifiable {
         }
         invalidateReload()
         let written = text
-        let deltaAtWrite = nativeCodeUnitDelta
+        let deltaAtWrite = textEditDelta
         let changedText = isDirty
         let chosen = encoding ?? fileEncoding
         let prepared = await TextFileEncoding.prepareSave(
@@ -1677,7 +1654,7 @@ final class FileTab: nonisolated Identifiable {
 
     private func acceptPublishedText(
         _ written: String, encoding: TextFileEncoding, wasExplicit: Bool,
-        version: WorkspaceFileVersion, deltaAtWrite: [UInt16: Int]?
+        version: WorkspaceFileVersion, deltaAtWrite: TextEditDelta
     ) {
         fileEncoding = encoding
         if wasExplicit { preferredEncoding = encoding }
@@ -1685,16 +1662,7 @@ final class FileTab: nonisolated Identifiable {
         savedSourceVersion = version
         // The acknowledged bytes were produced by strict prepareSave.
         savedTextPreservesOriginalBytes = true
-        // Edits landing during I/O still belong to the next revision.
-        if let deltaAtWrite, nativeCodeUnitDelta != nil {
-            for (unit, count) in deltaAtWrite {
-                let updated = (nativeCodeUnitDelta?[unit] ?? 0) - count
-                if updated == 0 { nativeCodeUnitDelta?.removeValue(forKey: unit) }
-                else { nativeCodeUnitDelta?[unit] = updated }
-            }
-        } else {
-            nativeCodeUnitDelta = nil
-        }
+        textEditDelta.rebase(onto: deltaAtWrite)
         refreshDirtyState()
         saveError = nil
         reloadError = nil
@@ -1847,7 +1815,7 @@ final class FileTab: nonisolated Identifiable {
             self.savedSourceVersion = loaded.sourceVersion
             self.savedTextPreservesOriginalBytes = loaded.textPreservesOriginalBytes
             self.installImageAnnotations(loaded)
-            self.nativeCodeUnitDelta = [:]
+            self.textEditDelta = .init()
             self.reloadRevision &+= 1
         }
     }

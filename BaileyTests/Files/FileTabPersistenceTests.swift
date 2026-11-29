@@ -3546,6 +3546,44 @@ final class FileTabPersistenceTests: XCTestCase {
         XCTAssertNil(TextFileEncoding.windows1252.encoded("中文"))
     }
 
+    func testConflictReviewUsesExactDecodedBytesAndKeepsTheEncodingFallback() async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
+        defer { try? FileManager.default.removeItem(at: path) }
+        let backend = LocalWorkspaceBackend.shared
+        let context = WorkspaceSaveConflict.Context(owner: UUID(), generation: 0,
+            failure: .init(encoding: nil), path: path.path, baseline: nil)
+        let draft = "reviewed draft 中文\r\n"
+        let draftBytes = Data(draft.utf8)
+        let disk = "external 中文\r\n"
+        let bom = try XCTUnwrap(TextFileEncoding.utf8BOM.encoded(disk))
+        if case .success(let forcedUTF8) = await TextFileEncoding.decode(bom, path: path.path, backend: backend, override: .utf8) {
+            XCTAssertEqual(forcedUTF8.preservesOriginalBytes, forcedUTF8.encoding.encoded(forcedUTF8.text) == bom)
+        }
+        for (encoding, preferred, bytes) in [
+            (TextFileEncoding.utf8BOM, TextFileEncoding.utf16LEBOM, bom),
+            (.utf16LEBOM, .utf16LEBOM, try XCTUnwrap(TextFileEncoding.utf16LEBOM.encoded(disk))),
+            (.gbk, .gbk, try XCTUnwrap(TextFileEncoding.gbk.encoded(disk))),
+        ] {
+            try bytes.write(to: path, options: .atomic)
+            let review = try await WorkspaceSaveConflict.text(context: context, backend: backend,
+                draft: draft, encoding: .utf8, preferred: preferred, maxBytes: 4096)
+            XCTAssertEqual(review.diskEncoding, encoding.name)
+            XCTAssertEqual(review.diskVersion, WorkspaceFileVersion(data: bytes))
+            XCTAssertEqual(review.draftVersion, WorkspaceFileVersion(data: draftBytes))
+            XCTAssertTrue(review.review.text.contains("external 中文"))
+            XCTAssertEqual(try Data(contentsOf: path), bytes, "Review must not change the file")
+        }
+        for invalid in [Data([0xEF, 0xBB, 0xBF, 0xC0, 0xAF]), Data([65, 0, 66])] {
+            try invalid.write(to: path, options: .atomic)
+            do {
+                _ = try await WorkspaceSaveConflict.text(context: context, backend: backend,
+                    draft: draft, encoding: .utf8, preferred: .utf16LEBOM, maxBytes: 4096)
+                XCTFail("Lossy or binary text must not produce an overwrite review")
+            } catch is TextFileEncoding.DecodeFailure {}
+            XCTAssertEqual(try Data(contentsOf: path), invalid)
+        }
+    }
+
     func testWindowsMBCSFileUsesActualCodePageAndSavesExactlyInOriginalEncoding() async throws {
         let path = "/fixture/abaqus.rpy"
         let original = "# -*- coding: mbcs -*-\n# 模型装配件个数：二\n"
