@@ -51,7 +51,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         ] {
             let document = try await MarkdownDocument.parse(source)
             let hit = (source as NSString).range(of: "GitHub%20README").location
-            let action = try XCTUnwrap(document.sourceLinks.link(at: hit)?.action, source)
+            let action = try XCTUnwrap(document.navigationIndex.link(at: hit)?.action, source)
             let resolved = try await resource.resolvedNavigation(action)
             XCTAssertEqual(resolved.path, correct.path, source)
             let url = try XCTUnwrap(action.url)
@@ -59,7 +59,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             XCTAssertEqual(data, Data("correct".utf8), source)
         }
         let literal = "https://example.org/a%20b/中文?q=中文%20word" as NSString
-        let hit = try XCTUnwrap(MarkdownSourceLink.literal(at: 10, in: literal))
+        let hit = try XCTUnwrap(MarkdownSourceLink.bare(at: 10, in: literal))
         XCTAssertEqual(URLComponents(url: try XCTUnwrap(hit.action?.url),
                                      resolvingAgainstBaseURL: false)?.path, "/a b/中文")
     }
@@ -196,14 +196,19 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         ]
         for (token, destination) in cases {
             let range = text.range(of: token)
-            let match = try XCTUnwrap(document.sourceLinks.link(at: range.location + range.length / 2), token)
+            let match = try XCTUnwrap(document.navigationIndex.link(at: range.location + range.length / 2), token)
             XCTAssertEqual(match.action?.url?.absoluteString, destination, token)
             XCTAssertTrue(NSIntersectionRange(match.range, range).length > 0, token)
         }
         let math = text.range(of: "$a.b$")
-        XCTAssertNotNil(document.sourceLinks.link(at: math.location + 2))
-        XCTAssertNil(document.sourceLinks.link(at: math.location + 2)?.action)
-        XCTAssertNil(document.sourceLinks.link(at: text.range(of: "前").location))
+        XCTAssertNotNil(document.navigationIndex.link(at: math.location + 2))
+        XCTAssertNil(document.navigationIndex.candidate(at: math.location + 2, in: text)?.action)
+        XCTAssertNil(document.navigationIndex.link(at: text.range(of: "前").location))
+        let outer = text.range(of: "outer.md").location
+        let inner = text.range(of: "![image]").location + 2
+        let outerHit = try XCTUnwrap(document.navigationIndex.candidate(at: outer, in: text))
+        XCTAssertTrue(NSLocationInRange(inner, outerHit.range))
+        XCTAssertNotEqual(document.navigationIndex.candidate(at: inner, in: text), outerHit)
     }
 
     func testNestedDisplayMathDoesNotBecomeSourceFileNavigation() async throws {
@@ -211,7 +216,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         let document = try await MarkdownDocument.parse(source)
         for token in ["file.txt", "other.txt"] {
             let offset = (source as NSString).range(of: token).location
-            let match = try XCTUnwrap(document.sourceLinks.link(at: offset), token)
+            let match = try XCTUnwrap(document.navigationIndex.link(at: offset), token)
             XCTAssertNil(match.action, token)
         }
     }
@@ -221,23 +226,14 @@ final class SwiftMarkdownNativeTests: XCTestCase {
                        "<p><a href='Guide.md:2:3'>Guide</a></p>"] {
             let document = try await MarkdownDocument.parse(source)
             let range = (source as NSString).range(of: "Guide")
-            let hit = try XCTUnwrap(document.sourceLinks.link(at: range.location), source)
+            let hit = try XCTUnwrap(document.navigationIndex.link(at: range.location), source)
             let url = try XCTUnwrap(hit.action?.url, source)
             XCTAssertNil(url.scheme, source)
             XCTAssertEqual(URLComponents(url: url, resolvingAgainstBaseURL: false)?.path, "./Guide.md:2:3")
         }
     }
 
-    func testSourcePathCandidatesPreserveLiteralNamesAndValidateUTF16Positions() throws {
-        let text = "普通词 \"中文 #100%23?.txt\" ./Guide.md:12:3 (a(b).txt) `some file.md`" as NSString
-        let cases = ["中文 #100%23?.txt", "./Guide.md:12:3", "a(b).txt", "some file.md"]
-        for name in cases {
-            let range = text.range(of: name)
-            let match = try XCTUnwrap(MarkdownSourceLink.literal(at: range.location + range.length / 2, in: text), name)
-            XCTAssertEqual(match.action, .sourcePath(name))
-            XCTAssertEqual(match.range, range)
-        }
-        XCTAssertNil(MarkdownSourceLink.literal(at: 1, in: text))
+    func testSourceLocationsUseOriginalUTF16Positions() throws {
         let input = "a\r\n🧪bc\r\n" as NSString
         XCTAssertEqual(MarkdownFileLocation(line: 2, column: 3).offset(in: input), 5)
         XCTAssertNil(MarkdownFileLocation(line: 2, column: 2).offset(in: input))
@@ -483,23 +479,23 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             """
         let document = try await MarkdownDocument.parse(source)
         let original = source as NSString
-        let heading = try XCTUnwrap(document.anchorTarget("fn-ref"))
+        let heading = try XCTUnwrap(document.navigationIndex.anchorTarget("fn-ref"))
         XCTAssertEqual(document.blocks[heading.blockIndex].line, 1)
-        let custom = try XCTUnwrap(document.anchorTarget("fnref-ref"))
+        let custom = try XCTUnwrap(document.navigationIndex.anchorTarget("fnref-ref"))
         XCTAssertEqual(custom.source.map { original.substring(with: $0) }, "<a name=\"fnref-ref\">")
         let definition = try XCTUnwrap(document.blocks.last)
         XCTAssertEqual(definition.anchor, "fn-ref-1")
         for (fragment, label) in [
             ("fnref-ref-1", "First 🧪"), ("fnref-ref-2", "second"), ("fnref-ref-3", "Third")
         ] {
-            let target = try XCTUnwrap(document.anchorTarget(fragment), fragment)
+            let target = try XCTUnwrap(document.navigationIndex.anchorTarget(fragment), fragment)
             let range = try XCTUnwrap(target.source)
             XCTAssertEqual(original.substring(with: range), "[^ref]")
             XCTAssertTrue(original.substring(to: range.location).hasSuffix(label))
             XCTAssertEqual(document.sourceIndex.block(containing: range), target.blockIndex)
         }
-        XCTAssertNil(document.anchorTarget("bailey-return:0"))
-        XCTAssertNil(document.anchorTarget("bailey-note:ref"))
+        XCTAssertNil(document.navigationIndex.anchorTarget("bailey-return:0"))
+        XCTAssertNil(document.navigationIndex.anchorTarget("bailey-note:ref"))
     }
 
     func testFootnoteDefinitionHasReturnLinksToEverySourceReference() async throws {
@@ -532,8 +528,8 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         let second = sourceText.range(of: "[^ref]", options: [],
                                       range: NSRange(location: NSMaxRange(first),
                                                      length: sourceText.length - NSMaxRange(first)))
-        XCTAssertEqual(document.anchorTarget("fnref-ref")?.source, first)
-        XCTAssertEqual(document.anchorTarget("fnref-ref-2")?.source, second)
+        XCTAssertEqual(document.navigationIndex.anchorTarget("fnref-ref")?.source, first)
+        XCTAssertEqual(document.navigationIndex.anchorTarget("fnref-ref-2")?.source, second)
         XCTAssertTrue(rendered.runs.contains { run in
             run.link?.fragment == "fnref-ref-2" && (run.baselineOffset ?? 0) > 2
         })
@@ -617,24 +613,24 @@ final class SwiftMarkdownNativeTests: XCTestCase {
                         "html-heading-2", "html-heading-3"]
         XCTAssertEqual(document.headingOutline.map { Data($0.anchor.utf8) },
                        expected.map { Data($0.utf8) })
-        XCTAssertNotEqual(document.anchorTarget("é")?.blockIndex,
-                          document.anchorTarget("e\u{301}")?.blockIndex)
+        XCTAssertNotEqual(document.navigationIndex.anchorTarget("é")?.blockIndex,
+                          document.navigationIndex.anchorTarget("e\u{301}")?.blockIndex)
         let original = source as NSString
         for (name, token) in [("exact:ID", "<a name=\"exact:ID\" id=\"Other\">"),
                               ("Other", "<a name=\"exact:ID\" id=\"Other\">"),
                               ("own", "<h2 id=\"own\">"),
                               ("hidden-anchor", "<a name=\"hidden-anchor\">")] {
-            let target = try XCTUnwrap(document.anchorTarget(name), name)
+            let target = try XCTUnwrap(document.navigationIndex.anchorTarget(name), name)
             let range = try XCTUnwrap(target.source, name)
             XCTAssertEqual(original.substring(with: range), token)
         }
-        XCTAssertNil(document.anchorTarget("other"), "Custom anchors are case-sensitive")
+        XCTAssertNil(document.navigationIndex.anchorTarget("other"), "Custom anchors are case-sensitive")
         XCTAssertFalse(document.headingOutline.contains { $0.anchor == "hidden-anchor" })
-        let nested = try XCTUnwrap(document.anchorTarget("html-heading-2"))
+        let nested = try XCTUnwrap(document.navigationIndex.anchorTarget("html-heading-2"))
         XCTAssertEqual(nested.disclosures.count, 2)
         XCTAssertEqual(nested.source.map { original.substring(with: $0) }, "## HTML heading")
-        XCTAssertEqual(document.anchorTarget("hidden-anchor")?.disclosures.count, 2)
-        XCTAssertNil(document.anchorTarget("missing"))
+        XCTAssertEqual(document.navigationIndex.anchorTarget("hidden-anchor")?.disclosures.count, 2)
+        XCTAssertNil(document.navigationIndex.anchorTarget("missing"))
         XCTAssertEqual(document.headingOutline.filter(\.isRoot).count, 7)
     }
 
@@ -1088,7 +1084,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         }.joined(separator: "\n")
         XCTAssertTrue(text.contains("$$"))
         XCTAssertFalse(text.contains("~~~"), "Never leak parser-only fence markers: \(text)")
-        XCTAssertNotNil(document.anchorTarget("end"))
+        XCTAssertNotNil(document.navigationIndex.anchorTarget("end"))
     }
 
     func testDisplayFenceDoesNotDefineFootnotesOrStealNeighboringReferences() async throws {
@@ -1096,13 +1092,13 @@ final class SwiftMarkdownNativeTests: XCTestCase {
                       "After [link][dest] and [^visible].", "", "[dest]: target.md", "",
                       "[^visible]: A note.", "", "[^inside]: Must stay hidden."].joined(separator: "\n")
         let document = try await MarkdownDocument.parse(source)
-        XCTAssertNotNil(document.anchorTarget("fn-visible"))
-        XCTAssertNil(document.anchorTarget("fn-inside"))
+        XCTAssertNotNil(document.navigationIndex.anchorTarget("fn-visible"))
+        XCTAssertNil(document.navigationIndex.anchorTarget("fn-inside"))
         let raw = source as NSString
-        let hit = document.sourceLinks.link(at: raw.range(of: "[link]").location + 1)
+        let hit = document.navigationIndex.link(at: raw.range(of: "[link]").location + 1)
         XCTAssertEqual(hit?.action?.url?.relativeString, "target.md", "\(document.blocks)")
         let lastReference = raw.range(of: "[^visible].", options: .backwards)
-        let reference = try XCTUnwrap(document.sourceLinks.link(at: lastReference.location + 2))
+        let reference = try XCTUnwrap(document.navigationIndex.link(at: lastReference.location + 2))
         XCTAssertEqual(reference.range, NSRange(location: lastReference.location, length: "[^visible]".utf16.count))
         XCTAssertNotNil(reference.action?.url?.fragment)
         let formulas = document.blocks.compactMap { block -> String? in
@@ -1141,7 +1137,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
                 return String(MarkdownNativeText.attributed(inlines).characters) == "$$ \(text) $$"
             }, text)
         }
-        XCTAssertNotNil(document.anchorTarget("next"))
+        XCTAssertNotNil(document.navigationIndex.anchorTarget("next"))
     }
 
     func testMathWithMarkdownDelimitersStillTypesetsWholeExpression() async throws {
@@ -2664,8 +2660,8 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         }
         XCTAssertEqual(math.map(\.0), ["x[^note]", "y[^math-only]"])
         XCTAssertEqual(math.map(\.1), ["$x[^note]$", "$y[^math-only]$"])
-        XCTAssertNil(document.anchorTarget("fn-math-only"))
-        XCTAssertNil(document.anchorTarget("fnref-note-2"))
+        XCTAssertNil(document.navigationIndex.anchorTarget("fn-math-only"))
+        XCTAssertNil(document.navigationIndex.anchorTarget("fnref-note-2"))
         XCTAssertTrue(inline.contains {
             if case .link("other.md", _, _) = $0 { return true }
             return false
@@ -2685,14 +2681,14 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             """
         let document = try await MarkdownDocument.parse(source)
         for name in ["script", "style", "frame", "svg", "nested"] {
-            XCTAssertNil(document.anchorTarget("fn-" + name), name)
+            XCTAssertNil(document.navigationIndex.anchorTarget("fn-" + name), name)
         }
         let visible = MarkdownFootnoteName("visible")
         XCTAssertNotNil(document.footnoteFragments[.definition(visible)])
         XCTAssertNotNil(document.footnoteFragments[.reference(visible, 1)])
         XCTAssertNotNil(document.footnoteFragments[.reference(visible, 2)])
         XCTAssertNil(document.footnoteFragments[.reference(visible, 3)])
-        guard let index = document.anchorTarget("fn-visible")?.blockIndex,
+        guard let index = document.navigationIndex.anchorTarget("fn-visible")?.blockIndex,
               case .list(_, let start, _) = document.blocks[index].content else {
             return XCTFail("Missing visible definition")
         }
@@ -2710,15 +2706,15 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             ].joined(separator: ending)
             let original = source as NSString
             let document = try await MarkdownDocument.parse(source)
-            XCTAssertNil(document.anchorTarget("fn-owned"))
-            XCTAssertNil(document.anchorTarget("fn-discarded"))
+            XCTAssertNil(document.navigationIndex.anchorTarget("fn-owned"))
+            XCTAssertNil(document.navigationIndex.anchorTarget("fn-discarded"))
             XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "[^owned]"), from: document), "[^owned]")
-            let folded = try XCTUnwrap(document.anchorTarget("fnref-folded"))
+            let folded = try XCTUnwrap(document.navigationIndex.anchorTarget("fnref-folded"))
             XCTAssertEqual(folded.disclosures.count, 1)
             XCTAssertFalse(folded.disclosures[0].initiallyOpen)
             XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "[^visible]"), from: document), "1")
             XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "[^child]"), from: document), "3")
-            XCTAssertNotNil(document.anchorTarget("fn-child"))
+            XCTAssertNotNil(document.navigationIndex.anchorTarget("fn-child"))
         }
     }
 
@@ -2829,7 +2825,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             for (index, label) in labels.enumerated() {
                 let name = names[min(index, names.count - 1)]
                 let fragment = index == labels.count - 1 ? "fnref-\(name)-2" : "fnref-\(name)"
-                let target = try XCTUnwrap(document.anchorTarget(fragment), fragment)
+                let target = try XCTUnwrap(document.navigationIndex.anchorTarget(fragment), fragment)
                 let range = try XCTUnwrap(target.source)
                 XCTAssertEqual(Data(original.substring(with: range).utf8), Data(label.utf8))
                 XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), String(min(index + 1, names.count)))
@@ -2874,15 +2870,15 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         for (name, count) in [("parent", 4), ("child", 3)] {
             for occurrence in 1...count {
                 let fragment = "fnref-\(name)" + (occurrence == 1 ? "" : "-\(occurrence)")
-                let target = try XCTUnwrap(document.anchorTarget(fragment), fragment)
+                let target = try XCTUnwrap(document.navigationIndex.anchorTarget(fragment), fragment)
                 let range = try XCTUnwrap(target.source)
                 XCTAssertEqual(original.substring(with: range), "[^\(name)]")
                 XCTAssertEqual(document.sourceIndex.block(containing: range), target.blockIndex)
             }
-            XCTAssertNil(document.anchorTarget("fnref-\(name)-\(count + 1)"))
+            XCTAssertNil(document.navigationIndex.anchorTarget("fnref-\(name)-\(count + 1)"))
         }
-        XCTAssertNil(document.anchorTarget("fn-unused"))
-        XCTAssertNil(document.anchorTarget("fn-orphan"))
+        XCTAssertNil(document.navigationIndex.anchorTarget("fn-unused"))
+        XCTAssertNil(document.navigationIndex.anchorTarget("fn-orphan"))
         XCTAssertFalse(visible.contains("ORPHAN_DEFINITION"))
     }
 
@@ -2902,14 +2898,14 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             let original = source as NSString
             for occurrence in 1...7 {
                 let fragment = "fnref-中文" + (occurrence == 1 ? "" : "-\(occurrence)")
-                let target = try XCTUnwrap(document.anchorTarget(fragment), fragment)
+                let target = try XCTUnwrap(document.navigationIndex.anchorTarget(fragment), fragment)
                 let range = try XCTUnwrap(target.source)
                 XCTAssertEqual(original.substring(with: range), "[^中文]")
                 XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), "1")
                 XCTAssertEqual(document.sourceIndex.block(containing: range), target.blockIndex)
             }
-            XCTAssertNil(document.anchorTarget("fnref-中文-8"))
-            XCTAssertNil(document.anchorTarget("fn-bad name"))
+            XCTAssertNil(document.navigationIndex.anchorTarget("fnref-中文-8"))
+            XCTAssertNil(document.navigationIndex.anchorTarget("fn-bad name"))
             XCTAssertTrue(String(describing: document.blocks).contains("other.md"))
         }
     }
@@ -2928,11 +2924,11 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         XCTAssertEqual(document.footnoteFragments.count, count * 7)
         for number in [0, count / 2, count - 1] {
             let name = "备注\(number)"
-            let target = try XCTUnwrap(document.anchorTarget("fn-\(name)"))
+            let target = try XCTUnwrap(document.navigationIndex.anchorTarget("fn-\(name)"))
             XCTAssertEqual(document.blocks[target.blockIndex].anchor, "fn-\(name)")
             for occurrence in [1, 5, 6] {
                 let fragment = "fnref-\(name)" + (occurrence == 1 ? "" : "-\(occurrence)")
-                let anchor = try XCTUnwrap(document.anchorTarget(fragment), fragment)
+                let anchor = try XCTUnwrap(document.navigationIndex.anchorTarget(fragment), fragment)
                 let range = try XCTUnwrap(anchor.source)
                 XCTAssertEqual((source as NSString).substring(with: range), "[^\(name)]")
                 XCTAssertEqual(document.sourceIndex.block(containing: range), anchor.blockIndex)
@@ -2974,7 +2970,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
                 ("empty", "EMPTY_FIRST_PARAGRAPH"), ("empty", "CODE_LITERAL")
             ] {
                 let range = original.range(of: text)
-                let target = try XCTUnwrap(document.anchorTarget("fn-\(name)"))
+                let target = try XCTUnwrap(document.navigationIndex.anchorTarget("fn-\(name)"))
                 XCTAssertEqual(document.sourceIndex.block(containing: range), target.blockIndex, text)
                 XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), text, text)
             }
@@ -2984,9 +2980,9 @@ final class SwiftMarkdownNativeTests: XCTestCase {
                 XCTAssertNil(document.blocks[index].anchor, text)
                 XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), text, text)
             }
-            let target = try XCTUnwrap(document.anchorTarget("fnref-root-2"))
+            let target = try XCTUnwrap(document.navigationIndex.anchorTarget("fnref-root-2"))
             XCTAssertEqual(original.substring(with: try XCTUnwrap(target.source)), "[^root]")
-            XCTAssertNil(document.anchorTarget("fn-not-defined"))
+            XCTAssertNil(document.navigationIndex.anchorTarget("fn-not-defined"))
         }
     }
 
@@ -3006,15 +3002,15 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             """
         let document = try await MarkdownDocument.parse(source)
         let original = source as NSString
-        let outer = try XCTUnwrap(document.anchorTarget("fn-outer")).blockIndex
-        let inner = try XCTUnwrap(document.anchorTarget("fn-inner")).blockIndex
+        let outer = try XCTUnwrap(document.navigationIndex.anchorTarget("fn-outer")).blockIndex
+        let inner = try XCTUnwrap(document.navigationIndex.anchorTarget("fn-inner")).blockIndex
         for (text, expected) in [("OUTER_BEFORE", outer), ("INNER_NOTE", inner),
                                  ("INNER_CONTINUATION", inner), ("OUTER_AFTER", outer)] {
             let range = original.range(of: text)
             XCTAssertEqual(document.sourceIndex.block(containing: range), expected, text)
             XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), text)
         }
-        let target = try XCTUnwrap(document.anchorTarget("fnref-inner-2"))
+        let target = try XCTUnwrap(document.navigationIndex.anchorTarget("fnref-inner-2"))
         XCTAssertEqual(target.blockIndex, outer)
         let visible = MarkdownSelectionText.copy(try XCTUnwrap(MarkdownSelectionText.fullSelection(in: document)), from: document)
         for text in ["OUTER_BEFORE", "INNER_NOTE", "INNER_CONTINUATION", "OUTER_AFTER", "END_BODY"] {
@@ -3033,19 +3029,19 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             ].joined(separator: ending) + ending
             let document = try await MarkdownDocument.parse(source)
             for name in ["tab", "outer", "inner", "empty", "fence"] {
-                XCTAssertNotNil(document.anchorTarget("fn-\(name)"), name)
+                XCTAssertNotNil(document.navigationIndex.anchorTarget("fn-\(name)"), name)
             }
             let original = source as NSString
             for (name, text) in [
                 ("tab", "TAB_NOTE"), ("tab", "TAB_CONTINUATION"),
                 ("inner", "INLINE_NESTED_NOTE"), ("fence", "FENCED_CONTENT")
             ] {
-                let target = try XCTUnwrap(document.anchorTarget("fn-\(name)"))
+                let target = try XCTUnwrap(document.navigationIndex.anchorTarget("fn-\(name)"))
                 let range = original.range(of: text)
                 XCTAssertEqual(document.sourceIndex.block(containing: range), target.blockIndex)
                 XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), text)
             }
-            let target = try XCTUnwrap(document.anchorTarget("fn-fence"))
+            let target = try XCTUnwrap(document.navigationIndex.anchorTarget("fn-fence"))
             guard case .list(_, _, let items) = document.blocks[target.blockIndex].content,
                   case .code(let code, _, _)? = items.first?.blocks.first else {
                 return XCTFail("Expected the native fenced code block")
@@ -3111,7 +3107,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             }
             let heading = try XCTUnwrap(document.headingOutline.first)
             XCTAssertEqual(heading.identity.offset, original.range(of: "Heading").location)
-            let note = try XCTUnwrap(document.anchorTarget("fn-note"))
+            let note = try XCTUnwrap(document.navigationIndex.anchorTarget("fn-note"))
             XCTAssertEqual(document.sourceIndex.block(containing: original.range(of: "NOTE_VISIBLE")),
                            note.blockIndex)
         }
@@ -3138,8 +3134,8 @@ final class SwiftMarkdownNativeTests: XCTestCase {
                 XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "[\(first)][shared]"), from: document), first)
                 XCTAssertEqual(MarkdownSelectionText.copy(original.range(of: "[\(second)][shared]"), from: document),
                                "[\(second)][shared]")
-                XCTAssertNotNil(document.anchorTarget("fn-first"))
-                XCTAssertNotNil(document.anchorTarget("fn-second"))
+                XCTAssertNotNil(document.navigationIndex.anchorTarget("fn-first"))
+                XCTAssertNotNil(document.navigationIndex.anchorTarget("fn-second"))
             }
         }
     }

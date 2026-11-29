@@ -26,7 +26,7 @@ nonisolated struct MarkdownDocument: Sendable {
     let warning: String?
     let blocks: [Block]
     let sourceIndex: MarkdownBlockIndex
-    let sourceLinks: MarkdownSourceLinkIndex
+    let navigationIndex: MarkdownNavigationIndex
 
     /// One immutable index of actual fragment destinations and disclosure ancestry.
     struct AnchorTarget: Sendable {
@@ -37,23 +37,14 @@ nonisolated struct MarkdownDocument: Sendable {
 
         let blockIndex: Int
         let source: NSRange?
+        let sourceOffset: Int?
         let disclosures: [Disclosure]
     }
 
-    private let anchors: [Data: AnchorTarget]
     let footnoteFragments: [MarkdownFootnoteAnchor: String]
     let headingOutline: [OutlineHeading]
     let headingNamesByOffset: [Int: String]
     let detailIdentities: Set<MarkdownHTML.DetailIdentity>
-
-    func anchorTarget(_ name: String) -> AnchorTarget? {
-        anchors[Data(name.utf8)]
-    }
-
-    func sourceOffset(forFragment fragment: String) -> Int? {
-        guard let anchor = anchorTarget(fragment) else { return nil }
-        return anchor.source?.location ?? blocks[anchor.blockIndex].sourceRange?.location
-    }
 
     private init(warning: String?, blocks input: [Block],
                  footnoteNames: [Int: MarkdownFootnoteName]) {
@@ -78,6 +69,7 @@ nonisolated struct MarkdownDocument: Sendable {
             let key = Data(name.utf8)
             if anchors[key] == nil {
                 anchors[key] = AnchorTarget(blockIndex: blockIndex, source: source,
+                                             sourceOffset: source?.location ?? blocks[blockIndex].sourceRange?.location,
                                              disclosures: disclosures)
             }
         }
@@ -164,7 +156,7 @@ nonisolated struct MarkdownDocument: Sendable {
                     if let id = link.referenceAnchor, let source {
                         sourceCitations.append((link.target, source))
                         footnoteTargets.append((id, .init(blockIndex: blockIndex, source: source,
-                                                         disclosures: disclosures)))
+                                                         sourceOffset: source.location, disclosures: disclosures)))
                     }
                 default: break
                 }
@@ -198,7 +190,8 @@ nonisolated struct MarkdownDocument: Sendable {
             let block = blocks[index]
             if let anchor = block.anchor { register(anchor, source: nil) }
             if let name = footnoteNames[index] {
-                footnoteTargets.append((.definition(name), .init(blockIndex: index, source: nil, disclosures: [])))
+                footnoteTargets.append((.definition(name), .init(blockIndex: index, source: nil,
+                                                                 sourceOffset: block.sourceRange?.location, disclosures: [])))
             }
             visitBlock(block.content, root: true)
         }
@@ -228,12 +221,11 @@ nonisolated struct MarkdownDocument: Sendable {
             components.fragment = fragments[target]
             record(components.url, source: source)
         }
-        self.sourceLinks = MarkdownSourceLinkIndex(sourceLinks)
+        self.navigationIndex = MarkdownNavigationIndex(sourceLinks, anchors: anchors)
         self.footnoteFragments = fragments
         self.warning = warning
         self.blocks = blocks
         self.sourceIndex = MarkdownBlockIndex(blocks)
-        self.anchors = anchors
         self.headingOutline = headings
         self.headingNamesByOffset = headingNames
         self.detailIdentities = identities

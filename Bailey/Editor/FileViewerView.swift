@@ -159,6 +159,7 @@ final class FileTab: nonisolated Identifiable {
         delimitedEditTask?.cancel()
         delimitedTable.retire()
         markdownDetailsState.reset()
+        cachedSourceNavigation = nil
         invalidateMarkdown()
         pendingMarkdownSource = nil
         markdownNavigationFailed = false
@@ -208,7 +209,7 @@ final class FileTab: nonisolated Identifiable {
 
     func deactivate() {
         cancelMarkdownLocation()
-        editorCoordinator?.invalidateSourceNavigation()
+        invalidateSourceNavigation()
         mediaPlayer?.pause()
         autoSaveOnFocusLoss()
     }
@@ -299,7 +300,7 @@ final class FileTab: nonisolated Identifiable {
         markdownDetailsState.move(by: edited, delta: delta)
         textEditRevision &+= 1
         invalidateMarkdown(keepingLast: true)
-        editorCoordinator?.invalidateSourceNavigation()
+        invalidateSourceNavigation()
         cancelMarkdownLocation()
         markdownNavigationFailed = false
         pendingMarkdownSource = nil
@@ -349,7 +350,7 @@ final class FileTab: nonisolated Identifiable {
             htmlPreview?.invalidate()
             cachedMarkdownResource = nil
             invalidateMarkdown()
-            editorCoordinator?.invalidateSourceNavigation()
+            invalidateSourceNavigation()
             cancelMarkdownLocation()
             pendingMarkdownSource = nil
             pendingMarkdownFragment = nil
@@ -420,6 +421,31 @@ final class FileTab: nonisolated Identifiable {
     private var markdownFailedRequest: String?
     @ObservationIgnored private var markdownConsumers: Set<UUID> = []
     @ObservationIgnored private var markdownTask: (request: String, task: Task<Void, Never>)?
+    @ObservationIgnored private var cachedSourceNavigation: MarkdownNavigationIndex?
+
+    private func invalidateSourceNavigation() {
+        cachedSourceNavigation = nil
+        editorCoordinator?.invalidateSourceNavigation()
+    }
+
+    var currentSourceNavigation: MarkdownNavigationIndex? {
+        cachedSourceNavigation ?? currentMarkdownSnapshot?.document.navigationIndex
+    }
+
+    func sourceNavigation() async -> MarkdownNavigationIndex? {
+        if let index = currentSourceNavigation {
+            cachedSourceNavigation = index
+            return index
+        }
+        let request = textPreviewRequestID
+        let consumer = UUID()
+        defer { releaseMarkdown(consumer) }
+        await retainMarkdown(consumer)?.value
+        guard !Task.isCancelled, textPreviewRequestID == request,
+              let index = currentMarkdownSnapshot?.document.navigationIndex else { return nil }
+        cachedSourceNavigation = index
+        return index
+    }
 
     var currentMarkdownSnapshot: MarkdownSnapshot? {
         guard let markdownSnapshot, markdownSnapshot.request == textPreviewRequestID else { return nil }
@@ -458,6 +484,7 @@ final class FileTab: nonisolated Identifiable {
                       !self.markdownConsumers.isEmpty else { return }
                 self.markdownCollapsedHeadings.formIntersection(Set(document.headingOutline.map(\.identity)))
                 self.markdownDetailsState.reconcile(with: document)
+                if self.cachedSourceNavigation != nil { self.cachedSourceNavigation = document.navigationIndex }
                 self.markdownSnapshot = MarkdownSnapshot(document: document, request: request, target: target)
                 self.markdownTask = nil
                 if self.markdownReadingOffset == nil { self.editorCoordinator?.refreshMarkdownViewport() }
@@ -504,10 +531,7 @@ final class FileTab: nonisolated Identifiable {
                 if let location {
                     offset = await location.offset(in: self.text)
                 } else if let fragment {
-                    let consumer = UUID()
-                    defer { self.releaseMarkdown(consumer) }
-                    await self.retainMarkdown(consumer)?.value
-                    offset = self.currentMarkdownSnapshot?.document.sourceOffset(forFragment: fragment)
+                    offset = await self.sourceNavigation()?.anchorTarget(fragment)?.sourceOffset
                 } else { return true }
                 guard isCurrent(), !Task.isCancelled, self.textPreviewRequestID == request else { return false }
                 guard let offset else {
@@ -2120,7 +2144,8 @@ struct FileViewerView: View {
                             isFocused: isFocused,
                             canFocus: canFocus,
                             onFocused: onFocused,
-                            onMarkdownNavigation: file.canPreviewMarkdown ? onMarkdownLink : nil
+                            resourceDirectory: resourceDirectory,
+                            onMarkdownNavigation: onMarkdownLink
                         )
                         .id(file.reloadRevision)
                         .overlay(alignment: .topTrailing) {

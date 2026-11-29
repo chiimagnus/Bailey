@@ -286,7 +286,7 @@ struct MarkdownPreview: View {
     }
 
     private func navigate(to fragment: String, rows: [RenderRow]) -> Bool {
-        guard let target = document.anchorTarget(fragment) else { return false }
+        guard let target = document.navigationIndex.anchorTarget(fragment) else { return false }
         for disclosure in target.disclosures where !detailsState.isExpanded(
             disclosure.identity, initiallyOpen: disclosure.initiallyOpen
         ) {

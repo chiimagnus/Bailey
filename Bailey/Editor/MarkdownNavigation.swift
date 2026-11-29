@@ -118,133 +118,64 @@ nonisolated struct MarkdownSourceLink: Equatable, Sendable {
     let range: NSRange
     let action: MarkdownNavigation?
 
-    /// Resolve a captured physical line off the editor's actor and return a
-    /// document UTF-16 range. The input cannot change while this is in flight.
-    @concurrent static func literal(at offset: Int, inLine line: String, startingAt origin: Int) async -> Self? {
-        guard !Task.isCancelled, offset >= origin,
-              let hit = literal(at: offset - origin, in: line as NSString), !Task.isCancelled else { return nil }
-        return Self(range: NSRange(location: origin + hit.range.location, length: hit.range.length), action: hit.action)
-    }
-
-    /// The caller supplies only the hit physical line (its terminator may remain). A
-    /// quoted path is literal (including %, #, ?, spaces and parentheses).
-    /// URLs retain URL syntax, and ordinary prose is not a filesystem query.
-    static func literal(at offset: Int, in text: NSString) -> Self? {
+    /// Common bare paths are a secondary candidate, not a Markdown parser.
+    /// Search only the nearby token; explicit Markdown links handle complex names.
+    static func bare(at offset: Int, in text: NSString) -> Self? {
         guard offset >= 0, offset < text.length else { return nil }
-        let end = text.length
-        // Iterate the actual UTF-16 storage without materializing a second copy of
-        // a giant generated line or making an NSString call for every token.
-        var buffer = CFStringInlineBuffer()
-        CFStringInitInlineBuffer(text as CFString, &buffer, CFRange(location: 0, length: end))
-        func unit(_ index: Int) -> unichar { CFStringGetCharacterFromInlineBuffer(&buffer, index) }
-        func separator(at index: Int) -> Bool {
-            let u = unit(index)
-            if u < 128 { return u == 32 || (9...13).contains(u) || u == 60 || u == 62 }
-            return Unicode.Scalar(u).map(CharacterSet.whitespacesAndNewlines.contains) == true
-        }
-        func endsQuotedToken(at index: Int) -> Bool {
-            var next = index + 1
-            while next < end {
-                switch unit(next) {
-                case 33, 41, 44, 46, 58, 59, 63, 93, 125: next += 1
-                default: return separator(at: next)
-                }
-            }
-            return true
-        }
-        // Only a token-boundary opener and its matching terminator own quotes.
-        // Embedded quotes in bare names or a different wrapper remain literal.
-        let nearerEdge = offset < end - offset
-            ? NSRange(location: 0, length: offset + 1) : NSRange(location: offset, length: end - offset)
-        var wrapper: ClosedRange<Int>?
-        if text.rangeOfCharacter(from: CharacterSet(charactersIn: "\"'`"), range: nearerEdge).location != NSNotFound {
-            var open: (unit: unichar, index: Int)?
-            var cursor = 0
-            while cursor < end, open != nil || cursor <= offset {
-                if cursor.isMultiple(of: 4096), Task.isCancelled { return nil }
-                let u = unit(cursor)
-                switch u {
-                case 34, 39, 96:
-                    if let current = open {
-                        if u == current.unit && endsQuotedToken(at: cursor) {
-                            if cursor >= offset { wrapper = current.index...cursor }
-                            open = nil
-                        }
-                    } else if cursor == 0 || separator(at: cursor - 1) || [40, 91, 123, 61].contains(unit(cursor - 1)) {
-                        open = (u, cursor)
-                    }
-                default: break
-                }
-                cursor += 1
-            }
-        }
-        if let wrapper, offset == wrapper.lowerBound || offset == wrapper.upperBound { return nil }
-        var lower = wrapper.map { $0.lowerBound + 1 } ?? offset
-        var upper = wrapper?.upperBound ?? (offset + 1)
-        if wrapper == nil {
-            guard !separator(at: offset) else { return nil }
-            while lower > 0, !separator(at: lower - 1) { lower -= 1 }
-            while upper < end, !separator(at: upper) { upper += 1 }
-            while lower < upper, [91, 123, 40].contains(unit(lower)) { lower += 1 }
-            var balance = 0
-            for index in lower..<upper {
-                if index.isMultiple(of: 4096), Task.isCancelled { return nil }
-                switch unit(index) {
-                case 40: balance += 1
-                case 41: balance -= 1
-                default: break
-                }
-            }
-            while lower < upper {
-                let last = unit(upper - 1)
-                if [46, 44, 59, 33, 93, 125].contains(last) { upper -= 1 }
-                else if last == 41, balance < 0 { balance += 1; upper -= 1 }
-                else { break }
-            }
+        let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "<>\"`"))
+        let start = max(0, offset - 2_048)
+        let end = min(text.length, offset + 2_048)
+        let left = text.rangeOfCharacter(from: separators, options: .backwards,
+                                         range: NSRange(location: start, length: offset - start))
+        let right = text.rangeOfCharacter(from: separators,
+                                          range: NSRange(location: offset, length: end - offset))
+        guard left.location != NSNotFound || start == 0,
+              right.location != NSNotFound || end == text.length else { return nil }
+        var lower = left.location == NSNotFound ? 0 : NSMaxRange(left)
+        var upper = right.location == NSNotFound ? text.length : right.location
+        // Remove prose wrappers without changing the interior of a filename.
+        while lower < upper, [39, 40, 91, 123].contains(text.character(at: lower)) { lower += 1 }
+        while lower < upper, [33, 39, 41, 44, 46, 59, 93, 125].contains(text.character(at: upper - 1)) {
+            upper -= 1
         }
         guard lower <= offset, offset < upper else { return nil }
         let range = NSRange(location: lower, length: upper - lower)
         let token = text.substring(with: range)
-        guard !token.isEmpty, !token.utf8.contains(0), !token.contains("\\"),
-              !token.hasPrefix("~"), !token.hasPrefix("//") else { return nil }
-        let action: MarkdownNavigation
-        if let url = MarkdownNavigation.documentURL(token), let scheme = url.scheme?.lowercased(),
-           ["https", "http", "mailto", "file"].contains(scheme) {
-            guard url.isFileURL || MarkdownInline.isNavigable(url) else { return nil }
-            action = .sourceURL(url)
-        } else {
-            // A URI scheme other than the supported explicit actions is not a
-            // literal path, except for a numeric location suffix on a filename.
-            let path = MarkdownFileLocation.split(token)?.0 ?? token
-            if let colon = path.firstIndex(of: ":"), !path[..<colon].contains("/"),
-               let scheme = URL(string: path)?.scheme, !scheme.contains(".") {
-                return nil
-            }
-            let name = (path as NSString).lastPathComponent
-            let extensionName = (name as NSString).pathExtension
-            guard path.contains("/") || (extensionName.contains(where: \.isLetter) && name != "." && name != "..")
-                    || MarkdownNavigation.extensionlessFilenames.contains(name) else {
-                return nil
-            }
-            action = .sourcePath(token)
+        if token.contains(":"), let url = MarkdownNavigation.documentURL(token), url.scheme != nil,
+           url.isFileURL || MarkdownInline.isNavigable(url) {
+            return Self(range: range, action: .sourceURL(url))
         }
-        return Self(range: range, action: action)
+        let path = MarkdownFileLocation.split(token)?.0 ?? token
+        let name = (path as NSString).lastPathComponent
+        guard path.contains("/") || (name as NSString).pathExtension.contains(where: \.isLetter)
+              || MarkdownNavigation.extensionlessFilenames.contains(name) else { return nil }
+        return Self(range: range, action: .sourcePath(token))
     }
 }
 
 /// Nested linked images retain their own source actions. An interval lookup
 /// chooses the innermost actual token without scanning the whole document on hover.
-nonisolated struct MarkdownSourceLinkIndex: Sendable {
+nonisolated final class MarkdownNavigationIndex: Sendable {
     private let entries: [MarkdownSourceLink]
     private let maximumEnds: [Int]
+    private let anchors: [Data: MarkdownDocument.AnchorTarget]
 
-    init(_ entries: [MarkdownSourceLink]) {
+    init(_ entries: [MarkdownSourceLink], anchors: [Data: MarkdownDocument.AnchorTarget]) {
+        self.anchors = anchors
         self.entries = entries.sorted { ($0.range.location, -$0.range.length) < ($1.range.location, -$1.range.length) }
         var maximum = 0
         maximumEnds = self.entries.map {
             maximum = max(maximum, NSMaxRange($0.range))
             return maximum
         }
+    }
+
+    func anchorTarget(_ name: String) -> MarkdownDocument.AnchorTarget? {
+        anchors[Data(name.utf8)]
+    }
+
+    func candidate(at offset: Int, in text: NSString) -> MarkdownSourceLink? {
+        link(at: offset) ?? MarkdownSourceLink.bare(at: offset, in: text)
     }
 
     func link(at offset: Int) -> MarkdownSourceLink? {
