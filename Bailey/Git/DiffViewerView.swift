@@ -1608,7 +1608,8 @@ final class DiffTab: nonisolated Identifiable {
     /// Git owns comparison semantics; Review uses canonical Git content when
     /// a clean filter cannot map its line ranges back to raw worktree lines.
     /// The actual blob and editable buffer are never rewritten.
-    private nonisolated static func gitComparisonBaseline(
+    // Verify the Git projection off the window actor inside this read task.
+    @concurrent private static func gitComparisonBaseline(
         source: Source, oldPath: String, path: String, worktreePath: String,
         oldFromIndex: Bool, root: String, oldOID: String, oldIsLFS: Bool, old: String,
         worktree: String, oldEncoding: TextFileEncoding?, newEncoding: TextFileEncoding,
@@ -1711,6 +1712,7 @@ final class DiffTab: nonisolated Identifiable {
              "--inter-hunk-context=0"] + comparison + ["--", path],
             in: root, timeout: 60, stdoutLimit: maxBytes * 4 + 1, backend: backend
         )
+        guard !Task.isCancelled else { return (nil, nil, nil, false) }
         guard patch.status == 0, patch.stdout.count <= maxBytes * 4,
               let text = newEncoding.decoded(patch.stdout) else {
             return (nil, nil, patch.stderr.isEmpty ? failure : patch.stderr, false)
@@ -1730,11 +1732,9 @@ final class DiffTab: nonisolated Identifiable {
             guard current.bytes == bytes else {
                 return (nil, nil, nil, true)
             }
-            let core: DiffCore? = await Self.runBackgroundDiffWork {
-                guard let ops = content.operations else { return nil }
-                return DiffCore.fromVerifiedOperations(
-                    oldText: content.old, newText: content.new, operations: ops
-                )
+            guard !Task.isCancelled else { return (nil, nil, nil, false) }
+            let core = content.operations.flatMap {
+                DiffCore.fromVerifiedOperations(oldText: content.old, newText: content.new, operations: $0)
             }
             return (content, core, nil, false)
         }
