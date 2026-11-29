@@ -2477,8 +2477,8 @@ final class NativeDiffTabTests: XCTestCase {
             ghostBlocks: ghosts
         ), revision: 1)
 
-        let nativeParagraphs = gitCount * 3 + 1
-        let hiddenParagraphs = folds.reduce(0) { $0 + $1.range.count * 3 - 1 }
+        let nativeRows = gitCount * 3 + 1
+        let hiddenRows = folds.reduce(0) { $0 + $1.range.count * 3 - 1 }
         for (fontSize, windowWidth) in [(12.0, 720.0), (15.0, 380.0), (12.0, 900.0)] {
             let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
             let style = DiffTypography.paragraphStyle(for: font)
@@ -2513,10 +2513,11 @@ final class NativeDiffTabTests: XCTestCase {
                 let bodyLines = fragment.textLineFragments.filter {
                     $0.characterRange.length > 0
                 }.count
-                XCTAssertGreaterThan(bodyLines, 1)
-                extraWrapped += bodyLines - 1
+                XCTAssertGreaterThan(bodyLines, 2)
+                // U+2028 separates two counted lines inside one TextKit paragraph.
+                extraWrapped += bodyLines - 2
             }
-            let expectedHeight = CGFloat(nativeParagraphs - hiddenParagraphs + ghosts.count
+            let expectedHeight = CGFloat(nativeRows - hiddenRows + ghosts.count
                                          + extraWrapped) * style.maximumLineHeight
             XCTAssertEqual(pane.textView.frame.height, expectedHeight,
                            accuracy: style.maximumLineHeight,
@@ -2606,8 +2607,9 @@ final class NativeDiffTabTests: XCTestCase {
             layout.ensureLayout(for: range)
             let fragment = try XCTUnwrap(layout.textLayoutFragment(for: range.location))
             let bodyLines = fragment.textLineFragments.filter { $0.characterRange.length > 0 }.count
-            XCTAssertGreaterThan(bodyLines, 1)
-            extraWrapped += bodyLines - 1
+            XCTAssertGreaterThan(bodyLines, 2)
+            // The middle and tail share a paragraph, but both are base rows.
+            extraWrapped += bodyLines - 2
         }
         let expectedHeight = CGFloat(gitCount * 3 + 1 - hidden + ghosts.count + extraWrapped)
             * style.maximumLineHeight

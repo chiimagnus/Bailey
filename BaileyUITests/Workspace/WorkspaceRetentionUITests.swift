@@ -56,6 +56,11 @@ final class WorkspaceRetentionUITests: XCTestCase {
         row.doubleClick()
         let tab = WorkspaceUITestSupport.fileTab(file, in: window)
         XCTAssertTrue(tab.waitForExistence(timeout: 12))
+        let preview = WorkspaceUITestSupport.element("bailey.svg.preview", in: app)
+        XCTAssertTrue(preview.waitForExistence(timeout: 12))
+        preview.click()
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 10))
         let editor = window.textViews.firstMatch
         XCTAssertTrue(editor.waitForExistence(timeout: 15))
         XCTAssertEqual(editor.value as? String, source)

@@ -3,11 +3,11 @@ import AppKit
 /// TextKit shapes an entire paragraph on the main thread, even if its tail is
 /// truncated. Keep one editable document; give layout real, bounded source
 /// ranges instead of letting a single source line allocate gigabytes of glyphs.
-nonisolated final class SourceContentStorage: NSTextContentStorage, NSTextLayoutManagerDelegate {
+nonisolated class SourceContentStorage: NSTextContentStorage, NSTextLayoutManagerDelegate {
     static let paragraphLimit = 65_536
     private static let sliceLength = 8_192
 
-    struct Paragraph: Sendable {
+    struct Paragraph: Equatable, Sendable {
         var start, bodyEnd, end: Int
     }
 
@@ -31,10 +31,30 @@ nonisolated final class SourceContentStorage: NSTextContentStorage, NSTextLayout
 
     private(set) var paragraphs = [Paragraph]()
     private var pieces = [NSRange: Piece]()
+    var usesOnlyVerifiedTruncation: Bool { false }
+    var projectsLongParagraphs: Bool { !usesOnlyVerifiedTruncation || !wrapsLongParagraphs }
     var wrapsLongParagraphs = false {
         didSet {
-            if oldValue != wrapsLongParagraphs, !pieces.isEmpty { invalidatePieces() }
+            if oldValue != wrapsLongParagraphs, !paragraphs.isEmpty { invalidatePieces() }
         }
+    }
+
+    /// Only a real first-piece width witness for the same whole paragraph
+    /// can opt a Diff row into bounded rendering. A native paragraph can
+    /// contain more than one visual row when using a non-LF separator.
+    func installVerifiedTruncation(ranges: [NSRange]) {
+        let next = ranges.compactMap { range -> Paragraph? in
+            guard let text = textStorage?.mutableString,
+                  range.location < text.length, NSMaxRange(range) <= text.length else { return nil }
+            var first = 0, last = 0, bodyEnd = 0
+            text.getParagraphStart(&first, end: &last, contentsEnd: &bodyEnd,
+                                   for: NSRange(location: range.location, length: 0))
+            guard first == range.location, last == NSMaxRange(range) else { return nil }
+            return Paragraph(start: first, bodyEnd: bodyEnd, end: last)
+        }
+        guard next != paragraphs else { return }
+        paragraphs = next
+        invalidatePieces()
     }
 
     /// Use NSString's paragraph definition (not Swift Character, Git LF, or
@@ -96,10 +116,14 @@ nonisolated final class SourceContentStorage: NSTextContentStorage, NSTextLayout
         return NSTextLayoutFragment(textElement: element, range: element.elementRange)
     }
 
-    func configure(_ manager: NSTextLayoutManager) { manager.delegate = paragraphs.isEmpty ? nil : self }
+    func configure(_ manager: NSTextLayoutManager) {
+        // DiffTextView remains the layout delegate for its fixed Git rows.
+        if !usesOnlyVerifiedTruncation { manager.delegate = paragraphs.isEmpty ? nil : self }
+    }
 
     func displayRange(at offset: Int) -> NSTextRange? {
-        guard wrapsLongParagraphs, paragraphs.contains(where: { $0.start <= offset && offset < $0.end }),
+        guard wrapsLongParagraphs, projectsLongParagraphs,
+              paragraphs.contains(where: { $0.start <= offset && offset < $0.end }),
               let location = location(documentRange.location, offsetBy: offset) else { return nil }
         var range: NSTextRange?
         _ = enumerateTextElements(from: location, options: []) { range = $0.elementRange; return false }
@@ -115,8 +139,10 @@ nonisolated final class SourceContentStorage: NSTextContentStorage, NSTextLayout
                                  range edit: NSRange, changeInLength delta: Int,
                                  invalidatedRange invalidated: NSRange) {
         if mask.contains(.editedCharacters) { initialIndex = nil }
+        // The view applies Diff's measured projection from the native edit
+        // notification; this content-manager callback can arrive after it.
         let hadLong = !paragraphs.isEmpty
-        if mask.contains(.editedCharacters), hadLong || textStorage.length > Self.paragraphLimit {
+        if !usesOnlyVerifiedTruncation, mask.contains(.editedCharacters), hadLong || textStorage.length > Self.paragraphLimit {
             let text = textStorage.mutableString
             if let touched = paragraphs.firstIndex(where: {
                 $0.start < edit.location && NSMaxRange(edit) - delta <= $0.bodyEnd
@@ -160,7 +186,7 @@ nonisolated final class SourceContentStorage: NSTextContentStorage, NSTextLayout
     override func enumerateTextElements(from location: (any NSTextLocation)?,
                                         options: NSTextContentManager.EnumerationOptions,
                                         using block: (NSTextElement) -> Bool) -> (any NSTextLocation)? {
-        guard !paragraphs.isEmpty, let storage = textStorage else {
+        guard projectsLongParagraphs, !paragraphs.isEmpty, let storage = textStorage else {
             return super.enumerateTextElements(from: location, options: options, using: block)
         }
         let base = documentRange.location, reverse = options.contains(.reverse)
@@ -168,7 +194,9 @@ nonisolated final class SourceContentStorage: NSTextContentStorage, NSTextLayout
         while true {
             let seek = offset(from: base, to: cursor), probe = reverse ? seek - 1 : seek
             guard (0..<storage.length).contains(probe) else { return cursor }
-            guard let paragraph = paragraphs.first(where: { $0.start <= probe && probe < $0.end }) else {
+            guard let paragraph = paragraphs.first(where: {
+                $0.start <= probe && probe < $0.end && $0.end <= storage.length
+            }) else {
                 // Never ask the default provider to materialize a known huge
                 // paragraph, even as lookahead after a short native paragraph.
                 var advance = false
