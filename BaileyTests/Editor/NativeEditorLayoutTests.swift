@@ -553,7 +553,8 @@ final class NativeEditorLayoutTests: XCTestCase {
     }
 
     func testAccessibilityLineQueriesMatchAppKitAcrossEditsAndWrapping() throws {
-        let cases = ["", "single 👩‍🚀", "🧭\n一\n\n末尾\n", "ab\r\ncd\r\nef",
+        let mixed = "🧭甲\r\nè\u{0085}乙\u{2028}🚀ب\u{2029}尾"
+        let cases = ["", "single 👩‍🚀", mixed, "🧭\n一\n\n末尾\n", "ab\r\ncd\r\nef",
                      "a\rb\u{0085}c\u{2028}d\u{2029}e", "a\u{000B}b\tc\nd", "a\u{000C}b\nc",
                      String(repeating: "混排 👩‍🚀abc ", count: 30)]
         for wraps in [false, true] {
@@ -580,11 +581,13 @@ final class NativeEditorLayoutTests: XCTestCase {
                     }
                 }
                 check()
-                editor.setSelectedRange(NSRange(location: 0, length: 0))
+                let offset = source == mixed ? (source as NSString).range(of: "ب").location : 0
+                editor.setSelectedRange(NSRange(location: offset, length: 0))
                 editor.insertText("Z\u{000C}\n", replacementRange: NSRange(location: NSNotFound, length: 0))
                 check()
                 editor.undoManager?.undo()
                 check()
+                XCTAssertEqual(Data(editor.string.utf8), Data(source.utf8))
             }
         }
     }
