@@ -54,13 +54,14 @@ nonisolated struct NativeTextLineIndex {
 
     func offset(atLine row: Int) -> Int { lengths.sum(before: row) }
 
-    /// An entire-width pass visits every row in order; avoid two Fenwick
-    /// prefix searches per row when the physical lengths already are stored.
-    func forEachLineRange(_ visit: (_ start: Int, _ end: Int) -> Void) {
-        var start = 0
-        for size in lineLengths {
+    /// Walk one contiguous range from a single prefix lookup. A caller that
+    /// no longer needs widths can stop without visiting the remaining lines.
+    func forEachLineRange(in rows: Range<Int>? = nil, _ visit: (_ start: Int, _ end: Int) -> Bool) {
+        let rows = rows ?? lineLengths.indices
+        var start = offset(atLine: rows.lowerBound)
+        for size in lineLengths[rows] {
             let end = start + size
-            visit(start, end)
+            guard visit(start, end) else { return }
             start = end
         }
     }
@@ -71,8 +72,23 @@ nonisolated struct NativeTextLineIndex {
     mutating func replace(in range: NSRange, replacementLength: Int,
                           text: NSString) -> (replaced: Range<Int>, inserted: Range<Int>) {
         precondition(range.location >= 0 && range.length >= 0 && NSMaxRange(range) <= length)
-        let originalCount = lineCount
-        let first = max(0, row(at: range.location) - 1)
+        let originalCount = lineCount, touched = row(at: range.location)
+        let newRange = NSRange(location: range.location, length: replacementLength)
+        // An edit strictly inside one existing line, away from either half of
+        // CRLF, can't change its boundaries unless it inserts a line separator.
+        // This avoids re-scanning megabytes to re-prove a known physical line.
+        // A nonempty final physical line has no terminator (otherwise the
+        // line index would contain an empty EOF row). Its last glyph is safe.
+        let bodyEnd = touched == lineCount - 1 ? length : offset(atLine: touched + 1) - 2
+        if range.location > offset(atLine: touched), NSMaxRange(range) <= bodyEnd,
+           text.rangeOfCharacter(from: .newlines, options: [], range: newRange).location == NSNotFound {
+            let delta = replacementLength - range.length
+            lineLengths[touched] += delta
+            lengths.add(delta, at: touched)
+            length += delta
+            return (touched..<(touched + 1), touched..<(touched + 1))
+        }
+        let first = max(0, touched - 1)
         let last = min(originalCount, row(at: NSMaxRange(range)) + 2)
         let oldEnd = last < originalCount ? offset(atLine: last) : length
         let delta = replacementLength - range.length

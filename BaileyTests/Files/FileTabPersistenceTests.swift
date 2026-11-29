@@ -2659,6 +2659,53 @@ final class FileTabPersistenceTests: XCTestCase {
                        "new draft in the already checked window")
     }
 
+    func testCommandCloseDuringSourceLoadKeepsAnotherTabUsableAndRejectsLatePublication() async throws {
+        let previous = SessionStore.load(), history = TerminalHistoryStore.load()
+        defer { SessionStore.save(previous); TerminalHistoryStore.save(history) }
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([root])
+        let project = try XCTUnwrap(manager.selectedProject)
+        let normalURL = root.appending(path: "sibling.txt")
+        try Data("editable".utf8).write(to: normalURL)
+        let normal = FileTab(path: normalURL.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await normal.waitForText()
+        let sibling = PaneTab(content: .file(normal))
+        project.append(sibling)
+        let path = root.appending(path: "pending.csv").path
+        let current = Data("name,value\r\nfresh,42\r\n".utf8)
+        let backend = EditorWorkspaceFixture(path: path, contents: current)
+        await backend.pauseOneRead()
+        let pending = FileTab(path: path, backend: backend, workspaceIdentity: "ssh:fixture")
+        let closing = PaneTab(content: .file(pending))
+        project.append(closing)
+        let staleLoad = Task { try await pending.waitForText() }
+        try await waitForFileTabState { await backend.readingPath == path }
+        project.setFilePreviewMode(.source, for: closing)
+        XCTAssertEqual(project.filePreviewMode(for: closing), .source)
+        manager.closeActivePanelOrWindow()
+        try await waitForFileTabState { !project.tabs.contains { $0 === closing } }
+        XCTAssertTrue(project.focusedTab === sibling)
+        let stillReading = await backend.pendingReadCount
+        XCTAssertEqual(stillReading, 1, "Close and sibling edit must work before the backend returns")
+        normal.text = "edited while another read is held"
+        await normal.save()
+        XCTAssertEqual(try String(contentsOf: normalURL, encoding: .utf8), normal.text)
+        let reopened = FileTab(path: path, backend: backend, workspaceIdentity: "ssh:fixture")
+        let replacement = PaneTab(content: .file(reopened))
+        project.append(replacement)
+        try await reopened.waitForText()
+        await backend.finishRead(with: Data("stale snapshot from the closed tab".utf8))
+        do { try await staleLoad.value; XCTFail("Closed file must reject the old read") } catch {}
+        XCTAssertEqual(pending.nativeTextStorage.length, 0)
+        XCTAssertTrue(project.focusedTab === replacement)
+        XCTAssertEqual(Data(reopened.text.utf8), current)
+        XCTAssertFalse(reopened.isDirty)
+    }
+
     func testProjectTabSwitchAndCloseAutomaticallySaveBeforeRemoving() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

@@ -147,22 +147,32 @@ final class TextCoordinateIndexTests: XCTestCase {
                     XCTAssertTrue(end >= start && end <= index.length)
                     previous = end
                     row += 1
+                    return true
                 }
                 XCTAssertEqual(row, index.lineCount)
                 XCTAssertEqual(previous, index.length)
+                let requested = index.lineCount / 2
+                var visited = 0
+                index.forEachLineRange(in: requested..<index.lineCount) { start, end in
+                    XCTAssertEqual(start, index.offset(atLine: requested))
+                    XCTAssertEqual(end, index.offset(atLine: requested + 1))
+                    visited += 1
+                    return false
+                }
+                XCTAssertEqual(visited, 1, "Do not walk remaining lines after the callback stops")
 
                 let prefix = "汉字\r\n"
                 let updated = prefix + source
                 index.replace(in: NSRange(location: 0, length: 0),
                               replacementLength: prefix.utf16.count, text: updated as NSString)
                 var starts: [Int] = []
-                index.forEachLineRange { start, _ in starts.append(start) }
+                index.forEachLineRange { start, _ in starts.append(start); return true }
                 XCTAssertEqual(starts, (0..<index.lineCount).map(index.offset(atLine:)))
                 XCTAssertEqual(index.length, updated.utf16.count)
                 index.replace(in: NSRange(location: 0, length: prefix.utf16.count),
                               replacementLength: 0, text: source as NSString)
                 starts.removeAll()
-                index.forEachLineRange { start, _ in starts.append(start) }
+                index.forEachLineRange { start, _ in starts.append(start); return true }
                 XCTAssertEqual(starts, (0..<index.lineCount).map(index.offset(atLine:)))
                 XCTAssertEqual(index.length, source.utf16.count)
             }

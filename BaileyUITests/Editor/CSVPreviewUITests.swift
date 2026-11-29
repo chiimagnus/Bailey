@@ -4,6 +4,60 @@ import XCTest
 
 @MainActor
 final class CSVPreviewUITests: XCTestCase {
+    func testBoundaryCSVSwitchesToSourceAndCanCloseWithoutBlockingOtherTabs() throws {
+        guard let dir = ProcessInfo.processInfo.environment["BAILEY_PREVIEW_ACCEPTANCE_ROOT"] else {
+            throw XCTSkip("Set BAILEY_PREVIEW_ACCEPTANCE_ROOT to test the near-32-MiB source transition")
+        }
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let input = URL(fileURLWithPath: dir).appending(path: "边界测试/刚好小于32MiB.csv")
+        let original = try Data(contentsOf: input)
+        XCTAssertEqual(original.count, (32 << 20) - 1)
+        let big = fixture.root.appending(path: "Boundary.csv")
+        try original.write(to: big)
+        let small = try fixture.file("Still usable.csv", text: "name,value\nother-tab,42\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let table = WorkspaceUITestSupport.element("bailey.csv.table", in: app)
+        let other = table.staticTexts["other-tab"]
+        let open: (URL) -> Void = { url in
+            let row = WorkspaceUITestSupport.fileRow(url, in: window)
+            XCTAssertTrue(row.waitForExistence(timeout: 15))
+            row.doubleClick()
+        }
+        open(small)
+        XCTAssertTrue(other.waitForExistence(timeout: 15))
+        open(big)
+        let cell = table.staticTexts["single"]
+        XCTAssertTrue(cell.waitForExistence(timeout: 90))
+        cell.click()
+        let tab = WorkspaceUITestSupport.fileTab(big, in: window)
+        XCTAssertTrue(tab.exists)
+        let clock = ContinuousClock(), toggle = clock.now
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        // Do not ask AX to serialize a 32 MiB value. Table removal and the
+        // native text surface prove the visible mode transition.
+        XCTAssertTrue(table.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(window.textViews.firstMatch.waitForExistence(timeout: 5))
+        print("Real CSV ⇧⌘V to source including XCTest idleness: \(toggle.duration(to: clock.now))")
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        XCTAssertTrue(cell.waitForExistence(timeout: 45))
+        cell.click()
+        let immediate = clock.now
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(tab.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(other.waitForExistence(timeout: 5), "The other native table must still receive focus")
+        other.click()
+        print("Real ⇧⌘V + ⌘W until next tab usable, including XCTest idleness: \(immediate.duration(to: clock.now))")
+        open(big)
+        XCTAssertTrue(cell.waitForExistence(timeout: 90))
+        XCTAssertEqual(try Data(contentsOf: big), original)
+        XCTAssertEqual(try Data(contentsOf: input), original)
+    }
+
+
     func testFocusedFontCommandsAdjustOnlyTheVisibleContentKind() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

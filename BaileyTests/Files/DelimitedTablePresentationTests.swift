@@ -8,6 +8,129 @@ import XCTest
 
 @MainActor
 final class DelimitedTablePresentationTests: XCTestCase {
+    func testProductionGridFirstCellSeparatesFileReadIndexAndNativeDisplay() async throws {
+        guard let root = ProcessInfo.processInfo.environment["BAILEY_PREVIEW_ACCEPTANCE_ROOT"] else {
+            throw XCTSkip("Set BAILEY_PREVIEW_ACCEPTANCE_ROOT for boundary and 100k-row fixture acceptance")
+        }
+        let small = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).csv")
+        try Data("name,value\r\nsmall,12\r\n".utf8).write(to: small)
+        defer { try? FileManager.default.removeItem(at: small) }
+        let cases: [(URL, Int?)] = [(small, 1),
+            (URL(fileURLWithPath: root).appending(path: "边界测试/刚好小于32MiB.csv"), 1),
+            (URL(fileURLWithPath: root).appending(path: "tables/100000行.csv"), nil)]
+        let clock = ContinuousClock()
+        for (url, expectedRows) in cases {
+            let begin = clock.now
+            let data = try Data(contentsOf: url)
+            let disk = clock.now
+            let decoded = try await TextFileEncoding.decode(data, path: url.path,
+                backend: LocalWorkspaceBackend.shared, override: nil).get()
+            let decode = clock.now
+            XCTAssertTrue(decoded.encoding.preservesOriginalBytes(of: decoded.text, in: data))
+            let reencode = clock.now
+            let baseline = WorkspaceFileVersion(data: data)
+            let stamped = clock.now
+            let automatic = try await DelimitedTableIndex.parse(decoded.text, preferred: .comma)
+            let parsed = clock.now
+            let known = try await DelimitedTableIndex.parse(decoded.text, preferred: .comma, selected: automatic.separator)
+            let selected = clock.now
+            let projection = try await DelimitedTablePresentation.evaluate(source: decoded.text, index: automatic,
+                                                                          configuration: .init())
+            let projected = clock.now
+            XCTAssertEqual(automatic.records.count, known.records.count)
+            XCTAssertNil(automatic.issue)
+            XCTAssertFalse(automatic.hasAmbiguousSeparator)
+            if let expectedRows { XCTAssertEqual(projection.rows.count, expectedRows) }
+            print("GRID stages \(url.lastPathComponent) bytes \(data.count): disk \(begin.duration(to: disk)); decode \(disk.duration(to: decode)); byte round-trip \(decode.duration(to: reencode)); fingerprint \(reencode.duration(to: stamped)); auto-index \(stamped.duration(to: parsed)); known separator index \(parsed.duration(to: selected)); display projection \(selected.duration(to: projected))")
+
+            let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+            let host = NSHostingView(rootView: AnyView(FileViewerView(file: file)))
+            let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 820, height: 460),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close(); file.retireContent() }
+            let start = clock.now
+            window.contentView = host
+            func waitForCell() async throws -> (ContinuousClock.Instant, ContinuousClock.Instant, String) {
+                var ready: ContinuousClock.Instant?, indexed: ContinuousClock.Instant?
+                let deadline = clock.now.advanced(by: .seconds(30))
+                while clock.now < deadline {
+                    host.layoutSubtreeIfNeeded()
+                    if case .text = file.content, ready == nil { ready = clock.now }
+                    if file.delimitedTable.parsed != nil, indexed == nil { indexed = clock.now }
+                    if let grid = file.delimitedTable.grid, grid.table.numberOfRows > 0,
+                       let cell = grid.table.view(atColumn: 1, row: 0, makeIfNecessary: true),
+                       let field = (cell as? NSTextField) ?? cell.subviews.compactMap({ $0 as? NSTextField }).first {
+                        window.displayIfNeeded()
+                        return (try XCTUnwrap(ready), try XCTUnwrap(indexed), field.stringValue)
+                    }
+                    try await Task.sleep(for: .milliseconds(5))
+                }
+                throw WorkspaceError.timedOut
+            }
+            let first = try await waitForCell(), painted = clock.now
+            XCTAssertEqual(file.delimitedTable.grid?.table.numberOfRows, projection.rows.count)
+            XCTAssertFalse(first.2.isEmpty)
+            host.rootView = AnyView(Color.clear)
+            host.layoutSubtreeIfNeeded()
+            let warm = clock.now
+            host.rootView = AnyView(FileViewerView(file: file))
+            let again = try await waitForCell(), warmPainted = clock.now
+            XCTAssertEqual(again.2, first.2)
+            XCTAssertEqual(WorkspaceFileVersion(data: try Data(contentsOf: url)), baseline)
+            XCTAssertFalse(file.isDirty)
+
+            let native = file.nativeTextStorage
+            let undo = file.documentUndoManager
+            let revision = file.fileContentRevision
+            let refresh = clock.now
+            file.reloadFromDiskIfClean()
+            try await file.waitForText()
+            let refreshed = clock.now
+            XCTAssertTrue(file.nativeTextStorage === native, "Matching original bytes must not replace native text")
+            XCTAssertTrue(file.documentUndoManager === undo)
+            XCTAssertEqual(file.fileContentRevision, revision)
+            print("GRID same-byte refresh \(url.lastPathComponent): \(refresh.duration(to: refreshed))")
+            if let value = ProcessInfo.processInfo.environment["BAILEY_UNCHANGED_RELOAD_BUDGET_MS"],
+               let budget = Double(value), data.count == (32 << 20) - 1 {
+                XCTAssertLessThan(refresh.duration(to: refreshed), .milliseconds(budget),
+                                  "Opt-in machine budget for refreshing unchanged source bytes")
+            }
+            if let value = ProcessInfo.processInfo.environment["BAILEY_GRID_READY_BUDGET_MS"],
+               let budget = Double(value), data.count == (32 << 20) - 1 {
+                XCTAssertLessThan(start.duration(to: first.0), .milliseconds(budget),
+                                  "Opt-in machine budget for file-ready before table parsing")
+            }
+            print("GRID first cell \(url.lastPathComponent): file-ready \(start.duration(to: first.0)); until-index \(first.0.duration(to: first.1)); native grid \(first.1.duration(to: painted)); total \(start.duration(to: painted)); retained-tab return \(warm.duration(to: warmPainted))")
+        }
+    }
+
+    func testUTF8ReadProofAgreesWithStrictWriterWithoutWeakeningEncodingOrNULRules() async throws {
+        let content = "a,b\r\n👋🏽,e\u{301}\n\u{FEFF},tail"
+        let plain = Data(content.utf8), prefix = Data([0xef,0xbb,0xbf])
+        let fixtures: [(Data, TextFileEncoding?)] = [
+            (Data(), nil), (plain, nil), (prefix + plain, nil), (prefix + plain, .utf8),
+            (prefix + prefix + plain, nil), (Data([0xc0, 0x80]), nil), (Data([0xef, 0xbf]), nil),
+            (Data("x,\u{0}y".utf8), nil), (try XCTUnwrap(TextFileEncoding.utf16LEBOM.encoded(content)), nil),
+            (Data([0xff,0xfe,0x00,0x00]), nil),
+            (try XCTUnwrap(TextFileEncoding.gbk.encoded("行,值\r\n")), .gbk)
+        ]
+        let rejected = [Data([0xc0,0x80]), Data([0xef,0xbf]), Data("x,\u{0}y".utf8),
+                        Data([0xff,0xfe,0x00,0x00])]
+        for (bytes, chosen) in fixtures {
+            switch await TextFileEncoding.decode(bytes, path: "source.csv", backend: LocalWorkspaceBackend.shared,
+                                                 override: chosen) {
+            case .success(let doc):
+                XCTAssertFalse(rejected.contains(bytes))
+                XCTAssertEqual(doc.encoding.preservesOriginalBytes(of: doc.text, in: bytes),
+                               doc.encoding.encoded(doc.text) == bytes)
+                XCTAssertFalse(doc.encoding.preservesOriginalBytes(of: doc.text + "X", in: bytes))
+            case .failure:
+                XCTAssertTrue(rejected.contains(bytes))
+            }
+        }
+    }
+
     func testFirstRecordAlwaysRemainsHeader() async throws {
         for separator in DelimitedTableIndex.Separator.allCases {
             let delimiter = String(UnicodeScalar(separator.rawValue)!)
