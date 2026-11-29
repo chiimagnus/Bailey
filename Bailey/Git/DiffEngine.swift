@@ -265,15 +265,13 @@ nonisolated enum DiffEngine {
     ) throws -> [DiffLineOp] {
         guard !cancellation() else { throw CancellationError() }
         var builder = OpsBuilder()
-        // Hash once: line equality during the diff is then integer comparison
-        // with a rare full-text confirmation on hash collisions.
+        // Different hashes reject candidates quickly. Matching hashes still
+        // require exact bytes, including unchanged lines and equivalent Unicode.
         let oldHashes = try hashes(for: old, cancellation: cancellation)
         let newHashes = try hashes(for: new, cancellation: cancellation)
-        let oldTexts = old.map(\.text)
-        let newTexts = new.map(\.text)
         let context = Context(
             oldHashes: oldHashes, newHashes: newHashes,
-            oldTexts: oldTexts, newTexts: newTexts, cancellation: cancellation
+            oldLines: old, newLines: new, cancellation: cancellation
         )
         try diffRegion(
             context, old: 0..<old.count, new: 0..<new.count, into: &builder
@@ -298,11 +296,26 @@ nonisolated enum DiffEngine {
         return result
     }
 
+    /// Don't pay for an owned UTF-8 copy, or mistake normalized String
+    /// equality for exact decoded bytes. Foreign storage keeps the scalar-safe fallback.
+    static func haveSameUTF8<First: StringProtocol, Second: StringProtocol>(
+        _ first: First, _ second: Second
+    ) -> Bool {
+        let lhs = first.utf8, rhs = second.utf8
+        if let equal = lhs.withContiguousStorageIfAvailable({ a in
+            rhs.withContiguousStorageIfAvailable { b in
+                guard a.count == b.count else { return false }
+                return a.isEmpty || memcmp(a.baseAddress!, b.baseAddress!, a.count) == 0
+            }
+        }) ?? nil { return equal }
+        return lhs.elementsEqual(rhs)
+    }
+
     private struct Context {
         let oldHashes: [Int]
         let newHashes: [Int]
-        let oldTexts: [Substring]
-        let newTexts: [Substring]
+        let oldLines: [DiffSourceLine]
+        let newLines: [DiffSourceLine]
         let cancellation: () -> Bool
 
         func checkCancellation() throws {
@@ -311,7 +324,7 @@ nonisolated enum DiffEngine {
 
         func linesEqual(_ oldIndex: Int, _ newIndex: Int) -> Bool {
             oldHashes[oldIndex] == newHashes[newIndex]
-                && oldTexts[oldIndex].utf8.elementsEqual(newTexts[newIndex].utf8)
+                && haveSameUTF8(oldLines[oldIndex].text, newLines[newIndex].text)
         }
     }
 

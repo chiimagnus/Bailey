@@ -824,6 +824,24 @@ final class DiffEngineTests: XCTestCase {
         XCTAssertEqual(inserted, 1)
     }
 
+    func testMatchingHashesAndUTF8LengthsDoNotHideByteDifferentRows() {
+        let oldText = "unchanged\r\na\u{301}\u{323}\u{2028}body\nlast"
+        let newText = "unchanged\r\na\u{323}\u{301}\u{2028}body\nlast"
+        let old = DiffLineSplitter.lines(of: oldText).lines
+        let new = DiffLineSplitter.lines(of: newText).lines
+        XCTAssertEqual(old[1].text, new[1].text)
+        XCTAssertEqual(old[1].text.hashValue, new[1].text.hashValue)
+        XCTAssertEqual(old[1].text.utf8.count, new[1].text.utf8.count)
+        XCTAssertFalse(DiffEngine.haveSameUTF8(oldText, newText))
+        XCTAssertTrue(DiffEngine.haveSameUTF8(old[1].text, String(old[1].text)))
+        XCTAssertEqual(DiffEngine.lineOps(old: old, new: new), [
+            .equal(oldStart: 0, newStart: 0, count: 1),
+            .delete(oldStart: 1, count: 1),
+            .insert(newStart: 1, count: 1),
+            .equal(oldStart: 2, newStart: 2, count: 1),
+        ])
+    }
+
     func testLFAndCRLFHaveExactUTF16OffsetsWithoutChangingOriginalBytes() {
         let value = "甲\r\nB👋\nC\rD\r\n"
         let result = DiffLineSplitter.lines(of: value)
