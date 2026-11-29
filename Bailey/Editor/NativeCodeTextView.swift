@@ -1176,11 +1176,11 @@ class NativeCodeTextView: NSTextView {
             }
         }
         let currentText = storage.string as NSString
-        if hasFormFeed {
-            hasFormFeed = currentText.range(of: "\u{000C}", options: .literal).location != NSNotFound
-        } else {
-            hasFormFeed = replacement.utf8.contains(0x0C)
-        }
+        // Search the native UTF-16 storage; a TextKit replacement can be
+        // the whole document, not a small Swift string.
+        let formFeedRange = hasFormFeed ? NSRange(location: 0, length: storage.length) : edited
+        hasFormFeed = currentText.range(of: "\u{000C}", options: .literal,
+                                        range: formFeedRange).location != NSNotFound
         let previousParagraphCount = lineIndex?.lineCount
         let previousNativeOnlySeparators = lineIndex?.hasNativeOnlySeparators
         syntaxCoordinator?.willChangeContent(in: previousRange)
