@@ -54,12 +54,9 @@ App 默认使用 MainActor 隔离；`async`、`await` 或在界面中创建 `Tas
   只有宿主无法证明的完整 App 用户操作才保留 UI E2E，不重复整套 GUI 矩阵。
   不规定 Unit／Integration 的数量比例或中间目录。仍须尽可能核销受影响功能的全部适用条件和重要组合；
   可测试缺陷先 Red→Green→Refactor，必须验证真实副作用，未测条件说明原因与影响。
-  组件测试不能冒充 E2E；完整 GUI 自动化仅使用隔离 Bailey Dev，仍须独占键盘焦点。
+  组件测试不能冒充 E2E；完整 GUI 自动化须独占键盘焦点，测试使用独立配置和临时数据。
   保留原生基础无障碍语义，不为 VoiceOver 新增专项适配或播报验收。
-  详见 [testing.md](docs/testing.md#测试层次)。
-- **保护用户环境**：不退出、启动、替换或重启正在使用的正式 Bailey，不借用用户 SSH master、
-  不结束其后台任务。正式 `Bailey.app`／`chiimagnus.bailey` 不变；
-  构建与 XCTest 使用独立 `chiimagnus.bailey.dev`、配置和临时会话，不允许测试操纵正式 App。
+  详见 [testing.md](docs/testing.md#测试层次)及[测试环境](docs/testing-environment.md#隔离环境)。
 - **生成与依赖**：生成资源回到生成器修改；第三方源码、补丁、版权和许可证按其归属维护，
   不顺手覆盖或翻译。
 
@@ -92,7 +89,7 @@ App 默认使用 MainActor 隔离；`async`、`await` 或在界面中创建 `Tas
 
 只操作获授权的范围；推送、发布、导出凭据和破坏性操作另需授权。
 代码通过验证后按[本地安装](docs/development.md#本地安装)整包更新 App，用户明确跳过时除外；
-不重启现有 App。纯文档任务不构建或安装。
+纯文档任务不构建或安装。
 
 ## 完成与维护
 

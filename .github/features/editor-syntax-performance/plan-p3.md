@@ -330,8 +330,7 @@ A–J 是所有阶段共用的覆盖条件，不允许把本阶段应完成的�
 - `make test:ui ONLY_TESTING="BaileyUITests/EditorHighlightingUITests BaileyUITests/EditorNavigationUITests BaileyUITests/MarkdownPreviewUITests BaileyUITests/FindWidgetUITests BaileyUITests/WorkspaceGitUITests BaileyUITests/WorkspaceRetentionUITests"`
   （在隔离图形会话；各任务选择真正受影响的用例，最终全量复验）。
 - 最终完整验收：`make test`、`make test:ui`（独占图形环境）、`make build`、`make build:ui`、`make build:release`。
-  遵循 AGENTS 与 docs/development.md，核对严格签名；通过实现验证后按规范本地整包安装，
-  不退出、启动或重启现有 Bailey；若用户明确跳过或环境保护条件不能满足，单列安装缺口。
+  按 [本地安装](../../../docs/development.md#本地安装)核对签名、整包安装及实际运行版本；未执行的验收单列说明。
   本次计划审查不安装，不使用真实用户工作区做测试。
 
 每项独立检查运行退出、用例数、失败、跳过与条件，实际未具备的系统/SSH/设备条件列为待验，不以日志片段冒充通过。遵循 docs/testing-performance.md 与现有测试约定。

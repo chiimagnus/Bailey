@@ -23,7 +23,7 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer make doctor
 根 [Makefile](../Makefile) 是本机构建／测试与 Tag 发布打包的统一入口，直接调用 `xcodebuild`：
 
 ```sh
-make build:dev SIGNING=adhoc       # 独立开发版，不安装正式 App
+make build:dev SIGNING=adhoc       # 独立开发版
 make build                         # 正式版 Debug
 make build:release                 # 正式版 Release
 ```
@@ -36,8 +36,7 @@ Makefile 通过构建参数选择正式版或开发版，不复制 App Target、
 正式版产物位于 `.build/DerivedData/Build/Products/{Debug,Release}/Bailey.app`；
 测试版位于 `.build/DerivedData-Dev/Build/Products/{Debug,Release}/Bailey Dev.app`（默认 Debug），
 App 包名、菜单栏和 Dock 名称均为 **Bailey Dev**（`chiimagnus.bailey.dev`）。
-两者使用独立 DerivedData 和 Bundle ID，
-测试不替换 `/Applications/Bailey.app`。正式 Debug／Release 继续共用 `chiimagnus.bailey`；
+两者使用独立 DerivedData 和 Bundle ID；正式 Debug／Release 共用 `chiimagnus.bailey`。
 包依赖仍在 `.build/SourcePackages/`。持久化路径见[设置](features/settings.md#隔离与关联数据)。
 
 `make build:release` 关闭覆盖率插桩、启用未使用代码剔除，
@@ -58,7 +57,7 @@ App 外的 dSYM 由[发布打包](release.md#本地打包)单独保存。
 用户要求跳过时除外。纯文档改动不构建、不安装 App。
 
 先在同一磁盘暂存完整新包并验签，再整包替换并复验。失败恢复原包；不逐文件覆盖，也不遗留旧版备份。
-**不退出、启动或重启用户现有 Bailey**：原进程继续使用旧代码，用户自行重启后新包生效。
+正式 Debug 包可直接用于人工验收；按需启动或正常重启 Bailey，并核对实际运行版本。
 
 安装与验收分别报告已构建、已验签、已安装、已重启和恢复检查结果；隔离实例成功不能代替正式包安装证据。
 
