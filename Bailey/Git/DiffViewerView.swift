@@ -386,12 +386,9 @@ final class DiffTab: nonisolated Identifiable {
         // While the machine is unreachable both sides can only fail to load,
         // and an error would replace the diff the user was reading.
         guard readOnlyReason == nil, !isDirty, pendingTextPublication == nil, saveFailure.conflict == nil else { return }
+        // The last accepted snapshot can finish rendering while Git rereads.
+        // Only a different accepted snapshot supersedes its projection.
         invalidateReload()
-        displayGeneration &+= 1
-        displayTask?.cancel()
-        displayTask = nil
-        displayCoreTask?.cancel()
-        displayCoreTask = nil
         let generation = reloadGeneration
         isLoading = true
         error = nil
@@ -668,7 +665,7 @@ final class DiffTab: nonisolated Identifiable {
                 self.editPresentationRevision &+= 1
                 self.display = nil  // Never pair an old review with a newly accepted worktree snapshot.
             }
-            if changed || (self.hasChanges && self.display == nil) {
+            if changed || (self.hasChanges && self.display == nil && self.displayTask == nil) {
                 self.recomputeDisplay(core: result.verifiedCore)
             }
             if !self.editedNewContent.utf8.elementsEqual(result.new.utf8) {
@@ -686,20 +683,17 @@ final class DiffTab: nonisolated Identifiable {
     /// The initial read starts in init; a first view mount must not launch another read.
     func refreshOnAppear() {
         guard hasAppeared else { hasAppeared = true; return }
-        refreshWhenSelected()
+        refreshWhenSelected(preservePendingDisplay: true)
     }
 
-    /// Refreshes a live diff when navigation brings it back on screen.
-    /// Historical blobs are immutable and already loaded by `init`; rerunning
-    /// Git operations and recomputing native rows on every project switch
-    /// would waste work without changing the visible diff. An initial live load also
-    /// stays in flight rather than being duplicated by the view's first mount.
-    func refreshWhenSelected() {
+    /// Actual selection refreshes a live diff. Reopening the same Git Changes
+    /// row or remounting its view must not duplicate ongoing preparation.
+    func refreshWhenSelected(preservePendingDisplay: Bool = false) {
         if readOnlyReason != nil, let workspaceIdentity {
             SSHHostWorkspaces.retryConnection(for: workspaceIdentity, path: repoRoot + "/" + path)
             return
         }
-        guard source.isLive, !isLoading, displayTask == nil else { return }
+        guard source.isLive, !isLoading, !preservePendingDisplay || displayTask == nil else { return }
         reload()
     }
 
