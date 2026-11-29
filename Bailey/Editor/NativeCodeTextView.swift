@@ -191,6 +191,11 @@ class NativeCodeTextView: NSTextView {
         }
     }
 
+    func updateSyntaxHighlighting(for path: String) {
+        guard SyntaxHighlighting.language(for: path) != syntaxConfiguration?.language else { return }
+        installSyntaxHighlighting(SyntaxHighlighting.configuration(for: path))
+    }
+
     func installSyntaxHighlighting(_ configuration: SyntaxHighlightConfiguration?) {
         guard !nativeDocumentRetired else { return }
         syntaxCoordinator?.deactivate()

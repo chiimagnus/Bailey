@@ -782,7 +782,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
     }
 
     func testRepeatedGrammarSwitchReleasesPriorCoordinators() async throws {
-        let editor = FocusReportingTextView()
+        let editor = NativeCodeTextView()
         editor.text = "# Heading\n```swift\nlet value = 42\n```\n"
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 400),
                               styleMask: [.titled], backing: .buffered, defer: false)

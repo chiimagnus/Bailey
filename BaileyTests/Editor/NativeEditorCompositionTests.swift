@@ -446,3 +446,67 @@ final class NativeEditorCompositionTests: XCTestCase {
         XCTAssertEqual(editor.text, "中文👋 after")
     }
 }
+
+final class TextEditDeltaTests: XCTestCase {
+    func testFastDifferenceDoesNotReadTheNativeString() {
+        let baseline = String(repeating: "a", count: 1 << 20)
+        var reads = 0
+        func text() -> String {
+            reads += 1
+            return baseline
+        }
+        var delta = TextEditDelta()
+        XCTAssertTrue(delta.differs(length: baseline.utf16.count + 1, text: text(), from: baseline))
+        delta.record(removing: "a", inserting: "b")
+        XCTAssertTrue(delta.differs(length: baseline.utf16.count, text: text(), from: baseline))
+        XCTAssertEqual(reads, 0)
+        delta.record(removing: "b", inserting: "a")
+        XCTAssertFalse(delta.differs(length: baseline.utf16.count, text: text(), from: baseline))
+        XCTAssertEqual(reads, 1)
+    }
+
+    func testSameFrequencyAndCanonicalEqualityStillRequireExactCodeUnits() {
+        let original = "e\u{0301}\u{0327}🙂\r\n"
+        let reordered = "e\u{0327}\u{0301}🙂\r\n"
+        XCTAssertEqual(original, reordered)
+        XCTAssertNotEqual(Array(original.utf16), Array(reordered.utf16))
+        var delta = TextEditDelta()
+        delta.record(removing: original, inserting: reordered)
+        XCTAssertTrue(delta.differs(length: reordered.utf16.count, text: reordered, from: original))
+        delta.record(removing: reordered, inserting: original)
+        XCTAssertFalse(delta.differs(length: original.utf16.count, text: original, from: original))
+    }
+
+    func testPublishedSnapshotKeepsSubsequentEditsRelativeToTheNewBase() {
+        let written = "B\r\n🙂", current = "C\r\n🙂"
+        var delta = TextEditDelta()
+        delta.record(removing: "A", inserting: "B")
+        let snapshot = delta
+        delta.record(removing: "B", inserting: "C")
+        delta.rebase(onto: snapshot)
+        func nativeText() -> String {
+            XCTFail("The known differential must not materialize the entire native string")
+            return current
+        }
+        XCTAssertTrue(delta.differs(length: current.utf16.count, text: nativeText(), from: written))
+        delta.record(removing: "C", inserting: "B")
+        XCTAssertFalse(delta.differs(length: written.utf16.count, text: written, from: written))
+    }
+
+    func testUnknownEditsOrSnapshotsDoNotReestablishTheTallyUntilExactRevert() {
+        let original = "A\r\n🙂", changed = "B\r\n🙂"
+        var unknown = TextEditDelta()
+        unknown.invalidate()
+        var current = TextEditDelta()
+        current.record(removing: "A", inserting: "B")
+        for (present, written) in [(unknown, current), (current, unknown)] {
+            var delta = present
+            delta.rebase(onto: written)
+            XCTAssertFalse(delta.record(removing: "A", inserting: "B"))
+            XCTAssertTrue(delta.differs(length: changed.utf16.count, text: changed, from: original))
+            XCTAssertFalse(delta.record(removing: "B", inserting: "A"))
+            XCTAssertFalse(delta.differs(length: original.utf16.count, text: original, from: original))
+            XCTAssertTrue(delta.record(removing: "A", inserting: "B"))
+        }
+    }
+}

@@ -604,7 +604,7 @@ struct SourceTextEditor: NSViewRepresentable {
         }
 
         func updateSyntaxHighlighting(for path: String) {
-            (textView as? FocusReportingTextView)?.updateSyntaxHighlighting(for: path)
+            textView?.updateSyntaxHighlighting(for: path)
         }
 
         func undoManager(for view: NSTextView) -> UndoManager? {
@@ -622,8 +622,7 @@ struct SourceTextEditor: NSViewRepresentable {
         private func handleNativeCharacterEdit(_ precise: NativeCodeTextView.CharacterReplacement?) {
             guard let file, file.editorCoordinator === self else { return }
             if let precise {
-                file.recordNativeReplacement(at: precise.range, removing: precise.removed,
-                                             inserting: precise.inserted)
+                file.recordNativeReplacement(removing: precise.removed, inserting: precise.inserted)
             } else {
                 file.nativeTextChangedWithoutReplacement()
             }
@@ -683,7 +682,6 @@ final class SourceEditorContainer: NSView {
 final class FocusReportingTextView: NativeCodeTextView {
     var onBecomeFirstResponder: (() -> Void)?
     var onResignFirstResponder: (() -> Void)?
-    private var syntaxLanguage: SyntaxLanguage?
     weak var navigationCoordinator: SourceTextEditor.Coordinator? {
         didSet {
             if (oldValue == nil) != (navigationCoordinator == nil) { updateTrackingAreas() }
@@ -828,12 +826,6 @@ final class FocusReportingTextView: NativeCodeTextView {
         super.viewWillMove(toWindow: newWindow)
     }
 
-    func updateSyntaxHighlighting(for path: String) {
-        let language = SyntaxHighlighting.language(for: path)
-        guard language != syntaxLanguage else { return }
-        installSyntaxHighlighting(SyntaxHighlighting.configuration(for: path))
-        syntaxLanguage = language
-    }
     override func becomeFirstResponder() -> Bool {
         let became = super.becomeFirstResponder()
         if became { onBecomeFirstResponder?() }

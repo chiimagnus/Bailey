@@ -202,7 +202,7 @@ final class DiffTab: nonisolated Identifiable {
     @ObservationIgnored private var savedSourceVersion: WorkspaceFileVersion?
     @ObservationIgnored private var pendingTextPublication: TextFileEncoding.Publication?
     var editedNewContent: String { nativeSurface?.editedText ?? savedNewContent }
-    @ObservationIgnored private var nativeCodeUnitDelta: [UInt16: Int]? = [:]
+    @ObservationIgnored private var textEditDelta = TextEditDelta()
     @ObservationIgnored private var reversibleEdit: (
         range: NSRange, removed: String, inserted: String, wasClean: Bool
     )?
@@ -675,7 +675,7 @@ final class DiffTab: nonisolated Identifiable {
                 self.editBufferRevision &+= 1
             }
             self.savedNewContent = result.new
-            self.nativeCodeUnitDelta = [:]
+            self.textEditDelta = .init()
             self.reversibleEdit = nil
             if self.isEditing { self.refreshEditDecorations(immediate: true) }
             self.isDirty = false
@@ -714,17 +714,14 @@ final class DiffTab: nonisolated Identifiable {
                 && replacement.utf16.elementsEqual(previous.removed.utf16)
         } ?? false
         if reverted {
-            nativeCodeUnitDelta = [:]
+            textEditDelta = .init()
             reversibleEdit = nil
             isDirty = pendingTextPublication?.changesText == true
         } else {
-            if let removed, var delta = nativeCodeUnitDelta {
-                Self.adjustCodeUnits(removed, by: -1, delta: &delta)
-                Self.adjustCodeUnits(replacement, by: 1, delta: &delta)
-                nativeCodeUnitDelta = delta
+            if let removed, textEditDelta.record(removing: removed, inserting: replacement) {
                 reversibleEdit = (previousRange, removed, replacement, previouslyClean)
             } else {
-                nativeCodeUnitDelta = nil
+                textEditDelta.invalidate()
                 reversibleEdit = nil
             }
             refreshNativeDirtyState()
@@ -735,23 +732,8 @@ final class DiffTab: nonisolated Identifiable {
 
     private func refreshNativeDirtyState() {
         let current = editedNewContent
-        if (current as NSString).length != (savedNewContent as NSString).length
-            || nativeCodeUnitDelta?.isEmpty == false {
-            isDirty = true
-        } else {
-            let textDirty = !TextFileEncoding.hasIdenticalCodeUnits(current, savedNewContent)
-            if !textDirty { nativeCodeUnitDelta = [:] }
-            isDirty = textDirty || pendingTextPublication?.changesText == true
-        }
-    }
-
-    private static func adjustCodeUnits(_ text: String, by direction: Int,
-                                        delta: inout [UInt16: Int]) {
-        for unit in text.utf16 {
-            let next = (delta[unit] ?? 0) + direction
-            if next == 0 { delta.removeValue(forKey: unit) }
-            else { delta[unit] = next }
-        }
+        let textDirty = textEditDelta.differs(length: (current as NSString).length, text: current, from: savedNewContent)
+        isDirty = textDirty || pendingTextPublication?.changesText == true
     }
 
     func setDiffStyle(_ style: DiffLayoutStyle) {
@@ -1308,7 +1290,7 @@ final class DiffTab: nonisolated Identifiable {
         if explicit { preferredEncoding = encoding }
         savedNewContent = written
         // The frozen snapshot may differ from edits made while saving.
-        nativeCodeUnitDelta = nil
+        textEditDelta.invalidate()
         reversibleEdit = nil
         refreshNativeDirtyState()
         saveError = nil

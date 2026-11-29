@@ -77,12 +77,12 @@ nonisolated struct WorkspaceSaveConflict: Sendable {
         let decoded = await TextFileEncoding.decode(bytes, path: context.path, backend: backend, override: preferred)
         let disk: TextFileEncoding.Document
         switch decoded {
-        case .success(let document) where document.encoding.encoded(document.text) == bytes:
+        case .success(let document) where document.preservesOriginalBytes:
             disk = document
         default:
             disk = try await TextFileEncoding.decode(bytes, path: context.path, backend: backend,
                                                      override: preferred == nil ? encoding : nil).get()
-            guard disk.encoding.encoded(disk.text) == bytes else { throw CocoaError(.fileReadCorruptFile) }
+            guard disk.preservesOriginalBytes else { throw CocoaError(.fileReadCorruptFile) }
         }
         return try compare(context: context, disk: bytes, diskText: disk.text, diskEncoding: disk.encoding.name,
                            draft: payload.version, draftText: draft, draftEncoding: chosen.name)
