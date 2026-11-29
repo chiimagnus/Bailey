@@ -18,12 +18,14 @@ nonisolated struct DiffSourceLine {
 }
 
 nonisolated enum DiffLineSplitter {
+    typealias Result = (lines: [DiffSourceLine], hasTrailingNewline: Bool)
+
     /// Splits on `\n` only (git content normalizes nothing; a `\r` stays part
     /// of the line and renders as-is, matching `git diff`). A trailing
     /// newline's phantom empty last component is dropped — it is a terminator,
     /// not a line. `hasTrailingNewline` preserves the distinction so callers
     /// can still detect "\ No newline at end of file" changes.
-    static func lines(of text: String) -> (lines: [DiffSourceLine], hasTrailingNewline: Bool) {
+    static func lines(of text: String) -> Result {
         var lines: [DiffSourceLine] = []
         var lineStart = text.startIndex
         var utf16Offset = 0
@@ -68,8 +70,37 @@ nonisolated enum GitWorktreeComparison {
         /// When a clean filter changes line structure, live editing compares
         /// against the raw buffer captured at load rather than Git's blob.
         let editBaseline: String?
-        /// Verified Git hunk coordinates, reusable for the first display snapshot.
-        var operations: [DiffLineOp]? = nil
+        /// Verified Git line coordinates for this exact snapshot.
+        let operations: [DiffLineOp]?
+        private let oldRows: DiffLineSplitter.Result?
+        private let newRows: DiffLineSplitter.Result?
+
+        init(old: String, new: String, editBaseline: String?) {
+            self.init(old: old, new: new, editBaseline: editBaseline,
+                      operations: nil, oldRows: nil, newRows: nil)
+        }
+
+        fileprivate init(
+            old: String, new: String, editBaseline: String?, operations: [DiffLineOp]?,
+            oldRows: DiffLineSplitter.Result?, newRows: DiffLineSplitter.Result?
+        ) {
+            self.old = old
+            self.new = new
+            self.editBaseline = editBaseline
+            self.operations = operations
+            self.oldRows = oldRows
+            self.newRows = newRows
+        }
+
+        /// Assemble after the caller has rechecked the raw file snapshot.
+        func verifiedCore() -> DiffCore? {
+            guard let operations else { return nil }
+            return DiffCore.fromVerifiedOperations(
+                old: oldRows ?? DiffLineSplitter.lines(of: old),
+                new: newRows ?? DiffLineSplitter.lines(of: new),
+                operations: operations
+            )
+        }
     }
 
     static func resolve(
@@ -211,16 +242,24 @@ nonisolated enum GitWorktreeComparison {
             let projectedTrailing = lastChangedOldEnd < oldLines.count ? rawTrailing : oldTrailing
             let projectedOld = projected.joined(separator: "\n") + (projectedTrailing ? "\n" : "")
             if !DiffEngine.haveSameUTF8(projectedOld, worktree) {
-                return Content(old: projectedOld, new: worktree, editBaseline: nil,
-                               operations: operations.finish())
+                let reuseOriginal = DiffEngine.haveSameUTF8(projectedOld, old)
+                return Content(
+                    old: reuseOriginal ? old : projectedOld, new: worktree, editBaseline: nil,
+                    operations: operations.finish(),
+                    oldRows: reuseOriginal ? (oldLines, oldTrailing) : nil,
+                    newRows: (rawLines, rawTrailing)
+                )
             }
         }
         // Clean filters are not generally invertible (they can erase lines).
         // Render the two canonical sides Git compared; edit the raw file.
         let canonicalNew = canonical.joined(separator: "\n")
             + (!canonical.isEmpty && newTrailing ? "\n" : "")
-        return Content(old: old, new: canonicalNew, editBaseline: worktree,
-                       operations: operations.finish())
+        return Content(
+            old: old, new: canonicalNew, editBaseline: worktree,
+            operations: operations.finish(), oldRows: (oldLines, oldTrailing),
+            newRows: nil
+        )
     }
 }
 
@@ -1219,8 +1258,16 @@ nonisolated struct DiffCore {
     static func fromVerifiedOperations(
         oldText: String, newText: String, operations: [DiffLineOp]
     ) -> DiffCore? {
-        let (oldLines, oldTrailing) = DiffLineSplitter.lines(of: oldText)
-        let (newLines, newTrailing) = DiffLineSplitter.lines(of: newText)
+        fromVerifiedOperations(old: DiffLineSplitter.lines(of: oldText),
+                               new: DiffLineSplitter.lines(of: newText), operations: operations)
+    }
+
+    fileprivate static func fromVerifiedOperations(
+        old: DiffLineSplitter.Result, new: DiffLineSplitter.Result,
+        operations: [DiffLineOp]
+    ) -> DiffCore? {
+        let (oldLines, oldTrailing) = old
+        let (newLines, newTrailing) = new
         var oldCursor = 0
         var newCursor = 0
         for op in operations {

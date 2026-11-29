@@ -1733,10 +1733,7 @@ final class DiffTab: nonisolated Identifiable {
                 return (nil, nil, nil, true)
             }
             guard !Task.isCancelled else { return (nil, nil, nil, false) }
-            let core = content.operations.flatMap {
-                DiffCore.fromVerifiedOperations(oldText: content.old, newText: content.new, operations: $0)
-            }
-            return (content, core, nil, false)
+            return (content, content.verifiedCore(), nil, false)
         }
         // Git diff reads a live file. A different index OID or file content
         // means the patch does not describe the snapshot we already loaded.
