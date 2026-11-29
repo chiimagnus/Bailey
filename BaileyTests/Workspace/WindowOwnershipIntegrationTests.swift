@@ -347,7 +347,7 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
         }
         try await file.waitForText()
         file.autoSaveSuspendedForClose = true
-        file.text = "unsaved editor draft"
+        file.replaceFixtureText("unsaved editor draft")
         file.refreshDirtyState()
         XCTAssertTrue(file.isDirty)
         let pasteboard = NSPasteboard(name: NSPasteboard.Name(UUID().uuidString))
@@ -385,7 +385,7 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
             return XCTFail("An open editor is required")
         }
         try await file.waitForText()
-        file.text = "new saved content from Bailey"
+        file.replaceFixtureText("new saved content from Bailey")
         file.refreshDirtyState()
         XCTAssertTrue(file.isDirty)
         let pasteboard = NSPasteboard(name: NSPasteboard.Name(UUID().uuidString))
@@ -471,7 +471,7 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
                 return XCTFail("An open editor of the symlink target is required")
             }
             try await file.waitForText()
-            file.text = "unsaved draft"
+            file.replaceFixtureText("unsaved draft")
             file.refreshDirtyState()
             XCTAssertTrue(file.isDirty)
 
@@ -565,7 +565,7 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
             return XCTFail("A real open descendant editor is required")
         }
         try await file.waitForText()
-        file.text = "saved by Bailey"
+        file.replaceFixtureText("saved by Bailey")
         file.refreshDirtyState()
         XCTAssertTrue(file.isDirty)
         let pasteboard = NSPasteboard(name: NSPasteboard.Name(UUID().uuidString))
@@ -606,7 +606,7 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
             return XCTFail("A real open descendant editor is required")
         }
         try await file.waitForText()
-        file.text = "unsaved draft"
+        file.replaceFixtureText("unsaved draft")
         file.refreshDirtyState()
         let pasteboard = NSPasteboard(name: NSPasteboard.Name(UUID().uuidString))
         manager.performFileTreeCommand(
@@ -1011,7 +1011,7 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
         let target = project.panelContext.identity
         try await firstFile.waitForText()
         try await secondFile.waitForText()
-        firstFile.text = "changed"; firstFile.refreshDirtyState()
+        firstFile.replaceFixtureText("changed")
         await project.fileTree.sync(root: alias.path, backend: LocalWorkspaceBackend.shared)
         let row = try XCTUnwrap(project.fileTree.items.first { $0.path == logicalOld.path })
         let changed = await first.renameFile(row, to: "renamed.txt", in: project, target: target)
@@ -1183,7 +1183,7 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
         try await a.waitForText()
         try await b.waitForText()
         try await c.waitForText()
-        a.text = "after"; a.refreshDirtyState()
+        a.replaceFixtureText("after")
         await project.fileTree.sync(root: firstAlias.path, backend: LocalWorkspaceBackend.shared)
         let result = await first.performFileOperation(
             .move, paths: [firstAlias.appendingPathComponent("source").path],
@@ -1233,7 +1233,7 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
         try await a.waitForText()
         try await b.waitForText()
         try await c.waitForText()
-        b.text = "unsaved"; b.refreshDirtyState()
+        b.replaceFixtureText("unsaved")
         try FileManager.default.removeItem(at: physicalFile)
         workspaceApplication.filesDeleted(
             paths: [firstAlias.appendingPathComponent(fileName).path], workspace: nil
@@ -1272,7 +1272,7 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
         let identity = project.panelContext.identity
         try await file.waitForText()
         try await other.waitForText()
-        file.text = "after"; file.refreshDirtyState()
+        file.replaceFixtureText("after")
         await project.fileTree.sync(
             root: root.path, backend: LocalWorkspaceBackend.shared
         )
@@ -1315,7 +1315,7 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
             backend: LocalWorkspaceBackend.shared, workspaceIdentity: "ssh:other"
         )
         project.append(PaneTab(content: .file(remote)))
-        a.text = "new content"; a.refreshDirtyState()
+        a.replaceFixtureText("new content")
         try await workspaceApplication.withProtectedFiles(paths: [source.path], workspace: nil) {
             try await LocalWorkspaceBackend.shared.rename(from: source.path, to: target.path)
             workspaceApplication.fileRenamed(from: source.path, to: target.path, workspace: nil)
@@ -1349,7 +1349,7 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
         }
         try await a.waitForText()
         try await b.waitForText()
-        a.text = "saved before delete"; a.refreshDirtyState()
+        a.replaceFixtureText("saved before delete")
         try await workspaceApplication.withProtectedFiles(paths: [source.path], workspace: nil) {
             XCTAssertFalse(a.isDirty)
             XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), "saved before delete")
@@ -1380,8 +1380,8 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
         }
         try await a.waitForText()
         try await b.waitForText()
-        a.text = "draft A"; a.refreshDirtyState()
-        b.text = "draft B"; b.refreshDirtyState()
+        a.replaceFixtureText("draft A")
+        b.replaceFixtureText("draft B")
         do {
             try await workspaceApplication.withProtectedFiles(paths: [source.path], workspace: nil) {
                 XCTFail("Concurrent unsaved buffers for the same physical file must block mutation")
@@ -1412,7 +1412,7 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
             files.append(file)
         }
         for file in files {
-            file.text = "changed \(file.tabTitle) 😀"
+            file.replaceFixtureText("changed \(file.tabTitle) 😀")
             file.refreshDirtyState()
         }
         XCTAssertTrue(files.allSatisfy(\.isDirty))
@@ -1556,8 +1556,8 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
         try await wait {
             aHost.layoutSubtreeIfNeeded()
             bHost.layoutSubtreeIfNeeded()
-            return self.editor(in: aHost)?.text == originalA
-                && self.editor(in: bHost)?.text == originalB
+            return self.editor(in: aHost)?.string == originalA
+                && self.editor(in: bHost)?.string == originalB
                 && first.attachedWindow === aWindow
                 && second.attachedWindow === bWindow
         }
@@ -1585,8 +1585,8 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
             (try? String(contentsOf: bURL, encoding: .utf8)) == changedB && !bFile.isDirty
         }
         XCTAssertEqual(try String(contentsOf: aURL, encoding: .utf8), changedA)
-        XCTAssertEqual(aEditor.text, changedA)
-        XCTAssertEqual(bEditor.text, changedB)
+        XCTAssertEqual(aEditor.string, changedA)
+        XCTAssertEqual(bEditor.string, changedB)
     }
 
     func testClosingOneWorkspaceWindowKeepsOtherManagerEditorAndSnapshot() async throws {
@@ -1640,8 +1640,8 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
         try await wait {
             firstHost.layoutSubtreeIfNeeded()
             secondHost.layoutSubtreeIfNeeded()
-            return self.editor(in: firstHost)?.text == "window A"
-                && self.editor(in: secondHost)?.text == "window B"
+            return self.editor(in: firstHost)?.string == "window A"
+                && self.editor(in: secondHost)?.string == "window B"
                 && first.attachedWindow === firstWindow
                 && second.attachedWindow === secondWindow
         }
@@ -1654,7 +1654,7 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
         XCTAssertNil(first.attachedWindow)
         XCTAssertTrue(second.attachedWindow === secondWindow)
         XCTAssertTrue(editor(in: secondHost) === bEditor)
-        XCTAssertEqual(bEditor.text, "window B")
+        XCTAssertEqual(bEditor.string, "window B")
         let savedProjects = SessionStore.load().flatMap(\.projects)
         XCTAssertTrue(savedProjects.contains { $0.customDirectory == bFolder.path })
         XCTAssertFalse(savedProjects.contains { $0.customDirectory == aFolder.path })

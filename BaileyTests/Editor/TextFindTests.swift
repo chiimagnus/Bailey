@@ -55,7 +55,7 @@ final class TextFindTests: XCTestCase {
             XCTAssertTrue(window.makeFirstResponder(editor))
             find.present()
             XCTAssertEqual(find.query, "ALPHA", "An automatic match must not replace the query")
-            editor.textSelection = text.range(of: "beta")
+            editor.setSelectedRange(text.range(of: "beta"))
             find.present()
             XCTAssertEqual(find.query, "beta")
             try await settle { find.total == 1 }
@@ -63,28 +63,28 @@ final class TextFindTests: XCTestCase {
             find.options.regex = true
             try await settle { find.total == 1 }
             XCTAssertTrue(window.makeFirstResponder(editor))
-            editor.textSelection = text.range(of: "a.b")
+            editor.setSelectedRange(text.range(of: "a.b"))
             find.present()
             XCTAssertEqual(find.query, NSRegularExpression.escapedPattern(for: "a.b"))
             XCTAssertTrue(find.showsReplace)
             try await settle { find.total == 1 }
             XCTAssertTrue(window.makeFirstResponder(editor))
-            editor.textSelection = text.range(of: "中文👋")
+            editor.setSelectedRange(text.range(of: "中文👋"))
             find.present()
             XCTAssertEqual(find.query, "中文👋")
             try await settle { find.total == 1 }
             XCTAssertTrue(window.makeFirstResponder(editor))
-            editor.textSelection = NSRange(location: 0, length: 0)
+            editor.setSelectedRange(NSRange(location: 0, length: 0))
             find.present()
             XCTAssertEqual(find.query, "中文👋")
-            editor.textSelection = text.range(of: "👋\nnext")
+            editor.setSelectedRange(text.range(of: "👋\nnext"))
             find.present()
             XCTAssertEqual(find.query, "中文👋", "Multiline selections do not seed the single-line input")
             let other = NSTextField(string: "")
             window.contentView?.addSubview(other)
             defer { other.removeFromSuperview() }
             XCTAssertTrue(window.makeFirstResponder(other))
-            editor.textSelection = text.range(of: "beta")
+            editor.setSelectedRange(text.range(of: "beta"))
             find.present()
             XCTAssertEqual(find.query, "中文👋", "A retained source selection must not override the input field")
             XCTAssertEqual(editor.string, source)
@@ -224,13 +224,13 @@ final class TextFindTests: XCTestCase {
             try await settle { find.total == count }
             let tail = NSRange(location: (count - 1) * 4, length: 1)
             XCTAssertEqual(Array(find.visibleMatches(in: tail)), [tail])
-            editor.textSelection = tail
+            editor.setSelectedRange(tail)
             find.navigate(forward: true)
             try await settle { find.current == 0 }
-            XCTAssertEqual(editor.textSelection, NSRange(location: 0, length: 1))
+            XCTAssertEqual(editor.selectedRange(), NSRange(location: 0, length: 1))
             find.navigate(forward: false)
             try await settle { find.current == count - 1 }
-            XCTAssertEqual(editor.textSelection, tail)
+            XCTAssertEqual(editor.selectedRange(), tail)
             XCTAssertEqual(Array(find.visibleMatches(in: tail)), [tail])
             find.dismiss()
             XCTAssertTrue(find.visibleMatches(in: tail).isEmpty)
@@ -268,25 +268,25 @@ final class TextFindTests: XCTestCase {
                     window.displayIfNeeded()
                     return try FindGlyphPixels(TextFindTests.renderedMatchBitmap(range, editor: editor))
                 }
-                editor.textSelection = caret
+                editor.setSelectedRange(caret)
                 let beforeFirst = try capture(first)
                 let beforeSecond = try capture(second)
-                editor.textSelection = selection
+                editor.setSelectedRange(selection)
                 let beforeSelection = try capture(selection)
-                editor.textSelection = first
+                editor.setSelectedRange(first)
                 let beforeOverlap = try capture(first)
-                editor.textSelection = caret
+                editor.setSelectedRange(caret)
                 find.query = "needle"
                 try await settle { find.total == 2 }
                 XCTAssertEqual(find.current, 0, appearance.rawValue)
-                XCTAssertEqual(editor.textSelection, first, "Find still selects a real result for editing and copy")
+                XCTAssertEqual(editor.selectedRange(), first, "Find still selects a real result for editing and copy")
 
                 let scroll = try XCTUnwrap(editor.enclosingScrollView)
                 let bounds = scroll.bounds
                 let rect = CGRect(x: bounds.minX, y: scroll.isFlipped ? bounds.minY : bounds.maxY - 68,
                                   width: min(520, bounds.width), height: 68)
                 for overlapping in [true, false] {
-                    editor.textSelection = overlapping ? first : caret
+                    editor.setSelectedRange(overlapping ? first : caret)
                     window.displayIfNeeded()
                     if appearance == .aqua || appearance == .darkAqua {
                         let bitmap = try XCTUnwrap(scroll.bitmapImageRepForCachingDisplay(in: rect))
@@ -320,13 +320,13 @@ final class TextFindTests: XCTestCase {
                 XCTAssertGreaterThan(ordinary[1] - ordinary[2], 16, "Other occurrences retain a real yellow fill")
                 XCTAssertGreaterThan(active.interiorContrast, 4.5)
                 XCTAssertGreaterThan(other.interiorContrast, 4.5)
-                editor.textSelection = first
+                editor.setSelectedRange(first)
                 let overlap = try capture(first)
                 XCTAssertGreaterThan(zip(overlap.backgroundRGB, current).map { abs($0.0 - $0.1) }.max() ?? 0, 9,
                                      "A match with selection must be visibly different from the same match without selection")
-                editor.textSelection = selection
+                editor.setSelectedRange(selection)
                 XCTAssertEqual(try capture(selection).changedInterior(comparedTo: beforeSelection), 0)
-                XCTAssertEqual(editor.textSelection, selection)
+                XCTAssertEqual(editor.selectedRange(), selection)
                 find.query = ""
                 XCTAssertEqual(try capture(first).changedInterior(comparedTo: beforeFirst), 0)
                 XCTAssertEqual(try capture(second).changedInterior(comparedTo: beforeSecond), 0)
@@ -385,9 +385,9 @@ final class TextFindTests: XCTestCase {
             let parking = NSRange(location: value.length, length: 0)
             let letters = (0..<4).map { NSRange(location: $0, length: 1) }
             @MainActor func samples(at step: Int) throws -> [Double] {
-                let prior = editor.textSelection
-                editor.textSelection = parking
-                defer { editor.textSelection = prior }
+                let prior = editor.selectedRange()
+                editor.setSelectedRange(parking)
+                defer { editor.setSelectedRange(prior) }
                 window.displayIfNeeded()
                 if step == 0 {
                     let scroll = try XCTUnwrap(editor.enclosingScrollView)
@@ -410,7 +410,7 @@ final class TextFindTests: XCTestCase {
                     return Double(orange) / Double(glyph.width * glyph.height)
                 }
             }
-            editor.textSelection = parking
+            editor.setSelectedRange(parking)
             find.query = "a"
             try await settle { find.total == 4 }
             @MainActor func assertCurrent(_ expected: Int, line: UInt = #line) throws {
@@ -434,14 +434,14 @@ final class TextFindTests: XCTestCase {
             try assertCurrent(3)
 
             find.query = ""
-            editor.textSelection = parking
+            editor.setSelectedRange(parking)
             let zeroes = [value.range(of: "Z").location, value.range(of: "Z", options: .backwards).location]
                 .map { NSRange(location: $0, length: 0) }
             let scroll = try XCTUnwrap(editor.enclosingScrollView)
             @MainActor func insertionPixels(_ range: NSRange) throws -> FindGlyphPixels {
-                let prior = editor.textSelection
-                editor.textSelection = parking
-                defer { editor.textSelection = prior }
+                let prior = editor.selectedRange()
+                editor.setSelectedRange(parking)
+                defer { editor.setSelectedRange(prior) }
                 window.displayIfNeeded()
                 let onscreen = editor.firstRect(forCharacterRange: range, actualRange: nil)
                 let caret = scroll.convert(window.convertFromScreen(onscreen), from: nil)
@@ -566,11 +566,11 @@ final class TextFindTests: XCTestCase {
             find.options.regex = true
             find.query = "(?=a)"
             try await settle { find.total == 2 }
-            XCTAssertEqual(editor.textSelection, NSRange(location: 0, length: 0))
+            XCTAssertEqual(editor.selectedRange(), NSRange(location: 0, length: 0))
             find.navigate(forward: true)
-            XCTAssertEqual(editor.textSelection, NSRange(location: 3, length: 0))
+            XCTAssertEqual(editor.selectedRange(), NSRange(location: 3, length: 0))
             find.navigate(forward: true)
-            XCTAssertEqual(editor.textSelection, NSRange(location: 0, length: 0))
+            XCTAssertEqual(editor.selectedRange(), NSRange(location: 0, length: 0))
             find.present(replacing: true)
             find.replacement = "X"
             find.replace(all: true)
@@ -582,7 +582,7 @@ final class TextFindTests: XCTestCase {
             find.options.wholeWord = true
             find.query = "汉字"
             try await settle { find.total == 1 }
-            XCTAssertEqual(editor.textSelection, (source as NSString).range(of: "汉字"))
+            XCTAssertEqual(editor.selectedRange(), (source as NSString).range(of: "汉字"))
         }
     }
 
@@ -595,7 +595,7 @@ final class TextFindTests: XCTestCase {
             find.query = "unique"
             try await settle { find.total == 1 }
             XCTAssertFalse(find.invalidPattern)
-            XCTAssertEqual(editor.textSelection, (source as NSString).range(of: "unique"))
+            XCTAssertEqual(editor.selectedRange(), (source as NSString).range(of: "unique"))
             find.query = "."
             find.dismiss()
             XCTAssertNil(find.total)

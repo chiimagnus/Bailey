@@ -1064,7 +1064,7 @@ final class DelimitedTablePresentationTests: XCTestCase {
         await file.save()
         XCTAssertEqual(try Data(contentsOf: path), Data("Name,Value\r\nRow,blur\n".utf8))
 
-        file.text = ""
+        file.replaceFixtureText("")
         let emptyDeadline = ContinuousClock.now.advanced(by: .seconds(5))
         while grid.table.numberOfRows != 0, ContinuousClock.now < emptyDeadline {
             hosted.layoutSubtreeIfNeeded()
@@ -1077,7 +1077,7 @@ final class DelimitedTablePresentationTests: XCTestCase {
         grid.paste("must not edit an obsolete row")
         XCTAssertEqual(file.text, "")
         XCTAssertTrue(window.firstResponder === blurredResponder)
-        file.text = "Name,Value\r\nRow,blur\n"
+        file.replaceFixtureText("Name,Value\r\nRow,blur\n")
         let afterEmpty = try await gridShowing("blur")
         XCTAssertTrue(afterEmpty === grid)
         XCTAssertFalse(file.isDirty)

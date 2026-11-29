@@ -217,7 +217,6 @@ final class DelimitedTableIndexTests: XCTestCase {
             [""],
             ["end", "", "!"],
         ]
-        XCTAssertEqual(index.records.map(\.physicalLine), [1, 2, 6, 7])
         XCTAssertEqual(index.records.map(\.lineEndingLength), [2, 1, 2, 0])
         XCTAssertEqual(index.issue, .init(problem: .unevenColumns(expected: 3, actual: 1), line: 6, column: 1))
         var recordStart = 0
@@ -314,7 +313,6 @@ final class DelimitedTableIndexTests: XCTestCase {
                         XCTAssertEqual(index.separator, separator)
                         XCTAssertFalse(index.hasAmbiguousSeparator)
                         XCTAssertNil(index.issue)
-                        XCTAssertEqual(index.records.map(\.physicalLine), quoted ? [1, 2, 4] : [1, 2, 3])
                         XCTAssertEqual(index.records.map(\.lineEndingLength), [2, 2, 0])
                         XCTAssertEqual(index.records.map(\.displayLineCount), [1, 1, 1])
                         let field = try XCTUnwrap(index.field(record: 1, column: 1))

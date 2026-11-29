@@ -48,7 +48,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
                 }
                 return colors.count >= 2
             }
-            XCTAssertEqual(mounted.editor.text, example.source,
+            XCTAssertEqual(mounted.editor.string, example.source,
                            "Native syntax rendering must never modify original text: \(example.path)")
         }
     }
@@ -101,7 +101,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
                 ready.fulfill()
             }
             await fulfillment(of: [ready], timeout: 5)
-            XCTAssertEqual(Data((mounted.editor.text ?? "").utf8), Data((prefix + fragment + suffix).utf8))
+            XCTAssertEqual(Data(mounted.editor.string.utf8), Data((prefix + fragment + suffix).utf8))
         }
     }
 
@@ -123,7 +123,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
         mounted.editor.breakUndoCoalescing()
         mounted.editor.undoManager?.undo()
         try await wait { self.color(mounted.editor, at: first) == comment }
-        XCTAssertEqual(Data((mounted.editor.text ?? "").utf8), Data(source.utf8))
+        XCTAssertEqual(Data(mounted.editor.string.utf8), Data(source.utf8))
         let language = (source as NSString).range(of: "swift")
         mounted.editor.insertText("xxxxx", replacementRange: language)
         let plain = SyntaxHighlightCoordinator.themeColor(for: "text.literal", theme: SyntaxHighlighting.theme)
@@ -136,7 +136,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
         try await wait { self.color(mounted.editor, at: first) == comment }
         let blockEnd = NSMaxRange((source as NSString).range(of: "```\n\n"))
         mounted.editor.insertText("// note\n\n", replacementRange: NSRange(location: 0, length: blockEnd))
-        let remaining = try XCTUnwrap(mounted.editor.text)
+        let remaining = mounted.editor.string
         let next = (remaining as NSString).range(of: "// next").location
         try await wait {
             self.color(mounted.editor, at: 0) == nil && self.color(mounted.editor, at: next) == comment
@@ -144,11 +144,11 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
         mounted.editor.breakUndoCoalescing()
         mounted.editor.undoManager?.undo()
         try await wait { self.color(mounted.editor, at: first) == comment }
-        XCTAssertEqual(Data((mounted.editor.text ?? "").utf8), Data(source.utf8))
-        mounted.editor.insertText("", replacementRange: NSRange(location: 0, length: (mounted.editor.text ?? "").utf16.count))
+        XCTAssertEqual(Data(mounted.editor.string.utf8), Data(source.utf8))
+        mounted.editor.insertText("", replacementRange: NSRange(location: 0, length: mounted.editor.string.utf16.count))
         let tree = try await mounted.coordinator.tsClient.currentTree()
         XCTAssertEqual(tree.rootNode?.range.length, 0)
-        XCTAssertEqual(mounted.editor.text, "")
+        XCTAssertEqual(mounted.editor.string, "")
     }
 
     func testRetiringEmbeddedEditorReleasesPendingHighlightRequests() async throws {
@@ -283,7 +283,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
         mounted.editor.insertText("", replacementRange: NSRange(location: prefix.utf16.count, length: 5))
         let inserted = String(repeating: "a", count: 8192)
         mounted.editor.insertText(inserted, replacementRange: NSRange(location: 100, length: 0))
-        let text = try XCTUnwrap(mounted.editor.text)
+        let text = mounted.editor.string
         let currentName = (text as NSString).range(of: "target").location
         let tree = try await mounted.coordinator.tsClient.currentTree()
         let plugin = try XCTUnwrap(SyntaxHighlighting.configuration(for: "fixture.swift"))
@@ -331,7 +331,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
                         mounted.editor.insertText(insertion, replacementRange: NSRange(location: 0, length: 0))
                     }
                     let text = insertion + source
-                    let actualText = try XCTUnwrap(mounted.editor.text)
+                    let actualText = mounted.editor.string
                     XCTAssertEqual(Data(actualText.utf8), Data(text.utf8))
                     for snapshot in [text, actualText] {
                         let expectedBytes = try XCTUnwrap(snapshot.data(using: .utf16LittleEndian))
@@ -416,7 +416,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
                         costs.append((CFAbsoluteTimeGetCurrent() - started) * 1_000)
                         editor.insertText("", replacementRange: NSRange(location: offset, length: 1))
                     }
-                    XCTAssertEqual(editor.text, source, "\(rows) rows \(wraps) \(label)")
+                    XCTAssertEqual(editor.string, source, "\(rows) rows \(wraps) \(label)")
                     XCTAssertEqual(file.text, source, "Real FileTab must match the native buffer")
                     costs.sort()
                     print("AUDIT_P1_HIGHLIGHT_INPUT rows=\(rows) wraps=\(wraps) position=\(label) median=\(costs[15]) p95=\(costs[28]) worst=\(costs[29])")
@@ -442,7 +442,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
         let storage = ReadInterceptingContentStorage()
         storage.textStorage = NSTextStorage()
         let editor = NativeCodeTextView(contentStorage: storage)
-        editor.text = source
+        editor.string = source
         editor.installSyntaxHighlighting(plugin)
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
         editor.frame = scroll.bounds
@@ -486,7 +486,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
         defer { mounted.window.close() }
         try await wait { self.hasRenderingColor(mounted.editor) }
         let provider = try XCTUnwrap(mounted.coordinator.highlighter).tokenProvider
-        let length = (mounted.editor.text ?? "").utf16.count
+        let length = mounted.editor.string.utf16.count
         var edited = false
         mounted.storage.onNextRead = {
             mounted.editor.insertText("// fresh\n", replacementRange: NSRange(location: 0, length: 0))
@@ -497,12 +497,12 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
         try await wait { edited }
         XCTAssertEqual(deliveries, 0, "The actual provider must discard its old success, not paint old offsets")
         let tree = try await mounted.coordinator.tsClient.currentTree()
-        XCTAssertEqual(tree.rootNode?.range.length, (mounted.editor.text ?? "").utf16.count)
+        XCTAssertEqual(tree.rootNode?.range.length, mounted.editor.string.utf16.count)
         try await wait {
             self.color(mounted.editor, at: 0)
                 == SyntaxHighlightCoordinator.themeColor(for: "comment", theme: SyntaxHighlighting.theme)
         }
-        XCTAssertTrue((mounted.editor.text ?? "").hasPrefix("// fresh\n"))
+        XCTAssertTrue(mounted.editor.string.hasPrefix("// fresh\n"))
     }
 
     func testCompositionFinalReplacementKeepsParserAndCurrentColors() async throws {
@@ -517,7 +517,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
                                      replacementRange: NSRange(location: NSNotFound, length: 0))
         mounted.editor.insertText("新值", replacementRange: mounted.editor.markedRange())
         let expected = source.replacingOccurrences(of: "value", with: "新值")
-        XCTAssertEqual(Data((mounted.editor.text ?? "").utf8), Data(expected.utf8))
+        XCTAssertEqual(Data(mounted.editor.string.utf8), Data(expected.utf8))
         let actual = try await mounted.coordinator.tsClient.currentTree()
         let plugin = try XCTUnwrap(SyntaxHighlighting.configuration(for: "fixture.swift"))
         let parser = Parser()
@@ -538,7 +538,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
         defer { mounted.window.close() }
         try await wait { self.hasRenderingColor(mounted.editor) }
         let provider = try XCTUnwrap(mounted.coordinator.highlighter).tokenProvider
-        let length = (mounted.editor.text ?? "").utf16.count
+        let length = mounted.editor.string.utf16.count
         let stale = expectation(description: "Old failure must not clear a newer pending request")
         stale.isInverted = true
         provider(NSRange(location: 0, length: length)) { _ in stale.fulfill() }
@@ -577,7 +577,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
         }
         await fulfillment(of: [current], timeout: 5)
         try await wait { self.color(mounted.editor, at: marker) == expected }
-        XCTAssertEqual(Data((mounted.editor.text ?? "").utf8), Data(source.utf8))
+        XCTAssertEqual(Data(mounted.editor.string.utf8), Data(source.utf8))
     }
 
     func testInjectionReadCannotDeliverOldBaseAndCurrentViewportRecolors() async throws {
@@ -604,11 +604,11 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
         mounted.editor.undoManager?.undo()
         _ = try await mounted.coordinator.tsClient.currentTree()
         try await wait { self.color(mounted.editor, at: commentOffset) == expected }
-        XCTAssertEqual(mounted.editor.text, source)
+        XCTAssertEqual(mounted.editor.string, source)
         mounted.editor.undoManager?.redo()
         _ = try await mounted.coordinator.tsClient.currentTree()
         try await wait { self.color(mounted.editor, at: commentOffset + insertion.utf16.count) == expected }
-        XCTAssertEqual(mounted.editor.text, insertion + source)
+        XCTAssertEqual(mounted.editor.string, insertion + source)
     }
 
     private func wait(_ condition: () -> Bool) async throws {
@@ -623,7 +623,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
         let plugin = try XCTUnwrap(SyntaxHighlighting.configuration(for: "fixture.swift"))
         let editor = NativeCodeTextView()
         editor.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
-        editor.text = "// 中文 👋\r\nlet value = 42\n"
+        editor.string = "// 中文 👋\r\nlet value = 42\n"
         editor.installSyntaxHighlighting(plugin)
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
         editor.frame = scroll.bounds
@@ -637,7 +637,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
         let parser = Parser()
         try parser.setLanguage(plugin.language.parser)
         func checkTree() async throws {
-            let source = editor.text ?? ""
+            let source = editor.string
             let actual = try await coordinator.tsClient.currentTree()
             let expected = try XCTUnwrap(parser.parse(source)?.rootNode)
             XCTAssertEqual(actual.rootNode?.sExpressionString, expected.sExpressionString)
@@ -647,17 +647,17 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
         try await checkTree()
         editor.insertText("// prepended\n", replacementRange: NSRange(location: 0, length: 0))
         try await checkTree()
-        let length = (editor.text ?? "").utf16.count
+        let length = editor.string.utf16.count
         editor.insertText("", replacementRange: NSRange(location: length - 8, length: 8))
         try await checkTree()
-        editor.insertText("", replacementRange: NSRange(location: 0, length: (editor.text ?? "").utf16.count))
+        editor.insertText("", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
         try await checkTree()
         for iteration in 0..<8 {
             editor.insertText("// \(iteration) " + String(repeating: "a", count: 2048) + "\r\n",
                               replacementRange: NSRange(location: 0, length: 0))
         }
         let final = "// final 中文 👋\nlet value = 42\n"
-        editor.insertText(final, replacementRange: NSRange(location: 0, length: (editor.text ?? "").utf16.count))
+        editor.insertText(final, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
         try await checkTree()
         let keyword = (final as NSString).range(of: "let").location
         func color(at offset: Int) -> NSColor? {
@@ -679,7 +679,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
             return color(at: 0) == SyntaxHighlightCoordinator.themeColor(for: "comment", theme: plugin.theme)
                 && color(at: keyword) == SyntaxHighlightCoordinator.themeColor(for: "keyword", theme: plugin.theme)
         }
-        XCTAssertEqual(editor.text, final)
+        XCTAssertEqual(editor.string, final)
     }
 
     func testPluginColorsPreserveTextFontCleanStateAndUndo() async throws {
@@ -719,7 +719,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
         }
         XCTAssertEqual(commentColor, SyntaxHighlightCoordinator.themeColor(for: "comment", theme: SyntaxHighlighting.theme))
         XCTAssertEqual(editor.font, font)
-        XCTAssertEqual(editor.text, source)
+        XCTAssertEqual(editor.string, source)
         XCTAssertEqual(file.text, source)
         XCTAssertFalse(file.isDirty)
         XCTAssertFalse(editor.undoManager?.canUndo ?? false)
@@ -731,7 +731,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
         document.enumerateAttribute(.font, in: NSRange(location: 0, length: document.length)) { value, _, _ in
             XCTAssertEqual(value as? NSFont, changedFont)
         }
-        XCTAssertEqual(editor.text, source)
+        XCTAssertEqual(editor.string, source)
         XCTAssertFalse(file.isDirty)
         XCTAssertFalse(editor.undoManager?.canUndo ?? false)
     }
@@ -759,7 +759,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
             host.layoutSubtreeIfNeeded()
             let editor = try XCTUnwrap((file.editorView as? NSScrollView)?.documentView as? NativeCodeTextView)
             let selection = (source as NSString).range(of: "after")
-            editor.textSelection = selection
+            editor.setSelectedRange(selection)
             editor.setMarkedText("中文", selectedRange: NSRange(location: 2, length: 0), replacementRange: .notFound)
             if finishWithInsert {
                 editor.insertText("完成", replacementRange: .notFound)
@@ -782,8 +782,8 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
     }
 
     func testRepeatedGrammarSwitchReleasesPriorCoordinators() async throws {
-        let editor = NativeCodeTextView()
-        editor.text = "# Heading\n```swift\nlet value = 42\n```\n"
+        let editor = FocusReportingTextView()
+        editor.string = "# Heading\n```swift\nlet value = 42\n```\n"
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 400),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -807,7 +807,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
                 XCTAssertNotNil(editor.syntaxCoordinator)
             }
         }
-        XCTAssertEqual(editor.text, "# Heading\n```swift\nlet value = 42\n```\n")
+        XCTAssertEqual(editor.string, "# Heading\n```swift\nlet value = 42\n```\n")
     }
 
     func testUnmountedSourceEditorReleasesParserAndRestoresCurrentSyntaxWithoutReplacingDocument() async throws {
@@ -861,7 +861,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
             return file.editorView === scroll && editor.syntaxCoordinator != nil
         }
         XCTAssertTrue(scroll.documentView === editor)
-        XCTAssertEqual(editor.text, source)
+        XCTAssertEqual(editor.string, source)
         try await wait { self.color(editor, at: keyword) == keywordColor }
 
         // A hidden ancestor (e.g. a retained Diff pane) is also offscreen.
@@ -960,7 +960,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
         XCTAssertTrue((file.editorView as? NSScrollView)?.documentView === editor)
         XCTAssertTrue(editor.undoManager === undo)
         undo.undo()
-        XCTAssertEqual(Data((editor.text ?? "").utf8), Data(source.utf8))
+        XCTAssertEqual(Data(editor.string.utf8), Data(source.utf8))
         XCTAssertFalse(file.isDirty)
     }
 
@@ -986,7 +986,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
             let replacement = replacements[next(replacements.count)]
             mounted.editor.insertText(replacement, replacementRange: range)
             source = (source as NSString).replacingCharacters(in: range, with: replacement)
-            XCTAssertEqual(Data((mounted.editor.text ?? "").utf8), Data(source.utf8), "edit \(edit)")
+            XCTAssertEqual(Data(mounted.editor.string.utf8), Data(source.utf8), "edit \(edit)")
             if edit % 16 == 0 || edit == 159 {
                 let actual = try await mounted.coordinator.tsClient.currentTree()
                 let fresh = try XCTUnwrap(parser.parse(source)?.rootNode)
@@ -1011,19 +1011,19 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
             NSValue(range: old.range(of: "second"))
         ]
         mounted.editor.insertText("标志", replacementRange: .notFound)
-        XCTAssertEqual(Data((mounted.editor.text ?? "").utf8), Data(edited.utf8))
+        XCTAssertEqual(Data(mounted.editor.string.utf8), Data(edited.utf8))
         let changed = try await mounted.coordinator.tsClient.currentTree()
         let freshlyParsed = try XCTUnwrap(parser.parse(edited)?.rootNode)
         XCTAssertEqual(changed.rootNode?.sExpressionString, freshlyParsed.sExpressionString)
         XCTAssertEqual(changed.rootNode?.range, freshlyParsed.range)
         XCTAssertEqual(changed.rootNode?.pointRange, freshlyParsed.pointRange)
         mounted.editor.undoManager?.undo()
-        XCTAssertEqual(Data((mounted.editor.text ?? "").utf8), Data(original.utf8))
+        XCTAssertEqual(Data(mounted.editor.string.utf8), Data(original.utf8))
         let restored = try await mounted.coordinator.tsClient.currentTree()
         let freshOriginal = try XCTUnwrap(parser.parse(original)?.rootNode)
         XCTAssertEqual(restored.rootNode?.sExpressionString, freshOriginal.sExpressionString)
         mounted.editor.undoManager?.redo()
-        XCTAssertEqual(Data((mounted.editor.text ?? "").utf8), Data(edited.utf8))
+        XCTAssertEqual(Data(mounted.editor.string.utf8), Data(edited.utf8))
         let redone = try await mounted.coordinator.tsClient.currentTree()
         XCTAssertEqual(redone.rootNode?.sExpressionString, freshlyParsed.sExpressionString)
     }
@@ -1031,7 +1031,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
     func testProductionTransformerMatchesUTF16ParserPoints() async throws {
         for source in ["", "let value = 1", "// 中文 👋\r\nlet value = 1\n", "// a\rb\u{2028}c\u{2029}d\n", "\n"] {
             let view = NativeCodeTextView()
-            view.text = source
+            view.string = source
             let plugin = try XCTUnwrap(SyntaxHighlighting.configuration(for: "fixture.swift"))
             let coordinator = SyntaxHighlightCoordinator(
                 textView: view, theme: plugin.theme, language: plugin.language,

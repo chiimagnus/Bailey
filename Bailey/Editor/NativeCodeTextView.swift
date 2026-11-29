@@ -33,27 +33,6 @@ class NativeCodeTextView: NSTextView {
     private let documentUndoManager: UndoManager
 
     override var undoManager: UndoManager? { documentUndoManager }
-    var text: String? {
-        get { string }
-        set {
-            if isTruncatingLongLines == true { isTruncatingLongLines = nil }
-            string = newValue ?? ""
-        }
-    }
-
-    var attributedText: NSAttributedString {
-        get { textStorage ?? NSAttributedString(string: string) }
-        set {
-            if isTruncatingLongLines == true { isTruncatingLongLines = nil }
-            textStorage?.setAttributedString(newValue)
-        }
-    }
-
-    var textSelection: NSRange {
-        get { selectedRange() }
-        set { setSelectedRange(newValue) }
-    }
-
     var nativeContentManager: NSTextContentStorage { textContentStorage! }
     var nativeLayoutManager: NSTextLayoutManager { textLayoutManager! }
 
@@ -95,8 +74,9 @@ class NativeCodeTextView: NSTextView {
     }
 
     private var unwrappedAccessibilityLines: NativeTextLineIndex? {
-        guard !isWrappingLines, isTruncatingLongLines != nil, !hasFormFeed,
-              (type(of: nativeContentManager) == NSTextContentStorage.self || type(of: nativeContentManager) == SourceContentStorage.self),
+        guard !isWrappingLines, !hasFormFeed,
+              (type(of: nativeContentManager) == NSTextContentStorage.self
+               || type(of: nativeContentManager) == SourceContentStorage.self),
               let lineIndex, lineIndex.length == textStorage?.length else {
             return nil
         }
@@ -286,10 +266,9 @@ class NativeCodeTextView: NSTextView {
     private var isWrappingLines = false
     private(set) var wrapsAtViewport = false
     var longLineDisplayWidth: LongLineDisplayWidth = .standard
-    // nil means a replaced document still needs its paragraph styles reconciled.
-    private var isTruncatingLongLines: Bool? = false
+    private var isTruncatingLongLines = false
     var wrapsLines: Bool { isWrappingLines }
-    var truncatesLongLines: Bool { isTruncatingLongLines == true }
+    var truncatesLongLines: Bool { isTruncatingLongLines }
 
     /// Called for actual character mutations, including Undo/Redo, which do
     /// not necessarily emit NSTextViewDelegate.textDidChange.
@@ -1097,22 +1076,8 @@ class NativeCodeTextView: NSTextView {
         guard isTruncatingLongLines != truncate else { return }
         isTruncatingLongLines = truncate
         let breakMode: NSLineBreakMode = truncate ? .byTruncatingTail : .byWordWrapping
-        if let storage = textStorage, storage.length > 0 {
-            var replacements: [(NSRange, NSParagraphStyle)] = []
-            storage.enumerateAttribute(
-                .paragraphStyle, in: NSRange(location: 0, length: storage.length)
-            ) { value, range, _ in
-                let original = (value as? NSParagraphStyle) ?? defaultParagraphStyle ?? .default
-                guard (value as? NSParagraphStyle)?.lineBreakMode != breakMode else { return }
-                let style = original.mutableCopy() as! NSMutableParagraphStyle
-                style.lineBreakMode = breakMode
-                replacements.append((range, style))
-            }
-            storage.beginEditing()
-            for (range, style) in replacements {
-                storage.addAttribute(.paragraphStyle, value: style, range: range)
-            }
-            storage.endEditing()
+        if let storage = textStorage {
+            applyLineBreakMode(breakMode, to: storage, in: NSRange(location: 0, length: storage.length))
         }
         let defaultStyle = (defaultParagraphStyle ?? .default).mutableCopy() as! NSMutableParagraphStyle
         defaultStyle.lineBreakMode = breakMode
@@ -1126,12 +1091,31 @@ class NativeCodeTextView: NSTextView {
         textContainer?.lineBreakMode = breakMode
     }
 
+    private func applyLineBreakMode(_ mode: NSLineBreakMode, to storage: NSTextStorage, in range: NSRange) {
+        guard range.length > 0 else { return }
+        var replacements: [(NSRange, NSParagraphStyle)] = []
+        storage.enumerateAttribute(.paragraphStyle, in: range) { value, range, _ in
+            guard (value as? NSParagraphStyle)?.lineBreakMode != mode else { return }
+            let original = (value as? NSParagraphStyle) ?? defaultParagraphStyle ?? .default
+            let style = original.mutableCopy() as! NSMutableParagraphStyle
+            style.lineBreakMode = mode
+            replacements.append((range, style))
+        }
+        guard !replacements.isEmpty else { return }
+        storage.beginEditing()
+        for (range, style) in replacements {
+            storage.addAttribute(.paragraphStyle, value: style, range: range)
+        }
+        storage.endEditing()
+    }
+
     private func processStorageEdit(_ storage: NSTextStorage) {
         guard storage.editedMask.contains(.editedCharacters) else { return }
         let pending = pendingCharacterReplacement
         pendingCharacterReplacement = nil
         if syntaxSuspended, syntaxConfiguration != nil { syntaxNeedsRepaint = true }
         let edited = storage.editedRange
+        let attributesChanged = storage.editedMask.contains(.editedAttributes)
         let priorLength = edited.length - storage.changeInLength
         guard edited.location != NSNotFound, edited.location >= 0,
               priorLength >= 0, NSMaxRange(edited) <= storage.length else {
@@ -1211,6 +1195,11 @@ class NativeCodeTextView: NSTextView {
         onCharacterEdit?(previousRange, replacement, precise)
         findOwner?.documentChanged(in: self, previousRange: precise?.range ?? previousRange,
                                    insertedLength: precise?.inserted.utf16.count ?? edited.length)
+        // Native attributed replacements can replace paragraph styles without
+        // changing the current width mode. Repair only the edited range.
+        if attributesChanged, isTruncatingLongLines {
+            applyLineBreakMode(.byTruncatingTail, to: storage, in: edited)
+        }
     }
 
     /// Subclasses receive actual Undo/Redo and IME edits plus native paragraph

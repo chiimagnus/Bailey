@@ -126,7 +126,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         )
         let dirty = expectation(description: "The real tab chrome observes the file's dirty state")
         withObservationTracking({ _ = chrome.body }) { dirty.fulfill() }
-        file.text = "unsaved\n"
+        file.replaceFixtureText("unsaved\n")
         file.refreshDirtyState()
         await fulfillment(of: [dirty], timeout: 1)
         XCTAssertTrue(file.isDirty)
@@ -853,7 +853,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
             return self.find(FocusReportingTextView.self, in: host) != nil
         }
         let editor = try XCTUnwrap(find(FocusReportingTextView.self, in: host))
-        XCTAssertEqual(editor.text, "let identity = \"worktree A\"\n")
+        XCTAssertEqual(editor.string, "let identity = \"worktree A\"\n")
         manager.openDiff(repoRoot: root.path, path: fileURL.lastPathComponent,
                          staged: false, untracked: false, origPath: nil)
         host.rootView = panel(for: try XCTUnwrap(project.selectedTab))
@@ -876,7 +876,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
             host.layoutSubtreeIfNeeded()
             return self.find(FocusReportingTextView.self, in: host) === editor
         }
-        XCTAssertEqual(editor.text, "let identity = \"worktree A\"\n")
+        XCTAssertEqual(editor.string, "let identity = \"worktree A\"\n")
         XCTAssertNil(find(DiffNativeSurface.self, in: host))
 
         manager.openDiff(repoRoot: root.path, path: fileURL.lastPathComponent,
@@ -921,15 +921,15 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         host.rootView = panel(for: try XCTUnwrap(project.selectedTab))
         try await wait {
             host.layoutSubtreeIfNeeded()
-            return self.find(FocusReportingTextView.self, in: host)?.text == "let second = \"B\"\n"
+            return self.find(FocusReportingTextView.self, in: host)?.string == "let second = \"B\"\n"
         }
         let b = try XCTUnwrap(find(FocusReportingTextView.self, in: host))
         XCTAssertFalse(a === b)
         manager.openFile(aURL.path)
         host.rootView = panel(for: try XCTUnwrap(project.selectedTab))
         try await wait { host.layoutSubtreeIfNeeded(); return self.find(FocusReportingTextView.self, in: host) === a }
-        XCTAssertEqual(a.text, "let identity = \"original A\"\n")
-        XCTAssertEqual(b.text, "let second = \"B\"\n")
+        XCTAssertEqual(a.string, "let identity = \"original A\"\n")
+        XCTAssertEqual(b.string, "let second = \"B\"\n")
         XCTAssertNil(find(WKWebView.self, in: host))
     }
 }

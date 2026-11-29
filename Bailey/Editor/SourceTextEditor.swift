@@ -34,10 +34,8 @@ struct EditorPalette: Equatable {
 }
 
 /// Native NSTextView wrapped for SwiftUI: plain-text editing with line numbers.
-/// Find is a pane-local overlay. Text edits are written
-/// straight back to `FileTab.text`; scroll/cursor state is written back to
-/// `FileTab.editorState` as it changes and restored when the view is
-/// restored on relaunch. The tab retains the native editor across remounts.
+/// Edits mutate the tab-owned native storage. Find is a pane-local overlay;
+/// the tab retains scroll/cursor state and the native editor across remounts.
 struct SourceTextEditor: NSViewRepresentable {
     let file: FileTab
     let font: NSFont
@@ -143,12 +141,12 @@ struct SourceTextEditor: NSViewRepresentable {
             let limit = textView.textStorage?.length ?? 0
             let start = min(max(0, location), limit)
             let length = min(max(0, state.selectionLength ?? 0), limit - start)
-            textView.textSelection = NSRange(location: start, length: length)
+            textView.setSelectedRange(NSRange(location: start, length: length))
         } else if state.scrollY != nil {
             // A newly loaded NSTextView can leave its insertion point at EOF.
             // With a restored scroll but no saved caret, that would make AppKit
             // scroll to EOF again while attaching the view.
-            textView.textSelection = NSRange(location: 0, length: 0)
+            textView.setSelectedRange(NSRange(location: 0, length: 0))
         }
 
         // Restore the saved scroll offset during the first layout pass — while
@@ -443,7 +441,7 @@ struct SourceTextEditor: NSViewRepresentable {
                   let editor = scrollView.documentView as? NativeCodeTextView,
                   editor.textStorage === file.nativeTextStorage,
                   offset >= 0, offset <= file.nativeTextStorage.length else { return false }
-            editor.textSelection = NSRange(location: offset, length: 0)
+            editor.setSelectedRange(NSRange(location: offset, length: 0))
             editor.scrollRangeToVisible(NSRange(location: offset, length: 0))
             if window.isKeyWindow, NSApp.isActive { window.makeFirstResponder(editor) }
             return true
@@ -577,7 +575,7 @@ struct SourceTextEditor: NSViewRepresentable {
 
         func textViewDidChangeSelection(_ notification: Notification) {
             guard let textView, let file, file.editorCoordinator === self else { return }
-            let selection = textView.textSelection
+            let selection = textView.selectedRange()
             textView.needsDisplay = true
             textView.gutterView?.needsDisplay = true
             file.editorState.selectionLocation = selection.location

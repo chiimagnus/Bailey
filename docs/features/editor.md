@@ -39,7 +39,8 @@ Windows Abaqus 的 `mbcs` 按**远端 Windows 系统 ANSI 代码页**读取，�
 ## 原生正文与重载
 
 `FileTab` 持有唯一可写的 `NSTextStorage`／`NSTextContentStorage`；原生视图只挂接此正文，
-不保留第二份 Swift 文本缓冲。TextKit 2 的编辑通知可能扩大到整段落，
+不保留第二份 Swift 文本缓冲。`FileTab.text` 仅供读取；编辑与测试直接使用原生文本和选区 API。
+TextKit 2 的编辑通知可能扩大到整段落，
 普通输入和 IME Undo 均以编辑前实际替换范围、长度与写后字符校验增量，不能逐键全篇扫描。
 标签切换器的文件缩略预览仅截取最多 7,000 个 UTF-16 单元。
 文件身份、按需读取、刷新合并及重连由[文件查看路由](file-viewer.md#按需读取与重载)统一维护。

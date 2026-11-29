@@ -506,13 +506,13 @@ final class RemoteCommandsTests: XCTestCase {
         let file = FileTab(path: path.path, backend: backend, workspaceIdentity: nil)
         try await file.waitForText()
         file.autoSaveSuspendedForClose = true
-        file.text = "new complete version 中文"
+        file.replaceFixtureText("new complete version 中文")
         await runner.loseNextWriteAcknowledgement()
         await file.save()
         XCTAssertEqual(try Data(contentsOf: path), Data("new complete version 中文".utf8))
         XCTAssertFalse(file.isDirty, "Read-back of the exact published bytes confirms success")
         XCTAssertNil(file.saveError)
-        file.text = "subsequent write"
+        file.replaceFixtureText("subsequent write")
         await file.save()
         XCTAssertFalse(file.isDirty)
         XCTAssertEqual(try Data(contentsOf: path), Data("subsequent write".utf8))

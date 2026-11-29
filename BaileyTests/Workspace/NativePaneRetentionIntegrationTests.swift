@@ -634,14 +634,14 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         undoManager.redo()
         try await settle { file.text.hasPrefix("edited ") }
         XCTAssertTrue(file.isDirty)
-        editor.textSelection = NSRange(location: 3, length: 2)
+        editor.setSelectedRange(NSRange(location: 3, length: 2))
         try await settle { file.editorState.selectionLocation == 3 }
         editorView?.removeFromSuperview()
         editorView = editorHost()
         try await settle { file.editorView != nil }
         let restored = try XCTUnwrap((file.editorView as? NSScrollView)?.documentView as? FocusReportingTextView)
-        XCTAssertEqual(restored.text, file.text)
-        XCTAssertEqual(restored.textSelection, NSRange(location: 3, length: 2))
+        XCTAssertEqual(restored.string, file.text)
+        XCTAssertEqual(restored.selectedRange(), NSRange(location: 3, length: 2))
         XCTAssertTrue(file.isDirty)
         XCTAssertTrue(restored === editor)
         let restoredUndo = try XCTUnwrap(restored.undoManager)
@@ -1721,7 +1721,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         // Keep the obsolete view alive on purpose: AppKit may cache it even
         // though the owning FileTab has retired its document.
         let cachedRetiredEditor = try XCTUnwrap(editor)
-        XCTAssertEqual(editor?.text, oldText)
+        XCTAssertEqual(editor?.string, oldText)
         let initialRevision = file.reloadRevision
         // A successful refresh of byte-identical content must not retire the
         // document, reset Undo or replace the tab's native view.
@@ -1760,7 +1760,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         var freshEditor: FocusReportingTextView? = try XCTUnwrap(
             freshScroll.documentView as? FocusReportingTextView)
         let cachedReplacementEditor = try XCTUnwrap(freshEditor)
-        XCTAssertEqual(freshEditor?.text, newText)
+        XCTAssertEqual(freshEditor?.string, newText)
         XCTAssertFalse(freshEditor?.undoManager?.canUndo ?? true)
         XCTAssertFalse(file.isDirty)
         XCTAssertEqual(try String(contentsOf: path, encoding: .utf8), newText)
@@ -1946,7 +1946,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         XCTAssertTrue(file?.editorView === retiredScroll)
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(retiredScroll?.contentView.bounds.origin, before)
-        XCTAssertEqual(retiredEditor?.text, contents)
+        XCTAssertEqual(retiredEditor?.string, contents)
 
         // An old, now-clean document can still have redo transactions.
         // Replacing its bytes must retire that Undo history, not just its callbacks.
@@ -1972,7 +1972,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         try await settle { file?.editorView != nil }
         weak var currentEditor = (file?.editorView as? NSScrollView)?.documentView
         XCTAssertFalse(currentEditor === retiredEditor)
-        XCTAssertEqual((currentEditor as? FocusReportingTextView)?.text, "changed on disk\n")
+        XCTAssertEqual((currentEditor as? FocusReportingTextView)?.string, "changed on disk\n")
         XCTAssertFalse((currentEditor as? FocusReportingTextView)?.undoManager?.canUndo ?? true)
         // A retired document must be unusable immediately (checked above),
         // but AppKit may keep its views alive until the window is torn down.
@@ -2058,7 +2058,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         let screenPoint = window.convertPoint(toScreen: editor.convert(point, to: nil))
         let offset = editor.characterIndex(for: screenPoint)
         XCTAssertNotEqual(offset, NSNotFound)
-        editor.textSelection = NSRange(location: offset, length: 0)
+        editor.setSelectedRange(NSRange(location: offset, length: 0))
         scroll.contentView.setBoundsOrigin(NSPoint(x: 0, y: 900))
         scroll.reflectScrolledClipView(scroll.contentView)
         let scrollBefore = scroll.contentView.bounds.origin

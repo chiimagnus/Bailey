@@ -100,15 +100,7 @@ final class FileTab: nonisolated Identifiable {
     @ObservationIgnored private var nativeEditObserver: (any NSObjectProtocol)?
     @ObservationIgnored private var pendingStorageChange = false
     @ObservationIgnored private var pendingStorageChangeCheck = false
-    @ObservationIgnored var text: String {
-        get { nativeTextStorage.string }
-        set {
-            nativeTextStorage.setAttributedString(NSAttributedString(string: newValue))
-            textEditDelta.invalidate()
-            pendingStorageChange = false
-            refreshDirtyState()
-        }
-    }
+    @ObservationIgnored var text: String { nativeTextStorage.string }
     /// The content as last loaded from or saved to disk. `isDirty` is the
     /// difference between this and `text`, so undoing edits back to it (or
     /// retyping the same characters) clears the dirty indicator rather than
@@ -2056,9 +2048,7 @@ final class FileTab: nonisolated Identifiable {
     }
 }
 
-/// Content of a file tab: a native NSTextView editor (line numbers, system find
-/// bar), an image preview, or a placeholder for anything binary or
-/// oversized.
+/// Content of a file tab: native editing, file previews and unavailable-file states.
 struct FileViewerView: View {
     let file: FileTab
     /// Whether this file is visible in the foreground active Dock group.

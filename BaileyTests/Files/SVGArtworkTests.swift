@@ -103,7 +103,7 @@ final class SVGArtworkTests: XCTestCase {
         let redBitmap = try XCTUnwrap(NSBitmapImageRep(data: red))
         XCTAssertGreaterThan(try XCTUnwrap(redBitmap.colorAt(x: 16, y: 16)?.usingColorSpace(.sRGB)).redComponent, 0.9)
 
-        file.text = original.replacingOccurrences(of: "red", with: "blue")
+        file.replaceFixtureText(original.replacingOccurrences(of: "red", with: "blue"))
         file.refreshDirtyState()
         XCTAssertTrue(file.isDirty)
         let staleTarget = root.appending(path: "stale.png")
@@ -165,7 +165,7 @@ final class SVGArtworkTests: XCTestCase {
         XCTAssertNil(file.saveError)
         XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: root.path)),
                        Set(["Artwork.svg", "Artwork.png", "link.png", "missing.png", "folder.png"]))
-        file.text = "<svg>"
+        file.replaceFixtureText("<svg>")
         await file.showSVGPreview(request: file.textPreviewRequestID)
         do {
             try await file.copySVGPNG(request: file.textPreviewRequestID, options: options, to: pasteboard)
@@ -175,7 +175,7 @@ final class SVGArtworkTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: source), initialBytes)
         // An explicit source save still uses the existing TextKit conditional
         // write, and reopening produces the same output from the new bytes.
-        file.text = original.replacingOccurrences(of: "red", with: "blue")
+        file.replaceFixtureText(original.replacingOccurrences(of: "red", with: "blue"))
         await file.save()
         XCTAssertFalse(file.isDirty)
         XCTAssertNil(file.saveError)

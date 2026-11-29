@@ -8,6 +8,16 @@ import UniformTypeIdentifiers
 import XCTest
 @testable import Bailey
 
+// Test setup uses the tab's real native storage and dirty-state reconciliation.
+@MainActor
+extension FileTab {
+    func replaceFixtureText(_ text: String) {
+        nativeTextStorage.setAttributedString(NSAttributedString(string: text))
+        nativeTextChangedWithoutReplacement()
+        refreshDirtyState()
+    }
+}
+
 private actor EditorWorkspaceFixture: WorkspaceBackend {
     enum Rejection: Error { case simulated }
 
@@ -171,7 +181,7 @@ final class FileTabPersistenceTests: XCTestCase {
             XCTAssertFalse(file.isDirty)
 
             let edited = source + "\r\nNew unsaved paragraph.\r\n"
-            file.text = edited
+            file.replaceFixtureText(edited)
             XCTAssertTrue(file.isDirty)
             XCTAssertEqual(try Data(contentsOf: path), originalBytes)
             await file.save()
@@ -313,7 +323,7 @@ final class FileTabPersistenceTests: XCTestCase {
                            workspaceIdentity: nil)
         try await file.waitForText()
         file.autoSaveSuspendedForClose = true
-        file.text = "Bailey draft 中文\n"
+        file.replaceFixtureText("Bailey draft 中文\n")
         try external.write(to: path, options: .atomic)
         try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: path.path)
         await file.save()
@@ -346,8 +356,8 @@ final class FileTabPersistenceTests: XCTestCase {
             try await other.waitForText()
             first.autoSaveSuspendedForClose = true
             other.autoSaveSuspendedForClose = true
-            first.text = draft
-            other.text = draft
+            first.replaceFixtureText(draft)
+            other.replaceFixtureText(draft)
             try disk.write(to: path, options: .atomic)
             await first.save()
             await other.save()
@@ -371,7 +381,7 @@ final class FileTabPersistenceTests: XCTestCase {
             XCTAssertTrue(first.isDirty)
             XCTAssertEqual(first.text, draft)
             let second = try await first.compareSaveConflict()
-            first.text = latest
+            first.replaceFixtureText(latest)
             do {
                 try await first.resolveSaveConflict(second)
                 XCTFail("A changed draft needs another comparison")
@@ -430,13 +440,13 @@ final class FileTabPersistenceTests: XCTestCase {
         file.autoSaveSuspendedForClose = true
         let reviewed = "Name,Value\nItem,new\n"
         let newest = "Name,Value\nItem,end\n"
-        file.text = reviewed
+        file.replaceFixtureText(reviewed)
         await backend.replace(path: path, with: Data("Name,Value\nItem,ext\n".utf8))
         await file.save()
         let review = try await file.compareSaveConflict()
         let publishing = Task { try await file.resolveSaveConflict(review) }
         try await waitForFileTabState { await backend.writingPath == path }
-        file.text = newest
+        file.replaceFixtureText(newest)
         await backend.finishWrite(transportTimedOut: true)
         try await publishing.value
         let published = await backend.data(at: path)
@@ -464,7 +474,7 @@ final class FileTabPersistenceTests: XCTestCase {
         defer { file.retireContent() }
         try await file.waitForText()
         file.autoSaveSuspendedForClose = true
-        file.text = draft
+        file.replaceFixtureText(draft)
         await backend.replace(path: path, with: Data(external.utf8))
         await file.save()
         let review = try await file.compareSaveConflict()
@@ -500,7 +510,7 @@ final class FileTabPersistenceTests: XCTestCase {
         defer { file.retireContent() }
         try await file.waitForText()
         file.autoSaveSuspendedForClose = true
-        file.text = draft
+        file.replaceFixtureText(draft)
         try external.write(to: path, options: .atomic)
         await file.save()
         let review = try await file.compareSaveConflict()
@@ -535,7 +545,7 @@ final class FileTabPersistenceTests: XCTestCase {
         defer { file.retireContent() }
         try await file.waitForText()
         file.autoSaveSuspendedForClose = true
-        file.text = "draft"
+        file.replaceFixtureText("draft")
         let external = Data("external".utf8)
         try external.write(to: path, options: .atomic)
         await file.save()
@@ -737,8 +747,8 @@ final class FileTabPersistenceTests: XCTestCase {
         try await second.waitForText()
         first.autoSaveSuspendedForClose = true
         second.autoSaveSuspendedForClose = true
-        first.text = "first editor revision\r\n"
-        second.text = "second independent draft\r\n"
+        first.replaceFixtureText("first editor revision\r\n")
+        second.replaceFixtureText("second independent draft\r\n")
         await first.save()
         XCTAssertNil(first.saveError)
         XCTAssertFalse(first.isDirty)
@@ -756,11 +766,11 @@ final class FileTabPersistenceTests: XCTestCase {
         let file = FileTab(path: path, backend: backend, workspaceIdentity: nil)
         try await file.waitForText()
         file.autoSaveSuspendedForClose = true
-        file.text = "first 中文"
+        file.replaceFixtureText("first 中文")
         let firstBytes = try XCTUnwrap(TextFileEncoding.utf8BOM.encoded("first 中文"))
         let first = Task { await file.save(as: .utf8BOM) }
         try await waitForFileTabState { await backend.writingPath == path }
-        file.text = "second 中文👋"
+        file.replaceFixtureText("second 中文👋")
         let secondBytes = try XCTUnwrap(TextFileEncoding.utf16LEBOM.encoded("second 中文👋"))
         let second = Task { await file.save(as: .utf16LEBOM) }
         // Ensure the second save has joined the active writer before releasing it.
@@ -793,7 +803,7 @@ final class FileTabPersistenceTests: XCTestCase {
         let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared,
                            workspaceIdentity: nil)
         try await file.waitForText()
-        file.text = "local revision\r\n中文🙂"
+        file.replaceFixtureText("local revision\r\n中文🙂")
         try Data("external".utf8).write(to: path)
         await file.save()
         XCTAssertTrue(file.isDirty)
@@ -842,11 +852,11 @@ final class FileTabPersistenceTests: XCTestCase {
                                workspaceIdentity: nil)
             try await file.waitForText()
             XCTAssertEqual(original.utf16.count, revised.utf16.count)
-            file.text = revised
+            file.replaceFixtureText(revised)
             XCTAssertTrue(file.isDirty, "Equal UTF-16 lengths cannot imply equal source bytes")
-            file.text = original
+            file.replaceFixtureText(original)
             XCTAssertFalse(file.isDirty)
-            file.text = revised
+            file.replaceFixtureText(revised)
             await file.save()
             XCTAssertNil(file.saveError)
             XCTAssertFalse(file.isDirty)
@@ -859,11 +869,11 @@ final class FileTabPersistenceTests: XCTestCase {
         let backend = EditorWorkspaceFixture(path: path, contents: Data("baseline".utf8))
         let file = FileTab(path: path, backend: backend, workspaceIdentity: nil)
         try await file.waitForText()
-        file.text = "café"
+        file.replaceFixtureText("café")
         file.refreshDirtyState()
         let saving = Task { await file.save() }
         try await waitForFileTabState { await backend.writingPath == path }
-        file.text = "cafe\u{301}"
+        file.replaceFixtureText("cafe\u{301}")
         file.refreshDirtyState()
         await backend.finishWrite()
         await saving.value
@@ -920,7 +930,7 @@ final class FileTabPersistenceTests: XCTestCase {
         let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared,
                            workspaceIdentity: nil)
         try await file.waitForText()
-        file.text += "👋"
+        file.replaceFixtureText(file.text + "👋")
         file.refreshDirtyState()
         XCTAssertTrue(file.isDirty)
         await file.save()
@@ -931,7 +941,7 @@ final class FileTabPersistenceTests: XCTestCase {
         XCTAssertTrue(file.text.hasSuffix("👋"))
 
         // A smaller revision must still save through the same version-checked path.
-        file.text = String(repeating: "A", count: (32 << 20) - 4) + "👋"
+        file.replaceFixtureText(String(repeating: "A", count: (32 << 20) - 4) + "👋")
         file.refreshDirtyState()
         await file.save()
         let expected = Data(file.text.utf8)
@@ -1731,7 +1741,7 @@ final class FileTabPersistenceTests: XCTestCase {
         let file = FileTab(path: path, backend: EditorWorkspaceFixture(path: path, contents: Data("original".utf8)),
                            workspaceIdentity: "ssh:" + host)
         try await file.waitForText()
-        file.text = "unsaved"
+        file.replaceFixtureText("unsaved")
         file.refreshDirtyState()
         project.append(PaneTab(content: .file(file)))
         SSHHostWorkspaces.setConnected(false, for: host)
@@ -1807,7 +1817,7 @@ final class FileTabPersistenceTests: XCTestCase {
         file.refreshWhenSelected()
         try await waitForFileTabState { await backend.pendingReadCount == 1 }
         file.refreshWhenSelected()
-        file.text = "user draft"
+        file.replaceFixtureText("user draft")
         file.refreshDirtyState()
         await backend.finishRead(with: Data("late disk snapshot".utf8))
         try await Task.sleep(for: .milliseconds(70))
@@ -1907,7 +1917,7 @@ final class FileTabPersistenceTests: XCTestCase {
         await backend.finishRead()
         try await Task.sleep(for: .milliseconds(60))
         XCTAssertNotNil(file.reloadError)
-        file.text = "stale edit"
+        file.replaceFixtureText("stale edit")
         file.refreshDirtyState()
         let attempted = Task { await file.save() }
         try await Task.sleep(for: .milliseconds(100))
@@ -1919,12 +1929,12 @@ final class FileTabPersistenceTests: XCTestCase {
         XCTAssertNotNil(file.reloadError)
         let unchanged = await backend.data(at: path)
         XCTAssertEqual(unchanged, Data("original".utf8), "Refresh failure must block a stale write")
-        file.text = "original"
+        file.replaceFixtureText("original")
         file.refreshDirtyState()
         file.refreshWhenSelected()
         try await file.waitForText()
         XCTAssertNil(file.reloadError)
-        file.text = "new edit"
+        file.replaceFixtureText("new edit")
         file.refreshDirtyState()
         let saved = Task { await file.save() }
         try await waitForFileTabState { await backend.writingPath == path }
@@ -2085,13 +2095,13 @@ final class FileTabPersistenceTests: XCTestCase {
         let tab = PaneTab(content: .file(file))
         project.append(tab)
         try await waitForFileTabState { if case .text = file.content { return true }; return false }
-        file.text = "first edit"
+        file.replaceFixtureText("first edit")
         file.refreshDirtyState()
         let saving = Task {
             await self.workspaceApplication.saveBeforeGitAction(repository: "/fixture/git", scope: "ssh:fixture", isCurrent: { true })
         }
         try await waitForFileTabState { await backend.writingPath == path }
-        file.text = "new edit while saving"
+        file.replaceFixtureText("new edit while saving")
         file.refreshDirtyState()
         await backend.finishWrite()
         let prepared = await saving.value
@@ -2134,9 +2144,9 @@ final class FileTabPersistenceTests: XCTestCase {
         try await other.waitForText()
         project.append(PaneTab(content: .file(selected)))
         project.append(PaneTab(content: .file(other)))
-        selected.text = "save selected"
+        selected.replaceFixtureText("save selected")
         selected.refreshDirtyState()
-        other.text = "keep unsaved elsewhere"
+        other.replaceFixtureText("keep unsaved elsewhere")
         other.refreshDirtyState()
         let repository = root.path.hasPrefix("/var/") ? "/private" + root.path : root.path
         let prepared = await workspaceApplication.saveBeforeGitAction(repository: repository, scope: "local", isCurrent: { true })
@@ -2164,7 +2174,7 @@ final class FileTabPersistenceTests: XCTestCase {
                             workspaceIdentity: nil)
         try await local.waitForText()
         firstProject.append(PaneTab(content: .file(local)))
-        local.text = "durably saved"
+        local.replaceFixtureText("durably saved")
         local.refreshDirtyState()
         manager.close(firstProject)
         try await waitForFileTabState { !manager.projects.contains(where: { $0 === firstProject }) }
@@ -2183,7 +2193,7 @@ final class FileTabPersistenceTests: XCTestCase {
                              workspaceIdentity: "ssh:fixture")
         try await remote.waitForText()
         failingProject.append(PaneTab(content: .file(remote)))
-        remote.text = "draft not yet persisted"
+        remote.replaceFixtureText("draft not yet persisted")
         remote.refreshDirtyState()
         manager.close(failingProject)
         try await waitForFileTabState { await backend.writingPath == remotePath.path }
@@ -2221,12 +2231,12 @@ final class FileTabPersistenceTests: XCTestCase {
         try await local.waitForText()
         project.append(PaneTab(content: .file(remote)))
         project.append(PaneTab(content: .file(local)))
-        remote.text = "remote saved"
+        remote.replaceFixtureText("remote saved")
         remote.refreshDirtyState()
         project.closeAll()
         try await waitForFileTabState { await backend.writingPath == remotePath }
 
-        local.text = "new draft before close finishes"
+        local.replaceFixtureText("new draft before close finishes")
         local.refreshDirtyState()
         await backend.finishWrite()
         try await waitForFileTabState { project.tabs.isEmpty }
@@ -2261,12 +2271,12 @@ final class FileTabPersistenceTests: XCTestCase {
         try await local.waitForText()
         project.append(PaneTab(content: .file(remote)))
         project.append(PaneTab(content: .file(local)))
-        remote.text = "remote saved"
+        remote.replaceFixtureText("remote saved")
         remote.refreshDirtyState()
         manager.close(project)
         try await waitForFileTabState { await backend.writingPath == remotePath }
 
-        local.text = "new draft while remote save is pending"
+        local.replaceFixtureText("new draft while remote save is pending")
         local.refreshDirtyState()
         XCTAssertTrue(local.isDirty)
         await backend.finishWrite()
@@ -2485,7 +2495,7 @@ final class FileTabPersistenceTests: XCTestCase {
         let first = FileTab(path: firstPath, backend: firstBackend, workspaceIdentity: nil)
         try await first.waitForText()
         project.append(PaneTab(content: .file(first)))
-        first.text = "first saved"
+        first.replaceFixtureText("first saved")
         first.refreshDirtyState()
 
         let secondPath = root.appendingPathComponent("encoding.txt").path
@@ -2535,7 +2545,7 @@ final class FileTabPersistenceTests: XCTestCase {
         let first = FileTab(path: firstPath, backend: firstBackend, workspaceIdentity: nil)
         try await first.waitForText()
         firstProject.append(PaneTab(content: .file(first)))
-        first.text = "new first"
+        first.replaceFixtureText("new first")
         first.refreshDirtyState()
 
         let secondPath = root.appendingPathComponent("conversion.txt").path
@@ -2585,12 +2595,12 @@ final class FileTabPersistenceTests: XCTestCase {
         // become dirty after the close flow has already skipped it.
         project.append(PaneTab(content: .file(local)))
         project.append(PaneTab(content: .file(remote)))
-        remote.text = "remote saved"
+        remote.replaceFixtureText("remote saved")
         remote.refreshDirtyState()
         let closing = Task { await manager.saveBeforeWindowClose() }
         try await waitForFileTabState { await backend.writingPath == remotePath }
 
-        local.text = "new draft while window close is pending"
+        local.replaceFixtureText("new draft while window close is pending")
         local.refreshDirtyState()
         await backend.finishWrite()
         let mayClose = await closing.value
@@ -2636,12 +2646,12 @@ final class FileTabPersistenceTests: XCTestCase {
         let remote = FileTab(path: remotePath, backend: backend, workspaceIdentity: "ssh:fixture")
         try await remote.waitForText()
         secondProject.append(PaneTab(content: .file(remote)))
-        remote.text = "remote saved"
+        remote.replaceFixtureText("remote saved")
         remote.refreshDirtyState()
 
         let terminating = Task { await self.workspaceApplication.saveBeforeTermination() }
         try await waitForFileTabState { await backend.writingPath == remotePath }
-        local.text = "new draft in the already checked window"
+        local.replaceFixtureText("new draft in the already checked window")
         local.refreshDirtyState()
         await backend.finishWrite()
         let mayQuit = await terminating.value
@@ -2691,7 +2701,7 @@ final class FileTabPersistenceTests: XCTestCase {
         XCTAssertTrue(project.focusedTab === sibling)
         let stillReading = await backend.pendingReadCount
         XCTAssertEqual(stillReading, 1, "Close and sibling edit must work before the backend returns")
-        normal.text = "edited while another read is held"
+        normal.replaceFixtureText("edited while another read is held")
         await normal.save()
         XCTAssertEqual(try String(contentsOf: normalURL, encoding: .utf8), normal.text)
         let reopened = FileTab(path: path, backend: backend, workspaceIdentity: "ssh:fixture")
@@ -2718,13 +2728,13 @@ final class FileTabPersistenceTests: XCTestCase {
         let filePane = PaneTab(content: .file(file))
         project.append(filePane)
 
-        file.text = "saved when selecting the browser"
+        file.replaceFixtureText("saved when selecting the browser")
         file.refreshDirtyState()
         project.append(PaneTab(content: .browser(BrowserTab(initialFocus: .none))))
         try await waitForFileTabState { !file.isDirty }
         XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), "saved when selecting the browser")
 
-        file.text = "saved when closing the file"
+        file.replaceFixtureText("saved when closing the file")
         file.refreshDirtyState()
         project.close(filePane)
         try await waitForFileTabState { !project.tabs.contains(where: { $0.id == filePane.id }) }
@@ -3292,14 +3302,14 @@ final class FileTabPersistenceTests: XCTestCase {
         let file = FileTab(path: path, backend: backend, workspaceIdentity: "ssh:fixture")
         try await file.waitForText()
 
-        file.text = "first🙂"
+        file.replaceFixtureText("first🙂")
         file.refreshDirtyState()
         let beforeFocusLoss = await backend.writingPath
         XCTAssertNil(beforeFocusLoss, "Typing must not launch a timed or per-keystroke save")
         file.autoSaveOnFocusLoss()
         try await waitForFileTabState { await backend.writingPath == path }
 
-        file.text = "second🪨"
+        file.replaceFixtureText("second🪨")
         file.refreshDirtyState()
         file.autoSaveOnFocusLoss()
         await backend.finishWrite()
@@ -3314,7 +3324,7 @@ final class FileTabPersistenceTests: XCTestCase {
         let final = await backend.data(at: path)
         XCTAssertEqual(final, Data("second🪨".utf8))
 
-        file.text = "offline edit"
+        file.replaceFixtureText("offline edit")
         file.refreshDirtyState()
         file.autoSaveOnFocusLoss()
         try await waitForFileTabState { await backend.writingPath == path }
@@ -3332,7 +3342,7 @@ final class FileTabPersistenceTests: XCTestCase {
         let backend = EditorWorkspaceFixture(path: oldPath, contents: Data("original".utf8))
         let file = FileTab(path: oldPath, backend: backend, workspaceIdentity: "ssh:test")
         try await file.waitForText()
-        file.text = "before move"; file.refreshDirtyState()
+        file.replaceFixtureText("before move")
         let prior = Task { await file.save() }
         try await waitForFileTabState { await backend.writingPath == oldPath }
 
@@ -3342,7 +3352,7 @@ final class FileTabPersistenceTests: XCTestCase {
         await prior.value
         let accepted = await lock.value
         XCTAssertTrue(accepted)
-        file.text = "editing during move"; file.refreshDirtyState()
+        file.replaceFixtureText("editing during move")
         file.autoSaveOnFocusLoss()
         await Task.yield()
         let writingDuringMove = await backend.writingPath
@@ -3367,7 +3377,7 @@ final class FileTabPersistenceTests: XCTestCase {
         try await file.waitForText()
         let protected = await file.beginFileMutation()
         XCTAssertTrue(protected)
-        file.text = "edit during deletion"; file.refreshDirtyState()
+        file.replaceFixtureText("edit during deletion")
         file.autoSaveOnFocusLoss()
         await Task.yield()
         file.invalidateDeletedFile()
@@ -3387,7 +3397,7 @@ final class FileTabPersistenceTests: XCTestCase {
         let backend = EditorWorkspaceFixture(path: path, contents: Data("baseline".utf8))
         let file = FileTab(path: path, backend: backend, workspaceIdentity: "ssh:test")
         try await file.waitForText()
-        file.text = "unsaved buffer"; file.refreshDirtyState()
+        file.replaceFixtureText("unsaved buffer")
         let mutation = Task { await file.beginFileMutation() }
         try await waitForFileTabState { await backend.writingPath == path }
         await backend.finishWrite(failing: true)
@@ -3412,19 +3422,19 @@ final class FileTabPersistenceTests: XCTestCase {
 
         let dirtyObserved = expectation(description: "Pane sees FileTab dirty via Observation")
         withObservationTracking({ _ = pane.content.isDirty }) { dirtyObserved.fulfill() }
-        file.text = "改稿🪨\r\n"
+        file.replaceFixtureText("改稿🪨\r\n")
         file.refreshDirtyState()
         await fulfillment(of: [dirtyObserved], timeout: 1)
         XCTAssertTrue(pane.content.isDirty)
-        file.text = original
+        file.replaceFixtureText(original)
         file.refreshDirtyState()
         XCTAssertFalse(pane.content.isDirty, "Undo to baseline clears dirty state")
 
-        file.text = "first draft\r\n"
+        file.replaceFixtureText("first draft\r\n")
         file.refreshDirtyState()
         let firstSave = Task { await file.save() }
         try await waitForFileTabState { await backend.writingPath == first }
-        file.text = "second draft🪨\r\n"
+        file.replaceFixtureText("second draft🪨\r\n")
         file.refreshDirtyState()
         await backend.finishWrite()
         await firstSave.value
@@ -3440,7 +3450,7 @@ final class FileTabPersistenceTests: XCTestCase {
         let secondStored = await backend.data(at: first)
         XCTAssertEqual(try XCTUnwrap(secondStored), Data(file.text.utf8))
 
-        file.text = "third draft"; file.refreshDirtyState()
+        file.replaceFixtureText("third draft")
         let outdatedWrite = Task { await file.save() }
         try await waitForFileTabState { await backend.writingPath == first }
         let pathObserved = expectation(description: "FileTab rename updates its path")
@@ -3468,7 +3478,7 @@ final class FileTabPersistenceTests: XCTestCase {
         let renamedStored = await backend.data(at: renamed)
         XCTAssertEqual(try XCTUnwrap(renamedStored), Data("third draft".utf8))
 
-        file.text = "fourth draft"; file.refreshDirtyState()
+        file.replaceFixtureText("fourth draft")
         let rejectedWrite = Task { await file.save() }
         try await waitForFileTabState { await backend.writingPath == renamed }
         await backend.finishWrite(failing: true)
@@ -3479,12 +3489,12 @@ final class FileTabPersistenceTests: XCTestCase {
         let retainedAfterFailure = await backend.data(at: renamed)
         XCTAssertEqual(try XCTUnwrap(retainedAfterFailure), Data("third draft".utf8))
 
-        file.text = "third draft"; file.refreshDirtyState()
+        file.replaceFixtureText("third draft")
         XCTAssertFalse(file.isDirty)
         await backend.pauseOneRead()
         file.reloadFromDiskIfClean()
         try await waitForFileTabState { await backend.readingPath == renamed }
-        file.text = "local edit while old read awaits"; file.refreshDirtyState()
+        file.replaceFixtureText("local edit while old read awaits")
         await backend.finishRead(with: Data("stale remote read".utf8))
         try await Task.sleep(for: .milliseconds(60))
         XCTAssertEqual(file.text, "local edit while old read awaits")
@@ -3596,7 +3606,7 @@ final class FileTabPersistenceTests: XCTestCase {
         XCTAssertFalse(file.isDirty)
 
         let edited = original + "# 新增模型\n"
-        file.text = edited
+        file.replaceFixtureText(edited)
         file.refreshDirtyState()
         let saving = Task { await file.save() }
         try await waitForFileTabState { await backend.writingPath == path }
@@ -3616,7 +3626,7 @@ final class FileTabPersistenceTests: XCTestCase {
         XCTAssertNil(file.saveError)
         XCTAssertEqual(file.fileEncoding, .gbk)
 
-        file.text = edited + "# 😀 cannot fit in CP936\n"
+        file.replaceFixtureText(edited + "# 😀 cannot fit in CP936\n")
         file.refreshDirtyState()
         await file.save()
         XCTAssertNotNil(file.saveError)
@@ -3747,7 +3757,7 @@ final class FileTabPersistenceTests: XCTestCase {
         let backend = EditorWorkspaceFixture(path: path, contents: Data("baseline".utf8))
         let file = FileTab(path: path, backend: backend, workspaceIdentity: "ssh:fixture")
         try await file.waitForText()
-        file.text = "unsaved"
+        file.replaceFixtureText("unsaved")
         file.refreshDirtyState()
         let saving = Task { await file.save() }
         try await waitForFileTabState { await backend.writingPath == path }
@@ -3760,7 +3770,7 @@ final class FileTabPersistenceTests: XCTestCase {
         XCTAssertEqual(file.text, "unsaved")
         await file.save()
         XCTAssertEqual(file.saveError, file.readOnlyReason)
-        file.text = "baseline"
+        file.replaceFixtureText("baseline")
         file.refreshDirtyState()
         XCTAssertTrue(file.isDirty, "The previous channel published a different revision")
         let actual = await backend.data(at: path)
@@ -3841,7 +3851,7 @@ final class NativeFileTabTests: XCTestCase {
         XCTAssertNil(file.saveError)
         XCTAssertFalse(file.isDirty)
         XCTAssertEqual(try Data(contentsOf: url), Data(expected.utf8))
-        XCTAssertEqual(editor.text, expected)
+        XCTAssertEqual(editor.string, expected)
         XCTAssertTrue(editor.truncatesLongLines)
 
         let reopened = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared,
@@ -3959,16 +3969,16 @@ final class NativeFileTabTests: XCTestCase {
         XCTAssertTrue(window.makeFirstResponder(editor))
         let find = file.textFind
         let original = editor.string
-        editor.textSelection = NSRange(location: 6, length: 7)
+        editor.setSelectedRange(NSRange(location: 6, length: 7))
         file.textFind.present()
         XCTAssertTrue(find.isPresented)
         XCTAssertEqual(find.query, "keyword")
         try await waitForFileTabState { find.total == 2 }
-        XCTAssertEqual(editor.textSelection, NSRange(location: 6, length: 7))
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 6, length: 7))
         find.navigate(forward: true)
-        XCTAssertEqual(editor.textSelection, NSRange(location: 21, length: 7))
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 21, length: 7))
         find.navigate(forward: false)
-        XCTAssertEqual(editor.textSelection, NSRange(location: 6, length: 7))
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 6, length: 7))
         let previousFocus = find.focusRequest
         file.textFind.present()
         XCTAssertEqual(find.focusRequest, previousFocus + 1)
@@ -4027,7 +4037,7 @@ final class NativeFileTabTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         let editor = try XCTUnwrap(mountedEditor(in: host))
         let selection = (original as NSString).range(of: "alpha ALPHA Alpha")
-        editor.textSelection = selection
+        editor.setSelectedRange(selection)
         file.textFind.present()
         let find = file.textFind
         XCTAssertEqual(find.selectionCandidate, selection)
@@ -4084,7 +4094,7 @@ final class NativeFileTabTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         let editor = try XCTUnwrap(mountedEditor(in: host))
         let selected = (original as NSString).range(of: "gamma GAMMA Gamma")
-        editor.textSelection = selected
+        editor.setSelectedRange(selected)
         file.textFind.present()
         let find = file.textFind
         find.query = "gamma"
@@ -4132,7 +4142,7 @@ final class NativeFileTabTests: XCTestCase {
         editor.highlightSelectedLine = true
         editor.selectedLineHighlightColor = highlight
         gutter.selectedLineHighlightColor = highlight
-        editor.textSelection = NSRange(location: 0, length: 0)
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
 
         func verify(_ stage: String) throws {
             host.layoutSubtreeIfNeeded()
@@ -4192,7 +4202,7 @@ final class NativeFileTabTests: XCTestCase {
 
         let middleY: CGFloat = 80
         let lineUnits = ("keyword visible 中文\n" as NSString).length
-        editor.textSelection = NSRange(location: lineUnits * 10, length: 0)
+        editor.setSelectedRange(NSRange(location: lineUnits * 10, length: 0))
         clip.setBoundsOrigin(NSPoint(x: 0, y: middleY))
         scroll.reflectScrolledClipView(clip)
         let middle = clip.bounds
@@ -4361,7 +4371,7 @@ final class NativeFileTabTests: XCTestCase {
         file.appendText("// appended\n")
         let expected = "// prior\n" + original + "// appended\n"
         XCTAssertEqual(file.text, expected)
-        XCTAssertEqual(editor.text, expected, "An unmounted retained editor is still the document owner")
+        XCTAssertEqual(editor.string, expected, "An unmounted retained editor is still the document owner")
         await file.save()
         XCTAssertEqual(try Data(contentsOf: path), Data(expected.utf8))
         XCTAssertFalse(file.isDirty)
@@ -4372,8 +4382,8 @@ final class NativeFileTabTests: XCTestCase {
             return self.mountedEditor(in: host) === editor
         }
         editor.undoManager?.undo()
-        XCTAssertEqual(editor.text, "// prior\n" + original)
-        XCTAssertEqual(file.text, editor.text)
+        XCTAssertEqual(editor.string, "// prior\n" + original)
+        XCTAssertEqual(file.text, editor.string)
         XCTAssertTrue(file.isDirty)
     }
 
@@ -4440,7 +4450,7 @@ final class NativeFileTabTests: XCTestCase {
         let editor = try XCTUnwrap(mountedEditor(in: host))
         editor.insertText(decomposed, replacementRange: NSRange(location: 0, length: composed.utf16.count))
         editor.breakUndoCoalescing()
-        XCTAssertEqual(Data((editor.text ?? "").utf8), Data(decomposed.utf8))
+        XCTAssertEqual(Data(editor.string.utf8), Data(decomposed.utf8))
         XCTAssertEqual(Data(file.text.utf8), Data(decomposed.utf8))
         XCTAssertTrue(file.isDirty)
         editor.undoManager?.undo()
@@ -4614,12 +4624,12 @@ final class NativeFileTabTests: XCTestCase {
         let firstHit = (source as NSString).range(of: find.query)
         let lastHit = (source as NSString).range(of: find.query, options: .backwards)
         XCTAssertEqual(Array(find.visibleMatches(in: lastHit)), [lastHit])
-        editor.textSelection = lastHit
+        editor.setSelectedRange(lastHit)
         find.navigate(forward: true)
-        XCTAssertEqual(editor.textSelection, firstHit)
+        XCTAssertEqual(editor.selectedRange(), firstHit)
         XCTAssertEqual(find.current, 0)
         find.navigate(forward: false)
-        XCTAssertEqual(editor.textSelection, lastHit)
+        XCTAssertEqual(editor.selectedRange(), lastHit)
         XCTAssertEqual(find.current, expectedMatches - 1)
         print("P2_FILETAB_32M_FIND matches=\(expectedMatches) duration_ms=\((CFAbsoluteTimeGetCurrent() - findStarted) * 1_000)")
         file.textFind.present(replacing: true)
@@ -4749,14 +4759,14 @@ final class NativeFileTabTests: XCTestCase {
 
     func testNativeReadOnlyRejectsAXValueAndSelectionReplacement() {
         let editor = FocusReportingTextView()
-        editor.text = "original"
+        editor.string = "original"
         editor.isEditable = false
-        editor.textSelection = NSRange(location: 0, length: 8)
+        editor.setSelectedRange(NSRange(location: 0, length: 8))
         XCTAssertFalse(editor.isAccessibilitySelectorAllowed(#selector(editor.setAccessibilityValue(_:))))
         editor.setAccessibilityValue("overwritten")
-        XCTAssertEqual(editor.text, "original")
+        XCTAssertEqual(editor.string, "original")
         editor.setAccessibilitySelectedText("overwritten selection")
-        XCTAssertEqual(editor.text, "original")
+        XCTAssertEqual(editor.string, "original")
         XCTAssertEqual(editor.accessibilityValue() as? String, "original")
     }
 
@@ -4799,7 +4809,7 @@ final class NativeFileTabTests: XCTestCase {
                            workspaceIdentity: "ssh:" + sshHost)
         try await file.waitForText()
         file.autoSaveSuspendedForClose = true
-        file.text = "unsaved"
+        file.replaceFixtureText("unsaved")
         file.refreshDirtyState()
         project.append(PaneTab(content: .file(file)))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 500),
@@ -4826,7 +4836,7 @@ final class NativeFileTabTests: XCTestCase {
             timestamp: 0, windowNumber: window.windowNumber, context: nil,
             characters: "x", charactersIgnoringModifiers: "x", isARepeat: false, keyCode: 7))
         editor.keyDown(with: event)
-        XCTAssertEqual(editor.text, "unsaved")
+        XCTAssertEqual(editor.string, "unsaved")
         XCTAssertEqual(file.text, "unsaved")
         XCTAssertTrue(file.isDirty)
 
@@ -4954,7 +4964,7 @@ final class NativeFileTabTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         XCTAssertEqual(file.reloadRevision, revision)
         XCTAssertTrue(mountedEditor(in: host) === editor)
-        XCTAssertEqual(editor.text, "original")
+        XCTAssertEqual(editor.string, "original")
         XCTAssertNotNil(file.reloadError)
         guard !editor.isEditable else {
             return XCTFail("A stale cached editor must stay read-only until a successful refresh")
@@ -5040,11 +5050,11 @@ final class NativeFileTabTests: XCTestCase {
         }.first)
         try await waitForFileTabState {
             host.layoutSubtreeIfNeeded()
-            return self.mountedEditor(in: host)?.text == a.text
+            return self.mountedEditor(in: host)?.string == a.text
                 && a.editorView?.window === window
         }
         let aEditor = try XCTUnwrap(mountedEditor(in: host))
-        XCTAssertEqual(aEditor.text, "let fileA = \"only A\"\n")
+        XCTAssertEqual(aEditor.string, "let fileA = \"only A\"\n")
 
         manager.openFile(bPath.path)
         host.rootView = panel(for: try XCTUnwrap(project.selectedTab))
@@ -5054,12 +5064,12 @@ final class NativeFileTabTests: XCTestCase {
         }.first)
         try await waitForFileTabState {
             host.layoutSubtreeIfNeeded()
-            return self.mountedEditor(in: host)?.text == b.text
+            return self.mountedEditor(in: host)?.string == b.text
                 && b.editorView?.window === window
         }
         let bEditor = try XCTUnwrap(mountedEditor(in: host))
         XCTAssertFalse(aEditor === bEditor)
-        XCTAssertEqual(bEditor.text, "let fileB = \"only B\"\n")
+        XCTAssertEqual(bEditor.string, "let fileB = \"only B\"\n")
 
         manager.openFile(aPath.path)
         host.rootView = panel(for: try XCTUnwrap(project.selectedTab))
@@ -5068,8 +5078,8 @@ final class NativeFileTabTests: XCTestCase {
             return self.mountedEditor(in: host) === aEditor
                 && a.editorView?.window === window
         }
-        XCTAssertEqual(aEditor.text, "let fileA = \"only A\"\n")
-        XCTAssertEqual(a.text, aEditor.text)
+        XCTAssertEqual(aEditor.string, "let fileA = \"only A\"\n")
+        XCTAssertEqual(a.text, aEditor.string)
 
         // Editing after switching back must never modify B's model or bytes.
         aEditor.insertText("// edited A\n", replacementRange: NSRange(location: 0, length: 0))
@@ -5146,7 +5156,7 @@ final class NativeFileTabTests: XCTestCase {
                            workspaceIdentity: nil)
         try await file.waitForText()
         XCTAssertNotNil(file.preparedLineWidths)
-        file.text = String(repeating: "中文👋\t", count: 50)
+        file.replaceFixtureText(String(repeating: "中文👋\t", count: 50))
         XCTAssertNil(file.preparedLineWidths,
                      "Editing before mounting must discard the old bytes' width snapshot")
         let font = TerminalFont.editor()

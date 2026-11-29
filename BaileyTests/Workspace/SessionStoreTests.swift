@@ -680,12 +680,12 @@ final class SessionStoreTests: XCTestCase {
             return XCTFail("Expected a file tab")
         }
         try await file.waitForText()
-        file.text = "unsaved fixture edit"
+        file.replaceFixtureText("unsaved fixture edit")
         file.refreshDirtyState()
         XCTAssertTrue(file.isDirty)
         try await Task.sleep(for: .milliseconds(650))
         XCTAssertEqual(defaults.data(forKey: "workspaceSnapshot"), savedFileSnapshot)
-        file.text = "fixture\n"
+        file.replaceFixtureText("fixture\n")
         file.refreshDirtyState()
 
         let session = project.newSession(directory: directory.path)
