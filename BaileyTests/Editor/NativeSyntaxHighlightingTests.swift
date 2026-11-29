@@ -1,5 +1,6 @@
 import AppKit
 import Neon
+import os
 import SwiftUI
 import SwiftTreeSitter
 import TreeSitterClient
@@ -176,6 +177,84 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
             try await startAndClose()
             try await wait { coordinator == nil }
         }
+    }
+
+    func testResumableParserPreservesWholeTreeAndResetsAfterCancellation() throws {
+        let source = String(repeating: "let café = \"👩🏽‍🚀\" // e\u{301}\r\n", count: 24_000)
+        let read = Parser.readFunction(for: source)
+        let parser = Parser()
+        XCTAssertNil(parser.parseWhileActive(readBlock: read, isCancelled: { false }),
+                     "An unconfigured parser is a failure, not a checkpoint to retry")
+        let language = try XCTUnwrap(SyntaxHighlighting.configuration(for: "fixture.swift")).language
+        try parser.setLanguage(language.parser)
+        let fresh = try XCTUnwrap(parser.parse(source)?.rootNode)
+        parser.timeout = 17
+        var started = false
+        let cancelled = parser.parseWhileActive(readBlock: { offset, point in
+            started = true
+            return read(offset, point)
+        }, isCancelled: { started })
+        XCTAssertTrue(started)
+        XCTAssertNil(cancelled, "Do not publish a partial tree after reading has begun")
+        let resumed = try XCTUnwrap(parser.parseWhileActive(readBlock: read,
+                                                            isCancelled: { false })?.rootNode)
+        XCTAssertEqual(resumed.range, fresh.range)
+        XCTAssertEqual(resumed.pointRange, fresh.pointRange)
+        XCTAssertEqual(resumed.sExpressionString, fresh.sExpressionString)
+        let malformed = "func unfinished("
+        let errorTree = try XCTUnwrap(parser.parseWhileActive(readBlock: Parser.readFunction(for: malformed),
+                                                              isCancelled: { false })?.rootNode)
+        XCTAssertTrue(errorTree.hasError, "Incomplete source is a valid parse, not a failure to retry")
+        XCTAssertEqual(NSMaxRange(errorTree.range), malformed.utf16.count)
+        XCTAssertEqual(parser.timeout, 17, "Restore the reusable parser's original configuration")
+    }
+
+    func testRetiringNativeEditorStopsInFlightAndQueuedParserReads() async throws {
+        let source = String(repeating: "let fixture = 1\n", count: 48_000)
+        let mounted = try mountedPlugin(source: source)
+        defer { mounted.window.close() }
+        let client = mounted.coordinator.tsClient
+        _ = try await client.currentTree()
+        let edited = source.replacingOccurrences(of: "1", with: "2")
+        let range = NSRange(location: 0, length: source.utf16.count)
+        let snapshot = Parser.readFunction(for: edited)
+        let entered = expectation(description: "Native parser entered the first edit")
+        let finished = expectation(description: "Both edit completions released")
+        finished.expectedFulfillmentCount = 2
+        let resume = DispatchSemaphore(value: 0)
+        defer { resume.signal() }
+        let farthestByte = OSAllocatedUnfairLock(initialState: -1)
+        let queuedReads = OSAllocatedUnfairLock(initialState: 0)
+        let firstRead: @Sendable (Int, Point) -> Data? = { offset, point in
+            let isFirst = farthestByte.withLock { highest in
+                let first = highest == -1
+                highest = max(highest, offset)
+                return first
+            }
+            if isFirst {
+                entered.fulfill()
+                _ = resume.wait(timeout: .now() + 10)
+            }
+            return snapshot(offset, point)
+        }
+        client.willChangeContent(in: range)
+        client.didChangeContent(in: range, delta: 0, limit: range.length,
+                                readHandler: firstRead, completionHandler: { finished.fulfill() })
+        await fulfillment(of: [entered], timeout: 5)
+        let queuedRead: @Sendable (Int, Point) -> Data? = { offset, point in
+            queuedReads.withLock { $0 += 1 }
+            return snapshot(offset, point)
+        }
+        client.willChangeContent(in: range)
+        client.didChangeContent(in: range, delta: 0, limit: range.length,
+                                readHandler: queuedRead, completionHandler: { finished.fulfill() })
+        mounted.editor.retireNativeDocument()
+        resume.signal()
+        await fulfillment(of: [finished], timeout: 10)
+        XCTAssertLessThan(farthestByte.withLock { $0 }, range.length * 2,
+                          "Closing must interrupt parsing, not just discard colors after EOF")
+        XCTAssertEqual(queuedReads.withLock { $0 }, 0,
+                       "The retired document must not begin its queued parse")
     }
 
     func testClosingFirstEditorDoesNotPreventSecondEditorAndDiffColors() async throws {

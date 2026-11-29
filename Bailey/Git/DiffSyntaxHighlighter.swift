@@ -10,6 +10,7 @@
 
 import AppKit
 import SwiftTreeSitter
+import TreeSitterClient
 
 /// Background parser results contain only transferable source ranges/names.
 nonisolated struct DiffCaptureRun: Sendable {
@@ -62,7 +63,8 @@ actor DiffSyntaxSource {
             let parser = Parser()
             guard let grammar = SyntaxLanguage.parser(grammarIndex: context.grammarIndex),
                   (try? parser.setLanguage(grammar)) != nil,
-                  let parsed = parser.parse(text), !Task.isCancelled else { return [] }
+                  let parsed = parser.parseWhileActive(readBlock: Parser.readFunction(for: text),
+                                                       isCancelled: { Task.isCancelled }) else { return [] }
             parseCount += 1
             // Keep one bounded, tab-owned tree up to the viewer's actual
             // 5 MiB text cap; above that, do not retain a syntax snapshot.

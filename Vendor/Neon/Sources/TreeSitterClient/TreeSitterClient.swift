@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SwiftTreeSitter
 import Rearrange
 
@@ -40,6 +41,7 @@ public final class TreeSitterClient {
     private var outstandingEdits: [ContentEdit]
     private var version: Int
     private let queue: DispatchQueue
+    private let retired = OSAllocatedUnfairLock(initialState: false)
     private let semaphore: DispatchSemaphore
     private let synchronousLengthThreshold: Int
 
@@ -71,6 +73,15 @@ public final class TreeSitterClient {
         self.locationTransformer = transformer
         self.synchronousLengthThreshold = synchronousLengthThreshold
     }
+
+    /// Called when this document stops owning syntax work, including viewport detachment.
+    public func retire() {
+        retired.withLock { $0 = true }
+        version += 1
+        invalidationHandler = { _ in }
+    }
+
+    private nonisolated var isRetired: Bool { retired.withLock { $0 } }
 
     private var hasQueuedWork: Bool {
         return outstandingEdits.count > 0
@@ -151,25 +162,25 @@ extension TreeSitterClient {
         processEditAsync(edit, readHandler: readHandler, completionHandler: completionHandler)
     }
 
-    private func applyEdit(_ edit: ContentEdit, readHandler: @escaping Parser.ReadBlock) -> (TreeSitterParseState, TreeSitterParseState) {
-        self.semaphore.wait()
-        let state = self.parseState
-
-        state.applyEdit(edit.inputEdit)
-        self.parseState = TreeSitterParseState(tree: self.parser.parse(tree: state.tree, readBlock: readHandler))
-
-        let oldState = state.copy()
-        let newState = parseState.copy()
-
-        self.semaphore.signal()
-
-        return (oldState, newState)
+    private func applyEdit(_ edit: ContentEdit, readHandler: @escaping Parser.ReadBlock) -> IndexSet {
+        let states: (TreeSitterParseState, TreeSitterParseState)? = {
+            semaphore.wait()
+            defer { semaphore.signal() }
+            guard !isRetired else { return nil }
+            let old = parseState
+            old.applyEdit(edit.inputEdit)
+            let tree = parser.parseWhileActive(tree: old.tree, readBlock: readHandler,
+                                               isCancelled: { self.isRetired })
+            parseState = TreeSitterParseState(tree: tree)
+            guard !isRetired else { return nil }
+            return (old.copy(), parseState.copy())
+        }()
+        guard let (old, new) = states else { return [] }
+        return computeInvalidatedSet(from: old, to: new, with: edit)
     }
 
     private func processEditSync(_ edit: ContentEdit, readHandler: @escaping Parser.ReadBlock, completionHandler: () -> Void) {
-        let (oldState, newState) = applyEdit(edit, readHandler: readHandler)
-
-        let set = self.computeInvalidatedSet(from: oldState, to: newState, with: edit)
+        let set = applyEdit(edit, readHandler: readHandler)
 
         completionHandler()
 
@@ -180,8 +191,7 @@ extension TreeSitterClient {
         outstandingEdits.append(edit)
 
         queue.async {
-            let (oldState, newState) = self.applyEdit(edit, readHandler: readHandler)
-			let set = self.computeInvalidatedSet(from: oldState, to: newState, with: edit)
+            let set = self.applyEdit(edit, readHandler: readHandler)
 
 			OperationQueue.main.addOperation {
 				let completedEdit = self.outstandingEdits.removeFirst()
