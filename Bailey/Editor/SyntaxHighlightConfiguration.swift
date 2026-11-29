@@ -324,7 +324,9 @@ final class SyntaxHighlightCoordinator {
             guard !Task.isCancelled, let grammar = SyntaxLanguage.parser(grammarIndex: grammarIndex) else { return [] }
             let parser = Parser()
             do { try parser.setLanguage(grammar) } catch { return [] }
-            guard let tree = parser.parse(fragment), let root = tree.rootNode, !Task.isCancelled else { return [] }
+            guard let tree = parser.parseWhileActive(readBlock: Parser.readFunction(for: fragment),
+                                                     isCancelled: { Task.isCancelled }),
+                  let root = tree.rootNode else { return [] }
             let context = SwiftTreeSitter.Predicate.Context(string: fragment)
             return query.execute(node: root, in: tree).resolve(with: context).highlights().filter {
                 $0.range.length > 0 && !Self.ignoredCaptures.contains($0.name)
@@ -363,6 +365,7 @@ final class SyntaxHighlightCoordinator {
     }
 
     func deactivate() {
+        tsClient.retire()
         highlightRevision &+= 1
         for task in injectedFragments.values { task.cancel() }
         injectedFragments.removeAll()
