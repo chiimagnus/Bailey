@@ -18,8 +18,8 @@
 隔离快照使用专用 UserDefaults suite，终端历史使用临时路径。
 Makefile 的测试构建使用独立 Bundle ID `chiimagnus.bailey.dev`；
 独立 UI Test 显式通过 `XCUIApplication(bundleIdentifier:)` 启动 Bailey Dev，
-并传入 `--isolated-ui-test` 与一次性 `BAILEY_UI_TEST_RUN_ID`；
-不允许定位或终止正式 Bailey。验证 Bailey 快照重启时保留同一测试 UUID，
+并传入 `--isolated-ui-test` 与一次性 `BAILEY_UI_TEST_RUN_ID`。
+验证 Bailey 快照重启时保留同一测试 UUID，
 并通过系统「新建窗口」建立真实场景。
 
 需要单独检查原生界面时使用相同签名的 Debug 包：
@@ -33,10 +33,9 @@ open -n -a "$PWD/.build/DerivedData-Dev/Build/Products/Debug/Bailey Dev.app" --a
 正常应用的窗口恢复不变。隔离模式不自动呈现窗口，应用激活后通过已有 SwiftUI 开窗动作请求一次；
 测试直接断言只有一个窗口，不允许在启动等待超时后补发 `⌘⇧N` 掩盖缺窗故障；
 不得改为 `open -n` 后按 Bundle ID 附着（可能另起非隔离 Dev，污染普通会话快照）。
-**开发版与正式版拥有不同 Bundle ID、配置路径和 DerivedData**，XCUITest 仅定位 Bailey Dev；
-正式版运行时也可执行宿主测试，无须强制退出用户 App。`make build:ui` 只编译。
-完整 UI 测试仍依赖当前 macOS 图形会话的前台键盘焦点；如果用户同时在其他应用或正式 Bailey 输入，
-XCUI 键盘事件可能失败或打断用户，不能将不同 Bundle ID 冒称独立桌面。隔离 Bailey Dev 不再拦截 `⌘Q`：
+开发版与正式版拥有不同 Bundle ID、配置路径和 DerivedData，但 GUI 仍共享桌面焦点。
+完整 UI 测试须独占图形会话的鼠标和键盘；`make build:ui` 只编译。
+隔离 Bailey Dev 不再拦截 `⌘Q`：
 完整 App 测试实际验证保存失败否决退出、修复后正常退出以及原会话重启恢复；
 宿主测试不以跨进程快捷键模拟真实退出。
 
@@ -88,7 +87,6 @@ Finder「打开方式」、Dock 文件投递和 `open -a Bailey` 仍指向正式
 随后核对接收 PID 的 Bundle ID 为 `chiimagnus.bailey.dev`，并检查窗口数、目标文件内容和原始 SHA-256。
 Dev 的 `LSHandlerRank=None` 不竞逐 Finder 默认文件处理程序；
 Bundle ID 分离不隔离 GUI 焦点，不能因此把物理 Dock 拖放视为已验收。
-正式 Bailey 窗口若遮挡 Dev，须在独占图形会话中重验，不得操作正式 App 来迁就测试。
 
 右键菜单由自身的原生快捷键执行动作，不把按键重投给系统菜单栏。
 真实 GUI 验收须核对快捷键在菜单打开时操作右键目标、菜单关闭后恢复普通命令目标；
@@ -132,8 +130,6 @@ BAILEY_P4_TEST_SSH_HOST=windows-tailscale TEST_RUNNER_BAILEY_P4_TEST_SSH_HOST=wi
 必须核对 XCTest 实际执行数、零失败及目标 Windows SSH 用例的 passed 记录；
 目标 SSH 用例不得跳过，其他按环境启用的用例如有跳过须单列说明。
 不能以不带环境参数的绿色 `make test` 冒充实机验收。未经授权的自动化测试不得擅自连接用户设备。
-XCUITest 只允许启动 Bailey Dev；它不会因 Bundle ID 与正式版冲突而结束正式应用，
-但键盘与鼠标仍属于共享图形会话，用户持续输入时必须在独立 GUI 登录会话验收。
 
 只清理本次创建且可确认归属的窗口、进程和数据，不按 App 名或宽泛目录清理。
 

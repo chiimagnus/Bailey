@@ -35,9 +35,7 @@
 焦点相关改动还须明确展开、选中、悬停、展示、激活、实际输入的独立状态与显式动作语义，
 不模仿别的 IDE 顺手改变 Bailey 的交互。
 
-正式版使用 `chiimagnus.bailey`，Makefile 的开发构建与测试使用独立 `chiimagnus.bailey.dev`；
-配置、构建产物独立，但 GUI 仍共享桌面焦点。操作前阅读[测试隔离](docs/testing-environment.md#隔离环境)，
-不得退出用户已有 App、占用其连接或改写个人配置。
+测试配置、实例隔离与 GUI 焦点要求见[测试环境](docs/testing-environment.md#隔离环境)。
 
 ## 提交之前
 
