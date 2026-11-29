@@ -2,62 +2,106 @@ import Foundation
 import Markdown
 
 nonisolated enum MarkdownMath {
-    struct Source {
-        private let lines: [String]
-
-        init(_ markdown: String) {
-            lines = markdown.contains("$")
-                ? markdown.split(omittingEmptySubsequences: false, whereSeparator: \.isMarkdownLineEnding)
-                    .map(String.init)
-                : []
+    /// Dollar fences interrupt prose just like a fenced math block. Only convert
+    /// matching, literal delimiter lines within the same Markdown container;
+    /// let cmark strip its real list/quote prefixes and keep TeX opaque.
+    static func fences(in source: String, document: Markdown.Document,
+                       coordinates: MarkdownOriginalCoordinates) -> (rewrite: MarkdownSourceRewrite, parsed: MarkdownFootnotes.Parsed)? {
+        guard source.contains("$$") else { return nil }
+        struct Pair {
+            let opening: Range<Int>
+            let closing: Range<Int>
+            let lines: ClosedRange<Int>
         }
-
-        func raw(_ range: Markdown.SourceRange?) -> String? {
-            guard let range, range.lowerBound.line == range.upperBound.line,
-                  lines.indices.contains(range.lowerBound.line - 1) else { return nil }
-            let bytes = Array(lines[range.lowerBound.line - 1].utf8)
-            let start = range.lowerBound.column - 1
-            let end = range.upperBound.column - 1
-            guard start >= 0, end >= start, end <= bytes.count else { return nil }
-            return String(decoding: bytes[start..<end], as: UTF8.self)
-        }
-
-        func display(_ paragraph: Markdown.Paragraph) -> String? {
-            guard let range = paragraph.range,
-                  range.lowerBound.line > 0,
-                  range.upperBound.line >= range.lowerBound.line,
-                  lines.indices.contains(range.lowerBound.line - 1),
-                  lines.indices.contains(range.upperBound.line - 1)
-            else { return nil }
-            let first = range.lowerBound.line - 1
-            let last = range.upperBound.line - 1
-            let raw: String
-            if first == last {
-                guard let portion = self.raw(range) else { return nil }
-                raw = portion
-            } else {
-                let firstBytes = Array(lines[first].utf8)
-                let lastBytes = Array(lines[last].utf8)
-                let start = range.lowerBound.column - 1
-                let end = range.upperBound.column - 1
-                guard start >= 0, start <= firstBytes.count,
-                      end >= 0, end <= lastBytes.count else { return nil }
-                let content = [String(decoding: firstBytes[start...], as: UTF8.self)]
-                    + lines[(first + 1)..<last]
-                    + [String(decoding: lastBytes[..<end], as: UTF8.self)]
-                raw = content.joined(separator: "\n")
+        var input = source
+        var pairs = input.withUTF8 { bytes -> [Pair] in
+            var pairs: [Pair] = []
+            func isBreak(_ node: any Markdown.Markup) -> Bool {
+                node is Markdown.SoftBreak || node is Markdown.LineBreak
             }
-            return MarkdownMath.display(raw)
+            func marker(_ node: any Markdown.Markup) -> (bytes: Range<Int>, line: Int)? {
+                guard let text = node as? Markdown.Text,
+                      text.string.trimmingCharacters(in: .whitespaces) == "$$",
+                      let span = text.range, let range = coordinates.bytes(span) else { return nil }
+                let raw = bytes[range].drop(while: { $0 == 32 || $0 == 9 })
+                let end = raw.startIndex + 2
+                guard raw.starts(with: [36, 36]),
+                      bytes[end...].prefix(while: { $0 != 10 && $0 != 13 })
+                        .allSatisfy({ $0 == 32 || $0 == 9 }) else { return nil }
+                return (raw.startIndex..<end, span.lowerBound.line)
+            }
+            func visit(_ parent: any Markdown.Markup) {
+                var opener: (bytes: Range<Int>, line: Int)?
+                for block in parent.children {
+                    guard let paragraph = block as? Markdown.Paragraph else {
+                        opener = nil
+                        if block is Markdown.BlockContainer || block is Markdown.ListItemContainer { visit(block) }
+                        continue
+                    }
+                    var children = paragraph.children.makeIterator()
+                    var startsLine = true
+                    while let node = children.next() {
+                        if isBreak(node) { startsLine = true; continue }
+                        guard startsLine else { continue }
+                        startsLine = false
+                        guard let closing = marker(node) else { continue }
+                        if let following = children.next() {
+                            guard isBreak(following) else { continue }
+                            startsLine = true
+                        }
+                        if let opening = opener {
+                            opener = nil
+                            guard closing.line > opening.line + 1,
+                                  closing.bytes.upperBound - opening.bytes.lowerBound <= 16 << 10 else { continue }
+                            pairs.append(.init(opening: opening.bytes, closing: closing.bytes,
+                                               lines: opening.line...closing.line))
+                        } else {
+                            opener = closing
+                        }
+                    }
+                }
+            }
+            visit(document)
+            return pairs
         }
+        // An indented or lazy continuation can be plain text in a paragraph
+        // but cannot open/close a native fence in its actual container.
+        // Retain only pairs that cmark consumed as one complete math block.
+        // One probe and, only for mixed valid/invalid input, one reparse.
+        // Ambiguous source remains Markdown; never repeatedly parse a hostile document.
+        for _ in 0..<2 {
+            guard !pairs.isEmpty, !Task.isCancelled else { return nil }
+            let rewrite = MarkdownSourceRewrite(source, replacing: pairs.flatMap { [
+                .init(bytes: $0.opening, text: "~~~math"), .init(bytes: $0.closing, text: "~~~")
+            ] })
+            let parsed = MarkdownFootnotes.Parsed(rewrite.source)
+            var matched: Set<ClosedRange<Int>> = []
+            func inspect(_ node: any Markdown.Markup) {
+                if let code = node as? Markdown.CodeBlock, code.language == "math", let range = code.range {
+                    let first = range.lowerBound.line, last = range.upperBound.line
+                    if code.code.utf8.lazy.filter({ $0 == 10 }).count == last - first - 1,
+                       !code.code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        matched.insert(first...last)
+                    }
+                } else if node is Markdown.BlockContainer || node is Markdown.ListItemContainer {
+                    for child in node.children { inspect(child) }
+                }
+            }
+            inspect(parsed.document)
+            let count = pairs.count
+            pairs.removeAll { !matched.contains($0.lines) }
+            if pairs.count == count { return (rewrite, parsed) }
+        }
+        return nil
     }
 
     static func display(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("$$"), trimmed.hasSuffix("$$"),
-              trimmed.utf8.count >= 5, trimmed.utf8.count <= 16 << 10 else { return nil }
+              trimmed.utf8.count <= 16 << 10 else { return nil }
         let inner = trimmed.dropFirst(2).dropLast(2)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !inner.isEmpty else { return nil }
+        guard !inner.isEmpty, !inner.contains("$$") else { return nil }
         return inner
     }
 }

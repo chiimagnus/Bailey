@@ -14,7 +14,8 @@
 
 预览由 `swift-markdown` 解析 AST，Bailey 的 SwiftUI 组件直接渲染 GFM、YAML 元数据、
 受限 HTML／SVG、Mermaid、本地音视频和 Canvas 原生公式；无效公式保留可选择的原文，
-货币美元符及代码／链接不被当作公式；`math` 围栏使用同一原生公式组件，其他代码围栏复用 [Tree-sitter 高亮](syntax-highlighting.md)。
+货币美元符及代码／链接不被当作公式。两行独占的 `$$` 包住块公式，不必在公式与正文之间留空行；
+引用和列表中的公式沿用容器缩进。`math` 代码围栏使用同一公式组件，其他代码围栏复用 [Tree-sitter 高亮](syntax-highlighting.md)。
 Mermaid 使用锁定依赖支持的原生图型及当前阅读主题；图源或主题变更时撤销旧渲染。
 无法渲染时显示原始源码和原文件行号；图中交互指令不执行回调或打开链接。GeoJSON、TopoJSON 与 STL 围栏保留代码显示。
 资源遵循[共享预览权限](file-viewer.md#预览资源权限)，内容不执行 WebKit 或 JavaScript。

@@ -22,8 +22,7 @@ nonisolated enum MarkdownMermaid {
         // MermaidKit owns the parser and layout bounds. The native image has
         // no mechanism for executing source directives or navigating URLs.
         let image = await MermaidRenderer.renderImage(source: source, theme: theme)
-        guard !Task.isCancelled, let image, image.size.width > 0, image.size.height > 0 else { return nil }
-        return image
+        return Task.isCancelled ? nil : image
     }
 }
 
@@ -57,7 +56,11 @@ struct MarkdownMermaidView: View {
                 .accessibilityIdentifier("bailey.markdown.mermaid")
             } else if current != nil {
                 VStack(alignment: .leading, spacing: 8) {
-                    Label("Could not render Mermaid at line \(line).", systemImage: "exclamationmark.triangle")
+                    Label {
+                        Text("Could not render Mermaid at line \(line).", tableName: "Editor")
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle")
+                    }
                         .foregroundStyle(.secondary)
                     MarkdownHorizontalScroll {
                         MarkdownFindFallbackText(text: source, source: sourceRange)

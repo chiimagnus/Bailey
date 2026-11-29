@@ -20,6 +20,29 @@ final class SwiftMarkdownMathPerformanceTests: XCTestCase {
         }
     }
 
+    func testOrdinaryAndDisplayMathDocumentsKeepAllBlocks() async throws {
+        let count = 2_000
+        let paragraphs = (0..<count).map { "第 \($0) 段 🧪 **正文**。" }
+        let clock = ContinuousClock()
+        for (kind, source, expected) in [
+            ("no-math", paragraphs.joined(separator: "\n\n"), count),
+            ("display-math", paragraphs.map { "\($0)\n\n$$\nx_i^2 + y_j^2\n$$" }.joined(separator: "\n\n"), 2 * count)
+        ] {
+            var times: [Duration] = []
+            for _ in 0..<3 {
+                let start = clock.now
+                let document = try await MarkdownDocument.parse(source)
+                times.append(start.duration(to: clock.now))
+                XCTAssertEqual(document.blocks.count, expected)
+                if kind == "display-math" {
+                    let formulas = document.blocks.filter { if case .mathBlock = $0.content { true } else { false } }
+                    XCTAssertEqual(formulas.count, count)
+                }
+            }
+            print("MARKDOWN_BLOCK_PARSE kind=\(kind) input_bytes=\(source.utf8.count) median=\(times.sorted()[1])")
+        }
+    }
+
     func testLargeMixedMathAndCodeStaysComplete() async throws {
         for count in [500, 5_000, 20_000] {
             let source = (0..<count).map { index in
