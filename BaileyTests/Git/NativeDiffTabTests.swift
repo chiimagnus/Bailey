@@ -3927,7 +3927,11 @@ final class NativeDiffTabTests: XCTestCase {
                           backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
                           preferences: try isolatedPreferences())
         tab.autoSaveSuspendedForClose = true
-        try await wait { tab.isEditing && tab.editFoldsReady && tab.editFolds.count >= 2 }
+        // Fold candidates can precede the first review snapshot. The visible
+        // editor accepts clicks only after its native presentation is ready.
+        try await wait {
+            tab.isEditing && tab.canPresentNativeContent && tab.editFolds.count >= 2
+        }
         let tail = try XCTUnwrap(tab.editFolds.last?.separator)
         XCTAssertEqual(tail.direction, .revealDown)
         XCTAssertTrue(tail.baselineRange.contains(550))
