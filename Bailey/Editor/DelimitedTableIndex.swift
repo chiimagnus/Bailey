@@ -95,60 +95,135 @@ nonisolated struct DelimitedTableIndex: Sendable {
         _ text: String, preferred: Separator, selected: Separator? = nil
     ) async throws -> Self {
         try Task.checkCancellation()
-        let units = text.utf16
         let sampleLimit = 16_384
-        var separator = selected ?? preferred
-        var hasAmbiguousSeparator = false
-        if selected == nil {
-            let hasMore = units.prefix(sampleLimit + 1).count > sampleLimit
-            var candidates: [Separator] = []
-            var consistent: [Separator] = []
-            for candidate in Separator.allCases {
-                let scanned = try scan(units, separator: candidate, sampleLimit: sampleLimit)
-                guard scanned.records.contains(where: { $0.fieldCount > 1 }) else { continue }
-                candidates.append(candidate)
-                if scanned.issue == nil { consistent.append(candidate) }
+        func index(_ source: Source) throws -> Self {
+            try Task.checkCancellation()
+            var separator = selected ?? preferred
+            var hasAmbiguousSeparator = false
+            var reusable: Scanner?
+            if selected == nil {
+                var candidates: [Separator] = [], consistent: [Separator] = []
+                for candidate in Separator.allCases {
+                    let (scan, complete) = try scan(source, separator: candidate, sampleLimit: sampleLimit)
+                    if scan.records.contains(where: { $0.fieldCount > 1 }) {
+                        candidates.append(candidate)
+                        if scan.issue == nil { consistent.append(candidate) }
+                    }
+                    let choices = consistent.isEmpty ? candidates : consistent
+                    let choice = choices.contains(preferred) ? preferred : choices.first ?? preferred
+                    // At most one complete index is retained. A sample that reached EOF
+                    // or a terminal error already is the authoritative scan of that input.
+                    if choice != separator { reusable = nil }
+                    separator = choice
+                    if choice == candidate, complete { reusable = scan }
+                }
+                hasAmbiguousSeparator = (consistent.isEmpty ? candidates.count : consistent.count) > 1 ||
+                    (candidates.isEmpty && text.utf16.prefix(sampleLimit + 1).count > sampleLimit)
             }
-            if !consistent.isEmpty { candidates = consistent }
-            hasAmbiguousSeparator = candidates.count > 1 || (candidates.isEmpty && hasMore)
-            if !candidates.contains(separator), let candidate = candidates.first { separator = candidate }
+            let result = try reusable ?? scan(source, separator: separator).0
+            return Self(separator: separator, hasAmbiguousSeparator: hasAmbiguousSeparator,
+                        records: result.records, columnCount: result.columnCount,
+                        issue: result.issue, fields: result.fields)
         }
-        let scanned = try scan(units, separator: separator)
-        return Self(separator: separator, hasAmbiguousSeparator: hasAmbiguousSeparator,
-                    records: scanned.records, columnCount: scanned.columnCount,
-                    issue: scanned.issue, fields: scanned.fields)
+        if let result = try text.utf8.withContiguousStorageIfAvailable({ try index(.utf8($0)) }) {
+            return result
+        }
+        // Read the actual immutable Cocoa snapshot, not the last saved version, and
+        // do not transcode another full copy of the document on every native edit.
+        return try index(.utf16(text as NSString))
     }
 
+    private enum Source {
+        case utf8(UnsafeBufferPointer<UInt8>)
+        case utf16(NSString)
+    }
+
+    /// Chunk boundaries are an implementation detail: neither a Unicode scalar nor a
+    /// CRLF token is split. All persisted offsets and error columns are still UTF-16.
     private static func scan(
-        _ units: String.UTF16View, separator: Separator, sampleLimit: Int? = nil
-    ) throws -> Scanner {
-        var iterator = units.makeIterator()
-        var current = iterator.next()
-        var scanner = Scanner()
-        while let unit = current {
-            // A character budget must not prevent complete logical records from establishing the delimiter.
-            if let sampleLimit, scanner.offset >= sampleLimit, scanner.records.count >= 2 { break }
-            current = iterator.next()
-            let length = unit == 13 && current == 10 ? 2 : 1
-            if length == 2 { current = iterator.next() }
-            if scanner.offset >= scanner.nextCancellationCheck {
-                try Task.checkCancellation()
-                scanner.nextCancellationCheck = scanner.offset + 65_536
+        _ source: Source, separator: Separator, sampleLimit: Int? = nil
+    ) throws -> (Scanner, complete: Bool) {
+        let size = 65_536, count: Int
+        var buffer: [UInt16] = []
+        switch source {
+        case .utf8(let bytes): count = bytes.count
+        case .utf16(let cocoa):
+            count = cocoa.length
+            buffer = Array(repeating: 0, count: min(size, count))
+        }
+        let significant: [Int32] = [10, 13, 34, Int32(separator.rawValue), 0, 11, 12, 0xc2, 0xe2]
+        var scanner = Scanner(), start = 0
+        while start < count {
+            try Task.checkCancellation()
+            if let sampleLimit, scanner.offset >= sampleLimit, scanner.records.count >= 2 {
+                return (scanner, false)
             }
-            guard scanner.offset <= maximumSourceUnits - length else {
-                scanner.fail(.sourceLimit)
-                return scanner
+            var end = min(start + size, count), text: String
+            switch source {
+            case .utf8(let bytes):
+                if end < count {
+                    while bytes[end] & 0xc0 == 0x80 { end -= 1 }
+                    if bytes[end - 1] == 13, bytes[end] == 10 { end -= 1 }
+                }
+                text = String(decoding: bytes[start..<end], as: UTF8.self)
+            case .utf16(let cocoa):
+                if end < count {
+                    let next = cocoa.character(at: end)
+                    if (0xdc00...0xdfff).contains(next) || (next == 10 && cocoa.character(at: end - 1) == 13) {
+                        end -= 1
+                    }
+                }
+                text = buffer.withUnsafeMutableBufferPointer { units in
+                    let length = end - start
+                    cocoa.getCharacters(units.baseAddress!, range: NSRange(location: start, length: length))
+                    return String(decoding: UnsafeBufferPointer(start: units.baseAddress!, count: length), as: UTF16.self)
+                }
             }
-            guard scanner.consume(unit, length: length, separator: separator.rawValue) else { return scanner }
+            // Only skip spans proven to contain no syntax or display line breaks.
+            // The two UTF-8 lead bytes conservatively cover NEL, LS and PS.
+            let ordinary = scanner.phase != .closed && text.withUTF8 { chunk in
+                significant.allSatisfy { memchr(chunk.baseAddress!, $0, chunk.count) == nil }
+            }
+            if ordinary {
+                let units = text.utf16.count
+                if let sampleLimit, scanner.records.count >= 2, units > sampleLimit - scanner.offset {
+                    return (scanner, false)
+                }
+                if scanner.phase == .initial { scanner.phase = .bare }
+                guard units <= maximumSourceUnits - scanner.offset else {
+                    scanner.offset = maximumSourceUnits
+                    scanner.fail(.sourceLimit)
+                    return (scanner, true)
+                }
+                scanner.offset += units
+            } else {
+                var iterator = text.utf16.makeIterator()
+                var current = iterator.next()
+                while let unit = current {
+                    if let sampleLimit, scanner.offset >= sampleLimit, scanner.records.count >= 2 {
+                        return (scanner, false)
+                    }
+                    current = iterator.next()
+                    let length = unit == 13 && current == 10 ? 2 : 1
+                    if length == 2 { current = iterator.next() }
+                    guard scanner.offset <= maximumSourceUnits - length else {
+                        scanner.fail(.sourceLimit)
+                        return (scanner, true)
+                    }
+                    guard scanner.consume(unit, length: length, separator: separator.rawValue) else {
+                        return (scanner, true)
+                    }
+                }
+            }
+            start = end
         }
         try Task.checkCancellation()
-        guard current == nil else { return scanner }
         if scanner.phase == .quoted {
             scanner.fail(.unclosedQuote)
         } else if scanner.offset > scanner.recordStart {
             _ = scanner.finishRecord(endingLength: 0)
         }
-        return scanner
+        return (scanner, true)
     }
 
     private struct Scanner {
@@ -158,7 +233,6 @@ nonisolated struct DelimitedTableIndex: Sendable {
         var fields: [Field] = []
         var issue: Issue?
         var columnCount = 0
-        var nextCancellationCheck = 0
         var offset = 0
         var phase = Phase.initial
         var recordStart = 0

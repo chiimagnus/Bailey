@@ -724,15 +724,20 @@ final class FileTab: nonisolated Identifiable {
         while documentUndoManager.groupingLevel > 0 {
             documentUndoManager.endUndoGrouping()
         }
+        let editedCell: DelimitedTablePresentation.Cell? = if case .cells(let cells) = change, cells.count == 1 {
+            cells.keys.first
+        } else { nil }
         documentUndoManager.beginUndoGrouping()
-        let applied = applyDocumentReplacements(replacements, separator: snapshot.index.separator)
+        let applied = applyDocumentReplacements(replacements, separator: snapshot.index.separator, editedCell: editedCell)
         documentUndoManager.endUndoGrouping()
         guard applied else { throw WorkspaceError.changedExternally }
     }
 
     @discardableResult
     private func applyDocumentReplacements(_ replacements: [DelimitedTableMutation.Replacement],
-                                           separator: DelimitedTableIndex.Separator) -> Bool {
+                                           separator: DelimitedTableIndex.Separator,
+                                           editedCell: DelimitedTablePresentation.Cell?) -> Bool {
+        let previousRequest = delimitedTable.request(for: self)
         let storage = nativeTextStorage
         let characters = storage.mutableString
         // Validate every original range before making any change.
@@ -759,11 +764,15 @@ final class FileTab: nonisolated Identifiable {
             storage.replaceCharacters(in: edit.range, with: edit.new)
         }
         storage.endEditing()
+        if let editedCell {
+            delimitedTable.acceptCellEdit(editedCell, from: previousRequest, to: delimitedTable.request(for: self),
+                                          documentRevision: documentEditRevision)
+        }
         let inverse = Array(undo)
         documentUndoManager.registerUndo(withTarget: storage) { [weak self] target in
             MainActor.assumeIsolated {
                 guard let self, self.nativeTextStorage === target, !self.isRetired else { return }
-                self.applyDocumentReplacements(inverse, separator: separator)
+                self.applyDocumentReplacements(inverse, separator: separator, editedCell: editedCell)
             }
         }
         delimitedSeparator = (documentEditRevision, separator)
@@ -2036,7 +2045,7 @@ final class FileTab: nonisolated Identifiable {
                 return LoadedContent(content: .text, text: document.text,
                                      encoding: document.encoding, decodingFailed: false,
                                      sourceVersion: WorkspaceFileVersion(data: data),
-                                     textPreservesOriginalBytes: document.encoding.preservesOriginalBytes(of: document.text, in: data))
+                                     textPreservesOriginalBytes: document.preservesOriginalBytes)
             case .failure(let failure) where !invalidRaster:
                 let unknownTextEncoding: Bool
                 if case .binary = failure { unknownTextEncoding = false }

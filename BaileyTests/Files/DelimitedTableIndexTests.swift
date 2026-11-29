@@ -249,6 +249,14 @@ final class DelimitedTableIndexTests: XCTestCase {
             XCTAssertEqual(index.records.count, 2)
             XCTAssertNil(index.issue)
         }
+        for count in [16_384, 16_385] {
+            let single = String(repeating: "x", count: count)
+            let guessed = try await DelimitedTableIndex.parse(single, preferred: .comma)
+            XCTAssertEqual(guessed.hasAmbiguousSeparator, count > 16_384)
+            XCTAssertEqual(guessed.records.first?.source.length, count)
+            let explicit = try await DelimitedTableIndex.parse(single, preferred: .comma, selected: .comma)
+            XCTAssertFalse(explicit.hasAmbiguousSeparator)
+        }
         let source = "a,b;c\n=1,+2;@4"
         let automatic = try await DelimitedTableIndex.parse(source, preferred: .tab)
         XCTAssertTrue(automatic.hasAmbiguousSeparator)
@@ -285,6 +293,52 @@ final class DelimitedTableIndexTests: XCTestCase {
         XCTAssertNil(quoted.issue)
         let ambiguous = try await DelimitedTableIndex.parse(long + ",b;c\nrow,d;e", preferred: .comma)
         XCTAssertTrue(ambiguous.hasAmbiguousSeparator)
+    }
+
+    func testLongQuotedAndBareFieldsKeepDelimiterEvidenceUTF16OffsetsAndErrors() async throws {
+        let ends = [16_383, 65_535, 131_071]
+        for (separator, delimiter) in [(DelimitedTableIndex.Separator.comma, ","), (.semicolon, ";"), (.tab, "\t")] {
+            let header = "kind" + delimiter + "value\r\n"
+            for end in ends {
+                for quoted in [false, true] {
+                    let prefix = header + "row" + delimiter + (quoted ? "\"" : "")
+                    let long = String(repeating: "h", count: end - prefix.utf8.count)
+                    // Cross either a UTF-8 scalar or CRLF at a chunk boundary,
+                    // retain literal separators/quotes and non-BMP UTF-16 length.
+                    let suffix = quoted ? "\r\n,;\t\"\"界🙂\u{2028}\u{85}" : "🙂界e\u{301}\u{2029}"
+                    let literal = long + suffix
+                    let source = prefix + literal + (quoted ? "\"" : "") + "\r\nlast" + delimiter + "ok"
+                    for snapshot in [source, NSTextStorage(string: source).string] {
+                        let text = snapshot as NSString
+                        let index = try await DelimitedTableIndex.parse(snapshot, preferred: .tab)
+                        XCTAssertEqual(index.separator, separator)
+                        XCTAssertFalse(index.hasAmbiguousSeparator)
+                        XCTAssertNil(index.issue)
+                        XCTAssertEqual(index.records.map(\.physicalLine), quoted ? [1, 2, 4] : [1, 2, 3])
+                        XCTAssertEqual(index.records.map(\.lineEndingLength), [2, 2, 0])
+                        XCTAssertEqual(index.records.map(\.displayLineCount), [1, 1, 1])
+                        let field = try XCTUnwrap(index.field(record: 1, column: 1))
+                        XCTAssertEqual(text.substring(with: field.source), quoted ? "\"" + literal + "\"" : literal)
+                        XCTAssertEqual(field.value(in: text),
+                                       quoted ? literal.replacingOccurrences(of: "\"\"", with: "\"") : literal)
+                        XCTAssertEqual(NSMaxRange(try XCTUnwrap(index.records.last).source), text.length)
+                    }
+                }
+                let quotedPrefix = header + "row" + delimiter + "\""
+                let pad = String(repeating: "x", count: end - quotedPrefix.utf16.count)
+                let escaped = quotedPrefix + pad + "\"\"tail\"\r\n"
+                for snapshot in [escaped, NSTextStorage(string: escaped).string] {
+                    let index = try await DelimitedTableIndex.parse(snapshot, preferred: .comma)
+                    XCTAssertNil(index.issue)
+                    XCTAssertEqual(index.field(record: 1, column: 1)?.value(in: snapshot as NSString), pad + "\"tail")
+                }
+                let valid = header + "one" + delimiter + "two\n"
+                let malformed = valid + "late" + delimiter + "\"" + String(repeating: "x", count: end) + "🙂\"!"
+                let issue = try await DelimitedTableIndex.parse(malformed, preferred: .comma)
+                XCTAssertEqual(issue.issue, .init(problem: .textAfterQuote, line: 3, column: end + 10))
+                XCTAssertEqual(issue.records.count, 2, "A completed two-record sample is not the full document")
+            }
+        }
     }
 
     func testAutomaticSeparatorSurvivesGridTransactionsButNotUnrelatedSourceEdits() async throws {
@@ -443,6 +497,9 @@ final class DelimitedTableIndexTests: XCTestCase {
             let edited = try await file.delimitedSnapshot()
             let next = try XCTUnwrap(edited)
             XCTAssertTrue(file.canEditDelimited(next))
+            XCTAssertEqual(field.value(in: first.source as NSString), value, "The old snapshot must stay frozen")
+            XCTAssertEqual(next.index.fields(in: next.index.records[1]).first?.value(in: next.source as NSString), "changed")
+            XCTAssertFalse(file.canEditDelimited(first), "An older snapshot cannot write after a native edit")
             XCTAssertEqual(next.index.fields(in: next.index.records[1]).first?.source.length, 7)
             XCTAssertEqual(try Data(contentsOf: path), bytes, "Indexing and editing in memory must not publish bytes")
         }
