@@ -585,8 +585,8 @@ final class DiffTab: nonisolated Identifiable {
             let encodingOnlyChange: String?
             if let previousEncoding = git.oldEncoding,
                previousEncoding != newEncoding,
-               git.old.utf8.elementsEqual(new.utf8),
-               baseline.utf8.elementsEqual(reviewNew.utf8) {
+               DiffEngine.haveSameUTF8(git.old, new),
+               DiffEngine.haveSameUTF8(baseline, reviewNew) {
                 encodingOnlyChange = "\(previousEncoding.name) → \(newEncoding.name)"
             } else {
                 encodingOnlyChange = nil
@@ -638,21 +638,21 @@ final class DiffTab: nonisolated Identifiable {
             switch (self.editComparisonOld, result.editBaseline) {
             case (nil, nil): filteredBaselineChanged = false
             case (let previous?, let current?):
-                filteredBaselineChanged = !previous.utf8.elementsEqual(current.utf8)
+                filteredBaselineChanged = !DiffEngine.haveSameUTF8(previous, current)
             default: filteredBaselineChanged = true
             }
-            let baselineChanged = !self.oldContent.utf8.elementsEqual(result.old.utf8)
-                || !self.comparisonOld.utf8.elementsEqual(result.baseline.utf8)
+            let baselineChanged = !DiffEngine.haveSameUTF8(self.oldContent, result.old)
+                || !DiffEngine.haveSameUTF8(self.comparisonOld, result.baseline)
                 || filteredBaselineChanged
             let changed = baselineChanged
-                || !self.comparisonNew.utf8.elementsEqual(result.reviewNew.utf8)
-                || !self.newContent.utf8.elementsEqual(result.new.utf8)
+                || !DiffEngine.haveSameUTF8(self.comparisonNew, result.reviewNew)
+                || !DiffEngine.haveSameUTF8(self.newContent, result.new)
                 || self.encodingOnlyChange != result.encodingOnlyChange
             self.oldContent = result.old
             self.comparisonOld = result.baseline
             self.comparisonNew = result.reviewNew
             self.encodingOnlyChange = result.encodingOnlyChange
-            self.hasChanges = !result.baseline.utf8.elementsEqual(result.reviewNew.utf8)
+            self.hasChanges = !DiffEngine.haveSameUTF8(result.baseline, result.reviewNew)
                 || result.encodingOnlyChange != nil
             self.editComparisonOld = result.editBaseline
             self.newContent = result.new
@@ -668,7 +668,7 @@ final class DiffTab: nonisolated Identifiable {
             if changed || (self.hasChanges && self.display == nil && self.displayTask == nil) {
                 self.recomputeDisplay(core: result.verifiedCore)
             }
-            if !self.editedNewContent.utf8.elementsEqual(result.new.utf8) {
+            if !DiffEngine.haveSameUTF8(self.editedNewContent, result.new) {
                 self.editBufferRevision &+= 1
             }
             self.savedNewContent = result.new
