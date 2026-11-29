@@ -912,6 +912,24 @@ class NativeCodeTextView: NSTextView {
         configureGutter()
     }
 
+    private var textWidthBeforeLiveResize: CGFloat?
+
+    override func viewWillStartLiveResize() {
+        textWidthBeforeLiveResize = textContainer?.size.width
+        super.viewWillStartLiveResize()
+    }
+
+    override func viewDidEndLiveResize() {
+        let reflows = textWidthBeforeLiveResize != textContainer?.size.width
+        defer { textWidthBeforeLiveResize = nil }
+        guard let clip = enclosingScrollView?.contentView as? NativeCodeClipView,
+              clip.documentView === self else {
+            super.viewDidEndLiveResize()
+            return
+        }
+        clip.preservingReadingPosition(preserveY: !reflows) { super.viewDidEndLiveResize() }
+    }
+
     private func configureGutter() {
         guard let scroll = enclosingScrollView else { return }
         if showsLineNumbers {
@@ -1206,6 +1224,28 @@ class NativeCodeTextView: NSTextView {
     /// changes, already measured by the shared incremental UTF-16 index.
     func storageCharactersDidChange(in previousRange: NSRange, replacement: String,
                                    nativeParagraphGeometryChanged: Bool) {}
+}
+
+/// A passive resize is not a request to reveal a different visual line's
+/// caret. Keep the reader's position, except where the actual geometry clips
+/// it or new text wrapping requires AppKit's vertical caret adjustment.
+class NativeCodeClipView: NSClipView {
+    private var resizeAnchor: (origin: NSPoint, preserveY: Bool)?
+
+    func preservingReadingPosition(preserveY: Bool, _ finish: () -> Void) {
+        resizeAnchor = (bounds.origin, preserveY)
+        defer { resizeAnchor = nil }
+        finish()
+    }
+
+    override func scroll(to newOrigin: NSPoint) {
+        guard let anchor = resizeAnchor else {
+            super.scroll(to: newOrigin)
+            return
+        }
+        let wanted = NSPoint(x: anchor.origin.x, y: anchor.preserveY ? anchor.origin.y : newOrigin.y)
+        super.scroll(to: constrainBoundsRect(NSRect(origin: wanted, size: bounds.size)).origin)
+    }
 }
 
 /// TextKit 2 paints selection above the editor's background. Fill only
