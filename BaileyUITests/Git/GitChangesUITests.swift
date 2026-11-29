@@ -637,8 +637,9 @@ final class GitChangesUITests: XCTestCase {
         let status = try fixture.git(["status", "--porcelain=v1"])
         XCTAssertEqual(String(decoding: status, as: UTF8.self),
                        "MM " + relativeDiff + "\n M " + relativeTree + "\n")
-        func changedLine(_ args: [String]) throws -> String {
-            let patch = String(decoding: try fixture.git(args), as: UTF8.self)
+        func stagedChangeMarker() throws -> String {
+            let patch = String(decoding: try fixture.git(["diff", "--cached", "--unified=0", "--", relativeDiff]),
+                               as: UTF8.self)
             let lines = patch.split(separator: "\n")
             let candidate = lines.first { line in
                 line.hasPrefix("+") && !line.hasPrefix("+++")
@@ -651,9 +652,7 @@ final class GitChangesUITests: XCTestCase {
                 .trimmingCharacters(in: .whitespaces) },
                 "A real source change needs an identifiable added or removed line")
         }
-        let stagedMarker = try changedLine(["diff", "--cached", "--unified=0", "--", relativeDiff])
-        let worktreeMarker = try changedLine(["diff", "--unified=0", "--", relativeDiff])
-        let otherMarker = try changedLine(["diff", "--unified=0", "--", relativeTree])
+        let stagedMarker = try stagedChangeMarker()
 
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
                                                     project: fixture.root)
@@ -682,18 +681,19 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [stageReady], timeout: 25), .completed,
                        "Actual prior Bailey source must be visible as a staged native Diff")
 
-        func verifyEditableSource(after clicking: XCUIElement, text: Data,
-                                  previewMarker: String) {
+        let editor = window.textViews["bailey.diff.worktree"]
+        func showsSourceBytes(_ text: Data) -> Bool {
+            (editor.value as? String)?.utf8.elementsEqual(text) == true
+        }
+        func verifyEditableSource(after clicking: XCUIElement, text: Data) {
             clicking.click()
             XCTAssertTrue(layout.waitForExistence(timeout: 25))
             layout.radioButtons.element(boundBy: 0).click()
-            let editor = window.textViews["bailey.diff.worktree"]
             let loaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                (editor.value as? String) == String(decoding: text, as: UTF8.self)
+                showsSourceBytes(text)
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 25), .completed,
                            "The same folded editable TextKit document owns all real Bailey bytes")
-            XCTAssertTrue((editor.value as? String ?? "").contains(previewMarker))
             let folded = window.buttons.matching(
                 NSPredicate(format: "label CONTAINS %@", "unmodified lines")
             ).firstMatch
@@ -703,17 +703,14 @@ final class GitChangesUITests: XCTestCase {
             XCTAssertEqual(folded.label, label,
                            "Ordinary clicking in a real source Diff must not expand any fold")
         }
-        verifyEditableSource(after: worktree, text: currentDiff,
-                             previewMarker: worktreeMarker)
-        verifyEditableSource(after: other, text: previousTree,
-                             previewMarker: otherMarker)
+        verifyEditableSource(after: worktree, text: currentDiff)
+        verifyEditableSource(after: other, text: previousTree)
 
         staged.click()
         XCTAssertTrue(layout.waitForExistence(timeout: 25))
         worktree.click()
-        let editor = window.textViews["bailey.diff.worktree"]
         let returned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            (editor.value as? String) == String(decoding: currentDiff, as: UTF8.self)
+            showsSourceBytes(currentDiff)
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [returned], timeout: 25), .completed)
         XCTAssertEqual(try Data(contentsOf: diff), currentDiff)
