@@ -1544,6 +1544,7 @@ final class DiffCodePaneView: NSView {
             underlay.decorations = decorations
             gutter.decorations = decorations
             foldOverlay.decorations = decorations
+            guard scrollView.documentView === textView else { return }
             let thickness = gutter.thickness
             if abs(thickness - gutterWidth) > 0.5 {
                 gutterWidth = thickness
@@ -1715,23 +1716,32 @@ final class DiffCodePaneView: NSView {
 
     /// Called only after the owning Diff tab is permanently closed.
     func retireNativeDocument() {
+        guard scrollView.documentView === textView else { return }
         onScroll = nil
         onExpandCollapsedRun = nil
+        // AppKit can redraw cached pane views after the TextKit detach.
+        (scrollView.contentView as? DiffClipView)?.onBoundsChange = nil
+        gutter.onExpandRun = nil
+        gutter.textView = nil
+        gutter.clipView = nil
+        underlay.textView = nil
+        underlay.clipView = nil
+        foldOverlay.textView = nil
+        foldOverlay.clipView = nil
         textView.handleCollapsedClick = nil
         textView.ghostStartY = nil
         textView.layoutRowForUTF16 = nil
         textView.ghostRowsAfterGitLine = nil
+        textView.onNativeParagraphGeometryChanged = nil
         textView.onBecomeFirstResponder = nil
         textView.onResignFirstResponder = nil
         textView.retireNativeDocument()
-        // A closed Diff has no remaining native owner. Detach its document
-        // before removing the TextKit layout manager, which otherwise keeps
-        // the content storage and paragraph cache alive after view disposal.
+        // Clear scroll ownership before releasing the cached native layout.
         let storage = textView.textContentStorage
         let layout = textView.textLayoutManager
         scrollView.documentView = nil
         if let storage, let layout { storage.removeTextLayoutManager(layout) }
-        foldOverlay.decorations = .empty
+        decorations = .empty
         appliedGhostCounts = [:]
     }
 
@@ -1929,6 +1939,7 @@ final class DiffCodePaneView: NSView {
 
     override func layout() {
         super.layout()
+        guard scrollView.documentView === textView else { return }
         gutter.frame = CGRect(x: 0, y: 0, width: gutterWidth, height: bounds.height)
         let contentFrame = CGRect(
             x: gutterWidth, y: 0,
