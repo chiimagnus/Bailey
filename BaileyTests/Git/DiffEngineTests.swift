@@ -90,12 +90,14 @@ final class DiffEngineTests: XCTestCase {
         _ content: GitWorktreeComparison.Content,
         file: StaticString = #filePath, line: UInt = #line
     ) throws {
-        let ops = try XCTUnwrap(content.operations, file: file, line: line)
-        let reused = try XCTUnwrap(DiffCore.fromVerifiedOperations(
-            oldText: content.old, newText: content.new, operations: ops
-        ), file: file, line: line)
+        let reused = try XCTUnwrap(content.verifiedCore(), file: file, line: line)
         let original = DiffCore.compute(oldText: content.old, newText: content.new)
         XCTAssertEqual(reused.ops, original.ops, file: file, line: line)
+        for (borrowed, fresh) in [(reused.oldLines, original.oldLines), (reused.newLines, original.newLines)] {
+            XCTAssertEqual(borrowed.map(\.utf16Range), fresh.map(\.utf16Range), file: file, line: line)
+            XCTAssertTrue(zip(borrowed, fresh).allSatisfy { first, second in first.text.utf8.elementsEqual(second.text.utf8) },
+                          "Verified rows must address the exact displayed string", file: file, line: line)
+        }
         XCTAssertEqual(reused.oldMissingNewline, original.oldMissingNewline, file: file, line: line)
         XCTAssertEqual(reused.newMissingNewline, original.newMissingNewline, file: file, line: line)
     }
@@ -595,11 +597,8 @@ final class DiffEngineTests: XCTestCase {
             old: old, worktree: modified, patch: patch,
             oldOID: oldOID, newOID: newOID
         ))
-        let reused = try XCTUnwrap(comparison.operations,
-                                   "Verified Git hunks should provide complete line operations")
-        let core = try XCTUnwrap(DiffCore.fromVerifiedOperations(
-            oldText: comparison.old, newText: comparison.new, operations: reused
-        ))
+        let core = try XCTUnwrap(comparison.verifiedCore(),
+                                  "Verified Git hunks should provide complete line operations")
         XCTAssertEqual(core.ops, DiffCore.compute(oldText: comparison.old,
                                                    newText: comparison.new).ops)
         XCTAssertEqual(core.newLines.count, 24_000)
@@ -711,7 +710,9 @@ final class DiffEngineTests: XCTestCase {
 
     func testGitCanonicalReviewPatchHandlesMultipleHunksUnicodeAndNoFinalNewline() throws {
         let old = "first\nmiddle\nlast"
-        let raw = "甲\nTRANSIENT\nmiddle\n乙"
+        let changedFirst = "👩🏽‍🔬\u{2028}甲"
+        let changedLast = "e\u{301}乙"
+        let raw = "\(changedFirst)\nTRANSIENT\nmiddle\n\(changedLast)"
         let oldOID = String(repeating: "a", count: 40)
         let newOID = String(repeating: "b", count: 40)
         let patch = """
@@ -721,11 +722,11 @@ final class DiffEngineTests: XCTestCase {
         +++ b/x
         @@ -1 +1 @@
         -first
-        +甲
+        +\(changedFirst)
         @@ -3 +3 @@
         -last
         \\ No newline at end of file
-        +乙
+        +\(changedLast)
         \\ No newline at end of file
         """
         let result = try XCTUnwrap(GitWorktreeComparison.resolve(
@@ -734,8 +735,8 @@ final class DiffEngineTests: XCTestCase {
         ))
         try assertVerifiedHunksAgreeWithOriginalDiff(result)
         XCTAssertEqual(result.old, old)
-        XCTAssertEqual(result.new, "甲\nmiddle\n乙")
-        XCTAssertEqual(result.editBaseline, raw)
+        XCTAssertTrue(result.new.utf8.elementsEqual("\(changedFirst)\nmiddle\n\(changedLast)".utf8))
+        XCTAssertTrue(try XCTUnwrap(result.editBaseline).utf8.elementsEqual(raw.utf8))
         XCTAssertEqual(DiffCore.compute(oldText: result.old, newText: result.new)
             .ops.filter { if case .equal = $0 { false } else { true } }.count, 4)
     }
@@ -777,6 +778,7 @@ final class DiffEngineTests: XCTestCase {
         XCTAssertEqual(result.old, raw)
         XCTAssertEqual(result.new, raw)
         XCTAssertNil(result.editBaseline)
+        XCTAssertNil(result.verifiedCore(), "A mode-only patch has no verified content operations")
     }
 
     func testBinaryPatchMarkersInsideAddedTextDoNotRejectOrdinaryDiff() throws {
