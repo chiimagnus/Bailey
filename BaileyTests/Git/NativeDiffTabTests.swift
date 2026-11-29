@@ -295,6 +295,7 @@ final class NativeDiffTabTests: XCTestCase {
         weak var oldDiff: DiffTab?
         weak var retiredEditor: DiffTextView?
         weak var retiredLayout: NSTextLayoutManager?
+        var cachedPane: DiffCodePaneView?
         let cachedScroll: NSScrollView
         do {
             guard case .diff(let diff)? = project.selectedTab?.content else {
@@ -314,6 +315,7 @@ final class NativeDiffTabTests: XCTestCase {
             XCTAssertNotNil(pane.textView.syntaxCoordinator)
             retiredEditor = pane.textView
             retiredLayout = pane.textView.textLayoutManager
+            cachedPane = pane
             cachedScroll = pane.scrollView
             XCTAssertTrue(cachedScroll.documentView === pane.textView)
         }
@@ -325,6 +327,37 @@ final class NativeDiffTabTests: XCTestCase {
                      "A true Diff close must detach its obsolete native document")
         XCTAssertFalse(retained?.isEditable ?? false)
         XCTAssertNil(retained?.syntaxCoordinator)
+        do {
+            let pane = try XCTUnwrap(cachedPane)
+            let gutter = try XCTUnwrap(pane.subviews.compactMap { $0 as? DiffGutterView }.first)
+            let underlay = try XCTUnwrap(pane.subviews.compactMap { $0 as? DiffDecorationUnderlayView }.first)
+            XCTAssertFalse(pane.textView.isEditable)
+            XCTAssertEqual(pane.textView.textStorage?.length ?? 0, 0)
+            // AppKit/AX can retain views after Project.closeAll(). Their queued
+            // redraws must not reach the just-detached TextKit document.
+            XCTAssertNil(gutter.textView)
+            XCTAssertNil(gutter.clipView)
+            XCTAssertNil(underlay.textView)
+            XCTAssertNil(underlay.clipView)
+            XCTAssertTrue(pane.decorations.rows.isEmpty)
+            if gutter.textView == nil, underlay.textView == nil {
+                let rect = NSRect(x: 0, y: 0, width: 40, height: 40)
+                let image = try XCTUnwrap(NSBitmapImageRep(
+                    bitmapDataPlanes: nil, pixelsWide: 40, pixelsHigh: 40,
+                    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                    colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+                NSGraphicsContext.saveGraphicsState()
+                defer { NSGraphicsContext.restoreGraphicsState() }
+                NSGraphicsContext.current = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: image))
+                gutter.draw(rect)
+                underlay.draw(rect)
+                cachedScroll.contentView.scroll(to: CGPoint(x: 0, y: 18))
+                pane.needsLayout = true
+                pane.layoutSubtreeIfNeeded()
+                XCTAssertEqual(pane.textView.textStorage?.length ?? 0, 0)
+            }
+        }
+        cachedPane = nil
         try await wait({ retiredEditor == nil && retiredLayout == nil }, timeout: 10)
         XCTAssertEqual(try Data(contentsOf: file), Data(original.utf8))
     }
