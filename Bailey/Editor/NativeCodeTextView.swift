@@ -96,7 +96,7 @@ class NativeCodeTextView: NSTextView {
 
     private var unwrappedAccessibilityLines: NativeTextLineIndex? {
         guard !isWrappingLines, isTruncatingLongLines != nil, !hasFormFeed,
-              type(of: nativeContentManager) == NSTextContentStorage.self,
+              (type(of: nativeContentManager) == NSTextContentStorage.self || nativeContentManager is SourceContentStorage),
               let lineIndex, lineIndex.length == textStorage?.length else {
             return nil
         }
@@ -279,6 +279,7 @@ class NativeCodeTextView: NSTextView {
         return true
     }
     private var isWrappingLines = false
+    private(set) var wrapsAtViewport = false
     var longLineDisplayWidth: LongLineDisplayWidth = .standard
     // nil means a replaced document still needs its paragraph styles reconciled.
     private var isTruncatingLongLines: Bool? = false
@@ -517,6 +518,7 @@ class NativeCodeTextView: NSTextView {
         let layout = NSTextLayoutManager()
         let container = NSTextContainer(size: CGSize(width: 1000, height: CGFloat.greatestFiniteMagnitude))
         storage.addTextLayoutManager(layout)
+        (storage as? SourceContentStorage)?.configure(layout)
         layout.textContainer = container
         super.init(frame: CGRect(x: 0, y: 0, width: 1000, height: 0), textContainer: container)
         isRichText = false
@@ -537,7 +539,12 @@ class NativeCodeTextView: NSTextView {
         maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         usesFindBar = false
         usesFindPanel = false
-        resetDocumentIndex(textStorage?.string ?? "")
+        if let prepared = (storage as? SourceContentStorage)?.takeInitialIndex() {
+            lineIndex = prepared.lines
+            hasFormFeed = prepared.hasFormFeed
+        } else {
+            resetDocumentIndex(textStorage?.string ?? "")
+        }
         if let textStorage {
             textEditObserver = NotificationCenter.default.addObserver(
                 forName: NSTextStorage.didProcessEditingNotification,
@@ -584,6 +591,8 @@ class NativeCodeTextView: NSTextView {
                              in manager: NSTextContentManager) -> NSTextRange? {
         guard range.location != NSNotFound, range.location >= 0,
               range.length >= 0, NSMaxRange(range) <= manager.length else { return nil }
+        if isWrappingLines, let bounded = manager as? SourceContentStorage,
+           let range = bounded.displayRange(at: range.location) { return range }
         if isWrappingLines, let index = lineIndex, index.length == manager.length {
             // One TextKit 2 paragraph can contain many visual lines. Layout
             // for just the last character need not realize those lines on
@@ -948,8 +957,9 @@ class NativeCodeTextView: NSTextView {
     }
 
     private func resetDocumentIndex(_ document: String) {
-        lineIndex = NativeTextLineIndex(document as NSString)
-        hasFormFeed = document.utf8.contains(0x0C)
+        let index = SourceContentStorage.InitialIndex(document as NSString)
+        lineIndex = index.lines
+        hasFormFeed = index.hasFormFeed
         measuredLineWidths = nil
     }
 
@@ -1009,7 +1019,9 @@ class NativeCodeTextView: NSTextView {
     }
 
     func configureWrapping(_ wraps: Bool, viewportWidth: CGFloat) {
+        wrapsAtViewport = wraps
         let showAll = longLineDisplayWidth == .showAll
+        (textContentStorage as? SourceContentStorage)?.wrapsLongParagraphs = wraps || showAll
         guard viewportWidth > 0 else {
             isWrappingLines = wraps || showAll
             return
@@ -1024,10 +1036,15 @@ class NativeCodeTextView: NSTextView {
             truncate = false
         } else if let index = lineIndex {
             let currentFont = font ?? .monospacedSystemFont(ofSize: 13, weight: .regular)
+            // The raw full-width value is never rendered above this ceiling.
+            // A genuinely wider viewport must remeasure, not reuse an old witness.
+            let measurementLimit = textContentStorage is SourceContentStorage
+                ? max(viewportWidth, CGFloat(LongLineDisplayWidth.expanded.rawValue)) : .greatestFiniteMagnitude
             if measuredLineWidths?.font.isEqual(currentFont) != true
-                || measuredLineWidths?.count != index.lineCount {
+                || measuredLineWidths?.count != index.lineCount
+                || (measuredLineWidths?.measurementLimit ?? 0) < measurementLimit {
                 measuredLineWidths = NativeMeasuredLineWidths(
-                    index: index, text: string as NSString, font: currentFont
+                    index: index, text: string as NSString, font: currentFont, measurementLimit: measurementLimit
                 )
             }
             let padding = (textContainer?.lineFragmentPadding ?? 5) * 2
@@ -1242,99 +1259,68 @@ final class NativeMeasuredLineWidths {
         let length: Int
         let widths: [CGFloat]
         let maximum: CGFloat
+        /// Values above this bound mean overflow, never a claimed exact width.
+        let measurementLimit: CGFloat
     }
 
     init(font: NSFont, prepared: Prepared) {
         self.font = font
         widths = prepared.widths
         maximum = prepared.maximum
+        self.measurementLimit = prepared.measurementLimit
     }
 
     @concurrent static func prepareAsync(
-        _ source: String, descriptorData: Data, fontSize: CGFloat, tabInterval: CGFloat
+        _ source: String, index: NativeTextLineIndex, descriptorData: Data, fontSize: CGFloat,
+        tabInterval: CGFloat, measurementLimit: CGFloat
     ) async -> Prepared? {
         guard !Task.isCancelled else { return nil }
-        let text = source as NSString
-        let index = NativeTextLineIndex(text)
         let count = index.lineCount
         // Preserve CPU capacity for AppKit and the main actor even on small CI Macs.
         let availableWorkers = max(1, ProcessInfo.processInfo.activeProcessorCount / 2)
         let workers = min(4, availableWorkers, max(1, count / 10_000))
+        @Sendable func measureRows(_ rows: Range<Int>) -> (widths: [CGFloat], maximum: CGFloat)? {
+            guard !Task.isCancelled,
+                  let descriptor = try? NSKeyedUnarchiver.unarchivedObject(
+                    ofClass: NSFontDescriptor.self, from: descriptorData
+                  ), let font = NSFont(descriptor: descriptor, size: fontSize) else { return nil }
+            let result = scan(index: index, rows: rows, text: source as NSString, font: font,
+                              tabInterval: tabInterval, measurementLimit: measurementLimit, cancellable: true)
+            return Task.isCancelled ? nil : result
+        }
         if workers == 1 {
-            guard let descriptor = try? NSKeyedUnarchiver.unarchivedObject(
-                ofClass: NSFontDescriptor.self, from: descriptorData
-            ), let font = NSFont(descriptor: descriptor, size: fontSize) else { return nil }
-            return scan(index: index, text: text, font: font,
-                        tabInterval: tabInterval, cancellable: true)
+            guard let result = measureRows(0..<count) else { return nil }
+            return Prepared(length: index.length, widths: result.widths, maximum: result.maximum,
+                            measurementLimit: measurementLimit)
         }
 
-        // One indexed document, four independent immutable CoreText measuring
-        // contexts at most. Reassembling in source order preserves exact widths.
-        var starts: [Int] = []
-        starts.reserveCapacity(count + 1)
-        index.forEachLineRange { start, _ in starts.append(start) }
-        starts.append(index.length)
-        let lineStarts = starts
-        let parts = await withTaskGroup(of: (Int, [CGFloat], CGFloat)?.self) { group in
+        // Each worker starts at its indexed row and walks the same ordered
+        // line lengths; no second array of whole-document offsets is needed.
+        return await withTaskGroup(of: (Int, (widths: [CGFloat], maximum: CGFloat)?).self) { group in
             for worker in 0..<workers {
-                let first = worker * count / workers
-                let last = (worker + 1) * count / workers
-                group.addTask {
-                    guard !Task.isCancelled,
-                          let descriptor = try? NSKeyedUnarchiver.unarchivedObject(
-                            ofClass: NSFontDescriptor.self, from: descriptorData
-                          ), let font = NSFont(descriptor: descriptor, size: fontSize) else {
-                        return nil
-                    }
-                    let text = source as NSString
-                    let fixedAdvance = font.isFixedPitch ? font.maximumAdvancement.width : nil
-                    let attributes: [NSAttributedString.Key: Any] = [.font: font]
-                    let paragraph = NSParagraphStyle.default.mutableCopy() as! NSMutableParagraphStyle
-                    paragraph.defaultTabInterval = tabInterval
-                    let tabAttributes: [NSAttributedString.Key: Any] = [
-                        .font: font, .paragraphStyle: paragraph
-                    ]
-                    var cache: [String: CGFloat] = [:]
-                    var units = [UInt16](repeating: 0, count: 4_096)
-                    var widths: [CGFloat] = []
-                    widths.reserveCapacity(last - first)
-                    var widest: CGFloat = 0
-                    for row in first..<last {
-                        if row.isMultiple(of: 1_024), Task.isCancelled { return nil }
-                        let width = measure(start: lineStarts[row], end: lineStarts[row + 1],
-                                            text: text, fixedAdvance: fixedAdvance,
-                                            attributes: attributes, tabAttributes: tabAttributes,
-                                            cache: &cache, units: &units)
-                        widths.append(width)
-                        widest = max(widest, width)
-                    }
-                    return (worker, widths, widest)
-                }
+                let first = worker * count / workers, last = (worker + 1) * count / workers
+                group.addTask { (worker, measureRows(first..<last)) }
             }
-            var chunks = Array<(Int, [CGFloat], CGFloat)?>(repeating: nil, count: workers)
-            for await chunk in group {
-                if let chunk { chunks[chunk.0] = chunk }
+            var parts = Array(repeating: (widths: [CGFloat](), maximum: CGFloat.zero), count: workers)
+            for await (worker, result) in group {
+                guard let result else { group.cancelAll(); return nil }
+                parts[worker] = result
             }
-            return chunks
+            guard !Task.isCancelled else { return nil }
+            var widths: [CGFloat] = []
+            widths.reserveCapacity(count)
+            for part in parts { widths.append(contentsOf: part.widths) }
+            return Prepared(length: index.length, widths: widths, maximum: parts.map(\.maximum).max() ?? 0,
+                            measurementLimit: measurementLimit)
         }
-        guard !Task.isCancelled, parts.allSatisfy({ $0 != nil }) else { return nil }
-        var result: [CGFloat] = []
-        result.reserveCapacity(count)
-        var maximum: CGFloat = 0
-        for part in parts {
-            guard let part else { return nil }
-            result.append(contentsOf: part.1)
-            maximum = max(maximum, part.2)
-        }
-        return Prepared(length: index.length, widths: result, maximum: maximum)
     }
 
     nonisolated private static func scan(
-        index: NativeTextLineIndex, text: NSString, font: NSFont,
-        tabInterval: CGFloat, cancellable: Bool
-    ) -> Prepared? {
+        index: NativeTextLineIndex, rows: Range<Int>, text: NSString, font: NSFont,
+        tabInterval: CGFloat, measurementLimit: CGFloat, cancellable: Bool = false
+    ) -> (widths: [CGFloat], maximum: CGFloat) {
         var widths: [CGFloat] = []
-        widths.reserveCapacity(index.lineCount)
+        widths.reserveCapacity(rows.count)
         var cache: [String: CGFloat] = [:]
         var units = [UInt16](repeating: 0, count: 4_096)
         let fixedAdvance = font.isFixedPitch ? font.maximumAdvancement.width : nil
@@ -1343,21 +1329,20 @@ final class NativeMeasuredLineWidths {
         paragraph.defaultTabInterval = tabInterval
         let tabAttributes: [NSAttributedString.Key: Any] = [.font: font, .paragraphStyle: paragraph]
         var widest: CGFloat = 0
-        var cancelled = false
-        index.forEachLineRange { start, end in
-            if cancellable, widths.count.isMultiple(of: 1_024), Task.isCancelled {
-                cancelled = true
-            }
-            guard !cancelled else { return }
+        index.forEachLineRange(in: rows) { start, end in
+            if cancellable, widths.count.isMultiple(of: 1_024), Task.isCancelled { return false }
             let width = measure(start: start, end: end, text: text,
                                 fixedAdvance: fixedAdvance, attributes: attributes,
-                                tabAttributes: tabAttributes, cache: &cache, units: &units)
+                                tabAttributes: tabAttributes, cache: &cache, units: &units,
+                                measurementLimit: measurementLimit)
             widths.append(width)
             widest = max(widest, width)
+            return true
         }
-        return cancelled ? nil : Prepared(length: index.length, widths: widths, maximum: widest)
+        return (widths, widest)
     }
     let font: NSFont
+    let measurementLimit: CGFloat
     private var widths: [CGFloat]
     private(set) var maximum: CGFloat = 0
     var count: Int { widths.count }
@@ -1366,39 +1351,26 @@ final class NativeMeasuredLineWidths {
         widths.indices.filter { widths[$0] >= width }
     }
 
-    init(index: NativeTextLineIndex, text: NSString, font: NSFont) {
+    init(index: NativeTextLineIndex, text: NSString, font: NSFont,
+         measurementLimit: CGFloat = .greatestFiniteMagnitude) {
         self.font = font
-        let prepared = Self.scan(index: index, text: text, font: font,
-                                 tabInterval: NativeCodeTextView.tabInterval,
-                                 cancellable: false)!
+        let prepared = Self.scan(index: index, rows: 0..<index.lineCount, text: text, font: font,
+                                 tabInterval: NativeCodeTextView.tabInterval, measurementLimit: measurementLimit)
         widths = prepared.widths
         maximum = prepared.maximum
+        self.measurementLimit = measurementLimit
     }
 
     func replace(
         _ changed: (replaced: Range<Int>, inserted: Range<Int>),
         index: NativeTextLineIndex, text: NSString
     ) {
-        var cache: [String: CGFloat] = [:]
-        var units = [UInt16](repeating: 0, count: 4_096)
-        let fixedAdvance = font.isFixedPitch ? font.maximumAdvancement.width : nil
-        let attributes: [NSAttributedString.Key: Any] = [.font: font]
-        let paragraph = NSParagraphStyle.default.mutableCopy() as! NSMutableParagraphStyle
-        paragraph.defaultTabInterval = NativeCodeTextView.tabInterval
-        let tabAttributes: [NSAttributedString.Key: Any] = [.font: font, .paragraphStyle: paragraph]
-        let updated = changed.inserted.map { row in
-            let start = index.offset(atLine: row)
-            let end = row + 1 < index.lineCount
-                ? index.offset(atLine: row + 1) : text.length
-            return Self.measure(start: start, end: end, text: text,
-                                fixedAdvance: fixedAdvance, attributes: attributes,
-                                tabAttributes: tabAttributes, cache: &cache, units: &units)
-        }
+        let updated = Self.scan(index: index, rows: changed.inserted, text: text, font: font,
+                                tabInterval: NativeCodeTextView.tabInterval, measurementLimit: measurementLimit)
         let replacedMaximum = widths[changed.replaced].contains(maximum)
-        widths.replaceSubrange(changed.replaced, with: updated)
-        let newMaximum = updated.max() ?? 0
-        if newMaximum >= maximum {
-            maximum = newMaximum
+        widths.replaceSubrange(changed.replaced, with: updated.widths)
+        if updated.maximum >= maximum {
+            maximum = updated.maximum
         } else if replacedMaximum {
             maximum = widths.max() ?? 0
         }
@@ -1407,7 +1379,7 @@ final class NativeMeasuredLineWidths {
     nonisolated private static func measure(
         start: Int, end: Int, text: NSString, fixedAdvance: CGFloat?,
         attributes: [NSAttributedString.Key: Any], tabAttributes: [NSAttributedString.Key: Any],
-        cache: inout [String: CGFloat], units: inout [UInt16]
+        cache: inout [String: CGFloat], units: inout [UInt16], measurementLimit: CGFloat
     ) -> CGFloat {
         guard start < end else { return 0 }
         var contentEnd = end
@@ -1426,6 +1398,20 @@ final class NativeMeasuredLineWidths {
         }
         let length = contentEnd - start
         guard length > 0 else { return 0 }
+
+        if length > SourceContentStorage.paragraphLimit, measurementLimit < .greatestFiniteMagnitude {
+            // The file renderer shapes this exact first grapheme-safe segment as
+            // one TextKit element. Its measured width alone can prove overflow at
+            // this viewport, regardless of bidi, tabs or shaping in later pieces.
+            // Never sum separately shaped widths or cap an accessible character.
+            let prefix = SourceContentStorage.boundary(1, in: text, start: start, end: contentEnd)
+            if start < prefix, prefix < contentEnd {
+                let visible = measure(start: start, end: prefix, text: text, fixedAdvance: fixedAdvance,
+                                      attributes: attributes, tabAttributes: tabAttributes,
+                                      cache: &cache, units: &units, measurementLimit: .greatestFiniteMagnitude)
+                if visible > measurementLimit { return measurementLimit + 1 }
+            }
+        }
 
         // Printable ASCII in a fixed-pitch font requires no glyph shaping.
         // Reuse one bounded buffer, not per-character Foundation calls.
@@ -1448,6 +1434,13 @@ final class NativeMeasuredLineWidths {
         }
 
         let line = text.substring(with: NSRange(location: start, length: length))
+        // A rare paragraph whose first layout segment did not prove overflow
+        // still receives the exact font measurement. Do not cache a many-MiB
+        // normalized duplicate of a source line as a lookup key.
+        if length > SourceContentStorage.paragraphLimit {
+            let width = (line as NSString).size(withAttributes: line.contains("\t") ? tabAttributes : attributes).width
+            return min(width, measurementLimit + 1)
+        }
         // In a fixed-pitch font, substituting one printable ASCII digit for
         // another leaves each glyph advance, tab stop and the full shaped line
         // width unchanged. Reuse the exact CoreText result for code rows whose
@@ -1586,6 +1579,10 @@ final class NativeLineNumberGutter: NSView {
             for (index, line) in fragment.textLineFragments.enumerated() {
                 guard index == 0 || line.characterRange.length == 0 else { continue }
                 let position = offset + line.characterRange.location
+                if index == 0, content is SourceContentStorage, position < content.length,
+                   let physical = editor.nativeLineRange(containingUTF16: position), physical.location != position {
+                    continue    // A display slice continues the same physical source line.
+                }
                 let number = editor.lineNumber(atUTF16Offset: position)
                 let point = editor.convert(NSPoint(x: 0,
                     y: fragment.layoutFragmentFrame.minY + line.typographicBounds.midY), to: self)

@@ -94,7 +94,7 @@ final class FileTab: nonisolated Identifiable {
     /// The tab owns the one writable native document, even before any view is mounted.
     /// Only explicit full-content consumers materialize its Swift String.
     @ObservationIgnored private(set) var nativeTextStorage = NSTextStorage()
-    @ObservationIgnored private(set) var nativeContentStorage = NSTextContentStorage()
+    @ObservationIgnored private(set) var nativeContentStorage = SourceContentStorage()
     @ObservationIgnored private(set) var documentUndoManager = UndoManager()
     @ObservationIgnored private var nativeCodeUnitDelta: [UInt16: Int]? = [:]
     @ObservationIgnored private var nativeEditObserver: (any NSObjectProtocol)?
@@ -248,12 +248,13 @@ final class FileTab: nonisolated Identifiable {
         mediaPlayer = nil
     }
 
-    private func installNativeDocument(_ text: String) {
+    private func installNativeDocument(_ text: String, paragraphs: [SourceContentStorage.Paragraph],
+                                       index: SourceContentStorage.InitialIndex?) {
         markdownCollapsedHeadings.removeAll()
         markdownDetailsState.reset()
         let storage = NSTextStorage(string: text)
-        let contentStorage = NSTextContentStorage()
-        contentStorage.textStorage = storage
+        let contentStorage = SourceContentStorage()
+        contentStorage.install(storage, paragraphs: paragraphs, index: index)
         nativeTextStorage = storage
         nativeContentStorage = contentStorage
         // AppKit undo targets belong to this native document generation.
@@ -723,15 +724,20 @@ final class FileTab: nonisolated Identifiable {
         while documentUndoManager.groupingLevel > 0 {
             documentUndoManager.endUndoGrouping()
         }
+        let editedCell: DelimitedTablePresentation.Cell? = if case .cells(let cells) = change, cells.count == 1 {
+            cells.keys.first
+        } else { nil }
         documentUndoManager.beginUndoGrouping()
-        let applied = applyDocumentReplacements(replacements, separator: snapshot.index.separator)
+        let applied = applyDocumentReplacements(replacements, separator: snapshot.index.separator, editedCell: editedCell)
         documentUndoManager.endUndoGrouping()
         guard applied else { throw WorkspaceError.changedExternally }
     }
 
     @discardableResult
     private func applyDocumentReplacements(_ replacements: [DelimitedTableMutation.Replacement],
-                                           separator: DelimitedTableIndex.Separator) -> Bool {
+                                           separator: DelimitedTableIndex.Separator,
+                                           editedCell: DelimitedTablePresentation.Cell?) -> Bool {
+        let previousRequest = delimitedTable.request(for: self)
         let storage = nativeTextStorage
         let characters = storage.mutableString
         // Validate every original range before making any change.
@@ -758,11 +764,15 @@ final class FileTab: nonisolated Identifiable {
             storage.replaceCharacters(in: edit.range, with: edit.new)
         }
         storage.endEditing()
+        if let editedCell {
+            delimitedTable.acceptCellEdit(editedCell, from: previousRequest, to: delimitedTable.request(for: self),
+                                          documentRevision: documentEditRevision)
+        }
         let inverse = Array(undo)
         documentUndoManager.registerUndo(withTarget: storage) { [weak self] target in
             MainActor.assumeIsolated {
                 guard let self, self.nativeTextStorage === target, !self.isRetired else { return }
-                self.applyDocumentReplacements(inverse, separator: separator)
+                self.applyDocumentReplacements(inverse, separator: separator, editedCell: editedCell)
             }
         }
         delimitedSeparator = (documentEditRevision, separator)
@@ -1792,18 +1802,23 @@ final class FileTab: nonisolated Identifiable {
                 self.installImageAnnotations(loaded)
                 return
             }
-            // First-frame horizontal extent must use the actual font width,
-            // but shaping a large document must never block the main actor.
+            // Prepare only an actual replacement. Same-byte refreshes keep
+            // the existing native document, undo state, and first-mount index.
+            var geometry: (paragraphs: [SourceContentStorage.Paragraph], index: SourceContentStorage.InitialIndex)?
             var prepared: (font: NSFont, widths: NativeMeasuredLineWidths.Prepared)?
-            if case .text = loaded.content, !AppSettings.shared.wrapLines {
-                let font = TerminalFont.editor()
-                if let descriptorData = try? NSKeyedArchiver.archivedData(
-                    withRootObject: font.fontDescriptor, requiringSecureCoding: true
-                ), let widths = await NativeMeasuredLineWidths.prepareAsync(
-                    loaded.text, descriptorData: descriptorData, fontSize: font.pointSize,
-                    tabInterval: NativeCodeTextView.tabInterval
-                ) {
-                    prepared = (font, widths)
+            if case .text = loaded.content {
+                geometry = await Self.prepareNativeGeometry(loaded.text)
+                if let index = geometry?.index, !Task.isCancelled, !AppSettings.shared.wrapLines {
+                    let font = TerminalFont.editor()
+                    if let descriptorData = try? NSKeyedArchiver.archivedData(
+                        withRootObject: font.fontDescriptor, requiringSecureCoding: true
+                    ), let widths = await NativeMeasuredLineWidths.prepareAsync(
+                        loaded.text, index: index.lines, descriptorData: descriptorData, fontSize: font.pointSize,
+                        tabInterval: NativeCodeTextView.tabInterval,
+                        measurementLimit: CGFloat(LongLineDisplayWidth.expanded.rawValue)
+                    ) {
+                        prepared = (font, widths)
+                    }
                 }
             }
             guard !Task.isCancelled, self.reloadGeneration == generation,
@@ -1826,7 +1841,7 @@ final class FileTab: nonisolated Identifiable {
                 self.installMedia(media)
             }
             if let encoding = loaded.encoding { self.fileEncoding = encoding }
-            self.installNativeDocument(loaded.text)
+            self.installNativeDocument(loaded.text, paragraphs: geometry?.paragraphs ?? [], index: geometry?.index)
             self.preparedLineWidths = prepared
             self.savedText = loaded.text
             self.savedSourceVersion = loaded.sourceVersion
@@ -1835,6 +1850,15 @@ final class FileTab: nonisolated Identifiable {
             self.nativeCodeUnitDelta = [:]
             self.reloadRevision &+= 1
         }
+    }
+
+    @concurrent private static func prepareNativeGeometry(_ text: String) async
+        -> (paragraphs: [SourceContentStorage.Paragraph], index: SourceContentStorage.InitialIndex)? {
+        guard !Task.isCancelled else { return nil }
+        let source = text as NSString
+        let paragraphs = SourceContentStorage.longParagraphs(in: source, from: 0, to: source.length)
+        guard !Task.isCancelled else { return nil }
+        return (paragraphs, SourceContentStorage.InitialIndex(source))
     }
 
     private func invalidateReload() {
@@ -1849,7 +1873,10 @@ final class FileTab: nonisolated Identifiable {
     private func matches(_ loaded: LoadedContent) -> Bool {
         switch (content, loaded.content) {
         case (.text, .text):
-            return fileEncoding == loaded.encoding && TextFileEncoding.hasIdenticalCodeUnits(savedText, loaded.text)
+            // Exact bytes plus the same decoder imply the same text. A
+            // different raw version may still decode to identical text (BOM).
+            return fileEncoding == loaded.encoding &&
+                (savedSourceVersion == loaded.sourceVersion || TextFileEncoding.hasIdenticalCodeUnits(savedText, loaded.text))
         case (.image, .image):
             return savedSourceVersion == loaded.sourceVersion
         case (.media(let current), .media(let new)):
@@ -2018,7 +2045,7 @@ final class FileTab: nonisolated Identifiable {
                 return LoadedContent(content: .text, text: document.text,
                                      encoding: document.encoding, decodingFailed: false,
                                      sourceVersion: WorkspaceFileVersion(data: data),
-                                     textPreservesOriginalBytes: document.encoding.encoded(document.text) == data)
+                                     textPreservesOriginalBytes: document.preservesOriginalBytes)
             case .failure(let failure) where !invalidRaster:
                 let unknownTextEncoding: Bool
                 if case .binary = failure { unknownTextEncoding = false }

@@ -34,6 +34,7 @@ final class DelimitedTableControls {
     @ObservationIgnored var columnWidths: [Int: CGFloat] = [:]
     @ObservationIgnored private var columnRevision: String?
     @ObservationIgnored private(set) var columnMove: (before: String, after: String, positions: [Int: Int])?
+    @ObservationIgnored private var cellEdit: (before: ParseRequest, after: ParseRequest, cell: DelimitedTablePresentation.Cell)?
 
     func request(for file: FileTab) -> ParseRequest {
         ParseRequest(source: file.textPreviewRequestID)
@@ -74,11 +75,28 @@ final class DelimitedTableControls {
         columnMove = (previous, current, positions)
     }
 
-    func finishColumnMove() { columnMove = nil }
+    func acceptCellEdit(_ cell: DelimitedTablePresentation.Cell, from before: ParseRequest,
+                        to after: ParseRequest, documentRevision: String) {
+        columnRevision = documentRevision
+        // A same-cell undo can arrive before the intervening projection renders.
+        let base = cellEdit.flatMap { $0.after == before && $0.cell == cell ? $0.before : nil } ?? before
+        cellEdit = (base, after, cell)
+    }
+
+    func editedCell(from before: ParseRequest, to after: ParseRequest) -> DelimitedTablePresentation.Cell? {
+        guard let cellEdit, cellEdit.before == before, cellEdit.after == after else { return nil }
+        return cellEdit.cell
+    }
+
+    func finishProjectionUpdate() {
+        columnMove = nil
+        cellEdit = nil
+    }
 
     func retire() {
         grid?.clearProjection()
         parsed = nil
+        finishProjectionUpdate()
     }
 
     func presentFind() {
@@ -164,8 +182,11 @@ struct CSVTableView: View {
             SearchRequest(display: projection.id, query: controls.query)
         }
         let matches = search.flatMap { $0.0 == query ? $0.1 : nil }
+        let retainsRows = displayed.map {
+            $0.0.configuration == display.configuration && controls.editedCell(from: $0.0.parse, to: parse) != nil
+        } ?? false
         surface(snapshot: active == nil ? nil : snapshot, active: active, matches: matches, theme: theme,
-                failed: parseFailed == parse || displayFailed == display)
+                retainsRows: retainsRows, failed: parseFailed == parse || displayFailed == display)
             .overlay(alignment: .topTrailing) {
                 overlay(display: display, snapshot: snapshot, active: active, matches: matches, theme: theme)
             }
@@ -227,9 +248,12 @@ struct CSVTableView: View {
     @ViewBuilder
     private func surface(
         snapshot: FileTab.DelimitedSnapshot?, active: DelimitedTablePresentation?,
-        matches: [DelimitedTablePresentation.Cell]?, theme: GhosttyThemeDefinition, failed: Bool
+        matches: [DelimitedTablePresentation.Cell]?, theme: GhosttyThemeDefinition,
+        retainsRows: Bool, failed: Bool
     ) -> some View {
-        let hasRows = snapshot.map { !$0.index.records.isEmpty } ?? false
+        // The native grid keeps the old picture until a proven cell edit's
+        // new projection arrives. Geometry-dependent actions still require the current ID.
+        let hasRows = snapshot.map { !$0.index.records.isEmpty } ?? (retainsRows && !failed)
         VStack(spacing: 0) {
             if let snapshot {
                 if let issue = snapshot.index.issue {
@@ -269,7 +293,7 @@ struct CSVTableView: View {
                         }
                         Spacer()
                     }
-                } else if snapshot == nil {
+                } else if snapshot == nil && !hasRows {
                     if failed {
                         notice(String(localized: "Could not display the table.", table: "Editor"))
                     } else {
@@ -712,55 +736,115 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     func install(_ snapshot: FileTab.DelimitedSnapshot, presentation: DelimitedTablePresentation) {
         guard presentation.id != self.presentation?.id else { return }
         endEditingForProjectionChange()
-        let move = controls?.columnMove.flatMap { change in
-            change.before == self.snapshot?.documentRevision && change.after == snapshot.documentRevision
-                ? change.positions : nil
-        }
-        let previousRows = (move != nil || self.snapshot?.documentRevision == snapshot.documentRevision) &&
-            self.snapshot?.index.separator == snapshot.index.separator ? self.presentation?.rows : nil
-        let rebuildColumns = self.snapshot?.requestID != snapshot.requestID ||
-            self.snapshot?.index.separator != snapshot.index.separator
+        let previous = self.snapshot
         let previousConfiguration = self.presentation?.configuration ?? .init()
         let configuration = presentation.configuration
+        let move = controls?.columnMove.flatMap { change in
+            change.before == previous?.documentRevision && change.after == snapshot.documentRevision
+                ? change.positions : nil
+        }
+        let edited = previous.flatMap { before -> DelimitedTablePresentation.Cell? in
+            guard previousConfiguration == configuration,
+                  before.index.records.count == snapshot.index.records.count,
+                  before.index.columnCount == snapshot.index.columnCount,
+                  before.index.separator == snapshot.index.separator, snapshot.index.issue == nil,
+                  let cell = controls?.editedCell(from: before.parseRequest, to: snapshot.parseRequest),
+                  snapshot.index.field(record: cell.row, column: cell.column) != nil else { return nil }
+            return cell
+        }
+        let previousRows = (edited != nil || move != nil || previous?.documentRevision == snapshot.documentRevision) &&
+            previous?.index.separator == snapshot.index.separator ? self.presentation?.rows : nil
+        let rebuildColumns = previous?.requestID != snapshot.requestID ||
+            previous?.index.separator != snapshot.index.separator
         self.snapshot = snapshot
         source = snapshot.source as NSString
-        if rebuildColumns {
-            self.presentation = nil
-            table.reloadData()
-            table.updateColumns {
-                installColumns(index: snapshot.index, configuration: configuration)
+        previousMatches = []
+
+        if let edited, let previous, let previousRows {
+            self.presentation = presentation
+            // Preserve the caret, not its old search-match status. The current
+            // projection's independent search will mark it again if warranted.
+            table.selectionIsFindMatch = false
+            let rowsChanged = previousRows != presentation.rows
+            if rowsChanged {
+                table.reloadData()
+                table.remapRows(from: previousRows, to: presentation.rows, columns: nil)
+            } else {
+                updateFindPosition()
             }
-        } else if previousConfiguration != configuration {
-            table.updateColumns {
-                let columns = table.tableColumns
-                for (index, column) in columns.enumerated() {
-                    guard controls?.columnWidths[index] == nil,
-                          DelimitedCellLayout.headerSymbols(previousConfiguration, column: index).count !=
-                            DelimitedCellLayout.headerSymbols(configuration, column: index).count else { continue }
-                    column.width = fittedWidth(index, title: column.title, index: snapshot.index,
-                                               configuration: configuration, samplesPerColumn: 4096 / columns.count)
+            refreshEditedCell(edited, previous: previous.index, current: snapshot.index,
+                              presentation: presentation, rowsChanged: rowsChanged)
+        } else {
+            if rebuildColumns {
+                self.presentation = nil
+                table.reloadData()
+                table.updateColumns { installColumns(index: snapshot.index, configuration: configuration) }
+            } else if previousConfiguration != configuration {
+                table.updateColumns {
+                    let columns = table.tableColumns
+                    for (index, column) in columns.enumerated() {
+                        guard controls?.columnWidths[index] == nil,
+                              DelimitedCellLayout.headerSymbols(previousConfiguration, column: index).count !=
+                                DelimitedCellLayout.headerSymbols(configuration, column: index).count else { continue }
+                        column.width = fittedWidth(index, title: column.title, index: snapshot.index,
+                                                   configuration: configuration, samplesPerColumn: 4096 / columns.count)
+                    }
                 }
             }
+            self.presentation = presentation
+            for (column, item) in table.tableColumns.enumerated() {
+                let sorted = configuration.sort.first { $0.column == column }
+                item.headerCell.setAccessibilitySortDirection(sorted.map { $0.ascending ? .ascending : .descending } ?? .unknown)
+            }
+            table.reloadData()
+            if let previousRows {
+                table.remapRows(from: previousRows, to: presentation.rows, columns: move)
+            } else {
+                table.clearSelection()
+            }
+            table.headerView?.needsDisplay = true
+            needsLayout = true
         }
-        self.presentation = presentation
-        for (column, item) in table.tableColumns.enumerated() {
-            let sorted = presentation.configuration.sort.first { $0.column == column }
-            item.headerCell.setAccessibilitySortDirection(sorted.map { $0.ascending ? .ascending : .descending } ?? .unknown)
-        }
-        previousMatches = []
-        table.reloadData()
-        if let previousRows {
-            table.remapRows(from: previousRows, to: presentation.rows, columns: move)
-        } else {
-            table.clearSelection()
-        }
-        controls?.finishColumnMove()
-        table.headerView?.needsDisplay = true
-        needsLayout = true
+
+        controls?.finishProjectionUpdate()
         if let target = controls?.pendingSelection {
             controls?.pendingSelection = nil
             restoreSelection(target)
         }
+    }
+
+    private func refreshEditedCell(_ cell: DelimitedTablePresentation.Cell, previous: DelimitedTableIndex,
+                                   current: DelimitedTableIndex, presentation: DelimitedTablePresentation,
+                                   rowsChanged: Bool) {
+        guard table.tableColumns.indices.contains(cell.column) else { return }
+        let column = table.tableColumns[cell.column]
+        if cell.row == 0 {
+            updateTitle(of: column, at: cell.column, index: current)
+            updateHeaderHeight()
+        }
+        if controls?.columnWidths[cell.column] == nil {
+            let width = fittedWidth(cell.column, title: column.title, index: current,
+                                    configuration: presentation.configuration, samplesPerColumn: 4096 / table.numberOfColumns)
+            if column.width != width {
+                table.updateColumns { column.width = width }
+                needsLayout = true
+            }
+        }
+        guard !rowsChanged, let row = presentation.rows.firstIndex(of: cell.row) else { return }
+        if previous.records[cell.row].displayLineCount != current.records[cell.row].displayLineCount {
+            table.noteHeightOfRows(withIndexesChanged: IndexSet(integer: row))
+        }
+        if let label = table.view(atColumn: cell.column, row: row, makeIfNecessary: false) as? DelimitedCellField {
+            let visible = DelimitedTablePresentation.Cell(row: row, column: cell.column)
+            displayValue(in: label, at: visible)
+            table.style(label, cell: visible)
+        }
+    }
+
+    private func updateTitle(of column: NSTableColumn, at index: Int, index tableIndex: DelimitedTableIndex) {
+        let title = DelimitedTablePresentation.value(in: source, index: tableIndex, record: 0,
+                                                     column: index, limit: DelimitedTableIndex.displayLimit)
+        if column.title != title { column.title = title }
     }
 
     private func installColumns(index: DelimitedTableIndex, configuration: DelimitedTablePresentation.Configuration) {
@@ -778,12 +862,11 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
                 column.minWidth = DelimitedCellLayout.minimumColumnWidth(scale: fontScale)
                 column.headerCell = DelimitedColumnHeader(textCell: "")
             }
-            let title = DelimitedTablePresentation.value(in: source, index: index, record: 0, column: columnIndex, limit: DelimitedTableIndex.displayLimit)
-            if column.title != title { column.title = title }
+            updateTitle(of: column, at: columnIndex, index: index)
             if let width = controls?.columnWidths[columnIndex] {
                 column.width = width * fontScale
             } else {
-                column.width = fittedWidth(columnIndex, title: title, index: index,
+                column.width = fittedWidth(columnIndex, title: column.title, index: index,
                                            configuration: configuration, samplesPerColumn: 4096 / count)
             }
             if isNewColumn { table.addTableColumn(column) }
@@ -1143,8 +1226,17 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     private func restoreSelection(_ target: DelimitedTableControls.PendingSelection) {
         switch target {
         case .cell(let cell):
-            if let row = presentation?.rows.firstIndex(of: cell.row) {
-                table.select(.init(row: row, column: cell.column), reveal: true)
+            if let row = presentation?.rows.firstIndex(of: cell.row),
+               table.tableColumns.indices.contains(cell.column) {
+                let target = DelimitedTablePresentation.Cell(row: row, column: cell.column)
+                let selection = table.selection
+                if selection.caret == target, selection.blocks.count == 1,
+                   selection.blocks[0].rows.count == 1, selection.blocks[0].columns.count == 1,
+                   !table.selectionIsFindMatch {
+                    table.scrollToVisible(table.frameOfCell(atColumn: target.column, row: target.row))
+                } else {
+                    table.select(target, reveal: true)
+                }
             }
         case .column(let column):
             if table.tableColumns.indices.contains(column) {
@@ -1924,7 +2016,7 @@ final class DelimitedNativeTable: NSTableView, NSMenuItemValidation {
     }
 
     private(set) var selection = DelimitedTablePresentation.Selection()
-    private(set) var selectionIsFindMatch = false
+    fileprivate(set) var selectionIsFindMatch = false
     var onFocused: () -> Void = {}
     var acceptsGridActions: () -> Bool = { false }
     var onSelectionChanged: () -> Void = {}

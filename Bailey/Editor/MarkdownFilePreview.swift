@@ -64,7 +64,7 @@ struct MarkdownFilePreview: View {
                 )
                 .id("\(target)-\(directory ?? "")")
             } else if file.markdownFailed {
-                ContentUnavailableView("Could not render Markdown.", systemImage: "doc.text")
+                ContentUnavailableView(String(localized: "Could not render Markdown.", table: "Editor"), systemImage: "doc.text")
             } else {
                 ProgressView()
             }
@@ -100,7 +100,7 @@ struct MarkdownOutlineView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Outline", tableName: "Editor").font(.headline)
             if file.markdownFailed {
-                ContentUnavailableView("Could not render Markdown.", systemImage: "doc.text")
+                ContentUnavailableView(String(localized: "Could not render Markdown.", table: "Editor"), systemImage: "doc.text")
             } else if snapshot == nil {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if headings.isEmpty {

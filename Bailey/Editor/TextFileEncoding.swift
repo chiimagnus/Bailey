@@ -119,7 +119,7 @@ nonisolated struct TextFileEncoding: Hashable, Sendable {
 
     func decoded(_ bytes: Data) -> String? {
         guard bytes.starts(with: signature) else { return nil }
-        let contents = signature.isEmpty ? bytes : Data(bytes.dropFirst(signature.count))
+        let contents = bytes.dropFirst(signature.count)
         guard let text = String(data: contents, encoding: foundation) else { return nil }
         if foundation == .utf16LittleEndian || foundation == .utf16BigEndian {
             guard !text.unicodeScalars.contains(where: { $0.value == 0 }) else { return nil }
@@ -209,15 +209,31 @@ nonisolated struct TextFileEncoding: Hashable, Sendable {
     struct Document: Sendable {
         let text: String
         let encoding: TextFileEncoding
+        let preservesOriginalBytes: Bool
+    }
+
+    private func document(_ bytes: Data) -> Document? {
+        guard let text = decoded(bytes) else { return nil }
+        // Legacy decoders already compare the round-tripped payload. Strict UTF-8
+        // preserves every byte except a consumed BOM; if a literal leading U+FEFF
+        // survives, use the writer's actual strict round trip for that content.
+        let exact = foundation != .utf8 || (text.utf8.count == bytes.count - signature.count &&
+            (!text.utf8.starts(with: Self.utf8BOM.signature) || encoded(text) == bytes))
+        return Document(text: text, encoding: self, preservesOriginalBytes: exact)
     }
 
     static func decode(
         _ bytes: Data, path: String, backend: WorkspaceBackend, override: TextFileEncoding? = nil
     ) async -> Result<Document, DecodeFailure> {
+        // Scan the raw byte buffer at most once. UTF-16 is checked on decoded
+        // scalars below; zero bytes there are not necessarily a NUL character.
+        lazy var hasZeroByte: Bool = bytes.withUnsafeBytes {
+            !$0.isEmpty && memchr($0.baseAddress!, 0, $0.count) != nil
+        }
         let bom = bytes.starts(with: utf8BOM.signature) ? utf8BOM
             : bytes.starts(with: utf16LEBOM.signature) ? utf16LEBOM
             : bytes.starts(with: utf16BEBOM.signature) ? utf16BEBOM : nil
-        let cookie = codingCookie(in: bytes)
+        lazy var cookie = codingCookie(in: bytes)
         let chosen: TextFileEncoding
         if let override {
             chosen = override
@@ -225,10 +241,8 @@ nonisolated struct TextFileEncoding: Hashable, Sendable {
             chosen = bom
         } else if let cookie {
             if DelimitedTableIndex.Separator.preferred(for: path) != nil {
-                guard !bytes.contains(0) else { return .failure(.binary) }
-                if let text = utf8.decoded(bytes) {
-                    return .success(Document(text: text, encoding: .utf8))
-                }
+                guard !hasZeroByte else { return .failure(.binary) }
+                if let document = utf8.document(bytes) { return .success(document) }
             }
             guard let found = await declared(cookie, backend: backend) else {
                 return .failure(.unsupportedEncoding(cookie))
@@ -237,14 +251,12 @@ nonisolated struct TextFileEncoding: Hashable, Sendable {
         } else {
             chosen = .utf8
         }
-        if chosen != utf16LEBOM && chosen != utf16BEBOM && bytes.contains(0) {
+        if chosen != utf16LEBOM && chosen != utf16BEBOM && hasZeroByte {
             return .failure(.binary)
         }
-        if let text = chosen.decoded(bytes) {
-            return .success(Document(text: text, encoding: chosen))
-        }
-        if bytes.contains(0) { return .failure(.binary) }
-        if override == nil && cookie == nil && bom == nil {
+        if let document = chosen.document(bytes) { return .success(document) }
+        if hasZeroByte { return .failure(.binary) }
+        if override == nil && bom == nil && cookie == nil {
             return .failure(.unknownEncoding)
         }
         return .failure(.invalidContents(chosen.name))

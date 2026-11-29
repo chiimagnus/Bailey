@@ -90,7 +90,35 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         }
         let report = project.appending(path: "报告/审查报告.md")
         let original = try Data(contentsOf: report)
-        let document = try await MarkdownDocument.parse(XCTUnwrap(String(data: original, encoding: .utf8)))
+        let file = FileTab(path: report.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        let reader = UUID()
+        defer { file.releaseMarkdown(reader); file.retireContent() }
+        try await file.waitForText()
+        XCTAssertTrue(file.setFilePreview(true))
+        await file.retainMarkdown(reader)?.value
+        let document = try XCTUnwrap(file.currentMarkdownSnapshot?.document)
+        let raw = file.text as NSString
+        let expression = #"\sigma(t)=\frac{F(t)}{A},\qquad \int_0^T \sigma(t)\,dt"#
+        let expected = raw.range(of: "$$\n\(expression)\n$$")
+        XCTAssertNotEqual(expected.location, NSNotFound)
+        let index = try XCTUnwrap(document.sourceIndex.block(containing: expected))
+        guard case .mathBlock(let latex, let span) = document.blocks[index].content else {
+            return XCTFail("The report's display math was folded into the preceding prose")
+        }
+        XCTAssertEqual(latex, expression)
+        XCTAssertEqual(span, expected)
+        let formula = ImageRenderer(content: MarkdownFormulaView(latex: latex, display: true, source: span).fixedSize())
+        let pixels = try XCTUnwrap(formula.cgImage)
+        XCTAssertGreaterThan(pixels.height, 22)
+        var diagramLines: [Int] = []
+        for block in document.blocks {
+            guard case .mermaid(let source, let line, _) = block.content else { continue }
+            let rendered = await MarkdownMermaid.image(source, theme: MarkdownMermaid.theme(dark: false))
+            XCTAssertEqual(rendered == nil, source.contains("InvalidDiagramTarget"))
+            diagramLines.append(line)
+        }
+        XCTAssertEqual(diagramLines.count, 2)
+        print("REPORT_PREVIEW line=\(document.blocks[index].line) utf16=\(expected) canvas=\(pixels.width)x\(pixels.height) mermaidLines=\(diagramLines)")
         let find = await MarkdownSelectionText.find("AuditNeedle", in: document)
         XCTAssertEqual(find?.count, 8)
         for target in ["WideTableTarget", "WideCodeTarget", "WidePreTarget"] {
@@ -1003,6 +1031,119 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         })
     }
 
+    func testDisplayMathInterruptsMixedProseAndPreservesSourceAndDiagrams() async throws {
+        let tex = #"\sigma(t)=\frac{F(t)}{A},\qquad \int_0^T \sigma(t)\,dt"#
+        for newline in ["\n", "\r\n", "\r"] {
+            let source = ["---", "title: 试验🧪", "---", "混排 e\u{301} 👩🏽‍🔬：![小图](figure.svg) 与 $x$。",
+                          "$$", tex, "$$", "$$", "a_{i}", "+b_j", "$$", "之后 [去](after.md)。",
+                          "~~~mermaid", "flowchart TD", "A[曲线核对] --> B{有效数据}", "~~~",
+                          "~~~mermaid", "not a valid diagram", "~~~"].joined(separator: newline)
+            let document = try await MarkdownDocument.parse(source)
+            let blocks = document.blocks
+            XCTAssertEqual(blocks.count, 6)
+            guard blocks.count == 6, case .paragraph(let before) = blocks[0].content,
+                  case .mathBlock(let a, let aRange?) = blocks[1].content,
+                  case .mathBlock(let b, let bRange?) = blocks[2].content,
+                  case .paragraph(let after) = blocks[3].content,
+                  case .mermaid(let yes, let yesLine, _) = blocks[4].content,
+                  case .mermaid(let no, let noLine, _) = blocks[5].content else {
+                XCTFail("Expected separate prose, display math, prose and diagrams: \(blocks.map(\.content))")
+                continue
+            }
+            XCTAssertTrue(before.contains { if case .math("x", false, _) = $0 { true } else { false } })
+            XCTAssertTrue(before.contains { if case .image("figure.svg", _, _) = $0 { true } else { false } })
+            XCTAssertEqual(nativeLinks(after).map(\.0), ["after.md"])
+            XCTAssertEqual(a, tex)
+            let image = ImageRenderer(content: MarkdownFormulaView(latex: a, display: true, source: aRange).fixedSize())
+            let pixels = try XCTUnwrap(image.cgImage, "The scientific formula must produce a native Canvas")
+            XCTAssertGreaterThan(pixels.height, 22)
+            XCTAssertEqual(b, "a_{i}\n+b_j")
+            for (index, span, lines) in [(1, aRange, ["$$", tex, "$$"]), (2, bRange, ["$$", "a_{i}", "+b_j", "$$"])] {
+                XCTAssertEqual(span, (source as NSString).range(of: lines.joined(separator: newline)))
+                XCTAssertEqual(blocks[index].sourceRange, span)
+                XCTAssertEqual(document.sourceIndex.block(containing: span), index)
+            }
+            XCTAssertEqual(yesLine, 13)
+            XCTAssertEqual(noLine, 17)
+            let theme = MarkdownMermaid.theme(dark: false)
+            let valid = await MarkdownMermaid.image(yes, theme: theme)
+            let invalid = await MarkdownMermaid.image(no, theme: theme)
+            XCTAssertGreaterThan(try XCTUnwrap(valid).size.width, 0)
+            XCTAssertNil(invalid)
+        }
+    }
+
+    func testDisplayFenceRespectsIndentedCodeAndRevealsLaterValidBlocks() async throws {
+        let invalid = "Before\n    $$\n    fake\n    $$\nAfter"
+        let source = invalid + "\n\nNext\n$$\nx^2\n$$\n\n> quoted\n> $$\nplain\n$$\n\n# End"
+        let document = try await MarkdownDocument.parse(source)
+        let display = document.blocks.compactMap { block -> String? in
+            guard case .mathBlock(let latex, _) = block.content else { return nil }
+            return latex
+        }
+        XCTAssertEqual(display, ["x^2"])
+        let text = document.blocks.compactMap { block -> String? in
+            guard case .paragraph(let inline) = block.content else { return nil }
+            return String(MarkdownNativeText.attributed(inline).characters)
+        }.joined(separator: "\n")
+        XCTAssertTrue(text.contains("$$"))
+        XCTAssertFalse(text.contains("~~~"), "Never leak parser-only fence markers: \(text)")
+        XCTAssertNotNil(document.anchorTarget("end"))
+    }
+
+    func testDisplayFenceDoesNotDefineFootnotesOrStealNeighboringReferences() async throws {
+        let source = ["Before [^visible].", "$$", #"\text{www.example.org} + x[^inside]"#, "$$",
+                      "After [link][dest] and [^visible].", "", "[dest]: target.md", "",
+                      "[^visible]: A note.", "", "[^inside]: Must stay hidden."].joined(separator: "\n")
+        let document = try await MarkdownDocument.parse(source)
+        XCTAssertNotNil(document.anchorTarget("fn-visible"))
+        XCTAssertNil(document.anchorTarget("fn-inside"))
+        let raw = source as NSString
+        let hit = document.sourceLinks.link(at: raw.range(of: "[link]").location + 1)
+        XCTAssertEqual(hit?.action?.url?.relativeString, "target.md", "\(document.blocks)")
+        let lastReference = raw.range(of: "[^visible].", options: .backwards)
+        let reference = try XCTUnwrap(document.sourceLinks.link(at: lastReference.location + 2))
+        XCTAssertEqual(reference.range, NSRange(location: lastReference.location, length: "[^visible]".utf16.count))
+        XCTAssertNotNil(reference.action?.url?.fragment)
+        let formulas = document.blocks.compactMap { block -> String? in
+            if case .mathBlock(let latex, _) = block.content { latex } else { nil }
+        }
+        XCTAssertEqual(formulas, [#"\text{www.example.org} + x[^inside]"#])
+    }
+
+    func testDollarFencesRespectMarkdownContainersAndLiteralBoundaries() async throws {
+        let quote = "> 引用\n> $$\n> \\begin{aligned}\n> x &= y \\\\\n> z &= w\n> \\end{aligned}\n> $$\n> 结束"
+        let list = "- 开始\n  $$\n  \\text{www.example.org} + x_1\n  $$\n  结束"
+        let code = "~~~text\n$$\nnot math\n$$\n~~~"
+        let literal = "行内代码 \u{60}one\n$$\ntwo\u{60}。\n\\$$\n未闭合\n$$\n\n# Next"
+        let escaped = "\\$\\$\nEscaped dollars\n\\$\\$"
+        let entities = "&#36;&#36;\nEntity dollars\n&#36;&#36;"
+        let source = [quote, list, code, literal, escaped, entities].joined(separator: "\n\n")
+        let document = try await MarkdownDocument.parse(source)
+        let top = document.blocks.map(\.content)
+        guard case .quote(let quoted) = top.first,
+              case .list(_, _, let items) = top.dropFirst().first else { return XCTFail("Lost containers") }
+        for (blocks, tex) in [(quoted, "\\begin{aligned}\nx &= y \\\\\nz &= w\n\\end{aligned}"),
+                              (try XCTUnwrap(items.first).blocks, "\\text{www.example.org} + x_1")] {
+            XCTAssertEqual(blocks.count, 3)
+            guard blocks.count == 3, case .mathBlock(let latex, let range?) = blocks[1] else {
+                XCTFail("Expected nested display math: \(blocks)")
+                continue
+            }
+            XCTAssertEqual(latex, tex)
+            XCTAssertTrue((source as NSString).substring(with: range).hasPrefix("$$\n"))
+        }
+        XCTAssertTrue(top.contains { if case .code("$$\nnot math\n$$\n", _, _) = $0 { true } else { false } })
+        XCTAssertFalse(top.contains { if case .mathBlock = $0 { true } else { false } })
+        for text in ["Escaped dollars", "Entity dollars"] {
+            XCTAssertTrue(top.contains {
+                guard case .paragraph(let inlines) = $0 else { return false }
+                return String(MarkdownNativeText.attributed(inlines).characters) == "$$ \(text) $$"
+            }, text)
+        }
+        XCTAssertNotNil(document.anchorTarget("next"))
+    }
+
     func testMathWithMarkdownDelimitersStillTypesetsWholeExpression() async throws {
         for formula in [
             "$x*y*z$",
@@ -1221,6 +1362,20 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         cancelled.cancel()
         let cancelledImage = await cancelled.value
         XCTAssertNil(cancelledImage)
+    }
+
+    func testMarkdownFailureMessagesUseTheEditorLanguageAndOriginalLine() throws {
+        for (language, diagram, markdown) in [
+            ("zh-Hans", "无法渲染第 85 行的 Mermaid 图表。", "无法渲染 Markdown。"),
+            ("en", "Could not render Mermaid at line 85.", "Could not render Markdown.")
+        ] {
+            let directory = try XCTUnwrap(Bundle.main.url(forResource: language, withExtension: "lproj"))
+            let bundle = try XCTUnwrap(Bundle(url: directory))
+            let key = "Could not render Mermaid at line %lld."
+            let template = bundle.localizedString(forKey: key, value: nil, table: "Editor")
+            XCTAssertEqual(String(format: template, 85 as Int64), diagram)
+            XCTAssertEqual(bundle.localizedString(forKey: "Could not render Markdown.", value: nil, table: "Editor"), markdown)
+        }
     }
 
     func testMermaidDiagnosticUsesOriginalLineAndMathFence() async throws {

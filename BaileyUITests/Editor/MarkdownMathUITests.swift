@@ -10,8 +10,9 @@ final class MarkdownMathUITests: XCTestCase {
              source: "# Coordinates\n\nBefore 🧪 e\u{301} $x_i+y$ then after.\n",
              latex: "x_i+y", raw: "$x_i+y$"),
             (name: "Display",
-             source: "# Coordinates\n\nBefore paragraph.\n\n$$\n\\frac{a+b}{2}\n$$\n",
-             latex: "\\frac{a+b}{2}", raw: "$$\n\\frac{a+b}{2}\n$$")
+             source: "# Coordinates\n\n混排 $x$ 与正文。\n$$\n\\sigma(t)=\\frac{F(t)}{A},\\qquad \\int_0^T \\sigma(t)\\,dt\n$$\n之后。",
+             latex: #"\sigma(t)=\frac{F(t)}{A},\qquad \int_0^T \sigma(t)\,dt"#,
+             raw: "$$\n\\sigma(t)=\\frac{F(t)}{A},\\qquad \\int_0^T \\sigma(t)\\,dt\n$$")
         ]
         let documents = try cases.map {
             (file: try fixture.file("\($0.name).md", text: $0.source),
@@ -92,7 +93,7 @@ final class MarkdownMathUITests: XCTestCase {
         ].joined(separator: "\n")
         let file = try fixture.file("Mixed-Lab.md", text: original)
         let app = try WorkspaceUITestSupport.launch(
-            in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true
+            in: self, language: "zh-Hans", project: fixture.root, clipboardIsReadOnly: true
         )
         let window = app.windows.firstMatch
         let row = WorkspaceUITestSupport.fileRow(file, in: window)
@@ -114,7 +115,7 @@ final class MarkdownMathUITests: XCTestCase {
             NSPredicate(format: "value CONTAINS %@", "Cost $5")
         ).firstMatch.exists, "The unpaired currency must remain normal prose")
         XCTAssertTrue(preview.staticTexts.containing(
-            NSPredicate(format: "value CONTAINS %@", "Could not render Mermaid")
+            NSPredicate(format: "value CONTAINS %@", "无法渲染第 5 行的 Mermaid 图表。")
         ).firstMatch.waitForExistence(timeout: 12),
                       "Invalid Mermaid input must fall back to readable source")
         XCTAssertTrue(preview.staticTexts.containing(

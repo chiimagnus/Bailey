@@ -346,7 +346,13 @@ nonisolated struct MarkdownDocument: Sendable {
         let coordinates = MarkdownOriginalCoordinates(
             body: original, headerUTF16: source[..<header.body.startIndex].utf16.count
         )
-        let initialDocument = MarkdownFootnotes.Parsed(original)
+        let initial = MarkdownFootnotes.Parsed(original)
+        let fences = MarkdownMath.fences(in: original, document: initial.document, coordinates: coordinates)
+        let inputSource = fences?.rewrite.source ?? original
+        func utf16Range(_ bytes: Range<Int>) -> NSRange? {
+            if let fences { return fences.rewrite.originalBytes(for: bytes).flatMap(coordinates.utf16Range) }
+            return coordinates.utf16Range(bytes)
+        }
         func ownedRanges(_ bytes: Range<Int>, excluding holes: [Range<Int>]) -> [NSRange] {
             var low = 0
             var high = holes.count
@@ -360,11 +366,11 @@ nonisolated struct MarkdownDocument: Sendable {
             for hole in holes[low...] {
                 if hole.lowerBound >= bytes.upperBound { break }
                 if cursor < hole.lowerBound,
-                   let source = coordinates.utf16Range(cursor..<hole.lowerBound) { ranges.append(source) }
+                   let source = utf16Range(cursor..<hole.lowerBound) { ranges.append(source) }
                 cursor = max(cursor, hole.upperBound)
             }
             if cursor < bytes.upperBound,
-               let source = coordinates.utf16Range(cursor..<bytes.upperBound) { ranges.append(source) }
+               let source = utf16Range(cursor..<bytes.upperBound) { ranges.append(source) }
             return ranges
         }
         func projectBlocks(_ input: MarkdownFootnotes.Projection) throws -> MarkdownFootnotes.Projected {
@@ -372,19 +378,18 @@ nonisolated struct MarkdownDocument: Sendable {
             let document = input.document
             var candidates: [NSRange: MarkdownFootnoteName] = [:]
             func projectFootnote(_ reference: MarkdownFootnoteReference) -> MarkdownInline {
-                guard let source = input.originalBytes(for: reference.bytes).flatMap(coordinates.utf16Range)
+                guard let source = input.originalBytes(for: reference.bytes).flatMap(utf16Range)
                 else { return .text(reference.literal) }
                 candidates[source] = reference.name
                 return .text(reference.literal, source: source)
             }
-            let math = MarkdownMath.Source(protected.source)
             let renderedCoordinates = protected.source == original ? coordinates
                 : MarkdownOriginalCoordinates(body: protected.source, headerUTF16: 0)
             func originalBytes(_ rendered: Range<Int>) -> Range<Int>? {
                 protected.rewrite.originalBytes(for: rendered).flatMap(input.originalBytes(for:))
             }
             func originalByteRange(_ rendered: Range<Int>) -> NSRange? {
-                originalBytes(rendered).flatMap(coordinates.utf16Range)
+                originalBytes(rendered).flatMap(utf16Range)
             }
             func originalRange(_ range: Markdown.SourceRange) -> NSRange? {
                 renderedCoordinates.bytes(range).flatMap(originalByteRange)
@@ -538,7 +543,7 @@ nonisolated struct MarkdownDocument: Sendable {
                 let nodes = Array(children)
                 var fragments: [String?]?
                 func projectOne(_ node: any Markdown.Markup) -> MarkdownNativeBlock? {
-                    project(node, math: math, projectText: projectText, projectCode: projectCode,
+                    project(node, projectText: projectText, projectCode: projectCode,
                             markupRange: { $0.range.flatMap(originalRange) }, originalSource: originalSource,
                             literalSource: literalSource,
                             projectBlockCode: projectBlockCode, markupLine: { originalLine($0.range) },
@@ -610,7 +615,8 @@ nonisolated struct MarkdownDocument: Sendable {
             }
             return .init(blocks: blocks, candidates: candidates)
         }
-        let footnotes = try MarkdownFootnotes.resolve(source: original, document: initialDocument, project: projectBlocks)
+        let document = fences?.parsed ?? initial
+        let footnotes = try MarkdownFootnotes.resolve(source: inputSource, document: document, project: projectBlocks)
         var blocks = footnotes.body
         try Task.checkCancellation()
         let notes = footnotes.notes
@@ -649,7 +655,6 @@ nonisolated struct MarkdownDocument: Sendable {
     private typealias BlockCodeProjection = (Markdown.CodeBlock) -> MarkdownNativeBlock
 
     private static func project(_ node: any Markdown.Markup,
-                                math: MarkdownMath.Source,
                                 projectText: TextProjection,
                                 projectCode: CodeProjection,
                                 markupRange: MarkupRangeProjection,
@@ -666,7 +671,6 @@ nonisolated struct MarkdownDocument: Sendable {
             ), source: markupRange(heading))
         }
         if let paragraph = node as? Markdown.Paragraph {
-            if let latex = math.display(paragraph) { return .mathBlock(latex, source: markupRange(paragraph)) }
             let inline = projectInline(
                 paragraph.children, projectText: projectText, projectCode: projectCode,
                 markupRange: markupRange, originalSource: originalSource, literalSource: literalSource

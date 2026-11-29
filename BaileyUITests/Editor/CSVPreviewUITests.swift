@@ -4,6 +4,66 @@ import XCTest
 
 @MainActor
 final class CSVPreviewUITests: XCTestCase {
+    func testBoundaryCSVSwitchesToSourceAndCanCloseWithoutBlockingOtherTabs() throws {
+        guard let dir = ProcessInfo.processInfo.environment["BAILEY_PREVIEW_ACCEPTANCE_ROOT"] else {
+            throw XCTSkip("Set BAILEY_PREVIEW_ACCEPTANCE_ROOT to test the near-32-MiB source transition")
+        }
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let input = URL(fileURLWithPath: dir).appending(path: "边界测试/刚好小于32MiB.csv")
+        let original = try Data(contentsOf: input)
+        XCTAssertEqual(original.count, (32 << 20) - 1)
+        let big = fixture.root.appending(path: "Boundary.csv")
+        try original.write(to: big)
+        let small = try fixture.file("Still usable.csv", text: "name,value\nother-tab,42\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let table = WorkspaceUITestSupport.element("bailey.csv.table", in: app)
+        let other = table.staticTexts["other-tab"]
+        let clock = ContinuousClock()
+        @discardableResult
+        func open(_ url: URL) -> ContinuousClock.Instant {
+            let row = WorkspaceUITestSupport.fileRow(url, in: window)
+            XCTAssertTrue(row.waitForExistence(timeout: 15))
+            let click = clock.now
+            row.doubleClick()
+            return click
+        }
+        open(small)
+        XCTAssertTrue(other.waitForExistence(timeout: 15))
+        let opened = open(big)
+        let cell = table.staticTexts["single"]
+        XCTAssertTrue(cell.waitForExistence(timeout: 15))
+        print("Real Files double-click to boundary CSV first visible field, including XCTest idleness: \(opened.duration(to: clock.now))")
+        cell.click()
+        let tab = WorkspaceUITestSupport.fileTab(big, in: window)
+        XCTAssertTrue(tab.exists)
+        let toggle = clock.now
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        // Do not ask AX to serialize a 32 MiB value. Table removal and the
+        // native text surface prove the visible mode transition.
+        XCTAssertTrue(table.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(window.textViews.firstMatch.waitForExistence(timeout: 5))
+        print("Real CSV ⇧⌘V to source including XCTest idleness: \(toggle.duration(to: clock.now))")
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        XCTAssertTrue(cell.waitForExistence(timeout: 45))
+        cell.click()
+        let immediate = clock.now
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(tab.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(other.waitForExistence(timeout: 5), "The other native table must still receive focus")
+        other.click()
+        print("Real ⇧⌘V + ⌘W until next tab usable, including XCTest idleness: \(immediate.duration(to: clock.now))")
+        let reopened = open(big)
+        XCTAssertTrue(cell.waitForExistence(timeout: 15))
+        print("Real closed-file reopen to first visible field, including XCTest idleness: \(reopened.duration(to: clock.now))")
+        XCTAssertEqual(try Data(contentsOf: big), original)
+        XCTAssertEqual(try Data(contentsOf: input), original)
+    }
+
+
     func testFocusedFontCommandsAdjustOnlyTheVisibleContentKind() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
@@ -792,20 +852,50 @@ final class CSVPreviewUITests: XCTestCase {
         XCTAssertEqual(find.value as? String, "100000")
         app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
         XCTAssertTrue(find.waitForNonExistence(timeout: 5))
-        // Find must reveal and select the actual last record. The native
-        // grid's Return action edits its caret; it also proves closing the
-        // overlay restored keyboard focus. Do not enumerate offscreen AX rows.
+        // A native table's large AX snapshot may omit its last row even when
+        // scrolled there. Return must open that exact visible cell. Its inline
+        // editor exposes the field value and screen position without enumerating rows.
+        let editor = window.textViews["bailey.csv.cell.editor"]
+        let records = window.groups["bailey.csv.records"]
+        func inspectLastCell(_ expectedValue: String) -> CGFloat {
+            // Record controls are offered only when their physical coordinates
+            // belong to the current projection, including after undo and redo.
+            let current = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                records.children(matching: .any).count > 1
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [current], timeout: 10), .completed)
+            window.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
+            XCTAssertTrue(editor.waitForExistence(timeout: 10))
+            XCTAssertTrue(editor.isHittable)
+            XCTAssertEqual(editor.value as? String, expectedValue)
+            return editor.frame.minY
+        }
+        func dismissInspection() {
+            window.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+            XCTAssertTrue(editor.waitForNonExistence(timeout: 8))
+        }
+
         let lastVisible = Date()
-        window.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
+        let visibleY = inspectLastCell("100000")
         window.typeText("100001")
         window.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 8))
         let editVisible = Date()
+        XCTAssertEqual(inspectLastCell("100001"), visibleY, accuracy: 2)
+        dismissInspection()
+        app.typeKey("z", modifierFlags: .command)
+        XCTAssertEqual(inspectLastCell("100000"), visibleY, accuracy: 2)
+        dismissInspection()
+        app.typeKey("z", modifierFlags: [.command, .shift])
+        XCTAssertEqual(inspectLastCell("100001"), visibleY, accuracy: 2)
+        dismissInspection()
+        let redoVisible = Date()
         app.typeKey("s", modifierFlags: .command)
         let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             (try? Data(contentsOf: file)) == edited
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 12), .completed)
-        print("CSV_REAL_LARGE bytes=\(original.count) firstVisible=\(firstVisible.timeIntervalSince(opened)) search=\(lastVisible.timeIntervalSince(searching)) edit=\(editVisible.timeIntervalSince(lastVisible)) save=\(Date().timeIntervalSince(editVisible))")
+        print("CSV_REAL_LARGE bytes=\(original.count) firstVisible=\(firstVisible.timeIntervalSince(opened)) search=\(lastVisible.timeIntervalSince(searching)) edit=\(editVisible.timeIntervalSince(lastVisible)) undoRedo=\(redoVisible.timeIntervalSince(editVisible)) save=\(Date().timeIntervalSince(redoVisible))")
         XCTAssertEqual(try Data(contentsOf: file), edited)
         XCTAssertEqual(try Data(contentsOf: source), original)
     }

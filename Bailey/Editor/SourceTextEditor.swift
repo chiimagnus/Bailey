@@ -98,6 +98,7 @@ struct SourceTextEditor: NSViewRepresentable {
 
     private func makeScrollView(coordinator: Coordinator) -> NSScrollView {
         let scrollView = RestorableScrollView()
+        file.nativeContentStorage.wrapsLongParagraphs = wrapLines || longLineDisplayWidth == .showAll
         let textView = FocusReportingTextView(contentStorage: file.nativeContentStorage,
                                               undoManager: file.documentUndoManager)
         if let snapshot = file.preparedLineWidths {
@@ -127,12 +128,6 @@ struct SourceTextEditor: NSViewRepresentable {
         textView.showsLineNumbers = true
         textView.highlightSelectedLine = true
         apply(to: textView, scrollView: scrollView)
-        // The prefilled file-owned document is already the editor's TextKit source.
-        // The first frame must size that document, not an empty view buffer.
-        // Long SVG lines otherwise wait for a later asynchronous resize pass.
-        textView.configureWrapping(
-            wrapLines, viewportWidth: max(scrollView.contentView.bounds.width, textView.frame.width)
-        )
 
         // Tree-sitter syntax highlighting, for file types with
         // a bundled grammar. The file-owned storage is already populated;
@@ -883,9 +878,16 @@ private final class RestorableScrollView: NSScrollView {
     override func layout() {
         super.layout()
         let viewportSize = contentView.bounds.size
-        if viewportSize != lastViewportSize {
+        if viewportSize.width > 0, viewportSize.height > 0, viewportSize != lastViewportSize {
+            let first = lastViewportSize == .zero
             lastViewportSize = viewportSize
-            scheduleEditorGeometryUpdate()
+            if first, let editor = documentView as? NativeCodeTextView {
+                // The first navigation must use final width, not a pixel
+                // offset calculated in the provisional TextKit container.
+                editor.configureWrapping(editor.wrapsAtViewport, viewportWidth: viewportSize.width)
+            } else {
+                scheduleEditorGeometryUpdate()
+            }
         }
         restoreInitialOffsetIfReady()
     }
@@ -897,7 +899,7 @@ private final class RestorableScrollView: NSScrollView {
         // The initial 1000pt TextKit container may wrap long lines until the
         // scroll view gets its actual width. Size it first, before mapping a
         // persisted document Y position back to a paragraph.
-        textView.configureWrapping(textView.wrapsLines,
+        textView.configureWrapping(textView.wrapsAtViewport,
                                    viewportWidth: contentView.bounds.width)
         restoreOnFirstLayout = nil
         restore()
@@ -925,7 +927,7 @@ private final class RestorableScrollView: NSScrollView {
             // already anchored the scroll view to a new document end.
             let previousOrigin = self.reparentedOffset ?? clipView.bounds.origin
 
-            textView.configureWrapping(textView.wrapsLines,
+            textView.configureWrapping(textView.wrapsAtViewport,
                                        viewportWidth: self.contentView.bounds.width)
             textView.needsLayout = true
             textView.layoutSubtreeIfNeeded()

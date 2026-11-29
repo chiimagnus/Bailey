@@ -1271,6 +1271,10 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
             host.layoutSubtreeIfNeeded()
             let scroll = try XCTUnwrap(file.editorView as? NSScrollView)
             let editor = try XCTUnwrap(scroll.documentView as? NativeCodeTextView)
+            if wraps {
+                XCTAssertEqual(try XCTUnwrap(editor.textContainer?.size.width), scroll.contentView.bounds.width,
+                               accuracy: 1, "The first layout must have the real width before source navigation")
+            }
             let target = NSRange(location: expectedSource.location, length: 1)
             editor.scrollRangeToVisible(target)
             let layout = editor.nativeLayoutManager

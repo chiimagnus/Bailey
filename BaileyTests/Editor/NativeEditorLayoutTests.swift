@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import SwiftUI
 import XCTest
 @testable import Bailey
@@ -15,6 +16,414 @@ private final class NativeParagraphCounter: NSObject, NSTextContentStorageDelega
 
 @MainActor
 final class NativeEditorLayoutTests: XCTestCase {
+    func testLargeCSVSourceKeepsLayoutElementsBoundedWithoutChangingTheDocument() async throws {
+        let path = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).csv")
+        let body = "kind,value\r\nsingle,\"" + String(repeating: "0123456789abcdef", count: 20_000) + "\"\r\n"
+        try Data(body.utf8).write(to: path)
+        defer { try? FileManager.default.removeItem(at: path) }
+        let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        let host = NSHostingView(rootView: SourceTextEditor(file: file, font: TerminalFont.editor(),
+            palette: .theme(dark: false), wrapLines: false, isFocused: false))
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 740, height: 450),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close(); file.retireContent() }
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let editor = try XCTUnwrap((file.editorView as? NSScrollView)?.documentView as? NativeCodeTextView)
+        XCTAssertTrue(editor.textStorage === file.nativeTextStorage)
+        XCTAssertTrue(editor.string.utf8.elementsEqual(body.utf8))
+        var lengths = [Int]()
+        _ = editor.nativeContentManager.enumerateTextElements(from: nil, options: []) { element in
+            if let paragraph = element as? NSTextParagraph { lengths.append(paragraph.attributedString.length) }
+            return true
+        }
+        XCTAssertFalse(lengths.isEmpty)
+        XCTAssertLessThan(try XCTUnwrap(lengths.max()), 65_536, "One native layout unit must not encompass the entire value")
+        XCTAssertEqual(editor.lineNumber(atUTF16Offset: (body as NSString).length), 3)
+        XCTAssertFalse(file.isDirty)
+        XCTAssertEqual(try Data(contentsOf: path), Data(body.utf8))
+    }
+
+    func testLongParagraphSlicesKeepRealCoordinatesAcrossModesEditsAndTerminators() throws {
+        let doc = SourceContentStorage()
+        let emoji = "👩🏽‍💻", head = "head\r\n"
+        let line = String(repeating: "x", count: 8_191) + emoji + "\tمرحبا עברית " +
+            String(repeating: "z", count: 130_000)
+        for ending in ["", "\n", "\r\n", "\r", "\u{2029}"] {
+            let source = head + line + ending, ns = source as NSString
+            let buffer = NSTextStorage(string: source)
+            doc.install(buffer, paragraphs: SourceContentStorage.longParagraphs(in: ns, from: 0, to: ns.length))
+            func ranges(_ reverse: Bool = false) -> [NSRange] {
+                var result = [NSRange]()
+                _ = doc.enumerateTextElements(from: nil, options: reverse ? .reverse : []) { element in
+                    guard let p = element as? NSTextParagraph, let range = element.elementRange else {
+                        XCTFail("Missing native paragraph range"); return false
+                    }
+                    let r = NSRange(range, in: doc)
+                    XCTAssertTrue(p.attributedString.string.utf8.elementsEqual(buffer.attributedSubstring(from: r).string.utf8))
+                    if NSMaxRange(r) < buffer.length {
+                        XCTAssertEqual(buffer.mutableString.rangeOfComposedCharacterSequence(at: NSMaxRange(r)).location,
+                                       NSMaxRange(r))
+                    }
+                    result.append(r)
+                    return true
+                }
+                return result
+            }
+            doc.wrapsLongParagraphs = true
+            let full = ranges()
+            XCTAssertEqual(full.first?.location, 0)
+            XCTAssertEqual(full.last.map(NSMaxRange), ns.length)
+            XCTAssertTrue(zip(full, full.dropFirst()).allSatisfy { NSMaxRange($0.0) == $0.1.location })
+            XCTAssertEqual(ranges(true), full.reversed())
+            let emojiRange = ns.range(of: emoji)
+            XCTAssertTrue(full.contains { NSIntersectionRange($0, emojiRange) == emojiRange })
+            doc.wrapsLongParagraphs = false
+            let trimmed = ranges()
+            XCTAssertLessThan(trimmed.count, full.count)
+            XCTAssertEqual(ranges(true), trimmed.reversed())
+            if !ending.isEmpty {
+                XCTAssertEqual(trimmed.last, NSRange(location: ns.length - (ending as NSString).length,
+                                                     length: (ending as NSString).length))
+            }
+            XCTAssertTrue(buffer.string.utf8.elementsEqual(source.utf8))
+        }
+
+        let half = String(repeating: "a", count: 40_000)
+        let split = half + "\r\n" + half
+        let buffer = NSTextStorage(string: split)
+        doc.install(buffer, paragraphs: [])
+        XCTAssertTrue(doc.paragraphs.isEmpty)
+        buffer.replaceCharacters(in: NSRange(location: 40_000, length: 2), with: "")
+        XCTAssertEqual(doc.paragraphs.map(\.end), [80_000], "Joining short lines must enter bounded layout")
+        buffer.replaceCharacters(in: NSRange(location: 40_000, length: 0), with: "\r\n")
+        XCTAssertTrue(doc.paragraphs.isEmpty, "Splitting back must restore ordinary native paragraphs")
+        XCTAssertTrue(buffer.string.utf8.elementsEqual(split.utf8))
+    }
+
+    func testUnterminatedTailCanCrossTheThresholdAndRejoinCRLFWithoutStaleRanges() {
+        let initial = String(repeating: "a", count: SourceContentStorage.paragraphLimit) + "尾"
+        let buffer = NSTextStorage(string: initial), storage = SourceContentStorage()
+        storage.install(buffer, paragraphs: SourceContentStorage.longParagraphs(
+            in: buffer.mutableString, from: 0, to: buffer.length))
+        var lines = NativeTextLineIndex(buffer.mutableString)
+        func edit(_ range: NSRange, _ text: String) {
+            buffer.replaceCharacters(in: range, with: text)
+            lines.replace(in: range, replacementLength: text.utf16.count, text: buffer.mutableString)
+            let expected = NativeTextLineIndex(buffer.mutableString)
+            XCTAssertEqual(lines.lineCount, expected.lineCount)
+            XCTAssertEqual((0...lines.lineCount).map { lines.offset(atLine: $0) },
+                           (0...expected.lineCount).map { expected.offset(atLine: $0) })
+            let rebuilt = SourceContentStorage.longParagraphs(in: buffer.mutableString, from: 0, to: buffer.length)
+            XCTAssertEqual(storage.paragraphs.map(\.bodyEnd), rebuilt.map(\.bodyEnd))
+            XCTAssertEqual(storage.paragraphs.map(\.end), rebuilt.map(\.end))
+        }
+        edit(NSRange(location: buffer.length - 1, length: 1), "")
+        XCTAssertTrue(storage.paragraphs.isEmpty)
+        edit(NSRange(location: buffer.length, length: 0), "尾")
+        edit(NSRange(location: buffer.length, length: 0), "\r\n")
+        edit(NSRange(location: buffer.length - 2, length: 0), "端")
+        edit(NSRange(location: buffer.length - 2, length: 2), "")
+        edit(NSRange(location: buffer.length - 1, length: 1), "")
+        XCTAssertEqual(buffer.string, initial)
+    }
+
+    func testExactBoundarySourceAndManyShortRowsRemainUsableAfterMountCloseAndReopen() async throws {
+        guard let dir = ProcessInfo.processInfo.environment["BAILEY_PREVIEW_ACCEPTANCE_ROOT"] else {
+            throw XCTSkip("Set BAILEY_PREVIEW_ACCEPTANCE_ROOT to exercise the real 32 MiB boundary and control")
+        }
+        let root = URL(fileURLWithPath: dir)
+        for relative in ["边界测试/刚好小于32MiB.csv", "tables/100000行.csv"] {
+            let sourceURL = root.appending(path: relative), original = try Data(contentsOf: sourceURL)
+            let isGiant = relative.hasPrefix("边界")
+            if isGiant { XCTAssertEqual(original.count, (32 << 20) - 1) }
+            let copy = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).csv")
+            try original.write(to: copy)
+            defer { try? FileManager.default.removeItem(at: copy) }
+            let clock = ContinuousClock(), open = clock.now
+            let file = FileTab(path: copy.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+            try await file.waitForText()
+            let ready = clock.now
+            XCTAssertEqual(!file.nativeContentStorage.paragraphs.isEmpty, isGiant)
+            let host = NSHostingView(rootView: SourceTextEditor(file: file, font: TerminalFont.editor(),
+                palette: .theme(dark: false), wrapLines: false, isFocused: false))
+            let window = NSWindow(contentRect: NSRect(x: -2_000, y: -2_000, width: 800, height: 520),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            let start = clock.now
+            window.contentView = host
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            let mounted = clock.now
+            let editor = try XCTUnwrap((file.editorView as? NSScrollView)?.documentView as? NativeCodeTextView)
+            XCTAssertTrue(editor.textStorage === file.nativeTextStorage)
+            XCTAssertTrue(Data(editor.string.utf8) == original)
+            if isGiant {
+                let old = file.nativeTextStorage.length
+                XCTAssertEqual(editor.lineNumber(atUTF16Offset: old), 3)
+                let tail = NSRange(location: old - 8, length: 2)
+                let inputStart = clock.now
+                editor.insertText("XY", replacementRange: tail)
+                print("Boundary synchronous tail edit: \(inputStart.duration(to: clock.now))")
+                XCTAssertTrue(file.isDirty)
+                var expected = original
+                expected.replaceSubrange(tail.location..<NSMaxRange(tail), with: "XY".utf8)
+                await file.save()
+                XCTAssertEqual(try Data(contentsOf: copy), expected)
+                editor.breakUndoCoalescing()
+                while file.documentUndoManager.groupingLevel > 0 { file.documentUndoManager.endUndoGrouping() }
+                file.documentUndoManager.undo()
+                await file.save()
+                XCTAssertEqual(try Data(contentsOf: copy), original)
+            }
+            let closeStart = clock.now
+            file.retireContent()
+            let retired = clock.now
+            XCTAssertEqual(file.nativeTextStorage.length, 0)
+            XCTAssertNil(file.editorCoordinator)
+            let reopened = FileTab(path: copy.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+            try await reopened.waitForText()
+            let reread = clock.now
+            XCTAssertEqual(Data(reopened.text.utf8), original)
+            XCTAssertEqual(try Data(contentsOf: sourceURL), original)
+            print("CSV source benchmark \(relative): background read/preparation \(open.duration(to: ready)), synchronous mount \(start.duration(to: mounted)), synchronous retirement \(closeStart.duration(to: retired)), fresh read/preparation \(retired.duration(to: reread))")
+            reopened.retireContent()
+        }
+    }
+
+    func testSourceLayoutAndFindAcrossMinifiedHTMLJSONPlainTextAndMultilineControls() async throws {
+        let token = "ONLY_END_TOKEN"
+        let payload = String(repeating: "sample01", count: 128)
+        let htmlRow = ##"<article class="note"><a href="#about">Note</a><span>"## + payload + "</span></article>"
+        let jsonRow = #"{ "name": "note", "value": ""# + payload + #"" }"#
+        for (suffix, start, row, separator, end) in [
+            ("html", "<html><head><style>.note{color:blue}</style></head><body>", htmlRow, "", "<p>\(token)</p></body></html>"),
+            ("json", "[", jsonRow, ",", #",{"last":"ONLY_END_TOKEN"}]"#),
+            ("txt", "", "plain words and digits 123456789", " ", token)
+        ] {
+            for minified in [false, true] {
+                let delimiter = separator + (minified ? "" : "\n")
+                let source = start + Array(repeating: row, count: 4096).joined(separator: delimiter) + end
+                if suffix == "json" { _ = try JSONSerialization.jsonObject(with: Data(source.utf8)) }
+                let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).\(suffix)")
+                let bytes = Data(source.utf8)
+                try bytes.write(to: url)
+                defer { try? FileManager.default.removeItem(at: url) }
+                let clock = ContinuousClock(), opened = clock.now
+                let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+                try await file.waitForText()
+                let arrived = clock.now
+                XCTAssertEqual(!file.nativeContentStorage.paragraphs.isEmpty, minified)
+                _ = file.setFilePreview(false)
+                let host = NSHostingView(rootView: SourceTextEditor(file: file, font: TerminalFont.editor(),
+                    palette: .theme(dark: false), wrapLines: false, isFocused: false))
+                let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 720, height: 420),
+                                      styleMask: [.borderless], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                defer { window.close() }
+                let attach = clock.now
+                window.contentView = host
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                let frame = clock.now
+                let editor = try XCTUnwrap((file.editorView as? NSScrollView)?.documentView as? NativeCodeTextView)
+                XCTAssertTrue(editor.textStorage === file.nativeTextStorage)
+                XCTAssertEqual(editor.syntaxCoordinator != nil, suffix != "txt")
+                if suffix != "txt" {
+                    // Inspect the visible native rendering attributes, not merely
+                    // the existence of a parser; no full AX serialization.
+                    let end = clock.now.advanced(by: .seconds(10))
+                    var colors = Set<NSColor>()
+                    repeat {
+                        editor.nativeLayoutManager.textViewportLayoutController.layoutViewport()
+                        editor.layoutSubtreeIfNeeded()
+                        editor.nativeLayoutManager.enumerateRenderingAttributes(
+                            from: editor.nativeContentManager.documentRange.location, reverse: false
+                        ) { _, attributes, _ in
+                            if let color = attributes[.foregroundColor] as? NSColor { colors.insert(color) }
+                            return colors.count < 2
+                        }
+                        if colors.count < 2 { try await Task.sleep(for: .milliseconds(15)) }
+                    } while colors.count < 2 && clock.now < end
+                    XCTAssertGreaterThanOrEqual(colors.count, 2, "\(suffix) native viewport must paint real tokens")
+                    print("Source syntax \(suffix), minified=\(minified): first two token colors after mount \(frame.duration(to: clock.now))")
+                }
+                let target = (source as NSString).range(of: token)
+                XCTAssertEqual(editor.lineNumber(atUTF16Offset: target.location), minified ? 1 : 4096)
+                file.textFind.present()
+                file.textFind.query = token
+                let deadline = clock.now.advanced(by: .seconds(8))
+                while clock.now < deadline, file.textFind.currentMatch != target {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                XCTAssertEqual(file.textFind.currentMatch, target)
+                XCTAssertEqual(editor.selectedRange(), target)
+                XCTAssertEqual(file.nativeTextStorage.attributedSubstring(from: target).string, token)
+                let pasteboard = NSPasteboard.withUniqueName()
+                XCTAssertTrue(editor.writeSelection(to: pasteboard, types: editor.writablePasteboardTypes))
+                XCTAssertEqual(pasteboard.string(forType: .string), token)
+                pasteboard.releaseGlobally()
+                file.textFind.dismiss()
+                XCTAssertEqual(try Data(contentsOf: url), bytes)
+                file.retireContent()
+                XCTAssertNil(editor.syntaxCoordinator)
+                XCTAssertNil(file.textFind.target)
+                XCTAssertEqual(file.nativeTextStorage.length, 0)
+                print("Source benchmark \(suffix), minified=\(minified), bytes=\(bytes.count): read/prep \(opened.duration(to: arrived)), native mount \(attach.duration(to: frame))")
+            }
+        }
+    }
+
+    func testLongMixedGlyphWidthsAreExactUntilTheLargestDrawableWidthAndTailStillWorks() async throws {
+        // A single non-ASCII glyph at the end must not make CoreText shape
+        // an invisible 8 MiB paragraph just to decide it exceeds 24,576 pt.
+        let bytes = ProcessInfo.processInfo.environment["BAILEY_PREVIEW_ACCEPTANCE_ROOT"] == nil
+            ? 8 << 20 : (32 << 20) - 1
+        let target = "港", payload = bytes - target.utf8.count
+        let source = String(repeating: "01234567", count: payload / 8)
+            + String(repeating: "0", count: payload % 8) + target
+        let data = Data(source.utf8)
+        XCTAssertEqual(data.count, bytes)
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).txt")
+        try data.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        defer { file.retireContent() }
+        let opened = ContinuousClock.now
+        try await file.waitForText()
+        let width = try XCTUnwrap(file.preparedLineWidths?.widths.maximum)
+        let limit = CGFloat(LongLineDisplayWidth.expanded.rawValue)
+        XCTAssertGreaterThan(width, limit)
+        XCTAssertLessThanOrEqual(width, limit + 1, "Cache an overflow witness, not the exact invisible natural width")
+        let arrived = ContinuousClock.now
+        let host = NSHostingView(rootView: SourceTextEditor(file: file, font: TerminalFont.editor(),
+            palette: .theme(dark: false), wrapLines: false, longLineDisplayWidth: .showAll, isFocused: false))
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 700, height: 430),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let editor = try XCTUnwrap((file.editorView as? NSScrollView)?.documentView as? NativeCodeTextView)
+        let tail = NSRange(location: file.nativeTextStorage.length - target.utf16.count, length: target.utf16.count)
+        try await reveal(tail, in: editor)
+        XCTAssertEqual(file.nativeTextStorage.attributedSubstring(from: tail).string, target)
+        // Larger real viewport geometries must not silently reuse an overflow
+        // witness for the previous 24,576-point ceiling; nor should zoom.
+        for (viewWidth, pointSize) in [(40_000.0, 18.0), (700.0, 13.0)] {
+            editor.font = NSFont.monospacedSystemFont(ofSize: pointSize, weight: .regular)
+            editor.configureWrapping(false, viewportWidth: viewWidth)
+            XCTAssertEqual(editor.textContainer?.size.width ?? 0, max(limit, viewWidth), accuracy: 1)
+            try await reveal(tail, in: editor)
+            XCTAssertEqual(file.nativeTextStorage.attributedSubstring(from: tail).string, target)
+        }
+        let before = ContinuousClock.now
+        editor.insertText("湾", replacementRange: tail)
+        let typed = ContinuousClock.now
+        XCTAssertEqual(file.nativeTextStorage.attributedSubstring(from: tail).string, "湾")
+        await file.save()
+        var expected = data
+        expected.replaceSubrange((data.count - 3)..<data.count, with: "湾".utf8)
+        XCTAssertEqual(try Data(contentsOf: url), expected)
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        print("Mixed width: \(bytes) bytes, read+prepare \(opened.duration(to: arrived)); synchronous deep edit \(before.duration(to: typed)); Host process peak \(Double(usage.ru_maxrss) / 1_048_576) MiB")
+    }
+
+    func testDrawableBoundsUseRealFontsAndDoNotChangeShortMixedOrRTLWidths() {
+        let limit = CGFloat(LongLineDisplayWidth.expanded.rawValue)
+        for font in [NSFont.systemFont(ofSize: 12), NSFont.monospacedSystemFont(ofSize: 23, weight: .regular)] {
+            for source in ["אבגדה مرحباً\t👋🏽e\u{301}", String(repeating: "مرحبا אבגדה👋🏽 ", count: 7500)] {
+                let string = source as NSString, index = NativeTextLineIndex(string)
+                let exact = NativeMeasuredLineWidths(index: index, text: string, font: font).maximum
+                for requested in [limit, 40_000] {
+                    let bounded = NativeMeasuredLineWidths(index: index, text: string, font: font,
+                                                         measurementLimit: requested)
+                    if exact <= requested { XCTAssertEqual(bounded.maximum, exact, accuracy: 0.001) }
+                    else { XCTAssertGreaterThan(bounded.maximum, requested) }
+                    XCTAssertEqual(bounded.rowsExceeding(requested), exact >= requested ? [0] : [])
+                }
+            }
+        }
+    }
+
+    func testLargeMonospacedWidthsStayExactAfterUnicodeAndParagraphTransitions() {
+        let buffer = NSMutableString(string: String(repeating: "q", count: 80_000) + "\r\ntail")
+        var index = NativeTextLineIndex(buffer)
+        let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        let widths = NativeMeasuredLineWidths(index: index, text: buffer, font: font)
+        for (range, inserted) in [
+            (NSRange(location: 77_000, length: 2), "abc"),
+            (NSRange(location: 512, length: 0), "👋🏽"),
+            (NSRange(location: 999, length: 0), "\t"),
+            (NSRange(location: 40_000, length: 0), "\r\n"),
+            (NSRange(location: 40_000, length: 2), "")
+        ] {
+            buffer.replaceCharacters(in: range, with: inserted)
+            let changed = index.replace(in: range, replacementLength: inserted.utf16.count, text: buffer)
+            widths.replace(changed, index: index, text: buffer)
+            let fresh = NativeMeasuredLineWidths(index: NativeTextLineIndex(buffer), text: buffer, font: font)
+            XCTAssertEqual(widths.maximum, fresh.maximum, accuracy: 0.001)
+            XCTAssertEqual(widths.count, fresh.count)
+        }
+    }
+
+    func testDistantWrappedTargetIsInItsRealSourceSliceAfterRepeatedModeChanges() async throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).txt")
+        let targetText = "🧭真实目标", unit = String(repeating: "abcdefgh", count: 8192)
+        let prefix = String(repeating: unit, count: 16)
+        let source = "head\r\n" + prefix + targetText + unit + "\r\n"
+        try Data(source.utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        let makeEditor: (Bool, LongLineDisplayWidth) -> SourceTextEditor = { wraps, width in
+            SourceTextEditor(file: file, font: TerminalFont.editor(), palette: .theme(dark: false),
+                             wrapLines: wraps, longLineDisplayWidth: width, isFocused: false)
+        }
+        let host = NSHostingView(rootView: makeEditor(false, .standard))
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 680, height: 430),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { file.retireContent(); window.close() }
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        let editor = try XCTUnwrap((file.editorView as? NSScrollView)?.documentView as? NativeCodeTextView)
+        let range = (source as NSString).range(of: targetText)
+        for mode in [(true, LongLineDisplayWidth.standard), (false, .compact), (false, .showAll), (true, .standard)] {
+            host.rootView = makeEditor(mode.0, mode.1)
+            host.layoutSubtreeIfNeeded()
+            let actual = try XCTUnwrap((file.editorView as? NSScrollView)?.documentView as? NativeCodeTextView)
+            XCTAssertTrue(actual === editor)
+            let expanded = mode.0 || mode.1 == .showAll
+            XCTAssertEqual(file.nativeContentStorage.wrapsLongParagraphs, expanded)
+            if expanded {
+                let slice = try XCTUnwrap(file.nativeContentStorage.displayRange(at: range.location))
+                XCTAssertLessThan(NSRange(slice, in: file.nativeContentStorage).length, 16384)
+                let before = ContinuousClock.now
+                try await reveal(range, in: editor)
+                print("Source navigation to UTF-16 \(range.location), \(mode): \(before.duration(to: .now))")
+            }
+            if mode.1 == .showAll {
+                let initialSize = window.contentView!.bounds.size
+                window.setContentSize(NSSize(width: 520, height: initialSize.height))
+                host.layoutSubtreeIfNeeded()
+                editor.enclosingScrollView?.layoutSubtreeIfNeeded()
+                await Task.yield()
+                XCTAssertEqual(editor.frame.width, CGFloat(LongLineDisplayWidth.expanded.rawValue), accuracy: 1,
+                               "Full display is not ordinary viewport wrapping after resize")
+                try await reveal(range, in: editor)
+            }
+            editor.setSelectedRange(range)
+            XCTAssertEqual(file.nativeTextStorage.attributedSubstring(from: editor.selectedRange()).string, targetText)
+            XCTAssertEqual(editor.lineNumber(atUTF16Offset: range.location), 2)
+            XCTAssertEqual((file.text as NSString).range(of: targetText), range)
+        }
+    }
+
     private func mount(
         _ text: String, font: NSFont = .monospacedSystemFont(ofSize: 13, weight: .regular),
         width: CGFloat = 900, wraps: Bool = false,

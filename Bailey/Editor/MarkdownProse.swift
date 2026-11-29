@@ -178,7 +178,10 @@ nonisolated enum MarkdownProse {
         for entry in prose {
             let region = entry.range
             let raw = String(decoding: bytes[region], as: UTF8.self)
-            if entry.paragraph, MarkdownMath.display(raw) != nil { continue }
+            if entry.paragraph, let latex = MarkdownMath.display(raw) {
+                append(region, .math(latex, display: true))
+                continue
+            }
             let rawMatches = MarkdownAutolink.matches(in: raw)
             // cmark recognizes literal URLs before escape/entity expansion.
             // Also recognize an encoded prefix or email delimiter that only
@@ -285,8 +288,7 @@ nonisolated enum MarkdownProse {
                 guard let found else { index += size; continue }
                 let expressionBytes = bytes[(index + size)..<found]
                 guard let first = expressionBytes.first, let last = expressionBytes.last,
-                      first != 32, first != 9, last != 32, last != 9,
-                      !expressionBytes.isEmpty else {
+                      first != 32, first != 9, last != 32, last != 9 else {
                     // A rejected candidate has not consumed its closing delimiter:
                     // that dollar may open the next valid expression after currency.
                     index += size
