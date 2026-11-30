@@ -6765,6 +6765,67 @@ final class NativeDiffTabTests: XCTestCase {
         }
     }
 
+    func testBOMlessUTF16GitDiffUsesOriginalBlobsAndEditableWorktree() async throws {
+        for encoding in [TextFileEncoding.utf16LE, .utf16BE] {
+            let directory = try repository()
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let path = directory.appendingPathComponent("values.txt")
+            try Data("values.txt -text -diff\n".utf8).write(to: directory.appendingPathComponent(".gitattributes"))
+            let before = "name,value\r\nalpha,模型🧪\rbeta,before\n"
+            let stage = "name,value\r\nalpha,模型🧪\rbeta,in-index\n"
+            let working = "name,value\r\nalpha,模型🧪\rbeta,in-file\n"
+            let afterSave = working + "new,新增\r\n"
+            let beforeBytes = try XCTUnwrap(encoding.encoded(before))
+            let stageBytes = try XCTUnwrap(encoding.encoded(stage))
+            let workingBytes = try XCTUnwrap(encoding.encoded(working))
+            try beforeBytes.write(to: path)
+            for args in [["add", "."], ["commit", "-qm", "base"]] {
+                XCTAssertEqual(GitCommandExecution.run(args, in: directory.path).status, 0)
+            }
+            let headOID = GitCommandExecution.run(["rev-parse", "HEAD:values.txt"], in: directory.path).stdout
+            XCTAssertEqual(headOID, GitCommandExecution.run(["hash-object", "values.txt"], in: directory.path).stdout)
+            try stageBytes.write(to: path)
+            XCTAssertEqual(GitCommandExecution.run(["add", "values.txt"], in: directory.path).status, 0)
+            let indexOID = GitCommandExecution.run(["rev-parse", ":values.txt"], in: directory.path).stdout
+            XCTAssertNotEqual(headOID, indexOID)
+            XCTAssertEqual(indexOID, GitCommandExecution.run(["hash-object", "values.txt"], in: directory.path).stdout)
+            try workingBytes.write(to: path)
+            XCTAssertTrue(GitCommandExecution.run(["diff", "--", "values.txt"], in: directory.path).stdout
+                .contains("Binary files"), "Git cannot supply text patch coordinates for this source")
+
+            let backend = LocalWorkspaceBackend.shared
+            let staged = DiffTab(repoRoot: directory.path, path: "values.txt", source: .staged,
+                untracked: false, origPath: nil, backend: backend,
+                workspaceIdentity: nil, preferences: try isolatedPreferences())
+            defer { staged.retireContent() }
+            try await wait { !staged.isLoading }
+            XCTAssertNil(staged.error)
+            XCTAssertEqual(staged.oldContent, before)
+            XCTAssertEqual(staged.newContent, stage)
+            XCTAssertEqual(staged.fileEncoding, encoding)
+            XCTAssertTrue(staged.hasChanges)
+            XCTAssertFalse(staged.isEditing)
+
+            let worktree = DiffTab(repoRoot: directory.path, path: "values.txt", source: .worktree,
+                untracked: false, origPath: nil, backend: backend,
+                workspaceIdentity: nil, preferences: try isolatedPreferences())
+            defer { worktree.retireContent() }
+            try await wait { !worktree.isLoading }
+            XCTAssertNil(worktree.error)
+            XCTAssertEqual(worktree.oldContent, stage)
+            XCTAssertEqual(worktree.newContent, working)
+            XCTAssertEqual(worktree.fileEncoding, encoding)
+            XCTAssertTrue(worktree.hasChanges)
+            try await wait { worktree.display != nil }
+            try replaceNativeDiffText(worktree, with: afterSave)
+            await worktree.save()
+            XCTAssertNil(worktree.saveError)
+            XCTAssertEqual(try Data(contentsOf: path), encoding.encoded(afterSave))
+            XCTAssertEqual(GitCommandExecution.run(["rev-parse", "HEAD:values.txt"], in: directory.path).stdout, headOID)
+            XCTAssertEqual(GitCommandExecution.run(["rev-parse", ":values.txt"], in: directory.path).stdout, indexOID)
+        }
+    }
+
     func testMBCSStagedAndWorktreeDiffUseRealGitAndSaveOriginalCP936Bytes() async throws {
         let directory = try repository()
         defer { try? FileManager.default.removeItem(at: directory) }

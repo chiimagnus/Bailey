@@ -23,8 +23,9 @@ Git 历史与 Index 的 LFS 文件先锁定 Git Blob OID，识别 pointer，再�
 LFS 的 5 MiB 上限针对真实媒体正文而非 pointer；本地未缓存、对象损坏、超限或工具不可用时
 明确报错，不展示 pointer 冒充内容，也不在浏览 Diff 时隐式联网下载。
 历史 Blob 是否为 LFS 由其不可变内容决定，不能受当前 `.gitattributes` 改动影响。
-UTF-8、UTF BOM、`coding:` 及 Windows `mbcs` 使用与 Files 一致的严格编码规则，
-未能判定的非 UTF-8 文本显示编码选择入口，而不是冒充二进制。
+Diff 和 Files 使用同一套[严格编码及自动识别规则](editor.md#读取与编码)，
+未能判定的非 UTF-8 文本显示编码选择入口。带 BOM 或以 UTF-16 保存的文件比较已解码正文，
+不把 Git 的实际字节补丁按正文编码解释；等价性仍按 Git 规范化对象核验。
 不能先丢掉 NUL、无效字节或进行有损解码再比较；**非 LFS** 路径的
 `hash-object --path` 必须接收工作区原始字节，再由 Git 按 `.gitattributes`／clean filter
 计算规范化 OID。对旧 Blob 为 LFS pointer、或当前 filter 已变为 LFS 的工作区文件，
