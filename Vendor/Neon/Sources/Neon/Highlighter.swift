@@ -86,10 +86,6 @@ extension Highlighter {
 }
 
 extension Highlighter {
-    private var visibleTextRange: NSRange {
-        return textInterface.visibleRange
-    }
-
     private var textLength: Int {
         return textInterface.length
     }
@@ -99,53 +95,33 @@ extension Highlighter {
     }
 
     private var visibleSet: IndexSet {
-        return IndexSet(integersIn: visibleTextRange)
+        textInterface.visibleRanges
     }
 
     private var invalidSet: IndexSet {
         return fullTextSet.subtracting(validSet)
     }
 
-	/// Computes the next contiguous invalid range
+    /// One bounded token request from an actually visible interval. A gap
+    /// between two visible runs can be an entire not-yet-laid-out paragraph.
     private func nextNeededTokenRange() -> NSRange? {
-		let visibleRange = visibleTextRange
-
-		let lookBehindLength = requestLengthLimit
-		let lookAheadLength = requestLengthLimit
-
-		// expand the visible range by the maximum possible request length
-		let expandedVisibleStart = max(visibleRange.location - lookBehindLength, 0)
-		let expandedVisibleEnd = min(visibleRange.max + lookAheadLength, textLength)
-
-		let expandedVisibleSet = IndexSet(integersIn: NSRange(expandedVisibleStart..<expandedVisibleEnd))
-
-		// determine what parts of that set are actually invalid
-		let expandedVisibleInvalidSet = invalidSet.intersection(expandedVisibleSet)
-
-		// Span the invalid ranges before subtracting pending requests. IndexSet
-		// is ordered: walking every UTF-16 index with min/max would repeat
-		// the entire visible paragraph for every bounded token request.
-		guard let first = expandedVisibleInvalidSet.first, let last = expandedVisibleInvalidSet.last else { return nil }
-		let spanSet = IndexSet(integersIn: NSRange(first...last))
-
-		let candidateSet = spanSet.subtracting(pendingSet)
-
-		// We want to prioritize the invalid ranges that are actually visible
-		let hasVisibleInvalidRanges = visibleSet.intersection(invalidSet).isEmpty == false
-
-		// now get back the first range, which is the longest continuous
-		// range that includes invalid regions
-		let range = candidateSet.nsRangeView.first{ range in
-			guard hasVisibleInvalidRanges else { return true }
-
-			return range.max > visibleRange.location
-		}
-
-		guard let range = range else { return nil }
-
-		// make sure to respect the request limit
-		return NSRange(location: range.location,
-					   length: min(range.length, requestLengthLimit))
+        let visible = visibleSet
+        let invalid = invalidSet
+        let prioritizeVisible = !visible.intersection(invalid).isEmpty
+        for interval in visible.rangeView {
+            if prioritizeVisible && !invalid.intersects(integersIn: interval) { continue }
+            let lower = max(0, interval.lowerBound - requestLengthLimit)
+            let upper = min(textLength, interval.upperBound + requestLengthLimit)
+            guard lower < upper else { continue }
+            let expanded = invalid.intersection(IndexSet(integersIn: lower..<upper))
+            guard let first = expanded.first, let last = expanded.last else { continue }
+            let available = IndexSet(integersIn: first...last).subtracting(pendingSet)
+            guard let span = available.rangeView.first(where: {
+                !prioritizeVisible || $0.upperBound > interval.lowerBound
+            }) else { continue }
+            return NSRange(location: span.lowerBound, length: min(span.count, requestLengthLimit))
+        }
+        return nil
     }
 
     private func makeNextTokenRequest() {

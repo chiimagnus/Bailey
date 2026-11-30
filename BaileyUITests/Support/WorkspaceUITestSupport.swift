@@ -530,6 +530,17 @@ private final class UITestSessionObserver: NSObject, XCTestObservation {
 }
 
 struct WorkspaceUITestFixture {
+    /// Exact 850 kB reproducer, with bidi, grapheme clusters and an ordinary following paragraph.
+    static func longDiffWorktreeBytes() -> Data {
+        let start = "<main>\r\n"
+        let chunk = #"<span>ASCII 日本語 👩🏽‍💻 é שלום</span>"# + "\t"
+        let end = "<!--BAILEY_LONG_CLOSE_TAIL--></main>\r\n<p>following row</p>\r\n"
+        let room = 850_000 - start.utf8.count - end.utf8.count
+        let contents = start + String(repeating: chunk, count: room / chunk.utf8.count)
+            + String(repeating: " ", count: room % chunk.utf8.count) + end
+        return Data(contents.utf8)
+    }
+
     let root: URL
 
     init(in test: XCTestCase, baseDirectory: URL? = nil) throws {

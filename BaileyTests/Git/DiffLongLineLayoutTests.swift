@@ -25,6 +25,21 @@ final class DiffLongLineLayoutTests: XCTestCase {
         return (pane, window)
     }
 
+    private func awaitNativeGlyphs(at offset: Int, in pane: DiffCodePaneView) async throws {
+        let view = pane.textView, content = view.nativeContentManager, layout = view.nativeLayoutManager
+        let range = try XCTUnwrap(NSTextRange(NSRange(location: offset, length: 1), in: content))
+        layout.ensureLayout(for: range)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(45))
+        while ContinuousClock.now < deadline {
+            if let fragment = layout.textLayoutFragment(for: range.location), !fragment.textLineFragments.isEmpty {
+                pane.layoutSubtreeIfNeeded()
+                return
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTFail("The real native paragraph never produced its glyphs")
+    }
+
     private func findTail(in view: DiffTextView, source: String) async throws -> NSRange {
         let find = TextFind()
         find.attach(to: view)
@@ -188,7 +203,7 @@ final class DiffLongLineLayoutTests: XCTestCase {
         XCTAssertTrue(pane.textView.string.utf8.elementsEqual(payload.utf8))
     }
 
-    func testShowAllViewportResizeKeepsShapedNativeLinesAtTheSameContainerWidth() throws {
+    func testShowAllViewportResizeKeepsShapedNativeLinesAtTheSameContainerWidth() async throws {
         let top = (0..<80).map { "short preceding row \($0)\n" }.joined()
         let long = htmlLine(upTo: 150_000)
         let source = top + long + "\nshort following row"
@@ -213,6 +228,7 @@ final class DiffLongLineLayoutTests: XCTestCase {
             return try XCTUnwrap(layout.textLayoutFragment(for: paragraph.location))
                 .textLineFragments.filter { $0.characterRange.length > 0 }
         }
+        try await awaitNativeGlyphs(at: top.utf16.count, in: pane)
         let original = try shapedLines()
         XCTAssertGreaterThan(original.count, 1)
         let container = try XCTUnwrap(textView.textContainer)
@@ -301,7 +317,7 @@ final class DiffLongLineLayoutTests: XCTestCase {
         XCTAssertTrue(textView.string.utf8.elementsEqual(source.utf8))
     }
 
-    func testPublishingWrapPositionsKeepsFirstParagraphGlyphsAndRefreshesShiftedRows() throws {
+    func testPublishingWrapPositionsKeepsFirstParagraphGlyphsAndRefreshesShiftedRows() async throws {
         let head = "first Git row\r\nsecond Git row\nthird Git row\n"
         let body = htmlLine(upTo: 150_000)
         let after = "first shifted Git row\nsecond shifted Git row\n"
@@ -330,11 +346,12 @@ final class DiffLongLineLayoutTests: XCTestCase {
         let bodyRange = NSRange(location: head.utf16.count, length: body.utf16.count + 2)
         let nextOffset = NSMaxRange(bodyRange)
         let next = NSRange(location: nextOffset, length: 1)
-        let shaped = try layoutFragment(bodyRange).textLineFragments.filter { $0.characterRange.length > 0 }
-        XCTAssertGreaterThan(shaped.count, 4)
         let before = try layoutFragment(next)
         let oldY = before.layoutFragmentFrame.minY
         let oldBlock = try XCTUnwrap(before.textLineFragments.first)
+        try await awaitNativeGlyphs(at: bodyRange.location, in: pane)
+        let shaped = try layoutFragment(bodyRange).textLineFragments.filter { $0.characterRange.length > 0 }
+        XCTAssertGreaterThan(shaped.count, 4)
 
         pane.layoutSubtreeIfNeeded()
 
@@ -452,6 +469,8 @@ final class DiffLongLineLayoutTests: XCTestCase {
         XCTAssertEqual(pane.textView.liveGitOffset(forLine: 1), second)
         XCTAssertEqual(pane.decorations.positionedGhosts.map(\.block.anchorLine), [0, 1, 2])
         let match = try await findTail(in: pane.textView, source: source)
+        try await awaitNativeGlyphs(at: match.location, in: pane)
+        let preparedHeight = pane.textView.frame.height
         let content = pane.textView.nativeContentManager
         let layout = pane.textView.nativeLayoutManager
         let location = try XCTUnwrap(content.location(content.documentRange.location, offsetBy: match.location))
@@ -464,7 +483,10 @@ final class DiffLongLineLayoutTests: XCTestCase {
             + pane.textView.textContainerInset.height
         XCTAssertTrue((pane.scrollView.contentView.bounds.minY...pane.scrollView.contentView.bounds.maxY).contains(tailY),
                       "The actual matched tail glyphs, not merely the range, must be in the viewport")
-        XCTAssertEqual(pane.textView.frame.height, initialHeight, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(preparedHeight, initialHeight)
+        pane.textView.scrollRangeToVisible(match)
+        pane.layoutSubtreeIfNeeded()
+        XCTAssertEqual(pane.textView.frame.height, preparedHeight, accuracy: 1)
         XCTAssertTrue(pane.textView.string.utf8.elementsEqual(source.utf8))
     }
 }

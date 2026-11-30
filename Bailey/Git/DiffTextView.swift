@@ -274,16 +274,13 @@ struct DiffDecorations {
 
 /// Pins each unwrapped Git LF paragraph to its known source row, rather than
 /// making TextKit estimate all preceding paragraph heights before scrolling.
-nonisolated private final class DiffFixedRowFragment: NSTextLayoutFragment {
+nonisolated class DiffFixedRowFragment: NSTextLayoutFragment {
     var rowHeight: CGFloat = 0
     var wrapped = false
     var hasNativeLineSeparators = false
     var currentPosition: (() -> (row: Int, trailingRows: Int))?
 
     override var layoutFragmentFrame: CGRect {
-        var frame = super.layoutFragmentFrame
-        let position = currentPosition?() ?? (row: 0, trailingRows: 0)
-        frame.origin.y = CGFloat(position.row) * rowHeight
         // U+2028 stays inside one NSTextParagraph but creates several glyph lines.
         let lineCount: Int
         if wrapped {
@@ -294,8 +291,16 @@ nonisolated private final class DiffFixedRowFragment: NSTextLayoutFragment {
         } else {
             lineCount = 1
         }
+        return positioned(super.layoutFragmentFrame, visualLines: lineCount)
+    }
+
+    func positioned(_ native: CGRect, visualLines: Int) -> CGRect {
+        guard rowHeight > 0 else { return native }
+        var frame = native
+        let position = currentPosition?() ?? (row: 0, trailingRows: 0)
+        frame.origin.y = CGFloat(position.row) * rowHeight
         // TextKit tiles by fragment height, including deletion ghost rows.
-        frame.size.height = CGFloat(lineCount + position.trailingRows) * rowHeight
+        frame.size.height = CGFloat(visualLines + position.trailingRows) * rowHeight
         return frame
     }
 }
@@ -380,6 +385,196 @@ final class DiffTextView: NativeCodeTextView, NSTextLayoutManagerDelegate {
         super.init(contentStorage: storage, undoManager: undoManager)
     }
 
+    let glyphWork = DiffGlyphWork()
+    /// Keep AppKit's interpreted commands on their editor when a visual caret
+    /// cannot yet be resolved. A global replay would edit the next responder.
+    private enum NativeInput {
+        case command(Selector), insert(Any, NSRange), mark(Any, NSRange, NSRange), unmark
+    }
+    private struct PendingInput {
+        let needsGeometry: Bool
+        let edits: Bool
+        let event: NativeInput
+    }
+    private var queuedInput: [PendingInput] = []
+    private(set) var replayingAcceptedInput = false
+    private var inputScheduled = false
+    private var inputWaiters: [CheckedContinuation<Bool, Never>] = []
+    private(set) var hasQueuedNativeEdit = false
+    var onPendingEditingChanged: ((Bool) -> Void)?
+
+    private func enqueue(needsGeometry: Bool = false, edits: Bool = true,
+                         _ input: @autoclosure () -> NativeInput) -> Bool {
+        guard !replayingAcceptedInput, !queuedInput.isEmpty || (needsGeometry && glyphWork.pending) else { return false }
+        queuedInput.append(.init(needsGeometry: needsGeometry, edits: edits, event: input()))
+        if edits, !hasQueuedNativeEdit {
+            hasQueuedNativeEdit = true
+            onPendingEditingChanged?(true)
+        }
+        return true
+    }
+
+    /// Only known navigation and copying can be queued without a save barrier.
+    /// AppKit also mutates text via commands like transpose, indent and yank.
+    /// A command actually dirties the buffer only when TextKit reports an edit.
+    private func commandRequirements(_ selector: Selector) -> (geometry: Bool, mightEdit: Bool) {
+        switch selector {
+        case #selector(moveToBeginningOfDocument(_:)), #selector(moveToEndOfDocument(_:)),
+             #selector(moveToBeginningOfDocumentAndModifySelection(_:)), #selector(moveToEndOfDocumentAndModifySelection(_:)),
+             #selector(selectAll(_:)), #selector(copy(_:)), #selector(setMark(_:)), #selector(selectToMark(_:)),
+             #selector(swapWithMark(_:)):
+            return (false, false)
+        case #selector(moveForward(_:)), #selector(moveBackward(_:)), #selector(moveRight(_:)), #selector(moveLeft(_:)),
+             #selector(moveUp(_:)), #selector(moveDown(_:)),
+             #selector(moveWordForward(_:)), #selector(moveWordBackward(_:)), #selector(moveWordRight(_:)), #selector(moveWordLeft(_:)),
+             #selector(moveToBeginningOfLine(_:)), #selector(moveToEndOfLine(_:)),
+             #selector(moveToBeginningOfParagraph(_:)), #selector(moveToEndOfParagraph(_:)),
+             #selector(moveToLeftEndOfLine(_:)), #selector(moveToRightEndOfLine(_:)),
+             #selector(moveForwardAndModifySelection(_:)), #selector(moveBackwardAndModifySelection(_:)),
+             #selector(moveRightAndModifySelection(_:)), #selector(moveLeftAndModifySelection(_:)),
+             #selector(moveUpAndModifySelection(_:)), #selector(moveDownAndModifySelection(_:)),
+             #selector(moveWordForwardAndModifySelection(_:)), #selector(moveWordBackwardAndModifySelection(_:)),
+             #selector(moveWordRightAndModifySelection(_:)), #selector(moveWordLeftAndModifySelection(_:)),
+             #selector(moveToBeginningOfLineAndModifySelection(_:)), #selector(moveToEndOfLineAndModifySelection(_:)),
+             #selector(moveToLeftEndOfLineAndModifySelection(_:)), #selector(moveToRightEndOfLineAndModifySelection(_:)),
+             #selector(moveToBeginningOfParagraphAndModifySelection(_:)), #selector(moveToEndOfParagraphAndModifySelection(_:)),
+             #selector(moveParagraphForwardAndModifySelection(_:)), #selector(moveParagraphBackwardAndModifySelection(_:)),
+             #selector(pageDown(_:)), #selector(pageUp(_:)), #selector(pageDownAndModifySelection(_:)), #selector(pageUpAndModifySelection(_:)),
+             #selector(selectParagraph(_:)), #selector(selectLine(_:)), #selector(selectWord(_:)),
+             #selector(centerSelectionInVisibleArea(_:)),
+             #selector(scrollPageUp(_:)), #selector(scrollPageDown(_:)), #selector(scrollLineUp(_:)), #selector(scrollLineDown(_:)),
+             #selector(scrollToBeginningOfDocument(_:)), #selector(scrollToEndOfDocument(_:)):
+            return (true, false)
+        case #selector(deleteToBeginningOfLine(_:)), #selector(deleteToEndOfLine(_:)):
+            return (true, true)
+        default:
+            return (false, true)
+        }
+    }
+
+    override func doCommand(by selector: Selector) {
+        guard !queuedInput.isEmpty || glyphWork.pending else { super.doCommand(by: selector); return }
+        let requirements = commandRequirements(selector)
+        guard isEditable || !requirements.mightEdit else { return }
+        if !enqueue(needsGeometry: requirements.geometry, edits: requirements.mightEdit, .command(selector)) {
+            super.doCommand(by: selector)
+        }
+    }
+
+    /// Input methods may reuse mutable NSString as well as attributed input
+    /// immediately after return. Only deferred events need their content copied.
+    private func frozenInput(_ value: Any) -> Any {
+        (value as? NSAttributedString)?.copy() ?? (value as? NSString)?.copy() ?? value
+    }
+    override func insertText(_ value: Any, replacementRange: NSRange) {
+        guard isEditable else { return }
+        if !enqueue(.insert(frozenInput(value), replacementRange)) { super.insertText(value, replacementRange: replacementRange) }
+    }
+    override func setMarkedText(_ value: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        guard isEditable else { return }
+        if !enqueue(.mark(frozenInput(value), selectedRange, replacementRange)) {
+            super.setMarkedText(value, selectedRange: selectedRange, replacementRange: replacementRange)
+        }
+    }
+    override func unmarkText() {
+        if !isEditable || !enqueue(.unmark) { super.unmarkText() }
+    }
+
+    func scheduleReadyInput() {
+        guard !queuedInput.isEmpty, !glyphWork.pending, !inputScheduled, !replayingAcceptedInput else { return }
+        inputScheduled = true
+        // AppKit may request layout from inside an edit/Undo transaction.
+        // Wait for that stack to unwind, even if the pane has since detached.
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.inputScheduled = false
+            self.applyReadyInput()
+        }
+    }
+
+    private func applyReadyInput() {
+        guard !replayingAcceptedInput, !queuedInput.isEmpty else { return }
+        replayingAcceptedInput = true
+        // Replay movement and edits together in the original editing context:
+        // AppKit interprets arrow commands differently in a read-only view.
+        // This synchronous replay cannot accept new keyboard events.
+        let restoreReadOnly = !isEditable && hasQueuedNativeEdit
+        if restoreReadOnly { isEditable = true }
+        var consumed = 0
+        while consumed < queuedInput.count {
+            let item = queuedInput[consumed]
+            if item.needsGeometry && glyphWork.pending { break }
+            consumed += 1
+            switch item.event {
+            case .command(let selector): super.doCommand(by: selector)
+            case .insert(let value, let range): super.insertText(value, replacementRange: range)
+            case .mark(let value, let selection, let range): super.setMarkedText(value, selectedRange: selection, replacementRange: range)
+            case .unmark: super.unmarkText()
+            }
+        }
+        if restoreReadOnly { isEditable = false }
+        queuedInput.removeFirst(consumed)
+        replayingAcceptedInput = false
+        if hasQueuedNativeEdit, !queuedInput.contains(where: \.edits) { finishAcceptedEdits(applied: true) }
+    }
+
+    func awaitAcceptedEdits() async -> Bool {
+        guard hasQueuedNativeEdit else { return true }
+        return await withCheckedContinuation { inputWaiters.append($0) }
+    }
+
+    private func finishAcceptedEdits(applied: Bool) {
+        hasQueuedNativeEdit = false
+        onPendingEditingChanged?(false)
+        let waiters = inputWaiters
+        inputWaiters.removeAll()
+        waiters.forEach { $0.resume(returning: applied) }
+    }
+    func discardPendingInput() {
+        queuedInput.removeAll()
+        onPendingEditingChanged = nil
+        finishAcceptedEdits(applied: false)
+    }
+
+    override func setSyntaxForeground(_ color: NSColor?, in source: NSRange) {
+        super.setSyntaxForeground(color, in: source)
+        glyphWork.setForeground(color, in: source)
+    }
+    // A find or IME request can arrive before the native glyphs for its real
+    // source range. Replay only the most recent active selection after layout.
+    private var deferredReveal: (range: NSRange, selection: NSRange)?
+    override func scrollRangeToVisible(_ range: NSRange) {
+        if glyphWork.isPending(at: range.location) {
+            deferredReveal = (range, selectedRange())
+            return
+        }
+        deferredReveal = nil
+        super.scrollRangeToVisible(range)
+    }
+
+    override func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        if glyphWork.isPending(at: range.location) {
+            actualRange?.pointee = NSRange(location: NSNotFound, length: 0)
+            return .zero
+        }
+        return super.firstRect(forCharacterRange: range, actualRange: actualRange)
+    }
+
+    func restorePreparedReveal() {
+        guard let request = deferredReveal, !glyphWork.isPending(at: request.range.location) else { return }
+        deferredReveal = nil
+        guard window != nil, !isHiddenOrHasHiddenAncestor, selectedRange() == request.selection else { return }
+        super.scrollRangeToVisible(request.range)
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil { deferredReveal = nil }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    fileprivate var preparesLargeParagraphs = false {
+        didSet { if preparesLargeParagraphs { nativeLayoutManager.delegate = self } }
+    }
     private var fixedLayoutRowHeight: CGFloat?
     var layoutRowForUTF16: ((Int) -> Int)?
     var ghostStartY: ((Int) -> CGFloat)?
@@ -388,19 +583,36 @@ final class DiffTextView: NativeCodeTextView, NSTextLayoutManagerDelegate {
     func setFixedLayoutRowHeight(_ height: CGFloat?) {
         guard fixedLayoutRowHeight != height else { return }
         fixedLayoutRowHeight = height
-        nativeLayoutManager.delegate = height == nil ? nil : self
+        nativeLayoutManager.delegate = height != nil || preparesLargeParagraphs ? self : nil
         nativeLayoutManager.invalidateLayout(for: nativeLayoutManager.documentRange)
     }
 
     func textLayoutManager(_ textLayoutManager: NSTextLayoutManager,
                            textLayoutFragmentFor location: any NSTextLocation,
                            in textElement: NSTextElement) -> NSTextLayoutFragment {
-        guard let height = fixedLayoutRowHeight,
-              let rowForOffset = layoutRowForUTF16,
-              let range = textElement.elementRange else {
-            return NSTextLayoutFragment(textElement: textElement, range: textElement.elementRange)
+        guard let range = textElement.elementRange else {
+            return NSTextLayoutFragment(textElement: textElement, range: nil)
         }
-        let fragment = DiffFixedRowFragment(textElement: textElement, range: range)
+        let fragment: DiffFixedRowFragment
+        if preparesLargeParagraphs, longLineDisplayWidth == .showAll,
+           let paragraph = textElement as? NSTextParagraph,
+           DiffGlyphWork.needsWorker(for: paragraph.attributedString),
+           let container = textLayoutManager.textContainer,
+           let manager = textLayoutManager.textContentManager {
+            let deferred = DiffDeferredRowFragment(textElement: textElement, range: range)
+            let offset = manager.offset(from: manager.documentRange.location, to: range.location)
+            let height = fixedLayoutRowHeight ?? (defaultParagraphStyle?.maximumLineHeight ?? 0)
+            let accepted = glyphWork.attach(deferred, paragraph: paragraph, at: offset, width: container.size.width,
+                                            padding: container.lineFragmentPadding, rowHeight: max(height, 1))
+            fragment = accepted ? deferred : DiffFixedRowFragment(textElement: textElement, range: range)
+        } else {
+            guard fixedLayoutRowHeight != nil else {
+                return NSTextLayoutFragment(textElement: textElement, range: range)
+            }
+            fragment = DiffFixedRowFragment(textElement: textElement, range: range)
+        }
+        let height = fixedLayoutRowHeight ?? (fragment as? DiffDeferredRowFragment)?.slot?.rowHeight
+        guard let height, let rowForOffset = layoutRowForUTF16 else { return fragment }
         fragment.rowHeight = height
         fragment.wrapped = wrapsLines
         fragment.hasNativeLineSeparators = hasNativeNonLFSeparators
@@ -649,6 +861,10 @@ final class DiffTextView: NativeCodeTextView, NSTextLayoutManagerDelegate {
 
     override func storageCharactersDidChange(in previousRange: NSRange, replacement: String,
                                              nativeParagraphGeometryChanged: Bool) {
+        deferredReveal = nil
+        if let storage = textStorage {
+            glyphWork.reconcileEdit(previousRange, replacement: replacement, text: storage.mutableString)
+        }
         // The shared native index tracks both paragraph count and separator
         // kinds. CRLF -> bare CR changes geometry even if row count is stable.
         if wrapsLines || nativeParagraphGeometryChanged {
@@ -1655,11 +1871,23 @@ final class DiffCodePaneView: NSView {
             guard let range = NSTextRange(paragraph, in: content) else { continue }
             layout.ensureLayout(for: range)
             guard let fragment = layout.textLayoutFragment(for: range.location) else { continue }
+            var estimatedRows: Int?
+            if let deferred = fragment as? DiffDeferredRowFragment,
+               let element = deferred.textElement as? NSTextParagraph, let container = layout.textContainer {
+                _ = textView.glyphWork.attach(deferred, paragraph: element, at: paragraph.location,
+                                              width: container.size.width, padding: container.lineFragmentPadding,
+                                              rowHeight: rowHeight)
+                if let slot = deferred.slot, slot.ready == nil, !slot.useNativeFallback {
+                    // One pending paragraph must not hide or postpone the others.
+                    // Keep its last known height if present; publish real rows when ready.
+                    estimatedRows = slot.estimatedHeight.map { max(1, Int(($0 / rowHeight).rounded())) } ?? 1
+                }
+            }
             // A hard break like U+2028 can share one native paragraph across
             // multiple logical lines, all already counted by the line index.
             let firstRow = textView.lineNumber(atUTF16Offset: paragraph.location) - 1
             let lastRow = textView.lineNumber(atUTF16Offset: measuredThrough - 1) - 1
-            let visualRows = fragment.textLineFragments.filter { $0.characterRange.length > 0 }.count
+            let visualRows = estimatedRows ?? fragment.textLineFragments.filter { $0.characterRange.length > 0 }.count
             let extra = visualRows - (lastRow - firstRow + 1)
             guard extra > 0 else { continue }
             if firstShiftedLocation == nil {
@@ -1702,10 +1930,10 @@ final class DiffCodePaneView: NSView {
         return displayRow(forSourceRow: sourceRow) - leading
     }
 
-    private func invalidateDocumentLayout() {
+    private func invalidateDocumentLayout(preservingWrappedHeights: Bool = false) {
         needsCompleteDocumentLayout = true
         measuredDocumentHeight = nil
-        wrappedExtras = []
+        if !preservingWrappedHeights { wrappedExtras = [] }
         lastViewportBounds = nil
         needsLayout = true
     }
@@ -1749,6 +1977,9 @@ final class DiffCodePaneView: NSView {
         textView.layoutRowForUTF16 = nil
         textView.ghostRowsAfterGitLine = nil
         textView.onNativeParagraphGeometryChanged = nil
+        textView.glyphWork.onChange = nil
+        textView.discardPendingInput()
+        textView.glyphWork.retire()
         textView.onBecomeFirstResponder = nil
         textView.onResignFirstResponder = nil
         textView.retireNativeDocument()
@@ -1856,6 +2087,7 @@ final class DiffCodePaneView: NSView {
         self.mode = mode
         super.init(frame: .zero)
         gutter.layoutStyle = gutterLayout
+        textView.preparesLargeParagraphs = mode == .edit
 
         wantsLayer = true
 
@@ -1884,6 +2116,20 @@ final class DiffCodePaneView: NSView {
         }
         textView.onNativeParagraphGeometryChanged = { [weak self] in
             self?.invalidateDocumentLayout()
+        }
+        textView.glyphWork.onChange = { [weak self] in
+            guard let self else { return }
+            self.textView.inputContext?.invalidateCharacterCoordinates()
+            self.invalidateDocumentLayout(preservingWrappedHeights: true)
+            self.textView.refreshSyntaxViewport()
+            self.textView.needsDisplay = true
+            self.updateTypesettingStatus()
+            // A retained tab may no longer be mounted. Accepted input belongs
+            // to that document even when the user is already in a neighbor.
+            if !self.textView.glyphWork.pending {
+                self.layoutSubtreeIfNeeded()
+                self.textView.scheduleReadyInput()
+            }
         }
         clipView.onBoundsChange = { [weak self] in
             self?.handleScrolled()
@@ -1921,6 +2167,25 @@ final class DiffCodePaneView: NSView {
 
     }
 
+    private var typesettingStatus: NSTextField?
+    private func updateTypesettingStatus() {
+        if textView.glyphWork.pending {
+            if typesettingStatus == nil {
+                let status = NSTextField(labelWithString: String(localized: "Preparing text layout…", table: "Git"))
+                status.textColor = .secondaryLabelColor
+                status.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+                status.setAccessibilityIdentifier("bailey.diff.preparing")
+                status.sizeToFit()
+                status.frame.origin = CGPoint(x: gutterWidth + 12, y: 6)
+                addSubview(status, positioned: .above, relativeTo: nil)
+                typesettingStatus = status
+            }
+        } else {
+            typesettingStatus?.removeFromSuperview()
+            typesettingStatus = nil
+        }
+    }
+
     /// Repaint viewport decorations and synchronize both axes in split mode.
     private func handleScrolled() {
         let viewport = scrollView.contentView.bounds
@@ -1938,6 +2203,7 @@ final class DiffCodePaneView: NSView {
             }
             lastViewportBounds = scrollView.contentView.bounds
             isRefreshingViewport = false
+            textView.refreshSyntaxViewport()
         }
         if foldOverlay.frame != viewport { foldOverlay.frame = viewport }
         underlay.needsDisplay = true
@@ -2025,6 +2291,8 @@ final class DiffCodePaneView: NSView {
             constrained.y = 0
         }
         setScrollOffset(constrained)
+        textView.restorePreparedReveal()
+        textView.scheduleReadyInput()
         // Row rects span the current width; a resize must repaint them.
         underlay.needsDisplay = true
         gutter.needsDisplay = true
@@ -2207,6 +2475,10 @@ final class DiffCodePaneView: NSView {
         }
         if textView.font != font {
             textView.font = font
+        }
+        if previousWidth == .showAll && longLineDisplayWidth != .showAll {
+            textView.glyphWork.retire(resumeNative: true)
+            updateTypesettingStatus()
         }
         textView.longLineDisplayWidth = longLineDisplayWidth
         textView.configureWrapping(false, viewportWidth: scrollView.contentView.bounds.width)

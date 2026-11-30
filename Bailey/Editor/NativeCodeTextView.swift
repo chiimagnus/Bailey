@@ -171,6 +171,53 @@ class NativeCodeTextView: NSTextView {
         }
     }
 
+    private var cachedGlyphViewport: (source: NSRange, clip: NSRect, width: CGFloat, visible: IndexSet)?
+
+    /// TextKit's viewport can name the entire source paragraph when only a few
+    /// wrapped glyph lines are on screen. Request their real UTF-16 ranges;
+    /// a pending or folded line paints nothing and must not trigger text styling.
+    func syntaxVisibleRanges() -> IndexSet {
+        guard let layout = textLayoutManager, let manager = layout.textContentManager,
+              let viewport = layout.textViewportLayoutController.viewportRange else { return [] }
+        let source = NSRange(viewport, in: manager)
+        guard source.length > SourceContentStorage.paragraphLimit else {
+            return Range(source).map { IndexSet(integersIn: $0) } ?? []
+        }
+        let clip = visibleRect.offsetBy(dx: -textContainerOrigin.x, dy: -textContainerOrigin.y)
+        let width = layout.textContainer?.size.width ?? 0
+        if let cached = cachedGlyphViewport, cached.source == source, cached.clip == clip, cached.width == width {
+            return cached.visible
+        }
+        var visible = IndexSet()
+        layout.enumerateTextLayoutFragments(in: viewport) { fragment in
+            guard fragment.state == .layoutAvailable else { return true }
+            let frame = fragment.layoutFragmentFrame
+            guard frame.intersects(clip) else { return true }
+            let start = manager.offset(from: manager.documentRange.location, to: fragment.rangeInElement.location)
+            for line in fragment.textLineFragments where line.characterRange.length > 0 {
+                let bounds = line.typographicBounds.offsetBy(dx: frame.minX, dy: frame.minY)
+                guard bounds.intersects(clip) else { continue }
+                let range = NSRange(location: start + line.characterRange.location, length: line.characterRange.length)
+                let valid = NSIntersectionRange(range, source)
+                if valid.length > 0, let offsets = Range(valid) { visible.insert(integersIn: offsets) }
+            }
+            return true
+        }
+        cachedGlyphViewport = (source, clip, width, visible)
+        return visible
+    }
+
+    func refreshSyntaxViewport() {
+        cachedGlyphViewport = nil
+        syntaxCoordinator?.updateViewport()
+    }
+
+    func setSyntaxForeground(_ color: NSColor?, in source: NSRange) {
+        guard source.length > 0, let range = NSTextRange(source, in: nativeContentManager) else { return }
+        if let color { nativeLayoutManager.addRenderingAttribute(.foregroundColor, value: color, for: range) }
+        else { nativeLayoutManager.removeRenderingAttribute(.foregroundColor, for: range) }
+    }
+
     func updateSyntaxHighlighting(for path: String) {
         guard SyntaxHighlighting.language(for: path) != syntaxConfiguration?.language else { return }
         installSyntaxHighlighting(SyntaxHighlighting.configuration(for: path))
@@ -195,8 +242,7 @@ class NativeCodeTextView: NSTextView {
         guard !nativeDocumentRetired else { return }
         syntaxSuspended = false
         if syntaxNeedsRepaint {
-            nativeLayoutManager.removeRenderingAttribute(.foregroundColor,
-                                                        for: nativeContentManager.documentRange)
+            setSyntaxForeground(nil, in: NSRange(location: 0, length: textStorage?.length ?? 0))
             syntaxNeedsRepaint = false
         }
         guard syntaxCoordinator == nil, let configuration = syntaxConfiguration else { return }
@@ -895,7 +941,10 @@ class NativeCodeTextView: NSTextView {
 
     override func layout() {
         super.layout()
-        defer { findMarks?.needsDisplay = true }
+        defer {
+            findMarks?.needsDisplay = true
+            refreshSyntaxViewport()
+        }
         if let height = overrideContentHeight, height > 0 {
             updatePinnedContentHeight()
             return
@@ -1131,6 +1180,7 @@ class NativeCodeTextView: NSTextView {
         guard storage.editedMask.contains(.editedCharacters) else { return }
         let pending = pendingCharacterReplacement
         pendingCharacterReplacement = nil
+        cachedGlyphViewport = nil
         if syntaxSuspended, syntaxConfiguration != nil { syntaxNeedsRepaint = true }
         let edited = storage.editedRange
         let attributesChanged = storage.editedMask.contains(.editedAttributes)
@@ -1207,7 +1257,7 @@ class NativeCodeTextView: NSTextView {
         if !isWrappingLines, let width = enclosingScrollView?.contentView.bounds.width {
             configureWrapping(false, viewportWidth: width)
         }
-        storageCharactersDidChange(in: previousRange, replacement: replacement,
+        storageCharactersDidChange(in: precise?.range ?? previousRange, replacement: precise?.inserted ?? replacement,
                                    nativeParagraphGeometryChanged: previousParagraphCount != lineIndex?.lineCount
                                        || previousNativeOnlySeparators != lineIndex?.hasNativeOnlySeparators)
         onCharacterEdit?(previousRange, replacement, precise)

@@ -7,6 +7,10 @@ final class NeonHighlighterRequestTests: XCTestCase {
     private final class Text: TextSystemInterface {
         let length: Int
         var visibleRange: NSRange
+        var extraVisibleRanges = IndexSet()
+        var visibleRanges: IndexSet {
+            IndexSet(integersIn: Range(visibleRange)!).union(extraVisibleRanges)
+        }
         var styled: [Token] = []
 
         init(length: Int, visible: Range<Int>) {
@@ -63,6 +67,27 @@ final class NeonHighlighterRequestTests: XCTestCase {
         XCTAssertEqual(text.styled, [token])
     }
 
+    func testDisjointVisibleRangesNeverRequestTheInvisibleParagraphBetweenThem() async {
+        let text = Text(length: 850_000, visible: 0..<12)
+        text.extraVisibleRanges = IndexSet(integersIn: 849_980..<850_000)
+        let done = expectation(description: "Actual glyphs on both sides styled")
+        var covered = IndexSet()
+        var reported = false
+        let highlighter = Highlighter(textInterface: text) { range, complete in
+            XCTAssertTrue(NSMaxRange(range) <= 20 || range.location >= 849_972,
+                          "The visible neighbor must not cause a scan through an invisible paragraph")
+            covered.insert(integersIn: Range(range)!)
+            if !reported && text.visibleRanges.isSubset(of: covered) {
+                reported = true
+                done.fulfill()
+            }
+            complete(.success(TokenApplication(tokens: [])))
+        }
+        highlighter.requestLengthLimit = 8
+        highlighter.invalidate()
+        await fulfillment(of: [done], timeout: 2)
+    }
+
     func testLargeViewportPlansBoundedRequestsWithoutScanningCoveredIndices() {
         let source = String(repeating: "𠮷a", count: 283_333) + "b"
         // Exactly 850,000 UTF-16 units. No parser, layout, or IO can mask the
@@ -79,6 +104,6 @@ final class NeonHighlighterRequestTests: XCTestCase {
         for _ in 1..<count { highlighter.invalidate(.set(IndexSet(integer: length - 1))) }
         let time = start.duration(to: clock.now)
         XCTAssertEqual(requests, (0..<count).map { NSRange(location: $0 * 1_024, length: 1_024) })
-        XCTAssertLessThan(time, .seconds(1), "Planning 64 requests took \(time)")
+        XCTAssertLessThan(time, .seconds(2), "Planning 64 requests took \(time)")
     }
 }

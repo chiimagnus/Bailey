@@ -89,7 +89,7 @@ final class SyntaxHighlightCoordinator {
     // Both text edits and newly available embedded queries change which tokens
     // a pending request may validly deliver.
     private var highlightRevision: UInt = 0
-    private var prevViewportRange: NSTextRange?
+    private var previousVisibleIndices = IndexSet()
 
     init(
         textView: NativeCodeTextView,
@@ -357,11 +357,11 @@ final class SyntaxHighlightCoordinator {
         highlighter?.invalidate()
     }
 
-    func updateViewportRange(_ range: NSTextRange?) {
-        if range != prevViewportRange {
-            highlighter?.visibleContentDidChange()
-        }
-        prevViewportRange = range
+    func updateViewport() {
+        let visible = textInterface.visibleRanges
+        guard visible != previousVisibleIndices else { return }
+        previousVisibleIndices = visible
+        highlighter?.visibleContentDidChange()
     }
 
     func deactivate() {
@@ -414,23 +414,13 @@ private final class SyntaxHighlightTextInterface: TextSystemInterface {
     func deactivate() { textView = nil }
 
     func clearStyle(in range: NSRange) {
-        guard let textView,
-              let textRange = NSTextRange(range, in: textView.nativeContentManager)
-        else { return }
-        textView.nativeLayoutManager.removeRenderingAttribute(.foregroundColor, for: textRange)
+        textView?.setSyntaxForeground(nil, in: range)
     }
 
     func applyStyle(to token: Neon.Token) {
         // TextKit cannot apply rendering attributes to zero-length tokens.
-        guard let textView,
-              token.range.length > 0,
-              let color = colorProvider(token),
-              let textRange = NSTextRange(token.range, in: textView.nativeContentManager)
-        else {
-            return
-        }
-
-        textView.nativeLayoutManager.addRenderingAttribute(.foregroundColor, value: color, for: textRange)
+        guard let color = colorProvider(token) else { return }
+        textView?.setSyntaxForeground(color, in: token.range)
     }
 
     var length: Int {
@@ -440,12 +430,5 @@ private final class SyntaxHighlightTextInterface: TextSystemInterface {
         textView?.textStorage?.length ?? 0
     }
 
-    var visibleRange: NSRange {
-        guard let textView,
-              let viewportRange = textView.nativeLayoutManager.textViewportLayoutController.viewportRange
-        else {
-            return .zero
-        }
-        return NSRange(viewportRange, provider: textView.nativeContentManager)
-    }
+    var visibleRanges: IndexSet { textView?.syntaxVisibleRanges() ?? [] }
 }

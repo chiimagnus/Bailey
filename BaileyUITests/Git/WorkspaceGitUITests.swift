@@ -600,6 +600,277 @@ final class WorkspaceGitUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), expected)
     }
 
+    func testLongWorktreeDiffLeavesAnotherSourceTabUsableDuringSwitchAndClose() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let filename = "rapid-long.html"
+        let file = try fixture.file(filename, text: "<main>before</main>\r\n<p>deleted</p>\r\n")
+        let controlText = "let independent = \"中文 👩🏽‍💻\"\n"
+        let control = try fixture.file("independent.swift", text: controlText)
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "editor.long-line-width = -1\n")
+        try fixture.initializeGit()
+        let head = try fixture.git(["rev-parse", "HEAD"])
+        let index = try fixture.git(["write-tree"])
+        let payload = WorkspaceUITestFixture.longDiffWorktreeBytes()
+        XCTAssertEqual(payload.count, 850_000)
+        try payload.write(to: file, options: .atomic)
+        XCTAssertEqual(try fixture.git(["status", "--porcelain", "--", filename, control.lastPathComponent]),
+                       Data(" M \(filename)\n".utf8))
+
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            configurationHome: fixture.root, project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        app.typeKey("e", modifierFlags: [.command, .shift])
+        let controlRow = WorkspaceUITestSupport.fileRow(control, in: window)
+        XCTAssertTrue(controlRow.waitForExistence(timeout: 20))
+        controlRow.doubleClick()
+        let controlTab = WorkspaceUITestSupport.fileTab(control, in: window)
+        let diffTab = window.buttons[filename]
+        let diffEditor = window.textViews["bailey.diff.worktree"]
+        let clock = ContinuousClock()
+
+        // Gate on the real editable surface after dismissal, never read the large AX value in a timing path.
+        func expectControl() {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard controlTab.exists, controlTab.isSelected, !diffEditor.exists else { return false }
+                let editor = window.textViews.firstMatch
+                return editor.exists && editor.isHittable && (editor.value as? String) == controlText
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed,
+                           "The independent, already open native source must be usable")
+        }
+        expectControl()
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let row = WorkspaceUITestSupport.fileRow(file, in: window, relativeTo: fixture.root)
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        let cold = clock.now
+        row.click()
+        XCTAssertTrue(diffTab.waitForExistence(timeout: 8))
+        controlTab.click()
+        expectControl()
+        let switched = cold.duration(to: clock.now)
+        print("LONG_DIFF_ROUTE cold open + source switch (including XCTest IPC): \(switched)")
+
+        // Force real glyph publication before timing close; the canonical
+        // editable surface itself mounts even while a long paragraph prepares.
+        diffTab.click()
+        XCTAssertTrue(diffEditor.waitForExistence(timeout: 20))
+        let preparing = WorkspaceUITestSupport.element("bailey.diff.preparing", in: app)
+        XCTAssertTrue(preparing.waitForNonExistence(timeout: 55))
+        diffEditor.click()
+        let close = clock.now
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(diffTab.waitForNonExistence(timeout: 8))
+        expectControl()
+        let closed = close.duration(to: clock.now)
+        print("LONG_DIFF_ROUTE loaded Diff close + source usable (including XCTest IPC): \(closed)")
+
+        // Prove keyboard input reaches the native source after close and Undo
+        // does not touch the closed Diff's bytes or consume its history.
+        let editor = window.textViews.firstMatch
+        editor.click()
+        app.typeKey("x", modifierFlags: [])
+        XCTAssertNotEqual(editor.value as? String, controlText)
+        app.typeKey("z", modifierFlags: .command)
+        XCTAssertEqual(editor.value as? String, controlText)
+
+        XCTAssertTrue(row.waitForExistence(timeout: 12))
+        row.click()
+        XCTAssertTrue(diffEditor.waitForExistence(timeout: 20))
+        XCTAssertTrue((diffEditor.value as? String)?.utf8.elementsEqual(payload) == true,
+                      "Reopen must display the complete original byte sequence, not a clipped projection")
+        XCTAssertEqual(try Data(contentsOf: file), payload)
+        XCTAssertEqual(try Data(contentsOf: control), Data(controlText.utf8))
+        XCTAssertEqual(try fixture.git(["write-tree"]), index)
+        XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), head)
+        // Check the gross UI stalls after the independent durability assertions
+        // so a slow cohort still records what happened on close and reopen.
+        XCTAssertLessThan(switched, .seconds(8), "Opening Diff must not block a switch to another tab")
+        XCTAssertLessThan(closed, .seconds(8), "Closing the loaded Diff must not block the next tab")
+    }
+
+
+    func testClosingPendingShowAllThenSwitchingLayoutNeverStealsEditableSourceInput() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("pending.html", text: "<p>old line</p>\r\n")
+        let controlText = "let independent = 123\n"
+        let control = try fixture.file("control.swift", text: controlText)
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "editor.long-line-width = -1\n")
+        try fixture.initializeGit()
+        let bytes = WorkspaceUITestFixture.longDiffWorktreeBytes(), tree = try fixture.git(["write-tree"])
+        try bytes.write(to: file, options: .atomic)
+
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            configurationHome: fixture.root, project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        app.typeKey("e", modifierFlags: [.command, .shift])
+        let controlRow = WorkspaceUITestSupport.fileRow(control, in: window)
+        XCTAssertTrue(controlRow.waitForExistence(timeout: 20))
+        controlRow.doubleClick()
+        let neighbor = WorkspaceUITestSupport.fileTab(control, in: window)
+        XCTAssertTrue(neighbor.waitForExistence(timeout: 10))
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let row = WorkspaceUITestSupport.fileRow(file, in: window, relativeTo: fixture.root)
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        let tab = window.buttons[file.lastPathComponent]
+        let preparing = WorkspaceUITestSupport.element("bailey.diff.preparing", in: app)
+        let edit = window.textViews["bailey.diff.worktree"]
+        row.click()
+        XCTAssertTrue(preparing.waitForExistence(timeout: 10), "Exercise an actual pending native layout")
+        XCTAssertTrue(edit.exists, "The real source editor remains mounted while only its heavy paragraph prepares")
+        // Single-click in the changes list deliberately leaves keyboard focus with Git.
+        // Activate the actual document tab before sending its Close shortcut.
+        tab.click()
+        XCTAssertTrue(tab.isSelected)
+        XCTAssertTrue(preparing.exists, "Close the foreground tab before its layout completes")
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(tab.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(neighbor.isSelected)
+        let controlEdit = window.textViews.firstMatch
+        XCTAssertEqual(controlEdit.value as? String, controlText)
+        controlEdit.click()
+        app.typeKey("x", modifierFlags: [])
+        XCTAssertNotEqual(controlEdit.value as? String, controlText)
+        app.typeKey("z", modifierFlags: .command)
+        XCTAssertEqual(controlEdit.value as? String, controlText)
+        app.typeKey("f", modifierFlags: .command)
+        let find = window.textFields["bailey.find.query"]
+        XCTAssertTrue(find.waitForExistence(timeout: 8))
+        find.click()
+        find.typeKey("a", modifierFlags: .command)
+        find.typeText("independent")
+        let count = WorkspaceUITestSupport.element("bailey.find.count", in: app)
+        let matched = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            count.exists && (count.value as? String ?? count.label) == "1 of 1"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [matched], timeout: 8), .completed)
+        app.typeKey(.escape, modifierFlags: [])
+
+        // Reopen and supersede the new native graph with the split layout.
+        // Its stale completion must not replace the live, user-edited split pane.
+        row.click()
+        XCTAssertTrue(preparing.waitForExistence(timeout: 10))
+        let layout = window.radioGroups["bailey.diff.layout"]
+        layout.radioButtons.element(boundBy: 1).click()
+        XCTAssertTrue(window.textViews["bailey.diff.baseline"].waitForExistence(timeout: 22))
+        XCTAssertTrue(edit.waitForExistence(timeout: 10))
+        XCTAssertTrue((edit.value as? String)?.utf8.elementsEqual(bytes) == true)
+        edit.click()
+        edit.typeKey(.downArrow, modifierFlags: .command)
+        edit.typeText("DRAFT")
+        let changed = try XCTUnwrap(edit.value as? String)
+        XCTAssertNotEqual(Data(changed.utf8), bytes)
+        layout.radioButtons.element(boundBy: 0).click()
+        XCTAssertTrue(window.textViews["bailey.diff.baseline"].waitForNonExistence(timeout: 24))
+        XCTAssertEqual(edit.value as? String, changed, "A layout change must preserve the dirty real document")
+        edit.click()
+        app.typeKey("z", modifierFlags: .command)
+        XCTAssertTrue((edit.value as? String)?.utf8.elementsEqual(bytes) == true)
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(tab.waitForNonExistence(timeout: 8))
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        XCTAssertEqual(try Data(contentsOf: control), Data(controlText.utf8))
+        XCTAssertEqual(try fixture.git(["write-tree"]), tree)
+    }
+
+
+    func testTypingWithin850kMixedDiffAndZoomNeverBlocksAnAlreadyOpenNeighbor() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("live-mixed.html", text: "<main>before</main>\n")
+        let controlText = "let unaffected = 42\n"
+        let control = try fixture.file("neighbor.swift", text: controlText)
+        let config = try fixture.file(".config/bailey-dev/config.toml", text: "editor.long-line-width = -1\neditor.font-size = 13\n")
+        try fixture.initializeGit()
+        let tree = try fixture.git(["write-tree"])
+        let original = WorkspaceUITestFixture.longDiffWorktreeBytes()
+        try original.write(to: file, options: .atomic)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
+                                                     project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        app.typeKey("e", modifierFlags: [.command, .shift])
+        let controlRow = WorkspaceUITestSupport.fileRow(control, in: window)
+        XCTAssertTrue(controlRow.waitForExistence(timeout: 20))
+        controlRow.doubleClick()
+        let neighbor = WorkspaceUITestSupport.fileTab(control, in: window)
+        XCTAssertTrue(neighbor.waitForExistence(timeout: 10))
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let row = WorkspaceUITestSupport.fileRow(file, in: window, relativeTo: fixture.root)
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.click()
+        let preparing = WorkspaceUITestSupport.element("bailey.diff.preparing", in: app)
+        let editor = window.textViews["bailey.diff.worktree"]
+        let diffTab = window.buttons[file.lastPathComponent]
+        XCTAssertTrue(editor.waitForExistence(timeout: 35))
+        XCTAssertTrue(preparing.waitForNonExistence(timeout: 48))
+        // A unique real range makes the same edit reproducible in baseline and candidate.
+        let marker = "BAILEY_LONG_CLOSE_TAIL"
+        let markerBytes = try XCTUnwrap(original.range(of: Data(marker.utf8)))
+        var expected = original
+        expected.replaceSubrange(markerBytes, with: "x".utf8)
+        XCTAssertGreaterThan(markerBytes.lowerBound, 800_000)
+        editor.click()
+        app.typeKey("f", modifierFlags: .command)
+        let query = window.textFields["bailey.find.query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 10))
+        query.click()
+        query.typeKey("a", modifierFlags: .command)
+        query.typeText(marker)
+        let count = WorkspaceUITestSupport.element("bailey.find.count", in: app)
+        let found = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            count.exists && (count.value as? String ?? count.label) == "1 of 1"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [found], timeout: 18), .completed)
+        window.buttons["bailey.find.next"].click()
+        window.buttons["bailey.find.close"].click()
+        XCTAssertTrue(query.waitForNonExistence(timeout: 8))
+        print("LIVE_MIXED_GUI unique in-paragraph selection bytes=\(markerBytes) mappedUTF16=\((String(decoding: original, as: UTF8.self) as NSString).range(of: marker))")
+        let clock = ContinuousClock(), start = clock.now
+        app.typeKey("x", modifierFlags: [])
+        neighbor.click()
+        XCTAssertTrue(neighbor.isSelected)
+        XCTAssertEqual(window.textViews.firstMatch.value as? String, controlText)
+        let leave = start.duration(to: clock.now)
+        print("LIVE_MIXED_GUI real keystroke inside 850k paragraph + neighbor ready: \(leave)")
+        diffTab.click()
+        XCTAssertTrue(editor.waitForExistence(timeout: 15))
+        let changed = try XCTUnwrap(editor.value as? String)
+        XCTAssertTrue(changed.utf8.elementsEqual(expected),
+                      "The real key must replace exactly the unique marker's raw bytes, not edit a short neighboring line")
+        print("LIVE_MIXED_GUI verified replacement: \(markerBytes) -> 1 byte; all other \(original.count - markerBytes.count) bytes unchanged")
+        XCTAssertTrue(preparing.waitForNonExistence(timeout: 48))
+        editor.click()
+        let zoom = clock.now
+        app.typeKey("+", modifierFlags: .command)
+        neighbor.click()
+        XCTAssertTrue(neighbor.isSelected)
+        XCTAssertEqual(window.textViews.firstMatch.value as? String, controlText)
+        let zoomLeave = zoom.duration(to: clock.now)
+        print("LIVE_MIXED_GUI real zoom of dirty paragraph + neighbor ready: \(zoomLeave)")
+        let persistedZoom = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (try? String(contentsOf: config, encoding: .utf8))?.split(separator: "\n")
+                .contains("editor.font-size = 14") == true
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [persistedZoom], timeout: 5), .completed,
+                       "The real editable Diff, not a neighboring panel, must receive the zoom")
+        diffTab.click()
+        XCTAssertTrue(editor.waitForExistence(timeout: 15))
+        XCTAssertTrue(preparing.waitForNonExistence(timeout: 48))
+        XCTAssertEqual(editor.value as? String, changed)
+        editor.click()
+        app.typeKey("z", modifierFlags: .command)
+        XCTAssertTrue((editor.value as? String)?.utf8.elementsEqual(original) == true)
+        app.typeKey("s", modifierFlags: .command)
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (try? Data(contentsOf: file)) == original
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 10), .completed)
+        XCTAssertEqual(try fixture.git(["write-tree"]), tree)
+        XCTAssertLessThan(leave, .seconds(8))
+        XCTAssertLessThan(zoomLeave, .seconds(8))
+    }
+
     func testFoldedWorktreeFindNextReplacesHiddenMatchWithoutChangingOtherLines() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         var lines = (0..<320).map { "line \($0)\n" }
