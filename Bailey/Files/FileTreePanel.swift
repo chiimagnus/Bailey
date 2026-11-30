@@ -761,9 +761,9 @@ private struct FileTreeRow: View {
 
     private var renameRow: some View {
         HStack(spacing: TreeRowStyle.iconSpacing) {
-            leadingGlyphs
+            TreeRowIcon(row: item, scale: fontScale)
             if !item.compactPrefix.isEmpty {
-                Text(item.compactPrefix.joined(separator: " / ") + " /")
+                Text(item.compactPrefix.map(\.name).joined(separator: " / ") + " /")
                     .panelFont(size: TreeRowStyle.fontSize)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: true, vertical: false)
@@ -784,7 +784,7 @@ private struct FileTreeRow: View {
 
     private var draftRow: some View {
         HStack(spacing: TreeRowStyle.iconSpacing) {
-            leadingGlyphs
+            TreeRowIcon(row: item, scale: fontScale)
             nameField(item.isDirectory
                 ? String(localized: "Folder name", table: "Sidebar")
                 : String(localized: "File name", table: "Sidebar"))
@@ -827,14 +827,5 @@ private struct FileTreeRow: View {
     /// stolen back as it tears down.
     private func focusField() {
         DispatchQueue.main.async { fieldFocused = true }
-    }
-
-    @ViewBuilder
-    private var leadingGlyphs: some View {
-        if item.isDirectory {
-            TreeFolderIcon(expanded: item.isExpanded, scale: fontScale)
-        } else {
-            MaterialFileIconView(path: item.path, size: TreeRowStyle.iconSize)
-        }
     }
 }

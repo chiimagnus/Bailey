@@ -408,20 +408,64 @@ struct TreeRowSurface<Content: View>: View {
     }
 }
 
-/// Identical SwiftUI folder glyph in Files and both Git trees.
-struct TreeFolderIcon: View {
+/// Shared icon and symlink treatment for Files, both Git trees and inline editing.
+struct TreeRowIcon: View {
     private let themeChanges = Theme.changes
     @Environment(\.colorScheme) private var colorScheme
-    let expanded: Bool
+    let row: TreeDisplayModel.Row
+    var path: String? = nil
     let scale: CGFloat
 
+    @ViewBuilder
     var body: some View {
-        let _ = themeChanges.revision
-        Image(systemName: TreeRowStyle.folderSymbol(expanded: expanded))
-            .font(.system(size: 11 * scale))
-            .foregroundStyle(Color(nsColor: Theme.terminal(dark: colorScheme == .dark).accentNSColor).opacity(0.8))
-            .frame(width: TreeRowStyle.iconSize, height: TreeRowStyle.iconSize)
-            .accessibilityHidden(true)
+        let linked = row.isSymlink || row.compactPrefix.contains(where: \.isSymlink)
+        if row.isDirectory {
+            let _ = themeChanges.revision
+            let color = Color(nsColor: Theme.terminal(dark: colorScheme == .dark).accentNSColor).opacity(0.8)
+            let folder = Image(systemName: TreeRowStyle.folderSymbol(expanded: row.isExpanded))
+                .font(.system(size: 11 * scale))
+                .foregroundStyle(color)
+                .frame(width: TreeRowStyle.iconSize, height: TreeRowStyle.iconSize)
+            icon(folder, aliasColor: linked ? color : nil)
+        } else {
+            let variant = MaterialFileIcon.variant(forPath: path ?? row.path, light: colorScheme == .light)
+            icon(MaterialFileIconView.glyph(variant: variant, size: TreeRowStyle.iconSize),
+                 aliasColor: linked ? MaterialFileIcon.color(variant: variant) : nil)
+                .opacity(row.status == .deleted ? 0.6 : 1)
+        }
+    }
+
+    @ViewBuilder
+    private func icon(_ base: some View, aliasColor: Color?) -> some View {
+        if let aliasColor {
+            let side: CGFloat = 5.5
+            let offset = CGSize(width: 0.95, height: -1.25)
+            base
+                .mask {
+                    let size = TreeRowStyle.iconSize
+                    let gap = CGRect(x: side / 2 + offset.width - 2.45,
+                                     y: size - side / 2 + offset.height - 2.45,
+                                     width: 4.9, height: 4.9)
+                    // 仅裁剪图标，间隙直接显示行背景。
+                    Path { path in
+                        path.addRect(CGRect(x: 0, y: 0, width: size, height: size))
+                        path.addRoundedRect(in: gap, cornerSize: CGSize(width: 0.8, height: 0.8))
+                    }
+                    .fill(.white, style: FillStyle(eoFill: true))
+                }
+                .overlay(alignment: .bottomLeading) {
+                    Image(systemName: "arrowshape.turn.up.right.fill")
+                        .font(.system(size: 3.85, weight: .semibold))
+                        .rotationEffect(.degrees(-40))
+                        .foregroundStyle(aliasColor)
+                        .frame(width: side, height: side)
+                        .offset(offset)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        } else {
+            base.accessibilityHidden(true)
+        }
     }
 }
 
@@ -482,32 +526,32 @@ struct TreeCompactSegment<MenuContent: View>: View {
 
     var body: some View {
         let accent = Color(nsColor: Theme.terminal(dark: colorScheme == .dark).accentNSColor)
-        Text(component.name)
-            .underline(highlighted)
-            .padding(.horizontal, 2)
-            .contentShape(Rectangle())
-            .background(RoundedRectangle(cornerRadius: 3)
-                .fill(isDropTarget ? accent.opacity(0.3)
-                      : hovering && !isContextTarget ? Color.primary.opacity(0.05) : .clear))
-            .overlay {
-                RoundedRectangle(cornerRadius: 3)
-                    .strokeBorder(isDropTarget ? accent : .clear, lineWidth: 1.5)
-                    .allowsHitTesting(false)
-            }
-            .onHover { hovering = $0 }
-            .highPriorityGesture(TapGesture().onEnded { onClick() },
-                                 including: nativeClickOwner ? .none : .all)
-            .overlay {
-                ContextMenuClickTarget(onContextClick: onContextClick,
-                                      onMenuClosed: onMenuClosed,
-                                      isExpectedMenu: isExpectedMenu)
-                    .contextMenu(menuItems: menuContent)
-            }
-            .accessibilityLabel(component.name)
-            .accessibilityValue(component.path)
-            .accessibilityIdentifier("bailey.tree.folder.component.\(index)")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction(.default) { onClick() }
+        Text(component.name).underline(highlighted)
+        .padding(.horizontal, 2)
+        .contentShape(Rectangle())
+        .background(RoundedRectangle(cornerRadius: 3)
+            .fill(isDropTarget ? accent.opacity(0.3)
+                  : hovering && !isContextTarget ? Color.primary.opacity(0.05) : .clear))
+        .overlay {
+            RoundedRectangle(cornerRadius: 3)
+                .strokeBorder(isDropTarget ? accent : .clear, lineWidth: 1.5)
+                .allowsHitTesting(false)
+        }
+        .onHover { hovering = $0 }
+        .highPriorityGesture(TapGesture().onEnded { onClick() },
+                             including: nativeClickOwner ? .none : .all)
+        .overlay {
+            ContextMenuClickTarget(onContextClick: onContextClick,
+                                  onMenuClosed: onMenuClosed,
+                                  isExpectedMenu: isExpectedMenu)
+                .contextMenu(menuItems: menuContent)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(component.accessibilityLabel)
+        .accessibilityValue(component.path)
+        .accessibilityIdentifier("bailey.tree.folder.component.\(index)")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default) { onClick() }
     }
 }
 
@@ -525,12 +569,7 @@ private struct TreeRowLabel: View {
         let theme = Theme.terminal(dark: colorScheme == .dark)
         let text = Color(nsColor: theme.foregroundNSColor)
         HStack(spacing: TreeRowStyle.iconSpacing) {
-            if row.isDirectory {
-                TreeFolderIcon(expanded: row.isExpanded, scale: scale)
-            } else {
-                MaterialFileIconView(path: iconPath, size: TreeRowStyle.iconSize,
-                                     opacity: row.status == .deleted ? 0.6 : 1)
-            }
+            TreeRowIcon(row: row, path: iconPath, scale: scale)
             ViewThatFits(in: .horizontal) {
                 labels(theme: theme, text: text)
                     .fixedSize(horizontal: true, vertical: false)
