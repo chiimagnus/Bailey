@@ -508,9 +508,7 @@ struct SourceTextEditor: NSViewRepresentable {
                     if (scrollView as? RestorableScrollView)?.restoreOnFirstLayout != nil { return }
                     file.editorState.scrollX = clipView.bounds.origin.x
                     file.editorState.scrollY = clipView.bounds.origin.y
-                    editor?.syntaxCoordinator?.updateViewportRange(
-                        editor?.textLayoutManager?.textViewportLayoutController.viewportRange
-                    )
+                    editor?.refreshSyntaxViewport()
                     self.refreshMarkdownViewport()
                 }
             }

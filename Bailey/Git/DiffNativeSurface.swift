@@ -30,6 +30,13 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
     private weak var focusedFindPane: DiffCodePaneView?
     private var renderedEditRevision: UInt?
 
+    func awaitAcceptedEdits() async -> Bool { await editPane?.textView.awaitAcceptedEdits() ?? true }
+
+    func setWorktreeEditable(_ editable: Bool) {
+        guard let view = editPane?.textView, view.isEditable != editable else { return }
+        view.isEditable = editable
+    }
+
     var editedText: String? {
         guard let diff, renderedEditRevision == diff.editBufferRevision else { return nil }
         return editPane?.textView.string
@@ -352,6 +359,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
         pane.textView.onCharacterEdit = { [weak self] range, replacement, precise in
             self?.editTextDidChange(previousRange: range, replacement: replacement, precise: precise)
         }
+        pane.textView.onPendingEditingChanged = { [weak self] active in self?.diff?.setHasQueuedNativeEdit(active) }
         pane.textView.onResignFirstResponder = { [weak self] in
             guard let self else { return }
             self.diff?.autoSaveOnFocusLoss()
@@ -440,8 +448,8 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
             removed = previousRange.length == 0 ? "" : nil
         }
         editPane?.applyLiveNativeEdit(previousRange: previousRange, replacement: replacement)
-        diff.nativeTextDidChange(previousRange: previousRange, removed: removed,
-                                 replacement: replacement)
+        diff.nativeTextDidChange(previousRange: previousRange, removed: removed, replacement: replacement,
+                                 acceptedReplay: editPane?.textView.replayingAcceptedInput == true)
     }
 
 }

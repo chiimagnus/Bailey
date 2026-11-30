@@ -57,6 +57,7 @@ private actor DiffWorkspaceFixture: WorkspaceBackend {
         }
     }
     func stored() -> Data { contents }
+    func replaceExternally(with data: Data) { contents = data }
     func pauseOneRead() { pauseRead = true }
     func finishRead(with data: Data) {
         let continuation = pendingRead
@@ -525,7 +526,7 @@ final class NativeDiffTabTests: XCTestCase {
             let highlighter = try XCTUnwrap(pane.textView.syntaxCoordinator?.highlighter)
             lateHighlightChecks.append {
                 XCTAssertEqual(highlighter.textInterface.length, 0)
-                XCTAssertEqual(highlighter.textInterface.visibleRange, .zero)
+                XCTAssertTrue(highlighter.textInterface.visibleRanges.isEmpty)
                 highlighter.visibleContentDidChange()
             }
         }
@@ -5916,6 +5917,210 @@ final class NativeDiffTabTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: path), Data(draft.utf8))
             XCTAssertEqual(try Data(contentsOf: stored), external)
         }
+    }
+
+    @MainActor
+    private struct PendingNativeEditor {
+        static let header = "<main>\r\n"
+        static let tail = String(repeating: " ASCII 日本語 é עברית\t", count: 3_300) + "\r\nnext"
+        static let original = header + "ab" + tail
+
+        let diff: DiffTab
+        let surface: DiffNativeSurface
+        let editor: DiffTextView
+        let window: NSWindow
+
+        func enqueueNavigation() {
+            editor.setSelectedRange(.init(location: 0, length: 0))
+            editor.doCommand(by: #selector(NSResponder.moveDown(_:)))
+            editor.doCommand(by: #selector(NSResponder.moveRight(_:)))
+        }
+
+        func insert(_ input: String) {
+            editor.insertText(input, replacementRange: .init(location: NSNotFound, length: 0))
+        }
+
+        func close() {
+            window.close()
+            diff.retireNativeSurface()
+        }
+    }
+
+    private func pendingNativeEditor(backend: WorkspaceBackend,
+                                     workspace: String? = nil) async throws -> PendingNativeEditor {
+        let preferences = try isolatedPreferences()
+        preferences.diffStyle = .unified
+        let diff = DiffTab(repoRoot: "/fixture", path: "large.txt", source: .worktree, untracked: true,
+                           origPath: nil, backend: backend, workspaceIdentity: workspace,
+                           preferences: preferences)
+        try await wait { diff.canPresentNativeContent }
+        let surface = DiffNativeSurface(diff: diff)
+        let window = NSWindow(contentRect: .init(x: -940, y: -940, width: 740, height: 350),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        diff.nativeSurface = surface
+        window.contentView = surface
+        surface.render()
+        let editor = try XCTUnwrap(findNativeTextView(in: surface, editable: true))
+        let pane = try XCTUnwrap(surface.subviews.compactMap { $0 as? DiffCodePaneView }
+            .first { $0.textView === editor })
+        let font = TerminalFont.editor()
+        pane.applyTypography(font: font, paragraphStyle: DiffTypography.paragraphStyle(for: font),
+                             textColor: .textColor, longLineDisplayWidth: .showAll)
+        window.orderFront(nil)
+        XCTAssertTrue(window.makeFirstResponder(editor))
+        surface.layoutSubtreeIfNeeded()
+        pane.layoutSubtreeIfNeeded()
+        XCTAssertTrue(editor.glyphWork.pending, "Exercise actual native deferred paragraph geometry")
+        return .init(diff: diff, surface: surface, editor: editor, window: window)
+    }
+
+    func testPendingTransposeIsSavedBeforeClosingTheOriginalDiff() async throws {
+        let backend = DiffWorkspaceFixture(contents: Data(PendingNativeEditor.original.utf8))
+        let fixture = try await pendingNativeEditor(backend: backend)
+        defer { fixture.close() }
+        let project = Project(customDirectory: "/fixture", layout: .init())
+        let tab = PaneTab(content: .diff(fixture.diff))
+        project.append(tab)
+
+        fixture.enqueueNavigation()
+        XCTAssertFalse(tab.content.hasUnresolvedSave, "Movement alone does not edit the file")
+        fixture.editor.doCommand(by: #selector(NSResponder.transpose(_:)))
+        XCTAssertTrue(tab.content.hasUnresolvedSave, "An accepted transpose must join the close/save barrier")
+        project.close(tab)
+        guard project.tabs.contains(where: { $0 === tab }) else {
+            return XCTFail("Closing a preparing diff discarded its accepted native transpose")
+        }
+        try await wait { await backend.writing }
+        await backend.finishWrite()
+        try await wait { project.tabs.isEmpty }
+        let saved = await backend.stored()
+        XCTAssertEqual(saved, Data((PendingNativeEditor.header + "ba" + PendingNativeEditor.tail).utf8))
+    }
+
+    func testPendingEditStaysInAnOfflineDraftAndSavesOnlyAfterReconnect() async throws {
+        try await checkPendingOfflineDraft(ime: false)
+    }
+
+    func testPendingCompositionStaysInAnOfflineDraftAndSavesOnlyAfterReconnect() async throws {
+        try await checkPendingOfflineDraft(ime: true)
+    }
+
+    private func checkPendingOfflineDraft(ime: Bool) async throws {
+        let original = Data(PendingNativeEditor.original.utf8)
+        let oldChannel = DiffWorkspaceFixture(contents: original)
+        let fixture = try await pendingNativeEditor(backend: oldChannel, workspace: "ssh:fixture")
+        defer { fixture.close() }
+        fixture.enqueueNavigation()
+        let committed = ime ? "拼" : "x"
+        if ime {
+            let caret = NSRange(location: NSNotFound, length: 0)
+            fixture.editor.setMarkedText("p", selectedRange: .init(location: 1, length: 0), replacementRange: caret)
+            fixture.editor.setMarkedText("pin", selectedRange: .init(location: 3, length: 0), replacementRange: caret)
+        }
+        fixture.insert(committed)
+        XCTAssertTrue(fixture.diff.hasQueuedNativeEdit)
+        fixture.diff.rebindWorkspace(to: nil)
+        XCTAssertFalse(fixture.editor.isEditable, "Disconnect must stop new input immediately, before a SwiftUI repaint")
+        fixture.insert("REJECTED")
+
+        try await wait { !fixture.diff.hasQueuedNativeEdit }
+        let expected = PendingNativeEditor.header + "a" + committed + "b" + PendingNativeEditor.tail
+        XCTAssertFalse(fixture.editor.isEditable)
+        XCTAssertFalse(fixture.editor.hasMarkedText())
+        XCTAssertTrue(fixture.diff.isDirty)
+        XCTAssertTrue(PaneContent.diff(fixture.diff).hasUnresolvedSave)
+        let draft = fixture.diff.editedNewContent
+        XCTAssertTrue(draft.utf8.elementsEqual(expected.utf8), "Original caret and bytes: \(draft.prefix(24).debugDescription)")
+        XCTAssertTrue(fixture.diff.newContent.utf8.elementsEqual(expected.utf8), "Offline review must present that same draft")
+        await fixture.diff.save()
+        XCTAssertEqual(fixture.diff.saveError, fixture.diff.readOnlyReason)
+        let writes = await oldChannel.writes
+        XCTAssertEqual(writes, 0)
+
+        let live = DiffWorkspaceFixture(contents: original)
+        fixture.diff.rebindWorkspace(to: live)
+        let save = Task { await fixture.diff.save() }
+        try await wait { await live.writing }
+        await live.finishWrite()
+        await save.value
+        let persisted = await live.stored()
+        XCTAssertEqual(persisted, Data(expected.utf8))
+        XCTAssertFalse(fixture.diff.isDirty)
+    }
+
+    func testPendingEditCannotWriteTheOldPathAfterAMove() async throws {
+        let original = Data(PendingNativeEditor.original.utf8)
+        let backend = DiffWorkspaceFixture(contents: original)
+        let fixture = try await pendingNativeEditor(backend: backend)
+        defer { fixture.close() }
+        fixture.enqueueNavigation()
+        fixture.insert("x")
+        fixture.diff.invalidateMovedFile()
+        XCTAssertFalse(fixture.editor.isEditable)
+        try await wait { !fixture.diff.hasQueuedNativeEdit }
+
+        let expected = Data((PendingNativeEditor.header + "axb" + PendingNativeEditor.tail).utf8)
+        XCTAssertTrue(PaneContent.diff(fixture.diff).hasUnresolvedSave)
+        XCTAssertEqual(Data(fixture.diff.editedNewContent.utf8), expected)
+        await fixture.diff.save()
+        XCTAssertEqual(fixture.diff.saveError, fixture.diff.readOnlyReason)
+        let writes = await backend.writes
+        XCTAssertEqual(writes, 0, "An accepted draft must not recreate or overwrite the old path")
+    }
+
+    func testReopenWithEncodingRejectsAnAcceptedEditBeforeChangingPreferences() async throws {
+        let backend = DiffWorkspaceFixture(contents: Data(PendingNativeEditor.original.utf8))
+        let fixture = try await pendingNativeEditor(backend: backend)
+        defer { fixture.close() }
+        fixture.enqueueNavigation()
+        fixture.insert("x")
+        XCTAssertTrue(fixture.diff.hasQueuedNativeEdit)
+        fixture.diff.reopen(using: .latin1)
+        XCTAssertNotNil(fixture.diff.saveError, "Reopen must reject before changing the decoding intent")
+        XCTAssertEqual(fixture.diff.fileEncoding, .utf8)
+
+        let save = Task { await fixture.diff.save() }
+        try await wait { await backend.writing }
+        await backend.finishWrite()
+        await save.value
+        try await wait { !fixture.diff.isLoading }
+        let expected = Data((PendingNativeEditor.header + "axb" + PendingNativeEditor.tail).utf8)
+        let persisted = await backend.stored()
+        XCTAssertEqual(persisted, expected)
+        XCTAssertEqual(Data(fixture.diff.editedNewContent.utf8), expected)
+        XCTAssertEqual(fixture.diff.fileEncoding, .utf8)
+    }
+
+    func testConflictComparisonWaitsForTheAcceptedNativeDraft() async throws {
+        let original = Data(PendingNativeEditor.original.utf8)
+        let backend = DiffWorkspaceFixture(contents: original)
+        let fixture = try await pendingNativeEditor(backend: backend)
+        defer { fixture.close() }
+        fixture.editor.insertText("!", replacementRange: .init(location: 0, length: 0))
+        let first = Task { await fixture.diff.save() }
+        try await wait { await backend.writing }
+        await backend.replaceExternally(with: Data(("RIVAL" + PendingNativeEditor.original).utf8))
+        await backend.finishWrite()
+        await first.value
+        XCTAssertTrue(fixture.diff.canCompareSaveConflict)
+
+        let pane = try XCTUnwrap(fixture.surface.subviews.compactMap { $0 as? DiffCodePaneView }
+            .first { $0.textView === fixture.editor })
+        fixture.window.setContentSize(.init(width: 810, height: 350))
+        fixture.surface.layoutSubtreeIfNeeded()
+        pane.layoutSubtreeIfNeeded()
+        XCTAssertTrue(fixture.editor.glyphWork.pending)
+        fixture.enqueueNavigation()
+        fixture.insert("x")
+        XCTAssertTrue(fixture.diff.hasQueuedNativeEdit)
+
+        let comparison = try await fixture.diff.compareSaveConflict()
+        let expected = Data(("!" + PendingNativeEditor.header + "axb" + PendingNativeEditor.tail).utf8)
+        XCTAssertEqual(comparison.draftVersion, WorkspaceFileVersion(data: expected))
+        XCTAssertTrue(fixture.diff.isDirty, "A comparison must not save the draft")
+        let count = await backend.writes
+        XCTAssertEqual(count, 1)
     }
 
     func testCleanWorktreeDiffEncodingWriteIsProtectedDuringTabAndBatchClose() async throws {

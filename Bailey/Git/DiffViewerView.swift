@@ -137,6 +137,12 @@ final class DiffTab: nonisolated Identifiable {
     private(set) var isUnmerged = false
     private(set) var isEditable = false
     private(set) var isDirty = false
+    private(set) var hasQueuedNativeEdit = false
+    func setHasQueuedNativeEdit(_ value: Bool) {
+        hasQueuedNativeEdit = value
+        if value { invalidateReload() }
+        else { publishReadOnlyDraft() }
+    }
     private(set) var fileEncoding = TextFileEncoding.utf8
     @ObservationIgnored private var preferredEncoding: TextFileEncoding?
     private var saveFailure = WorkspaceSaveFailure()
@@ -176,6 +182,7 @@ final class DiffTab: nonisolated Identifiable {
         pendingTextPublication = nil
         nativeSurface?.retireNativeDocument()
         nativeSurface = nil
+        hasQueuedNativeEdit = false
     }
 
     private(set) var hasChanges = false
@@ -284,7 +291,7 @@ final class DiffTab: nonisolated Identifiable {
 
     func reopen(using encoding: TextFileEncoding?) {
         guard !hasSaveConflict else { return }
-        guard !isDirty, !isSaving, !fileMutationHeld, pendingTextPublication == nil else {
+        guard !isDirty, !hasQueuedNativeEdit, !isSaving, !fileMutationHeld, pendingTextPublication == nil else {
             saveError = String(localized: "Save or discard edits before changing encoding.", table: "Git")
             return
         }
@@ -335,16 +342,20 @@ final class DiffTab: nonisolated Identifiable {
         targetGeneration &+= 1
         invalidateReload()
         readOnlyReason = reason
-        // Going offline hides the editable pane; publish its unsaved text to
-        // the read-only diff instead of making the draft disappear on screen.
-        if isReadOnly, isDirty, !newContent.utf8.elementsEqual(editedNewContent.utf8) {
-            newContent = editedNewContent
-            revealedOldLines.removeAll()
-            recomputeDisplay()
-        }
-        // An edit made before the connection dropped remains saveable once
-        // the original machine is reachable again.
+        nativeSurface?.setWorktreeEditable(isEditableNow)
+        publishReadOnlyDraft()
         if isEditing { refreshEditDecorations(immediate: true) }
+    }
+
+    /// Publish a retained draft when the origin becomes read-only, or after
+    /// its already accepted input reaches the native buffer.
+    private func publishReadOnlyDraft() {
+        guard readOnlyReason != nil, isDirty else { return }
+        let draft = editedNewContent
+        guard !newContent.utf8.elementsEqual(draft.utf8) else { return }
+        newContent = draft
+        revealedOldLines.removeAll()
+        recomputeDisplay()
     }
 
     var name: String {
@@ -391,7 +402,7 @@ final class DiffTab: nonisolated Identifiable {
     func reload(snapshotAttempt: Int = 0) {
         // While the machine is unreachable both sides can only fail to load,
         // and an error would replace the diff the user was reading.
-        guard readOnlyReason == nil, !isDirty, pendingTextPublication == nil, saveFailure.conflict == nil else { return }
+        guard readOnlyReason == nil, !isDirty, !hasQueuedNativeEdit, pendingTextPublication == nil, saveFailure.conflict == nil else { return }
         // The last accepted snapshot can finish rendering while Git rereads.
         // Only a different accepted snapshot supersedes its projection.
         invalidateReload()
@@ -705,8 +716,8 @@ final class DiffTab: nonisolated Identifiable {
 
     /// The native storage is the only writable text; ordinary edits update
     /// a small difference tally instead of rereading the entire document.
-    func nativeTextDidChange(previousRange: NSRange, removed: String?, replacement: String) {
-        guard isEditableNow else { return }
+    func nativeTextDidChange(previousRange: NSRange, removed: String?, replacement: String, acceptedReplay: Bool) {
+        guard isEditing, isEditableNow || acceptedReplay else { return }
         let previouslyClean = !isDirty
         let reverted = reversibleEdit.map { previous in
             previous.wasClean && previous.range.location == previousRange.location
@@ -1044,11 +1055,14 @@ final class DiffTab: nonisolated Identifiable {
     var canCompareSaveConflict: Bool { !isSaving && saveConflictContext != nil }
 
     func compareSaveConflict() async throws -> WorkspaceSaveConflict {
+        if hasQueuedNativeEdit, await nativeSurface?.awaitAcceptedEdits() != true {
+            throw WorkspaceError.changedExternally
+        }
         guard !isSaving, let context = saveConflictContext else { throw WorkspaceError.changedExternally }
         let review = try await WorkspaceSaveConflict.text(context: context, backend: backend,
             draft: editedNewContent, encoding: fileEncoding, preferred: preferredEncoding, maxBytes: Self.maxBytes)
         try Task.checkCancellation()
-        guard !isSaving, context == saveConflictContext else { throw WorkspaceError.changedExternally }
+        guard !isSaving, !hasQueuedNativeEdit, context == saveConflictContext else { throw WorkspaceError.changedExternally }
         return review
     }
 
@@ -1059,11 +1073,13 @@ final class DiffTab: nonisolated Identifiable {
     }
 
     func autoSaveOnFocusLoss() {
-        guard saveFailure.conflict == nil, isDirty, !autoSaveSuspendedForClose else { return }
+        guard saveFailure.conflict == nil, isDirty || hasQueuedNativeEdit, !autoSaveSuspendedForClose else { return }
         Task { await save() }
     }
 
     func beginFileMutation() async -> Bool {
+        guard !fileMutationHeld, !autoSaveSuspendedForClose else { return false }
+        if hasQueuedNativeEdit, await nativeSurface?.awaitAcceptedEdits() != true { return false }
         guard !fileMutationHeld, !autoSaveSuspendedForClose else { return false }
         fileMutationHeld = true
         await lastSaveTask?.value
@@ -1092,10 +1108,13 @@ final class DiffTab: nonisolated Identifiable {
         readOnlyReason = String(
             localized: "The file was moved or deleted. Reopen its new location to edit.", table: "Git"
         )
+        nativeSurface?.setWorktreeEditable(false)
+        publishReadOnlyDraft()
     }
 
     /// One write task coalesces repeated saves without dropping explicit encodings.
     func save(as encoding: TextFileEncoding? = nil, resolving review: WorkspaceSaveConflict? = nil) async {
+        if hasQueuedNativeEdit, await nativeSurface?.awaitAcceptedEdits() != true { return }
         if let review {
             guard lastSaveTask == nil, review.context == saveConflictContext else { return }
         }
@@ -1956,7 +1975,7 @@ struct DiffViewerView: View {
                     Button(encoding.name) { diff.reopen(using: encoding) }
                 }
             }
-            .disabled(diff.isDirty || diff.hasSaveConflict)
+            .disabled(diff.isDirty || diff.hasQueuedNativeEdit || diff.hasSaveConflict)
             if diff.isEditing {
                 Menu(String(localized: "Save with Encoding", table: "Git")) {
                     ForEach(TextFileEncoding.choices, id: \.self) { encoding in

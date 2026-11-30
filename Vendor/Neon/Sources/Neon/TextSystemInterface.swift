@@ -9,7 +9,7 @@ public protocol TextSystemInterface {
 	@MainActor
     var length: Int { get }
 	@MainActor
-    var visibleRange: NSRange { get }
+    var visibleRanges: IndexSet { get }
 }
 
 @MainActor

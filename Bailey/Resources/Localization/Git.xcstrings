@@ -611,6 +611,16 @@
         }
       }
     },
+    "Preparing text layout…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在排版文本…"
+          }
+        }
+      }
+    },
     "Loading commit changes…" : {
       "localizations" : {
         "zh-Hans" : {
