@@ -24,6 +24,78 @@ final class SVGArtworkTests: XCTestCase {
         </svg>
         """
 
+    static let canonicalSVG11Declaration = #"""
+        <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+          "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+        """#
+
+    func testCanonicalSVG11DeclarationUsesTheSameNativeArtAndExportWithoutRewritingSource() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appending(path: "Research.svg")
+        let body = #"""
+            <svg xmlns="http://www.w3.org/2000/svg" width="60pt" height="30pt" viewBox="0 0 60 30">
+              <title>Research plot</title><rect width="60" height="30" fill="red"/>
+            </svg>
+            """#
+        let original = Data(("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" + Self.canonicalSVG11Declaration + "\n" + body).utf8)
+        try original.write(to: path)
+        let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        defer { file.retireContent() }
+        try await file.waitForText()
+        let request = file.textPreviewRequestID
+        await file.showSVGPreview(request: request)
+        let drawing = try XCTUnwrap(file.svgOutputDrawing(request: request))
+        XCTAssertEqual(drawing.image.size, try SVGArtwork.viewport(Data(body.utf8)).image.size)
+        XCTAssertEqual(try SVGArtwork.title(original), "Research plot")
+        let decoded = try MarkdownPicture.decode(original)
+        let markdownDrawing = try await decoded.vectorArtwork()
+        XCTAssertEqual(markdownDrawing.image.size, drawing.image.size)
+        let other = try MarkdownPicture.decode(Data(body.utf8))
+        XCTAssertEqual(decoded.poster.width, other.poster.width)
+        let markdownBitmap = NSBitmapImageRep(cgImage: decoded.poster)
+        let markdownPixel = try XCTUnwrap(markdownBitmap.colorAt(x: 20, y: 10)?.usingColorSpace(.sRGB))
+        XCTAssertGreaterThan(markdownPixel.redComponent - markdownPixel.greenComponent, 0.7)
+        let destination = root.appending(path: "Exported.png")
+        try await file.exportSVGPNG(request: request, options: .init(width: 120, height: 60), to: destination)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: destination)))
+        XCTAssertEqual(bitmap.pixelsWide, 120)
+        XCTAssertEqual(bitmap.pixelsHigh, 60)
+        let color = try XCTUnwrap(bitmap.colorAt(x: 60, y: 30)?.usingColorSpace(.sRGB))
+        XCTAssertGreaterThan(color.redComponent - color.greenComponent, 0.7)
+        XCTAssertEqual(file.text, String(decoding: original, as: UTF8.self))
+        XCTAssertEqual(try Data(contentsOf: path), original)
+        XCTAssertFalse(file.isDirty)
+    }
+
+    func testWebPreviewRemovesOnlyTheCanonicalPrologAndRetainsOrdinaryBytes() throws {
+        let body = #"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="5"><title>原图</title></svg>"#
+        let ordinary = try XCTUnwrap(("<?xml version=\"1.0\" encoding=\"utf-16\"?>\n" + body).data(using: .utf16))
+        XCTAssertEqual(try SVGArtwork.webPreviewDocument(ordinary), ordinary)
+        let standard = Self.canonicalSVG11Declaration + "\n" + body
+        for original in [Data(standard.utf8),
+                         try XCTUnwrap(("<?xml version=\"1.0\" encoding=\"utf-16\"?>\n" + standard).data(using: .utf16)),
+                         Data(("\u{FEFF}" + standard).utf8)] {
+            let wire = try SVGArtwork.webPreviewDocument(original)
+            XCTAssertFalse(String(decoding: wire, as: UTF8.self).localizedCaseInsensitiveContains("<!doctype"))
+            XCTAssertEqual(try SVGArtwork.title(wire), "原图")
+            XCTAssertEqual(try SVGArtwork.viewport(wire).image.size, NSSize(width: 9, height: 5))
+        }
+        let altered = Self.canonicalSVG11Declaration.replacingOccurrences(of: "svg11.dtd", with: "other.dtd")
+        let subset = String(Self.canonicalSVG11Declaration.dropLast()) + " [ ]>"
+        for original in [altered + body, subset + body, Self.canonicalSVG11Declaration + standard,
+                         "<!--" + Self.canonicalSVG11Declaration + "-->" + body] {
+            let bytes = Data(original.utf8)
+            XCTAssertThrowsError(try SVGArtwork.webPreviewDocument(bytes))
+            XCTAssertThrowsError(try SVGArtwork.viewport(bytes))
+        }
+        let overBudget = Data(standard.utf8) + Data(repeating: 32, count: SVGArtwork.byteLimit)
+        XCTAssertThrowsError(try SVGArtwork.webPreviewDocument(overBudget)) {
+            guard case WorkspaceError.tooLarge = $0 else { return XCTFail("Raw bytes must count before removing the prolog") }
+        }
+    }
+
     func testPNGOutputHasExactDimensionsAlphaAndColorProfileWithinBudget() async throws {
         let source = Data("""
             <svg xmlns="http://www.w3.org/2000/svg" width="4" height="2">
@@ -265,7 +337,54 @@ final class SVGArtworkTests: XCTestCase {
         XCTAssertLessThan(try shades { $0.redComponent - $0.greenComponent }.near, 0.02)
     }
 
-    func testRepeatedNativeMountsReleaseCanvasesAcrossAppearances() throws {
+    func testViewportBlurBeyondTheClipRetainsIdenticalPixelPhaseAtOneAndTwoX() async throws {
+        let svg = try SVGArtwork.viewport(Data(Self.blur.utf8)).image
+        let renderer = SVGArtwork.ViewportRenderer()
+        for scale: CGFloat in [1, 2] {
+            let fullRect = CGRect(x: -0.375 / scale, y: -0.625 / scale, width: 48, height: 48)
+            let fullRequest = try XCTUnwrap(SVGArtwork.Viewport(
+                region: fullRect, pixels: CGSize(width: 48 * scale, height: 48 * scale)
+            ))
+            let full = try await renderer.render(svg, viewport: fullRequest)
+            let expectedProfile = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3)?.copyICCData())
+            for edges in [(10, 16), (12, 18)] {
+                let rect = CGRect(x: fullRect.minX + CGFloat(edges.0), y: fullRect.minY + 8,
+                                  width: CGFloat(edges.1 - edges.0), height: 32)
+                let cut = try XCTUnwrap(SVGArtwork.Viewport(region: rect,
+                    pixels: CGSize(width: rect.width * scale, height: rect.height * scale)))
+                let patch = try await renderer.render(svg, viewport: cut)
+                let profile = try XCTUnwrap(patch.colorSpace?.copyICCData())
+                XCTAssertEqual(profile as Data, expectedProfile as Data)
+                let crop = CGRect(x: (rect.minX - fullRect.minX) * scale, y: (fullRect.maxY - rect.maxY) * scale,
+                                  width: rect.width * scale, height: rect.height * scale)
+                let expected = NSBitmapImageRep(cgImage: try XCTUnwrap(full.cropping(to: crop)))
+                let actual = NSBitmapImageRep(cgImage: patch)
+                let x = Int((14.0 - rect.minX) * scale)
+                let y = actual.pixelsHigh / 2
+                let alpha = try XCTUnwrap(actual.colorAt(x: x, y: y)).alphaComponent
+                XCTAssertGreaterThan(alpha, 0.04, "A source outside the visible cut must still cast its blur into it")
+                for row in stride(from: 1, to: actual.pixelsHigh - 1, by: 3) {
+                    for column in 0..<actual.pixelsWide {
+                        let part = try XCTUnwrap(actual.colorAt(x: column, y: row)).alphaComponent
+                        let reference = try XCTUnwrap(expected.colorAt(x: column, y: row)).alphaComponent
+                        XCTAssertEqual(part, reference, accuracy: 0.025, "\(scale)x cut \(edges) at \(column),\(row)")
+                    }
+                }
+            }
+        }
+    }
+
+    private func settleViewport(_ scroll: SVGPreviewScrollView) async {
+        // An ordered window can commit its initial clip during display.
+        // Settle AppKit as well as the artwork stage before checking pixels.
+        while !Task.isCancelled {
+            scroll.window?.displayIfNeeded()
+            guard let job = scroll.viewportWork else { return }
+            await job.value
+        }
+    }
+
+    func testRepeatedNativeMountsReleaseCanvasesAcrossAppearances() async throws {
         let svg = try SVGArtwork.parse(Data(Self.blur.utf8)).image
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 320, height: 240),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -276,12 +395,15 @@ final class SVGArtworkTests: XCTestCase {
         XCTAssertEqual(getrusage(RUSAGE_SELF, &before), 0)
         let started = ContinuousClock.now
         for serial in 0..<100 {
-            try autoreleasepool {
+            let scroll = SVGPreviewScrollView()
+            autoreleasepool {
                 window.appearance = NSAppearance(named: serial.isMultiple(of: 2) ? .aqua : .darkAqua)
-                let scroll = SVGPreviewScrollView()
                 window.contentView = scroll
                 scroll.install(svg, request: String(serial))
                 scroll.layoutSubtreeIfNeeded()
+            }
+            await settleViewport(scroll)
+            try autoreleasepool {
                 window.displayIfNeeded()
                 let canvas = try XCTUnwrap(scroll.documentView)
                 XCTAssertEqual(canvas.subviews.count, 1)
@@ -310,7 +432,7 @@ final class SVGArtworkTests: XCTestCase {
         }
     }
 
-    func testNativeViewportResolvesQuarterPixelVectorBandsAtFourHundredPercent() throws {
+    func testNativeViewportResolvesQuarterPixelVectorBandsAtFourHundredPercent() async throws {
         let stripes = (0..<40).map { column in
             "<rect x=\"\(10 + Double(column) * 0.5)\" width=\"0.25\" height=\"40\" fill=\"black\"/>"
         }.joined()
@@ -331,6 +453,7 @@ final class SVGArtworkTests: XCTestCase {
         scroll.layoutSubtreeIfNeeded()
         scroll.setZoom(4, at: CGPoint(x: 40, y: 20))
         scroll.layoutSubtreeIfNeeded()
+        await settleViewport(scroll)
         window.displayIfNeeded()
         XCTAssertEqual(scroll.pixelScale, 4, accuracy: 0.001)
         let canvas = try XCTUnwrap(scroll.documentView)
@@ -990,6 +1113,7 @@ final class SVGArtworkTests: XCTestCase {
                 scroll.reflectScrolledClipView(scroll.contentView)
             }
             scroll.layoutSubtreeIfNeeded()
+            await settleViewport(scroll)
             window.displayIfNeeded()
             let canvas = try XCTUnwrap(scroll.documentView)
             let drawing = try XCTUnwrap(canvas.subviews.first)
@@ -1011,7 +1135,7 @@ final class SVGArtworkTests: XCTestCase {
         }
     }
 
-    func testSmallPrintSizedSVGUsesTheAvailableViewportAndSupportsDeepVectorZoom() throws {
+    func testSmallPrintSizedSVGUsesTheAvailableViewportAndSupportsDeepVectorZoom() async throws {
         let stripes = (0..<40).map { column in
             "<rect x=\"\(10 + Double(column) * 0.5)\" width=\"0.25\" height=\"40\" fill=\"black\"/>"
         }.joined()
@@ -1056,6 +1180,7 @@ final class SVGArtworkTests: XCTestCase {
             clip.scroll(to: clip.constrainBoundsRect(CGRect(x: 20 - clip.bounds.width / 2,
                 y: 20 - clip.bounds.height / 2, width: clip.bounds.width, height: clip.bounds.height)).origin)
             scroll.reflectScrolledClipView(clip)
+            await settleViewport(scroll)
             window.displayIfNeeded()
             let bitmap = try XCTUnwrap(scroll.bitmapImageRepForCachingDisplay(in: scroll.bounds))
             scroll.cacheDisplay(in: scroll.bounds, to: bitmap)
@@ -1149,6 +1274,7 @@ final class SVGArtworkTests: XCTestCase {
                     continue
                 }
                 // Verify rendered visible pixels rather than merely accepting XML.
+                await settleViewport(scroll)
                 window.displayIfNeeded()
                 let bitmap = try XCTUnwrap(scroll.bitmapImageRepForCachingDisplay(in: scroll.bounds))
                 scroll.cacheDisplay(in: scroll.bounds, to: bitmap)
@@ -1212,6 +1338,7 @@ final class SVGArtworkTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(destination.minY, scroll.bounds.minY - 1)
             XCTAssertLessThanOrEqual(destination.maxX, scroll.bounds.maxX + 1)
             XCTAssertLessThanOrEqual(destination.maxY, scroll.bounds.maxY + 1)
+            await settleViewport(scroll)
             func check() throws -> [Bool] {
                 window.displayIfNeeded()
                 let bitmap = try XCTUnwrap(scroll.bitmapImageRepForCachingDisplay(in: scroll.bounds))
@@ -1461,6 +1588,7 @@ final class SVGArtworkTests: XCTestCase {
         scroll.layoutSubtreeIfNeeded()
         scroll.setZoom(1, at: CGPoint(x: 700, y: 310))
         let canvas = try XCTUnwrap(scroll.documentView)
+        await settleViewport(scroll)
         window.displayIfNeeded()
         let rep = try XCTUnwrap(canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds))
         canvas.cacheDisplay(in: canvas.bounds, to: rep)

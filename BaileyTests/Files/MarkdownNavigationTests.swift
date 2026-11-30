@@ -5,6 +5,227 @@ import XCTest
 
 @MainActor
 final class MarkdownNavigationTests: XCTestCase {
+    @MainActor
+    private final class PausedMarkdownParser {
+        private enum Failure: Error { case requested }
+
+        @MainActor
+        final class Parse {
+            let started = XCTestExpectation(description: "Parser reached its controlled suspension")
+            let cancelled = XCTestExpectation(description: "Cancellation reached the actual parser")
+            var resume: CheckedContinuation<Bool, Never>?
+
+            func finish(failing: Bool = false) {
+                let continuation = resume
+                resume = nil
+                continuation?.resume(returning: failing)
+            }
+        }
+
+        let parses: [Parse]
+        private var next = 0
+
+        init(count: Int = 1) { parses = (0..<count).map { _ in Parse() } }
+
+        func run(_ source: String) async throws -> MarkdownDocument {
+            let parse = try XCTUnwrap(parses.indices.contains(next) ? parses[next] : nil,
+                                      "Only the expected shared parser calls may run")
+            next += 1
+            let cancelled = parse.cancelled
+            return try await withTaskCancellationHandler {
+                let document = try await MarkdownDocument.parse(source)
+                // Emulate a parser stage that cannot stop cooperatively until
+                // it returns: the caller must release its lease before this.
+                let failing = await withCheckedContinuation {
+                    parse.resume = $0
+                    parse.started.fulfill()
+                }
+                if failing { throw Failure.requested }
+                return document
+            } onCancel: { cancelled.fulfill() }
+        }
+
+        func finishAll() { parses.forEach { $0.finish() } }
+    }
+
+    private func markdownFile(_ url: URL, parser: PausedMarkdownParser) async throws -> FileTab {
+        try Data("# Waiting\n".utf8).write(to: url)
+        let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
+                           parseMarkdown: parser.run)
+        try await file.waitForText()
+        return file
+    }
+
+    private func startNavigation(_ file: FileTab, returned: XCTestExpectation)
+        -> Task<MarkdownNavigationIndex?, Never> {
+        Task {
+            let result = await file.sourceNavigation()
+            returned.fulfill()
+            return result
+        }
+    }
+
+    /// Observe the exact shared Task without keeping an additional reader lease.
+    private func observedProducer(for file: FileTab) throws -> Task<Void, Never> {
+        let observer = UUID()
+        defer { file.releaseMarkdown(observer) }
+        return try XCTUnwrap(file.retainMarkdown(observer))
+    }
+
+    func testCancelingLastSourceNavigationStopsItsProducerAndCannotPublishToItsReplacement() async throws {
+        let parser = PausedMarkdownParser(count: 2)
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).md")
+        let file = try await markdownFile(url, parser: parser)
+        defer { file.retireContent(); parser.finishAll(); try? FileManager.default.removeItem(at: url) }
+        let returned = expectation(description: "Cancelled source navigation returned while its parser was blocked")
+        let source = startNavigation(file, returned: returned)
+        let old = parser.parses[0]
+        await fulfillment(of: [old.started], timeout: 3)
+        let obsolete = try observedProducer(for: file)
+
+        source.cancel()
+        await fulfillment(of: [old.cancelled, returned], timeout: 3)
+        XCTAssertTrue(obsolete.isCancelled)
+        XCTAssertNil(file.markdownSnapshot)
+
+        let reader = UUID()
+        let replacement = try XCTUnwrap(file.retainMarkdown(reader))
+        defer { file.releaseMarkdown(reader) }
+        XCTAssertNotEqual(replacement, obsolete, "A same-version reader must not join a retired producer")
+        if replacement == obsolete { old.finish(); return }
+        let current = parser.parses[1]
+        await fulfillment(of: [current.started], timeout: 3)
+        old.finish()
+        await obsolete.value
+        let cancelledResult = await source.value
+        XCTAssertNil(cancelledResult)
+        XCTAssertNil(file.markdownSnapshot, "A late old result must not publish as the new reader's result")
+        XCTAssertFalse(replacement.isCancelled)
+        current.finish()
+        await replacement.value
+        XCTAssertNotNil(file.currentMarkdownSnapshot?.document.navigationIndex.anchorTarget("waiting"))
+        file.releaseMarkdown(reader)
+        XCTAssertNil(file.markdownSnapshot)
+    }
+
+    func testCancelingSourceNavigationDoesNotWaitForOrCancelAnotherReader() async throws {
+        let parser = PausedMarkdownParser()
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).md")
+        let file = try await markdownFile(url, parser: parser)
+        defer { file.retireContent(); parser.finishAll(); try? FileManager.default.removeItem(at: url) }
+        let returned = expectation(description: "Source navigation left without waiting for the live reader's parse")
+        let source = startNavigation(file, returned: returned)
+        let parse = parser.parses[0]
+        await fulfillment(of: [parse.started], timeout: 3)
+        let reader = UUID()
+        let shared = try XCTUnwrap(file.retainMarkdown(reader))
+        defer { file.releaseMarkdown(reader) }
+
+        source.cancel()
+        await fulfillment(of: [returned], timeout: 3)
+        XCTAssertFalse(shared.isCancelled)
+        XCTAssertNil(file.markdownSnapshot, "The reader must still be waiting for its own result")
+        parse.finish()
+        await shared.value
+        let cancelledResult = await source.value
+        XCTAssertNil(cancelledResult)
+        XCTAssertNotNil(file.currentMarkdownSnapshot?.document.navigationIndex.anchorTarget("waiting"))
+        file.releaseMarkdown(reader)
+        XCTAssertNil(file.markdownSnapshot, "The cancelled navigation must no longer count as a consumer")
+        XCTAssertNil(file.currentSourceNavigation, "No source result was accepted")
+    }
+
+    func testClosingTheTabEndsPendingSourceNavigationAndRejectsLateProjection() async throws {
+        let parser = PausedMarkdownParser()
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).md")
+        let file = try await markdownFile(url, parser: parser)
+        defer { file.retireContent(); parser.finishAll(); try? FileManager.default.removeItem(at: url) }
+        let project = Project(customDirectory: url.deletingLastPathComponent().path, layout: .init())
+        let tab = PaneTab(content: .file(file))
+        project.append(tab)
+        let returned = expectation(description: "Closing retires the awaiting navigation immediately")
+        let source = startNavigation(file, returned: returned)
+        let parse = parser.parses[0]
+        await fulfillment(of: [parse.started], timeout: 3)
+        let producer = try observedProducer(for: file)
+
+        project.close(tab)
+        XCTAssertTrue(project.tabs.isEmpty)
+        await fulfillment(of: [parse.cancelled, returned], timeout: 3)
+        XCTAssertTrue(producer.isCancelled)
+        parse.finish()
+        await producer.value
+        source.cancel()
+        let cancelledResult = await source.value
+        XCTAssertNil(cancelledResult)
+        XCTAssertNil(file.currentSourceNavigation)
+        XCTAssertNil(file.markdownSnapshot)
+        XCTAssertNil(file.retainMarkdown(UUID()))
+    }
+
+    func testCurrentParserFailureWakesSourceNavigationAndLeavesReaderFailureVisible() async throws {
+        let parser = PausedMarkdownParser()
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).md")
+        let file = try await markdownFile(url, parser: parser)
+        defer { file.retireContent(); parser.finishAll(); try? FileManager.default.removeItem(at: url) }
+        let returned = expectation(description: "A failed current parse wakes source navigation")
+        let source = startNavigation(file, returned: returned)
+        let parse = parser.parses[0]
+        await fulfillment(of: [parse.started], timeout: 3)
+        let reader = UUID()
+        let producer = try XCTUnwrap(file.retainMarkdown(reader))
+        defer { file.releaseMarkdown(reader) }
+
+        parse.finish(failing: true)
+        await fulfillment(of: [returned], timeout: 3)
+        source.cancel()
+        let failure = await source.value
+        await producer.value
+        XCTAssertNil(failure)
+        XCTAssertTrue(file.markdownFailed, "The reader sees the failure for its current source revision")
+        XCTAssertNil(file.currentMarkdownSnapshot)
+        XCTAssertNil(file.refreshMarkdown(for: reader), "A current failure must not start a retry loop")
+    }
+
+    func testEditingWakesOldSourceNavigationWithoutWakingTheNewRequest() async throws {
+        let parser = PausedMarkdownParser(count: 2)
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).md")
+        let file = try await markdownFile(url, parser: parser)
+        defer { file.retireContent(); parser.finishAll(); try? FileManager.default.removeItem(at: url) }
+        let oldReturned = expectation(description: "An actual native edit retires the obsolete waiter")
+        let source = startNavigation(file, returned: oldReturned)
+        let old = parser.parses[0]
+        await fulfillment(of: [old.started], timeout: 3)
+        let obsolete = try observedProducer(for: file)
+        let edited = "# Current\n"
+        file.nativeTextStorage.replaceCharacters(in: .init(location: 0, length: file.nativeTextStorage.length), with: edited)
+        await fulfillment(of: [old.cancelled, oldReturned], timeout: 3)
+        source.cancel()
+        let oldResult = await source.value
+        XCTAssertNil(oldResult)
+        XCTAssertTrue(file.isDirty)
+
+        let newReturned = expectation(description: "The new request resolves its own anchor")
+        let newer = startNavigation(file, returned: newReturned)
+        let current = parser.parses[1]
+        await fulfillment(of: [current.started], timeout: 3)
+        let currentTask = try observedProducer(for: file)
+        XCTAssertNotEqual(obsolete, currentTask)
+        old.finish()
+        await obsolete.value
+        XCTAssertNil(file.currentSourceNavigation)
+        XCTAssertFalse(currentTask.isCancelled)
+        current.finish()
+        await fulfillment(of: [newReturned], timeout: 3)
+        newer.cancel()
+        let index = await newer.value
+        await currentTask.value
+        XCTAssertNotNil(index?.anchorTarget("current"))
+        XCTAssertNil(index?.anchorTarget("waiting"))
+        XCTAssertEqual(file.text, edited, "Retiring navigation does not lose the accepted native edit")
+        XCTAssertNil(file.markdownSnapshot, "Source navigation keeps only its index, not a preview")
+    }
+
     func testBareLinkCandidatesAreLocalAndResolveExistingFiles() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         let docs = root.appending(path: "docs")

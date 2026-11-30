@@ -92,6 +92,10 @@ struct NativeSVGViewport: NSViewRepresentable {
     func makeNSView(context: Context) -> SVGPreviewScrollView { SVGPreviewScrollView() }
 
     func updateNSView(_ scroll: SVGPreviewScrollView, context: Context) {
+        guard file.map({ $0.svgPreview?.drawing?.request == request }) ?? true else {
+            scroll.clear()
+            return
+        }
         scroll.onFocused = onFocused
         scroll.install(svg, request: request, position: viewportPosition,
                        onPositionChange: onViewportPositionChange)
@@ -108,38 +112,75 @@ struct NativeSVGViewport: NSViewRepresentable {
 
 private final class NativeSVGDrawing: NSView {
     private let svg: SVG
+    private let render: SVGArtwork.ViewportRender
+    private var demand: SVGArtwork.Viewport?
+    private var framePixels: (viewport: SVGArtwork.Viewport, image: CGImage)?
+    private(set) var viewportWork: Task<Void, Never>?
 
-    init(svg: SVG) {
+    init(svg: SVG, render: @escaping SVGArtwork.ViewportRender) {
         self.svg = svg
+        self.render = render
         super.init(frame: CGRect(origin: .zero, size: svg.size))
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateViewport()
+    }
+
+    func updateViewport() {
+        let visible = bounds.intersection(visibleRect)
+        guard let window, !visible.isEmpty else {
+            retire()
+            return
+        }
+        // Convert via the window's backing grid. A view's local backing
+        // conversion alone does not include the pixel phase of its ancestors.
+        let pixels = window.convertToBacking(convert(visible, to: nil)).standardized.integral
+        let region = convert(window.convertFromBacking(pixels), from: nil).standardized
+        guard let viewport = SVGArtwork.Viewport(region: region, pixels: pixels.size) else {
+            retire()
+            return
+        }
+        guard demand?.coversSamePixels(as: viewport) != true else { return }
+        demand = viewport
+        viewportWork?.cancel()
+        if let framePixels, !viewport.sharesPixelGrid(with: framePixels.viewport) { self.framePixels = nil }
+        setNeedsDisplay(visible)
+
+        viewportWork = Task { [weak self, render, svg] in
+            guard !Task.isCancelled else { return }
+            let image = try? await render(svg, viewport)
+            guard !Task.isCancelled, let self, self.demand == viewport else { return }
+            self.viewportWork = nil
+            guard let image else {
+                // A failed allocation is not a rendered viewport. Let a
+                // subsequent view demand retry, without scheduling one here.
+                self.demand = nil
+                return
+            }
+            self.framePixels = (viewport, image)
+            self.setNeedsDisplay(viewport.region.intersection(self.bounds))
+        }
+    }
+
+    func retire() {
+        viewportWork?.cancel()
+        viewportWork = nil
+        demand = nil
+        framePixels = nil
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-        // Draw the visible region at the current device resolution, not the
-        // SVG's intrinsic size. A separate bitmap has a known pattern origin
-        // and avoids AppKit's differing base transforms for layers and snapshots.
-        let visible = bounds.intersection(dirtyRect).intersection(context.boundingBoxOfClipPath)
-        guard !visible.isEmpty else { return }
-        let pixels = context.convertToDeviceSpace(visible).standardized.integral
-        guard !pixels.isEmpty, !pixels.isInfinite else { return }
-        let region = context.convertToUserSpace(pixels).standardized
-        let scale = CGAffineTransform(scaleX: pixels.width / region.width,
-                                      y: pixels.height / region.height)
-        guard let space = CGColorSpace(name: CGColorSpace.displayP3),
-              let drawing = CGContext(data: nil, width: Int(pixels.width), height: Int(pixels.height),
-                                      bitsPerComponent: 8, bytesPerRow: 0, space: space,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
-        let destination = bounds.offsetBy(dx: -region.minX, dy: -region.minY).applying(scale)
-        drawing.draw(SVGArtwork.drawing(svg, in: destination))
-        guard let image = drawing.makeImage() else { return }
+        guard let framePixels, let context = NSGraphicsContext.current?.cgContext,
+              framePixels.viewport.region.intersects(dirtyRect) else { return }
         context.saveGState()
         context.clip(to: bounds)
         context.interpolationQuality = .none
-        context.draw(image, in: region)
+        context.draw(framePixels.image, in: framePixels.viewport.region)
         context.restoreGState()
     }
 }
@@ -208,13 +249,18 @@ final class SVGPreviewScrollView: PreviewScrollView {
     private let canvas = PreviewCanvasView()
     private var request: String?
     private var content: NativeSVGDrawing?
+    private let render: SVGArtwork.ViewportRender
+    var viewportWork: Task<Void, Never>? { content?.viewportWork }
     var onFocused: () -> Void = {}
     private weak var outputFile: FileTab?
     private var outputRequest: String?
     private var outputTask: Task<Void, Never>?
     private weak var outputSheet: NSWindow?
 
-    init() {
+    init(render: @escaping SVGArtwork.ViewportRender = { svg, viewport in
+        try await SVGArtwork.ViewportRenderer.shared.render(svg, viewport: viewport)
+    }) {
+        self.render = render
         super.init(frame: .zero)
         documentView = canvas
         setAccessibilityIdentifier("bailey.svg.preview")
@@ -225,16 +271,19 @@ final class SVGPreviewScrollView: PreviewScrollView {
 
     override var isScalableVector: Bool { true }
 
+    override func layout() {
+        super.layout()
+        content?.updateViewport()
+    }
+
     override func reflectScrolledClipView(_ clipView: NSClipView) {
         super.reflectScrolledClipView(clipView)
-        // Repaint visible vectors at the new device scale/position instead
-        // of reusing AppKit's previously drawn scroll contents.
-        if let content { content.setNeedsDisplay(content.visibleRect) }
+        content?.updateViewport()
     }
 
     override func viewDidChangeBackingProperties() {
         super.viewDidChangeBackingProperties()
-        if let content { content.setNeedsDisplay(content.visibleRect) }
+        content?.updateViewport()
     }
 
     override func becomeFirstResponder() -> Bool {
@@ -248,12 +297,14 @@ final class SVGPreviewScrollView: PreviewScrollView {
         if self.request != request {
             onViewportPositionChange = nil
             self.request = request
+            content?.retire()
             content?.removeFromSuperview()
-            let content = NativeSVGDrawing(svg: svg)
+            let content = NativeSVGDrawing(svg: svg, render: render)
             canvas.setFrameSize(svg.size)
             canvas.addSubview(content)
             self.content = content
             restorePosition(position)
+            content.updateViewport()
         }
         onViewportPositionChange = onPositionChange
     }
@@ -348,6 +399,7 @@ final class SVGPreviewScrollView: PreviewScrollView {
     func clear() {
         setOutputTarget(nil, request: nil)
         onViewportPositionChange = nil
+        content?.retire()
         content?.removeFromSuperview()
         content = nil
         request = nil

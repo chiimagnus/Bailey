@@ -152,7 +152,8 @@ final class MarkdownResourceScopeTests: XCTestCase {
         }
 
         func load(_ file: FileTab) async throws {
-            file.loadIfNeeded()
+            if file.isMediaFile { file.attachFilePresentation(file.id) }
+            else { file.loadIfNeeded() }
             let deadline = ContinuousClock.now.advanced(by: .seconds(15))
             while case .loading = file.content {
                 guard ContinuousClock.now < deadline else { throw WorkspaceError.timedOut }

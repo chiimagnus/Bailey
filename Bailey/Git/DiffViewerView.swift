@@ -170,19 +170,57 @@ final class DiffTab: nonisolated Identifiable {
     @ObservationIgnored var nativeSurface: DiffNativeSurface?
     let textFind = TextFind()
 
-    func retireNativeSurface() {
-        // Dock/SwiftUI may still retain the closed tab. Stop its real work now, not at deinit.
+    // Every live tab owns syntax work even when no grammar matches its file.
+    var isRetired: Bool { syntaxWork == nil }
+
+    func mountNativeSurface() -> DiffNativeSurface {
+        if let nativeSurface { return nativeSurface }
+        let surface = DiffNativeSurface(diff: self)
+        if surface.diff != nil { nativeSurface = surface }
+        return surface
+    }
+
+    func retireContent() {
+        // Actual Project close has resolved saving. A cached SwiftUI model
+        // must no longer own any native or derived document.
+        guard let syntaxWork else { return }
+        self.syntaxWork = nil
+        syntaxWork.context.cancel()
         invalidateReload()
-        syntaxContextTask.cancel()
         displayTask?.cancel()
         displayCoreTask?.cancel()
         editTask?.cancel()
-        saveError = nil
+        displayTask = nil
+        displayCoreTask = nil
+        editTask = nil
         targetGeneration &+= 1
-        pendingTextPublication = nil
         nativeSurface?.retireNativeDocument()
         nativeSurface = nil
+
+        oldContent = ""
+        comparisonOld = ""
+        comparisonNew = ""
+        editComparisonOld = nil
+        newContent = ""
+        savedNewContent = ""
+        savedSourceVersion = nil
+        pendingTextPublication = nil
+        textEditDelta = .init()
+        reversibleEdit = nil
+        display = nil
+        displayInputs = nil
+        editableBaseline = nil
+        editDecorations = .empty
+        editFolds = []
+        revealedOldLines = []
+        saveError = nil
+        hasLoadedContent = false
+        hasChanges = false
+        isEditable = false
+        editorActive = false
+        isDirty = false
         hasQueuedNativeEdit = false
+        editFoldsReady = false
     }
 
     private(set) var hasChanges = false
@@ -243,9 +281,9 @@ final class DiffTab: nonisolated Identifiable {
     /// follows the session onto another machine — and re-binds to a new
     /// connection to the same machine when one arrives.
     @ObservationIgnored private var backend: WorkspaceBackend
-    private let syntaxContextTask: Task<DiffHighlightContext?, Never>
-    @ObservationIgnored private let originalSyntax = DiffSyntaxSource()
-    @ObservationIgnored private let modifiedSyntax = DiffSyntaxSource()
+    @ObservationIgnored private var syntaxWork: (
+        context: Task<DiffHighlightContext?, Never>, original: DiffSyntaxSource, modified: DiffSyntaxSource
+    )?
     /// The workspace this diff belongs to: nil for this Mac, else the machine
     /// it was opened from. Part of the tab's identity, so the same path on two
     /// machines is two tabs, and a diff opened locally is never read-only.
@@ -271,12 +309,12 @@ final class DiffTab: nonisolated Identifiable {
         self.origPath = origPath
         // Compile the immutable syntax query while Git and file IO are
         // running, rather than adding first-use compilation after the read.
-        syntaxContextTask = Task { await DiffSyntaxHighlighter.context(for: path) }
+        syntaxWork = (Task { await DiffSyntaxHighlighter.context(for: path) }, .init(), .init())
         reload()
     }
 
     deinit {
-        syntaxContextTask.cancel()
+        syntaxWork?.context.cancel()
         reloadTask?.cancel()
         displayTask?.cancel()
         displayCoreTask?.cancel()
@@ -290,7 +328,7 @@ final class DiffTab: nonisolated Identifiable {
     }
 
     func reopen(using encoding: TextFileEncoding?) {
-        guard !hasSaveConflict else { return }
+        guard !isRetired, !hasSaveConflict else { return }
         guard !isDirty, !hasQueuedNativeEdit, !isSaving, !fileMutationHeld, pendingTextPublication == nil else {
             saveError = String(localized: "Save or discard edits before changing encoding.", table: "Git")
             return
@@ -312,7 +350,7 @@ final class DiffTab: nonisolated Identifiable {
     }
 
     func rebindWorkspace(to live: WorkspaceBackend?) {
-        guard !originalFileMovedOrDeleted, let workspaceIdentity else { return }
+        guard !isRetired, !originalFileMovedOrDeleted, let workspaceIdentity else { return }
         guard let live else {
             setReadOnly(true, destination: workspaceIdentity)
             return
@@ -402,7 +440,8 @@ final class DiffTab: nonisolated Identifiable {
     func reload(snapshotAttempt: Int = 0) {
         // While the machine is unreachable both sides can only fail to load,
         // and an error would replace the diff the user was reading.
-        guard readOnlyReason == nil, !isDirty, !hasQueuedNativeEdit, pendingTextPublication == nil, saveFailure.conflict == nil else { return }
+        guard !isRetired, readOnlyReason == nil, !isDirty, !hasQueuedNativeEdit,
+              pendingTextPublication == nil, saveFailure.conflict == nil else { return }
         // The last accepted snapshot can finish rendering while Git rereads.
         // Only a different accepted snapshot supersedes its projection.
         invalidateReload()
@@ -706,6 +745,7 @@ final class DiffTab: nonisolated Identifiable {
     /// Actual selection refreshes a live diff. Reopening the same Git Changes
     /// row or remounting its view must not duplicate ongoing preparation.
     func refreshWhenSelected(preservePendingDisplay: Bool = false) {
+        guard !isRetired else { return }
         if readOnlyReason != nil, let workspaceIdentity {
             SSHHostWorkspaces.retryConnection(for: workspaceIdentity, path: repoRoot + "/" + path)
             return
@@ -748,7 +788,7 @@ final class DiffTab: nonisolated Identifiable {
     }
 
     func setDiffStyle(_ style: DiffLayoutStyle) {
-        guard preferences.diffStyle != style else { return }
+        guard !isRetired, preferences.diffStyle != style else { return }
         nativeSurface?.rememberScrollAnchor()
         preferences.diffStyle = style
         if isEditing { refreshEditDecorations(immediate: true) }
@@ -757,6 +797,7 @@ final class DiffTab: nonisolated Identifiable {
     /// Generate review rows and syntax tokens off the main actor. Superseded
     /// results never overwrite a newer local/remote target or edit.
     func recomputeDisplay(core verifiedCore: DiffCore? = nil) {
+        guard let syntaxWork else { return }
         displayGeneration &+= 1
         let generation = displayGeneration
         displayInputs = nil
@@ -771,9 +812,6 @@ final class DiffTab: nonisolated Identifiable {
         let before = comparisonOld
         let after = comparisonNew
         let revealedLines = revealedOldLines
-        let syntaxContextTask = syntaxContextTask
-        let originalSyntax = originalSyntax
-        let modifiedSyntax = modifiedSyntax
         let highlightModified = !isEditing || showsCanonicalComparison
         // The edit decorations and review projection use the same initial
         // old/new snapshot. Share the expensive line diff instead of running
@@ -803,10 +841,10 @@ final class DiffTab: nonisolated Identifiable {
                     self.refreshEditDecorations(immediate: true)
                 }
             }
-            let context = await syntaxContextTask.value
+            let context = await syntaxWork.context.value
             let captures = await Self.captureVisibleSyntax(
                 before: before, after: after, computation: computation, context: context,
-                originalSyntax: originalSyntax, modifiedSyntax: modifiedSyntax,
+                originalSyntax: syntaxWork.original, modifiedSyntax: syntaxWork.modified,
                 highlightModified: highlightModified
             )
             guard let self, !Task.isCancelled,
@@ -855,7 +893,7 @@ final class DiffTab: nonisolated Identifiable {
         context: DiffHighlightContext?, originalSyntax: DiffSyntaxSource,
         modifiedSyntax: DiffSyntaxSource, highlightModified: Bool
     ) async -> (old: [DiffCaptureRun], new: [DiffCaptureRun]) {
-        guard let context else { return ([], []) }
+        guard !Task.isCancelled, let context else { return ([], []) }
         let oldRanges = DiffSyntaxHighlighter.visibleRanges(
             in: computation.splitLeft, source: .old
         )
@@ -881,7 +919,7 @@ final class DiffTab: nonisolated Identifiable {
     }
 
     func expandRun(_ fold: DiffCollapsedRun) {
-        guard hasChanges, let inputs = displayInputs else { return }
+        guard hasChanges, let inputs = displayInputs, let syntaxWork else { return }
         let next = fold.revealNext(excluding: revealedOldLines)
         guard !next.isEmpty else { return }
         revealedOldLines.append(contentsOf: next)
@@ -901,9 +939,6 @@ final class DiffTab: nonisolated Identifiable {
         let core = inputs.core
         let before = comparisonOld
         let after = comparisonNew
-        let syntaxContextTask = syntaxContextTask
-        let originalSyntax = originalSyntax
-        let modifiedSyntax = modifiedSyntax
         let highlightModified = !isEditing || showsCanonicalComparison
         displayTask?.cancel()
         displayTask = Task { [weak self] in
@@ -917,10 +952,10 @@ final class DiffTab: nonisolated Identifiable {
                 self.publishDisplay(computation, inputs: inputs)
                 if self.isEditing { self.refreshEditDecorations(immediate: true) }
             }
-            let context = await syntaxContextTask.value
+            let context = await syntaxWork.context.value
             let captures = await Self.captureVisibleSyntax(
                 before: before, after: after, computation: computation, context: context,
-                originalSyntax: originalSyntax, modifiedSyntax: modifiedSyntax,
+                originalSyntax: syntaxWork.original, modifiedSyntax: syntaxWork.modified,
                 highlightModified: highlightModified
             )
             guard let self, !Task.isCancelled,
@@ -937,6 +972,7 @@ final class DiffTab: nonisolated Identifiable {
     }
 
     func refreshEditDecorations(immediate: Bool = false) {
+        guard !isRetired else { return }
         editGeneration &+= 1
         let generation = editGeneration
         let before = editComparisonOld ?? comparisonOld
@@ -1036,6 +1072,7 @@ final class DiffTab: nonisolated Identifiable {
 
     /// No parallel editor state: native NSTextView keeps selection and undo.
     func refreshNativeAppearance() {
+        guard !isRetired else { return }
         if let display, let inputs = displayInputs {
             publishDisplay(display.computation, inputs: inputs)
         } else if displayTask == nil, hasChanges {
@@ -1078,13 +1115,13 @@ final class DiffTab: nonisolated Identifiable {
     }
 
     func beginFileMutation() async -> Bool {
-        guard !fileMutationHeld, !autoSaveSuspendedForClose else { return false }
+        guard !isRetired, !fileMutationHeld, !autoSaveSuspendedForClose else { return false }
         if hasQueuedNativeEdit, await nativeSurface?.awaitAcceptedEdits() != true { return false }
-        guard !fileMutationHeld, !autoSaveSuspendedForClose else { return false }
+        guard !isRetired, !fileMutationHeld, !autoSaveSuspendedForClose else { return false }
         fileMutationHeld = true
         await lastSaveTask?.value
         if isDirty || pendingTextPublication != nil { await writeCurrentText() }
-        guard !isDirty, pendingTextPublication == nil, saveError == nil else {
+        guard !isRetired, !isDirty, pendingTextPublication == nil, saveError == nil else {
             endFileMutation()
             return false
         }
@@ -1101,7 +1138,7 @@ final class DiffTab: nonisolated Identifiable {
 
     /// Worktree changes are now bound to another name (or the file was removed).
     func invalidateMovedFile() {
-        guard source == .worktree else { return }
+        guard !isRetired, source == .worktree else { return }
         originalFileMovedOrDeleted = true
         targetGeneration &+= 1
         invalidateReload()
@@ -1115,6 +1152,7 @@ final class DiffTab: nonisolated Identifiable {
     /// One write task coalesces repeated saves without dropping explicit encodings.
     func save(as encoding: TextFileEncoding? = nil, resolving review: WorkspaceSaveConflict? = nil) async {
         if hasQueuedNativeEdit, await nativeSurface?.awaitAcceptedEdits() != true { return }
+        guard !isRetired else { return }
         if let review {
             guard lastSaveTask == nil, review.context == saveConflictContext else { return }
         }

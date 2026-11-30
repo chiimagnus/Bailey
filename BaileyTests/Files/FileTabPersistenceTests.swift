@@ -1638,7 +1638,7 @@ final class FileTabPersistenceTests: XCTestCase {
         let backend = EditorWorkspaceFixture(path: oldPath, contents: png)
         let file = FileTab(path: oldPath, backend: backend, workspaceIdentity: "fixture-remote")
         let host = NSHostingView(rootView: FileViewerView(file: file))
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 420, height: 260),
+        let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 420, height: 260),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer {
@@ -1647,7 +1647,7 @@ final class FileTabPersistenceTests: XCTestCase {
             Task { await backend.finishRead() }
         }
         window.contentView = host
-        window.orderFront(nil)
+        window.orderBack(nil)
         func scrollView(in view: NSView) -> PreviewScrollView? {
             (view as? PreviewScrollView) ?? view.subviews.lazy.compactMap(scrollView(in:)).first
         }
@@ -1676,8 +1676,12 @@ final class FileTabPersistenceTests: XCTestCase {
 
         try await backend.rename(from: oldPath, to: newPath)
         file.updatePath(newPath)
-        await backend.finishRead(with: png)
         try await waitForFileTabState { paintedGreen() > 0.95 }
+        // The new target is usable before a cancellation-insensitive old
+        // backend finishes; the old call is still physically held here.
+        let holdingOldRead = await backend.pendingReadCount
+        XCTAssertEqual(holdingOldRead, 1)
+        await backend.finishRead(with: png)
         XCTAssertTrue(scrollView(in: host) === scroll)
         XCTAssertEqual(scroll.pixelScale, 1, accuracy: 0.001)
         XCTAssertEqual(scroll.contentView.bounds.midX, center, accuracy: 1)
@@ -2932,7 +2936,7 @@ final class FileTabPersistenceTests: XCTestCase {
             window.contentView = grid
             window.orderBack(nil)
             defer { grid.detach(); window.close() }
-            grid.install(snapshot, presentation: presentation)
+            await grid.install(snapshot, presentation: presentation)?.value
             grid.layoutSubtreeIfNeeded()
             grid.table.onEdit(.init(row: 0, column: 1))
             let editor = try XCTUnwrap(grid.activeEditor)

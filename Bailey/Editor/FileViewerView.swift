@@ -69,10 +69,14 @@ final class FileTab: nonisolated Identifiable {
         case loading
     }
 
+    typealias OpenNativeMedia = @Sendable (String, NativeMedia?, String?) async throws -> NativeMedia
+
+    @ObservationIgnored private let openNativeMedia: OpenNativeMedia
     private(set) var content: Content
     private(set) var mediaPlayer: AVPlayer?
     private(set) var mediaSleeping = false
     @ObservationIgnored private var mediaEnvironmentObservation: NativeMediaEnvironmentObservation?
+    @ObservationIgnored private var filePresentation: UUID?
     private(set) var htmlPreview: HTMLPreview? {
         didSet {
             if let oldValue, oldValue !== htmlPreview { oldValue.retire() }
@@ -157,7 +161,8 @@ final class FileTab: nonisolated Identifiable {
         markdownNavigationFailed = false
         if case .text = content { pendingMarkdownFragment = nil }
         delimitedSeparator = nil
-        svgPreview = nil
+        invalidateSVGPreview()
+        (graphicViewport as? RasterScrollView)?.retire()
         retireImageAnnotations()
         originalImageTask?.cancel()
         originalImageTask = nil
@@ -183,15 +188,15 @@ final class FileTab: nonisolated Identifiable {
 
     func retireContent() {
         isRetired = true
-        markdownConsumers.removeAll()
+        filePresentation = nil
         markdownFind?.dismiss()
         markdownFind = nil
         delimitedDraft = nil
         saveError = nil
         htmlPreview = nil
         targetGeneration &+= 1
+        markdownConsumers.removeAll()
         gifPlayback = nil
-        graphicViewport = nil
         graphicViewportPosition = nil
         invalidateReload()
         retireMedia()
@@ -347,7 +352,7 @@ final class FileTab: nonisolated Identifiable {
             pendingMarkdownSource = nil
             pendingMarkdownFragment = nil
             markdownNavigationFailed = false
-            svgPreview = nil
+            invalidateSVGPreview()
             gifPlayback?.reset()
         }
     }
@@ -411,8 +416,14 @@ final class FileTab: nonisolated Identifiable {
     private(set) var markdownSnapshot: MarkdownSnapshot?
     weak var markdownFind: MarkdownReaderFind?
     private var markdownFailedRequest: String?
-    @ObservationIgnored private var markdownConsumers: Set<UUID> = []
+    private enum MarkdownConsumer {
+        case reader
+        case source(AsyncStream<Void>.Continuation)
+    }
+
+    @ObservationIgnored private var markdownConsumers: [UUID: MarkdownConsumer] = [:]
     @ObservationIgnored private var markdownTask: (request: String, task: Task<Void, Never>)?
+    @ObservationIgnored private let parseMarkdown: (String) async throws -> MarkdownDocument
     @ObservationIgnored private var cachedSourceNavigation: MarkdownNavigationIndex?
 
     private func invalidateSourceNavigation() {
@@ -425,14 +436,20 @@ final class FileTab: nonisolated Identifiable {
     }
 
     func sourceNavigation() async -> MarkdownNavigationIndex? {
+        guard !Task.isCancelled else { return nil }
         if let index = currentSourceNavigation {
             cachedSourceNavigation = index
             return index
         }
         let request = textPreviewRequestID
         let consumer = UUID()
+        let (finished, completion) = AsyncStream<Void>.makeStream()
         defer { releaseMarkdown(consumer) }
-        await retainMarkdown(consumer)?.value
+        guard retainMarkdown(consumer, as: .source(completion)) != nil else { return nil }
+        // Wait for this consumer, not for the shared Task. Cancellation
+        // ends the stream immediately while a mounted reader can keep parsing.
+        var iterator = finished.makeAsyncIterator()
+        _ = await iterator.next(isolation: MainActor.shared)
         guard !Task.isCancelled, textPreviewRequestID == request,
               let index = currentMarkdownSnapshot?.document.navigationIndex else { return nil }
         cachedSourceNavigation = index
@@ -448,19 +465,29 @@ final class FileTab: nonisolated Identifiable {
 
     @discardableResult
     func retainMarkdown(_ consumer: UUID) -> Task<Void, Never>? {
+        retainMarkdown(consumer, as: .reader)
+    }
+
+    private func retainMarkdown(_ consumer: UUID, as kind: MarkdownConsumer) -> Task<Void, Never>? {
         guard !isRetired, canPreviewMarkdown else { return nil }
-        markdownConsumers.insert(consumer)
+        markdownConsumers[consumer] = kind
         return refreshMarkdown(for: consumer)
     }
 
     func releaseMarkdown(_ consumer: UUID) {
-        guard markdownConsumers.remove(consumer) != nil, markdownConsumers.isEmpty else { return }
+        guard markdownConsumers.removeValue(forKey: consumer) != nil, markdownConsumers.isEmpty else { return }
         invalidateMarkdown()
+    }
+
+    private func finishMarkdownSourceWaiters() {
+        for consumer in markdownConsumers.values {
+            if case .source(let completion) = consumer { completion.finish() }
+        }
     }
 
     @discardableResult
     func refreshMarkdown(for consumer: UUID) -> Task<Void, Never>? {
-        guard !isRetired, canPreviewMarkdown, markdownConsumers.contains(consumer),
+        guard !isRetired, canPreviewMarkdown, markdownConsumers[consumer] != nil,
               currentMarkdownSnapshot == nil, !markdownFailed else { return nil }
         let request = textPreviewRequestID
         if let markdownTask, markdownTask.request == request { return markdownTask.task }
@@ -470,8 +497,8 @@ final class FileTab: nonisolated Identifiable {
         let task = Task { [weak self] in
             do {
                 if debounce { try await Task.sleep(for: .milliseconds(150)) }
-                guard !Task.isCancelled, let source = self?.text else { return }
-                let document = try await MarkdownDocument.parse(source)
+                guard !Task.isCancelled, let source = self?.text, let parse = self?.parseMarkdown else { return }
+                let document = try await parse(source)
                 guard !Task.isCancelled, let self, self.textPreviewRequestID == request,
                       !self.markdownConsumers.isEmpty else { return }
                 self.markdownCollapsedHeadings.formIntersection(Set(document.headingOutline.map(\.identity)))
@@ -479,6 +506,7 @@ final class FileTab: nonisolated Identifiable {
                 if self.cachedSourceNavigation != nil { self.cachedSourceNavigation = document.navigationIndex }
                 self.markdownSnapshot = MarkdownSnapshot(document: document, request: request, target: target)
                 self.markdownTask = nil
+                self.finishMarkdownSourceWaiters()
                 if self.markdownReadingOffset == nil { self.editorCoordinator?.refreshMarkdownViewport() }
             } catch {
                 guard !Task.isCancelled, let self, self.textPreviewRequestID == request else { return }
@@ -542,6 +570,7 @@ final class FileTab: nonisolated Identifiable {
     private func invalidateMarkdown(keepingLast: Bool = false) {
         markdownTask?.task.cancel()
         markdownTask = nil
+        finishMarkdownSourceWaiters()
         if !keepingLast, markdownSnapshot != nil { markdownSnapshot = nil }
         if markdownFailedRequest != nil { markdownFailedRequest = nil }
         if markdownSourceOffset != nil { markdownSourceOffset = nil }
@@ -725,14 +754,20 @@ final class FileTab: nonisolated Identifiable {
                                             using snapshot: DelimitedSnapshot,
                                             encoding: TextFileEncoding) async throws {
         guard matchesDelimitedDocument(snapshot) else { throw WorkspaceError.changedExternally }
-        let replacements = try await DelimitedTableMutation.prepare(
+        let storage = ObjectIdentifier(nativeTextStorage)
+        let prepared = try await DelimitedTableMutation.prepare(
             change, source: snapshot.source, index: snapshot.index, encoding: encoding
         )
         try Task.checkCancellation()
         // Publishing an encoding changes the saved baseline, not the accepted draft.
         // A subsequent save validates the draft against the newly selected encoding.
-        guard matchesDelimitedDocument(snapshot) else { throw WorkspaceError.changedExternally }
-        guard !replacements.isEmpty else { return }
+        // The native character revision is advanced by every edit notification.
+        // With the same storage and revision, this is the snapshot already
+        // validated by prepare; do not read each old fragment again.
+        guard ObjectIdentifier(nativeTextStorage) == storage, matchesDelimitedDocument(snapshot) else {
+            throw WorkspaceError.changedExternally
+        }
+        guard !prepared.replacements.isEmpty else { return }
         if let editor = editorCoordinator?.scrollView?.documentView as? NativeCodeTextView {
             guard !editor.hasMarkedText() else { throw WorkspaceError.changedExternally }
             editor.breakUndoCoalescing()
@@ -744,57 +779,50 @@ final class FileTab: nonisolated Identifiable {
             cells.keys.first
         } else { nil }
         documentUndoManager.beginUndoGrouping()
-        let applied = applyDocumentReplacements(replacements, separator: snapshot.index.separator, editedCell: editedCell)
+        applyDocumentReplacements(prepared, undoing: false, undoRevision: nil,
+                                  separator: snapshot.index.separator, editedCell: editedCell)
         documentUndoManager.endUndoGrouping()
-        guard applied else { throw WorkspaceError.changedExternally }
     }
 
-    @discardableResult
-    private func applyDocumentReplacements(_ replacements: [DelimitedTableMutation.Replacement],
+    private func applyDocumentReplacements(_ prepared: DelimitedTableMutation.Prepared,
+                                           undoing: Bool, undoRevision: String?,
                                            separator: DelimitedTableIndex.Separator,
-                                           editedCell: DelimitedTablePresentation.Cell?) -> Bool {
-        let previousRequest = delimitedTable.request(for: self)
+                                           editedCell: DelimitedTablePresentation.Cell?) {
         let storage = nativeTextStorage
-        let characters = storage.mutableString
-        // Validate every original range before making any change.
-        guard replacements.allSatisfy({ edit in
-            NSMaxRange(edit.range) <= characters.length &&
-                characters.substring(with: edit.range).utf16.elementsEqual(edit.old.utf16)
-        }) else { return false }
-
-        // Compute inverse ranges in the final document, so Undo and Redo
-        // also apply all replacements in descending order.
-        var shift = 0
-        let undo = replacements.reversed().map { edit in
-            let length = edit.new.utf16.count
-            let inverse = DelimitedTableMutation.Replacement(
-                range: NSRange(location: edit.range.location + shift, length: length),
-                old: edit.new, new: edit.old
-            )
-            shift += length - edit.range.length
-            return inverse
-        }.reversed()
-
+        if let undoRevision, undoRevision != documentEditRevision {
+            // Interleaved native source edits may have restored the expected
+            // text at a new revision. Prove the exact ranges before replay.
+            let characters = storage.mutableString
+            let length = characters.length
+            for (index, edit) in prepared.replacements.enumerated() {
+                let range = undoing ? prepared.inverseRanges[index] : edit.range
+                let expected = undoing ? edit.new : edit.old
+                guard NSMaxRange(range) <= length,
+                      characters.compare(expected, options: .literal, range: range) == .orderedSame else { return }
+            }
+        }
+        let previousRequest = delimitedTable.request(for: self)
         storage.beginEditing()
-        for edit in replacements {
-            storage.replaceCharacters(in: edit.range, with: edit.new)
+        for (index, edit) in prepared.replacements.enumerated() {
+            let range = undoing ? prepared.inverseRanges[index] : edit.range
+            storage.replaceCharacters(in: range, with: undoing ? edit.old : edit.new)
         }
         storage.endEditing()
         if let editedCell {
             delimitedTable.acceptCellEdit(editedCell, from: previousRequest, to: delimitedTable.request(for: self),
                                           documentRevision: documentEditRevision)
         }
-        let inverse = Array(undo)
+        let appliedRevision = documentEditRevision
         documentUndoManager.registerUndo(withTarget: storage) { [weak self] target in
             MainActor.assumeIsolated {
                 guard let self, self.nativeTextStorage === target, !self.isRetired else { return }
-                self.applyDocumentReplacements(inverse, separator: separator, editedCell: editedCell)
+                self.applyDocumentReplacements(prepared, undoing: !undoing, undoRevision: appliedRevision,
+                                               separator: separator, editedCell: editedCell)
             }
         }
         delimitedSeparator = (documentEditRevision, separator)
         nativeTextChangedWithoutReplacement()
         refreshDirtyState()
-        return true
     }
 
     @discardableResult
@@ -824,6 +852,11 @@ final class FileTab: nonisolated Identifiable {
             cachedMarkdownResource = (previewAssetRevision, resource)
         }
         return resource
+    }
+
+    private func invalidateSVGPreview() {
+        (graphicViewport as? SVGPreviewScrollView)?.clear()
+        svgPreview = nil
     }
 
     func showSVGPreview(request: String) async {
@@ -986,10 +1019,14 @@ final class FileTab: nonisolated Identifiable {
         path: String,
         backend: WorkspaceBackend,
         workspaceIdentity: String?,
-        openingReadDirectory: String? = nil
+        openingReadDirectory: String? = nil,
+        parseMarkdown: @escaping (String) async throws -> MarkdownDocument = MarkdownDocument.parse,
+        openNativeMedia: @escaping OpenNativeMedia = NativeMedia.open(_:reusing:confinedTo:)
     ) {
         self.path = path
         self.openingReadDirectory = openingReadDirectory
+        self.parseMarkdown = parseMarkdown
+        self.openNativeMedia = openNativeMedia
         // Files opened from a remote session keep reading and writing over
         // that connection even while the panels follow another session.
         self.backend = backend
@@ -1002,18 +1039,18 @@ final class FileTab: nonisolated Identifiable {
     // MARK: - Remote workspace
 
     func waitForText() async throws {
-        loadIfNeeded()
-        let generation = targetGeneration
-        var readGeneration: UInt
-        repeat {
-            readGeneration = reloadGeneration
-            await reloadTask?.value
-        } while generation == targetGeneration && readOnlyReason == nil && readGeneration != reloadGeneration
-        guard generation == targetGeneration, readOnlyReason == nil,
-              case .text = content else {
-            throw NSError(domain: "Bailey.Editor", code: 1, userInfo: [NSLocalizedDescriptionKey:
-                String(localized: "The file is unavailable or its workspace changed. Reopen it and try again.", table: "Editor")])
+        if !isMediaFile {
+            loadIfNeeded()
+            let generation = targetGeneration
+            var readGeneration: UInt
+            repeat {
+                readGeneration = reloadGeneration
+                await reloadTask?.value
+            } while generation == targetGeneration && readOnlyReason == nil && readGeneration != reloadGeneration
+            if generation == targetGeneration, readOnlyReason == nil, case .text = content { return }
         }
+        throw NSError(domain: "Bailey.Editor", code: 1, userInfo: [NSLocalizedDescriptionKey:
+            String(localized: "The file is unavailable or its workspace changed. Reopen it and try again.", table: "Editor")])
     }
 
     func waitForTextBeforeAppending() async throws {
@@ -1035,6 +1072,20 @@ final class FileTab: nonisolated Identifiable {
         case .loading, .unavailable: reloadFromDiskIfClean()
         case .text, .image, .media: break
         }
+    }
+
+    func attachFilePresentation(_ identity: UUID) {
+        guard !isRetired else { return }
+        filePresentation = identity
+        refreshWhenSelected()
+    }
+
+    func detachFilePresentation(_ identity: UUID) {
+        guard filePresentation == identity else { return }
+        filePresentation = nil
+        // Text IO and saves have their own owners. Only media validation
+        // requires a mounted consumer, including its initial loading view.
+        if isMediaFile { cancelReload() }
     }
 
     func refreshWhenSelected() {
@@ -1692,15 +1743,15 @@ final class FileTab: nonisolated Identifiable {
         // replacing the content with "Could not read file" would throw away
         // what the user was looking at. The banner already says why.
         guard !isRetired, readOnlyReason == nil, !isDirty, !hasPendingDelimitedEdit,
-              pendingTextPublication == nil, saveFailure.conflict == nil else { return }
+              pendingTextPublication == nil, saveFailure.conflict == nil,
+              !isMediaFile || filePresentation != nil else { return }
         hasReadDemand = true
-        refreshPending = false
-        reloadTask?.cancel()
-        reloadGeneration &+= 1
+        cancelReload()
         let generation = reloadGeneration
         let expectedPath = path
         let isLocal = workspaceIdentity == nil
         let currentMedia: NativeMedia? = if case .media(let media) = content { media } else { nil }
+        let openNativeMedia = self.openNativeMedia
 
         let backend = self.backend
         let openingReadDirectory = self.openingReadDirectory
@@ -1729,7 +1780,8 @@ final class FileTab: nonisolated Identifiable {
             do {
                 loaded = try await Self.readContent(
                     path: expectedPath, backend: backend, override: self?.preferredEncoding,
-                    isLocal: isLocal, currentMedia: reusableMedia, confinedTo: openingReadDirectory
+                    isLocal: isLocal, currentMedia: reusableMedia, confinedTo: openingReadDirectory,
+                    openNativeMedia: openNativeMedia
                 )
             } catch {
                 let missingOrOversized: Bool
@@ -1821,11 +1873,12 @@ final class FileTab: nonisolated Identifiable {
             } else {
                 self.gifPlayback = nil
             }
+            if let encoding = loaded.encoding { self.fileEncoding = encoding }
             if case .media(let media) = loaded.content {
                 self.installMedia(media)
+            } else {
+                self.installNativeDocument(loaded.text, paragraphs: geometry?.paragraphs ?? [], index: geometry?.index)
             }
-            if let encoding = loaded.encoding { self.fileEncoding = encoding }
-            self.installNativeDocument(loaded.text, paragraphs: geometry?.paragraphs ?? [], index: geometry?.index)
             self.preparedLineWidths = prepared
             self.savedText = loaded.text
             self.savedSourceVersion = loaded.sourceVersion
@@ -1845,11 +1898,15 @@ final class FileTab: nonisolated Identifiable {
         return (paragraphs, SourceContentStorage.InitialIndex(source))
     }
 
-    private func invalidateReload() {
+    private func cancelReload() {
         refreshPending = false
         reloadTask?.cancel()
         reloadTask = nil
         reloadGeneration &+= 1
+    }
+
+    private func invalidateReload() {
+        cancelReload()
         originalImageTask?.cancel()
         originalImageTask = nil
     }
@@ -1870,6 +1927,13 @@ final class FileTab: nonisolated Identifiable {
         default:
             return false
         }
+    }
+
+    func mountRasterViewport(_ viewport: RasterScrollView, request: String) -> Bool {
+        guard !isRetired, case .image = content, request == fileContentRevision else { return false }
+        if let previous = graphicViewport as? RasterScrollView, previous !== viewport { previous.retire() }
+        graphicViewport = viewport
+        return true
     }
 
     func originalImageRequest() -> (() async throws -> RasterDetail)? {
@@ -1955,7 +2019,7 @@ final class FileTab: nonisolated Identifiable {
 
     @concurrent private static func readContent(
         path: String, backend: WorkspaceBackend, override: TextFileEncoding?,
-        isLocal: Bool, currentMedia: NativeMedia?, confinedTo directory: String?
+        isLocal: Bool, currentMedia: NativeMedia?, confinedTo directory: String?, openNativeMedia: OpenNativeMedia
     ) async throws -> LoadedContent {
         guard !path.utf8.contains(0) else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(EINVAL))
@@ -1965,7 +2029,7 @@ final class FileTab: nonisolated Identifiable {
             let content: Content
             if isLocal, backend is LocalWorkspaceBackend {
                 do {
-                    content = .media(try await NativeMedia.open(path, reusing: currentMedia, confinedTo: directory))
+                    content = .media(try await openNativeMedia(path, currentMedia, directory))
                 } catch NativeMedia.Failure.unsupported {
                     content = .unavailable(String(localized: "This media file is damaged or uses an unsupported format.", table: "Editor"))
                 } catch WorkspaceError.changedExternally {
@@ -2067,6 +2131,7 @@ struct FileViewerView: View {
     private let themeChanges = Theme.changes
     @Environment(\.appearsActive) private var appearsActive
     @Environment(\.colorScheme) private var colorScheme
+    @State private var presentationIdentity = UUID()
 
     var body: some View {
         let _ = themeChanges.revision
@@ -2207,10 +2272,15 @@ struct FileViewerView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .onAppear {
-            if rendersOnlyPreview { file.loadIfNeeded() }
-            else { file.refreshWhenSelected() }
+        .onChange(of: rendersOnlyPreview, initial: true) { _, previewOnly in
+            if previewOnly {
+                file.detachFilePresentation(presentationIdentity)
+                file.loadIfNeeded()
+            } else {
+                file.attachFilePresentation(presentationIdentity)
+            }
         }
+        .onDisappear { file.detachFilePresentation(presentationIdentity) }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
             guard let window = presentationWindow(), notification.object as? NSWindow === window else { return }
             if rendersOnlyPreview || file.showsFilePreview { file.refreshPreviewAssets() }

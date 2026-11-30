@@ -224,7 +224,7 @@ final class HTMLFilePreviewTests: XCTestCase {
         let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
         try await file.waitForText()
         file.setFilePreview(true)
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 500, height: 340),
+        let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 500, height: 340),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { file.retireContent(); window.close() }
@@ -232,7 +232,7 @@ final class HTMLFilePreviewTests: XCTestCase {
         host.sizingOptions = []
         window.contentView = host
         window.setContentSize(CGSize(width: 500, height: 340))
-        window.orderFront(nil)
+        window.orderBack(nil)
         try await waitUntil {
             host.layoutSubtreeIfNeeded()
             guard let preview = file.htmlPreview else { return false }
@@ -1840,7 +1840,7 @@ final class HTMLFilePreviewTests: XCTestCase {
         try await markdown.waitForText()
         page.setFilePreview(true)
         markdown.setFilePreview(true)
-        let frame = NSRect(x: 0, y: 0, width: 800, height: 420)
+        let frame = NSRect(x: -2000, y: -2000, width: 800, height: 420)
         let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
         let imageWindow = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
         let markdownWindow = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
@@ -1852,7 +1852,7 @@ final class HTMLFilePreviewTests: XCTestCase {
         window.contentView = NSHostingView(rootView: FileViewerView(file: page, presentationWindow: { [weak window] in window }, resourceDirectory: root.path))
         imageWindow.contentView = NSHostingView(rootView: FileViewerView(file: image, presentationWindow: { [weak imageWindow] in imageWindow }))
         markdownWindow.contentView = NSHostingView(rootView: FileViewerView(file: markdown, presentationWindow: { [weak markdownWindow] in markdownWindow }, resourceDirectory: root.path))
-        for item in [window, imageWindow, markdownWindow] { item.orderFront(nil) }
+        for item in [window, imageWindow, markdownWindow] { item.orderBack(nil) }
 
         func htmlWidth(_ view: WKWebView?) async -> Int? {
             guard let view, !view.isLoading else { return nil }
@@ -1949,6 +1949,45 @@ final class HTMLFilePreviewTests: XCTestCase {
         XCTAssertTrue(markdownShowsRevisedImage(true), "Closing the page must not retire the Markdown image")
     }
 
+    func testCanonicalSVG11DeclarationDisplaysScopedHTMLImageWithoutRewritingRawFile() async throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let graph = root.appending(path: "graph.svg")
+        let original = Data((SVGArtworkTests.canonicalSVG11Declaration + "\n" +
+            #"<svg xmlns="http://www.w3.org/2000/svg" width="38" height="17"><rect width="38" height="17"/></svg>"#).utf8)
+        try original.write(to: graph)
+        let page = try await open("<img src='graph.svg'>", in: root)
+        defer { page.retireContent() }
+        let web = try await display(page, in: root)
+        let width = try await web.evaluateJavaScript("document.images[0].naturalWidth", contentWorld: .defaultClient) as? Int
+        XCTAssertEqual(width, 38)
+        XCTAssertEqual(try Data(contentsOf: graph), original)
+        XCTAssertFalse(page.isDirty)
+    }
+
+    func testCanonicalSVG11AssetsCountOriginalBytesAgainstPageQuota() async throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let normal = SVGArtworkTests.canonicalSVG11Declaration + "\n" +
+            #"<svg xmlns="http://www.w3.org/2000/svg" width="18" height="9"><rect width="18" height="9"/></svg>"#
+        let padding = String(repeating: " ", count: SVGArtwork.byteLimit - normal.utf8.count)
+        let raw = Data(normal.replacingOccurrences(of: "\n  ", with: "\n  " + padding).utf8)
+        XCTAssertEqual(raw.count, SVGArtwork.byteLimit)
+        let source = root.appending(path: "plot-1.svg")
+        try raw.write(to: source)
+        for index in 2...17 { try FileManager.default.linkItem(at: source, to: root.appending(path: "plot-\(index).svg")) }
+        let html = (1...17).map { "<img src='plot-\($0).svg'>" }.joined()
+        let file = try await open(html, in: root)
+        defer { file.retireContent() }
+        let web = try await display(file, in: root)
+        let widths = try await web.evaluateJavaScript(
+            "Array.from(document.images, image => image.naturalWidth)", contentWorld: .defaultClient
+        ) as? [Int]
+        XCTAssertEqual(widths?.filter { $0 == 18 }.count, 16, "A 32 MiB page may not publish more than sixteen 2 MiB originals")
+        XCTAssertEqual(widths?.filter { $0 == 0 }.count, 1)
+        XCTAssertEqual(try Data(contentsOf: source), raw)
+    }
+
     func testPageBoundsCombinedPixelsOfConcurrentCompressedImages() async throws {
         let root = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -2004,6 +2043,195 @@ final class HTMLFilePreviewTests: XCTestCase {
             [style.color, style.backgroundColor, style.display]
             """, contentWorld: .defaultClient) as? [String]
         XCTAssertEqual(layout, ["rgb(21, 31, 41)", "rgb(80, 90, 100)", "block"])
+    }
+
+    func testTrueHTMLCloseUnloadsRetainedNativeDOMAndReopensFreshBytes() async throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        func source(_ label: String) -> String {
+            """
+            <!doctype html><meta charset="utf-8"><title>\(label)</title>
+            <div style="height:1300px"></div><input id="retained" value="\(label)">
+            <div style="height:1500px"></div>
+            """
+        }
+        let path = root.appendingPathComponent("Retained.html")
+        let neighborPath = root.appendingPathComponent("Neighbor.html")
+        let original = Data(source("Original").utf8)
+        let neighborBytes = Data(source("Neighbor").utf8)
+        try original.write(to: path)
+        try neighborBytes.write(to: neighborPath)
+        let project = Project(customDirectory: root.path, layout: .init())
+        defer { project.terminateAll() }
+        project.openLocalFile(neighborPath.path)
+        let neighbor = try XCTUnwrap(project.selectedTab)
+        project.openLocalFile(path.path)
+        let tab = try XCTUnwrap(project.selectedTab)
+        guard case .file(let file) = tab.content, case .file(let sibling) = neighbor.content else {
+            return XCTFail("Expected two actual Project HTML tabs")
+        }
+        func mount(_ file: FileTab) async throws -> (NSHostingView<FileViewerView>, NSWindow, HTMLPreview) {
+            try await file.waitForText()
+            XCTAssertTrue(file.setFilePreview(true))
+            let frame = CGRect(x: -2000, y: -2000, width: 500, height: 340)
+            let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            addTeardownBlock { @MainActor in window.close() }
+            let host = NSHostingView(rootView: FileViewerView(file: file, resourceDirectory: root.path))
+            host.sizingOptions = []
+            window.contentView = host
+            window.orderBack(nil)
+            try await waitUntil {
+                host.layoutSubtreeIfNeeded()
+                guard let view = file.htmlPreview?.webView else { return false }
+                return view.window === window && view.url?.scheme == "bailey-preview"
+                    && view.title?.isEmpty == false && !view.isLoading
+            }
+            return (host, window, try XCTUnwrap(file.htmlPreview))
+        }
+        let (host, window, preview) = try await mount(file)
+        let (_, _, siblingPreview) = try await mount(sibling)
+        let native = preview.webView
+        let siblingNative = siblingPreview.webView
+        let siblingURL = try XCTUnwrap(siblingNative.url)
+        let previousURL = try XCTUnwrap(native.url)
+        _ = try await native.evaluateJavaScript("window.scrollTo(0, 900)", contentWorld: .defaultClient)
+        func scrollY() async -> Double? {
+            try? await native.evaluateJavaScript("window.scrollY", contentWorld: .defaultClient) as? Double
+        }
+        try await waitUntil { (await scrollY() ?? 0) > 850 }
+        file.setFilePreview(false)
+        try await waitUntil { native.superview == nil }
+        XCTAssertTrue(file.htmlPreview === preview)
+        XCTAssertEqual(native.title, "Original")
+        file.setFilePreview(true)
+        try await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return native.window === window && !native.isLoading
+        }
+        XCTAssertTrue(file.htmlPreview?.webView === native)
+        XCTAssertEqual(native.url, previousURL)
+        let restoredScroll = await scrollY()
+        XCTAssertEqual(try XCTUnwrap(restoredScroll), 900, accuracy: 2)
+
+        let accepted = source("Accepted draft")
+        file.replaceFixtureText(accepted)
+        try await waitUntil { native.title == "Accepted draft" && !native.isLoading }
+        XCTAssertTrue(file.isDirty)
+        XCTAssertEqual(try Data(contentsOf: path), original)
+        XCTAssertNotNil(native.onFocused)
+        let resource = file.previewResource(in: root.path)
+        let target = file.fileContentRevision
+        let request = file.textPreviewRequestID
+        let assets = file.previewAssetRevision
+        let competing = Data(source("Independently saved").utf8)
+        try competing.write(to: path, options: .atomic)
+        project.close(tab)
+        try await waitUntil { !file.autoSaveSuspendedForClose && file.saveError != nil }
+        XCTAssertTrue(project.tabs.contains { $0 === tab })
+        XCTAssertTrue(file.isDirty)
+        XCTAssertEqual(file.text, accepted)
+        XCTAssertTrue(file.htmlPreview?.webView === native)
+        XCTAssertTrue(native.window === window)
+        XCTAssertEqual(native.title, "Accepted draft")
+        XCTAssertEqual(try Data(contentsOf: path), competing)
+
+        try original.write(to: path, options: .atomic)
+        project.close(tab)
+        try await waitUntil { project.tabs.map(\.id) == [neighbor.id] }
+        XCTAssertNil(file.htmlPreview)
+        XCTAssertNil(native.navigationDelegate)
+        XCTAssertNil(native.onFocused)
+        XCTAssertNil(native.superview, "A real close must detach the old native view even while the host is retained")
+        XCTAssertEqual(try Data(contentsOf: path), Data(accepted.utf8))
+
+        do { try await waitUntil { native.title != "Accepted draft" && !native.isLoading } }
+        catch { XCTFail("A strongly retained WKWebView still owns the closed tab's DOM") }
+        let retainedInput = try await native.evaluateJavaScript(
+            "document.getElementById('retained') !== null", contentWorld: .defaultClient) as? Bool
+        XCTAssertEqual(retainedInput, false, "Stop loading alone leaves the settled document alive")
+
+        await preview.display(source("Obsolete"), resource: resource, target: target,
+                              request: request, assets: assets, isCurrent: { true })
+        XCTAssertFalse(native.isLoading, "A retained retired render caller cannot start a fresh load")
+        XCTAssertNotEqual(native.url?.scheme, "bailey-preview")
+        let staleHost = NSHostingView(rootView: HTMLPreviewMount(preview: preview, onFocused: {}))
+        window.contentView = staleHost
+        staleHost.layoutSubtreeIfNeeded()
+        XCTAssertNil(native.superview, "An obsolete representable cannot remount the retired native view")
+        XCTAssertNil(native.onFocused)
+        preview.webViewWebContentProcessDidTerminate(native)
+        XCTAssertFalse(preview.failed, "A late termination must not mutate retired presentation state")
+
+        let changed = Data(source("Fresh on disk").utf8)
+        try changed.write(to: path, options: .atomic)
+        project.openLocalFile(path.path)
+        let reopened = try XCTUnwrap(project.selectedTab)
+        guard case .file(let current) = reopened.content else { return XCTFail("Expected a fresh file tab") }
+        let (_, _, nextPreview) = try await mount(current)
+        XCTAssertFalse(current === file)
+        XCTAssertFalse(nextPreview.webView === native)
+        XCTAssertEqual(nextPreview.webView.title, "Fresh on disk")
+        XCTAssertEqual(current.text, String(decoding: changed, as: UTF8.self))
+        XCTAssertEqual(siblingNative.url, siblingURL)
+        XCTAssertEqual(siblingNative.title, "Neighbor")
+        XCTAssertTrue(sibling.htmlPreview?.webView === siblingNative)
+        XCTAssertEqual(try Data(contentsOf: path), changed)
+        XCTAssertEqual(try Data(contentsOf: neighborPath), neighborBytes)
+    }
+
+    func testStaleSameRevisionDisplayCannotReenableDetachedAssets() async throws {
+        let runner = SuspendedAssetRunner(source: "<!doctype html><title>Settled static preview</title><main>Still readable</main>")
+        await runner.resumeReads()
+        let backend = SSHWorkspaceBackend(runner: runner)
+        let file = FileTab(path: "/fixture/index.html", backend: backend, workspaceIdentity: "ssh:fixture")
+        defer { file.retireContent() }
+        try await file.waitForText()
+        let scope = "/fixture"
+        let request = file.textPreviewRequestID
+        await file.showHTMLPreview(request: request, in: scope)
+        let preview = try XCTUnwrap(file.htmlPreview)
+        let web = preview.webView
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 400, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = web
+        window.orderBack(nil)
+        try await waitUntil { web.title == "Settled static preview" && !web.isLoading }
+        let url = try XCTUnwrap(web.url)
+        func imageWidth(_ path: String) async throws -> Int? {
+            _ = try await web.callAsyncJavaScript("""
+                const image = new Image()
+                image.src = name
+                document.body.appendChild(image)
+                """, arguments: ["name": path], in: nil, contentWorld: .defaultClient)
+            try await waitUntil {
+                (try? await web.evaluateJavaScript(
+                    "document.images[document.images.length - 1]?.complete", contentWorld: .defaultClient
+                )) as? Bool == true
+            }
+            return try await web.evaluateJavaScript(
+                "document.images[document.images.length - 1]?.naturalWidth", contentWorld: .defaultClient
+            ) as? Int
+        }
+        preview.suspend()
+        await preview.display(file.text, resource: file.previewResource(in: scope), target: file.fileContentRevision,
+                              request: request, assets: file.previewAssetRevision, isCurrent: { false })
+        let blocked = try await imageWidth("stale.svg")
+        XCTAssertEqual(blocked, 0, "A superseded same-revision render must not reactivate the detached resource reader")
+        let cancelled = Task {
+            await preview.display(file.text, resource: file.previewResource(in: scope), target: file.fileContentRevision,
+                                  request: request, assets: file.previewAssetRevision, isCurrent: { true })
+        }
+        cancelled.cancel()
+        await cancelled.value
+        let blockedAfterCancellation = try await imageWidth("cancelled.svg")
+        XCTAssertEqual(blockedAfterCancellation, 0)
+        await file.showHTMLPreview(request: request, in: scope)
+        let current = try await imageWidth("current.svg")
+        XCTAssertEqual(current, 34)
+        XCTAssertEqual(web.url, url, "A genuine remount doesn't create a fresh page or lose its reading position")
     }
 
     func testSlowAssetBurstCancelsOnDetachAndCloseThenReopensWithNewBytes() async throws {
@@ -2156,11 +2384,11 @@ final class HTMLFilePreviewTests: XCTestCase {
         let load = Task { await file.showHTMLPreview(request: file.textPreviewRequestID, in: directory?.path) }
         try await waitUntil { file.htmlPreview != nil }
         let preview = try XCTUnwrap(file.htmlPreview)
-        let frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        let frame = NSRect(x: -2000, y: -2000, width: 800, height: 600)
         let window = NSWindow(contentRect: frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = preview.webView
-        window.orderFront(nil)
+        window.orderBack(nil)
         addTeardownBlock { @MainActor in window.close() }
         await load.value
         try await waitUntil { preview.failed || (preview.webView.url != nil && !preview.webView.isLoading) }

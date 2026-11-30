@@ -363,6 +363,110 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), Data(original.utf8))
     }
 
+    func testClosingARetainedDiffReleasesItsProjectionAndRejectsStalePresentationBeforeFreshReopen() async throws {
+        let directory = try repository()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let name = "retained.swift"
+        let file = directory.appendingPathComponent(name)
+        let before = "let before = 1\n"
+        let first = "let changed = 2\n"
+        let latest = "let reopened = 3 // 中文\n"
+        try Data(before.utf8).write(to: file)
+        XCTAssertEqual(GitCommandExecution.run(["add", "--", name], in: directory.path).status, 0)
+        XCTAssertEqual(GitCommandExecution.run(["commit", "-qm", "baseline"], in: directory.path).status, 0)
+        try Data(first.utf8).write(to: file)
+
+        let project = Project(customDirectory: directory.path, layout: .init())
+        defer { project.closeAll() }
+        func open() throws -> (PaneTab, DiffTab) {
+            project.openDiff(repoRoot: directory.path, path: name, staged: false,
+                             untracked: false, origPath: nil, activating: false)
+            let tab = try XCTUnwrap(project.selectedTab)
+            guard case .diff(let model) = tab.content else { throw WorkspaceError.notFound }
+            return (tab, model)
+        }
+        let (tab, diff) = try open()
+        try await wait { diff.canPresentNativeContent }
+        let surface = diff.mountNativeSurface()
+        let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 800, height: 500),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = surface
+        defer { window.close() } // Never order the host window onto the desktop.
+        surface.render()
+        let editor = try XCTUnwrap(findNativeTextView(in: surface, editable: true))
+        diff.textFind.attach(to: editor)
+        diff.textFind.present()
+        diff.textFind.query = "changed"
+        try await wait { diff.textFind.total == 1 }
+        weak var oldProjection = diff.display
+        XCTAssertNotNil(oldProjection)
+        XCTAssertFalse(surface.subviews.isEmpty)
+        XCTAssertEqual(diff.oldContent, before)
+        XCTAssertEqual(diff.editedNewContent, first)
+
+        // The model and a previously mounted viewport are both deliberately
+        // retained across the actual Project.close, as SwiftUI/AppKit can do.
+        project.close(tab)
+        XCTAssertTrue(project.tabs.isEmpty)
+        XCTAssertTrue(surface.subviews.isEmpty)
+        XCTAssertNil(diff.nativeSurface)
+        XCTAssertNil(diff.textFind.target)
+        XCTAssertNil(diff.textFind.total)
+        XCTAssertNil(diff.textFind.currentMatch)
+        XCTAssertNil(oldProjection, "A truly closed model must release its accepted projection immediately")
+        XCTAssertTrue(diff.oldContent.isEmpty && diff.newContent.isEmpty && diff.editedNewContent.isEmpty)
+        XCTAssertNil(diff.editableBaseline)
+        XCTAssertTrue(diff.editDecorations.rows.isEmpty)
+        XCTAssertFalse(diff.canPresentNativeContent)
+
+        // These are the actual entry points of delayed SwiftUI callbacks.
+        diff.refreshNativeAppearance()
+        XCTAssertNil(diff.display, "A stale appearance callback must not recreate a projection")
+        let delayed = diff.mountNativeSurface()
+        delayed.render()
+        XCTAssertTrue(delayed.subviews.isEmpty, "A delayed mount cannot regain an editor from its retired model")
+        XCTAssertNil(diff.nativeSurface, "A delayed native mount must not regain a tab-owned surface")
+        try Data(latest.utf8).write(to: file)
+        diff.reload()
+        XCTAssertFalse(diff.isLoading, "A retired model cannot start another Git read")
+
+        let (_, reopened) = try open()
+        XCTAssertFalse(reopened === diff)
+        try await wait { reopened.canPresentNativeContent }
+        XCTAssertEqual(reopened.editedNewContent, latest)
+        XCTAssertTrue(diff.editedNewContent.isEmpty, "Late work cannot repopulate the old model")
+        XCTAssertEqual(try Data(contentsOf: file), Data(latest.utf8))
+    }
+
+    func testRejectedDiffCloseKeepsTheActualEditorDraftAndDoesNotWriteTheRivalFile() async throws {
+        let directory = try repository()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let name = "conflicted.txt"
+        let file = directory.appendingPathComponent(name)
+        try Data("baseline\n".utf8).write(to: file)
+        let project = Project(customDirectory: directory.path, layout: .init())
+        project.openDiff(repoRoot: directory.path, path: name, staged: false,
+                         untracked: true, origPath: nil, activating: false)
+        let tab = try XCTUnwrap(project.selectedTab)
+        guard case .diff(let diff) = tab.content else { return XCTFail("Expected actual project Diff") }
+        try await wait { diff.canPresentNativeContent }
+
+        let draft = "未保存的原稿\n"
+        try replaceNativeDiffText(diff, with: draft)
+        let surface = try XCTUnwrap(diff.nativeSurface)
+        defer { project.terminateAll() }
+        let rival = Data("independent replacement\n".utf8)
+        try rival.write(to: file, options: .atomic)
+        project.close(tab)
+        try await wait { diff.hasSaveConflict && !diff.autoSaveSuspendedForClose }
+        XCTAssertTrue(project.tabs.contains { $0 === tab }, "Rejected close must not retire a live dirty tab")
+        XCTAssertTrue(diff.nativeSurface === surface)
+        XCTAssertTrue(diff.isDirty)
+        XCTAssertEqual(diff.editedNewContent, draft)
+        XCTAssertEqual(try Data(contentsOf: file), rival)
+    }
+
     func testProjectShutdownRetiresDiffWithoutRetiringTemporaryMount() async throws {
         let directory = try repository()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -3083,7 +3187,7 @@ final class NativeDiffTabTests: XCTestCase {
                 // Every measured tab owns its native TextKit document until this iteration ends.
                 defer {
                     window.contentView = nil
-                    diff.retireNativeSurface()
+                    diff.retireContent()
                 }
                 let renderStart = CFAbsoluteTimeGetCurrent()
                 surface.render()
@@ -5529,9 +5633,38 @@ final class NativeDiffTabTests: XCTestCase {
                           untracked: false, origPath: nil, backend: backend,
                           workspaceIdentity: nil, preferences: try isolatedPreferences())
         try await wait({ await backend.heldGitStats().active == 1 }, timeout: 3)
-        tab.retireNativeSurface()
+        tab.retireContent()
         try await wait({ await backend.heldGitStats().cancelled == 1 }, timeout: 2)
         XCTAssertFalse(tab.isLoading)
+    }
+
+    func testActualProjectCloseCancelsPendingGitAndRejectsARestartFromTheRetainedModel() async throws {
+        let backend = DiffWorkspaceFixture()
+        await backend.holdNextGitTree()
+        let diff = DiffTab(repoRoot: "/fixture", path: "pending.txt", source: .staged,
+                           untracked: false, origPath: nil, backend: backend,
+                           workspaceIdentity: nil, preferences: try isolatedPreferences())
+        let project = Project(customDirectory: "/fixture", layout: .init())
+        let tab = PaneTab(content: .diff(diff))
+        project.append(tab)
+        defer { diff.retireContent() }
+        try await wait({ await backend.heldGitStats().active == 1 }, timeout: 3)
+        project.close(tab)
+        XCTAssertTrue(project.tabs.isEmpty)
+        try await wait({ await backend.heldGitStats().cancelled == 1 }, timeout: 2)
+        XCTAssertFalse(diff.canPresentNativeContent)
+
+        await backend.holdNextGitTree()
+        diff.reload()
+        XCTAssertFalse(diff.isLoading, "A stale reload cannot reactivate a retired tab")
+        if diff.isLoading {
+            try await wait({ await backend.heldGitStats().active == 1 }, timeout: 3)
+            diff.retireContent()
+        }
+        let stats = await backend.heldGitStats()
+        XCTAssertEqual(stats.active, 0, "The backend must not see a second Git operation")
+        XCTAssertEqual(stats.cancelled, 1)
+        XCTAssertNil(diff.display)
     }
 
     func testClosingDiffCancelsActualBackendReadWithoutRetainingTab() async throws {
@@ -5942,7 +6075,7 @@ final class NativeDiffTabTests: XCTestCase {
 
         func close() {
             window.close()
-            diff.retireNativeSurface()
+            diff.retireContent()
         }
     }
 
@@ -6262,7 +6395,7 @@ final class NativeDiffTabTests: XCTestCase {
         let diff = DiffTab(repoRoot: "/fixture", path: "ack-reconnect.csv", source: .worktree,
                            untracked: true, origPath: nil, backend: backend,
                            workspaceIdentity: "ssh:fixture", preferences: try isolatedPreferences())
-        defer { diff.retireNativeSurface() }
+        defer { diff.retireContent() }
         try await wait { diff.canPresentNativeContent }
         try replaceNativeDiffText(diff, with: "Name,Value\r\n中文,111")
         let written = Data(diff.editedNewContent.utf8)
@@ -6300,7 +6433,7 @@ final class NativeDiffTabTests: XCTestCase {
         let diff = DiffTab(repoRoot: "/fixture", path: "ack-undo.csv", source: .worktree,
                            untracked: true, origPath: nil, backend: live,
                            workspaceIdentity: "ssh:fixture", preferences: try isolatedPreferences())
-        defer { diff.retireNativeSurface() }
+        defer { diff.retireContent() }
         try await wait { diff.canPresentNativeContent }
         XCTAssertEqual(diff.editedNewContent, latest)
         try replaceNativeDiffText(diff, with: "Name,Value\r\n中文,333")
@@ -6336,7 +6469,7 @@ final class NativeDiffTabTests: XCTestCase {
         let diff = DiffTab(repoRoot: "/fixture", path: "ack-encoding.csv", source: .worktree,
                            untracked: true, origPath: nil, backend: live,
                            workspaceIdentity: "ssh:fixture", preferences: try isolatedPreferences())
-        defer { diff.retireNativeSurface() }
+        defer { diff.retireContent() }
         try await wait { diff.canPresentNativeContent }
         XCTAssertFalse(diff.isDirty)
         let converting = Task { await diff.save(as: .utf8BOM) }
@@ -8574,7 +8707,7 @@ final class NativeDiffTabTests: XCTestCase {
         surface.layoutSubtreeIfNeeded()
         XCTAssertTrue(surface.subviews.compactMap { $0 as? DiffCodePaneView }
             .contains { !$0.isHidden && $0.textView.string.contains("Finding 74: verified.") })
-        diff.retireNativeSurface()
+        diff.retireContent()
     }
 
     func testGitCleanFilterCannotPublishStaleRawBytesWhenCanonicalOIDIsUnchanged() async throws {

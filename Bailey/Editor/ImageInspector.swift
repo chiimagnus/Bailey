@@ -386,15 +386,27 @@ private final class CenteredPreviewClipView: NSClipView {
     }
 }
 
-private final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
+final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
+    private let renderDetail: @MainActor (RasterDetail, CGRect) async throws -> RasterDetail.Patch
     private let canvas = RasterPreviewCanvas()
     private var thumbnail: CGImage?
     private var loadOriginal: (() async throws -> RasterDetail)?
     private var onDetailFailure: ((Bool) -> Void)?
-    private var detailTask: Task<Void, Never>?
+    private enum DetailResult {
+        case source(RasterDetail)
+        case patch(RasterDetail.Patch)
+    }
+    private struct DetailWork {
+        /// Nil is the viewport-independent read of this image version.
+        let region: CGRect?
+        let revision: String
+        let task: Task<Void, Never>
+    }
+    private var detailWork: [UUID: DetailWork] = [:]
     private var detail: RasterDetail?
     private var detailFailed = false
     private var resourceRevision = ""
+    private var retired = false
     private var toggleAnimation: (() -> Void)?
     private lazy var animationMenuItem = NSMenuItem(title: "", action: #selector(togglePlayback), keyEquivalent: "")
     private lazy var annotationMenuItem = NSMenuItem(title: "", action: #selector(toggleAnnotations), keyEquivalent: "")
@@ -453,7 +465,10 @@ private final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         }
     }
 
-    override init(frame: NSRect) {
+    init(frame: NSRect, renderDetail: @escaping @MainActor (RasterDetail, CGRect) async throws -> RasterDetail.Patch = {
+        try await $0.render($1)
+    }) {
+        self.renderDetail = renderDetail
         super.init(frame: frame)
         documentView = canvas
         setAccessibilityIdentifier("bailey.image.inspector")
@@ -469,6 +484,7 @@ private final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
                 annotationSelection: Set<UUID>, annotationEditing: Bool, canAnnotate: Bool,
                 onFocused: @escaping () -> Void, onAnnotationFailure: @escaping (Bool) -> Void,
                 onDetailFailure: @escaping (Bool) -> Void) {
+        guard !retired, annotationFile?.mountRasterViewport(self, request: resourceRevision) != false else { return }
         self.loadOriginal = loadOriginal
         self.onDetailFailure = onDetailFailure
         self.toggleAnimation = toggleAnimation
@@ -483,7 +499,6 @@ private final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
             self.annotationFile?.graphicViewport = nil
         }
         self.annotationFile = annotationFile
-        annotationFile?.graphicViewport = self
         self.annotationDocument = annotationDocument
         self.canAnnotate = canAnnotate
         canvas.annotationEditing = annotationEditing && canAnnotate
@@ -822,11 +837,14 @@ private final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
             resetDetail()
             if canvas.image !== thumbnail { canvas.image = thumbnail }
         } else {
+            updateDetailDemand()
             updateAnnotationDemand()
         }
     }
 
     func retire() {
+        guard !retired else { return }
+        retired = true
         thumbnail = nil
         loadOriginal = nil
         onDetailFailure = nil
@@ -853,13 +871,9 @@ private final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
     }
 
     private func resetDetail() {
-        detailTask?.cancel()
-        detailTask = nil
+        for work in detailWork.values { work.task.cancel() }
         detail = nil
-        if canvas.patch != nil {
-            canvas.patch = nil
-            updateAnnotationDemand()
-        }
+        canvas.patch = nil
         if detailFailed {
             detailFailed = false
             Task { [weak self] in
@@ -879,40 +893,73 @@ private final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         guard window != nil, hasViewportLayout, !visible.isEmpty, let loadOriginal, let thumbnail,
               size.width * pixelScale > CGFloat(thumbnail.width)
                 || size.height * pixelScale > CGFloat(thumbnail.height) else {
-            if detailTask != nil || detail != nil || detailFailed { resetDetail() }
+            if !detailWork.isEmpty || detail != nil || detailFailed { resetDetail() }
             return
         }
-        guard detailTask == nil, !detailFailed,
-              canvas.patch?.rect.contains(visible) != true else { return }
-        detailTask = Task { [weak self] in
-            guard !Task.isCancelled else { return }
+        let hasCurrentPixels = canvas.patch?.rect.contains(visible) == true
+        for work in detailWork.values {
+            if let region = work.region, hasCurrentPixels || !region.contains(visible) { work.task.cancel() }
+        }
+        // ponytail: 一个旧裁剪可能正在不可中断的原生调用中。每个视口只留两个
+        // 实际任务槽；它们占满时不排队，退出后直接读取当下视口。
+        guard !detailFailed, !hasCurrentPixels, detailWork.count < 2,
+              !detailWork.values.contains(where: { !$0.task.isCancelled }) else { return }
+
+        let region: CGRect?
+        let operation: () async throws -> DetailResult
+        if let detail {
+            let requested: CGRect
+            if case .whole = detail {
+                requested = detail.bounds
+            } else {
+                requested = visible.insetBy(dx: -visible.width / 4, dy: -visible.height / 4)
+                    .integral.intersection(canvas.bounds)
+            }
+            region = requested
+            operation = { [renderDetail] in .patch(try await renderDetail(detail, requested)) }
+        } else {
+            // Panning never supersedes the read or queues a duplicate read.
+            guard !detailWork.values.contains(where: { $0.region == nil && $0.revision == resourceRevision })
+            else { return }
+            region = nil
+            operation = { .source(try await loadOriginal()) }
+        }
+
+        let id = UUID()
+        let task = Task { [weak self] in
             do {
-                let detail = if let existing = self?.detail { existing } else { try await loadOriginal() }
-                guard !Task.isCancelled, let visible = self?.visibleImageRect else { return }
-                guard !visible.isEmpty else {
-                    self?.detailTask = nil
-                    return
-                }
-                self?.detail = detail
-                let requested = visible.insetBy(dx: -visible.width / 4, dy: -visible.height / 4)
-                let patch = try await detail.render(requested)
-                guard !Task.isCancelled, let self else { return }
-                self.detailTask = nil
-                let current = self.visibleImageRect
-                if self.canvas.patch?.rect.contains(current) != true, patch.rect.intersects(current) {
-                    self.canvas.patch = patch
-                    self.updateAnnotationDemand()
-                }
-                self.updateDetailDemand()
-            } catch is CancellationError {
-                if !Task.isCancelled { self?.detailTask = nil }
+                try Task.checkCancellation()
+                let result = try await operation()
+                self?.finishDetail(id, .success(result))
             } catch {
-                guard !Task.isCancelled, let self else { return }
-                self.detailTask = nil
-                self.detailFailed = true
-                self.onDetailFailure?(true)
+                self?.finishDetail(id, .failure(error))
             }
         }
+        detailWork[id] = DetailWork(region: region, revision: resourceRevision, task: task)
+    }
+
+    private func finishDetail(_ id: UUID, _ result: Result<DetailResult, any Error>) {
+        guard let work = detailWork.removeValue(forKey: id),
+              (annotationFile?.fileContentRevision ?? resourceRevision) == resourceRevision else { return }
+        let visible = visibleImageRect
+        if !work.task.isCancelled, work.revision == resourceRevision, work.region?.contains(visible) != false {
+            switch result {
+            case .success(.source(let source)):
+                detail = source
+            case .success(.patch(let patch)):
+                if patch.rect.contains(visible) {
+                    canvas.patch = patch
+                    updateAnnotationDemand()
+                }
+            case .failure(let error):
+                if !(error is CancellationError) {
+                    detailFailed = true
+                    onDetailFailure?(true)
+                }
+                return
+            }
+        }
+        updateDetailDemand()
     }
 }
 

@@ -504,6 +504,8 @@ private struct NativeDelimitedGrid: NSViewRepresentable {
             grid.showMatch(matches ?? [], step: findStep)
         } else if let snapshot, snapshot.index.records.isEmpty {
             grid.clearProjection()
+        } else {
+            grid.cancelColumnPreparation()
         }
     }
 
@@ -518,10 +520,16 @@ private struct NativeDelimitedGrid: NSViewRepresentable {
 final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTextViewDelegate {
     let table = DelimitedNativeTable()
     let scrollView = NSScrollView()
+    private let columnProgress = NSProgressIndicator()
+    private var requestedFontSize: CGFloat = CGFloat(FontSizeRole.table.defaultSize)
+    private var columnPreparation: (snapshot: FileTab.DelimitedSnapshot, presentation: DelimitedTablePresentation,
+                                    task: Task<Void, Never>)?
+    private var deferredMatch: (matches: [DelimitedTablePresentation.Cell], step: Int)?
     private lazy var gutter = DelimitedRecordGutter(grid: self)
     weak var file: FileTab? {
         didSet {
             guard file !== oldValue else { return }
+            cancelColumnPreparation()
             if oldValue?.delimitedTable.grid === self { oldValue?.delimitedTable.grid = nil }
             table.file = file
             controls?.grid = self
@@ -613,6 +621,10 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         scrollView.documentView = table
         addSubview(scrollView)
         addSubview(gutter)
+        columnProgress.style = .spinning
+        columnProgress.controlSize = .small
+        columnProgress.isDisplayedWhenStopped = false
+        addSubview(columnProgress)
         applyTheme(Theme.terminal(dark: effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua))
     }
 
@@ -621,6 +633,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
 
     override func layout() {
         super.layout()
+        columnProgress.frame = NSRect(x: bounds.midX - 8, y: bounds.midY - 8, width: 16, height: 16)
         let width = min(gutter.preferredWidth, max(0, bounds.width - 36))
         gutter.frame = CGRect(x: bounds.minX, y: bounds.minY, width: width, height: bounds.height)
         let oldViewportSize = scrollView.contentView.bounds.size
@@ -658,47 +671,62 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     private var fontScale: CGFloat { DelimitedCellLayout.scale(for: table.cellFont.pointSize) }
 
     func applyFontSize(_ size: CGFloat) {
-        guard table.cellFont.pointSize != size else { return }
-        let previousScale = fontScale
-        let origin = scrollView.contentView.bounds.origin
-        let topRow = table.row(at: NSPoint(x: max(0, origin.x), y: origin.y))
-        let oldRect = topRow >= 0 ? table.rect(ofRow: topRow) : .zero
-        let rowFraction = oldRect.height > 0 ? (origin.y - oldRect.minY) / oldRect.height : 0
-        // Changing thousands of column widths with live rows repeatedly lays out
-        // those rows. Reuse the existing projection after installing its geometry.
+        guard requestedFontSize != size else { return }
+        requestedFontSize = size
+        if let pending = columnPreparation, pending.presentation.id != presentation?.id {
+            cancelColumnPreparation()
+            install(pending.snapshot, presentation: pending.presentation)
+        } else if let snapshot, let presentation {
+            prepareColumns(snapshot, presentation: presentation) { grid, metrics in
+                grid.updateInstalledFont(size, metrics: metrics)
+            }
+        } else {
+            table.updateFonts(size: size)
+            table.rowHeight = table.compactRowHeight
+        }
+    }
+
+    private func updateInstalledFont(_ size: CGFloat, metrics: [DelimitedColumnMetrics]) {
+        let viewport = scrollView.contentView.bounds
+        let origin = viewport.origin
+        let caretColumn = editing?.physical.column ?? table.selection.caret?.column
+        let visibleCaret = caretColumn.flatMap { column in
+            table.documentColumnRect(column).intersects(viewport) ? column : nil
+        }
+        let anchorColumn = visibleCaret ?? table.documentColumn(at: max(0, origin.x))
+        let oldColumn = table.documentColumnRect(anchorColumn)
+        let horizontalOffset = origin.x - oldColumn.minX
+        let caretRow = editing?.displayed?.row ?? table.selection.caret?.row
+        let visibleRow = caretRow.flatMap { row in
+            (0..<table.numberOfRows).contains(row) && table.rect(ofRow: row).intersects(viewport) ? row : nil
+        }
+        let anchorRow = visibleRow ?? table.row(at: NSPoint(x: max(0, origin.x), y: origin.y))
+        let oldRow = anchorRow >= 0 ? table.rect(ofRow: anchorRow) : .zero
+        let verticalOffset = origin.y - oldRow.minY
         let currentPresentation = presentation
         presentation = nil
         table.reloadData()
         table.updateFonts(size: size)
-        let scale = fontScale
-        let ratio = scale / previousScale
-        table.updateColumns {
-            for column in table.tableColumns {
-                // Capture the width before AppKit clamps it to the new minimum.
-                let width = column.width * ratio
-                let maximum = column.maxWidth * ratio
-                column.minWidth = 0
-                column.maxWidth = maximum
-                column.minWidth = DelimitedCellLayout.minimumColumnWidth(scale: scale)
-                if currentPresentation == nil { column.width = width }
-            }
-            if let snapshot, let currentPresentation {
-                installColumns(index: snapshot.index, configuration: currentPresentation.configuration)
-            }
-        }
+        table.updateColumns { applyColumnMetrics(metrics) }
         presentation = currentPresentation
         table.rowHeight = table.compactRowHeight
-        // Font changes invalidate every row height. The active input is independent of reused cells.
         table.reloadData()
         updateHeaderHeight()
         needsLayout = true
         scrollView.tile()
         layoutSubtreeIfNeeded()
         let clip = scrollView.contentView
-        let newRect = topRow >= 0 && topRow < table.numberOfRows ? table.rect(ofRow: topRow) : .zero
-        let y = newRect.minY + rowFraction * newRect.height
-        clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: CGPoint(x: origin.x * ratio, y: y),
-                                                         size: clip.bounds.size)).origin)
+        let newRow = (0..<table.numberOfRows).contains(anchorRow) ? table.rect(ofRow: anchorRow) : .zero
+        let rowOffset = visibleRow != nil || oldRow.height == 0
+            ? verticalOffset : verticalOffset / oldRow.height * newRow.height
+        let y = newRow.minY + rowOffset
+        // Rounded column widths accumulate over a wide table. Anchor the
+        // actual logical column, not a scale factor applied to its absolute x.
+        let newColumn = table.documentColumnRect(anchorColumn)
+        let offset = visibleCaret != nil || oldColumn.width == 0
+            ? horizontalOffset : horizontalOffset / oldColumn.width * newColumn.width
+        let x = newColumn.minX + offset
+        clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: CGPoint(x: x, y: y), size: clip.bounds.size)).origin)
         scrollView.reflectScrolledClipView(clip)
         table.syncSelection()
         gutter.needsDisplay = true
@@ -713,6 +741,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     // The view and its first responder survive re-indexing; stale rows, selection
     // and pending clipboard work do not.
     func clearProjection() {
+        cancelColumnPreparation()
         guard snapshot != nil || presentation != nil else { return }
         endEditingForProjectionChange()
         copyTask?.cancel()
@@ -723,6 +752,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         source = ""
         previousMatches = []
         table.reloadData()
+        table.updateColumns { table.documentColumns = [] }
         needsLayout = true
     }
 
@@ -733,8 +763,12 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         onFilter = { _, _ in }
     }
 
-    func install(_ snapshot: FileTab.DelimitedSnapshot, presentation: DelimitedTablePresentation) {
-        guard presentation.id != self.presentation?.id else { return }
+    @discardableResult
+    func install(_ snapshot: FileTab.DelimitedSnapshot, presentation: DelimitedTablePresentation) -> Task<Void, Never>? {
+        guard file.map({ $0.textPreviewRequestID == snapshot.requestID }) ?? true else { return nil }
+        if columnPreparation?.presentation.id == presentation.id { return columnPreparation?.task }
+        guard presentation.id != self.presentation?.id else { return nil }
+        cancelColumnPreparation()
         endEditingForProjectionChange()
         let previous = self.snapshot
         let previousConfiguration = self.presentation?.configuration ?? .init()
@@ -756,10 +790,28 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
             previous?.index.separator == snapshot.index.separator ? self.presentation?.rows : nil
         let rebuildColumns = previous?.requestID != snapshot.requestID ||
             previous?.index.separator != snapshot.index.separator
-        self.snapshot = snapshot
-        source = snapshot.source as NSString
-        previousMatches = []
+        if rebuildColumns, edited == nil {
+            // Hiding a mounted table gives up AppKit's first responder. Keep
+            // it across refresh; projectionIsCurrent still rejects old cells.
+            setColumnLoading(self.presentation == nil)
+            return prepareColumns(snapshot, presentation: presentation) { grid, metrics in
+                grid.presentation = nil
+                grid.table.reloadData()
+                if grid.table.cellFont.pointSize != grid.requestedFontSize {
+                    grid.table.updateFonts(size: grid.requestedFontSize)
+                    grid.table.rowHeight = grid.table.compactRowHeight
+                }
+                grid.table.updateColumns { grid.applyColumnMetrics(metrics) }
+                grid.publish(snapshot, presentation: presentation, rowsBefore: previousRows, move: move)
+                grid.setColumnLoading(false)
+                if let match = grid.deferredMatch {
+                    grid.deferredMatch = nil
+                    grid.showMatch(match.matches, step: match.step)
+                }
+            }
+        }
 
+        setSource(snapshot)
         if let edited, let previous, let previousRows {
             self.presentation = presentation
             // Preserve the caret, not its old search-match status. The current
@@ -774,38 +826,96 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
             }
             refreshEditedCell(edited, previous: previous.index, current: snapshot.index,
                               presentation: presentation, rowsChanged: rowsChanged)
+            finishProjectionUpdate()
         } else {
-            if rebuildColumns {
-                self.presentation = nil
-                table.reloadData()
-                table.updateColumns { installColumns(index: snapshot.index, configuration: configuration) }
-            } else if previousConfiguration != configuration {
+            if previousConfiguration != configuration {
                 table.updateColumns {
-                    let columns = table.tableColumns
+                    let columns = table.documentColumns
                     for (index, column) in columns.enumerated() {
                         guard controls?.columnWidths[index] == nil,
                               DelimitedCellLayout.headerSymbols(previousConfiguration, column: index).count !=
                                 DelimitedCellLayout.headerSymbols(configuration, column: index).count else { continue }
-                        column.width = fittedWidth(index, title: column.title, index: snapshot.index,
-                                                   configuration: configuration, samplesPerColumn: 4096 / columns.count)
+                        table.documentColumns[index].width = table.clampedWidth(fittedWidth(
+                            index, title: column.title, index: snapshot.index, configuration: configuration,
+                            samplesPerColumn: 4096 / columns.count
+                        ))
                     }
                 }
             }
-            self.presentation = presentation
-            for (column, item) in table.tableColumns.enumerated() {
-                let sorted = configuration.sort.first { $0.column == column }
-                item.headerCell.setAccessibilitySortDirection(sorted.map { $0.ascending ? .ascending : .descending } ?? .unknown)
-            }
-            table.reloadData()
-            if let previousRows {
-                table.remapRows(from: previousRows, to: presentation.rows, columns: move)
-            } else {
-                table.clearSelection()
-            }
-            table.headerView?.needsDisplay = true
-            needsLayout = true
+            publish(snapshot, presentation: presentation, rowsBefore: previousRows, move: move)
         }
+        if table.cellFont.pointSize != requestedFontSize {
+            let size = requestedFontSize
+            return prepareColumns(snapshot, presentation: presentation) { grid, metrics in
+                grid.updateInstalledFont(size, metrics: metrics)
+            }
+        }
+        return nil
+    }
 
+    func cancelColumnPreparation() {
+        columnPreparation?.task.cancel()
+        columnPreparation = nil
+        deferredMatch = nil
+        setColumnLoading(false)
+    }
+
+    private func setColumnLoading(_ loading: Bool) {
+        guard scrollView.isHidden != loading else { return }
+        scrollView.isHidden = loading
+        gutter.isHidden = loading
+        if loading { columnProgress.startAnimation(nil) } else { columnProgress.stopAnimation(nil) }
+    }
+
+    @discardableResult
+    private func prepareColumns(
+        _ snapshot: FileTab.DelimitedSnapshot, presentation: DelimitedTablePresentation,
+        apply: @escaping (DelimitedGrid, [DelimitedColumnMetrics]) -> Void
+    ) -> Task<Void, Never> {
+        columnPreparation?.task.cancel()
+        let size = requestedFontSize
+        let scale = DelimitedCellLayout.scale(for: size)
+        let task = Task { [weak self, weak file] in
+            guard let metrics = try? await DelimitedColumnMetrics.prepare(
+                source: snapshot.source, index: snapshot.index, configuration: presentation.configuration,
+                size: size, scale: scale
+            ), !Task.isCancelled, let self else { return }
+            guard self.file === file else { return }
+            self.columnPreparation = nil
+            if let file, file.textPreviewRequestID != snapshot.requestID ||
+                file.delimitedTable.configuration != presentation.configuration {
+                self.deferredMatch = nil
+                self.setColumnLoading(false)
+                return
+            }
+            apply(self, metrics)
+        }
+        columnPreparation = (snapshot, presentation, task)
+        return task
+    }
+
+    private func setSource(_ snapshot: FileTab.DelimitedSnapshot) {
+        self.snapshot = snapshot
+        source = snapshot.source as NSString
+        previousMatches = []
+    }
+
+    private func publish(_ snapshot: FileTab.DelimitedSnapshot, presentation: DelimitedTablePresentation,
+                         rowsBefore: [Int]?, move: [Int: Int]?) {
+        if self.snapshot?.requestID != snapshot.requestID { setSource(snapshot) }
+        self.presentation = presentation
+        table.reloadData()
+        if let rowsBefore {
+            table.remapRows(from: rowsBefore, to: presentation.rows, columns: move)
+        } else {
+            table.clearSelection()
+        }
+        table.headerView?.needsDisplay = true
+        needsLayout = true
+        finishProjectionUpdate()
+    }
+
+    private func finishProjectionUpdate() {
         controls?.finishProjectionUpdate()
         if let target = controls?.pendingSelection {
             controls?.pendingSelection = nil
@@ -816,92 +926,65 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     private func refreshEditedCell(_ cell: DelimitedTablePresentation.Cell, previous: DelimitedTableIndex,
                                    current: DelimitedTableIndex, presentation: DelimitedTablePresentation,
                                    rowsChanged: Bool) {
-        guard table.tableColumns.indices.contains(cell.column) else { return }
-        let column = table.tableColumns[cell.column]
+        guard table.documentColumns.indices.contains(cell.column) else { return }
+        let previousColumn = table.documentColumns[cell.column]
+        var column = previousColumn
         if cell.row == 0 {
-            updateTitle(of: column, at: cell.column, index: current)
+            column.title = DelimitedTablePresentation.value(in: source, index: current, record: 0, column: cell.column,
+                                                            limit: DelimitedTableIndex.displayLimit)
             updateHeaderHeight()
         }
         if controls?.columnWidths[cell.column] == nil {
-            let width = fittedWidth(cell.column, title: column.title, index: current,
-                                    configuration: presentation.configuration, samplesPerColumn: 4096 / table.numberOfColumns)
-            if column.width != width {
-                table.updateColumns { column.width = width }
-                needsLayout = true
-            }
+            column.width = table.clampedWidth(fittedWidth(
+                cell.column, title: column.title, index: current, configuration: presentation.configuration,
+                samplesPerColumn: 4096 / table.documentColumnCount
+            ))
+        }
+        if column != previousColumn {
+            table.updateColumns { table.documentColumns[cell.column] = column }
+            needsLayout = true
         }
         guard !rowsChanged, let row = presentation.rows.firstIndex(of: cell.row) else { return }
         if previous.records[cell.row].displayLineCount != current.records[cell.row].displayLineCount {
             table.noteHeightOfRows(withIndexesChanged: IndexSet(integer: row))
         }
-        if let label = table.view(atColumn: cell.column, row: row, makeIfNecessary: false) as? DelimitedCellField {
+        if let label = table.documentView(atColumn: cell.column, row: row, makeIfNecessary: false) as? DelimitedCellField {
             let visible = DelimitedTablePresentation.Cell(row: row, column: cell.column)
             displayValue(in: label, at: visible)
             table.style(label, cell: visible)
         }
     }
 
-    private func updateTitle(of column: NSTableColumn, at index: Int, index tableIndex: DelimitedTableIndex) {
-        let title = DelimitedTablePresentation.value(in: source, index: tableIndex, record: 0,
-                                                     column: index, limit: DelimitedTableIndex.displayLimit)
-        if column.title != title { column.title = title }
-    }
-
-    private func installColumns(index: DelimitedTableIndex, configuration: DelimitedTablePresentation.Configuration) {
-        let count = min(index.columnCount, DelimitedTableIndex.maximumColumns)
-        let columns = table.tableColumns
-        for column in columns.dropFirst(count) { table.removeTableColumn(column) }
-        for columnIndex in 0..<count {
-            let isNewColumn = columnIndex >= columns.count
-            let column: NSTableColumn
-            if !isNewColumn {
-                column = columns[columnIndex]
-            } else {
-                column = NSTableColumn(identifier: .init(String(columnIndex)))
-                column.maxWidth *= fontScale
-                column.minWidth = DelimitedCellLayout.minimumColumnWidth(scale: fontScale)
-                column.headerCell = DelimitedColumnHeader(textCell: "")
-            }
-            updateTitle(of: column, at: columnIndex, index: index)
-            if let width = controls?.columnWidths[columnIndex] {
-                column.width = width * fontScale
-            } else {
-                column.width = fittedWidth(columnIndex, title: column.title, index: index,
-                                           configuration: configuration, samplesPerColumn: 4096 / count)
-            }
-            if isNewColumn { table.addTableColumn(column) }
+    private func applyColumnMetrics(_ metrics: [DelimitedColumnMetrics]) {
+        let scale = fontScale
+        let widths = controls?.columnWidths ?? [:]
+        table.documentColumns = metrics.enumerated().map { index, metric in
+            .init(title: metric.title, width: table.clampedWidth(widths[index].map { $0 * scale } ?? metric.width))
         }
     }
 
     private func fittedWidth(_ column: Int, title: String, index: DelimitedTableIndex,
                              configuration: DelimitedTablePresentation.Configuration, samplesPerColumn: Int) -> CGFloat {
-        let padding = 2 * DelimitedCellLayout.horizontalPadding(scale: fontScale)
-        let marker = CGFloat(DelimitedCellLayout.headerSymbols(configuration, column: column).count)
-            * DelimitedCellLayout.headerMarkerWidth(scale: fontScale)
-        var width = DelimitedCellLayout.textWidth(String(title.prefix(128)), font: table.columnTitleFont) + marker
-        let rows = max(0, index.records.count - 1)
-        let samples = min(rows, 48, samplesPerColumn)
-        for sample in 0..<samples {
-            let row = samples == 1 ? 0 : sample * (rows - 1) / (samples - 1)
-            guard let field = index.field(record: 1 + row, column: column) else { continue }
-            let value = field.value(in: source, limit: 128)
-            width = max(width, DelimitedCellLayout.textWidth(value, font: table.cellFont))
-        }
-        return max(DelimitedCellLayout.minimumColumnWidth(scale: fontScale), ceil(width + padding + 1))
+        DelimitedColumnMetrics.fittedWidth(column, title: title, source: source, index: index,
+            configuration: configuration, samplesPerColumn: samplesPerColumn, scale: fontScale,
+            titleFont: table.columnTitleFont, cellFont: table.cellFont)
     }
 
     func tableViewColumnDidResize(_ notification: Notification) {
-        guard !table.updatingColumns, let column = notification.userInfo?["NSTableColumn"] as? NSTableColumn,
-              let index = Int(column.identifier.rawValue) else { return }
-        controls?.columnWidths[index] = column.width / fontScale
+        guard projectionIsCurrent, !table.updatingColumns,
+              let column = notification.userInfo?["NSTableColumn"] as? DelimitedColumn,
+              table.documentColumns.indices.contains(column.index) else { return }
+        controls?.columnWidths[column.index] = column.width / fontScale
+        table.updateColumns { table.documentColumns[column.index].width = column.width }
         if let edit = editing { styleEditor(edit) }
     }
 
-    func tableView(_ tableView: NSTableView, sizeToFitWidthOfColumn column: Int) -> CGFloat {
-        guard let snapshot else { return tableView.tableColumns[column].width }
-        return fittedWidth(column, title: tableView.tableColumns[column].title, index: snapshot.index,
-                           configuration: presentation?.configuration ?? .init(),
-                           samplesPerColumn: 48)
+    func tableView(_ tableView: NSTableView, sizeToFitWidthOfColumn nativeIndex: Int) -> CGFloat {
+        guard tableView.tableColumns.indices.contains(nativeIndex) else { return 0 }
+        let item = tableView.tableColumns[nativeIndex]
+        guard let snapshot, let column = item as? DelimitedColumn else { return item.width }
+        return fittedWidth(column.index, title: column.title, index: snapshot.index,
+                           configuration: presentation?.configuration ?? .init(), samplesPerColumn: 48)
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { presentation?.rows.count ?? 0 }
@@ -936,9 +1019,8 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     }
 
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
-        guard let column, let columnIndex = Int(column.identifier.rawValue),
-              table.viewportColumns.contains(columnIndex) else { return nil }
-        let cell = DelimitedTablePresentation.Cell(row: row, column: columnIndex)
+        guard let column = column as? DelimitedColumn else { return nil }
+        let cell = DelimitedTablePresentation.Cell(row: row, column: column.index)
         let cellID = NSUserInterfaceItemIdentifier("bailey.csv.cell")
         let label = tableView.makeView(withIdentifier: cellID, owner: self) as? DelimitedCellField
             ?? DelimitedCellField(frame: .zero)
@@ -983,6 +1065,10 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     func acceptsProjection(_ id: UUID) -> Bool { projectionIsCurrent && presentation?.id == id }
 
     func showMatch(_ matches: [DelimitedTablePresentation.Cell], step: Int) {
+        if let pending = columnPreparation, pending.presentation.id != presentation?.id {
+            deferredMatch = (matches, step)
+            return
+        }
         guard projectionIsCurrent else { return }
         let changed = matches != previousMatches
         let delta = step &- previousStep
@@ -1027,7 +1113,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
 
     private func physicalCell(_ cell: DelimitedTablePresentation.Cell) -> DelimitedTablePresentation.Cell? {
         guard let presentation, presentation.rows.indices.contains(cell.row),
-              (0..<table.numberOfColumns).contains(cell.column) else { return nil }
+              (0..<table.documentColumnCount).contains(cell.column) else { return nil }
         return .init(row: presentation.rows[cell.row], column: cell.column)
     }
 
@@ -1039,8 +1125,8 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     }
 
     private func editHeader(_ column: Int) -> Bool {
-        guard projectionIsCurrent, editing == nil, table.tableColumns.indices.contains(column) else { return false }
-        table.scrollColumnToVisible(column)
+        guard projectionIsCurrent, editing == nil, table.documentColumns.indices.contains(column) else { return false }
+        table.scrollDocumentColumnToVisible(column)
         beginField(.init(row: 0, column: column), displayed: nil, selecting: .column(column))
         return editing != nil
     }
@@ -1106,11 +1192,13 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         var viewport = convert(clip.bounds, from: clip)
         let cell: NSRect
         if let displayed = edit.displayed {
-            guard displayed.row < table.numberOfRows, displayed.column < table.numberOfColumns else { return }
-            cell = convert(table.frameOfCell(atColumn: displayed.column, row: displayed.row), from: table)
+            guard displayed.row < table.numberOfRows, displayed.column < table.documentColumnCount else { return }
+            cell = convert(table.documentCellFrame(atColumn: displayed.column, row: displayed.row), from: table)
         } else {
-            guard let header = table.headerView, table.tableColumns.indices.contains(edit.physical.column) else { return }
-            cell = convert(header.headerRect(ofColumn: edit.physical.column), from: header)
+            guard let header = table.headerView, table.documentColumns.indices.contains(edit.physical.column) else { return }
+            let column = table.documentColumnRect(edit.physical.column)
+            cell = convert(NSRect(x: column.minX, y: header.bounds.minY, width: column.width,
+                                  height: header.bounds.height), from: header)
             viewport = viewport.union(convert(header.bounds, from: header).intersection(scrollView.frame))
         }
         guard viewport.width > 0, viewport.height > 0 else { return }
@@ -1227,20 +1315,20 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         switch target {
         case .cell(let cell):
             if let row = presentation?.rows.firstIndex(of: cell.row),
-               table.tableColumns.indices.contains(cell.column) {
+               table.documentColumns.indices.contains(cell.column) {
                 let target = DelimitedTablePresentation.Cell(row: row, column: cell.column)
                 let selection = table.selection
                 if selection.caret == target, selection.blocks.count == 1,
                    selection.blocks[0].rows.count == 1, selection.blocks[0].columns.count == 1,
                    !table.selectionIsFindMatch {
-                    table.scrollToVisible(table.frameOfCell(atColumn: target.column, row: target.row))
+                    table.scrollToVisible(table.documentCellFrame(atColumn: target.column, row: target.row))
                 } else {
                     table.select(target, reveal: true)
                 }
             }
         case .column(let column):
-            if table.tableColumns.indices.contains(column) {
-                table.scrollColumnToVisible(column)
+            if table.documentColumns.indices.contains(column) {
+                table.scrollDocumentColumnToVisible(column)
                 table.selectColumn(column, modifiers: [])
             }
         }
@@ -1252,7 +1340,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         guard projectionIsCurrent, let file, let snapshot, let presentation,
               let origin = table.selection.caret, presentation.rows.indices.contains(origin.row) else { return }
         file.submitDelimitedEdit(.paste(text, rows: presentation.rows, origin: origin,
-                                        columns: table.numberOfColumns),
+                                        columns: table.documentColumnCount),
                                  using: snapshot,
                                  selecting: .init(row: presentation.rows[origin.row], column: origin.column))
     }
@@ -1300,7 +1388,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         guard let target = recordTarget(sender), let snapshot, let presentation else { return }
         let rows = Set(target.selection.rows.compactMap { row in
             guard presentation.rows.indices.contains(row),
-                  target.selection.columns(in: row).count == table.numberOfColumns else { return nil as Int? }
+                  target.selection.columns(in: row).count == table.documentColumnCount else { return nil as Int? }
             return presentation.rows[row]
         })
         guard !rows.isEmpty else { return }
@@ -1331,7 +1419,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
 
     private func columnMenu(_ column: Int) -> NSMenu? {
         guard projectionIsCurrent, let controls, let presentation,
-              table.tableColumns.indices.contains(column) else { return nil }
+              table.documentColumns.indices.contains(column) else { return nil }
         let menu = NSMenu()
         func item(_ title: String, action: Selector, tag: Int = 0) -> NSMenuItem {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
@@ -1414,10 +1502,10 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     @discardableResult
     func trackColumnReorder(from column: Int, _ track: (() -> Bool) -> Int?) -> Bool {
         guard canReorderColumns, let projectionID,
-              table.tableColumns.indices.contains(column) else { return false }
+              table.documentColumns.indices.contains(column) else { return false }
         let isCurrent = { self.projectionID == projectionID && self.canReorderColumns }
         guard let destination = track(isCurrent), destination != column,
-              isCurrent(), table.tableColumns.indices.contains(destination) else { return true }
+              isCurrent(), table.documentColumns.indices.contains(destination) else { return true }
         table.window?.makeFirstResponder(table)
         guard isCurrent() else { return true }
         changeColumns { order in
@@ -1528,7 +1616,7 @@ private final class DelimitedRecordGutter: NSView {
             guard let number = grid.recordNumber(row) else { continue }
             let rect = rowRect(row, in: table)
             guard rect.intersects(dirtyRect) else { continue }
-            let selected = table.selection.columns(in: row).count == table.numberOfColumns
+            let selected = table.selection.columns(in: row).count == table.documentColumnCount
             if selected {
                 (window?.isKeyWindow == true ? palette.selection : palette.inactiveSelection).setFill()
                 rect.fill()
@@ -1565,7 +1653,7 @@ private final class DelimitedRecordGutter: NSView {
             return grid.recordMenu(at: nil)
         }
         guard let row = row(at: point, in: grid.table) else { return nil }
-        if grid.table.selection.columns(in: row).count != grid.table.numberOfColumns {
+        if grid.table.selection.columns(in: row).count != grid.table.documentColumnCount {
             guard activate(row, modifiers: []) else { return nil }
         } else {
             window?.makeFirstResponder(grid.table)
@@ -1597,7 +1685,7 @@ private final class DelimitedRecordGutter: NSView {
             button.setAccessibilityFrame(window.convertToScreen(convert(frame, to: nil)))
             button.setAccessibilityEnabled(grid.table.numberOfRows > 0)
             if let row {
-                button.setAccessibilitySelected(selected.columns(in: row).count == grid.table.numberOfColumns)
+                button.setAccessibilitySelected(selected.columns(in: row).count == grid.table.documentColumnCount)
             }
             return button
         }
@@ -1632,10 +1720,11 @@ private final class DelimitedHeader: NSTableHeaderView {
     private var dropMarker: NSRect?
 
     override func mouseDown(with event: NSEvent) {
+        guard let table = tableView as? DelimitedNativeTable, table.acceptsGridActions() else { return }
         let point = convert(event.locationInWindow, from: nil)
-        let column = column(at: point)
+        let column = table.documentColumn(at: point.x)
         // Dividers retain AppKit's native resize and double-click fit behavior.
-        guard column >= 0, headerRect(ofColumn: column).insetBy(dx: 4, dy: 0).contains(point) else {
+        guard column >= 0, documentHeaderRect(column, table: table).insetBy(dx: 4, dy: 0).contains(point) else {
             super.mouseDown(with: event)
             return
         }
@@ -1648,7 +1737,8 @@ private final class DelimitedHeader: NSTableHeaderView {
     }
 
     private func trackDrop(from source: Int, event: NSEvent, isCurrent: () -> Bool) -> Int? {
-        guard let window, let table = tableView, let scroll = table.enclosingScrollView else { return nil }
+        guard let window, let table = tableView as? DelimitedNativeTable,
+              let scroll = table.enclosingScrollView else { return nil }
         let origin = event.locationInWindow
         var pointer = origin
         var dragging = false
@@ -1669,7 +1759,7 @@ private final class DelimitedHeader: NSTableHeaderView {
                 pointer = next.locationInWindow
                 if next.type == .leftMouseUp {
                     if !dragging {
-                        if headerRect(ofColumn: source).contains(convert(pointer, from: nil)) {
+                        if documentHeaderRect(source, table: table).contains(convert(pointer, from: nil)) {
                             onClick(source, event.modifierFlags)
                         }
                         return nil
@@ -1691,19 +1781,20 @@ private final class DelimitedHeader: NSTableHeaderView {
     }
 
     private func drop(at point: NSPoint, from source: Int) -> (destination: Int, marker: NSRect)? {
-        guard let table = tableView, table.numberOfColumns > 0, visibleRect.contains(point) else { return nil }
-        let hit = column(at: point)
+        guard let table = tableView as? DelimitedNativeTable,
+              table.documentColumnCount > 0, visibleRect.contains(point) else { return nil }
+        let hit = table.documentColumn(at: point.x)
         let boundary: Int
         let x: CGFloat
         if hit >= 0 {
-            let rect = headerRect(ofColumn: hit)
+            let rect = documentHeaderRect(hit, table: table)
             let before = point.x < rect.midX
             boundary = before ? hit : hit + 1
             x = before ? rect.minX : rect.maxX
         } else {
-            let last = headerRect(ofColumn: table.numberOfColumns - 1)
+            let last = documentHeaderRect(table.documentColumnCount - 1, table: table)
             guard point.x >= last.maxX else { return nil }
-            boundary = table.numberOfColumns
+            boundary = table.documentColumnCount
             x = last.maxX
         }
         let destination = boundary > source ? boundary - 1 : boundary
@@ -1748,19 +1839,77 @@ private final class DelimitedHeader: NSTableHeaderView {
         }
     }
 
+    private func documentHeaderRect(_ column: Int, table: DelimitedNativeTable) -> NSRect {
+        let rect = table.documentColumnRect(column)
+        return NSRect(x: rect.minX, y: bounds.minY, width: rect.width, height: bounds.height)
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
-        onMenu(column(at: convert(event.locationInWindow, from: nil)))
+        guard let table = tableView as? DelimitedNativeTable else { return nil }
+        return onMenu(table.documentColumn(at: convert(event.locationInWindow, from: nil).x))
+    }
+}
+
+private nonisolated struct DelimitedColumnMetrics: Sendable {
+    let title: String
+    let width: CGFloat
+
+    @concurrent
+    static func prepare(
+        source: String, index: DelimitedTableIndex, configuration: DelimitedTablePresentation.Configuration,
+        size: CGFloat, scale: CGFloat
+    ) async throws -> [Self] {
+        let source = source as NSString
+        let count = min(index.columnCount, DelimitedTableIndex.maximumColumns)
+        let titleFont = NSFont.systemFont(ofSize: size, weight: .medium)
+        let cellFont = NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        var columns: [Self] = []
+        columns.reserveCapacity(count)
+        for start in stride(from: 0, to: count, by: 32) {
+            try Task.checkCancellation()
+            autoreleasepool {
+                for column in start..<min(start + 32, count) {
+                    let title = DelimitedTablePresentation.value(
+                        in: source, index: index, record: 0, column: column, limit: DelimitedTableIndex.displayLimit
+                    )
+                    columns.append(Self(title: title, width: fittedWidth(
+                        column, title: title, source: source, index: index, configuration: configuration,
+                        samplesPerColumn: 4096 / count, scale: scale, titleFont: titleFont, cellFont: cellFont
+                    )))
+                }
+            }
+        }
+        return columns
+    }
+
+    static func fittedWidth(
+        _ column: Int, title: String, source: NSString, index: DelimitedTableIndex,
+        configuration: DelimitedTablePresentation.Configuration, samplesPerColumn: Int, scale: CGFloat,
+        titleFont: NSFont, cellFont: NSFont
+    ) -> CGFloat {
+        let padding = 2 * DelimitedCellLayout.horizontalPadding(scale: scale)
+        let marker = CGFloat(DelimitedCellLayout.headerSymbols(configuration, column: column).count)
+            * DelimitedCellLayout.headerMarkerWidth(scale: scale)
+        var width = DelimitedCellLayout.textWidth(String(title.prefix(128)), font: titleFont) + marker
+        let rows = max(0, index.records.count - 1)
+        let samples = min(rows, 48, samplesPerColumn)
+        for sample in 0..<samples {
+            let row = samples == 1 ? 0 : sample * (rows - 1) / (samples - 1)
+            guard let field = index.field(record: 1 + row, column: column) else { continue }
+            width = max(width, DelimitedCellLayout.textWidth(field.value(in: source, limit: 128), font: cellFont))
+        }
+        return max(DelimitedCellLayout.minimumColumnWidth(scale: scale), ceil(width + padding + 1))
     }
 }
 
 fileprivate enum DelimitedCellLayout {
     static func scale(for size: CGFloat) -> CGFloat { size / CGFloat(FontSizeRole.table.defaultSize) }
-    static func horizontalPadding(scale: CGFloat) -> CGFloat { 4 * scale }
+    nonisolated static func horizontalPadding(scale: CGFloat) -> CGFloat { 4 * scale }
     static func verticalPadding(scale: CGFloat) -> CGFloat { 2 * scale }
-    static func minimumColumnWidth(scale: CGFloat) -> CGFloat { 24 * scale }
-    static func headerMarkerWidth(scale: CGFloat) -> CGFloat { 11 * scale }
+    nonisolated static func minimumColumnWidth(scale: CGFloat) -> CGFloat { 24 * scale }
+    nonisolated static func headerMarkerWidth(scale: CGFloat) -> CGFloat { 11 * scale }
 
-    static func headerSymbols(_ configuration: DelimitedTablePresentation.Configuration, column: Int) -> [String] {
+    nonisolated static func headerSymbols(_ configuration: DelimitedTablePresentation.Configuration, column: Int) -> [String] {
         var symbols: [String] = []
         if let direction = configuration.sort.first(where: { $0.column == column }) {
             symbols.append(direction.ascending ? "chevron.up" : "chevron.down")
@@ -1771,9 +1920,9 @@ fileprivate enum DelimitedCellLayout {
         return symbols
     }
 
-    static func lines(_ value: String) -> [Substring] { value.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) }
+    nonisolated static func lines(_ value: String) -> [Substring] { value.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) }
 
-    static func textWidth(_ value: String, font: NSFont) -> CGFloat {
+    nonisolated static func textWidth(_ value: String, font: NSFont) -> CGFloat {
         lines(value).map { (String($0) as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
     }
 
@@ -1812,6 +1961,36 @@ fileprivate enum DelimitedCellLayout {
     }
 }
 
+private final class DelimitedColumn: NSTableColumn {
+    let index: Int
+
+    init(index: Int) {
+        self.index = index
+        super.init(identifier: .init(String(index)))
+        headerCell = DelimitedColumnHeader(textCell: "")
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) { fatalError("DelimitedColumn is programmatic") }
+}
+
+private final class DelimitedSpacerColumn: NSTableColumn {
+    override init(identifier: NSUserInterfaceItemIdentifier) {
+        super.init(identifier: identifier)
+        minWidth = 0
+        resizingMask = []
+        headerCell = DelimitedSpacerHeader(textCell: "")
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) { fatalError("DelimitedSpacerColumn is programmatic") }
+}
+
+private final class DelimitedSpacerHeader: NSTableHeaderCell {
+    override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {}
+    override func isAccessibilityElement() -> Bool { false }
+}
+
 private final class DelimitedColumnHeader: NSTableHeaderCell {
 
     override func draw(withFrame frame: NSRect, in controlView: NSView) {
@@ -1822,7 +2001,7 @@ private final class DelimitedColumnHeader: NSTableHeaderCell {
         let pixel = 1 / (controlView.window?.backingScaleFactor ?? 1)
         palette.grid.setFill()
         NSRect(x: frame.maxX - pixel, y: frame.minY, width: pixel, height: frame.height).fill()
-        let column = table.column(at: NSPoint(x: frame.midX, y: 0))
+        let column = table.documentColumn(at: frame.midX)
         let symbols = DelimitedCellLayout.headerSymbols(table.file?.delimitedTable.configuration ?? .init(), column: column)
         let scale = DelimitedCellLayout.scale(for: table.cellFont.pointSize)
         var textRect = DelimitedCellLayout.textRect(in: frame, scale: scale)
@@ -1973,26 +2152,43 @@ final class DelimitedNativeTable: NSTableView, NSMenuItemValidation {
     )
     private var hoverArea: NSTrackingArea?
     private var hoveredCell: Cell?
-    // AppKit reuses rows, but asks for every column of each realized row.
-    // Materialize only viewport cells and invalidate the columns crossing its edge.
-    fileprivate private(set) var viewportColumns = IndexSet()
+    // AppKit scans every attached column when it creates a row. Keep only
+    // viewport columns attached without changing the logical scroll geometry.
+    struct DocumentColumn: Equatable {
+        var title: String
+        var width: CGFloat
+    }
+
+    fileprivate(set) var documentColumns: [DocumentColumn] = []
+    var documentColumnCount: Int { documentColumns.count }
+    private static let baseMaximumWidth = NSTableColumn(identifier: .init("maximum-width")).maxWidth
+
+    private var minimumColumnWidth: CGFloat { DelimitedCellLayout.minimumColumnWidth(
+        scale: DelimitedCellLayout.scale(for: cellFont.pointSize)
+    ) }
+    private var maximumColumnWidth: CGFloat { Self.baseMaximumWidth * DelimitedCellLayout.scale(for: cellFont.pointSize) }
+
+    fileprivate func clampedWidth(_ width: CGFloat) -> CGFloat {
+        max(minimumColumnWidth, min(maximumColumnWidth, width))
+    }
+    private var columnEdges: [CGFloat] = [0]
+    private var attachedColumns: Range<Int> = 0..<0
+    private let leadingSpace = DelimitedSpacerColumn(identifier: .init("bailey.csv.leading"))
+    private let trailingSpace = DelimitedSpacerColumn(identifier: .init("bailey.csv.trailing"))
     fileprivate private(set) var updatingColumns = false
 
-    // AppKit retiles on every added or resized column; publish the final geometry once.
     fileprivate func updateColumns(_ update: () -> Void) {
         updatingColumns = true
-        defer { updatingColumns = false }
         update()
-        super.tile()
+        columnEdges = [0]
+        columnEdges.reserveCapacity(documentColumnCount + 1)
+        for column in documentColumns { columnEdges.append(columnEdges.last! + column.width) }
+        installViewportColumns(force: true)
+        updatingColumns = false
     }
 
     override func tile() {
         if !updatingColumns { super.tile() }
-    }
-
-    override func reloadData() {
-        viewportColumns = columnIndexes(in: visibleRect)
-        super.reloadData()
     }
 
     override func layout() {
@@ -2000,19 +2196,131 @@ final class DelimitedNativeTable: NSTableView, NSMenuItemValidation {
         super.layout()
     }
 
+    private func edgeIndex(after x: CGFloat) -> Int {
+        var lower = 0, upper = columnEdges.count
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            if columnEdges[middle] <= x { lower = middle + 1 } else { upper = middle }
+        }
+        return lower
+    }
+
+    func documentColumn(at x: CGFloat) -> Int {
+        let index = edgeIndex(after: x) - 1
+        return documentColumns.indices.contains(index) ? index : -1
+    }
+
+    func documentColumnRect(_ column: Int) -> NSRect {
+        guard documentColumns.indices.contains(column) else { return .zero }
+        return NSRect(x: columnEdges[column], y: 0, width: documentColumns[column].width, height: bounds.height)
+    }
+
+    func documentColumns(in rect: NSRect) -> Range<Int> {
+        guard rect.width > 0, documentColumnCount > 0 else { return 0..<0 }
+        let first = min(documentColumnCount, max(0, edgeIndex(after: rect.minX) - 1))
+        let endpoint = max(0, edgeIndex(after: rect.maxX) - 1)
+        let last = endpoint < documentColumnCount && columnEdges[endpoint] < rect.maxX ? endpoint + 1 : endpoint
+        return first..<max(first, last)
+    }
+
+    func documentCellFrame(atColumn column: Int, row: Int) -> NSRect {
+        let x = documentColumnRect(column)
+        let y = rect(ofRow: row)
+        return NSRect(x: x.minX, y: y.minY, width: x.width, height: y.height)
+    }
+
+    func scrollDocumentColumnToVisible(_ column: Int) {
+        guard documentColumns.indices.contains(column), let scroll = enclosingScrollView else { return }
+        let clip = scroll.contentView
+        let viewport = clip.bounds
+        var target = viewport
+        let columnRect = documentColumnRect(column)
+        if columnRect.minX < viewport.minX {
+            target.origin.x = columnRect.minX
+        } else if columnRect.maxX > viewport.maxX {
+            target.origin.x = max(columnRect.minX, columnRect.maxX - viewport.width)
+        } else { return }
+        let x = clip.constrainBoundsRect(target).minX
+        // A column command must not change the visible record.
+        clip.scroll(to: NSPoint(x: x, y: viewport.minY))
+        scroll.reflectScrolledClipView(clip)
+    }
+
+    private func nativeColumnIndex(_ column: Int) -> Int? {
+        guard attachedColumns.contains(column) else { return nil }
+        return column - attachedColumns.lowerBound + (attachedColumns.lowerBound > 0 ? 1 : 0)
+    }
+
+    func nativeColumn(for column: Int) -> NSTableColumn? {
+        guard let index = nativeColumnIndex(column), tableColumns.indices.contains(index) else { return nil }
+        return tableColumns[index]
+    }
+
+    func documentView(atColumn column: Int, row: Int, makeIfNecessary: Bool) -> NSView? {
+        guard let index = nativeColumnIndex(column), (0..<numberOfRows).contains(row) else { return nil }
+        return view(atColumn: index, row: row, makeIfNecessary: makeIfNecessary)
+    }
+
     fileprivate func refreshViewportColumns() {
         guard !updatingColumns else { return }
-        let visible = columnIndexes(in: visibleRect)
-        let changed = viewportColumns.symmetricDifference(visible)
-        guard !changed.isEmpty else { return }
-        viewportColumns = visible
-        var rows = IndexSet()
-        enumerateAvailableRowViews { _, row in
-            if (0..<numberOfRows).contains(row) { rows.insert(row) }
+        updatingColumns = true
+        installViewportColumns(force: false)
+        updatingColumns = false
+    }
+
+    private func installViewportColumns(force: Bool) {
+        let clip = enclosingScrollView?.contentView
+        let viewport = clip?.bounds ?? visibleRect
+        let visible = documentColumns(in: viewport)
+        if !force, attachedColumns.lowerBound <= visible.lowerBound, attachedColumns.upperBound >= visible.upperBound,
+           attachedColumns.count <= visible.count + 2 { return }
+        let range = max(0, visible.lowerBound - 1)..<min(documentColumnCount, visible.upperBound + 1)
+        let current = tableColumns
+        var next: [NSTableColumn] = []
+        func attachSpace(_ spacer: NSTableColumn, width: CGFloat) {
+            guard width > 0 else { return }
+            spacer.maxWidth = max(spacer.maxWidth, width)
+            spacer.width = width
+            next.append(spacer)
         }
-        let columns = changed.intersection(IndexSet(integersIn: 0..<numberOfColumns))
-        guard !rows.isEmpty, !columns.isEmpty else { return }
-        reloadData(forRowIndexes: rows, columnIndexes: columns)
+        attachSpace(leadingSpace, width: columnEdges[range.lowerBound])
+        let reusable = Dictionary(uniqueKeysWithValues: current.compactMap { item -> (Int, DelimitedColumn)? in
+            guard let column = item as? DelimitedColumn else { return nil }
+            return (column.index, column)
+        })
+        for index in range {
+            let column = reusable[index] ?? DelimitedColumn(index: index)
+            let geometry = documentColumns[index]
+            if column.minWidth != minimumColumnWidth || column.maxWidth != maximumColumnWidth {
+                column.minWidth = 0
+                column.maxWidth = maximumColumnWidth
+                column.minWidth = minimumColumnWidth
+            }
+            if column.title != geometry.title { column.title = geometry.title }
+            if column.width != geometry.width { column.width = geometry.width }
+            let sorted = file?.delimitedTable.configuration.sort.first { $0.column == index }
+            column.headerCell.setAccessibilitySortDirection(sorted.map { $0.ascending ? .ascending : .descending } ?? .unknown)
+            next.append(column)
+        }
+        attachSpace(trailingSpace, width: columnEdges.last! - columnEdges[range.upperBound])
+        attachedColumns = range
+        if current != next {
+            let retained = Set(next.map(ObjectIdentifier.init))
+            for column in current where !retained.contains(ObjectIdentifier(column)) { removeTableColumn(column) }
+            for (index, column) in next.enumerated() {
+                if let actual = tableColumns.firstIndex(where: { $0 === column }) {
+                    if actual != index { moveColumn(actual, toColumn: index) }
+                } else {
+                    addTableColumn(column)
+                    if index != numberOfColumns - 1 { moveColumn(numberOfColumns - 1, toColumn: index) }
+                }
+            }
+        }
+        super.tile()
+        if let clip, clip.bounds.origin != viewport.origin {
+            clip.scroll(to: clip.constrainBoundsRect(viewport).origin)
+            enclosingScrollView?.reflectScrolledClipView(clip)
+        }
     }
 
     private(set) var selection = DelimitedTablePresentation.Selection()
@@ -2097,8 +2405,8 @@ final class DelimitedNativeTable: NSTableView, NSMenuItemValidation {
         let previous = hoveredCell
         hoveredCell = cell
         for target in [previous, cell].compactMap({ $0 }) {
-            guard target.row < numberOfRows, target.column < numberOfColumns,
-                  let field = view(atColumn: target.column, row: target.row, makeIfNecessary: false) as? DelimitedCellField
+            guard target.row < numberOfRows, target.column < documentColumnCount,
+                  let field = documentView(atColumn: target.column, row: target.row, makeIfNecessary: false) as? DelimitedCellField
             else { continue }
             style(field, cell: target)
         }
@@ -2124,12 +2432,12 @@ final class DelimitedNativeTable: NSTableView, NSMenuItemValidation {
 
     private func cell(at point: NSPoint) -> Cell? {
         let row = row(at: point)
-        let column = column(at: point)
+        let column = documentColumn(at: point.x)
         return row >= 0 && column >= 0 ? Cell(row: row, column: column) : nil
     }
 
     override func keyDown(with event: NSEvent) {
-        guard acceptsGridActions(), numberOfRows > 0, numberOfColumns > 0,
+        guard acceptsGridActions(), numberOfRows > 0, documentColumnCount > 0,
               let key = event.charactersIgnoringModifiers?.unicodeScalars.first?.value else {
             super.keyDown(with: event)
             return
@@ -2155,14 +2463,14 @@ final class DelimitedNativeTable: NSTableView, NSMenuItemValidation {
         case UInt32(NSRightArrowFunctionKey): column += 1
         default: super.keyDown(with: event); return
         }
-        select(Cell(row: max(0, min(row, numberOfRows - 1)), column: max(0, min(column, numberOfColumns - 1))),
+        select(Cell(row: max(0, min(row, numberOfRows - 1)), column: max(0, min(column, documentColumnCount - 1))),
                extending: event.modifierFlags.contains(.shift), reveal: true)
     }
 
     override func selectAll(_ sender: Any?) {
-        guard acceptsGridActions(), numberOfRows > 0, numberOfColumns > 0 else { return }
+        guard acceptsGridActions(), numberOfRows > 0, documentColumnCount > 0 else { return }
         selectionIsFindMatch = false
-        selection.select(selection.caret ?? Cell(row: 0, column: 0), rows: 0..<numberOfRows, columns: 0..<numberOfColumns)
+        selection.select(selection.caret ?? Cell(row: 0, column: 0), rows: 0..<numberOfRows, columns: 0..<documentColumnCount)
         syncSelection()
     }
 
@@ -2172,32 +2480,32 @@ final class DelimitedNativeTable: NSTableView, NSMenuItemValidation {
     }
 
     func adjacent(to cell: Cell, backwards: Bool) -> Cell? {
-        guard numberOfColumns > 0, numberOfRows > 0 else { return nil }
-        let index = cell.row * numberOfColumns + cell.column + (backwards ? -1 : 1)
-        guard (0..<(numberOfRows * numberOfColumns)).contains(index) else { return nil }
-        return .init(row: index / numberOfColumns, column: index % numberOfColumns)
+        guard documentColumnCount > 0, numberOfRows > 0 else { return nil }
+        let index = cell.row * documentColumnCount + cell.column + (backwards ? -1 : 1)
+        guard (0..<(numberOfRows * documentColumnCount)).contains(index) else { return nil }
+        return .init(row: index / documentColumnCount, column: index % documentColumnCount)
     }
 
     func select(_ cell: Cell, extending: Bool = false, adding: Bool = false, reveal: Bool = false,
                 findMatch: Bool = false) {
-        guard (0..<numberOfRows).contains(cell.row), (0..<numberOfColumns).contains(cell.column) else { return }
+        guard (0..<numberOfRows).contains(cell.row), (0..<documentColumnCount).contains(cell.column) else { return }
         selectionIsFindMatch = findMatch
         selection.select(cell, extending: extending, adding: adding)
-        if reveal { scrollToVisible(frameOfCell(atColumn: cell.column, row: cell.row)) }
+        if reveal { scrollToVisible(documentCellFrame(atColumn: cell.column, row: cell.row)) }
         syncSelection()
     }
 
     func selectRecord(_ row: Int, modifiers: NSEvent.ModifierFlags) {
-        guard (0..<numberOfRows).contains(row), numberOfColumns > 0 else { return }
+        guard (0..<numberOfRows).contains(row), documentColumnCount > 0 else { return }
         selectionIsFindMatch = false
         selection.select(Cell(row: row, column: selection.caret?.column ?? 0),
                          extending: modifiers.contains(.shift), adding: modifiers.contains(.command),
-                         columns: 0..<numberOfColumns)
+                         columns: 0..<documentColumnCount)
         syncSelection()
     }
 
     func selectColumn(_ column: Int, modifiers: NSEvent.ModifierFlags) {
-        guard numberOfRows > 0, (0..<numberOfColumns).contains(column) else { return }
+        guard numberOfRows > 0, (0..<documentColumnCount).contains(column) else { return }
         selectionIsFindMatch = false
         selection.select(Cell(row: selection.caret?.row ?? 0, column: column),
                          extending: modifiers.contains(.shift), adding: modifiers.contains(.command),
@@ -2211,9 +2519,16 @@ final class DelimitedNativeTable: NSTableView, NSMenuItemValidation {
         syncSelection()
     }
 
+    override func accessibilityColumns() -> [Any]? {
+        guard let columns = super.accessibilityColumns(), columns.count == tableColumns.count else { return [] }
+        return zip(tableColumns, columns).compactMap { $0 is DelimitedColumn ? $1 : nil }
+    }
+
     override func accessibilitySelectedColumns() -> [Any]? {
         guard let columns = accessibilityColumns() else { return [] }
-        return wholeColumns.compactMap { columns.indices.contains($0) ? columns[$0] : nil }
+        return attachedColumns.enumerated().compactMap { offset, column in
+            wholeColumns.contains(column) && columns.indices.contains(offset) ? columns[offset] : nil
+        }
     }
 
     var wholeColumns: IndexSet {
@@ -2237,10 +2552,10 @@ final class DelimitedNativeTable: NSTableView, NSMenuItemValidation {
     }
 
     fileprivate func refreshSelection() {
-        let columns = columnIndexes(in: visibleRect)
+        let columns = documentColumns(in: visibleRect)
         enumerateAvailableRowViews { _, row in
             for column in columns {
-                guard let label = view(atColumn: column, row: row, makeIfNecessary: false) as? DelimitedCellField else { continue }
+                guard let label = documentView(atColumn: column, row: row, makeIfNecessary: false) as? DelimitedCellField else { continue }
                 style(label, cell: Cell(row: row, column: column))
             }
         }

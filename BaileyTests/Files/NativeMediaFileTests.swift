@@ -13,8 +13,348 @@ import VideoToolbox
 import XCTest
 @testable import Bailey
 
+private struct MediaDockFixture: View {
+    let project: Project
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(project.dock.root.groups, id: \.id) { group in
+                if let active = group.selected, let id = active.contentTabID,
+                   let tab = project.tabs.first(where: { $0.id == id }), case .file(let file) = tab.content {
+                    FileViewerView(file: file, isFocused: project.dock.activeGroupID == group.id,
+                                   rendersOnlyPreview: active == .filePreview(id))
+                        .id(id)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+        }
+    }
+}
+
 @MainActor
 final class NativeMediaFileTests: XCTestCase {
+    private actor MediaLoadGate {
+        let holdFirst: Bool
+        private(set) var starts = 0
+        private(set) var completions: [Int: Bool] = [:]
+        private var first: CheckedContinuation<Void, Never>?
+        private(set) var held = false
+        private var released = false
+
+        init(holdFirst: Bool = true) { self.holdFirst = holdFirst }
+
+        func open(_ path: String, _ current: NativeMedia?, _ directory: String?) async throws -> NativeMedia {
+            starts += 1
+            let request = starts
+            let loaded = try await NativeMedia.open(path, reusing: current, confinedTo: directory)
+            if holdFirst, request == 1, !released {
+                held = true
+                await withCheckedContinuation { first = $0 }
+            }
+            // Deliberately return real old AVAsset even if its owner canceled.
+            completions[request] = Task.isCancelled
+            return loaded
+        }
+
+        func release() {
+            released = true
+            first?.resume()
+            first = nil
+        }
+    }
+
+    func testHiddenNativeMediaCancelsAcceptedProbeAndReopensLatestFile() async throws {
+        let root = try mediaFixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "Audio.wav")
+        try Self.createWAV(url, payloadBytes: 192_000)
+        let bytes = try Data(contentsOf: url)
+        let gate = MediaLoadGate()
+        defer { Task { await gate.release() } }
+        let project = Project(customDirectory: root.path, layout: .init())
+        let (neighbor, neighborFile) = try mediaNeighbor(project, root: root)
+        let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
+                           openNativeMedia: gate.open)
+        let pane = PaneTab(content: .file(file))
+        project.append(pane)
+        project.selectTab(neighbor.id)
+        let (window, host) = mountMediaDock(project)
+        defer { window.close(); project.closeAll() }
+
+        try await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return self.mountedView(NSTextView.self, in: host)?.string == "The other tab is ready."
+        }
+        let beforeFirstMount = await gate.starts
+        XCTAssertEqual(beforeFirstMount, 0, "An initially dormant media pane must not start validation.")
+        project.selectTab(pane.id)
+        try await waitUntil { await gate.held }
+        XCTAssertNil(file.mediaPlayer)
+        project.selectTab(neighbor.id)
+        try await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return self.mountedView(NSTextView.self, in: host)?.string == "The other tab is ready."
+        }
+        XCTAssertEqual(project.selectedTabID, neighbor.id)
+        await gate.release()
+        try await waitUntil { await gate.completions[1] != nil }
+        let firstWasCanceled = await gate.completions[1]
+        XCTAssertEqual(firstWasCanceled, true, "Actual file pane unmount must cancel the in-flight AVAsset producer.")
+        try await neighborFile.waitForText()
+        XCTAssertNil(file.mediaPlayer, "No hidden native player may publish after unmount.")
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+
+        let replacement = root.appending(path: "new.wav")
+        try Self.createWAV(replacement, payloadBytes: 384_000)
+        let newBytes = try Data(contentsOf: replacement)
+        XCTAssertEqual(rename(replacement.path, url.path), 0)
+        project.selectTab(pane.id)
+        try await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            guard let player = file.mediaPlayer else { return false }
+            return self.mountedView(AVPlayerView.self, in: host)?.player === player
+                && player.currentItem?.status == .readyToPlay
+        }
+        let player = try XCTUnwrap(file.mediaPlayer)
+        let item = try XCTUnwrap(player.currentItem)
+        let duration = try await item.asset.load(.duration).seconds
+        XCTAssertEqual(duration, 4, accuracy: 0.001, "The visible player must come from the replacement file.")
+        let sought = await player.seek(to: CMTime(seconds: 0.75, preferredTimescale: 600),
+                                       toleranceBefore: .zero, toleranceAfter: .zero)
+        XCTAssertTrue(sought)
+        XCTAssertEqual(player.currentTime().seconds, 0.75, accuracy: 0.02)
+        project.selectTab(neighbor.id)
+        try await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return self.mountedView(AVPlayerView.self, in: host) == nil
+        }
+        let acceptedStarts = await gate.starts
+        file.handleMediaEnvironmentEvent(.sleep)
+        file.handleMediaEnvironmentEvent(.wake)
+        file.handleMediaEnvironmentEvent(.outputChanged)
+        // Give the old path enough time to start a second real validation.
+        try await Task.sleep(for: .milliseconds(120))
+        let afterHiddenEvents = await gate.starts
+        XCTAssertEqual(afterHiddenEvents, acceptedStarts, "Hidden wake/output events must not reread the file.")
+        XCTAssertTrue(file.mediaPlayer === player)
+        XCTAssertTrue(player.currentItem === item)
+        XCTAssertEqual(player.currentTime().seconds, 0.75, accuracy: 0.02)
+
+        project.selectTab(pane.id)
+        try await waitUntil {
+            guard await gate.completions[acceptedStarts + 1] != nil else { return false }
+            host.layoutSubtreeIfNeeded()
+            return self.mountedView(AVPlayerView.self, in: host)?.player === player
+        }
+        XCTAssertTrue(file.mediaPlayer === player)
+        XCTAssertTrue(player.currentItem === item)
+        XCTAssertEqual(player.currentTime().seconds, 0.75, accuracy: 0.02)
+        XCTAssertEqual(player.rate, 0, "Remount must not unexpectedly resume playback.")
+        XCTAssertEqual(try Data(contentsOf: url), newBytes)
+    }
+
+    func testVisibleMediaProbeContinuesInAnotherDockGroupWithoutFocus() async throws {
+        let root = try mediaFixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "Audio.wav")
+        try Self.createWAV(url, payloadBytes: 192_000)
+        let gate = MediaLoadGate()
+        defer { Task { await gate.release() } }
+        let project = Project(customDirectory: root.path, layout: .init())
+        let (neighbor, _) = try mediaNeighbor(project, root: root)
+        let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
+                           openNativeMedia: gate.open)
+        let pane = PaneTab(content: .file(file))
+        project.append(pane)
+        let group = try XCTUnwrap(project.dock.group(containing: .tab(neighbor.id)))
+        XCTAssertTrue(project.movePanels(.tab(pane.id), into: group.id, edge: .right))
+        let (window, host) = mountMediaDock(project)
+        defer { window.close(); project.closeAll() }
+        try await waitUntil { await gate.held }
+
+        project.dock.activate(group.id)
+        XCTAssertEqual(project.dock.activeGroupID, group.id)
+        XCTAssertTrue(project.dock.root.groups.contains { $0.selected == .tab(pane.id) })
+        await gate.release()
+        try await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            guard let player = file.mediaPlayer else { return false }
+            return self.mountedView(AVPlayerView.self, in: host)?.player === player
+        }
+        let firstWasCanceled = await gate.completions[1]
+        XCTAssertEqual(firstWasCanceled, false, "Focus loss in an independently visible group is not unmount.")
+        XCTAssertEqual(self.mountedView(NSTextView.self, in: host)?.string, "The other tab is ready.")
+    }
+
+    func testMetadataReadCannotInstantiateAnOffscreenPlayer() async throws {
+        let root = try mediaFixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "Audio.wav")
+        try Self.createWAV(url, payloadBytes: 192_000)
+        let gate = MediaLoadGate(holdFirst: false)
+        let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
+                           openNativeMedia: gate.open)
+        defer { file.retireContent() }
+        do {
+            try await file.waitForText()
+            XCTFail("Audio is not an editable text document.")
+        } catch {
+            let starts = await gate.starts
+            XCTAssertEqual(starts, 0)
+            XCTAssertNil(file.mediaPlayer)
+        }
+    }
+
+    func testTextMediaTextRetargetRetiresOldGeometryAndSavesTheNewText() async throws {
+        let root = try mediaFixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let oldText = root.appending(path: "before.txt")
+        let audio = root.appending(path: "changed.wav")
+        let staging = root.appending(path: "candidate.wav")
+        let newText = root.appending(path: "after.txt")
+        let oldBytes = Data(String(repeating: "x", count: SourceContentStorage.paragraphLimit + 16).utf8)
+        let newBytes = Data("New source after media.\n".utf8)
+        try oldBytes.write(to: oldText)
+        try Self.createWAV(staging, payloadBytes: 192_000)
+
+        let project = Project(customDirectory: root.path, layout: .init())
+        let (neighbor, _) = try mediaNeighbor(project, root: root)
+        let gate = MediaLoadGate(holdFirst: false)
+        let file = FileTab(path: oldText.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
+                           openNativeMedia: gate.open)
+        let pane = PaneTab(content: .file(file))
+        project.append(pane)
+        project.selectTab(neighbor.id)
+        try await file.waitForText()
+        let oldOwner = file.nativeContentStorage
+        XCTAssertFalse(oldOwner.paragraphs.isEmpty)
+        XCTAssertEqual(file.nativeTextStorage.length, oldBytes.count)
+        let (window, host) = mountMediaDock(project)
+        defer { window.close(); project.closeAll() }
+
+        try FileManager.default.moveItem(at: oldText, to: audio)
+        XCTAssertEqual(rename(staging.path, audio.path), 0)
+        project.updateFilePaths(from: oldText.path, to: audio.path, workspace: nil)
+        XCTAssertEqual(file.path, audio.path)
+        do {
+            try await file.waitForText()
+            XCTFail("Retargeting to audio must not acknowledge the obsolete text under the media path.")
+        } catch {}
+        let offscreenStarts = await gate.starts
+        XCTAssertEqual(offscreenStarts, 0)
+        XCTAssertNil(file.mediaPlayer)
+
+        project.selectTab(pane.id)
+        try await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            guard let player = file.mediaPlayer else { return false }
+            return self.mountedView(AVPlayerView.self, in: host)?.player === player
+        }
+        let player = try XCTUnwrap(file.mediaPlayer)
+        XCTAssertTrue(oldOwner.paragraphs.isEmpty, "Accepting media must clear the old text paragraph projection.")
+        XCTAssertNil(oldOwner.takeInitialIndex(), "The old line index must not stay attached to media.")
+        XCTAssertEqual(file.nativeTextStorage.length, 0)
+        XCTAssertFalse(file.isDirty)
+
+        try FileManager.default.moveItem(at: audio, to: newText)
+        try newBytes.write(to: newText, options: .atomic)
+        project.updateFilePaths(from: audio.path, to: newText.path, workspace: nil)
+        XCTAssertNil(player.currentItem)
+        try await file.waitForText()
+        try await waitUntil {
+            host.layoutSubtreeIfNeeded()
+            return self.mountedView(NSTextView.self, in: host)?.string == String(decoding: newBytes, as: UTF8.self)
+        }
+        XCTAssertNil(file.mediaPlayer)
+        file.appendText("Saved by the new editor.\n")
+        await file.save()
+        XCTAssertFalse(file.isDirty)
+        XCTAssertNil(file.saveError)
+        XCTAssertEqual(try Data(contentsOf: newText), newBytes + Data("Saved by the new editor.\n".utf8))
+    }
+
+    func testCollapsedCompanionBecomesThePrimaryMediaConsumerInTheSameGroup() async throws {
+        let root = try mediaFixtureDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appending(path: "Preview.md")
+        let media = root.appending(path: "New audio.wav")
+        let staging = root.appending(path: "candidate.wav")
+        try Data("# Same group companion".utf8).write(to: source)
+        try Self.createWAV(staging, payloadBytes: 192_000)
+        let project = Project(customDirectory: root.path, layout: .init())
+        let gate = MediaLoadGate(holdFirst: false)
+        let file = FileTab(path: source.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
+                           openNativeMedia: gate.open)
+        let pane = PaneTab(content: .file(file))
+        project.append(pane)
+        try await file.waitForText()
+        let primary = try XCTUnwrap(project.dock.group(containing: .tab(pane.id)))
+        project.setFilePreviewMode(.sideBySide, for: pane)
+        XCTAssertTrue(project.movePanels(.filePreview(pane.id), into: primary.id))
+        XCTAssertEqual(project.dock.root.group(id: primary.id)?.selected, .filePreview(pane.id))
+        let (window, host) = mountMediaDock(project)
+        defer { window.close(); project.closeAll() }
+        do {
+            try await waitUntil {
+                host.layoutSubtreeIfNeeded()
+                return file.currentMarkdownSnapshot != nil
+            }
+        } catch {
+            return XCTFail("The existing Markdown companion never mounted: \(error)")
+        }
+
+        try FileManager.default.moveItem(at: source, to: media)
+        XCTAssertEqual(rename(staging.path, media.path), 0)
+        project.updateFilePaths(from: source.path, to: media.path, workspace: nil)
+        XCTAssertEqual(project.dock.root.group(id: primary.id)?.selected, .tab(pane.id))
+        XCTAssertNil(project.dock.group(containing: .filePreview(pane.id)))
+        do {
+            try await waitUntil {
+                host.layoutSubtreeIfNeeded()
+                guard let player = file.mediaPlayer else { return false }
+                return self.mountedView(AVPlayerView.self, in: host)?.player === player
+                    && player.currentItem?.status == .readyToPlay
+            }
+        } catch {
+            let opens = await gate.starts
+            return XCTFail("The same group's selected primary media did not mount after \(opens) opens: \(error)")
+        }
+        let opens = await gate.starts
+        XCTAssertEqual(opens, 1, "Only the actual primary role may start one media open.")
+        XCTAssertEqual((file.mediaPlayer?.currentItem?.asset as? AVURLAsset)?.url.path, try Self.canonicalPath(media))
+    }
+
+    private func mediaFixtureDirectory() throws -> URL {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        return root
+    }
+
+    private func mediaNeighbor(_ project: Project, root: URL) throws -> (PaneTab, FileTab) {
+        let path = root.appending(path: "Other.txt")
+        try Data("The other tab is ready.".utf8).write(to: path)
+        project.openLocalFile(path.path)
+        let pane = try XCTUnwrap(project.selectedTab)
+        guard case .file(let file) = pane.content else { throw WorkspaceError.notFound }
+        return (pane, file)
+    }
+
+    private func mountMediaDock(_ project: Project) -> (NSWindow, NSHostingView<MediaDockFixture>) {
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1000, height: 420),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: MediaDockFixture(project: project))
+        host.sizingOptions = []
+        window.contentView = host
+        window.orderBack(nil)
+        return (window, host)
+    }
+
+    private func mountedView<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
+        guard !view.isHiddenOrHasHiddenAncestor else { return nil }
+        return (view as? T) ?? view.subviews.lazy.compactMap { self.mountedView(type, in: $0) }.first
+    }
+
     @MainActor private final class CaptionProbe: NSObject, AVPlayerItemLegibleOutputPushDelegate {
         private(set) var received: [(String, CMTime)] = []
 
@@ -1726,7 +2066,7 @@ final class NativeMediaFileTests: XCTestCase {
             try video.write(to: original)
             project.openLocalFile(original.path)
             guard case .file(let initial)? = project.focusedContent else { return XCTFail("Missing initial file tab") }
-            initial.loadIfNeeded()
+            initial.attachFilePresentation(initial.id)
             await Task.yield()
             if case .loading = initial.content { loadingRenames += 1 }
             let obsoletePlayer = initial.mediaPlayer
@@ -1744,7 +2084,7 @@ final class NativeMediaFileTests: XCTestCase {
 
             project.openLocalFile(original.path)
             guard case .file(let pending)? = project.focusedContent else { return XCTFail("Missing replaced file tab") }
-            pending.loadIfNeeded()
+            pending.attachFilePresentation(pending.id)
             await Task.yield()
             if case .loading = pending.content { loadingCloses += 1 }
             let pendingPlayer = pending.mediaPlayer
@@ -1969,16 +2309,16 @@ final class NativeMediaFileTests: XCTestCase {
     }
 
     private func load(_ tab: FileTab) async throws {
-        tab.loadIfNeeded()
+        tab.attachFilePresentation(tab.id)
         try await waitUntil {
             if case .loading = tab.content { return false }
             return true
         }
     }
 
-    private func waitUntil(_ ready: () -> Bool) async throws {
+    private func waitUntil(_ ready: () async -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(8))
-        while !ready() {
+        while !(await ready()) {
             guard ContinuousClock.now < deadline else { throw WorkspaceError.timedOut }
             try await Task.sleep(for: .milliseconds(10))
         }

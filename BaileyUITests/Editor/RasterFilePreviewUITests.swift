@@ -10,6 +10,8 @@ final class RasterFilePreviewUITests: XCTestCase {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = fixture.root.appending(path: "Regional detail.jpeg")
+        let neighborText = "Keep the neighbor editor open.\n"
+        let neighbor = try fixture.file("Neighbor.txt", text: neighborText)
         let width = 5600
         let height = 500
         let canvas = try XCTUnwrap(CGContext(
@@ -93,7 +95,23 @@ final class RasterFilePreviewUITests: XCTestCase {
         viewer.scroll(byDeltaX: 2200, deltaY: 0)
         expectPixels(blue: false)
         XCTAssertEqual(viewer.value as? String, "100%")
+
+        let neighborRow = WorkspaceUITestSupport.fileRow(neighbor, in: window)
+        XCTAssertTrue(neighborRow.waitForExistence(timeout: 10))
+        neighborRow.doubleClick()
+        let editor = window.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertEqual(editor.value as? String, neighborText)
+        tab.click()
+        XCTAssertTrue(viewer.waitForExistence(timeout: 10))
+        XCTAssertEqual(viewer.value as? String, "100%")
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(tab.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(viewer.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertEqual(editor.value as? String, neighborText)
         XCTAssertEqual(try Data(contentsOf: file), before)
+        XCTAssertEqual(try Data(contentsOf: neighbor), Data(neighborText.utf8))
     }
 
     func testGIFStopsAdvancingWhileAnotherBaileyWindowIsKey() throws {

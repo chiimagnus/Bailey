@@ -34,7 +34,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         let grid = try await self.grid(in: host, showing: "v0")
         let table = grid.table
         let header = try XCTUnwrap(table.headerView)
-        let ids = table.tableColumns.map(\.identifier.rawValue)
+        let ids = table.documentColumns.map(\.title)
         XCTAssertEqual(ids.count, 20)
         func event(_ type: NSEvent.EventType, at point: CGPoint, modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
             try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: modifiers,
@@ -47,7 +47,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         }
         func assertStill() {
             XCTAssertFalse(table.allowsColumnReordering)
-            XCTAssertEqual(table.tableColumns.map(\.identifier.rawValue), ids)
+            XCTAssertEqual(table.documentColumns.map(\.title), ids)
             XCTAssertNil(file.delimitedEditTask)
             XCTAssertEqual(file.text, original)
         }
@@ -105,7 +105,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         grid.scrollView.reflectScrolledClipView(grid.scrollView.contentView)
         host.layoutSubtreeIfNeeded()
         try gesture(from: point(0), to: point(3, fraction: 0.85), cancel: false)
-        XCTAssertEqual(table.tableColumns.map(\.identifier.rawValue), ids)
+        XCTAssertEqual(table.documentColumns.map(\.title), ids)
         let task = try XCTUnwrap(file.delimitedEditTask)
         let accepted = await task.value
         XCTAssertTrue(accepted)
@@ -145,9 +145,29 @@ final class DelimitedGridInteractionTests: XCTestCase {
         window.contentView = host
         window.orderBack(nil)
         defer { window.contentView = nil }
+        let started = ContinuousClock.now
+        var lastTurn = started
+        var longestTurn: Duration = .zero
+        let heartbeat = Timer(timeInterval: 0.01, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                let now = ContinuousClock.now
+                longestTurn = max(longestTurn, lastTurn.duration(to: now))
+                lastTurn = now
+            }
+        }
+        RunLoop.main.add(heartbeat, forMode: .common)
+        defer { heartbeat.invalidate() }
         let grid = try await self.grid(in: host, showing: "1000:10000", timeout: .seconds(30))
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        heartbeat.invalidate()
+        longestTurn = max(longestTurn, lastTurn.duration(to: .now))
+        print("CSV_COLD_VISIBLE|elapsed=\(started.duration(to: .now))|longestTurn=\(longestTurn)")
+        XCTAssertLessThan(longestTurn, .milliseconds(250),
+                          "A complete first viewport must not introduce a new, uninterruptible main-thread layout")
         let table = grid.table
-        XCTAssertEqual(table.numberOfColumns, columns)
+        XCTAssertEqual(table.documentColumnCount, columns)
+        XCTAssertLessThan(table.numberOfColumns, 64, "AppKit must receive only viewport columns and spacing")
         XCTAssertEqual(table.numberOfRows, rows)
         XCTAssertGreaterThan(table.visibleRect.height, 180)
         XCTAssertTrue(file.canEditDelimited(try XCTUnwrap(file.delimitedTable.parsed)))
@@ -167,7 +187,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
             let done = MainActor.assumeIsolated {
                 ticks += 1
                 XCTAssertNil(file.delimitedEditTask)
-                XCTAssertEqual(table.tableColumns.first?.identifier.rawValue, "0")
+                XCTAssertEqual(table.documentColumns.first?.title, "C0")
                 if let mouse = try? event(ticks == 1 ? .leftMouseDragged : .leftMouseUp, at: target) {
                     NSApp.postEvent(mouse, atStart: false)
                 }
@@ -179,17 +199,36 @@ final class DelimitedGridInteractionTests: XCTestCase {
         header.mouseDown(with: try event(.leftMouseDown, at: start))
         timer.invalidate()
         XCTAssertEqual(ticks, 2)
+        XCTAssertTrue(window.firstResponder === table)
         let edit = try XCTUnwrap(file.delimitedEditTask)
         let accepted = await edit.value
         XCTAssertTrue(accepted)
         XCTAssertTrue(file.text == expected)
         await file.save()
         XCTAssertTrue(try Data(contentsOf: url) == Data(expected.utf8))
-        file.documentUndoManager.undo()
+
+        func performDocumentAction(_ action: String) throws {
+            let actual = try XCTUnwrap(window.firstResponder)
+            let responder = try XCTUnwrap(actual as? DelimitedNativeTable,
+                "\(action) would go to \(type(of: actual)), not the visible table")
+            XCTAssertTrue(responder === table)
+            let selector = NSSelectorFromString(action)
+            XCTAssertTrue(table.validateMenuItem(NSMenuItem(title: action, action: selector, keyEquivalent: "")))
+            XCTAssertTrue(responder.tryToPerform(selector, with: nil))
+        }
+
+        let movedGrid = try await self.grid(in: host, showing: "1000:10001")
+        XCTAssertTrue(movedGrid === grid)
+        XCTAssertTrue(file.documentUndoManager.canUndo)
+        try performDocumentAction("undo:")
         XCTAssertTrue(file.text == original)
         await file.save()
         XCTAssertTrue(try Data(contentsOf: url) == Data(original.utf8))
-        file.documentUndoManager.redo()
+
+        let restoredGrid = try await self.grid(in: host, showing: "1000:10000")
+        XCTAssertTrue(restoredGrid === grid)
+        XCTAssertTrue(file.documentUndoManager.canRedo)
+        try performDocumentAction("redo:")
         XCTAssertTrue(file.text == expected)
         await file.save()
         XCTAssertTrue(try Data(contentsOf: url) == Data(expected.utf8))
@@ -224,28 +263,81 @@ final class DelimitedGridInteractionTests: XCTestCase {
         let snapshot = try XCTUnwrap(file.delimitedTable.parsed)
         XCTAssertTrue(file.canEditDelimited(snapshot))
         XCTAssertEqual(table.numberOfRows, rows)
-        XCTAssertEqual(table.numberOfColumns, columns)
+        XCTAssertEqual(table.documentColumnCount, columns)
         func assertSparse() {
             var cells = 0, realizedRows = 0
             table.enumerateAvailableRowViews { row, _ in
                 realizedRows += 1
                 cells += row.subviews.filter { $0 is NSTextField }.count
             }
-            XCTAssertLessThanOrEqual(cells, realizedRows * (table.columnIndexes(in: table.visibleRect).count + 2))
+            XCTAssertLessThanOrEqual(cells, realizedRows * (table.documentColumns(in: table.visibleRect).count + 2))
         }
         let target = DelimitedTablePresentation.Cell(row: rows - 1, column: columns - 1)
-        table.select(target, reveal: true)
+        let beforeEnd = DelimitedTablePresentation.Cell(row: target.row, column: target.column - 1)
+        XCTAssertNil(table.documentView(atColumn: target.column, row: target.row, makeIfNecessary: false))
+        table.select(beforeEnd, reveal: true)
+        let right = String(UnicodeScalar(NSRightArrowFunctionKey)!)
+        let key = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: right,
+            charactersIgnoringModifiers: right, isARepeat: false, keyCode: 124))
+        table.keyDown(with: key)
+        XCTAssertEqual(table.selection.caret, target)
+        table.select(.init(row: target.row, column: 0), reveal: true)
+        XCTAssertNil(table.nativeColumn(for: target.column))
+        file.delimitedTable.presentFind()
+        file.delimitedTable.query = "last"
+        let finding = ContinuousClock.now.advanced(by: .seconds(10))
+        repeat {
+            host.layoutSubtreeIfNeeded()
+            if table.selection.caret == target { break }
+            try await Task.sleep(for: .milliseconds(10))
+        } while ContinuousClock.now < finding
+        XCTAssertEqual(table.selection.caret, target, "Find must reveal a field whose native column was not mounted")
+        file.delimitedTable.dismissFind()
         host.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
-        XCTAssertEqual((table.view(atColumn: target.column, row: target.row, makeIfNecessary: false) as? NSTextField)?.stringValue, "last")
+        XCTAssertEqual((table.documentView(atColumn: target.column, row: target.row, makeIfNecessary: false) as? NSTextField)?.stringValue, "last")
         assertSparse()
+        try XCTUnwrap(table.nativeColumn(for: target.column)).width = 137
+        let manualWidth = try XCTUnwrap(file.delimitedTable.columnWidths[target.column])
         table.onEdit(target)
         let editor = try XCTUnwrap(grid.activeEditor)
         XCTAssertEqual(editor.string, "last")
-        editor.insertText("中文,末列", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        editor.setMarkedText("zhong", selectedRange: NSRange(location: 5, length: 0),
+                             replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        let clip = grid.scrollView.contentView
+        let verticalOrigin = clip.bounds.minY
+        clip.scroll(to: NSPoint(x: 0, y: verticalOrigin))
+        grid.scrollView.reflectScrolledClipView(clip)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertFalse(table.nativeColumn(for: target.column) != nil)
+        XCTAssertTrue(editor.hasMarkedText())
+        XCTAssertTrue(grid.activeEditor === editor)
+        XCTAssertTrue(window.firstResponder === editor)
+        table.scrollDocumentColumnToVisible(target.column)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(clip.bounds.minY, verticalOrigin, accuracy: 1,
+                       "Moving only between columns must not move the current record out of view")
+        XCTAssertTrue(table.documentCellFrame(atColumn: target.column, row: target.row).intersects(table.visibleRect))
+        XCTAssertNotNil(table.nativeColumn(for: target.column))
+        editor.insertText("中文,末列", replacementRange: NSRange(location: NSNotFound, length: 0))
+        let settings = AppSettings.shared
+        let oldSize = settings.tableFontSize
+        defer { settings.setFontSize(oldSize, for: .table) }
+        let newSize = oldSize == 14 ? 16.0 : 14.0
         let resizing = ContinuousClock.now
-        grid.applyFontSize(14)
+        settings.setFontSize(newSize, for: .table)
+        let deadline = resizing.advanced(by: .seconds(5))
+        while (table.documentView(atColumn: target.column, row: target.row, makeIfNecessary: false) as? NSTextField)?
+            .font?.pointSize != CGFloat(newSize), ContinuousClock.now < deadline {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(10))
+        }
         print("CSV_WIDE_FILE_FONT \(resizing.duration(to: .now))")
+        XCTAssertEqual((table.documentView(atColumn: target.column, row: target.row, makeIfNecessary: false) as? NSTextField)?
+                       .font?.pointSize, CGFloat(newSize))
+        XCTAssertEqual(table.documentColumns[target.column].width,
+                       manualWidth * CGFloat(newSize / FontSizeRole.table.defaultSize), accuracy: 1)
         window.setContentSize(NSSize(width: 900, height: 600))
         host.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
@@ -293,7 +385,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         window.orderBack(nil)
         let grid = try await self.grid(in: host, showing: "Alpha")
         let table = grid.table
-        let first = try XCTUnwrap(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSTextField)
+        let first = try XCTUnwrap(table.documentView(atColumn: 0, row: 0, makeIfNecessary: true) as? NSTextField)
         XCTAssertEqual(first.font?.pointSize, 11)
         XCTAssertTrue((17...21).contains(table.rowHeight), "Default rows must be compact but not clip the font")
         func assertFits(_ field: NSTextField, size: CGFloat) throws {
@@ -307,13 +399,13 @@ final class DelimitedGridInteractionTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(rect.height + 1, intrinsicText.height, field.stringValue)
         }
         for row in 0..<table.numberOfRows {
-            for column in 0..<table.numberOfColumns {
-                let field = try XCTUnwrap(table.view(atColumn: column, row: row, makeIfNecessary: true) as? NSTextField)
+            for column in 0..<table.documentColumnCount {
+                let field = try XCTUnwrap(table.documentView(atColumn: column, row: row, makeIfNecessary: true) as? NSTextField)
                 try assertFits(field, size: 11)
             }
         }
         XCTAssertEqual(table.rowHeight, expectedCompactCSVRowHeight(11))
-        let width = table.tableColumns[0].width
+        let width = table.documentColumns[0].width
         let contentWidth = ("Alpha" as NSString).size(withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)]).width
         XCTAssertEqual(width, ceil(contentWidth + 9))
         table.select(.init(row: 0, column: 0))
@@ -326,16 +418,16 @@ final class DelimitedGridInteractionTests: XCTestCase {
             let deadline = ContinuousClock.now.advanced(by: .seconds(3))
             while ContinuousClock.now < deadline {
                 host.layoutSubtreeIfNeeded()
-                if let field = table.view(atColumn: 0, row: 0, makeIfNecessary: false) as? NSTextField,
+                if let field = table.documentView(atColumn: 0, row: 0, makeIfNecessary: false) as? NSTextField,
                    field.font?.pointSize == CGFloat(size) { break }
                 try await Task.sleep(for: .milliseconds(10))
             }
-            let field = try XCTUnwrap(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSTextField)
+            let field = try XCTUnwrap(table.documentView(atColumn: 0, row: 0, makeIfNecessary: true) as? NSTextField)
             XCTAssertEqual(field.font?.pointSize, CGFloat(size))
             let scale = CGFloat(size / 11)
             XCTAssertEqual(table.rowHeight, expectedCompactCSVRowHeight(CGFloat(size)))
             let expectedWidth = ("Alpha" as NSString).size(withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: CGFloat(size), weight: .regular)]).width
-            XCTAssertEqual(table.tableColumns[0].width, ceil(expectedWidth + 8 * scale + 1))
+            XCTAssertEqual(table.documentColumns[0].width, ceil(expectedWidth + 8 * scale + 1))
             try assertFits(field, size: CGFloat(size))
             XCTAssertTrue(file.delimitedTable.grid === grid)
             XCTAssertTrue(grid.table === table)
@@ -355,7 +447,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         XCTAssertTrue(overlay.superview === grid)
         XCTAssertEqual(editor.textContainer?.lineFragmentPadding, 0)
         XCTAssertEqual(editor.textContainerInset, NSSize(width: 4, height: 2))
-        let cellRect = grid.convert(table.frameOfCell(atColumn: 1, row: 0), from: table)
+        let cellRect = grid.convert(table.documentCellFrame(atColumn: 1, row: 0), from: table)
         XCTAssertEqual(overlay.frame.minX, cellRect.minX, accuracy: 1)
         XCTAssertEqual(overlay.frame.maxY, cellRect.maxY, accuracy: 1)
         editor.setMarkedText("zhong", selectedRange: NSRange(location: 5, length: 0),
@@ -394,9 +486,9 @@ final class DelimitedGridInteractionTests: XCTestCase {
         XCTAssertEqual(table.rect(ofRow: 0).height, table.rowHeight)
         XCTAssertGreaterThan(table.rect(ofRow: 1).height, table.rowHeight)
         XCTAssertEqual(table.rect(ofRow: 2).height, table.rowHeight)
-        let multiline = try XCTUnwrap(table.view(atColumn: 1, row: 1, makeIfNecessary: true) as? NSTextField)
+        let multiline = try XCTUnwrap(table.documentView(atColumn: 1, row: 1, makeIfNecessary: true) as? NSTextField)
         XCTAssertEqual(multiline.stringValue, "包含\r\n换行")
-        let widths = table.tableColumns.map(\.width)
+        let widths = table.documentColumns.map(\.width)
         table.onEdit(.init(row: 0, column: 0))
         let editor = try XCTUnwrap(grid.activeEditor)
         let overlay = try XCTUnwrap(editor.enclosingScrollView)
@@ -407,7 +499,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         XCTAssertEqual(overlay.frame.minX, initial.minX, accuracy: 1)
         XCTAssertEqual(overlay.frame.maxY, initial.maxY, accuracy: 1)
         XCTAssertTrue(grid.bounds.contains(overlay.frame))
-        XCTAssertEqual(table.tableColumns.map(\.width), widths)
+        XCTAssertEqual(table.documentColumns.map(\.width), widths)
         editor.doCommand(by: #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)))
         editor.insertText("第二行", replacementRange: NSRange(location: NSNotFound, length: 0))
         XCTAssertGreaterThan(overlay.frame.height, initial.height)
@@ -507,6 +599,86 @@ final class DelimitedGridInteractionTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), Data("Name,Value\r\nItem,中文\n".utf8))
     }
 
+    func testOpeningWideTableLetsQueuedTabSwitchAndCloseRetireTheNativeInstall() async throws {
+        let fixtures: [(columns: Int, suffix: String, delimiter: String, separator: DelimitedTableIndex.Separator)] =
+            [(512, "csv", ",", .comma), (512, "tsv", "\t", .tab), (4096, "csv", ",", .comma)]
+        for (columns, suffix, delimiter, separator) in fixtures {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let url = directory.appendingPathComponent("wide.\(suffix)")
+            let neighborURL = directory.appendingPathComponent("neighbor.txt")
+            let rows = 200
+            let original = (0..<columns).map { "Column \($0)" }.joined(separator: delimiter) + "\r\n"
+                + (0..<rows).map { row in
+                    (0..<columns).map { "\(1000 + row):\(10000 + $0)" }.joined(separator: delimiter) + "\r\n"
+                }.joined()
+            let bytes = Data(original.utf8)
+            try bytes.write(to: url)
+            try Data("Keep working here.".utf8).write(to: neighborURL)
+            let project = Project(customDirectory: directory.path, layout: .init())
+            project.openLocalFile(neighborURL.path)
+            let neighbor = try XCTUnwrap(project.selectedTab)
+            project.openLocalFile(url.path)
+            let wide = try XCTUnwrap(project.selectedTab)
+            guard case .file(let file) = wide.content else { return XCTFail("Expected CSV file") }
+            defer { project.terminateAll() }
+            try await file.waitForText()
+            let snapshot = try await file.delimitedSnapshot()
+            let current = try XCTUnwrap(snapshot)
+            let display = try await DelimitedTablePresentation.evaluate(
+                source: current.source, index: current.index, configuration: .init()
+            )
+            XCTAssertEqual(display.rows.count, rows)
+            XCTAssertEqual(current.index.columnCount, columns)
+            XCTAssertEqual(current.index.separator, separator)
+            file.delimitedTable.accept(current)
+
+            let window = NSWindow(contentRect: NSRect(x: -800, y: -800, width: 800, height: 500),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            let grid = DelimitedGrid()
+            grid.file = file
+            window.contentView = grid
+            window.orderBack(nil)
+            defer {
+                grid.detach()
+                window.contentView = nil
+                window.close()
+            }
+
+            // Queue real Dock model actions in the next event turn before the
+            // native mount, with parsing and disk access off the clock.
+            let started = ContinuousClock.now
+            let preparation = try XCTUnwrap(grid.install(current, presentation: display))
+            let (delay, finished, columnsAtClose) = await withCheckedContinuation { continuation in
+                DispatchQueue.main.async {
+                    let delay = started.duration(to: .now)
+                    let finished = grid.acceptsProjection(display.id)
+                    let columnsAtClose = grid.table.numberOfColumns
+                    project.selectTab(neighbor.id)
+                    XCTAssertEqual(project.selectedTabID, neighbor.id)
+                    project.close(wide)
+                    XCTAssertEqual(project.tabs.map(\.id), [neighbor.id])
+                    continuation.resume(returning: (delay, finished, columnsAtClose))
+                }
+            }
+            print("CSV_COLD_MOUNT_EVENT|format=\(suffix)|columns=\(columns)|delay=\(delay)|published=\(finished)|nativeColumns=\(columnsAtClose)")
+            XCTAssertFalse(finished, "Selection and close must not wait for column preparation")
+            XCTAssertTrue(preparation.isCancelled)
+            await preparation.value
+            XCTAssertNil(file.delimitedTable.parsed)
+            XCTAssertEqual(grid.table.numberOfRows, 0)
+            XCTAssertFalse(grid.acceptsProjection(display.id))
+            // Keep the retired grid mounted to catch an enqueued callback
+            // installing old rows instead of actually stopping work.
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(grid.table.numberOfRows, 0)
+            XCTAssertEqual(grid.table.numberOfColumns, columnsAtClose)
+            XCTAssertEqual(try Data(contentsOf: url), bytes)
+        }
+    }
+
     func testClosingFileRetiresRetainedNativeGridBeforeSwiftUIUnmount() async throws {
         let original = "Name,Value\n" + String(repeating: "Item,42\n", count: 100_000)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".csv")
@@ -537,6 +709,8 @@ final class DelimitedGridInteractionTests: XCTestCase {
         XCTAssertNil(file.delimitedTable.parsed)
         XCTAssertEqual(file.nativeTextStorage.length, 0)
         XCTAssertEqual(grid.table.numberOfRows, 0, "A retained native view must release the retired projection synchronously")
+        XCTAssertEqual(grid.table.documentColumnCount, 0)
+        XCTAssertEqual(grid.table.numberOfColumns, 0)
         XCTAssertTrue(grid.table.selection.blocks.isEmpty)
         XCTAssertNil(grid.table.selection.caret)
         XCTAssertEqual(try Data(contentsOf: url), bytes)
@@ -653,8 +827,21 @@ final class DelimitedGridInteractionTests: XCTestCase {
         XCTAssertEqual(grid.table.selection.rows, IndexSet([0, 1, 2, 4]))
         XCTAssertTrue(oldAnchor.accessibilityPerformPress())
 
-        let column = grid.table.tableColumns[0]
-        grid.tableView(grid.table, didClick: column)
+        let column = try XCTUnwrap(grid.table.nativeColumn(for: 0))
+        let nativeIndex = try XCTUnwrap(grid.table.tableColumns.firstIndex { $0 === column })
+        let columnHeader = headerView.headerRect(ofColumn: nativeIndex)
+        let center = headerView.convert(NSPoint(x: columnHeader.midX, y: columnHeader.midY), to: nil)
+        func headerEvent(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: center, modifierFlags: [],
+                                            timestamp: ProcessInfo.processInfo.systemUptime,
+                                            windowNumber: window.windowNumber, context: nil,
+                                            eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1))
+        }
+        let down = try headerEvent(.leftMouseDown)
+        // Enter the real header's tracking path so selection uses this click's modifiers.
+        NSApp.postEvent(try headerEvent(.leftMouseUp), atStart: true)
+        headerView.mouseDown(with: down)
+        XCTAssertTrue(window.firstResponder === grid.table)
         XCTAssertTrue(file.delimitedTable.configuration.sort.isEmpty)
         XCTAssertEqual(grid.table.selection.columns, IndexSet(integer: 0))
         XCTAssertEqual(grid.table.selection.rows.count, 37)
@@ -671,7 +858,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         XCTAssertFalse(oldAnchor.accessibilityPerformPress(), "An AX element from the old projection must be inert")
         XCTAssertEqual(try XCTUnwrap(buttons()[1].accessibilityLabel()), String(localized: "Record \(3)", table: "Editor"))
 
-        grid.table.scrollColumnToVisible(3)
+        grid.table.scrollDocumentColumnToVisible(3)
         grid.table.scrollRowToVisible(36)
         host.layoutSubtreeIfNeeded()
         XCTAssertEqual(gutter.frame, frame)
@@ -719,7 +906,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         window.orderBack(nil)
         let grid = try await self.grid(in: host, showing: "Shown")
         XCTAssertEqual(grid.table.numberOfRows, 2)
-        grid.table.tableColumns[1].width = 190
+        try XCTUnwrap(grid.table.nativeColumn(for: 1)).width = 190
         let header = try XCTUnwrap(grid.table.headerView)
         let origin = header.convert(NSPoint(x: 25, y: header.bounds.midY), to: nil)
         let click = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: origin, modifierFlags: [],
@@ -768,9 +955,9 @@ final class DelimitedGridInteractionTests: XCTestCase {
         window.orderBack(nil)
         let grid = try await self.grid(in: host, showing: "C")
         let table = grid.table
-        let ids = ["0", "1", "2", "3"]
+        let ids = ["Name", "Group", "Value", "Tail"]
         XCTAssertEqual(table.numberOfRows, 2)
-        table.tableColumns[1].width = 190
+        try XCTUnwrap(table.nativeColumn(for: 1)).width = 190
         let width = try XCTUnwrap(controls.columnWidths[1])
         table.selectColumn(1, modifiers: [])
         XCTAssertFalse(table.allowsColumnReordering)
@@ -779,13 +966,13 @@ final class DelimitedGridInteractionTests: XCTestCase {
         XCTAssertTrue(grid.trackColumnReorder(from: 1) { isCurrent in
             XCTAssertTrue(isCurrent())
             XCTAssertFalse(table.allowsColumnReordering)
-            XCTAssertEqual(table.tableColumns.map(\.identifier.rawValue), ids)
+            XCTAssertEqual(table.documentColumns.map(\.title), ids)
             XCTAssertNil(file.delimitedEditTask)
             XCTAssertEqual(file.text, original)
             return 0
         })
         XCTAssertFalse(table.allowsColumnReordering)
-        XCTAssertEqual(table.tableColumns.map(\.identifier.rawValue), ids)
+        XCTAssertEqual(table.documentColumns.map(\.title), ids)
         let task = try XCTUnwrap(file.delimitedEditTask)
         let accepted = await task.value
         XCTAssertTrue(accepted)
@@ -796,11 +983,10 @@ final class DelimitedGridInteractionTests: XCTestCase {
         XCTAssertNil(controls.columnWidths[1])
         let updated = try await self.grid(in: host, showing: "keep")
         XCTAssertTrue(updated === grid)
-        XCTAssertEqual(table.tableColumns.map(\.title), ["Group", "Name", "Value", "Tail"])
-        XCTAssertEqual(table.tableColumns.map(\.identifier.rawValue), ids)
+        XCTAssertEqual(table.documentColumns.map(\.title), ["Group", "Name", "Value", "Tail"])
         XCTAssertEqual(table.numberOfRows, 2)
         XCTAssertEqual(table.wholeColumns, IndexSet(integer: 0))
-        XCTAssertEqual((table.view(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)?.stringValue, "C")
+        XCTAssertEqual((table.documentView(atColumn: 1, row: 0, makeIfNecessary: true) as? NSTextField)?.stringValue, "C")
         await file.save()
         XCTAssertEqual(try Data(contentsOf: url), bytes(expected))
         file.documentUndoManager.undo()
@@ -832,7 +1018,6 @@ final class DelimitedGridInteractionTests: XCTestCase {
         window.orderBack(nil)
         let grid = try await self.grid(in: host, showing: "first")
         let table = grid.table
-        let ids = ["0", "1", "2"]
         // Returning to the original position produces no edit or Undo.
         XCTAssertTrue(grid.trackColumnReorder(from: 0) { _ in 0 })
         XCTAssertTrue(grid.trackColumnReorder(from: 0) { _ in nil })
@@ -851,8 +1036,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
             XCTAssertFalse(isCurrent())
             return 2
         })
-        XCTAssertEqual(table.tableColumns.map(\.identifier.rawValue), ids)
-        XCTAssertEqual(table.tableColumns.map(\.title), ["A", "B", "C"])
+        XCTAssertEqual(table.documentColumns.map(\.title), ["A", "B", "C"])
         XCTAssertNil(file.delimitedEditTask)
         XCTAssertFalse(file.isDirty)
         XCTAssertFalse(file.documentUndoManager.canUndo)
@@ -958,7 +1142,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         }
         table.selectRecord(0, modifiers: [])
         table.select(.init(row: 1, column: 1), adding: true)
-        let rect = table.frameOfCell(atColumn: 1, row: 1)
+        let rect = table.documentCellFrame(atColumn: 1, row: 1)
         XCTAssertNil(try table.menu(for: event(in: table, at: NSPoint(x: rect.midX, y: rect.midY))))
         let menu = try rowMenu(0)
         XCTAssertEqual(menu.items.count, 2)
@@ -1015,9 +1199,9 @@ final class DelimitedGridInteractionTests: XCTestCase {
         let header = try XCTUnwrap(table.headerView)
         let controls = file.delimitedTable
         let scale = CGFloat(AppSettings.shared.tableFontSize / FontSizeRole.table.defaultSize)
-        let base = table.tableColumns[0].width
-        let tailWidth = table.tableColumns[2].width
-        table.tableColumns[1].width = 137
+        let base = table.documentColumns[0].width
+        let tailWidth = table.documentColumns[2].width
+        try XCTUnwrap(table.nativeColumn(for: 1)).width = 137
 
         func update(_ configuration: DelimitedTablePresentation.Configuration, rows: Int) async throws {
             controls.configuration = configuration
@@ -1029,8 +1213,8 @@ final class DelimitedGridInteractionTests: XCTestCase {
             }
             host.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
-            XCTAssertEqual(table.tableColumns[1].width, 137, accuracy: 1)
-            XCTAssertEqual(table.tableColumns[2].width, tailWidth, accuracy: 1)
+            XCTAssertEqual(table.documentColumns[1].width, 137, accuracy: 1)
+            XCTAssertEqual(table.documentColumns[2].width, tailWidth, accuracy: 1)
         }
 
         func markers() throws -> [Data] {
@@ -1057,14 +1241,14 @@ final class DelimitedGridInteractionTests: XCTestCase {
 
         let blank = try markers()
         try await update(.init(filters: [0: "A", 1: "keep"]), rows: 1)
-        let filterWidth = table.tableColumns[0].width
+        let filterWidth = table.documentColumns[0].width
         XCTAssertGreaterThan(filterWidth, base)
         let filtered = try markers()
         XCTAssertNotEqual(filtered[0], blank[0], "The active filter must draw in the right marker slot")
         XCTAssertEqual(filtered[1], blank[1])
         try await update(.init(filters: [0: "A", 1: "keep"],
                                sort: [.init(column: 0, ascending: true), .init(column: 1, ascending: true)]), rows: 1)
-        XCTAssertGreaterThan(table.tableColumns[0].width, filterWidth)
+        XCTAssertGreaterThan(table.documentColumns[0].width, filterWidth)
         let both = try markers()
         XCTAssertNotEqual(both[0], filtered[0], "Sorting has its own marker")
         XCTAssertNotEqual(both[1], blank[1], "Filtering remains visible alongside sorting")
@@ -1072,7 +1256,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         XCTAssertEqual(try markers(), filtered, "Zero matching records must not hide the filter")
         try await update(.init(), rows: 2)
         XCTAssertEqual(try markers(), blank)
-        XCTAssertEqual(table.tableColumns[0].width, base, accuracy: 1)
+        XCTAssertEqual(table.documentColumns[0].width, base, accuracy: 1)
         XCTAssertEqual(file.text, original)
         XCTAssertFalse(file.documentUndoManager.canUndo)
         XCTAssertEqual(try Data(contentsOf: url), Data(original.utf8))
@@ -1097,10 +1281,10 @@ final class DelimitedGridInteractionTests: XCTestCase {
         let grid = try await self.grid(in: host, showing: "1")
         let table = grid.table
         let header = try XCTUnwrap(table.headerView)
-        let narrow = table.tableColumns[0].width
+        let narrow = table.documentColumns[0].width
         let scale = CGFloat(AppSettings.shared.tableFontSize / FontSizeRole.table.defaultSize)
         XCTAssertLessThan(narrow, 60 * scale)
-        table.tableColumns[1].width = 137
+        try XCTUnwrap(table.nativeColumn(for: 1)).width = 137
         func begin() throws -> NSTextView {
             let point = header.convert(NSPoint(x: header.headerRect(ofColumn: 0).midX, y: header.bounds.midY), to: nil)
             let menuEvent = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
@@ -1132,10 +1316,10 @@ final class DelimitedGridInteractionTests: XCTestCase {
             let deadline = ContinuousClock.now.advanced(by: .seconds(5))
             while ContinuousClock.now < deadline {
                 host.layoutSubtreeIfNeeded()
-                if table.tableColumns[0].title == title, !file.hasPendingDelimitedEdit { return }
+                if table.documentColumns[0].title == title, !file.hasPendingDelimitedEdit { return }
                 try await Task.sleep(for: .milliseconds(10))
             }
-            XCTAssertEqual(table.tableColumns[0].title, title)
+            XCTAssertEqual(table.documentColumns[0].title, title)
             XCTAssertFalse(file.hasPendingDelimitedEdit)
         }
         let cancelled = try begin()
@@ -1157,46 +1341,46 @@ final class DelimitedGridInteractionTests: XCTestCase {
         await file.save()
         try await waitForHeader(title)
         XCTAssertEqual(try Data(contentsOf: url), Data((title + String(original.dropFirst())).utf8))
-        XCTAssertGreaterThan(table.tableColumns[0].width, 290)
-        XCTAssertEqual(table.tableColumns[1].width, 137, accuracy: 1)
+        XCTAssertGreaterThan(table.documentColumns[0].width, 290)
+        XCTAssertEqual(table.documentColumns[1].width, 137, accuracy: 1)
         XCTAssertTrue(grid.table === table)
         file.documentUndoManager.undo()
         try await waitForHeader("A")
         XCTAssertEqual(file.text, original)
-        XCTAssertEqual(table.tableColumns[0].width, narrow, accuracy: 1)
+        XCTAssertEqual(table.documentColumns[0].width, narrow, accuracy: 1)
         await file.save()
         XCTAssertEqual(try Data(contentsOf: url), Data(original.utf8))
 
-        table.tableColumns[1].width = 137
-        let unrelatedWidth = table.tableColumns[2].width
+        try XCTUnwrap(table.nativeColumn(for: 1)).width = 137
+        let unrelatedWidth = table.documentColumns[2].width
         file.delimitedTable.configuration.sort = [.init(column: 0, ascending: true)]
         let sortDeadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while table.tableColumns[0].headerCell.accessibilitySortDirection() != .ascending,
+        while table.nativeColumn(for: 0)?.headerCell.accessibilitySortDirection() != .ascending,
               ContinuousClock.now < sortDeadline {
             host.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertEqual(table.tableColumns[1].width, 137, accuracy: 1)
-        XCTAssertEqual(table.tableColumns[2].width, unrelatedWidth, accuracy: 1)
+        XCTAssertEqual(table.documentColumns[1].width, 137, accuracy: 1)
+        XCTAssertEqual(table.documentColumns[2].width, unrelatedWidth, accuracy: 1)
         file.delimitedTable.configuration.sort.removeAll()
         let resetDeadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while table.tableColumns[0].headerCell.accessibilitySortDirection() != .unknown,
+        while table.nativeColumn(for: 0)?.headerCell.accessibilitySortDirection() != .unknown,
               ContinuousClock.now < resetDeadline {
             host.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertEqual(table.tableColumns[0].width, narrow, accuracy: 1)
+        XCTAssertEqual(table.documentColumns[0].width, narrow, accuracy: 1)
         let initial = try await file.delimitedSnapshot()
         let snapshot = try XCTUnwrap(initial)
         let value = String(repeating: "x", count: 62)
         try await requireDelimitedEdit(file, .cells([.init(row: 1, column: 2): value]), using: snapshot)
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while table.tableColumns[2].width <= 290, ContinuousClock.now < deadline {
+        while table.documentColumns[2].width <= 290, ContinuousClock.now < deadline {
             host.layoutSubtreeIfNeeded()
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertGreaterThan(table.tableColumns[2].width, 290)
-        XCTAssertEqual(table.tableColumns[0].width, narrow, accuracy: 1)
+        XCTAssertGreaterThan(table.documentColumns[2].width, 290)
+        XCTAssertEqual(table.documentColumns[0].width, narrow, accuracy: 1)
     }
 
     func testNativeHeaderEditorKeepsFullRawValueAndRetainsUnrepresentableInput() async throws {
@@ -1577,7 +1761,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         XCTAssertEqual(grid.table.numberOfRows, 3)
         grid.table.select(.init(row: 0, column: 1))
         grid.table.select(.init(row: 2, column: 1), extending: true)
-        let cell = grid.table.frameOfCell(atColumn: 1, row: 0)
+        let cell = grid.table.documentCellFrame(atColumn: 1, row: 0)
         let point = grid.table.convert(NSPoint(x: cell.midX, y: cell.midY), to: nil)
         let click = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
                                                     timestamp: 0, windowNumber: window.windowNumber,
@@ -1684,7 +1868,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         repeat {
             host.layoutSubtreeIfNeeded()
             if let grid = find(host), grid.table.numberOfRows > 0,
-               let field = grid.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? NSTextField,
+               let field = grid.table.documentView(atColumn: 0, row: 0, makeIfNecessary: true) as? NSTextField,
                field.stringValue == value { return grid }
             try await Task.sleep(for: .milliseconds(10))
         } while ContinuousClock.now < deadline
