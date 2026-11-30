@@ -274,7 +274,7 @@ final class MarkdownNavigationTests: XCTestCase {
         let original = "[Jump](#before)\n\n# Before\n"
         try Data(original.utf8).write(to: url)
         let project = Project(customDirectory: root.path, layout: .init())
-        defer { project.closeAll() }
+        defer { project.terminateAll() }
         project.openLocalFile(url.path)
         let tab = try XCTUnwrap(project.focusedTab)
         guard case .file(let file) = tab.content else { return XCTFail("Missing file") }
@@ -355,7 +355,7 @@ final class MarkdownNavigationTests: XCTestCase {
         }
         let document = try await MarkdownDocument.parse(body)
         let project = Project(customDirectory: root.path, layout: .init())
-        defer { project.closeAll() }
+        defer { project.terminateAll() }
         let rows = document.blocks.compactMap { block -> AttributedString? in
             guard case .paragraph(let nodes) = block.content else { return nil }
             return MarkdownNativeText.attributed(nodes)

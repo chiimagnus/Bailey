@@ -809,7 +809,7 @@ final class DockWorkspaceTests: XCTestCase {
         first.selectedProjectID = a.id
         XCTAssertTrue(a.movePanels(.tab(a.tabs[1].id), into: work.id))
         let merged = layout(a)
-        a.closeAll()
+        a.closePanels(a.tabs.map { .tab($0.id) })
         XCTAssertTrue(a.tabs.isEmpty)
         XCTAssertEqual(layout(a), merged, "Closing content must not collapse the window layout")
         first.selectedProjectID = b.id
@@ -840,7 +840,7 @@ final class DockWorkspaceTests: XCTestCase {
         window.selectedProjectID = b.id
         b.newBrowserTab(initialFocus: .none)
         let selected = b.dock.activeGroup?.selected
-        a.closeAll()
+        a.close(try XCTUnwrap(a.tabs.first))
         XCTAssertTrue(a.tabs.isEmpty)
         XCTAssertEqual(window.dockLayout.root, before)
         XCTAssertEqual(b.dock.activeGroup?.selected, selected)

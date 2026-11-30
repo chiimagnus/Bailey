@@ -518,7 +518,6 @@ final class AppIdentityTests: XCTestCase {
                 }
             Button("Stage All Changes", action: {})
                 .keyboardShortcut("y", modifiers: [.command, .shift])
-            Button("Close All", action: {})
         })
         menu.update()
         let expected: [(String, String, NSEvent.ModifierFlags)] = [
@@ -542,8 +541,6 @@ final class AppIdentityTests: XCTestCase {
         XCTAssertTrue(alternate.isAlternate)
         XCTAssertTrue(alternate.keyEquivalentModifierMask.contains(.option))
         XCTAssertTrue(menu.items[closeIndex + 1] === alternate)
-        XCTAssertEqual(menu.items.last?.title, "Close All")
-        XCTAssertTrue(try XCTUnwrap(menu.items.last).keyEquivalent.isEmpty)
     }
 
     @MainActor

@@ -449,8 +449,9 @@ final class WindowCloseIntegrationTests: XCTestCase {
         secondFile.autoSaveSuspendedForClose = true
         project.append(retainedBrowser)
         secondFile.autoSaveSuspendedForClose = false
-        project.closeAll()
-        project.closeAll()
+        let targets = project.tabs.map { DockItem.tab($0.id) }
+        project.closePanels(targets)
+        project.closePanels(targets)
         try await wait { firstWindow.attachedSheet != nil }
         XCTAssertNil(secondWindow.attachedSheet)
         let batchSheet = try XCTUnwrap(firstWindow.attachedSheet)
@@ -470,7 +471,7 @@ final class WindowCloseIntegrationTests: XCTestCase {
 
         await backend.permitWrites()
         await secondBackend.permitWrites()
-        project.closeAll()
+        project.closePanels(targets)
         try await wait { project.tabs.isEmpty }
         let savedFirst = await backend.currentText()
         let savedSecond = await secondBackend.currentText()
@@ -480,7 +481,7 @@ final class WindowCloseIntegrationTests: XCTestCase {
         XCTAssertNil(secondWindow.attachedSheet)
     }
 
-    func testRepeatedCloseAllKeepsCleanTabsUntilDirtyConfirmationResolves() async throws {
+    func testRepeatedBatchCloseKeepsCleanTabsUntilDirtyConfirmationResolves() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -513,10 +514,11 @@ final class WindowCloseIntegrationTests: XCTestCase {
         dirtyFile.refreshDirtyState()
         XCTAssertTrue(dirtyFile.isDirty)
 
-        project.closeAll()
-        project.closeAll()
+        let targets: [DockItem] = [.tab(draft.id), .tab(cleanTab.id)]
+        project.closePanels(targets)
+        project.closePanels(targets)
         XCTAssertEqual(project.tabs.count, 2,
-                       "Repeating Close All must not remove clean tabs while Cancel remains possible")
+                       "Repeating the batch close must not remove clean tabs while Cancel remains possible")
         try await wait { window.attachedSheet != nil }
         XCTAssertEqual(project.tabs.count, 2)
         let sheet = try XCTUnwrap(window.attachedSheet)

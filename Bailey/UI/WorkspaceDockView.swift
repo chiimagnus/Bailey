@@ -1055,10 +1055,6 @@ struct DockTabGroupView: View {
             }
             .disabled(project.otherTabCloseTargets(keeping: .tab(tabID)).isEmpty)
         }
-        Button(String(localized: "Close All", table: "Interface")) {
-            if currentMenuTab(tabID) != nil { project.closeAll() }
-        }
-        .disabled(project.isClosingPanels)
     }
 
     @ViewBuilder

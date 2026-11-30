@@ -739,7 +739,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
                 XCTAssertTrue(window.makeFirstResponder(focusedEditor))
                 XCTAssertTrue(window.firstResponder === focusedEditor)
             }
-            project.closeAll()
+            project.closePanels(project.tabs.map { .tab($0.id) })
             XCTAssertTrue(project.tabs.isEmpty)
             XCTAssertTrue(cachedScrollViews.allSatisfy { $0.documentView == nil },
                           "Actual tab closure must retire document views even when AppKit caches old scroll views")
@@ -908,7 +908,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
             await file.save()
             XCTAssertFalse(file.isDirty)
             XCTAssertEqual(try Data(contentsOf: path), original + Data(appended.utf8))
-            project.closeAll()
+            project.closeContent(.file(file))
             XCTAssertTrue(project.tabs.isEmpty)
             XCTAssertNil(scroll.documentView, "Closing the file must detach its TextKit document")
             XCTAssertNil(editor.syntaxCoordinator, "Closing the file must retire its parser")
@@ -932,7 +932,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
             return view.subviews.flatMap { nativePlayers(in: $0) }
         }
         let project = Project(customDirectory: "/fixture/Shared media", layout: .init())
-        defer { project.closeAll() }
+        defer { project.terminateAll() }
         let host = NSHostingView(rootView: NativeRetainedFiles(project: project))
         host.sizingOptions = []
         let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 1080, height: 560),
@@ -1407,7 +1407,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
             XCTAssertFalse(markdown.isDirty)
             XCTAssertEqual(ObjectIdentifier(markdown.nativeTextStorage), identities[0])
 
-            project.closeAll()
+            project.closePanels(project.tabs.map { .tab($0.id) })
             XCTAssertTrue(project.tabs.isEmpty)
             for file in files {
                 XCTAssertNil(file.mediaPlayer)
@@ -1554,8 +1554,8 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
                 XCTFail("The first native editor must be mounted")
             }
 
-            project.closeAll()
-            XCTAssertTrue(project.tabs.isEmpty, "Real Project.closeAll must retire all five tabs")
+            project.closePanels(project.tabs.map { .tab($0.id) })
+            XCTAssertTrue(project.tabs.isEmpty, "Closing the selected tabs must retire all five")
             XCTAssertTrue(cachedScrollViews.allSatisfy { $0.documentView == nil })
             XCTAssertTrue(oldStorages.allSatisfy { $0.length == 0 },
                           "AppKit must not retain the retired text in cached views")

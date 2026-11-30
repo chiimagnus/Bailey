@@ -591,19 +591,17 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(menu.waitForExistence(timeout: 8))
         let close = WorkspaceUITestSupport.menuItem("Close", in: menu)
         let others = WorkspaceUITestSupport.menuItem("Close Others", in: menu)
-        let all = WorkspaceUITestSupport.menuItem("Close All", in: menu)
         // AppKit exposes both alternate items through AX even though they
         // occupy one visible row. Compare the actual pixels in that row.
-        XCTAssertTrue(close.exists && others.exists && all.exists)
+        XCTAssertTrue(close.exists && others.exists)
+        XCTAssertFalse(menu.menuItems["Close All"].exists)
         XCTAssertFalse(menu.menuItems["Close Tabs to the Right"].exists)
         let slot = close.frame
-        let allSlot = all.frame
         XCTAssertEqual(others.frame.midY, slot.midY, accuracy: 2)
         let normal = try XCTUnwrap(menuRowPixels(close, named: "Close"))
         var alternate: Data?
         XCUIElement.perform(withKeyModifiers: .option) {
             XCTAssertEqual(others.frame.midY, slot.midY, accuracy: 2)
-            XCTAssertEqual(all.frame.midY, allSlot.midY, accuracy: 2)
             alternate = menuRowPixels(close, named: "Option: Close Others")
         }
         let held = try XCTUnwrap(alternate)
@@ -644,7 +642,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertLessThan(menu.frame.width, 260,
                           "A short tab context menu should not reserve a 250pt shortcut column")
         XCTAssertFalse(menu.menuItems["Close Tabs to the Right"].exists)
-        XCTAssertTrue(menu.menuItems["Close All"].exists)
+        XCTAssertFalse(menu.menuItems["Close All"].exists)
         for old in ["Rename…", "Use Automatic Title", "Close Files", "Close Diffs"] {
             XCTAssertFalse(menu.menuItems[old].exists)
         }
@@ -677,6 +675,7 @@ final class WorkspaceDockUITests: XCTestCase {
         add(screenshot)
         XCTAssertLessThan(menu.frame.width, 260)
         XCTAssertFalse(menu.menuItems["关闭右侧标签页"].exists)
+        XCTAssertFalse(menu.menuItems["全部关闭"].exists)
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(tab.waitForNonExistence(timeout: 12),
                       "Cmd-W while the native menu is open must close its target exactly once")

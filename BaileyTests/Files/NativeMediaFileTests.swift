@@ -79,7 +79,7 @@ final class NativeMediaFileTests: XCTestCase {
         project.append(pane)
         project.selectTab(neighbor.id)
         let (window, host) = mountMediaDock(project)
-        defer { window.close(); project.closeAll() }
+        defer { window.close(); project.terminateAll() }
 
         try await waitUntil {
             host.layoutSubtreeIfNeeded()
@@ -169,7 +169,7 @@ final class NativeMediaFileTests: XCTestCase {
         let group = try XCTUnwrap(project.dock.group(containing: .tab(neighbor.id)))
         XCTAssertTrue(project.movePanels(.tab(pane.id), into: group.id, edge: .right))
         let (window, host) = mountMediaDock(project)
-        defer { window.close(); project.closeAll() }
+        defer { window.close(); project.terminateAll() }
         try await waitUntil { await gate.held }
 
         project.dock.activate(group.id)
@@ -230,7 +230,7 @@ final class NativeMediaFileTests: XCTestCase {
         XCTAssertFalse(oldOwner.paragraphs.isEmpty)
         XCTAssertEqual(file.nativeTextStorage.length, oldBytes.count)
         let (window, host) = mountMediaDock(project)
-        defer { window.close(); project.closeAll() }
+        defer { window.close(); project.terminateAll() }
 
         try FileManager.default.moveItem(at: oldText, to: audio)
         XCTAssertEqual(rename(staging.path, audio.path), 0)
@@ -293,7 +293,7 @@ final class NativeMediaFileTests: XCTestCase {
         XCTAssertTrue(project.movePanels(.filePreview(pane.id), into: primary.id))
         XCTAssertEqual(project.dock.root.group(id: primary.id)?.selected, .filePreview(pane.id))
         let (window, host) = mountMediaDock(project)
-        defer { window.close(); project.closeAll() }
+        defer { window.close(); project.terminateAll() }
         do {
             try await waitUntil {
                 host.layoutSubtreeIfNeeded()
@@ -477,7 +477,7 @@ final class NativeMediaFileTests: XCTestCase {
         XCTAssertEqual(getrusage(RUSAGE_SELF, &before), 0)
         let start = ContinuousClock.now
         let project = Project(customDirectory: "/fixture/Four hour recording", layout: .init())
-        defer { project.closeAll() }
+        defer { project.terminateAll() }
         project.openLocalFile(url.path)
         guard case .file(let tab)? = project.focusedContent else { return XCTFail("Missing file tab") }
         try await load(tab)
@@ -532,7 +532,7 @@ final class NativeMediaFileTests: XCTestCase {
         let residentAfter = Self.residentMiB()
         print("MEDIA_FOUR_HOURS bytes=\(size) duration=\(duration.seconds) elapsed=\(start.duration(to: .now)) maxrss_delta=\(after.ru_maxrss - before.ru_maxrss) resident_mib=\(residentBefore)->\(residentAfter)")
         XCTAssertLessThan(after.ru_maxrss - before.ru_maxrss, size / 2)
-        project.closeAll()
+        project.closeContent(.file(tab))
         XCTAssertNil(player.currentItem)
         XCTAssertNil(tab.mediaPlayer)
         let checksum = try await Self.checksum(url)
@@ -1074,7 +1074,7 @@ final class NativeMediaFileTests: XCTestCase {
         let start = ContinuousClock.now
 
         let project = Project(customDirectory: directory.path, layout: .init())
-        defer { project.closeAll() }
+        defer { project.terminateAll() }
         project.openLocalFile(url.path)
         guard case .file(let tab)? = project.focusedContent else { return XCTFail("Missing file tab") }
         try await load(tab)
@@ -1111,7 +1111,7 @@ final class NativeMediaFileTests: XCTestCase {
         print("MEDIA_LARGE bytes=\(size) seek_seconds=\(image.actualTime.seconds) elapsed=\(start.duration(to: .now)) maxrss_before=\(before.ru_maxrss) maxrss_after=\(after.ru_maxrss)")
         XCTAssertLessThan(after.ru_maxrss - before.ru_maxrss, size / 2)
 
-        project.closeAll()
+        project.closeContent(.file(tab))
         XCTAssertNil(player.currentItem)
         XCTAssertNil(tab.mediaPlayer)
         let checksum = try await Self.checksum(url)
@@ -1144,7 +1144,7 @@ final class NativeMediaFileTests: XCTestCase {
         let original = try await Self.checksum(url)
         let start = ContinuousClock.now
         let project = Project(customDirectory: directory.path, layout: .init())
-        defer { project.closeAll() }
+        defer { project.terminateAll() }
         project.openLocalFile(url.path)
         guard case .file(let tab)? = project.focusedContent else { return XCTFail("Missing file tab") }
         try await load(tab)
@@ -1223,7 +1223,7 @@ final class NativeMediaFileTests: XCTestCase {
         print("MEDIA_TWO_HOURS bytes=\(size) duration=\(duration.seconds) elapsed=\(start.duration(to: .now))")
         XCTAssertFalse(tab.isDirty)
         XCTAssertTrue(tab.text.isEmpty)
-        project.closeAll()
+        project.closeContent(.file(tab))
         XCTAssertNil(tab.mediaPlayer)
         XCTAssertNil(player.currentItem)
         let checksum = try await Self.checksum(url)
@@ -1247,7 +1247,7 @@ final class NativeMediaFileTests: XCTestCase {
         var original: [SHA256.Digest] = []
         for (url, _) in samples { original.append(try await Self.checksum(url)) }
         let project = Project(customDirectory: directory.path, layout: .init())
-        defer { project.closeAll() }
+        defer { project.terminateAll() }
         let formerPlayers = NSHashTable<AVPlayer>.weakObjects()
         var before = rusage()
         XCTAssertEqual(getrusage(RUSAGE_SELF, &before), 0)
@@ -1284,7 +1284,7 @@ final class NativeMediaFileTests: XCTestCase {
             XCTAssertEqual(player.rate, 0)
 
             if index.isMultiple(of: 2) { player.play() }
-            project.closeAll()
+            project.closeContent(.file(tab))
             XCTAssertTrue(project.tabs.isEmpty)
             XCTAssertNil(tab.mediaPlayer)
             XCTAssertNil(player.currentItem)
@@ -2057,7 +2057,7 @@ final class NativeMediaFileTests: XCTestCase {
         let video = try Data(contentsOf: fixtures.appending(path: "demo-video.mp4"))
         let audio = try Data(contentsOf: fixtures.appending(path: "demo-audio.m4a"))
         let project = Project(customDirectory: directory.path, layout: .init())
-        defer { project.closeAll() }
+        defer { project.terminateAll() }
         var loadingRenames = 0
         var loadingCloses = 0
         for index in 0..<10 {
@@ -2101,7 +2101,7 @@ final class NativeMediaFileTests: XCTestCase {
             XCTAssertNil(pending.mediaPlayer)
             let reopenedPlayer = try XCTUnwrap(reopened.mediaPlayer)
             XCTAssertTrue(reopenedPlayer.currentItem?.asset === current.asset)
-            project.closeAll()
+            project.closeContent(.file(reopened))
             XCTAssertNil(reopenedPlayer.currentItem)
             XCTAssertEqual(try Data(contentsOf: moved), video)
             XCTAssertEqual(try Data(contentsOf: original), audio)
@@ -2214,7 +2214,7 @@ final class NativeMediaFileTests: XCTestCase {
         for url in samples {
             let bytes = try Data(contentsOf: url)
             let project = Project(customDirectory: "/fixture/Real audio routing", layout: .init())
-            defer { project.closeAll() }
+            defer { project.terminateAll() }
             project.openLocalFile(url.path)
             guard case .file(let tab)? = project.focusedContent else { return XCTFail("Expected real media tab") }
             try await load(tab)
@@ -2243,7 +2243,7 @@ final class NativeMediaFileTests: XCTestCase {
                 try await waitUntil { player.currentTime().seconds > stopped + 0.15 && processOutputs(on: target) }
                 print("REAL_ROUTE media=\(url.lastPathComponent) target=\(target) paused=\(stopped) resumed=\(player.currentTime().seconds) actualProcessOutput=true")
             }
-            project.closeAll()
+            project.closeContent(.file(tab))
             XCTAssertNil(tab.mediaPlayer)
             XCTAssertNil(player.currentItem)
             XCTAssertEqual(player.rate, 0)

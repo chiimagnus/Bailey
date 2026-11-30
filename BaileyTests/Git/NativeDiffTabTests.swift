@@ -320,7 +320,7 @@ final class NativeDiffTabTests: XCTestCase {
             cachedScroll = pane.scrollView
             XCTAssertTrue(cachedScroll.documentView === pane.textView)
         }
-        project.closeAll()
+        project.close(try XCTUnwrap(project.tabs.first))
         try await wait({ oldDiff == nil }, timeout: 10)
         XCTAssertTrue(project.tabs.isEmpty)
         let retained = cachedScroll.documentView as? DiffTextView
@@ -334,7 +334,7 @@ final class NativeDiffTabTests: XCTestCase {
             let underlay = try XCTUnwrap(pane.subviews.compactMap { $0 as? DiffDecorationUnderlayView }.first)
             XCTAssertFalse(pane.textView.isEditable)
             XCTAssertEqual(pane.textView.textStorage?.length ?? 0, 0)
-            // AppKit/AX can retain views after Project.closeAll(). Their queued
+            // AppKit/AX can retain views after a tab closes. Their queued
             // redraws must not reach the just-detached TextKit document.
             XCTAssertNil(gutter.textView)
             XCTAssertNil(gutter.clipView)
@@ -377,7 +377,7 @@ final class NativeDiffTabTests: XCTestCase {
         try Data(first.utf8).write(to: file)
 
         let project = Project(customDirectory: directory.path, layout: .init())
-        defer { project.closeAll() }
+        defer { project.terminateAll() }
         func open() throws -> (PaneTab, DiffTab) {
             project.openDiff(repoRoot: directory.path, path: name, staged: false,
                              untracked: false, origPath: nil, activating: false)
@@ -558,7 +558,7 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertTrue(window.firstResponder === edit.textView)
         XCTAssertEqual(Data(edit.textView.string.utf8), Data(changed.utf8))
 
-        project.closeAll()
+        project.closeContent(.diff(diff))
         XCTAssertTrue(project.tabs.isEmpty)
         XCTAssertNil(diff.nativeSurface)
         XCTAssertTrue(window.contentView === surface,
@@ -636,7 +636,7 @@ final class NativeDiffTabTests: XCTestCase {
         }
         XCTAssertEqual(project.tabs.count, 20)
         XCTAssertEqual(weakResources.count, 20)
-        project.closeAll()
+        project.closePanels(project.tabs.map { .tab($0.id) })
         XCTAssertTrue(project.tabs.isEmpty)
         for scrollView in scrollViews {
             XCTAssertNil(scrollView.documentView,
@@ -6274,7 +6274,7 @@ final class NativeDiffTabTests: XCTestCase {
                 XCTAssertTrue(diff.isSaving)
                 XCTAssertTrue(tab.content.hasUnresolvedSave)
 
-                if batch { project.closeAll() } else { project.close(tab) }
+                if batch { project.closePanels([.tab(tab.id)]) } else { project.close(tab) }
                 XCTAssertTrue(project.tabs.contains { $0 === tab },
                               "An encoding-only Git write must not be closed before completion")
 
