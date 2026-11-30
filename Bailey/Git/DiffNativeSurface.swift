@@ -5,7 +5,7 @@ import SwiftUI
 /// create a second editor document when SwiftUI moves the enclosing pane.
 @MainActor
 final class DiffNativeSurface: NSView, NSTextViewDelegate {
-    weak var diff: DiffTab?
+    private(set) weak var diff: DiffTab?
     var canFocus: () -> Bool = { false }
     private var pendingFocus = false
 
@@ -71,7 +71,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
     private var showsEditor: Bool { diff?.isEditing == true }
 
     init(diff: DiffTab) {
-        self.diff = diff
+        self.diff = diff.isRetired ? nil : diff
         super.init(frame: .zero)
         wantsLayer = true
     }
@@ -468,10 +468,7 @@ struct DiffNativeRoot: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeNSView(context: Context) -> DiffNativeSurface {
-        if let existing = diff.nativeSurface { return existing }
-        let view = DiffNativeSurface(diff: diff)
-        diff.nativeSurface = view
-        return view
+        diff.mountNativeSurface()
     }
 
     func updateNSView(_ view: DiffNativeSurface, context: Context) {

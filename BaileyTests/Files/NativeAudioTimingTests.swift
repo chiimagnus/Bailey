@@ -18,8 +18,14 @@ final class NativeAudioTimingTests: XCTestCase {
         try FileManager.default.copyItem(at: root.appending(path: "TestFixtures/Media/demo-audio.m4a"), to: url)
         let original = try Data(contentsOf: url)
         let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
-        file.loadIfNeeded()
-        defer { file.retireContent() }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 260),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: FileViewerView(file: file))
+        host.sizingOptions = []
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close(); file.retireContent() }
         func wait(_ message: String, _ ready: () -> Bool) async throws {
             let deadline = ContinuousClock.now.advanced(by: .seconds(8))
             while !ready() {
@@ -36,17 +42,9 @@ final class NativeAudioTimingTests: XCTestCase {
         let duration = try await media.asset.load(.duration).seconds
         XCTAssertEqual(duration, 12, accuracy: 0.1)
         player.isMuted = true
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 260),
-                              styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        let host = NSHostingView(rootView: FileViewerView(file: file))
         func mounted<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
             (view as? T) ?? view.subviews.lazy.compactMap { mounted(type, in: $0) }.first
         }
-        host.sizingOptions = []
-        window.contentView = host
-        window.orderBack(nil)
-        defer { window.close() }
         let pid = ProcessInfo.processInfo.processIdentifier
         let access = await Task.detached {
             var windows: CFTypeRef?

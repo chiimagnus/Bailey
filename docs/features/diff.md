@@ -208,8 +208,8 @@ UTF-16 分块逐单元比较验证文本精确相同，不在主线程为每次 
 行级 Diff 在比较、Myers 和 Patience 过程中响应取消，只返回完整结果，
 父任务取消后不得继续生成后续投影或发布过期结果。
 
-`Project` 在标签／项目真实关闭时退役 `DiffTab` 拥有的唯一 `DiffNativeSurface`。
-原生清理遵循[文本退役](editor.md#文档退役)，关闭和编码转换错误遵循[文件保存](file-saving.md#保存与关闭)。
+`Project` 在标签／项目真实关闭时退役 `DiffTab`：释放原文、差异投影、语法树及唯一的 `DiffNativeSurface`。
+旧回调不能重新读取或挂载已经关闭的标签；重新打开同一路径是新标签。原生清理遵循[文本退役](editor.md#文档退役)，关闭和编码转换错误遵循[文件保存](file-saving.md#保存与关闭)。
 SwiftUI 临时 `dismantleNSView`、切换 Dock 与调整窗口只撤销临时焦点，不清除正文或 Undo。
 
 ## 保存与失败

@@ -1287,7 +1287,10 @@ final class SwiftMarkdownNativeTests: XCTestCase {
     func testMermaidSourceAndAllDependencyDiagramTypesRender() async throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let directory = root.appendingPathComponent(".build/SourcePackages/checkouts/MermaidKit/Fixtures/diagrams")
+        let sourcePackages = ProcessInfo.processInfo.environment["BAILEY_SOURCE_PACKAGES"]
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? root.appending(path: ".build/SourcePackages", directoryHint: .isDirectory)
+        let directory = sourcePackages.appending(path: "checkouts/MermaidKit/Fixtures/diagrams")
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "mmd" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
         XCTAssertEqual(files.count, 30, "Verify every diagram type from the pinned dependency")

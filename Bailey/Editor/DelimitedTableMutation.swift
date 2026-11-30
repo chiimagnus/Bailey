@@ -1,6 +1,6 @@
 import Foundation
 
-/// A prepared mutation contains only source intervals and their old/new text.
+/// A prepared mutation keeps exact sparse source intervals in both directions.
 /// The grid is a presentation of the existing document, never a writable copy.
 nonisolated enum DelimitedTableMutation {
     enum Change: Sendable {
@@ -20,6 +20,15 @@ nonisolated enum DelimitedTableMutation {
         let new: String
     }
 
+    struct Prepared: Sendable {
+        // Both arrays are in descending document order, so applying any range
+        // cannot move the next range. Each old/new value has one owner.
+        let replacements: [Replacement]
+        let inverseRanges: [NSRange]
+
+        fileprivate static let empty = Self(replacements: [], inverseRanges: [])
+    }
+
     enum Failure: Error, Sendable {
         case invalidTable
         case invalidSelection
@@ -30,7 +39,7 @@ nonisolated enum DelimitedTableMutation {
     @concurrent static func prepare(
         _ change: Change, source: String, index: DelimitedTableIndex,
         encoding: TextFileEncoding
-    ) async throws -> [Replacement] {
+    ) async throws -> Prepared {
         guard index.issue == nil, !index.hasAmbiguousSeparator else { throw Failure.invalidTable }
         try Task.checkCancellation()
         let text = source as NSString
@@ -79,7 +88,7 @@ nonisolated enum DelimitedTableMutation {
             }
             replacements = fieldEdits
         case .replace(let scope, let query, let replacement, let single):
-            guard !query.isEmpty else { return [] }
+            guard !query.isEmpty else { return .empty }
             if let single {
                 guard scope.contains(single.cell, in: index) else { throw Failure.invalidSelection }
                 try append(editFields(record: single.cell.row, columns: IndexSet(integer: single.cell.column),
@@ -134,7 +143,7 @@ nonisolated enum DelimitedTableMutation {
             expectedColumns = order.count
             let current = (0..<oldCount).map(Optional.some)
             let common = zip(current, order).prefix { $0.0 == $0.1 }.count
-            if common == oldCount, common == order.count { return [] }
+            if common == oldCount, common == order.count { return .empty }
             let suffix = zip(current.dropFirst(common).reversed(), order.dropFirst(common).reversed())
                 .prefix { $0.0 == $0.1 }.count
             let delimiter = String(UnicodeScalar(index.separator.rawValue)!)
@@ -167,8 +176,18 @@ nonisolated enum DelimitedTableMutation {
         }
 
         let ordered = replacements.sorted { $0.range.location > $1.range.location }
-        guard !ordered.isEmpty else { return [] }
-        let length = ordered.reduce(text.length) { $0 + $1.new.utf16.count - $1.range.length }
+        guard !ordered.isEmpty else { return .empty }
+        var inverseRanges: [NSRange] = []
+        inverseRanges.reserveCapacity(ordered.count)
+        var shift = 0
+        for edit in ordered.reversed() {
+            try Task.checkCancellation()
+            let length = edit.new.utf16.count
+            inverseRanges.append(NSRange(location: edit.range.location + shift, length: length))
+            shift += length - edit.range.length
+        }
+        inverseRanges.reverse()
+        let length = text.length + shift
         guard length <= DelimitedTableIndex.maximumSourceUnits else { throw Failure.tooLarge }
         // Validate the actual candidate encoding before the atomic storage edit.
         // This runs off the main actor and never serializes the grid or changes
@@ -197,7 +216,7 @@ nonisolated enum DelimitedTableMutation {
         guard let bytes = encoding.encoded(candidate) else { throw Failure.cannotEncode }
         guard bytes.count <= FileTab.maxTextBytes else { throw Failure.tooLarge }
         try Task.checkCancellation()
-        return ordered
+        return Prepared(replacements: ordered, inverseRanges: inverseRanges)
     }
 
     private static func editFields(

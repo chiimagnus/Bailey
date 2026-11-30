@@ -66,7 +66,7 @@ private struct HTMLPreviewFindBar: View {
     }
 }
 
-private struct HTMLPreviewMount: NSViewRepresentable {
+struct HTMLPreviewMount: NSViewRepresentable {
     let preview: HTMLPreview
     let onFocused: () -> Void
 
@@ -74,6 +74,7 @@ private struct HTMLPreviewMount: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSView {
         let host = NSView()
+        guard !preview.isRetired else { return host }
         let webView = preview.webView
         webView.removeFromSuperview()
         host.addSubview(webView)
@@ -88,7 +89,8 @@ private struct HTMLPreviewMount: NSViewRepresentable {
     }
 
     func updateNSView(_ host: NSView, context: Context) {
-        if preview.webView.superview === host { preview.webView.onFocused = onFocused }
+        guard !preview.isRetired, preview.webView.superview === host else { return }
+        preview.webView.onFocused = onFocused
     }
 
     static func dismantleNSView(_ host: NSView, coordinator: HTMLPreview) {
@@ -136,13 +138,14 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
     }
 
     let webView: HTMLPreviewWebView
+    @ObservationIgnored private(set) var isRetired = false
     private(set) var failed = false
     private(set) var showsFind = false
     private(set) var findFocusRequest = 0
     private(set) var findMatchFound: Bool?
     var findQuery = "" {
         didSet {
-            guard findQuery != oldValue else { return }
+            guard !isRetired, findQuery != oldValue else { return }
             invalidateFind()
             if showsFind, !findQuery.isEmpty { enqueueFind(.match(findQuery, backwards: false)) }
         }
@@ -202,12 +205,12 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
 
     func display(_ text: String, resource: PreviewResource, target: String,
                  request: String, assets: UInt, isCurrent: () -> Bool) async {
+        guard !isRetired, !Task.isCancelled, isCurrent() else { return }
         let revision = Revision(target: target, document: request, directory: resource.directory, assets: assets)
         if self.revision == revision, navigation != nil, !failed {
             handler.enabled = true
             return
         }
-        guard !Task.isCancelled, isCurrent() else { return }
         let sameTarget = self.revision?.sharesReadingPosition(with: revision) == true
         let editing = sameTarget && self.revision?.document != request
         let pendingScroll = sameTarget ? scrollToRestore : nil
@@ -241,7 +244,7 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
             if navigation == nil { failed = true }
         } catch is CancellationError {
         } catch {
-            if self.attempt == attempt { failed = true }
+            if !Task.isCancelled, self.attempt == attempt, isCurrent() { failed = true }
         }
     }
 
@@ -252,7 +255,7 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
     }
 
     func presentFind() {
-        guard !failed, webView.window != nil, webView.navigationDelegate === self else { return }
+        guard !isRetired, !failed, webView.window != nil else { return }
         let wasPresented = showsFind
         let responder = webView.window?.firstResponder as? NSView
         showsFind = true
@@ -279,8 +282,8 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
         let generation = findGeneration
         findTask = Task { [weak self] in
             await previous?.value
-            guard let self, !Task.isCancelled, findGeneration == generation,
-                  !failed, webView.window != nil, webView.navigationDelegate === self else { return }
+            guard let self, !isRetired, !Task.isCancelled, findGeneration == generation,
+                  !failed, webView.window != nil else { return }
             switch request {
             case .match(let query, let backwards):
                 let configuration = WKFindConfiguration()
@@ -332,6 +335,7 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
     }
 
     func suspend() {
+        guard !isRetired else { return }
         showsFind = false
         invalidateFind()
         if webView.isLoading || handler.isLoading || navigation == nil {
@@ -345,10 +349,19 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
     }
 
     func retire() {
+        guard !isRetired else { return }
+        isRetired = true
+        let hadPage = navigation != nil || webView.url != nil
         showsFind = false
+        findQuery = ""
         webView.navigationDelegate = nil
         webView.onFocused = nil
         invalidate()
+        findTask = nil
+        webView.removeFromSuperview()
+        // AppKit can still retain the native view after the tab chooses to close.
+        // Stopping resource loads does not unload its already committed document.
+        if hadPage { webView.loadHTMLString("", baseURL: nil) }
     }
 
     func invalidate() {
@@ -407,6 +420,7 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard !isRetired else { return }
         invalidate()
         failed = true
     }
@@ -526,8 +540,8 @@ private final class HTMLPreviewScheme: NSObject, WKURLSchemeHandler {
         defer { startReads() }
         guard let callback = callbacks.removeValue(forKey: id) else { return }
         switch result {
-        case .success(let asset) where asset.data.count <= remainingBytes && asset.rasterPixels <= remainingRasterPixels:
-            remainingBytes -= asset.data.count
+        case .success(let asset) where asset.byteCost <= remainingBytes && asset.rasterPixels <= remainingRasterPixels:
+            remainingBytes -= asset.byteCost
             remainingRasterPixels -= asset.rasterPixels
             respond(to: callback, at: url, data: asset.data, type: type)
         case .success:
@@ -559,6 +573,7 @@ private nonisolated enum HTMLPreviewAsset {
 
     struct Payload: Sendable {
         let data: Data
+        let byteCost: Int
         let rasterPixels: Int
     }
 
@@ -607,7 +622,8 @@ private nonisolated enum HTMLPreviewAsset {
                 throw CocoaError(.fileReadCorruptFile)
             }
         case .svg:
-            try SVGArtwork.validateDocument(data)
+            let validated = try SVGArtwork.webPreviewDocument(data)
+            return Payload(data: validated, byteCost: max(data.count, validated.count), rasterPixels: 0)
         case .raster(let format):
             guard let source = try RasterPreview.source(data),
                   let identifier = CGImageSourceGetType(source),
@@ -625,6 +641,6 @@ private nonisolated enum HTMLPreviewAsset {
         case .font(_, let signature):
             guard data.starts(with: signature) else { throw CocoaError(.fileReadCorruptFile) }
         }
-        return Payload(data: data, rasterPixels: rasterPixels)
+        return Payload(data: data, byteCost: data.count, rasterPixels: rasterPixels)
     }
 }

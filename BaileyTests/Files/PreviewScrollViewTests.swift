@@ -326,7 +326,7 @@ final class PreviewScrollViewTests: XCTestCase {
         let vectorSize = CGSize(width: 80, height: 40)
         let svg = try MarkdownPicture.decode(Data("""
             <svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">
-                <rect width="80" height="40" fill="green"/>
+                <rect width="80" height="40" fill="#00ff00"/>
             </svg>
             """.utf8))
         let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 480, height: 360),
@@ -334,16 +334,69 @@ final class PreviewScrollViewTests: XCTestCase {
         window.isReleasedWhenClosed = false
         defer { window.close() }
         for (picture, size, vector) in [(raster, originalSize, false), (svg, vectorSize, true)] {
+            let started = ContinuousClock.now
             let host = NSHostingView(rootView: MarkdownPictureInspector(picture: picture))
+            host.sizingOptions = []
             window.contentView = host
+            window.setContentSize(CGSize(width: 480, height: 360))
             window.orderBack(nil)
             try await waitFor { previewScroll(in: host) != nil }
             host.layoutSubtreeIfNeeded()
             let scroll = try XCTUnwrap(previewScroll(in: host))
             XCTAssertEqual(scroll.documentView?.frame.size, size)
             XCTAssertEqual(scroll.isScalableVector, vector)
+            if vector {
+                try await waitFor("Markdown inspector must display the actual SVG pixels") {
+                    host.layoutSubtreeIfNeeded()
+                    window.displayIfNeeded()
+                    guard let bitmap = scroll.bitmapImageRepForCachingDisplay(in: scroll.bounds) else { return false }
+                    scroll.cacheDisplay(in: scroll.bounds, to: bitmap)
+                    return self.samplesPrimaryColors(bitmap).green
+                }
+                print("SVG_MARKDOWN_INSPECTOR|firstPixels=\(started.duration(to: .now))")
+            }
             window.contentView = nil
         }
+    }
+
+    func testOneHundredTinyAndOrdinaryInlineSVGsPaintWithoutNativeViewportWorkers() async throws {
+        func picture(_ width: Int, _ height: Int, _ color: String) async throws -> MarkdownPicture {
+            let data = Data("""
+                <svg xmlns="http://www.w3.org/2000/svg" width="\(width)" height="\(height)">
+                  <rect width="\(width)" height="\(height)" fill="\(color)"/>
+                </svg>
+                """.utf8)
+            return try await Task.detached { try MarkdownPicture.decode(data) }.value
+        }
+        let started = ContinuousClock.now
+        let tiny = try await picture(1, 2, "#ff0000")
+        let ordinary = try await picture(80, 40, "#00ff00")
+        let view = LazyVGrid(columns: Array(repeating: GridItem(.fixed(22), spacing: 2), count: 10), spacing: 2) {
+            ForEach(0..<100) { index in
+                MarkdownNativeImage(picture: index.isMultiple(of: 2) ? tiny : ordinary,
+                                    alt: "Figure \(index)", url: nil, width: 20, height: 16)
+                    .frame(width: 22, height: 17)
+            }
+        }.frame(width: 250, height: 200)
+        let window = NSWindow(contentRect: CGRect(x: -1800, y: -1800, width: 250, height: 200),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: view)
+        host.sizingOptions = []
+        window.contentView = host
+        window.setContentSize(CGSize(width: 250, height: 200))
+        window.orderBack(nil)
+        try await waitFor("Tiny red and ordinary green SVG posters must visibly paint inline") {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return false }
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            let colors = samplesPrimaryColors(bitmap)
+            return colors.red && colors.green
+        }
+        XCTAssertNil(previewScroll(in: host), "Inline posters must not each mount an interactive SVG worker")
+        print("SVG_INLINE_POSTERS|count=100|firstBoth=\(started.duration(to: .now))")
     }
 
     func testInlineGIFFollowsTheSystemAnimationPreferenceAndPausesWhenInactive() async throws {
@@ -739,11 +792,11 @@ final class PreviewScrollViewTests: XCTestCase {
         let bytes = try makeLongGIF(width: 1200, height: 900, count: 1)
         try bytes.write(to: url)
         let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
-        let frame = CGRect(x: 0, y: 0, width: 400, height: 320)
+        let frame = CGRect(x: -2000, y: -2000, width: 400, height: 320)
         let window = NSWindow(contentRect: frame, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close(); file.retireContent() }
-        window.orderFront(nil)
+        window.orderBack(nil)
 
         func mount() async throws -> PreviewScrollView {
             let host = NSHostingView(rootView: FileViewerView(file: file))
@@ -790,9 +843,17 @@ final class PreviewScrollViewTests: XCTestCase {
         let revision = file.reloadRevision
         let replacement = try makeLongGIF(width: 300, height: 200, count: 1)
         try replacement.write(to: renamed, options: .atomic)
+        let sameHost = try XCTUnwrap(window.contentView)
         file.reloadFromDiskIfClean()
-        try await waitFor { file.reloadRevision > revision }
-        let reloaded = try await mount()
+        try await waitFor("An accepted pixel revision replaces only its native canvas in the same SwiftUI host") {
+            sameHost.layoutSubtreeIfNeeded()
+            guard let viewport = previewScroll(in: sameHost) else { return false }
+            return file.reloadRevision > revision && viewport !== fitted && file.graphicViewport === viewport
+        }
+        let reloaded = try XCTUnwrap(previewScroll(in: sameHost))
+        XCTAssertTrue(window.contentView === sameHost)
+        let retiredPixel = try XCTUnwrap(renderedBitmap(fitted, region: CGRect(x: 50, y: 50, width: 1, height: 1)))
+        XCTAssertEqual(retiredPixel.colorAt(x: 0, y: 0)?.alphaComponent, 0)
         XCTAssertEqual(reloaded.pixelScale, 1, accuracy: 0.001)
         XCTAssertEqual(reloaded.documentView?.frame.size, NSSize(width: 300, height: 200))
         XCTAssertEqual(try Data(contentsOf: renamed), replacement)
@@ -829,12 +890,12 @@ final class PreviewScrollViewTests: XCTestCase {
                 return .whole(detail)
             }
         ))
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 170, height: 140),
+        let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 170, height: 140),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
         window.contentView = host
-        window.orderFront(nil)
+        window.orderBack(nil)
         try await waitFor { previewScroll(in: host) != nil }
         host.layoutSubtreeIfNeeded()
         let scroll = try XCTUnwrap(previewScroll(in: host))
@@ -1024,6 +1085,250 @@ final class PreviewScrollViewTests: XCTestCase {
         }
     }
 
+    func testRegionalRasterPanSupersedesHeldCropWithoutRereadingOrQueuingEveryViewport() async throws {
+        let size = CGSize(width: 1800, height: 240)
+        let poster = try solidRaster(size: CGSize(width: 900, height: 120), color: .red)
+        let original = try solidRaster(size: size, color: .green)
+        let gate = RasterCropGate()
+        let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 170, height: 140),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let scroll = RasterScrollView(frame: try XCTUnwrap(window.contentView).bounds, renderDetail: gate.render)
+        var pendingRead: CheckedContinuation<Void, Never>?
+        defer { scroll.retire(); gate.releaseAll(); pendingRead?.resume(); window.close() }
+        window.contentView = scroll
+        var reads = 0
+        var detailFailed = false
+        mountRaster(scroll, image: RasterPreview(poster: poster, pixelSize: size), load: {
+            reads += 1
+            if reads == 1 { await withCheckedContinuation { pendingRead = $0 } }
+            return .region(.native(original), .identity, .up)
+        }, onDetailFailure: { detailFailed = $0 })
+        scroll.actualSize()
+        try await waitFor("The original bytes are still loading") { pendingRead != nil }
+        for x in [100.0, 1700, 100, 900] { panRaster(scroll, to: x) }
+        XCTAssertEqual(reads, 1)
+        XCTAssertTrue(gate.requests.isEmpty)
+        pendingRead?.resume()
+        pendingRead = nil
+        try await waitFor("First regional pixel request is in flight") { gate.requests.count == 1 }
+        XCTAssertTrue(gate.requests[0].contains(CGPoint(x: 900, y: 120)))
+
+        for _ in 0..<12 { scroll.reflectScrolledClipView(scroll.contentView) }
+        XCTAssertEqual(gate.requests.count, 1)
+        panRaster(scroll, to: 1700)
+        try await waitFor("New disjoint viewport should start without waiting on the old renderer") {
+            gate.requests.count == 2 && gate.cancelled.contains(0)
+        }
+        XCTAssertTrue(gate.requests[1].contains(CGPoint(x: 1700, y: 120)))
+        for x in [100.0, 900, 1700, 100, 900, 100] { panRaster(scroll, to: x) }
+        try await waitFor("Obsolete replacement is also cancelled") { gate.cancelled.contains(1) }
+        XCTAssertEqual(gate.requests.count, 2, "Two held crops are the physical limit, not a queue of areas")
+        XCTAssertEqual(reads, 1)
+
+        gate.release(0)
+        try await waitFor("Only the latest pending viewport starts when a decoder frees") { gate.requests.count == 3 }
+        XCTAssertTrue(gate.requests[2].contains(CGPoint(x: 100, y: 120)))
+        XCTAssertFalse(rasterIsGreen(scroll, column: 900), "A superseded patch may not briefly publish")
+        gate.release(2)
+        try await waitFor("The current viewport publishes its original pixels") { rasterIsGreen(scroll, column: 100) }
+        gate.release(1, failing: true)
+        try await waitFor("The obsolete held renderer has completed") { gate.finished.contains(1) }
+        XCTAssertFalse(rasterIsGreen(scroll, column: 1700))
+        XCTAssertFalse(detailFailed, "An obsolete failure is not an error for the current viewport")
+        XCTAssertEqual(gate.requests.count, 3)
+        XCTAssertEqual(gate.peakPending, 2)
+        XCTAssertEqual(reads, 1)
+
+        panRaster(scroll, to: 900)
+        try await waitFor("Another region is decoding before native unmount") { gate.requests.count == 4 }
+        window.contentView = NSView()
+        try await waitFor("Switching away cancels work even before native view dismantle") { gate.cancelled.contains(3) }
+        XCTAssertNil(scroll.window)
+        gate.release(3)
+        try await waitFor("Unmounted renderer has completed without publishing") { gate.finished.contains(3) }
+        XCTAssertFalse(rasterIsGreen(scroll, column: 900))
+        XCTAssertEqual(reads, 1)
+    }
+
+    func testProjectCloseRetiresRasterWhileHeldCropAndStaleMountRemainAlive() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "Pending.png")
+        let neighborURL = root.appending(path: "Neighbor.png")
+        let size = CGSize(width: 5000, height: 160)
+        func png(_ size: CGSize, color: NSColor) throws -> Data {
+            let bytes = NSMutableData()
+            let dest = try XCTUnwrap(CGImageDestinationCreateWithData(bytes, UTType.png.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(dest, try solidRaster(size: size, color: color), nil)
+            XCTAssertTrue(CGImageDestinationFinalize(dest))
+            return bytes as Data
+        }
+        let raw = try png(size, color: .green)
+        try raw.write(to: url)
+        try raw.write(to: neighborURL)
+        let project = Project(customDirectory: root.path, layout: .init())
+        defer { project.terminateAll() }
+        project.openLocalFile(neighborURL.path)
+        let neighbor = try XCTUnwrap(project.selectedTab)
+        project.openLocalFile(url.path)
+        let pane = try XCTUnwrap(project.selectedTab)
+        guard case .file(let file) = pane.content, case .file(let other) = neighbor.content else {
+            return XCTFail("Expected the actual Project file tabs")
+        }
+        file.loadIfNeeded()
+        other.loadIfNeeded()
+        try await waitFor("Open and validate both PNGs") {
+            guard case .image = file.content, case .image = other.content else { return false }
+            return file.imageAnnotations != nil
+        }
+        guard case .image(let image) = file.content, case .image(let neighborImage) = other.content else { return }
+        let document = try XCTUnwrap(file.imageAnnotations)
+        let load = try XCTUnwrap(file.originalImageRequest())
+        let otherLoad = try XCTUnwrap(other.originalImageRequest())
+        let revision = file.fileContentRevision
+        let gate = RasterCropGate()
+        let otherGate = RasterCropGate()
+        let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 170, height: 140),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        let otherWindow = NSWindow(contentRect: CGRect(x: -2400, y: -2000, width: 170, height: 140),
+                                   styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        otherWindow.isReleasedWhenClosed = false
+        let scroll = RasterScrollView(frame: try XCTUnwrap(window.contentView).bounds, renderDetail: gate.render)
+        let otherScroll = RasterScrollView(frame: try XCTUnwrap(otherWindow.contentView).bounds, renderDetail: otherGate.render)
+        defer {
+            scroll.retire(); otherScroll.retire()
+            gate.releaseAll(); otherGate.releaseAll()
+            window.close(); otherWindow.close()
+        }
+        window.contentView = scroll
+        otherWindow.contentView = otherScroll
+        var reads = 0
+        func configureOld() {
+            mountRaster(scroll, image: image, load: { reads += 1; return try await load() }, file: file, revision: revision)
+        }
+        configureOld()
+        mountRaster(otherScroll, image: neighborImage, load: otherLoad, file: other, revision: other.fileContentRevision)
+        scroll.actualSize()
+        otherScroll.actualSize()
+        try await waitFor("Hold separate real PNG crops in two mounted native views") {
+            gate.requests.count == 1 && otherGate.requests.count == 1
+        }
+
+        document.begin()
+        document.tool = .rectangle
+        document.commitGesture(from: CGPoint(x: 20, y: 20), to: CGPoint(x: 65, y: 70))
+        XCTAssertTrue(file.isDirty)
+        let draft = document.state
+        let selection = document.selection
+        panRaster(scroll, to: 2510)
+        XCTAssertEqual(document.selection, selection)
+        XCTAssertEqual(document.state, draft)
+        let sidecar = URL(fileURLWithPath: ImageAnnotationSidecar.path(for: url.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: sidecar.path))
+
+        project.close(pane)
+        try await waitFor("Project close saves accepted annotations before retiring pixels") {
+            project.tabs.map(\.id) == [neighbor.id]
+        }
+        let accepted = try Data(contentsOf: sidecar)
+        XCTAssertTrue(scroll.window === window, "The test intentionally retains the old native view and its window")
+        XCTAssertNil(file.graphicViewport)
+        XCTAssertFalse(rasterIsGreen(scroll, column: 2500), "The old canvas must immediately release its poster")
+        XCTAssertTrue(other.graphicViewport === otherScroll)
+        XCTAssertTrue(rasterIsGreen(otherScroll, column: 2500))
+        try await waitFor("Actual Project close must cancel only its held crop") { gate.cancelled.contains(0) }
+        XCTAssertFalse(otherGate.cancelled.contains(0))
+        otherGate.release(0)
+        try await waitFor("The surviving neighbor finishes while the closed crop is still held") {
+            otherGate.finished.contains(0)
+        }
+        configureOld()
+        XCTAssertNil(file.graphicViewport, "A later stale representable update cannot reclaim a closed tab")
+        XCTAssertFalse(rasterIsGreen(scroll, column: 2500))
+
+        project.openLocalFile(url.path)
+        let reopened = try XCTUnwrap(project.selectedTab)
+        guard case .file(let current) = reopened.content else { return XCTFail("Expected a fresh raster file") }
+        XCTAssertFalse(current === file)
+        current.loadIfNeeded()
+        try await waitFor("Reopen the accepted annotation sidecar") { current.imageAnnotations != nil }
+        XCTAssertEqual(current.imageAnnotations?.state, draft)
+        gate.release(0)
+        try await waitFor("Close left no held renderer") { gate.finished.contains(0) }
+        XCTAssertFalse(rasterIsGreen(scroll, column: 2500))
+        XCTAssertTrue(rasterIsGreen(otherScroll, column: 2500))
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(try Data(contentsOf: url), raw)
+        XCTAssertEqual(try Data(contentsOf: neighborURL), raw)
+        XCTAssertEqual(try Data(contentsOf: sidecar), accepted)
+    }
+
+    private func mountRaster(_ scroll: RasterScrollView, image: RasterPreview, load: (() async throws -> RasterDetail)?,
+                             file: FileTab? = nil, revision: String = "", onDetailFailure: @escaping (Bool) -> Void = { _ in }) {
+        let document = file?.imageAnnotations
+        scroll.update(image, loadOriginal: load, animationFrame: nil, paused: nil, toggleAnimation: nil,
+                      resourceRevision: revision, viewportPosition: file?.graphicViewportPosition,
+                      onViewportPositionChange: nil, annotationFile: file, annotationDocument: document,
+                      annotationState: document?.state, annotationSelection: document?.selection ?? [],
+                      annotationEditing: document?.isEditing == true, canAnnotate: file?.canAnnotateImage == true,
+                      onFocused: {}, onAnnotationFailure: { _ in }, onDetailFailure: onDetailFailure)
+        scroll.layoutSubtreeIfNeeded()
+    }
+
+    private func panRaster(_ scroll: PreviewScrollView, to column: CGFloat) {
+        let frame = scroll.contentView.bounds
+        let target = CGRect(x: column - frame.width / 2, y: frame.minY, width: frame.width, height: frame.height)
+        scroll.contentView.scroll(to: scroll.contentView.constrainBoundsRect(target).origin)
+        scroll.reflectScrolledClipView(scroll.contentView)
+    }
+
+    private func rasterIsGreen(_ scroll: PreviewScrollView, column: Int) -> Bool {
+        let y = (scroll.documentView?.bounds.midY ?? 0).rounded(.down)
+        return renderedBitmap(scroll, region: CGRect(x: CGFloat(column), y: y, width: 1, height: 1)).map(isGreen) == true
+    }
+
+    @MainActor
+    private final class RasterCropGate {
+        private(set) var requests: [CGRect] = []
+        private(set) var cancelled: Set<Int> = []
+        private(set) var finished: Set<Int> = []
+        private var pending: [Int: CheckedContinuation<Bool, Never>] = [:]
+        private(set) var peakPending = 0
+        private var released = false
+
+        func render(_ detail: RasterDetail, _ rect: CGRect) async throws -> RasterDetail.Patch {
+            let patch = try await detail.render(rect)
+            let index = requests.count
+            requests.append(rect)
+            defer { finished.insert(index) }
+            let failed = await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    if released { continuation.resume(returning: false); return }
+                    pending[index] = continuation
+                    peakPending = max(peakPending, pending.count)
+                }
+            } onCancel: {
+                Task { @MainActor in self.cancelled.insert(index) }
+            }
+            if failed { throw CocoaError(.fileReadCorruptFile) }
+            // The actual pixels have already been decoded and can arrive late
+            // even on cancellation, as when a native decoder is not interruptible.
+            return patch
+        }
+
+        func release(_ index: Int, failing: Bool = false) {
+            pending.removeValue(forKey: index)?.resume(returning: failing)
+        }
+
+        func releaseAll() {
+            released = true
+            for index in Array(pending.keys) { release(index) }
+        }
+    }
+
     func testNativeViewportReplacesRegionalPixelsWhenPannedWithoutReadingAgain() async throws {
         for format in [UTType.jpeg, .png, .tiff] {
             try await assertNativeViewportReplacesRegionalPixels(format: format)
@@ -1049,37 +1354,28 @@ final class PreviewScrollViewTests: XCTestCase {
             image: RasterPreview(poster: thumbnail, pixelSize: size),
             loadOriginal: { reads += 1; return detail }
         ))
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 170, height: 140),
+        let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 170, height: 140),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
         window.contentView = host
-        window.orderFront(nil)
+        window.orderBack(nil)
         try await waitFor { previewScroll(in: host) != nil }
         host.layoutSubtreeIfNeeded()
         let scroll = try XCTUnwrap(previewScroll(in: host))
-        func green(at column: Int) -> Bool {
-            renderedBitmap(scroll, region: CGRect(x: column, y: 120, width: 1, height: 1)).map(isGreen) == true
-        }
-        func pan(to column: CGFloat) {
-            let frame = scroll.contentView.bounds
-            let target = CGRect(x: column - frame.width / 2, y: frame.minY,
-                                width: frame.width, height: frame.height)
-            scroll.contentView.scroll(to: scroll.contentView.constrainBoundsRect(target).origin)
-            scroll.reflectScrolledClipView(scroll.contentView)
-        }
+        func green(_ column: Int) -> Bool { rasterIsGreen(scroll, column: column) }
         scroll.actualSize()
-        try await waitFor { green(at: 900) }
-        XCTAssertFalse(green(at: 20))
-        XCTAssertFalse(green(at: 1700))
-        pan(to: 20)
-        try await waitFor { green(at: 20) && !green(at: 900) }
-        for column in [900.0, 20, 900, 20, 1700] { pan(to: column) }
-        try await waitFor { green(at: 1700) && !green(at: 20) && !green(at: 900) }
+        try await waitFor { green(900) }
+        XCTAssertFalse(green(20))
+        XCTAssertFalse(green(1700))
+        panRaster(scroll, to: 20)
+        try await waitFor { green(20) && !green(900) }
+        for column in [900.0, 20, 900, 20, 1700] { panRaster(scroll, to: column) }
+        try await waitFor { green(1700) && !green(20) && !green(900) }
         XCTAssertEqual(reads, 1)
         XCTAssertEqual(scroll.pixelScale, 1, accuracy: 0.001)
         scroll.fit()
-        try await waitFor { !green(at: 1700) }
+        try await waitFor { !green(1700) }
     }
 
     func testCMYKJPEGUsesTheBoundedWholeDecodeWithoutLosingColor() async throws {
@@ -1517,6 +1813,278 @@ final class PreviewScrollViewTests: XCTestCase {
         for fixture in fixtures { XCTAssertEqual(try Data(contentsOf: fixture.url), fixture.bytes) }
     }
 
+    func testNativeSVGReplayDoesNotHoldQueuedTabSwitchAndClose() async throws {
+        let commands = String(repeating: "L350 230L351 231", count: 89_000)
+        let dense = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="1400" height="620">
+              <rect width="1400" height="620" fill="white"/>
+              <path d="M0 0\(commands)L1400 620" fill="none" stroke="navy"/>
+            </svg>
+            """.utf8)
+        var samples: [(String, Data)] = [("bounded-dense-path", dense)]
+        if let root = ProcessInfo.processInfo.environment["BAILEY_SHALE_SVG_ROOT"] {
+            let path = URL(fileURLWithPath: root)
+                .appending(path: "Wang2023/原图/Fig10e.svg")
+            samples.insert(("research-Fig10e", try Data(contentsOf: path)), at: 0)
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let neighborURL = directory.appending(path: "neighbor.txt")
+        try Data("Keep working here.".utf8).write(to: neighborURL)
+
+        for (label, original) in samples {
+            let url = directory.appending(path: label + ".svg")
+            try original.write(to: url)
+            let project = Project(customDirectory: directory.path, layout: .init())
+            project.openLocalFile(neighborURL.path)
+            let neighbor = try XCTUnwrap(project.selectedTab)
+            project.openLocalFile(url.path)
+            let pane = try XCTUnwrap(project.selectedTab)
+            guard case .file(let file) = pane.content else { return XCTFail("Expected the actual SVG file") }
+            defer { project.terminateAll() }
+            try await file.waitForText()
+            await file.showSVGPreview(request: file.textPreviewRequestID)
+            let drawing = try XCTUnwrap(file.svgPreview?.drawing)
+
+            let window = NSWindow(contentRect: CGRect(x: -1800, y: -1800, width: 860, height: 560),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            let scroll = SVGPreviewScrollView()
+            window.contentView = scroll
+            window.orderBack(nil)
+            defer { scroll.clear(); window.contentView = nil; window.close() }
+            scroll.install(drawing.artwork.image, request: drawing.request)
+            scroll.setOutputTarget(file, request: drawing.request)
+            scroll.layoutSubtreeIfNeeded()
+            let started = ContinuousClock.now
+            let delay = await withCheckedContinuation { continuation in
+                DispatchQueue.main.async {
+                    let elapsed = started.duration(to: .now)
+                    project.selectTab(neighbor.id)
+                    XCTAssertEqual(project.selectedTabID, neighbor.id)
+                    project.close(pane)
+                    XCTAssertEqual(project.tabs.map(\.id), [neighbor.id])
+                    continuation.resume(returning: elapsed)
+                }
+                scroll.setZoom(2.75, at: CGPoint(x: drawing.artwork.image.size.width / 2,
+                                                 y: drawing.artwork.image.size.height / 2))
+                scroll.layoutSubtreeIfNeeded()
+                if let bitmap = scroll.bitmapImageRepForCachingDisplay(in: scroll.bounds) {
+                    scroll.cacheDisplay(in: scroll.bounds, to: bitmap)
+                }
+            }
+            print("SVG_VIEWPORT_EVENT|\(label)|bytes=\(original.count)|delay=\(delay)")
+            XCTAssertTrue(scroll.documentView?.subviews.isEmpty == true,
+                          "True close must retire the native canvas even while the test retains its AppKit view")
+            XCTAssertEqual(try Data(contentsOf: url), original)
+        }
+    }
+
+    func testClosingSVGWhilePixelsAreHeldCannotPublishIntoReopenedViewport() async throws {
+        actor Gate {
+            private var continuations: [CheckedContinuation<Void, Never>] = []
+            private(set) var requests: [SVGArtwork.Viewport] = []
+            private var released = false
+            func hold(_ viewport: SVGArtwork.Viewport) async {
+                requests.append(viewport)
+                if !released {
+                    await withCheckedContinuation { continuations.append($0) }
+                }
+            }
+            func release() {
+                released = true
+                let waiting = continuations
+                continuations.removeAll()
+                for continuation in waiting { continuation.resume() }
+            }
+        }
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let slowURL = directory.appendingPathComponent("Pending.svg")
+        let nextURL = directory.appendingPathComponent("Next.svg")
+        func bytes(width: Int, color: String) -> Data {
+            Data("""
+                <svg xmlns="http://www.w3.org/2000/svg" width="\(width)" height="160">
+                  <rect width="\(width)" height="160" fill="\(color)"/>
+                </svg>
+                """.utf8)
+        }
+        let initial = bytes(width: 180, color: "#ff0000")
+        let next = bytes(width: 240, color: "#00ff00")
+        try initial.write(to: slowURL)
+        try next.write(to: nextURL)
+        let project = Project(customDirectory: directory.path, layout: .init())
+        defer { project.terminateAll() }
+        project.openLocalFile(nextURL.path)
+        let neighbor = try XCTUnwrap(project.selectedTab)
+        project.openLocalFile(slowURL.path)
+        let pane = try XCTUnwrap(project.selectedTab)
+        guard case .file(let slowFile) = pane.content, case .file(let nextFile) = neighbor.content else {
+            return XCTFail("Expected actual file tabs")
+        }
+        func prepare(_ file: FileTab) async throws -> SVGPreviewSnapshot.Drawing {
+            try await file.waitForText()
+            await file.showSVGPreview(request: file.textPreviewRequestID)
+            return try XCTUnwrap(file.svgPreview?.drawing)
+        }
+        let original = try await prepare(slowFile)
+        let staleImage = try solidRaster(size: CGSize(width: 12, height: 12), color: .red)
+        let gate = Gate()
+        defer { Task { await gate.release() } }
+        let scroll = SVGPreviewScrollView { svg, viewport in
+            if svg.size.width == 180 {
+                // Deliberately returns old pixels even after cancellation, as
+                // a drawing backend can finish a noninterruptible call.
+                await gate.hold(viewport)
+                return staleImage
+            }
+            return try await SVGArtwork.ViewportRenderer.shared.render(svg, viewport: viewport)
+        }
+        let window = NSWindow(contentRect: CGRect(x: -1800, y: -1800, width: 480, height: 280),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { scroll.clear(); window.close() }
+        window.contentView = scroll
+        window.orderBack(nil)
+        scroll.install(original.artwork.image, request: original.request)
+        scroll.setOutputTarget(slowFile, request: original.request)
+        scroll.layoutSubtreeIfNeeded()
+        weak var oldCanvas = scroll.documentView?.subviews.first
+
+        func waitForProducer(_ count: Int, mountedFrom: Int = 0) async throws -> Int {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            while await gate.requests.count < count, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let requests = await gate.requests
+            XCTAssertGreaterThanOrEqual(requests.count, count)
+            let mount = requests.dropFirst(mountedFrom)
+            XCTAssertFalse(zip(mount, mount.dropFirst()).contains { $0.coversSamePixels(as: $1) },
+                           "Equivalent backing pixels must not schedule another render while mounted")
+            return requests.count
+        }
+        let beforeZoom = try await waitForProducer(1)
+        let first = try XCTUnwrap(scroll.viewportWork)
+        for _ in 0..<12 { scroll.reflectScrolledClipView(scroll.contentView) }
+        // A new zoom can supersede the held render without waiting for it.
+        scroll.setZoom(2.75, at: CGPoint(x: 90, y: 80))
+        scroll.layoutSubtreeIfNeeded()
+        _ = try await waitForProducer(beforeZoom + 1)
+        let second = try XCTUnwrap(scroll.viewportWork)
+        XCTAssertTrue(first.isCancelled)
+        project.selectTab(neighbor.id)
+        window.contentView = NSView() // Dock's replaced view leaves its native window.
+        XCTAssertEqual(project.selectedTabID, neighbor.id)
+        XCTAssertTrue(second.isCancelled, "Unmount must cancel display work even while the file stays open")
+        XCTAssertNil(scroll.viewportWork)
+
+        let beforeRemount = await gate.requests.count
+        project.selectTab(pane.id)
+        window.contentView = scroll
+        scroll.layoutSubtreeIfNeeded()
+        _ = try await waitForProducer(beforeRemount + 1, mountedFrom: beforeRemount)
+        let reopened = try XCTUnwrap(scroll.viewportWork)
+        project.close(pane)
+        XCTAssertEqual(project.tabs.map(\.id), [neighbor.id])
+        XCTAssertTrue(reopened.isCancelled)
+        XCTAssertNil(scroll.viewportWork)
+        XCTAssertEqual(scroll.documentView?.subviews.count, 0,
+                       "A real close removes the old canvas without waiting for the worker")
+
+        let newest = try await prepare(nextFile)
+        scroll.install(newest.artwork.image, request: newest.request)
+        scroll.setOutputTarget(nextFile, request: newest.request)
+        scroll.layoutSubtreeIfNeeded()
+        scroll.fit()
+        scroll.layoutSubtreeIfNeeded()
+        func paintsGreen() -> Bool {
+            scroll.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            guard let bitmap = scroll.bitmapImageRepForCachingDisplay(in: scroll.bounds) else { return false }
+            scroll.cacheDisplay(in: scroll.bounds, to: bitmap)
+            return samplesPrimaryColors(bitmap).green
+        }
+        try await waitFor("A new SVG must publish while older test producers remain held") { paintsGreen() }
+        let newCanvas = try XCTUnwrap(scroll.documentView?.subviews.first)
+        scroll.setZoom(2, at: CGPoint(x: 120, y: 80))
+        scroll.setZoom(4, at: CGPoint(x: 120, y: 80))
+        let newestZoom = try XCTUnwrap(scroll.viewportWork)
+        await newestZoom.value
+        XCTAssertTrue(paintsGreen(), "Rapid zoom must publish the newest actual artwork, even while older requests remain held")
+        XCTAssertNil(oldCanvas, "Strongly held retired jobs must not keep their old view alive")
+        await gate.release()
+        await first.value
+        await second.value
+        await reopened.value
+        XCTAssertTrue(scroll.documentView?.subviews.first === newCanvas)
+        XCTAssertTrue(paintsGreen(), "Late red pixels must not replace the current green scene")
+        XCTAssertEqual(try Data(contentsOf: slowURL), initial)
+        XCTAssertEqual(try Data(contentsOf: nextURL), next)
+    }
+
+    func testFailedSVGRasterCanRetryAtTheSameViewportOnNewDemand() async throws {
+        actor Renderer {
+            private(set) var failed = false
+            private weak var image: CGImage?
+            var hasImage: Bool { image != nil }
+            func render(_ artwork: SVGArtwork.Vector, viewport: SVGArtwork.Viewport) async throws -> CGImage {
+                if !failed {
+                    failed = true
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                let output = try await SVGArtwork.ViewportRenderer.shared.render(artwork.image, viewport: viewport)
+                image = output
+                return output
+            }
+        }
+
+        let data = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="120" height="100">
+              <rect width="120" height="100" fill="#00ff00"/>
+            </svg>
+            """.utf8)
+        let artwork = try SVGArtwork.viewport(data)
+        let renderer = Renderer()
+        let scroll = SVGPreviewScrollView { _, viewport in
+            try await renderer.render(artwork, viewport: viewport)
+        }
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 320, height: 240),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = scroll
+        window.orderBack(nil)
+        defer { scroll.clear(); window.close() }
+        scroll.layoutSubtreeIfNeeded()
+        scroll.install(artwork.image, request: "retry")
+        let failed = try XCTUnwrap(scroll.viewportWork)
+        await failed.value
+        let didFail = await renderer.failed
+        XCTAssertTrue(didFail)
+        XCTAssertNil(scroll.viewportWork, "A renderer failure must not schedule its own retry")
+
+        scroll.reflectScrolledClipView(scroll.contentView)
+        let retried = try XCTUnwrap(scroll.viewportWork, "A fresh demand for the same geometry can retry")
+        await retried.value
+        try await waitFor("Successful retry must display the newest actual SVG") {
+            window.displayIfNeeded()
+            guard let bitmap = scroll.bitmapImageRepForCachingDisplay(in: scroll.bounds) else { return false }
+            scroll.cacheDisplay(in: scroll.bounds, to: bitmap)
+            return samplesPrimaryColors(bitmap).green
+        }
+        let presented = await renderer.hasImage
+        XCTAssertTrue(presented, "The current viewport owns its rendered frame")
+        scroll.clear()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while await renderer.hasImage, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        let retained = await renderer.hasImage
+        XCTAssertFalse(retained, "Clearing the viewport must release its native frame even while the scroll view survives")
+    }
+
     func testHundredRealResearchSVGPreviewsRetireNativeCanvases() async throws {
         guard let root = ProcessInfo.processInfo.environment["BAILEY_SVG_ACCEPTANCE_ROOT"] else {
             throw XCTSkip("Set BAILEY_SVG_ACCEPTANCE_ROOT to the comprehensive sample directory")
@@ -1535,26 +2103,27 @@ final class PreviewScrollViewTests: XCTestCase {
         window.orderBack(nil)
         defer { project.closeAll(); window.close() }
 
-        // The sample has an opaque pale background and dark blue geometry.
-        // Inspect the displayed native canvas rather than merely its identity.
+        // Sample drawn pixels without scanning tens of thousands of NSColors
+        // on the UI thread if a valid image has not appeared yet.
         func paintsResearchGeometry(_ scroll: SVGPreviewScrollView) -> Bool {
-            // Screenshot bitmaps and sampled NSColors are test instrumentation,
-            // not retained preview content. Drain their Objective-C temporaries
-            // before recording the closed-window memory samples.
             autoreleasepool {
                 window.displayIfNeeded()
                 guard let bitmap = scroll.bitmapImageRepForCachingDisplay(in: scroll.bounds) else { return false }
                 scroll.cacheDisplay(in: scroll.bounds, to: bitmap)
+                guard let image = bitmap.cgImage, let space = CGColorSpace(name: CGColorSpace.sRGB),
+                      let pixels = CGContext(data: nil, width: image.width, height: image.height,
+                        bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+                      let rgba = pixels.data?.assumingMemoryBound(to: UInt8.self) else { return false }
+                pixels.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
                 var background = false
                 var axis = false
-                for y in stride(from: bitmap.pixelsHigh / 4, to: bitmap.pixelsHigh * 3 / 4, by: 8) {
-                    for x in 0..<bitmap.pixelsWide {
-                        guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
-                              color.alphaComponent > 0.95 else { continue }
-                        background = background || (color.redComponent > 0.9 && color.greenComponent > 0.9
-                                                    && color.blueComponent > 0.9)
-                        axis = axis || (color.redComponent < 0.45 && color.greenComponent < 0.55
-                                        && color.blueComponent > color.redComponent + 0.07)
+                for y in stride(from: image.height / 4, to: image.height * 3 / 4, by: 8) {
+                    for x in 0..<image.width {
+                        let pixel = rgba + y * pixels.bytesPerRow + x * 4
+                        guard pixel[3] > 242 else { continue }
+                        background = background || (pixel[0] > 229 && pixel[1] > 229 && pixel[2] > 229)
+                        axis = axis || (pixel[0] < 115 && pixel[1] < 140 && Int(pixel[2]) - Int(pixel[0]) > 17)
                         if background && axis { return true }
                     }
                 }
@@ -1728,6 +2297,26 @@ final class PreviewScrollViewTests: XCTestCase {
         canvas.draw(rect)
         NSGraphicsContext.restoreGraphicsState()
         return bitmap
+    }
+
+    private func samplesPrimaryColors(_ bitmap: NSBitmapImageRep) -> (red: Bool, green: Bool) {
+        autoreleasepool {
+            var red = false, green = false
+            // Wide-gamut AppKit snapshots need not represent a saturated
+            // source color as a zero in every other channel.
+            for y in stride(from: 2, to: bitmap.pixelsHigh, by: 5) {
+                for x in stride(from: 2, to: bitmap.pixelsWide, by: 5) {
+                    guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                          color.alphaComponent > 0.9 else { continue }
+                    red = red || (color.redComponent > 0.7 &&
+                                  color.redComponent - max(color.greenComponent, color.blueComponent) > 0.35)
+                    green = green || (color.greenComponent > 0.7 &&
+                                      color.greenComponent - max(color.redComponent, color.blueComponent) > 0.35)
+                    if red && green { return (true, true) }
+                }
+            }
+            return (red, green)
+        }
     }
 
     private func isGreen(_ bitmap: NSBitmapImageRep) -> Bool {

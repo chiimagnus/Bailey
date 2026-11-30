@@ -958,7 +958,7 @@ final class Project: nonisolated Identifiable {
             file.retireContent()
         case .diff(let diff):
             diff.onSnapshotChange = nil
-            diff.retireNativeSurface()
+            diff.retireContent()
         }
     }
 }

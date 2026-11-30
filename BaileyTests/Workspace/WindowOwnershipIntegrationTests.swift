@@ -1475,7 +1475,7 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
             let snapshot = try XCTUnwrap(loaded)
             let presentation = try await DelimitedTablePresentation.evaluate(
                 source: snapshot.source, index: snapshot.index, configuration: controls.configuration)
-            grid.install(snapshot, presentation: presentation)
+            await grid.install(snapshot, presentation: presentation)?.value
             grid.layoutSubtreeIfNeeded()
             grid.table.onEdit(.init(row: 0, column: 1))
             let editor = try XCTUnwrap(grid.activeEditor)

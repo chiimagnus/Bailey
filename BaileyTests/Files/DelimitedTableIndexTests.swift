@@ -38,7 +38,7 @@ final class DelimitedTableIndexTests: XCTestCase {
                 }
                 return body + endings[row]
             }.joined()
-            let edits = try await DelimitedTableMutation.prepare(.columns(order), source: source, index: index, encoding: .utf8BOM)
+            let edits = try await DelimitedTableMutation.prepare(.columns(order), source: source, index: index, encoding: .utf8BOM).replacements
             let actual = NSMutableString(string: source)
             for edit in edits {
                 XCTAssertEqual(actual.substring(with: edit.range), edit.old)
@@ -59,7 +59,7 @@ final class DelimitedTableIndexTests: XCTestCase {
             ("head,", [1] as [Int?], "\"\""),
         ] {
             let index = try await DelimitedTableIndex.parse(text, preferred: .comma, selected: .comma)
-            let edits = try await DelimitedTableMutation.prepare(.columns(order), source: text, index: index, encoding: .utf8)
+            let edits = try await DelimitedTableMutation.prepare(.columns(order), source: text, index: index, encoding: .utf8).replacements
             let actual = NSMutableString(string: text)
             for edit in edits { actual.replaceCharacters(in: edit.range, with: edit.new) }
             XCTAssertEqual(Data((actual as String).utf8), Data(expected.utf8))
@@ -137,7 +137,7 @@ final class DelimitedTableIndexTests: XCTestCase {
             var order = (0..<count).map(Optional.some)
             order.append(nil)
             do {
-                let edits = try await DelimitedTableMutation.prepare(.columns(order), source: source, index: index, encoding: .utf8)
+                let edits = try await DelimitedTableMutation.prepare(.columns(order), source: source, index: index, encoding: .utf8).replacements
                 XCTAssertEqual(count, limit - 1)
                 XCTAssertEqual(edits.count, 1)
                 XCTAssertEqual(edits.first?.new, ",")
@@ -581,6 +581,35 @@ final class DelimitedTableIndexTests: XCTestCase {
         XCTAssertFalse(file.isDirty)
         XCTAssertNil(file.submitDelimitedEdit(.cells([.init(row: 1, column: 2): "stale"]), using: snapshot))
         XCTAssertEqual(file.text, expected)
+    }
+
+    func testGridUndoRejectsCanonicallyEquivalentButDifferentNativeCodeUnits() async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".csv")
+        let original = "name,value\nfirst,aaa\nsecond,bbb\n"
+        try Data(original.utf8).write(to: path)
+        defer { try? FileManager.default.removeItem(at: path) }
+        let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        file.autoSaveSuspendedForClose = true
+        defer { file.retireContent() }
+        let loaded = try await file.delimitedSnapshot()
+        let snapshot = try XCTUnwrap(loaded)
+        let prepared = "e\u{301}\u{327}"
+        let interleaved = "e\u{327}\u{301}"
+        XCTAssertEqual(prepared, interleaved)
+        XCTAssertFalse(prepared.utf16.elementsEqual(interleaved.utf16))
+        try await requireDelimitedEdit(file, .cells([
+            .init(row: 1, column: 1): prepared, .init(row: 2, column: 1): "changed"
+        ]), using: snapshot)
+
+        let range = (file.text as NSString).range(of: prepared, options: .literal)
+        XCTAssertNotEqual(range.location, NSNotFound)
+        file.nativeTextStorage.replaceCharacters(in: range, with: interleaved)
+        let edited = Data(file.text.utf8)
+        XCTAssertTrue(file.documentUndoManager.canUndo)
+        file.documentUndoManager.undo()
+        XCTAssertEqual(Data(file.text.utf8), edited, "Undo must not apply even the other still-matching range")
+        XCTAssertFalse(file.documentUndoManager.canRedo)
     }
 
     func testHundredLargeGridEditsAndUndoPreserveOriginalCodeUnits() async throws {

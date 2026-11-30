@@ -25,6 +25,66 @@ nonisolated enum SVGArtwork {
         let pointSize: CGSize
     }
 
+    struct Viewport: Equatable, Sendable {
+        let region: CGRect
+        let width: Int
+        let height: Int
+
+        init?(region: CGRect, pixels: CGSize) {
+            guard !region.isEmpty, !region.isInfinite,
+                  (1...CGFloat(PNGOptions.maximumDimension)).contains(pixels.width),
+                  (1...CGFloat(PNGOptions.maximumDimension)).contains(pixels.height) else { return nil }
+            self.region = region
+            width = Int(pixels.width)
+            height = Int(pixels.height)
+        }
+
+        private static let pixelTolerance: CGFloat = 1e-7
+        private var scaleX: CGFloat { CGFloat(width) / region.width }
+        private var scaleY: CGFloat { CGFloat(height) / region.height }
+
+        func coversSamePixels(as other: Self) -> Bool {
+            width == other.width && height == other.height && sharesPixelGrid(with: other)
+                && abs((region.minX - other.region.minX) * scaleX) < Self.pixelTolerance
+                && abs((region.minY - other.region.minY) * scaleY) < Self.pixelTolerance
+        }
+
+        func sharesPixelGrid(with other: Self) -> Bool {
+            let epsilon = Self.pixelTolerance
+            let dx = (region.minX - other.region.minX) * scaleX
+            let dy = (region.minY - other.region.minY) * scaleY
+            return abs(scaleX - other.scaleX) < epsilon && abs(scaleY - other.scaleY) < epsilon
+                && abs(dx - dx.rounded()) < epsilon && abs(dy - dy.rounded()) < epsilon
+        }
+
+        func artworkFrame(_ size: CGSize) -> CGRect {
+            CGRect(x: -region.minX * scaleX, y: -region.minY * scaleY,
+                   width: size.width * scaleX, height: size.height * scaleY)
+        }
+    }
+
+    typealias ViewportRender = @Sendable (SVG, Viewport) async throws -> CGImage
+
+    // SwiftDraw exposes one opaque synchronous replay. Serialize it off the
+    // main actor; a canceled waiter skips work before replay and before publish.
+    actor ViewportRenderer {
+        static let shared = ViewportRenderer()
+
+        func render(_ svg: SVG, viewport: Viewport) throws -> CGImage {
+            try Task.checkCancellation()
+            guard let space = CGColorSpace(name: CGColorSpace.displayP3),
+                  let context = CGContext(data: nil, width: viewport.width, height: viewport.height,
+                                          bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            context.draw(SVGArtwork.drawing(svg, in: viewport.artworkFrame(svg.size)))
+            try Task.checkCancellation()
+            guard let image = context.makeImage() else { throw CocoaError(.fileReadCorruptFile) }
+            return image
+        }
+    }
+
     static func parse(_ data: Data) throws -> Vector {
         let cleaned = try sanitizedXML(data)
         guard let svg = SVG(xml: cleaned.xml),
@@ -141,7 +201,7 @@ nonisolated enum SVGArtwork {
 
     private static func sanitize(_ data: Data, depth: Int) throws -> (result: Sanitized, expansion: Expansion) {
         guard depth <= depthLimit else { throw WorkspaceError.tooLarge }
-        let root = try documentRoot(data)
+        let root = try document(data).root
         var budget = nodeLimit
         var omitted = Set<String>()
         var references = [XMLElement]()
@@ -152,30 +212,48 @@ nonisolated enum SVGArtwork {
         return (Sanitized(xml: root.xmlString, omitted: omitted.sorted()), expansion)
     }
 
-    static func validateDocument(_ data: Data) throws {
-        _ = try documentRoot(data)
+    static func webPreviewDocument(_ data: Data) throws -> Data {
+        guard let source = try document(data).withoutDeclaration else { return data }
+        let bytes = Data(source.utf8)
+        guard bytes.count <= byteLimit else { throw WorkspaceError.tooLarge }
+        return bytes
     }
 
     static func title(_ data: Data) throws -> String? {
-        let root = try documentRoot(data)
+        let root = try document(data).root
         let title = root.children?.compactMap { $0 as? XMLElement }
             .first { $0.localName == "title" }?.stringValue
         guard let title, !title.isEmpty else { return nil }
         return title
     }
 
-    private static func documentRoot(_ data: Data) throws -> XMLElement {
+    // Matplotlib's standard SVG 1.1 declaration is only a header. Remove
+    // this exact prolog before either native XML or WebKit can receive it.
+    private static let svg11Declaration =
+        #"\A((?:\uFEFF)?(?:<\?xml[ \t\r\n]+[^?<]*\?>)?[ \t\r\n]*)"# +
+        #"<!DOCTYPE[ \t\r\n]+svg[ \t\r\n]+PUBLIC[ \t\r\n]+"-//W3C//DTD SVG 1\.1//EN""# +
+        #"[ \t\r\n]+"http://www\.w3\.org/Graphics/SVG/1\.1/DTD/svg11\.dtd"[ \t\r\n]*>"#
+
+    private static func document(_ data: Data) throws -> (root: XMLElement, withoutDeclaration: String?) {
         try Task.checkCancellation()
         guard data.count <= byteLimit else { throw WorkspaceError.tooLarge }
-        guard let source = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16),
-              !source.localizedCaseInsensitiveContains("<!doctype") else {
+        guard var source = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        let xml = try XMLDocument(xmlString: utf8XML(source), options: [.nodeLoadExternalEntitiesNever])
+        let hasDeclaration = source.localizedCaseInsensitiveContains("<!doctype")
+        if hasDeclaration {
+            let stripped = source.replacingOccurrences(of: svg11Declaration, with: "$1", options: .regularExpression)
+            guard !stripped.localizedCaseInsensitiveContains("<!doctype") else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            source = stripped
+        }
+        let markup = utf8XML(source)
+        let xml = try XMLDocument(xmlString: markup, options: [.nodeLoadExternalEntitiesNever])
         guard let root = xml.rootElement(), root.localName == "svg" else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        return root
+        return (root, hasDeclaration ? markup : nil)
     }
 
     private static func utf8XML(_ source: String) -> String {

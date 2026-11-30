@@ -136,6 +136,7 @@ test: DEV_FLAGS += $(if $(filter Release,$(CONFIGURATION)),ENABLE_TESTABILITY=YE
 test:
 	@$(DEV_OPERATION_LOCK); \
 	$(SELECTED_TESTS_PREFLIGHT); \
+	TEST_RUNNER_BAILEY_SOURCE_PACKAGES="$(abspath $(SOURCE_PACKAGES))" \
 	$(XCODEBUILD) $(SIGNING_FLAGS) $(VERSION_FLAGS) $(DEV_FLAGS) $(TEST_SELECTION) test; \
 	if [ '$(SIGNING)' = adhoc ]; then \
 		for bundle in '$(APP)' '$(APP)/Contents/PlugIns/BaileyTests.xctest'; do \
