@@ -309,11 +309,28 @@ for (const icon of bundledIcons) {
   if (icon.clone) {
     throw new Error(`Curated icon ${icon.name} is a generated clone, not a vendorable SVG.`);
   }
-  const source = join(iconSourceDirectory, `${icon.name}.svg`);
-  if (!existsSync(source)) {
-    throw new Error(`Missing upstream SVG for curated icon ${icon.name}.`);
+}
+const iconSource = (variant: string) => join(iconSourceDirectory, `${variant}.svg`);
+const lightIconNames = bundledIcons
+  .filter(icon => icon.light && existsSync(iconSource(`${icon.name}_light`)))
+  .map(icon => icon.name);
+const variants = [...bundledIcons.map(icon => icon.name), ...lightIconNames.map(name => `${name}_light`)];
+for (const variant of variants) {
+  if (!existsSync(iconSource(variant))) {
+    throw new Error(`Missing upstream SVG for curated icon ${variant}.`);
   }
 }
+
+const fallbackColor = "90a4ae";
+const paletteRun = Bun.spawnSync(
+  ['xcrun', 'swift', join(import.meta.dir, 'material-file-icon-palette.swift'), ...variants.map(iconSource)],
+  { stderr: 'inherit' },
+);
+if (!paletteRun.success) throw new Error('Failed to sample the material icon palette.');
+const colors: Record<string, number> = {
+  file: Number.parseInt(fallbackColor, 16),
+  ...JSON.parse(paletteRun.stdout.toString()),
+};
 
 mkdirSync(outputDirectory, { recursive: true });
 for (const existing of readdirSync(outputDirectory)) {
@@ -327,23 +344,11 @@ for (const existing of readdirSync(outputDirectory)) {
 const fallbackPath = 'm8.668 6h3.6641l-3.6641-3.668v3.668m-4.668-4.668h5.332l4 4v8c0 0.73828-0.59375 1.3359-1.332 1.3359h-8c-0.73828 0-1.332-0.59766-1.332-1.3359v-10.664c0-0.74219 0.59375-1.3359 1.332-1.3359m3.332 1.3359h-3.332v10.664h8v-6h-4.668z';
 writeFileSync(
   join(outputDirectory, `${resourcePrefix}file.svg`),
-  `<svg viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg"><path d="${fallbackPath}" fill="#90a4ae" /></svg>\n`,
+  `<svg viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg"><path d="${fallbackPath}" fill="#${fallbackColor}" /></svg>\n`,
 );
 
-const lightIconNames: string[] = [];
-for (const icon of bundledIcons) {
-  copyFileSync(
-    join(iconSourceDirectory, `${icon.name}.svg`),
-    join(outputDirectory, `${resourcePrefix}${icon.name}.svg`),
-  );
-  const lightSource = join(iconSourceDirectory, `${icon.name}_light.svg`);
-  if (icon.light && existsSync(lightSource)) {
-    copyFileSync(
-      lightSource,
-      join(outputDirectory, `${resourcePrefix}${icon.name}_light.svg`),
-    );
-    lightIconNames.push(icon.name);
-  }
+for (const variant of variants) {
+  copyFileSync(iconSource(variant), join(outputDirectory, `${resourcePrefix}${variant}.svg`));
 }
 
 copyFileSync(
@@ -380,6 +385,11 @@ import SwiftUI
 enum MaterialFileIcon {
     private static let resourcePrefix = "${resourcePrefix}"
     private static let cache = NSCache<NSString, NSImage>()
+    private static let colors: [String: UInt32] = [
+${Object.entries(colors).sort(([a], [b]) => a.localeCompare(b))
+  .map(([name, rgb]) => `        ${swiftString(name)}: 0x${rgb.toString(16).padStart(6, '0')},`)
+  .join('\n')}
+    ]
     private static let lightIconNames: Set<String> = [
 ${swiftSet(lightIconNames)}
     ]
@@ -394,12 +404,22 @@ ${swiftDictionary(fileExtensions)}
     ]
 
     static func image(forPath path: String, appearance: NSAppearance? = nil) -> NSImage {
-        let iconName = iconName(forPath: path)
-        let resolvedAppearance = appearance ?? NSApp.effectiveAppearance
-        let isLight = resolvedAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua
-        let variant = isLight && lightIconNames.contains(iconName)
-            ? iconName + "_light"
-            : iconName
+        let appearance = appearance ?? NSApp.effectiveAppearance
+        return image(variant: variant(forPath: path, light: appearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua))
+    }
+
+    static func variant(forPath path: String, light: Bool) -> String {
+        let name = iconName(forPath: path)
+        return light && lightIconNames.contains(name) ? name + "_light" : name
+    }
+
+    static func color(variant: String) -> Color {
+        guard let rgb = colors[variant] else { return Color(nsColor: .secondaryLabelColor) }
+        return Color(.sRGB, red: Double(rgb >> 16) / 255,
+                     green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
+    }
+
+    fileprivate static func image(variant: String) -> NSImage {
         let cacheKey = variant as NSString
         if let cached = cache.object(forKey: cacheKey) { return cached }
 
@@ -451,19 +471,18 @@ struct MaterialFileIconView: View {
     @Environment(\\.colorScheme) private var colorScheme
 
     var body: some View {
-        Image(nsImage: MaterialFileIcon.image(
-            forPath: path,
-            appearance: colorScheme == .dark
-                ? NSAppearance(named: .darkAqua)
-                : NSAppearance(named: .aqua)
-        ))
-        .renderingMode(.original)
-        .resizable()
-        .interpolation(.high)
-        .scaledToFit()
-        .frame(width: size, height: size)
-        .opacity(opacity)
-        .accessibilityHidden(true)
+        Self.glyph(variant: MaterialFileIcon.variant(forPath: path, light: colorScheme == .light), size: size)
+            .opacity(opacity)
+    }
+
+    static func glyph(variant: String, size: CGFloat) -> some View {
+        Image(nsImage: MaterialFileIcon.image(variant: variant))
+            .renderingMode(.original)
+            .resizable()
+            .interpolation(.high)
+            .scaledToFit()
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
     }
 }
 `;

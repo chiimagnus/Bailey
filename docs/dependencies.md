@@ -94,9 +94,10 @@ Diff 共享系统 NSTextView/TextKit 2；不使用 WebKit 或另一个文本渲�
 源文件位于 [`Bailey/Resources/AppIcon.icon`](../Bailey/Resources/AppIcon.icon)；
 浅色、深色和单色外观在同一文件中配置，由 Xcode 编译，无需手动生成 PNG。
 
-文件图标与 Swift 查询表
-由 [generate-material-file-icons.ts](../scripts/generate-material-file-icons.ts)
-一起生成，仅打包最终查询表引用的图标及其浅色变体。按脚本指定的 Material Icon Theme 版本和提交准备上游源码，使用已有 Bun 环境：
+文件图标、各变体的链接箭头主色与 Swift 查询表
+由 [generate-material-file-icons.ts](../scripts/generate-material-file-icons.ts) 一起生成。
+仅打包最终查询表引用的图标及其浅色变体，App 不在运行时取色。
+按脚本指定的 Material Icon Theme 版本和提交准备上游源码，在 macOS 用 Bun 和 Xcode 工具链执行：
 
 ```sh
 bun scripts/generate-material-file-icons.ts /path/to/vscode-material-icon-theme

@@ -409,26 +409,102 @@ final class FileTreeTests: XCTestCase {
     func testNativeLocalEventsRefreshExpandedExternalDirectorySymlink() async throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let physical = base.appendingPathComponent("outside")
+        let other = base.appendingPathComponent("retargeted")
         let root = base.appendingPathComponent("project")
         let alias = root.appendingPathComponent("linked")
-        try FileManager.default.createDirectory(at: physical, withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: physical)
+        let second = root.appendingPathComponent("second")
+        for directory in [physical, other, root] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
         defer { try? FileManager.default.removeItem(at: base) }
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: physical)
+        try FileManager.default.createSymbolicLink(atPath: second.path, withDestinationPath: "../outside")
+        let watchPaths = GitFileEventWatcher.paths(root: root.path, gitDirectory: nil, worktrees: [alias.path, second.path])
+        XCTAssertEqual(Set(watchPaths), Set([root.path, physical.path].map(LocalPathScope.physicalPath)))
+        XCTAssertEqual(watchPaths.count, 2, "The aliases share a single physical watcher target")
+
         let tree = FileTreeModel()
         tree.setLocalFileEventsEnabled(true)
         defer { tree.setLocalFileEventsEnabled(false) }
         await tree.sync(root: root.path, backend: CountingFileBackend())
-        let row = try XCTUnwrap(tree.items.first { $0.path == alias.path })
-        await tree.toggle(row)
-        try await Task.sleep(for: .milliseconds(800)) // Allow initial symlink setup events to drain.
-        XCTAssertFalse(tree.items.contains { $0.path == alias.appendingPathComponent("external.swift").path })
-
-        try Data().write(to: physical.appendingPathComponent("external.swift"))
-        let logicalFile = alias.appendingPathComponent("external.swift")
-        try await waitForCondition("An expanded link should follow changes in the viewed directory") {
-            tree.items.contains { $0.path == logicalFile.path }
+        for link in [alias, second] {
+            let row = try XCTUnwrap(tree.visibleItem(at: link.path))
+            await tree.toggle(row)
         }
+        try await Task.sleep(for: .milliseconds(800)) // Allow initial symlink setup events to drain.
+        try Data().write(to: physical.appendingPathComponent("external.swift"))
+        let firstFile = alias.appendingPathComponent("external.swift")
+        let secondFile = second.appendingPathComponent("external.swift")
+        try await waitForCondition("One physical event must refresh both independent logical rows") {
+            tree.visibleItem(at: firstFile.path) != nil && tree.visibleItem(at: secondFile.path) != nil
+        }
+
+        // Change only the target of one symlink, leaving its displayed type and path fixed.
+        let temporary = base.appendingPathComponent("replacement-link")
+        try Data().write(to: other.appendingPathComponent("new-target.swift"))
+        try FileManager.default.createSymbolicLink(at: temporary, withDestinationURL: other)
+        let status = temporary.path.withCString { source in
+            alias.path.withCString { destination in Darwin.rename(source, destination) }
+        }
+        XCTAssertEqual(status, 0)
+        try await waitForCondition("Retarget changes the expanded alias, not the other view of the old target") {
+            tree.visibleItem(at: alias.appendingPathComponent("new-target.swift").path) != nil
+                && tree.visibleItem(at: firstFile.path) == nil && tree.visibleItem(at: secondFile.path) != nil
+        }
+        try Data().write(to: other.appendingPathComponent("after-retarget.swift"))
+        try await waitForCondition("A new external event follows the retargeted path") {
+            tree.visibleItem(at: alias.appendingPathComponent("after-retarget.swift").path) != nil
+                && tree.visibleItem(at: second.appendingPathComponent("after-retarget.swift").path) == nil
+        }
+    }
+
+    func testFilesDistinguishRealSymbolicLinksWithoutChangingDirectoryType() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = root.appendingPathComponent("sources")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = root.appendingPathComponent("original.txt")
+        try Data("target contents".utf8).write(to: original)
+
+        let directoryLink = root.appendingPathComponent("directory-link")
+        let relativeDirectory = root.appendingPathComponent("relative-directory-link")
+        let fileLink = root.appendingPathComponent("file-link.txt")
+        let dangling = root.appendingPathComponent("dangling.txt")
+        let loop = root.appendingPathComponent("cycle")
+        try FileManager.default.createSymbolicLink(at: directoryLink, withDestinationURL: folder)
+        try FileManager.default.createSymbolicLink(atPath: relativeDirectory.path, withDestinationPath: folder.lastPathComponent)
+        try FileManager.default.createSymbolicLink(atPath: fileLink.path, withDestinationPath: original.lastPathComponent)
+        try FileManager.default.createSymbolicLink(atPath: dangling.path, withDestinationPath: "not-present")
+        try FileManager.default.createSymbolicLink(atPath: loop.path, withDestinationPath: loop.lastPathComponent)
+
+        let backend = CountingFileBackend()
+        let tree = FileTreeModel()
+        await tree.sync(root: root.path, backend: backend)
+        let marker = String(localized: "Symbolic Link", table: "Sidebar")
+        for (url, isDirectory, isLink) in [
+            (folder, true, false), (original, false, false), (directoryLink, true, true),
+            (relativeDirectory, true, true), (fileLink, false, true),
+            (dangling, false, true), (loop, false, true)
+        ] {
+            let row = try XCTUnwrap(tree.visibleItem(at: url.path))
+            XCTAssertEqual(row.isDirectory, isDirectory, url.lastPathComponent)
+            XCTAssertEqual(row.accessibilityLabel, isLink ? row.name + ", " + marker : row.name)
+        }
+        XCTAssertTrue(tree.hasVisibleDirectorySymlinks)
+        let requests = await backend.requests
+        XCTAssertEqual(requests, [root.path: 1], "Closed and unresolved symlinks are not enumerated")
+        let file = FileTab(path: fileLink.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        defer { file.retireContent() }
+        try await file.waitForText()
+        XCTAssertEqual(file.text, "target contents")
+        let identity = try XCTUnwrap(tree.visibleItem(at: fileLink.path)).id
+        try FileManager.default.removeItem(at: fileLink)
+        try Data("replacement".utf8).write(to: fileLink)
+        await tree.sync(root: root.path, backend: backend)
+        let replacement = try XCTUnwrap(tree.visibleItem(at: fileLink.path))
+        XCTAssertEqual(replacement.id, identity, "Link metadata changes should not replace the row identity")
+        XCTAssertEqual(replacement.accessibilityLabel, fileLink.lastPathComponent)
+        XCTAssertEqual(try Data(contentsOf: original), Data("target contents".utf8))
     }
 
     func testNativeLocalEventsRefreshCompressedExternalDirectorySymlink() async throws {
@@ -459,6 +535,8 @@ final class FileTreeTests: XCTestCase {
         let compacted = try XCTUnwrap(tree.items.first)
         XCTAssertEqual(compacted.path, child.path)
         XCTAssertEqual(compacted.displayName, "linked / child")
+        let marker = String(localized: "Symbolic Link", table: "Sidebar")
+        XCTAssertEqual(compacted.accessibilityLabel, "linked, " + marker + " / child")
         XCTAssertTrue(tree.hasVisibleDirectorySymlinks,
                       "Compacted symlink paths must preserve Windows fallback polling")
         try await Task.sleep(for: .milliseconds(800))
@@ -4211,6 +4289,23 @@ final class FileTreeTests: XCTestCase {
                        "File and Git rows must expose an AXButton, not a scroll area")
         XCTAssertTrue(press(target), "The accessibility button must perform the real open action")
         XCTAssertEqual(opened, 1)
+        let marker = String(localized: "Symbolic Link", table: "Sidebar")
+        func label(_ element: NSObject) -> String {
+            attribute(element, "accessibilityLabel") as? String
+                ?? attribute(element, "accessibilityTitle") as? String ?? ""
+        }
+        XCTAssertFalse(label(target).contains(marker))
+        var alias = file
+        alias.isSymlink = true
+        host.rootView = TreeFileRow(row: alias, scale: 1, isSelected: true,
+                                    listActive: true, open: { opened += 1 }) { _ in EmptyView() }
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        let linked = try XCTUnwrap(namedElement("bailey.tree.file"))
+        XCTAssertEqual(role(linked), "AXButton")
+        XCTAssertTrue(label(linked).contains("file.swift, " + marker))
+        XCTAssertTrue(press(linked))
+        XCTAssertEqual(opened, 2)
 
         let folder = TreeDisplayModel.Row(name: "folder", path: "/fixture/folder",
                                           isDirectory: true, isExpanded: false)
@@ -4233,7 +4328,8 @@ final class FileTreeTests: XCTestCase {
 
         var pressedSegments: [Int] = []
         let compact = TreeDisplayModel.Row(name: "leaf", path: "/fixture/root/leaf",
-                                           isDirectory: true, compactPrefix: ["root"])
+                                           isDirectory: true,
+                                           compactPrefix: [.init(name: "root", path: "/fixture/root", isSymlink: true)])
         let compactHost = NSHostingView(rootView: TreeFolderRow(
             row: compact, scale: 1,
             compactSegment: { component, index in
@@ -4260,6 +4356,9 @@ final class FileTreeTests: XCTestCase {
                 attribute($0, "accessibilityIdentifier") as? String == id
             }, "Compressed path components must remain children of their folder row")
             XCTAssertEqual(role(component), "AXButton")
+            XCTAssertEqual(label(component), index == 0 ? "root, " + marker : "leaf")
+            XCTAssertEqual(attribute(component, "accessibilityValue") as? String,
+                           index == 0 ? "/fixture/root" : "/fixture/root/leaf")
             XCTAssertTrue(press(component), "Each compressed path must have its own action")
         }
         XCTAssertEqual(pressedSegments, [0, 1])
@@ -4277,7 +4376,7 @@ final class FileTreeTests: XCTestCase {
         let longName = String(repeating: "中文長文件🧪", count: 18) + ".swift"
         let long = TreeDisplayModel.Row(name: longName, path: "/fixture/" + longName, isDirectory: false)
         let folder = TreeDisplayModel.Row(name: "leaf", path: "/fixture/root/leaf",
-                                          isDirectory: true, compactPrefix: ["root"])
+                                          isDirectory: true, compactPrefix: [.init(name: "root", path: "/fixture/root")])
         for scale: CGFloat in [0.8, 1, 1.6] {
             for dark in [false, true] {
                 for (name, row, directory, overflow) in [
@@ -4317,6 +4416,122 @@ final class FileTreeTests: XCTestCase {
                 host.layoutSubtreeIfNeeded()
                 window.displayIfNeeded()
                 XCTAssertTrue(scrolls(host).isEmpty, "Short compact paths should not mount a scroll host")
+            }
+        }
+    }
+
+    func testMaterialAliasColorUsesTheBundledIconVariant() throws {
+        func pigment(_ path: String, light: Bool = false) throws -> Int {
+            let variant = MaterialFileIcon.variant(forPath: path, light: light)
+            let color = try XCTUnwrap(NSColor(MaterialFileIcon.color(variant: variant)).usingColorSpace(.sRGB))
+            func byte(_ value: CGFloat) -> Int { Int((value * 255).rounded()) }
+            return byte(color.redComponent) << 16 | byte(color.greenComponent) << 8 | byte(color.blueComponent)
+        }
+
+        XCTAssertEqual(try pigment("/fixture/notes.md"), 0x42a5f5)
+        XCTAssertEqual(try pigment("/other/alias.md", light: true), 0x42a5f5)
+        XCTAssertTrue([0x0288d1, 0xfdd835].contains(try pigment("/fixture/verify.py")))
+        XCTAssertEqual(try pigment("/fixture/deno.json"), 0xcfd8dc)
+        XCTAssertEqual(try pigment("/fixture/deno.json", light: true), 0x455a64)
+        XCTAssertEqual(try pigment("/fixture/no-file-extension"), 0x90a4ae)
+    }
+
+    func testSharedTreePaintsAliasArrowInIconCornerWithoutMovingNames() throws {
+        let size = CGSize(width: 180, height: 24)
+        let previousLight = Theme.terminal(dark: false).name
+        let previousDark = Theme.terminal(dark: true).name
+        defer { Theme.reloadSelection(light: previousLight, dark: previousDark) }
+        func capture(_ row: TreeDisplayModel.Row, selected: Bool, listActive: Bool,
+                     dark: Bool, scale: CGFloat) throws -> NSBitmapImageRep {
+            let content = row.isDirectory
+                ? AnyView(TreeFolderRow(row: row, scale: 1, isSelected: selected, listActive: listActive, toggle: {}))
+                : AnyView(TreeFileRow(row: row, scale: 1, isSelected: selected, listActive: listActive, open: {}) {
+                    _ in EmptyView()
+                })
+            let background = Theme.terminal(dark: dark).backgroundNSColor
+            let host = NSHostingView(rootView: content.background(Color(nsColor: background))
+                .environment(\.colorScheme, dark ? .dark : .light)
+                .environment(\.controlActiveState, listActive ? .key : .inactive))
+            let window = NSWindow(contentRect: .init(origin: .init(x: -1200, y: -1200), size: size),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            defer { window.close() }
+            window.contentView = host
+            window.orderBack(nil)
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale), pixelsHigh: Int(size.height * scale),
+                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+            ))
+            bitmap.size = size
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+            return bitmap
+        }
+
+        let file = TreeDisplayModel.Row(name: "notes.md", path: "/fixture/notes.md", isDirectory: false)
+        let folder = TreeDisplayModel.Row(name: "scripts", path: "/fixture/scripts", isDirectory: true)
+        let compact = TreeDisplayModel.Row(name: "bin", path: "/fixture/tools/bin", isDirectory: true,
+                                           compactPrefix: [.init(name: "tools", path: "/fixture/tools")])
+        let themes = [("Default Dark", true), ("TokyoNight", true), ("Nord", true),
+                      ("Default Light", false), ("iTerm2 Solarized Light", false)]
+        func distance(_ a: NSColor, _ b: NSColor) -> CGFloat {
+            abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent)
+                + abs(a.blueComponent - b.blueComponent)
+        }
+        let selections = [(false, true), (true, true), (true, false)]
+        for (name, dark) in themes {
+            XCTAssertTrue(Theme.isCommonTheme(named: name, dark: dark))
+            Theme.reloadSelection(light: dark ? previousLight : name, dark: dark ? name : previousDark)
+            XCTAssertEqual(Theme.terminal(dark: dark).name, name)
+            for (selected, listActive) in selections {
+                for scale: CGFloat in [1, 2] {
+                    for row in [file, folder, compact] {
+                        var linked = row
+                        if row.compactPrefix.isEmpty { linked.isSymlink = true }
+                        else { linked.compactPrefix[0].isSymlink = true }
+                        let regular = try capture(row, selected: selected, listActive: listActive, dark: dark, scale: scale)
+                        let alias = try capture(linked, selected: selected, listActive: listActive, dark: dark, scale: scale)
+                        // Half the 14 pt icon plus one point for edge coverage;
+                        // the opposite half and the text must remain untouched.
+                        let cornerWidth = TreeRowStyle.iconSize / 2 + 1
+                        let cornerStart = Int(TreeRowStyle.leadingInset * scale)
+                        let cornerEnd = Int((TreeRowStyle.leadingInset + cornerWidth) * scale)
+                        let corner = cornerStart..<cornerEnd
+                        var cornerChanges = 0
+                        var outsideChanges = 0
+                        var alphaChanges = 0
+                        var addedInk = 0
+                        var clearedInk = 0
+                        let checkNordGap = name == "Nord" && selected && scale == 1 && row.isDirectory
+                        for y in 0..<alias.pixelsHigh {
+                            for x in 0..<alias.pixelsWide {
+                                let a = try XCTUnwrap(regular.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+                                let b = try XCTUnwrap(alias.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+                                if abs(a.alphaComponent - b.alphaComponent) > 0.02 { alphaChanges += 1 }
+                                let insideCorner = corner.contains(x) && y >= alias.pixelsHigh / 2
+                                if checkNordGap && insideCorner {
+                                    let fill = try XCTUnwrap(regular.colorAt(x: regular.pixelsWide - 16, y: y)?.usingColorSpace(.sRGB))
+                                    let contrastChange = distance(b, fill) - distance(a, fill)
+                                    if contrastChange > 0.14 { addedInk += 1 }
+                                    if contrastChange < -0.14 { clearedInk += 1 }
+                                }
+                                guard distance(a, b) > 0.25 else { continue }
+                                if insideCorner { cornerChanges += 1 } else { outsideChanges += 1 }
+                            }
+                        }
+                        let witness = "\(row.displayName) \(name) selected=\(selected) active=\(listActive) scale=\(scale)"
+                        XCTAssertGreaterThan(cornerChanges, 4, witness)
+                        XCTAssertEqual(alphaChanges, 0, "The arrow gap never punches through the row: \(witness)")
+                        XCTAssertEqual(outsideChanges, 0, "The base icon outside its corner and the name stay fixed: \(witness)")
+                        if checkNordGap {
+                            XCTAssertGreaterThan(addedInk, 0, "Arrow ink remains distinct on this selection fill: \(witness)")
+                            XCTAssertGreaterThan(clearedInk, 0, "The arrow is separated by the same selection fill: \(witness)")
+                        }
+                    }
+                }
             }
         }
     }

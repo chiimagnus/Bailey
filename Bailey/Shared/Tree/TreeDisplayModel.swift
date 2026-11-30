@@ -59,40 +59,46 @@ nonisolated enum TreeDisplayModel {
     }
 
     struct Row: Identifiable, Equatable, Sendable {
-        struct CompactComponent: Identifiable, Equatable {
+        struct CompactComponent: Identifiable, Equatable, Sendable {
             let name: String
             let path: String
+            var isSymlink = false
             var id: String { path }
+
+            var accessibilityLabel: String {
+                guard isSymlink else { return name }
+                return name + ", " + String(localized: "Symbolic Link", table: "Sidebar")
+            }
         }
 
         var id: String { namespace + path + (isDirectory ? "/" : "") }
         let name: String
         let path: String
         let isDirectory: Bool
+        var isSymlink = false
         var depth = 0
-        var compactPrefix: [String] = []
+        var compactPrefix: [CompactComponent] = []
         var isDraft = false
         var isExpanded = false
         var status: Status?
         var namespace = ""
 
-        var displayName: String { (compactPrefix + [name]).joined(separator: " / ") }
-        var compactComponents: [CompactComponent] {
-            var currentPath = path
-            var result: [CompactComponent] = []
-            for name in (compactPrefix + [name]).reversed() {
-                result.append(CompactComponent(name: name, path: currentPath))
-                currentPath = (currentPath as NSString).deletingLastPathComponent
-            }
-            return result.reversed()
+        var component: CompactComponent { .init(name: name, path: path, isSymlink: isSymlink) }
+        var compactComponents: [CompactComponent] { compactPrefix + [component] }
+
+        var displayName: String {
+            compactPrefix.isEmpty ? name : compactComponents.map(\.name).joined(separator: " / ")
         }
 
         func item(for component: CompactComponent) -> Row {
-            Row(name: component.name, path: component.path, isDirectory: true, depth: depth)
+            Row(name: component.name, path: component.path, isDirectory: true,
+                isSymlink: component.isSymlink, depth: depth)
         }
 
         var accessibilityLabel: String {
-            status.map { displayName + ", " + $0.accessibilityName } ?? displayName
+            let title = compactPrefix.isEmpty ? component.accessibilityLabel :
+                compactComponents.map(\.accessibilityLabel).joined(separator: " / ")
+            return status.map { title + ", " + $0.accessibilityName } ?? title
         }
     }
 
@@ -168,7 +174,7 @@ nonisolated enum TreeDisplayModel {
                    let children, children.count == 1, var child = children.first,
                    child.isDirectory, !child.isDraft, inspectDirectory(child.path) {
                     child.depth = row.depth
-                    child.compactPrefix = row.compactPrefix + [row.name]
+                    child.compactPrefix = row.compactComponents
                     pending.append(.row(child, compactDepth: compactDepth + 1))
                 } else {
                     row.isExpanded = expanded(row.path)

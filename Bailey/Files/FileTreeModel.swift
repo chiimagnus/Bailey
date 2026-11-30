@@ -231,7 +231,6 @@ final class FileTreeModel {
         // File contents are enumerated again when a cold directory is opened.
         var entries: [WorkspaceEntry]?
         var children: [Item]
-        var symlinks: [String]
         let visibility: Visibility
         var lastUsed: UInt64
 
@@ -244,7 +243,6 @@ final class FileTreeModel {
             let relative = directory == root ? "" : String(directory.dropFirst(
                 root.count + (root.hasSuffix("/") ? 0 : 1))) + "/"
             var children: [Item] = []
-            var symlinks: [String] = []
             children.reserveCapacity(entries.count)
             for entry in entries {
                 // The traversal only visits visible parents. Check the child
@@ -253,11 +251,10 @@ final class FileTreeModel {
                     relative + entry.name, patterns: visibility.exclude
                 ) else { continue }
                 let path = prefix + entry.name
-                children.append(Item(name: entry.name, path: path, isDirectory: entry.isDirectory))
-                if entry.isDirectory && entry.isSymlink { symlinks.append(path) }
+                children.append(Item(name: entry.name, path: path, isDirectory: entry.isDirectory,
+                                     isSymlink: entry.isSymlink))
             }
             self.children = TreeDisplayModel.sortedChildren(children)
-            self.symlinks = symlinks
         }
 
         var singleDirectoryChild: Item? {
@@ -269,7 +266,6 @@ final class FileTreeModel {
             entries = nil
             if singleDirectoryChild == nil {
                 children = []
-                symlinks = []
             }
         }
     }
@@ -1694,7 +1690,6 @@ final class FileTreeModel {
             inspectDirectory: { expanded.contains($0) || known.contains($0) },
             foldDirectory: { $0 != renaming }
         ) { expanded.contains($0) }
-        var visited: Set<String> = []
         func needsListing(_ path: String) -> Bool {
             guard !queried.contains(path) else { return false }
             guard let listing = directories[path] else { return true }
@@ -1705,7 +1700,6 @@ final class FileTreeModel {
         }
         while let directory = traversal.nextDirectory() {
             guard !Task.isCancelled else { return nil }
-            visited.insert(directory)
             if needsListing(directory) {
                 let missing = ([directory] + traversal.pendingDirectories).filter(needsListing)
                 queried.formUnion(missing)
@@ -1740,13 +1734,13 @@ final class FileTreeModel {
         }
         let rows = traversal.rows
         let visible = VisibleRows(rows)
-        let symlinks = Set(visited.flatMap { directories[$0]?.symlinks ?? [] })
-        var visibleSymlinks = symlinks.filter { visible.positions[$0] != nil }
-        if !symlinks.isEmpty {
-            for row in rows where row.isDirectory && !row.compactPrefix.isEmpty {
-                for component in row.compactComponents where symlinks.contains(component.path) {
-                    visibleSymlinks.insert(component.path)
-                }
+        // The same visible links (including compacted ancestors) decide
+        // watcher coverage and presentation. None of this re-reads a path.
+        var visibleSymlinks: Set<String> = []
+        for row in rows where row.isDirectory {
+            if row.isSymlink { visibleSymlinks.insert(row.path) }
+            for component in row.compactPrefix where component.isSymlink {
+                visibleSymlinks.insert(component.path)
             }
         }
         if traversal.rootReadable {
@@ -1764,7 +1758,7 @@ final class FileTreeModel {
         var required: Set<String> = [root]
         for row in rows where row.isDirectory && !row.isDraft {
             if !row.compactPrefix.isEmpty {
-                required.formUnion(row.compactComponents.dropLast().map(\.path))
+                required.formUnion(row.compactPrefix.map(\.path))
             }
             if row.isExpanded { required.insert(row.path) }
         }
