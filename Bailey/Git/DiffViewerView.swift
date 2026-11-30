@@ -1757,7 +1757,7 @@ final class DiffTab: nonisolated Identifiable {
         }
         let newOID = String(decoding: cleaned.stdout, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        if newEncoding.hasSignature {
+        if !newEncoding.supportsGitTextPatch {
             guard newOID == oldOID else {
                 return (.init(old: old, new: worktree, editBaseline: nil), nil, nil, false)
             }

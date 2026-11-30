@@ -3545,6 +3545,206 @@ final class FileTabPersistenceTests: XCTestCase {
         XCTAssertNil(file.reloadError)
     }
 
+    func testActualEncodingFolderOpensAndSavesWithoutChoosingAnEncoding() async throws {
+        guard let sample = ProcessInfo.processInfo.environment["BAILEY_PREVIEW_ACCEPTANCE_ROOT"] else {
+            throw XCTSkip("Set BAILEY_PREVIEW_ACCEPTANCE_ROOT for the actual encoding folder")
+        }
+        let source = URL(fileURLWithPath: sample).appendingPathComponent("工作区综合验收/项目/极端/编码")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let local = LocalWorkspaceBackend.shared
+        let formats: [(String, TextFileEncoding, String)] = [
+            ("GB18030", .gb18030, "字符𠮷😀"), ("GBK", .gbk, "模型装配件"),
+            ("Shift-JIS", .shiftJIS, "日本語かな"), ("Latin1", .latin1, "café"),
+            ("Windows1252", .windows1252, "Café résumé"),
+            ("UTF16BE", .utf16BEBOM, ""), ("UTF16LE", .utf16LEBOM, ""),
+            ("UTF8", .utf8, ""), ("UTF8-BOM", .utf8BOM, ""),
+        ]
+        let variants = ["LF", "CR", "CRLF", "混合"]
+        let suffixes = ["md", "txt", "csv", "html", "py", "swift", "js", "json", "yml", "xml", "rs", "config"]
+        var opened = 0
+        for (index, (format, encoding, textWitness)) in formats.enumerated() {
+            for (offset, newline) in variants.enumerated() {
+                let fixture = source.appendingPathComponent("\(format)-\(newline).md")
+                let bytes = try Data(contentsOf: fixture)
+                let expectedText = try XCTUnwrap(encoding.decoded(bytes), fixture.lastPathComponent)
+                if !textWitness.isEmpty { XCTAssertTrue(expectedText.contains(textWitness)) }
+                let destination = directory.appendingPathComponent(UUID().uuidString)
+                    .appendingPathExtension(suffixes[(index * variants.count + offset) % suffixes.count])
+                try bytes.write(to: destination)
+                let file = FileTab(path: destination.path, backend: local, workspaceIdentity: nil)
+                defer { file.retireContent() }
+                do {
+                    try await file.waitForText()
+                } catch {
+                    XCTFail("\(fixture.lastPathComponent) did not open automatically as .\(destination.pathExtension): \(file.content)")
+                    continue
+                }
+                opened += 1
+                XCTAssertTrue(file.savedTextPreservesOriginalBytes, fixture.lastPathComponent)
+                XCTAssertEqual(file.text.utf16.map { $0 }, Array(expectedText.utf16), fixture.lastPathComponent)
+                XCTAssertEqual(file.fileEncoding.encoded(file.text), bytes, fixture.lastPathComponent)
+                let replacement = expectedText.replacingOccurrences(of: "HiddenEncodingTarget", with: "SavedEncodingTarget")
+                XCTAssertNotEqual(expectedText, replacement)
+                let expectedBytes = try XCTUnwrap(encoding.encoded(replacement), fixture.lastPathComponent)
+                file.replaceFixtureText(replacement)
+                await file.save()
+                XCTAssertFalse(file.isDirty, fixture.lastPathComponent)
+                XCTAssertEqual(try Data(contentsOf: destination), expectedBytes, fixture.lastPathComponent)
+                XCTAssertEqual(try Data(contentsOf: fixture), bytes, "the fixture must not be edited")
+            }
+        }
+        XCTAssertEqual(opened, 36)
+        for (name, encoding) in [("NFC-NFD.md", TextFileEncoding.utf8), ("声明冲突.py", .utf8BOM)] {
+            let fixture = source.appendingPathComponent(name)
+            let bytes = try Data(contentsOf: fixture)
+            let destination = directory.appendingPathComponent(name)
+            try bytes.write(to: destination)
+            let file = FileTab(path: destination.path, backend: local, workspaceIdentity: nil)
+            defer { file.retireContent() }
+            try await file.waitForText()
+            let expected = try XCTUnwrap(encoding.decoded(bytes))
+            XCTAssertEqual(file.fileEncoding, encoding)
+            XCTAssertTrue(file.text.utf16.elementsEqual(expected.utf16))
+            file.replaceFixtureText(expected + "\r\n# new")
+            await file.save()
+            XCTAssertFalse(file.isDirty)
+            XCTAssertEqual(try Data(contentsOf: destination), encoding.encoded(expected + "\r\n# new"))
+            XCTAssertEqual(try Data(contentsOf: fixture), bytes)
+        }
+        for (name, failure) in [("NUL.md", TextFileEncoding.DecodeFailure.binary),
+                                ("非法UTF8.md", .unknownEncoding)] {
+            let bytes = try Data(contentsOf: source.appendingPathComponent(name))
+            let url = directory.appendingPathComponent(UUID().uuidString + ".txt")
+            try bytes.write(to: url)
+            let file = FileTab(path: url.path, backend: local, workspaceIdentity: nil)
+            defer { file.retireContent() }
+            do {
+                try await file.waitForText()
+                XCTFail("Unexpected editable text for \(name)")
+            } catch {
+                guard case .unavailable(let message) = file.content else { return XCTFail("Missing failure for \(name)") }
+                XCTAssertEqual(message, failure.message)
+                XCTAssertEqual(file.text, "")
+                XCTAssertEqual(try Data(contentsOf: url), bytes)
+            }
+        }
+    }
+
+    func testBOMlessUTF16OpensAcrossSuffixesAndSavesWithoutAddingABOM() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let text = "name,value\r\nalpha,模型🧪\rβeta,é\nlast,42"
+        let changed = "name,value\r\nalpha,修改🚀\rβeta,é\nlast,42"
+        for (suffix, nativeEncoding) in [("txt", String.Encoding.utf16LittleEndian), ("csv", .utf16BigEndian)] {
+            let location = directory.appendingPathComponent("values." + suffix)
+            let bytes = try XCTUnwrap(text.data(using: nativeEncoding))
+            try bytes.write(to: location)
+            let file = FileTab(path: location.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+            defer { file.retireContent() }
+            do {
+                try await file.waitForText()
+            } catch {
+                XCTFail("BOM-less .\(suffix) was not recognized as text: \(file.content)")
+                continue
+            }
+            XCTAssertEqual(file.text.utf16.map { $0 }, Array(text.utf16))
+            XCTAssertTrue(file.savedTextPreservesOriginalBytes)
+            XCTAssertFalse(file.fileEncoding.hasSignature)
+            file.replaceFixtureText(changed)
+            await file.save()
+            XCTAssertFalse(file.isDirty)
+            XCTAssertEqual(try Data(contentsOf: location), changed.data(using: nativeEncoding))
+        }
+    }
+
+    func testEncodingInferencePrefersEvidenceOverRoundTripAndRetainsExplicitOverride() async throws {
+        let backend = LocalWorkspaceBackend.shared
+        let crossed = Data([0x93, 0xFA, 0x0A])
+        let japanese = try XCTUnwrap(TextFileEncoding.shiftJIS.decoded(crossed))
+        let chinese = try XCTUnwrap(TextFileEncoding.gbk.decoded(crossed))
+        XCTAssertNotEqual(japanese, chinese)
+        let noASCII = try XCTUnwrap(TextFileEncoding.utf16BE.encoded("中文模型"))
+        let shortBE = try XCTUnwrap(TextFileEncoding.utf16BE.encoded("ab"))
+        let malformedNUL = try XCTUnwrap(TextFileEncoding.utf16LE.encoded("ABC\u{0000}DEF"))
+        let malformedTail = Data([65, 0, 66, 0, 67, 0, 68, 0, 4, 0, 18, 0])
+        for (bytes, expected, override) in [
+            (crossed, TextFileEncoding.DecodeFailure.unknownEncoding, TextFileEncoding.shiftJIS),
+            (noASCII, .unknownEncoding, .utf16BE),
+            (shortBE, .binary, .utf16BE),
+        ] {
+            let result = await TextFileEncoding.decode(bytes, path: "sample.swift", backend: backend)
+            if case .failure(let failure) = result { XCTAssertEqual(failure.message, expected.message) }
+            else { XCTFail("Ambiguous bytes were treated as editable") }
+            let reopened = try await TextFileEncoding.decode(bytes, path: "sample.swift", backend: backend,
+                                                            override: override).get()
+            XCTAssertTrue(reopened.preservesOriginalBytes)
+            XCTAssertEqual(reopened.encoding.encoded(reopened.text), bytes)
+        }
+        let chineseOverride = try await TextFileEncoding.decode(crossed, path: "sample.md", backend: backend,
+                                                               override: .gbk).get()
+        XCTAssertEqual(chineseOverride.text, chinese)
+        for bytes in [malformedNUL, malformedTail, Data([0x41, 0, 0x42])] {
+            let result = await TextFileEncoding.decode(bytes, path: "sample.md", backend: backend)
+            if case .failure(.binary) = result {} else { XCTFail("Binary bytes were treated as editable") }
+        }
+        let shortest = try await TextFileEncoding.decode(Data([97, 0, 98, 0, 99, 0]),
+                                                        path: "sample.yaml", backend: backend).get()
+        XCTAssertEqual(shortest.text, "abc")
+        XCTAssertEqual(shortest.encoding, .utf16LE)
+
+        // Neither byte contains a clue distinguishing this valid ASCII from UTF-16.
+        let indistinguishable = try XCTUnwrap(TextFileEncoding.utf16LE.encoded("中山"))
+        let ascii = try await TextFileEncoding.decode(indistinguishable, path: "sample.swift", backend: backend).get()
+        XCTAssertEqual(ascii.encoding, .utf8)
+        XCTAssertEqual(ascii.encoding.encoded(ascii.text), indistinguishable)
+        let explicit = try await TextFileEncoding.decode(indistinguishable, path: "sample.swift", backend: backend,
+                                                         override: .utf16LE).get()
+        XCTAssertEqual(explicit.text, "中山")
+    }
+
+    func testEncodingInferenceFindsLateTextEvidenceAndValidatesTheEntireFile() async throws {
+        let backend = LocalWorkspaceBackend.shared
+        let ascii = String(repeating: "value,1234\r\n", count: 6_000)
+        let latin = String(repeating: "Café résumé\n", count: 5_000)
+        let chinese = String(repeating: "欢迎使用中文阅读器。\r\n", count: 5_000)
+        for (encoding, cutoff) in [
+            (TextFileEncoding.windows1252, ascii + "“smart ASCII quotes”\r\n"),
+            (.windows1252, latin + "“Not present in the sample”\n"),
+            (.gb18030, chinese + "字符𠮷😀\r\n"),
+            (.gbk, ascii + "欢迎使用中文阅读器。\n"),
+        ] {
+            let bytes = try XCTUnwrap(encoding.encoded(cutoff))
+            let document = try await TextFileEncoding.decode(bytes, path: "data.csv", backend: backend).get()
+            XCTAssertEqual(document.encoding, encoding)
+            XCTAssertTrue(document.text.utf16.elementsEqual(cutoff.utf16))
+            XCTAssertEqual(document.encoding.encoded(document.text), bytes)
+        }
+        let partial = try XCTUnwrap(TextFileEncoding.gbk.encoded(chinese)) + Data([0x81, 0x30, 0x81])
+        let result = await TextFileEncoding.decode(partial, path: "data.html", backend: backend)
+        if case .failure(.unknownEncoding) = result {} else { XCTFail("The invalid tail was accepted") }
+    }
+
+    func testEncodingInferenceDoesNotRequireLineBreaksOrSplitMultibyteSamples() async throws {
+        let backend = LocalWorkspaceBackend.shared
+        let lines: [(TextFileEncoding, String)] = [
+            (.gbk, "欢迎使用中文阅读器"), (.gb18030, "字符𠮷"), (.shiftJIS, "猫である名前かな"),
+        ]
+        for (encoding, phrase) in lines {
+            for prefix in ["", "x", "xy", "xyz"] {
+                let text = prefix + String(repeating: phrase, count: 4_500)
+                let bytes = try XCTUnwrap(encoding.encoded(text))
+                XCTAssertGreaterThan(bytes.count, 32_768)
+                let actual = try await TextFileEncoding.decode(bytes, path: "minified.js", backend: backend).get()
+                XCTAssertEqual(actual.encoding, encoding)
+                XCTAssertTrue(actual.text.utf16.elementsEqual(text.utf16))
+                XCTAssertEqual(actual.encoding.encoded(actual.text), bytes)
+            }
+        }
+    }
+
     func testExplicitLegacyEncodingsOnlyAcceptLosslessRoundTrips() throws {
         for (encoding, text) in [
             (TextFileEncoding.gbk, "模型装配件"),
@@ -3596,6 +3796,48 @@ final class FileTabPersistenceTests: XCTestCase {
             } catch is TextFileEncoding.DecodeFailure {}
             XCTAssertEqual(try Data(contentsOf: path), invalid)
         }
+    }
+
+    func testAutomaticLegacySaveConflictUsesTheEstablishedCodecOnlyWhenTheDiskIsAmbiguous() async throws {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".txt")
+        let baseline = "欢迎使用中文阅读器。标准的编码就应该自动识别。\r\n"
+        let initial = try XCTUnwrap(TextFileEncoding.gbk.encoded(baseline))
+        try initial.write(to: path)
+        defer { try? FileManager.default.removeItem(at: path) }
+        let backend = LocalWorkspaceBackend.shared
+        let file = FileTab(path: path.path, backend: backend, workspaceIdentity: nil)
+        defer { file.retireContent() }
+        try await file.waitForText()
+        XCTAssertEqual(file.fileEncoding, .gbk)
+        XCTAssertEqual(file.text, baseline)
+
+        let draft = baseline + "新的未保存内容\r\n"
+        file.replaceFixtureText(draft)
+        let ambiguous = Data([0x93, 0xFA, 0x0A])
+        try ambiguous.write(to: path, options: .atomic)
+        await file.save()
+        XCTAssertTrue(file.canCompareSaveConflict)
+        XCTAssertTrue(file.isDirty)
+        let first = try await file.compareSaveConflict()
+        XCTAssertEqual(first.diskVersion, WorkspaceFileVersion(data: ambiguous))
+        XCTAssertEqual(first.diskEncoding, TextFileEncoding.gbk.name)
+        let chinese = try XCTUnwrap(TextFileEncoding.gbk.decoded(ambiguous))
+        let japanese = try XCTUnwrap(TextFileEncoding.shiftJIS.decoded(ambiguous))
+        XCTAssertTrue(first.review.text.contains(chinese.trimmingCharacters(in: .newlines)))
+        XCTAssertFalse(first.review.text.contains(japanese.trimmingCharacters(in: .newlines)))
+        XCTAssertEqual(try Data(contentsOf: path), ambiguous)
+
+        let rival = "独立磁盘版本 🧪\r\n"
+        let identified = try XCTUnwrap(TextFileEncoding.utf16BEBOM.encoded(rival))
+        try identified.write(to: path, options: .atomic)
+        let second = try await file.compareSaveConflict()
+        XCTAssertEqual(second.diskVersion, WorkspaceFileVersion(data: identified))
+        XCTAssertEqual(second.diskEncoding, TextFileEncoding.utf16BEBOM.name)
+        XCTAssertTrue(second.review.text.contains("独立磁盘版本 🧪"))
+        XCTAssertNotEqual(second.diskVersion, first.diskVersion)
+        XCTAssertEqual(try Data(contentsOf: path), identified)
+        XCTAssertEqual(file.text, draft)
+        XCTAssertTrue(file.isDirty)
     }
 
     func testWindowsMBCSFileUsesActualCodePageAndSavesExactlyInOriginalEncoding() async throws {
