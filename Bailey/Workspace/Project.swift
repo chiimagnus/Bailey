@@ -698,11 +698,6 @@ final class Project: nonisolated Identifiable {
         closePanels(targets)
     }
 
-    /// Closes every tab, leaving the project open but empty.
-    func closeAll() {
-        closeBatch(tabs.map(\.content))
-    }
-
     /// Asks whether to save before discarding an edited file, matching the
     /// standard macOS Save / Don't Save / Cancel prompt. Presented as a sheet
     /// on its visible owning window; otherwise cancel the close.
@@ -755,7 +750,7 @@ final class Project: nonisolated Identifiable {
     /// Handles dirty tabs in order, closing each accepted tab immediately.
     /// Clean tabs close after the prompts; Cancel stops the remaining prompts
     /// without rolling back tabs already closed by Save or Don't Save.
-    private func closeBatch(_ targets: [PaneContent], completion: @escaping (Bool) -> Void = { _ in }) {
+    private func closeBatch(_ targets: [PaneContent], completion: @escaping (Bool) -> Void) {
         dock.clearContextTarget()
         guard !isClosingPanels, !targets.contains(where: \.isClosing) else { return }
         let dirtyContents = targets.filter(\.hasUnresolvedSave)

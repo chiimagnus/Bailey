@@ -730,7 +730,7 @@ final class MarkdownResourceScopeTests: XCTestCase {
         try Data("[Open](Guide.txt:2:3)".utf8).write(to: index)
         try bytes.write(to: guide)
         let project = Project(customDirectory: root.path, layout: .init())
-        defer { project.closeAll() }
+        defer { project.terminateAll() }
         project.openFile(index.path)
         let origin = try XCTUnwrap(project.focusedTab)
         guard case .file(let source) = origin.content else { return XCTFail("Missing reader") }
@@ -774,7 +774,7 @@ final class MarkdownResourceScopeTests: XCTestCase {
         try Data("[Open](Guide.txt:2:3)".utf8).write(to: index)
         try bytes.write(to: guide)
         let project = Project(customDirectory: root.path, layout: .init())
-        defer { project.closeAll() }
+        defer { project.terminateAll() }
         project.openFile(index.path)
         let origin = try XCTUnwrap(project.focusedTab)
         guard case .file(let source) = origin.content else { return XCTFail("Missing reader") }
@@ -814,7 +814,7 @@ final class MarkdownResourceScopeTests: XCTestCase {
         let privateBytes = Data("outside scope".utf8)
         try privateBytes.write(to: outside)
         let project = Project(customDirectory: root.path, layout: .init())
-        defer { project.closeAll() }
+        defer { project.terminateAll() }
         project.openFile(index.path)
         guard case .file(let source)? = project.focusedContent else { return XCTFail("Missing source") }
         try await source.waitForText()
@@ -1011,7 +1011,7 @@ final class MarkdownResourceScopeTests: XCTestCase {
         try Data("# Guide\n".utf8).write(to: guide)
         try Data("[Guide](Guide.md#guide)\n".utf8).write(to: index)
         let project = Project(customDirectory: root.path, layout: .init())
-        defer { project.closeAll() }
+        defer { project.terminateAll() }
         project.openFile(guide.path)
         let destinationTab = try XCTUnwrap(project.focusedTab)
         guard case .file(let destination) = destinationTab.content else { return XCTFail("Missing destination") }
@@ -1042,7 +1042,7 @@ final class MarkdownResourceScopeTests: XCTestCase {
             try Data("# \(name)\n".utf8).write(to: root.appendingPathComponent(name))
         }
         let project = Project(customDirectory: root.path, layout: .init())
-        defer { project.closeAll() }
+        defer { project.terminateAll() }
         project.openFile(root.appendingPathComponent("Index.md").path)
         guard case .file(let source)? = project.focusedContent else { return XCTFail("Missing source") }
         try await source.waitForText()

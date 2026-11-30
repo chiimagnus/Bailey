@@ -39,7 +39,7 @@ final class PreviewScrollViewTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: .aqua)
         window.orderBack(nil)
-        defer { project.closeAll(); window.close() }
+        defer { project.terminateAll(); window.close() }
         let host = NSHostingView(rootView: FileViewerView(file: file).environment(\.appearsActive, true))
         host.sizingOptions = []
         window.contentView = host
@@ -479,7 +479,7 @@ final class PreviewScrollViewTests: XCTestCase {
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 440, height: 350),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        defer { project.closeAll(); window.close() }
+        defer { project.terminateAll(); window.close() }
         project.openLocalFile(url.path)
         let pane = try XCTUnwrap(project.selectedTab)
         guard case .file(let file) = pane.content else { return XCTFail("Expected a file tab") }
@@ -639,7 +639,7 @@ final class PreviewScrollViewTests: XCTestCase {
         let bytes = try makeLongGIF(width: width, height: height, count: frameCount)
         try bytes.write(to: fixture)
         let project = Project(customDirectory: root.path, layout: .init())
-        defer { project.closeAll() }
+        defer { project.terminateAll() }
 
         let baseline = residentMiB()
         var peak = baseline
@@ -675,7 +675,7 @@ final class PreviewScrollViewTests: XCTestCase {
             let running = Task { await playback.play(automaticallyPlays: true, load: load) }
             defer { running.cancel() }
             try await waitFor { playback.image != nil }
-            project.closeAll()
+            project.closeContent(.file(file))
             XCTAssertTrue(project.tabs.isEmpty)
             XCTAssertNil(file.gifPlayback)
             XCTAssertNil(playback.image)
@@ -1630,7 +1630,7 @@ final class PreviewScrollViewTests: XCTestCase {
         let url = folder.appending(path: "Annotated large source.jpg")
         try original.write(to: url)
         let project = Project(customDirectory: folder.path, layout: .init())
-        defer { project.closeAll() }
+        defer { project.terminateAll() }
         let before = rasterMemory()
         let beforeCPU = cpuSeconds()
         let started = ContinuousClock.now
@@ -1734,7 +1734,7 @@ final class PreviewScrollViewTests: XCTestCase {
         }
         fixtures.append((url: tiffURL, bytes: try Data(contentsOf: tiffURL)))
         let project = Project(customDirectory: "/fixture/Repeated raster previews", layout: .init())
-        defer { project.closeAll() }
+        defer { project.terminateAll() }
         let beforeCPU = cpuSeconds()
         let before = rasterMemory()
         let started = ContinuousClock.now
@@ -2101,7 +2101,7 @@ final class PreviewScrollViewTests: XCTestCase {
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.orderBack(nil)
-        defer { project.closeAll(); window.close() }
+        defer { project.terminateAll(); window.close() }
 
         // Sample drawn pixels without scanning tens of thousands of NSColors
         // on the UI thread if a valid image has not appeared yet.

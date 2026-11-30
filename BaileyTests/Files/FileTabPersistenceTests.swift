@@ -2219,7 +2219,7 @@ final class FileTabPersistenceTests: XCTestCase {
         XCTAssertTrue(remote.isDirty)
     }
 
-    func testCloseAllSavesOriginallyCleanTabEditedDuringAnotherTabWrite() async throws {
+    func testBatchCloseSavesOriginallyCleanTabEditedDuringAnotherTabWrite() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -2237,7 +2237,7 @@ final class FileTabPersistenceTests: XCTestCase {
         project.append(PaneTab(content: .file(local)))
         remote.replaceFixtureText("remote saved")
         remote.refreshDirtyState()
-        project.closeAll()
+        project.closePanels(project.tabs.map { .tab($0.id) })
         try await waitForFileTabState { await backend.writingPath == remotePath }
 
         local.replaceFixtureText("new draft before close finishes")
@@ -2339,7 +2339,7 @@ final class FileTabPersistenceTests: XCTestCase {
                               "Single-tab close must not retire an active writer")
                 closing = nil
             case .batch:
-                project.closeAll()
+                project.closePanels([.tab(tab.id)])
                 XCTAssertTrue(project.tabs.contains { $0 === tab },
                               "Batch close must not retire an active writer")
                 closing = nil
@@ -2400,7 +2400,7 @@ final class FileTabPersistenceTests: XCTestCase {
                 project.close(tab)
                 closing = nil
             case .batch:
-                project.closeAll()
+                project.closePanels([.tab(tab.id)])
                 closing = nil
             case .project:
                 manager.close(project)
