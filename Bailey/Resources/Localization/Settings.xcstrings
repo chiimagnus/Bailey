@@ -61,16 +61,6 @@
         }
       }
     },
-    "Always Show" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "始终显示"
-          }
-        }
-      }
-    },
     "Appearance" : {
       "localizations" : {
         "zh-Hans" : {
@@ -87,16 +77,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "应用"
-          }
-        }
-      }
-    },
-    "Auto" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "自动"
           }
         }
       }
@@ -342,32 +322,12 @@
         }
       }
     },
-    "Hide" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "隐藏"
-          }
-        }
-      }
-    },
     "Invalid file exclusion pattern: %@" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "文件排除规则无效：%@"
-          }
-        }
-      }
-    },
-    "Keeps the toolbar hidden" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "始终隐藏工具栏"
           }
         }
       }
@@ -633,26 +593,6 @@
         }
       }
     },
-    "Shows the toolbar in every project" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在所有项目中显示工具栏"
-          }
-        }
-      }
-    },
-    "Shows the toolbar only in Git repositories" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仅在 Git 仓库中显示工具栏"
-          }
-        }
-      }
-    },
     "Size" : {
       "localizations" : {
         "zh-Hans" : {
@@ -741,16 +681,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "加粗字体笔画"
-          }
-        }
-      }
-    },
-    "Toolbar" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "工具栏"
           }
         }
       }

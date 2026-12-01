@@ -71,17 +71,6 @@ struct SettingsView: View {
         Color(nsColor: Theme.terminal(dark: colorScheme == .dark).accentNSColor)
     }
 
-    private var toolbarVisibilityDescription: String {
-        switch settings.toolbarVisibility {
-        case .auto:
-            String(localized: "Shows the toolbar only in Git repositories", table: "Settings")
-        case .always:
-            String(localized: "Shows the toolbar in every project", table: "Settings")
-        case .hide:
-            String(localized: "Keeps the toolbar hidden", table: "Settings")
-        }
-    }
-
     var body: some View {
         let _ = Theme.changes.revision
         let theme = Theme.terminal(dark: colorScheme == .dark)
@@ -230,7 +219,6 @@ struct SettingsView: View {
             || settings.theme != .system
             || settings.themeDark != Theme.defaultDarkThemeName
             || settings.themeLight != Theme.defaultLightThemeName
-            || settings.toolbarVisibility != AppSettings.defaultToolbarVisibility
             || settings.gitViewMode != .tree
             || !settings.gitHostingRules.isEmpty
             || settings.gitAlwaysAcceptCheckout
@@ -355,17 +343,6 @@ struct SettingsView: View {
             Picker(String(localized: "File layout", table: "Settings"), selection: $settings.gitViewMode) {
                 Text(String(localized: "Tree", table: "Settings")).tag(GitViewMode.tree)
                 Text(String(localized: "List", table: "Settings")).tag(GitViewMode.list)
-            }
-            DescribedSettingsRow(
-                String(localized: "Toolbar", table: "Settings"),
-                description: toolbarVisibilityDescription
-            ) {
-                Picker(String(localized: "Toolbar", table: "Settings"), selection: $settings.toolbarVisibility) {
-                    Text(String(localized: "Auto", table: "Settings")).tag(ToolbarVisibility.auto)
-                    Text(String(localized: "Always Show", table: "Settings")).tag(ToolbarVisibility.always)
-                    Text(String(localized: "Hide", table: "Settings")).tag(ToolbarVisibility.hide)
-                }
-                .labelsHidden()
             }
         }
         Section(String(localized: "Self-hosted Git Providers", table: "Settings")) {

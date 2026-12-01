@@ -44,6 +44,19 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(AppSettings(configURL: configURL).fontSize, 19)
     }
 
+    func testRemovedGitToolbarPreferenceIsIgnoredAndDroppedOnNextSave() throws {
+        let source = "toolbar.visibility = \"always\"\ngit.view-mode = \"list\"\n"
+        try source.write(to: configURL, atomically: true, encoding: .utf8)
+        let settings = AppSettings(configURL: configURL)
+        XCTAssertEqual(settings.gitViewMode, .list)
+        XCTAssertEqual(try String(contentsOf: configURL, encoding: .utf8), source)
+        settings.setFontSize(15, for: .panel)
+        let saved = try String(contentsOf: configURL, encoding: .utf8)
+        XCTAssertFalse(saved.contains("toolbar.visibility"))
+        XCTAssertEqual(AppSettings(configURL: configURL).gitViewMode, .list)
+        XCTAssertEqual(AppSettings(configURL: configURL).panelFontSize, 15)
+    }
+
     func testIndependentFontSizesUseTheirOwnDefaultsAndRoundTrip() throws {
         let source = "font-size = 19\npanel.font-size = 15\n"
         try source.write(to: configURL, atomically: true, encoding: .utf8)

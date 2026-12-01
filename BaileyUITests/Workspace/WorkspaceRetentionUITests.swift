@@ -100,6 +100,8 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertFalse(window.staticTexts["Show tag labels"].exists)
         XCTAssertFalse(window.staticTexts["Show remote branch labels"].exists)
         XCTAssertFalse(window.staticTexts["Remote Fetch"].exists)
+        XCTAssertFalse(window.staticTexts["Toolbar"].exists)
+        XCTAssertFalse(window.popUpButtons["Toolbar"].exists)
 
         hostRules.click()
         hostRules.typeText("git.example.com=gitlab")
@@ -207,7 +209,6 @@ final class WorkspaceRetentionUITests: XCTestCase {
             theme = "light"
             theme-light = "Ayu Light"
             theme-dark = "Adwaita Dark"
-            toolbar.visibility = "always"
             """)
         let app = try WorkspaceUITestSupport.launch(
             in: self, language: "en", configurationHome: fixture.root,
@@ -220,7 +221,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         row.doubleClick()
         XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: main).waitForExistence(timeout: 12))
 
-        func backgroundSamples() throws -> (projects: NSColor, editor: NSColor, sidePanel: NSColor, toolbar: NSColor) {
+        func backgroundSamples() throws -> (projects: NSColor, editor: NSColor, sidePanel: NSColor) {
             let image = main.screenshot().image
             let data = try XCTUnwrap(image.tiffRepresentation)
             let bitmap = try XCTUnwrap(NSBitmapImageRep(data: data))
@@ -231,9 +232,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
                 ))
                 return try XCTUnwrap(pixel.usingColorSpace(.deviceRGB))
             }
-            // Sample the blank toolbar area, not the "No Git Repository" label.
-            return try (color(x: 50), color(x: 340), color(x: 780),
-                        color(x: 550, y: main.frame.height - 10))
+            return try (color(x: 50), color(x: 340), color(x: 780))
         }
 
         func difference(_ a: NSColor, _ b: NSColor) -> CGFloat {
@@ -244,7 +243,6 @@ final class WorkspaceRetentionUITests: XCTestCase {
 
         let before = try backgroundSamples()
         XCTAssertLessThan(difference(before.projects, before.editor), 0.012)
-        XCTAssertLessThan(difference(before.toolbar, before.editor), 0.012)
         app.typeKey(",", modifierFlags: .command)
         let settings = app.windows.matching(
             identifier: "com_apple_SwiftUI_Settings_window"
@@ -275,8 +273,6 @@ final class WorkspaceRetentionUITests: XCTestCase {
                           "Projects background must update without a Dock switch or resize")
         XCTAssertLessThan(difference(after.sidePanel, after.editor), 0.012,
                           "Files and the editor must use the same custom palette backdrop")
-        XCTAssertLessThan(difference(after.toolbar, after.editor), 0.012,
-                          "Bottom toolbar must repaint with the selected palette")
 
         let gitPanel = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
         XCTAssertTrue(gitPanel.waitForExistence(timeout: 12))
@@ -298,7 +294,6 @@ final class WorkspaceRetentionUITests: XCTestCase {
                           "Projects must adopt the custom dark palette without remounting")
         XCTAssertLessThan(difference(darkBackgrounds.sidePanel, darkBackgrounds.editor), 0.012,
                           "Git background must repaint with the custom dark theme")
-        XCTAssertLessThan(difference(darkBackgrounds.toolbar, darkBackgrounds.editor), 0.012)
 
         app.typeKey(",", modifierFlags: .command)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
@@ -310,7 +305,6 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let restoredLight = try backgroundSamples()
         XCTAssertLessThan(difference(restoredLight.projects, restoredLight.editor), 0.012)
         XCTAssertLessThan(difference(restoredLight.sidePanel, restoredLight.editor), 0.012)
-        XCTAssertLessThan(difference(restoredLight.toolbar, restoredLight.editor), 0.012)
         XCTAssertLessThan(difference(restoredLight.editor, after.editor), 0.012,
                           "Light appearance must restore the previously selected light palette")
     }
