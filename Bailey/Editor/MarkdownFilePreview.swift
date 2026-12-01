@@ -43,7 +43,7 @@ struct MarkdownFilePreview: View {
                         file.markdownCollapsedHeadings.remove(heading)
                     },
                     restoredSourceOffset: parsed.request == request ? file.markdownReadingOffset : nil,
-                    synchronizedSourceOffset: file.markdownScrollSyncEnabled && parsed.request == request
+                    synchronizedSourceOffset: parsed.request == request
                         ? file.markdownSourceOffset : nil,
                     restoredViewportY: file.markdownReadingViewportY,
                     onReadingSourceAnchor: { offset, viewportY in
@@ -90,7 +90,7 @@ struct MarkdownFilePreview: View {
     }
 
     private func followReader(offset: Int, snapshot: FileTab.MarkdownSnapshot) {
-        guard file.markdownScrollSyncEnabled, file.currentMarkdownSnapshot === snapshot else { return }
+        guard file.currentMarkdownSnapshot === snapshot else { return }
         file.pendingMarkdownSource = (request: snapshot.request, offset: offset, focus: false)
         file.editorCoordinator?.consumePendingMarkdownSource()
     }

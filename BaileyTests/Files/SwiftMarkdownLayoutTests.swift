@@ -1157,12 +1157,11 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         XCTAssertEqual(editor.selectedRange(), NSRange(location: 2, length: 0),
                        "An edit between construction and the first real layout invalidates the old location")
 
-        file.markdownScrollSyncEnabled = false
         let currentOffset = (file.text as NSString).range(of: "Line 80").location
         file.pendingMarkdownSource = (file.textPreviewRequestID, currentOffset, true)
         let coordinator = try XCTUnwrap(file.editorCoordinator)
         XCTAssertTrue(coordinator.consumePendingMarkdownSource(),
-                      "Explicit navigation does not depend on scroll synchronization")
+                      "Explicit navigation must consume the current source location")
         XCTAssertEqual(editor.selectedRange(), NSRange(location: currentOffset, length: 0))
         XCTAssertNil(file.pendingMarkdownSource)
 
