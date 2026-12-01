@@ -35,7 +35,7 @@ nonisolated struct MarkdownDisplaySpan: Equatable, Sendable {
     let length: Int
 }
 
-/// Copies the visible projection, never source delimiters, hidden front matter or scripts.
+/// Copies the visible projection, never source delimiters or scripts.
 /// The source intervals come from the original swift-markdown projection; no text is laid out twice.
 nonisolated enum MarkdownSelectionText {
     struct FindResults: Sendable {

@@ -14,6 +14,49 @@ final class MarkdownPreviewUITests: XCTestCase {
             .matching(identifier: "bailey.markdown.heading.\(anchor)").firstMatch
     }
 
+    func testFrontMatterTablePrecedesBodyWithoutMetadataMenu() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let source = """
+            ---
+            title: Metadata preview 中文
+            details:
+              enabled: false
+              languages:
+                - Swift
+                - 中文
+            ---
+            # Body
+
+            Unchanged source.
+            """
+        let file = try fixture.file("FrontMatter.md", text: source)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        XCTAssertTrue(window.textViews.firstMatch.waitForExistence(timeout: 10))
+        let tab = WorkspaceUITestSupport.fileTab(file, in: window)
+        tab.rightClick()
+        XCTAssertTrue(app.menuItems["Outline…"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.menuItems["Front Matter…"].exists)
+        app.typeKey(.escape, modifierFlags: [])
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
+        XCTAssertTrue(preview.waitForExistence(timeout: 15))
+        for value in ["title", "Metadata preview 中文", "details", "enabled", "false", "languages", "Swift", "中文"] {
+            let text = preview.descendants(matching: .any).matching(NSPredicate(
+                format: "label == %@ OR value == %@", value, value)).firstMatch
+            XCTAssertTrue(text.waitForExistence(timeout: 10), "Missing native metadata value: \(value)")
+        }
+        let title = preview.staticTexts["Metadata preview 中文"].firstMatch
+        let body = markdownHeading("body", in: preview)
+        XCTAssertTrue(body.waitForExistence(timeout: 10))
+        XCTAssertLessThan(title.frame.minY, body.frame.minY)
+        XCTAssertEqual(try Data(contentsOf: file), Data(source.utf8))
+    }
+
     func testThousandCharacterMarkdownTablesWrapInsideTheReader() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let values = [String(repeating: "UNBROKEN", count: 140), String(repeating: "中文🛰️", count: 520)]

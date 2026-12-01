@@ -361,11 +361,6 @@ private struct DockTreeView: View {
 }
 
 struct DockTabGroupView: View {
-    private enum MarkdownPopover: Equatable {
-        case metadata(UUID)
-        case outline(UUID)
-    }
-
     private let themeChanges = Theme.changes
     let group: DockGroup
     let project: Project
@@ -380,7 +375,7 @@ struct DockTabGroupView: View {
     @State private var tabStripContentWidth: CGFloat = 0
     @State private var mountedTabItems: Set<DockItem> = []
     @State private var dragGestureItem: DockItem?
-    @State private var markdownPopover: MarkdownPopover?
+    @State private var markdownOutlineTab: UUID?
     @GestureState private var isTabDragging = false
     @Environment(\.controlActiveState) private var controlActiveState
 
@@ -459,30 +454,21 @@ struct DockTabGroupView: View {
             onPrimaryClick: { project.dock.clearContextTarget() }
         ).id(group.id))
         .popover(isPresented: Binding(
-            get: { markdownPopover != nil },
-            set: { if !$0 { markdownPopover = nil } }
+            get: { markdownOutlineTab != nil },
+            set: { if !$0 { markdownOutlineTab = nil } }
         )) {
-            switch markdownPopover {
-            case .metadata(let id):
-                if case .file(let file)? = currentMenuTab(id)?.content {
-                    MarkdownMetadataView(file: file)
-                }
-            case .outline(let id):
-                if let tab = currentMenuTab(id), case .file(let file) = tab.content {
-                    MarkdownOutlineView(file: file) { heading in
-                        guard let current = currentMenuTab(id) else { return }
-                        file.pendingMarkdownFragment = heading.anchor
-                        if project.filePreviewMode(for: current) == .source {
-                            project.setFilePreviewMode(.preview, for: current)
-                        }
-                        markdownPopover = nil
-                    } onDismiss: {
-                        markdownPopover = nil
+            if let id = markdownOutlineTab, let tab = currentMenuTab(id), case .file(let file) = tab.content {
+                MarkdownOutlineView(file: file) { heading in
+                    guard let current = currentMenuTab(id) else { return }
+                    file.pendingMarkdownFragment = heading.anchor
+                    if project.filePreviewMode(for: current) == .source {
+                        project.setFilePreviewMode(.preview, for: current)
                     }
-                    .id(file.id)
+                    markdownOutlineTab = nil
+                } onDismiss: {
+                    markdownOutlineTab = nil
                 }
-            case nil:
-                EmptyView()
+                .id(file.id)
             }
         }
     }
@@ -958,10 +944,7 @@ struct DockTabGroupView: View {
             }
             if file.canPreviewMarkdown {
                 Button(String(localized: "Outline…", table: "Editor")) {
-                    if currentMenuTab(tabID) != nil { markdownPopover = .outline(tabID) }
-                }
-                Button(String(localized: "Front Matter…", table: "Editor")) {
-                    if currentMenuTab(tabID) != nil { markdownPopover = .metadata(tabID) }
+                    if currentMenuTab(tabID) != nil { markdownOutlineTab = tabID }
                 }
                 Divider()
             } else if file.canPreviewFile {
