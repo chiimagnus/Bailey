@@ -2,13 +2,12 @@
 
 **简体中文** · [English](README.en.md)
 
-**自由组装的 AI IDE。**
+**面向 AI 编程时代的 macOS 原生工作区。**
 
-围绕原生终端，在同一个窗口使用代码文件、Git、浏览器和 AI 命令行工具，并自由排列。
-支持 Apple Silicon，最低 macOS 15.6。
-
-Bailey fork 自 [benjaminv/kero](https://github.com/benjaminv/kero)，最初源于
-[egoist/kero](https://github.com/egoist/kero)，现独立维护。
+我喜欢 VS Code 的操作体验，也希望拥有 Zed 那样的响应速度和较低的内存占用。
+我更愿意自由选择 AI 编程工具，无论是命令行工具还是桌面应用，而不需要编辑器内置的 AI。
+因此，我开发了 Bailey：一个可以自由组合面板与标签的原生工作区，
+用于浏览项目文件、审查 Git diff 和查看提交历史。
 
 ## 截图
 
@@ -17,14 +16,28 @@ Bailey fork 自 [benjaminv/kero](https://github.com/benjaminv/kero)，最初源�
   <img src="docs/assets/screenshot-2.png" alt="screenshot-2" width="49%">
 </p>
 
+## 功能
+
+- **Git 变更审查**：查看未暂存、已暂存及历史提交的差异，支持统一视图和并排视图。
+  直接在 Diff 中编辑工作区文件、暂存和提交。
+- **Git 历史与管理**：通过可视化 Git Graph 浏览提交关系，管理分支、标签、Stash 和 Worktree。
+- **原生终端**：基于 Ghostty，运行你已有的 Shell 和 AI 命令行工具，支持多个终端会话。
+- **自由布局**：拖动面板与标签，自由分屏，切换多个项目，并为每个窗口独立设置布局。
+- **文件查看与编辑**：原生源码编辑与语法高亮、CSV 和 TSV 表格编辑、
+  Markdown、HTML、SVG 和图片预览，以及本地音视频播放。
+- **远程开发与浏览器**：通过 SSH 浏览和编辑远端项目文件、查看 Git；
+  使用内置浏览器查看网页和开发服务。
+
 ## 安装
 
-1. 从 [GitHub Releases](https://github.com/chiimagnus/Bailey/releases) 下载
-   `bailey-X.Y.Z-macos-arm64.zip`。
-2. 打开 Bailey。若 macOS 阻止首次运行，运行:
+[下载 Bailey](https://github.com/chiimagnus/Bailey/releases/latest)，解压后拖入「应用程序」。
+支持 Apple Silicon Mac，macOS 15.6 或更新版本。
+
+若 macOS 阻止首次打开，确认下载来源可信后，可在「系统设置 → 隐私与安全性」中选择「仍要打开」。
+也可以在终端运行以下命令后重新打开 Bailey：
 
 ```sh
-xattr -dr com.apple.quarantine "/Applications/Bailey.app"
+xattr -dr com.apple.quarantine /Applications/Bailey.app
 ```
 
 ## 更多
@@ -34,5 +47,8 @@ xattr -dr com.apple.quarantine "/Applications/Bailey.app"
   [安全报告](SECURITY.md)
 
 ## 许可证与致谢
+
+Bailey fork 自 [benjaminv/kero](https://github.com/benjaminv/kero)，最初源于
+[egoist/kero](https://github.com/egoist/kero)，现独立维护。
 
 Bailey 采用 [GPLv3](LICENSE)。感谢 Kero 原作者及后续贡献者，保留其版权与署名。
