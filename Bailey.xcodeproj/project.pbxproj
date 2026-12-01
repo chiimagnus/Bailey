@@ -18,7 +18,7 @@
 		BB80000000000000000000A2 /* TreeSitterResource in Frameworks */ = {isa = PBXBuildFile; productRef = BB80000000000000000000A1 /* TreeSitterResource */; };
 		AA30000000000000000000A2 /* TreeSitterTSX in Frameworks */ = {isa = PBXBuildFile; productRef = AA30000000000000000000A1 /* TreeSitterTSX */; };
 		AA60000000000000000000A2 /* FuzzyMatch in Frameworks */ = {isa = PBXBuildFile; productRef = AA60000000000000000000A1 /* FuzzyMatch */; };
-		AA70000000000000000000A2 /* Neon in Frameworks */ = {isa = PBXBuildFile; productRef = AA70000000000000000000A1 /* Neon */; };
+		AA70000000000000000000A2 /* TreeSitterClient in Frameworks */ = {isa = PBXBuildFile; productRef = AA70000000000000000000A1 /* TreeSitterClient */; };
 		BC1000000000000000000053 /* Markdown in Frameworks */ = {isa = PBXBuildFile; productRef = BC1000000000000000000052 /* Markdown */; };
 		BC1000000000000000000063 /* SwiftUIMath in Frameworks */ = {isa = PBXBuildFile; productRef = BC1000000000000000000062 /* SwiftUIMath */; };
 /* End PBXBuildFile section */
@@ -70,7 +70,7 @@
 				BB80000000000000000000A2 /* TreeSitterResource in Frameworks */,
 				AA30000000000000000000A2 /* TreeSitterTSX in Frameworks */,
 				AA60000000000000000000A2 /* FuzzyMatch in Frameworks */,
-				AA70000000000000000000A2 /* Neon in Frameworks */,
+				AA70000000000000000000A2 /* TreeSitterClient in Frameworks */,
 				BC1000000000000000000013 /* Yams in Frameworks */,
 				BC1000000000000000000023 /* SwiftSoup in Frameworks */,
 				BC1000000000000000000033 /* SwiftDraw in Frameworks */,
@@ -152,7 +152,7 @@
 				BB80000000000000000000A1 /* TreeSitterResource */,
 				AA30000000000000000000A1 /* TreeSitterTSX */,
 				AA60000000000000000000A1 /* FuzzyMatch */,
-				AA70000000000000000000A1 /* Neon */,
+				AA70000000000000000000A1 /* TreeSitterClient */,
 				BC1000000000000000000012 /* Yams */,
 				BC1000000000000000000022 /* SwiftSoup */,
 				BC1000000000000000000032 /* SwiftDraw */,
@@ -641,9 +641,9 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = TreeSitterTSX;
 		};
-		AA70000000000000000000A1 /* Neon */ = {
+		AA70000000000000000000A1 /* TreeSitterClient */ = {
 			isa = XCSwiftPackageProductDependency;
-			productName = Neon;
+			productName = TreeSitterClient;
 		};
 		AA60000000000000000000A1 /* FuzzyMatch */ = {
 			isa = XCSwiftPackageProductDependency;

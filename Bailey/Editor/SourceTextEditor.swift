@@ -127,13 +127,9 @@ struct SourceTextEditor: NSViewRepresentable {
         textView.highlightSelectedLine = true
         apply(to: textView, scrollView: scrollView)
 
-        // Tree-sitter syntax highlighting, for file types with
-        // a bundled grammar. The file-owned storage is already populated;
-        // the initial parse sees the whole document on first attachment.
-        // The plugin only layers foreground
-        // colors as rendering attributes; the font stays bailey's (see
-        // SyntaxHighlighting.theme).
-        textView.updateSyntaxHighlighting(for: file.path)
+        // Mount the accepted source's running syntax owner when it exists.
+        // Colors are rendering attributes; the file storage and font stay native.
+        textView.updateSyntaxHighlighting(for: file.path, preparation: file.takeSourceSyntaxPreparation())
 
         // Captured before the coordinator attaches, because its scroll
         // observer starts overwriting `editorState` immediately.
@@ -249,9 +245,7 @@ struct SourceTextEditor: NSViewRepresentable {
             textView.font = font
             textView.updateGutter()
         }
-        if textView.textColor != palette.text {
-            textView.textColor = palette.text
-        }
+        textView.setSourceBaseForeground(palette.text)
         if textView.backgroundColor != palette.background {
             textView.backgroundColor = palette.background
             scrollView.backgroundColor = palette.background
@@ -507,7 +501,6 @@ struct SourceTextEditor: NSViewRepresentable {
                     if (scrollView as? RestorableScrollView)?.restoreOnFirstLayout != nil { return }
                     file.editorState.scrollX = clipView.bounds.origin.x
                     file.editorState.scrollY = clipView.bounds.origin.y
-                    editor?.refreshSyntaxViewport()
                     self.refreshMarkdownViewport()
                 }
             }

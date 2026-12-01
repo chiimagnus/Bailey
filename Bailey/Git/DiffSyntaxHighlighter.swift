@@ -63,7 +63,7 @@ actor DiffSyntaxSource {
             let parser = Parser()
             guard let grammar = SyntaxLanguage.parser(grammarIndex: context.grammarIndex),
                   (try? parser.setLanguage(grammar)) != nil,
-                  let parsed = parser.parseWhileActive(readBlock: Parser.readFunction(for: text),
+                  let parsed = parser.parseWhileActive(readBlock: Parser.utf16SnapshotReader(for: text),
                                                        isCancelled: { Task.isCancelled }) else { return [] }
             parseCount += 1
             // Keep one bounded, tab-owned tree up to the viewer's actual
@@ -114,8 +114,7 @@ enum DiffSyntaxHighlighter {
     static func context(for path: String) async -> DiffHighlightContext? {
         guard let language = SyntaxHighlighting.language(for: path) else { return nil }
         guard let grammarIndex = language.grammarIndex else { return nil }
-        let data = SyntaxHighlighting.highlightsData(for: language)
-        let query = await HighlightQueryCache.shared.query(for: language, data: data)
+        let query = await HighlightQueryCache.shared.query(for: language)
         guard let query else { return nil }
         return DiffHighlightContext(grammarIndex: grammarIndex, query: query)
     }

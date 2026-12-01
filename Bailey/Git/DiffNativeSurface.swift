@@ -440,13 +440,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
     private func editTextDidChange(previousRange: NSRange, replacement: String,
                                    precise: NativeCodeTextView.CharacterReplacement?) {
         guard let diff, diff.isEditing else { return }
-        let removed: String?
-        if let precise, precise.range == previousRange,
-           precise.inserted.utf8.elementsEqual(replacement.utf8) {
-            removed = precise.removed
-        } else {
-            removed = previousRange.length == 0 ? "" : nil
-        }
+        let removed = precise?.removed ?? (previousRange.length == 0 ? "" : nil)
         editPane?.applyLiveNativeEdit(previousRange: previousRange, replacement: replacement)
         diff.nativeTextDidChange(previousRange: previousRange, removed: removed, replacement: replacement,
                                  acceptedReplay: editPane?.textView.replayingAcceptedInput == true)

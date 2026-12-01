@@ -77,7 +77,7 @@ P2 将旧逐编辑队列及多次回调协议收口；P1 先确定稳定快照�
 
 ### 验收
 
-测量能稳定区分 query 冷编译、真正 parse、主线程谓词、注入语法与 TextKit 绘制，并能复现用户肉眼见到的延迟或诚实证明未复现。保存可复验命令和原始数据至任务证据；不先设想最佳结果。保持现有测试与正常原生行为。
+测量能稳定区分 query 冷编译、真正 parse、主线程谓词、注入语法与 TextKit 绘制，并能复现用户肉眼见到的延迟或诚实证明未复现。保存可复验命令和原始数据至任务证据；不先设想最佳结果。保持现有测试与正常原生行为。已测范围及尚未核销条件见 [P1‑T1 实测证据](evidence-p1-t1.md)。
 
 <a id="p1-t2"></a>
 ## P1-T2 缩短 Tree-sitter 真实解析与文本输入路径
@@ -123,6 +123,7 @@ TextCoordinateIndex 的变更与精确 edit 在 P1-T4 收口。
 ### 验收
 
 同版 fresh parse 与增量 parse 的结构、完整捕获和原生颜色一致；稳定快照与原文保存一致。达到 idea.md 普通解析目标，或明确提交瓶颈数据及 No-Go；主要已证实的输入热点中位数至少改善 20%（如果其不是热点，记录结论而不保留无收益改造）。大型文件测完整解析吞吐及峰值内存。其他语言不出现可重复退化，所有原有正确性测试继续通过。
+实测输入偏移、候选取舍与范围见 [P1‑T2 实测证据](evidence-p1-t2.md)。
 
 <a id="p1-t3"></a>
 ## P1-T3 消除重复语法准备并缩短首开关键路径
@@ -163,6 +164,7 @@ TextCoordinateIndex 的变更与精确 edit 在 P1-T4 收口。
 证明按需读取、语言准备与稳定输入准备的重叠；已准备结果真实被挂载消费，
 缓存命中无重复资源读取或编译，IO 失败与关闭不留下独占准备工作。
 首帧收益按真实数据报告；P2-T1 的 root parse 交接及 P2/P3 查询、绘制、嵌入语法尚未实施的目标不冒充达标。
+已测范围与限制见 [P1‑T3 实测证据](evidence-p1-t3.md)。
 
 <a id="p1-t4"></a>
 ## P1-T4 收口真实编辑增量与语法坐标索引
@@ -216,6 +218,7 @@ testSeededEditsMatchDirectScanAndFreshParser、NativeSyntaxHighlightingTests 的
 
 执行相关 Host Tests（Debug/Release），复验首开、长行、实际编辑与原生颜色。
 同步 docs/features/syntax-highlighting.md、editor.md 及 testing-performance.md 的实际变化。
+已测编辑范围、性能与限制见 [P1‑T4 实测证据](evidence-p1-t4.md)。
 
 ## 阶段回归
 

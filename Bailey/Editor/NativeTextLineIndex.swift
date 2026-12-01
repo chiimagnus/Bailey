@@ -33,23 +33,37 @@ nonisolated struct NativeTextLineIndex {
         lengths = PrefixSums(lineLengths)
     }
 
-    /// The initial Git index already has a Swift String; stream its UTF-16
-    /// units directly rather than bridging each range through NSString.
+    /// Git and Tree-sitter count LF only. Stream code units, not Swift
+    /// characters or native paragraph terminators.
     init(gitLF text: String) {
-        var starts = [0]
+        self = Self.prepareGitLF(text)! // Without cancellation construction cannot fail.
+    }
+
+    static func prepareGitLF(_ text: String, isCancelled: (() -> Bool)? = nil) -> Self? {
+        guard isCancelled?() != true else { return nil }
+        var lines: [Int] = []
         var total = 0
+        var start = 0
         for unit in text.utf16 {
             total += 1
-            if unit == 10 { starts.append(total) }
+            if unit == 10 {
+                lines.append(total - start)
+                start = total
+            }
+            if total.isMultiple(of: 4_096), isCancelled?() == true { return nil }
         }
+        lines.append(total - start)
+        guard let prefix = PrefixSums(lines, isCancelled: isCancelled) else { return nil }
+        return Self(gitLFLengths: lines, length: total, prefix: prefix)
+    }
+
+    private init(gitLFLengths: [Int], length: Int, prefix: PrefixSums) {
         breakMode = .gitLF
-        length = total
-        lineLengths = starts.enumerated().map { index, start in
-            (index + 1 < starts.count ? starts[index + 1] : total) - start
-        }
+        self.length = length
+        lineLengths = gitLFLengths
         nativeOnlyLineEnds = []
         nativeOnlySeparatorCount = 0
-        lengths = PrefixSums(lineLengths)
+        lengths = prefix
     }
 
     func offset(atLine row: Int) -> Int { lengths.sum(before: row) }
@@ -67,6 +81,12 @@ nonisolated struct NativeTextLineIndex {
     }
 
     func row(at offset: Int) -> Int { min(lengths.containing(offset), lineCount - 1) }
+
+    func utf16Coordinate(at offset: Int) -> (row: Int, byteColumn: Int)? {
+        guard offset >= 0, offset <= length else { return nil }
+        let row = row(at: offset)
+        return (row, (offset - self.offset(atLine: row)) * 2)
+    }
 
     @discardableResult
     mutating func replace(in range: NSRange, replacementLength: Int,
@@ -132,17 +152,25 @@ nonisolated struct NativeTextLineIndex {
         private var tree: [Int]
 
         init(_ values: [Int]) {
+            self = Self(values, isCancelled: nil)!
+        }
+
+        init?(_ values: [Int], isCancelled: (() -> Bool)?) {
+            guard isCancelled?() != true else { return nil }
             tree = Array(repeating: 0, count: values.count + 1)
-            tree.withUnsafeMutableBufferPointer { buffer in
+            let complete = tree.withUnsafeMutableBufferPointer { buffer in
                 values.withUnsafeBufferPointer { input in
                     for row in input.indices {
+                        if row.isMultiple(of: 4_096), isCancelled?() == true { return false }
                         let index = row + 1
                         buffer[index] += input[row]
                         let parent = index + (index & -index)
                         if parent < buffer.count { buffer[parent] += buffer[index] }
                     }
+                    return true
                 }
             }
+            guard complete, isCancelled?() != true else { return nil }
         }
 
         func sum(before row: Int) -> Int {

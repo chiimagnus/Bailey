@@ -1,9 +1,113 @@
 import AppKit
+import SwiftTreeSitter
+import TreeSitterClient
 import XCTest
 @testable import Bailey
 
 @MainActor
 final class NativeEditorCompositionTests: XCTestCase {
+    func testParserCoordinatesFollowNativeLFEquivalenceAcrossLiveSeparatorsAndReset() async throws {
+        let initial = "let first = 1\r\nlet second = 2\n// 中文 👋 e\u{301}\n"
+        let editor = NativeCodeTextView()
+        editor.string = initial
+        editor.updateSyntaxHighlighting(for: "fixture.swift")
+        defer { editor.retireNativeDocument() }
+        let storage = try XCTUnwrap(editor.textStorage)
+        let client = try XCTUnwrap(editor.syntaxCoordinator?.tsClient)
+        let transform = editor.syntaxPoint(at:)
+        let oracle = Parser()
+        try oracle.setLanguage(XCTUnwrap(SyntaxHighlighting.language(for: "fixture.swift")).parser)
+        func validate(shared: Bool) async throws {
+            XCTAssertEqual(editor.nativeLineIndexForGitLF() != nil, shared)
+            let text = storage.string
+            var row = 0, column = 0
+            for (offset, unit) in text.utf16.enumerated() {
+                XCTAssertEqual(transform(offset), Point(row: row, column: column))
+                if unit == 10 { row += 1; column = 0 } else { column += 2 }
+            }
+            XCTAssertEqual(transform(storage.length), Point(row: row, column: column))
+            XCTAssertNil(transform(storage.length + 1))
+            let actual = try await client.syntaxSnapshot().tree
+            let expected = try XCTUnwrap(oracle.parse(text)?.rootNode)
+            XCTAssertEqual(actual.rootNode?.sExpressionString, expected.sExpressionString)
+            XCTAssertEqual(actual.rootNode?.pointRange, expected.pointRange)
+        }
+        try await validate(shared: true)
+        let lf = (initial as NSString).range(of: "\r\n").location + 1
+        editor.insertText("", replacementRange: NSRange(location: lf, length: 1)) // CRLF → bare CR.
+        try await validate(shared: false)
+        editor.insertText("\n", replacementRange: NSRange(location: lf, length: 0))
+        try await validate(shared: true)
+        let added = "\u{000C}\u{0085}\u{2028}\u{2029}"
+        editor.insertText(added, replacementRange: NSRange(location: lf + 2, length: 0))
+        try await validate(shared: false)
+        storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: "")
+        try await validate(shared: true)
+        storage.replaceCharacters(in: NSRange(location: 0, length: 0), with: initial)
+        try await validate(shared: true)
+        XCTAssertEqual(Data(storage.string.utf8), Data(initial.utf8))
+    }
+
+    func testLongParagraphAndSeparatedNativeBatchUseOneRealCharacterRange() async throws {
+        let parser = Parser()
+        let language = try XCTUnwrap(SyntaxHighlighting.language(for: "fixture.swift"))
+        try parser.setLanguage(language.parser)
+        let lines = "let first = 1\r\n// 中文 👋\nlet second = 2\r\n"
+        let start = (lines as NSString).range(of: "1")
+        let end = (lines as NSString).range(of: "2")
+        let long = "//" + String(repeating: "a", count: 262_141) + "\n"
+        for kind in ["long", "native-last", "native-first"] {
+            let source = kind == "long" ? long : lines
+            let original = source as NSString
+            let storage = NSTextStorage(string: source)
+            let content = SourceContentStorage()
+            content.install(storage, paragraphs: SourceContentStorage.longParagraphs(
+                in: original, from: 0, to: original.length
+            ), index: SourceContentStorage.InitialIndex(original))
+            let editor = NativeCodeTextView(contentStorage: content)
+            defer { editor.retireNativeDocument() }
+            editor.updateSyntaxHighlighting(for: "fixture.swift")
+            let coordinator = try XCTUnwrap(editor.syntaxCoordinator)
+            _ = try await coordinator.tsClient.syntaxSnapshot().tree
+            var events: [(range: NSRange, inserted: String, removed: String?)] = []
+            editor.onCharacterEdit = { range, inserted, precise in events.append((range, inserted, precise?.removed)) }
+            let affected: NSRange
+            let expected = NSMutableString(string: source)
+            if kind == "long" {
+                affected = NSRange(location: 4, length: 1)
+                editor.insertText("!", replacementRange: affected)
+                expected.replaceCharacters(in: affected, with: "!")
+            } else {
+                affected = NSUnionRange(start, end)
+                storage.beginEditing()
+                if kind == "native-last" {
+                    storage.replaceCharacters(in: start, with: "7")
+                    editor.insertText("8", replacementRange: end)
+                } else {
+                    editor.insertText("7", replacementRange: start)
+                    storage.replaceCharacters(in: end, with: "8")
+                }
+                storage.endEditing()
+                expected.replaceCharacters(in: start, with: "7")
+                expected.replaceCharacters(in: end, with: "8")
+            }
+            XCTAssertEqual(events.count, 1, kind)
+            let actual = try XCTUnwrap(events.first)
+            XCTAssertEqual(actual.range, affected, kind)
+            XCTAssertEqual(actual.inserted, expected.substring(with: affected), kind)
+            if kind == "long" {
+                XCTAssertEqual(actual.removed, "a")
+            } else {
+                XCTAssertNil(actual.removed, "A proposed single replacement cannot prove this batch's removed text")
+            }
+            XCTAssertTrue(storage.string.utf8.elementsEqual((expected as String).utf8), kind)
+            let current = try await coordinator.tsClient.syntaxSnapshot().tree
+            let oracle = try XCTUnwrap(parser.parse(expected as String)?.rootNode)
+            XCTAssertEqual(current.rootNode?.sExpressionString, oracle.sExpressionString, kind)
+            XCTAssertEqual(current.rootNode?.pointRange, oracle.pointRange, kind)
+        }
+    }
+
     func testNativeEditMetadataAndPrechangeCoverageAcrossInputUndoAndComposition() throws {
         @MainActor final class EditDelegate: NSObject, NSTextViewDelegate {
             var prechanges = 0
@@ -63,9 +167,10 @@ final class NativeEditorCompositionTests: XCTestCase {
                     XCTFail("Invalid native post-edit metadata for \(label)")
                     return
                 }
-                XCTAssertEqual(previousRange, NSRange(location: range.location,
-                                                     length: priorLength))
-                XCTAssertEqual(replacement, storage.attributedSubstring(from: range).string)
+                XCTAssertGreaterThanOrEqual(previousRange.location, range.location)
+                XCTAssertLessThanOrEqual(NSMaxRange(previousRange), range.location + priorLength)
+                let inserted = NSRange(location: previousRange.location, length: replacement.utf16.count)
+                XCTAssertEqual(replacement, storage.mutableString.substring(with: inserted))
                 let reconstructed = NSMutableString(string: previous)
                 reconstructed.replaceCharacters(in: previousRange, with: replacement)
                 XCTAssertEqual(Data((reconstructed as String).utf8), Data(editor.string.utf8), label)

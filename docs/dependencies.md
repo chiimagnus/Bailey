@@ -45,27 +45,23 @@ SVG 共用 [本地 SwiftDraw](../Vendor/SwiftDraw/README.md)；版本、许可�
 
 ### Neon
 
-[Vendor/Neon](../Vendor/Neon/README.md) 保留当前固定依赖的最小核心与原始许可证，
-以同一 package 身份替换远程 Neon，不引入第二份 parser 或队列。
-补丁让异步失效范围随尚未完成的编辑转换后再交付；只校验 token 版本不能补救旧坐标被当作有效的样式。
-视口高亮按实际可见的 UTF-16 区间分别请求。TextKit 报告整段超长正文时，按屏幕上的原生字形行取区间，不把未显示的段落夹入请求。各批次只读取有序索引集的端点，并排除待处理区间；解析仍使用完整文档。
+[Vendor/Neon](../Vendor/Neon/README.md) 只保留仍使用的 `TreeSitterClient` 根解析产品与
+原始 BSD 许可。旧 Highlighter／TextSystemInterface、固定长度预取和多次回调不再进入运行路径。
+编辑失效由实际编辑范围及新旧树变化决定；根解析取消不使用伪造 EOF 或整篇总时限，
+遇到原生没有检查点的巨型 token 仍可能在后台延迟结束。
 
-不引入未使用的旧 NSTextView／UIKit 适配，旧系统 actor／队列兼容桥由当前平台原生能力替代；
-不删除真实主队列约束。
-升级时检查上游是否已修复，运行 `NativeSyntaxHighlightingTests` 的连续语义编辑、
-前方插入与最终视口着色，以及 `NativeEditorCompositionTests`、`NativeEditorLayoutTests`、
-`TextCoordinateIndexTests`、`NativeDiffTabTests`。同时验证完整 XCTest、Debug／Release 构建和签名；
-不能以当前 Tree 正确代替实际颜色更新。
+视口请求从当前真实 TextKit 2 字形行取得，各片段保留全文查询和谓词上下文；
+结果只提交当前已验证的范围。文件正文、独立树副本和游标都由同一接受版本提供，
+不在后台访问 AppKit，也不以取消、match-limit 或未就绪的子查询冒充空成功。
+查询完成、前台属性及实际着色分别验证，不能仅以树正确代替屏幕。
 
-查询使用当前 SwiftTreeSitter 匹配序列，在后台取匹配、主线程读取谓词，读取前后都核对请求版本。
-正文编辑与嵌入语言查询首次就绪均推进同一个高亮交付代次，避免旧的根语言结果覆盖新片段颜色。
-未生效的可视范围前后配置已删除，实际请求长度由 `requestLengthLimit` 限制。
-未使用的同步查询模式、弃用游标及 noChange 样式叠加路径不保留；根解析仍使用原串行队列和现有同步阈值。
-原生文档退役时中止已开始的解析并跳过排队的编辑，仍归还每次编辑的完成回调。
-固定版 SwiftTreeSitter 以可续跑时间片检查取消；存活文档总是用同一输入续跑到完整树，
-不设整篇解析时限，不用提前返回 EOF 伪造取消。升级依赖时须复验其续跑语义。
-
-源码与 App 资源中的 BSD 许可证须保持一致。
+[Vendor/SwiftTreeSitter](../Vendor/SwiftTreeSitter/README.md) 用锁定的 0.25.0 Swift 模块
+暴露查询游标的原生取消及超限状态；项目、语法资源和根解析共用一份模块和原 C Tree-sitter。
+不复制 C、grammar 或整个上游 Layer。根解析、Diff 和嵌入仍使用同一按精确 UTF-16 码元读取的
+`utf16SnapshotReader`；锁定 wrapper 仍为 C 回调复制每块，没有第二套 parser。
+升级时复验读取偏移、代理对、增量、取消、匹配顺序、谓词及真实视口。
+`SyntaxBoundedQueryTests` 验证合法耗尽、超限与取消；`SyntaxViewportQueryTests` 检查原生恢复及可见覆盖。
+源码与 App 内的 BSD 许可保持一致。
 
 ### 语法解析与 Diff
 
@@ -75,7 +71,8 @@ SVG 共用 [本地 SwiftDraw](../Vendor/SwiftDraw/README.md)；版本、许可�
 高亮／JSX／嵌入语言查询；不再打包旧插件未使用的 tags、locals 等查询。
 保留原许可，不含 STTextView／插件运行时。独立 `Vendor/TreeSitterTSX` 负责 TSX；
 不能用普通 TypeScript grammar 代替，因为它不解析 JSX。
-语法查询沿用 JavaScript／JSX 与 TypeScript、C 与 C++ 的继承合并，以及 Markdown／HTML 嵌入语言。
+`HighlightQueryCache` 按语言和查询种类统一读取、合并并编译内置资源。语法查询沿用
+JavaScript／JSX 与 TypeScript、C 与 C++ 的继承合并，以及 Markdown／HTML 嵌入语言。
 
 Neon 的默认配色是原生资源目录
 [`NeonThemes.xcassets`](../Bailey/Resources/NeonThemes.xcassets)，不再通过插件资源 bundle 定位；
@@ -118,7 +115,8 @@ bun scripts/generate-material-file-icons.ts /path/to/vscode-material-icon-theme
 | --- | --- |
 | STTextView 原生行号索引 | [原许可证与署名](../Bailey/Resources/Licenses/LICENSE-sttextview-source.txt) |
 | Tree-sitter 语法资源 | [来源与固定版本](../Vendor/BaileyGrammars/README.md) · [MIT](../Vendor/BaileyGrammars/LICENSE) |
-| Neon | [来源与本地补丁](../Vendor/Neon/README.md) · [BSD](../Vendor/Neon/LICENSE) · [App 内许可证](../Bailey/Resources/Licenses/LICENSE-neon.txt) |
+| Neon 根解析 | [来源与本地补丁](../Vendor/Neon/README.md) · [BSD](../Vendor/Neon/LICENSE) · [App 内许可证](../Bailey/Resources/Licenses/LICENSE-neon.txt) |
+| SwiftTreeSitter | [来源与游标适配](../Vendor/SwiftTreeSitter/README.md) · [BSD](../Vendor/SwiftTreeSitter/LICENSE) · [App 内许可证](../Bailey/Resources/Licenses/LICENSE-swifttreesitter.txt) |
 | Material Icon Theme | [来源与固定提交](../Bailey/Resources/MaterialFileIcons/NOTICE-material-icon-theme.txt) · [许可证原文](../Bailey/Resources/MaterialFileIcons/LICENSE-material-icon-theme.txt) |
 | JetBrains Mono | [OFL](../Bailey/Resources/Fonts/OFL.txt) |
 | Nerd Fonts | [许可证原文](../Bailey/Resources/Fonts/LICENSE-nerd-fonts.txt) |

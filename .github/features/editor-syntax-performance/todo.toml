@@ -1,58 +1,58 @@
 version = 1
-current_task_id = ""
+current_task_id = "P2-T3"
 
 [[tasks]]
 id = "P1-T1"
 title = "建立首帧着色与解析吞吐的真实性能基准"
-status = "pending"
+status = "completed"
 plan = "plan-p1.md#p1-t1"
-commit = ""
-note = ""
+commit = "14aebcc8"
+note = "原 Release Host 5/5、阶段补测 2/2、隔离冷 Swift 窗口与同次归因各 1/1；证据区分 query 与属性后着色等待，未宣称同帧达标或 P1/P3 全覆盖。"
 
 [[tasks]]
 id = "P1-T2"
 title = "缩短 Tree-sitter 真实解析与文本输入路径"
-status = "pending"
+status = "completed"
 plan = "plan-p1.md#p1-t2"
-commit = ""
-note = ""
+commit = "65cc1fe3"
+note = "Release 1/1 + 10/10 + 2/2；精确 UTF-16 统一入口，约 32 MiB 语法输入对照 −26.8%，不等于首帧达标。"
 
 [[tasks]]
 id = "P1-T3"
 title = "消除重复语法准备并缩短首开关键路径"
-status = "pending"
+status = "completed"
 plan = "plan-p1.md#p1-t3"
-commit = ""
-note = ""
+commit = "3293ccc3"
+note = "Release 冷对照 1/1、定点及热探针 17/17、原生恢复与同路径重开 1/1、两 Rust 一 Go 并发 1/1。冷 Swift 的正确属性提前 73.51 ms，未复测彩色像素。"
 
 [[tasks]]
 id = "P1-T4"
 title = "收口真实编辑增量与语法坐标索引"
-status = "pending"
+status = "completed"
 plan = "plan-p1.md#p1-t4"
-commit = ""
-note = ""
+commit = "2092bfb9"
+note = "正式 Debug 构建验签，Host Debug 29/29、Release 容量和结构各 1/1，先前共享 Release 26/26。长行原生返回和坐标已验证，实际着色帧另归 P2/P3。"
 
 [[tasks]]
 id = "P2-T1"
 title = "合并连续编辑并真正取消过期解析"
-status = "pending"
+status = "completed"
 plan = "plan-p2.md#p2-t1"
-commit = ""
-note = ""
+commit = "7840acfa"
+note = "Release Host 24/24、真实 C 工作两组各 2/2、标准 Debug 构建验签；最新源与真实退役，普通输入后的完整根 P95 0.77 ms。单 token 与屏幕边界见证据。"
 
 [[tasks]]
 id = "P2-T2"
 title = "将视口查询和谓词移出主线程并优先可见内容"
-status = "pending"
+status = "completed"
 plan = "plan-p2.md#p2-t2"
-commit = ""
-note = ""
+commit = "aa0fd367"
+note = "Release Host 26/26，标准 Debug/Release 验签；真实视口、后台谓词、原生取消与超限，热 JS P95 0.97–1.36 ms。屏幕着色及大围栏另验。"
 
 [[tasks]]
 id = "P2-T3"
 title = "更新变更颜色区间并让首帧同步绘制"
-status = "pending"
+status = "in_progress"
 plan = "plan-p2.md#p2-t3"
 commit = ""
 note = ""

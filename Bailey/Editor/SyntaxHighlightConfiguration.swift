@@ -6,7 +6,7 @@
 //  TypeScript inherits ecma/JavaScript, C++ inherits C — and SwiftTreeSitter
 //  doesn't resolve that, so the stock plugin (which loads a single query file)
 //  leaves comments, strings and base keywords unhighlighted. See
-//  SyntaxHighlighting.highlightsData(for:).
+//  HighlightQueryCache.bundledData(for:kind:).
 //
 //  Languages are named by bailey's own `SyntaxLanguage`, not the plugin's
 //  `TreeSitterLanguage`, because one grammar (TSX) is vendored rather than
@@ -16,26 +16,57 @@
 //
 
 import AppKit
-import Neon
 import Rearrange
 import SwiftTreeSitter
 import TreeSitterClient
+
+/// A single transfer from accepted file input to the native view. The root
+/// already runs before layout; only uncommon native separators need another index.
+struct SyntaxSourcePreparation {
+    enum Coordinates {
+        case ready(NativeTextLineIndex)
+        case pending(Task<NativeTextLineIndex?, Never>)
+    }
+
+    let root: TreeSitterClient
+    var coordinates: Coordinates?
+
+    init(root: TreeSitterClient) {
+        self.root = root
+    }
+
+    init(language: SyntaxLanguage, text: String) {
+        self.init(root: TreeSitterClient(language: Language(language: language.parser)))
+        root.replaceContent(text)
+    }
+
+    func cancelCoordinates() {
+        if case .pending(let task) = coordinates { task.cancel() }
+    }
+
+    func cancel() {
+        cancelCoordinates()
+        root.retire()
+    }
+
+    @concurrent nonisolated static func prepareCoordinates(_ text: String) async -> NativeTextLineIndex? {
+        NativeTextLineIndex.prepareGitLF(text, isCancelled: { Task.isCancelled })
+    }
+}
 
 /// Immutable syntax configuration for a native NSTextView. No ST plugin events.
 struct SyntaxHighlightConfiguration {
     let theme: [String: NSColor]
     let language: SyntaxLanguage
-    let highlightsData: Data
-    let injectionsData: Data?
 }
 
 @MainActor
 final class HighlightQueryCache {
     static let shared = HighlightQueryCache()
 
-    enum Kind: Hashable { case highlights, injections }
+    nonisolated enum Kind: Hashable, Sendable { case highlights, injections }
 
-    private struct Key: Hashable {
+    private struct Key: Hashable, Sendable {
         let language: SyntaxLanguage
         let kind: Kind
     }
@@ -57,89 +88,106 @@ final class HighlightQueryCache {
         return false
     }
 
-    func query(
-        for language: SyntaxLanguage, kind: Kind = .highlights, data: Data
-    ) async -> SwiftTreeSitter.Query? {
-        let key = Key(language: language, kind: kind)
-        let task: Task<SwiftTreeSitter.Query?, Never>
-        switch entries[key] {
-        case .complete(let query): return query
-        case .pending(let pending): task = pending
-        case nil:
-            guard let grammarIndex = language.grammarIndex else { return nil }
-            task = Task.detached(priority: .userInitiated) {
-                SyntaxLanguage.compileQuery(grammarIndex: grammarIndex, data: data)
-            }
-            entries[key] = .pending(task)
+    /// Start only the fixed queries that this sourced document can use.
+    func prepare(_ language: SyntaxLanguage) {
+        _ = entry(for: language, kind: .highlights)
+        if language.injectionResource != nil {
+            _ = entry(for: language, kind: .injections)
         }
-        let query = await task.value
+    }
+
+    func query(for language: SyntaxLanguage, kind: Kind = .highlights) async -> SwiftTreeSitter.Query? {
+        guard !Task.isCancelled else { return nil }
+        switch entry(for: language, kind: kind) {
+        case .complete(let query): return query
+        case .pending(let task):
+            let query = await task.value
+            return Task.isCancelled ? nil : query
+        }
+    }
+
+    private func entry(for language: SyntaxLanguage, kind: Kind) -> Entry {
+        let key = Key(language: language, kind: kind)
+        if let current = entries[key] { return current }
+        guard let grammarIndex = language.grammarIndex else {
+            entries[key] = .complete(nil)
+            return .complete(nil)
+        }
+        // Completion belongs to the cache even if every caller has moved on.
+        // It is fixed immutable process data, never a document/tree lifetime.
+        let task = Task.detached(priority: .userInitiated) { [weak self] in
+            let query = Self.loadAndCompile(grammarIndex: grammarIndex, kind: kind)
+            await self?.finish(query, for: key)
+            return query
+        }
+        entries[key] = .pending(task)
+        return .pending(task)
+    }
+
+    private func finish(_ query: SwiftTreeSitter.Query?, for key: Key) {
         entries[key] = .complete(query)
-        return query
+    }
+
+    private nonisolated static func loadAndCompile(
+        grammarIndex: Int, kind: Kind
+    ) -> SwiftTreeSitter.Query? {
+        guard let language = SyntaxLanguage(grammarIndex: grammarIndex),
+              let data = bundledData(for: language, kind: kind) else { return nil }
+        return SyntaxLanguage.compileQuery(grammarIndex: grammarIndex, data: data)
     }
 }
 
 @MainActor
 final class SyntaxHighlightCoordinator {
-    private(set) var highlighter: Neon.Highlighter?
-    private let textInterface: SyntaxHighlightTextInterface
     let tsClient: TreeSitterClient
-    private let coordinates: TextCoordinateIndex
-    private var pendingInjectionQueries: Set<SyntaxLanguage> = []
-    private var injectedFragments: [SwiftTreeSitter.NamedRange: Task<[SwiftTreeSitter.NamedRange], Never>] = [:]
-    // Both text edits and newly available embedded queries change which tokens
-    // a pending request may validly deliver.
-    private var highlightRevision: UInt = 0
-    private var previousVisibleIndices = IndexSet()
+    private weak var textView: NativeCodeTextView?
+    private let theme: [String: NSColor]
+    private let mayInject: Bool
+    private let evaluate: SyntaxViewportQuery.Evaluation
 
-    init(
-        textView: NativeCodeTextView,
-        theme: [String: NSColor],
-        language: SyntaxLanguage,
-        highlightsData: Data,
-        injectionsData: Data?
-    ) {
-        let string = textView.textStorage?.string ?? ""
-        let coordinates = TextCoordinateIndex(string)
-        self.coordinates = coordinates
-        tsClient = try! TreeSitterClient(
-            language: Language(language: language.parser),
-            transformer: { coordinates.point(at: $0) },
-            synchronousLengthThreshold: 0
-        )
+    private var highlights: SwiftTreeSitter.Query?
+    private var injections: SwiftTreeSitter.Query?
+    private var pendingInjectionDefinition: Bool
+    private var queryPreparation: Task<Void, Never>?
 
-        let textInterface = SyntaxHighlightTextInterface(textView: textView) { neonToken in
-            // Metadata captures aren't colors — skip them so they don't repaint
-            // a real capture on the same range. Swift captures comments as
-            // `@comment @spell`; letting `spell` through (it resolves to the
-            // plain fallback, applied after `comment`) turned comments black.
-            guard !Self.ignoredCaptures.contains(neonToken.name) else {
-                return nil
+    private var viewport = IndexSet()
+    private(set) var valid = IndexSet()
+    private var failed = IndexSet()
+    private var awaitingDefinition = IndexSet()
+
+    private var childQueries: [Int: SwiftTreeSitter.Query] = [:]
+    private var unavailableChildren = Set<Int>()
+    private var childWork: [Int: (coverage: IndexSet, task: Task<Void, Never>)] = [:]
+
+    private struct Work {
+        let id: UUID
+        let revision: UInt
+        let coverage: IndexSet
+        let task: Task<Void, Never>
+    }
+    private var active: Work?
+
+    init(textView: NativeCodeTextView, theme: [String: NSColor],
+         language: SyntaxLanguage, root: TreeSitterClient? = nil, coordinates: NativeTextLineIndex? = nil,
+         evaluate: @escaping SyntaxViewportQuery.Evaluation = SyntaxViewportQuery.evaluate) {
+        self.textView = textView
+        self.theme = theme
+        self.evaluate = evaluate
+        mayInject = language.injectionResource != nil
+        pendingInjectionDefinition = mayInject
+        let source = textView.textStorage?.string ?? ""
+        textView.installSyntaxCoordinates(for: source, prepared: coordinates)
+        tsClient = root ?? SyntaxSourcePreparation(language: language, text: source).root
+        tsClient.invalidationHandler = { [weak self] indexSet in
+            guard let self else { return }
+            if self.mayInject {
+                self.valid.removeAll()
+            } else {
+                self.valid.subtract(indexSet)
             }
-            return Self.themeColor(for: neonToken.name, theme: theme)
+            self.schedule()
         }
-
-        // Start with no token provider (a no-op); it's installed below once the
-        // query is ready — off the main thread on first use, so opening a file
-        // never blocks on the ~190 ms Swift query compile.
-        self.textInterface = textInterface
-        highlighter = Neon.Highlighter(textInterface: textInterface)
-        tsClient.invalidationHandler = { [weak self, hasInjections = injectionsData != nil] indexSet in
-            self?.highlighter?.invalidate(hasInjections ? .all : .set(indexSet))
-        }
-
-        // Parse the whole document once up front.
-        let initialLength = string.utf16.count
-        tsClient.willChangeContent(in: .zero)
-        tsClient.didChangeContent(
-            in: .zero,
-            delta: initialLength,
-            limit: initialLength,
-            readHandler: Parser.readFunction(for: string),
-            completionHandler: {}
-        )
-
-        installTokenProvider(language: language, highlightsData: highlightsData,
-                             injectionsData: injectionsData, textContentManager: textView.nativeContentManager)
+        prepareQueries(language)
     }
 
     /// tree-sitter capture names that carry no color — spell-check hints,
@@ -183,252 +231,151 @@ final class SyntaxHighlightCoordinator {
         "attribute": "method",
     ]
 
-    private func installTokenProvider(
-        language: SyntaxLanguage, highlightsData: Data, injectionsData: Data?, textContentManager: NSTextContentManager
-    ) {
-        Task { @MainActor [weak self, weak textContentManager] in
-            if let injectionsData {
-                // Start both immutable query compilations before awaiting
-                // either one. Each task remains MainActor-isolated while the
-                // cache compiles on its own worker; no non-Sendable grammar
-                // crosses an additional concurrency boundary.
-                let root = Task { @MainActor in
-                    await HighlightQueryCache.shared.query(for: language, data: highlightsData)
-                }
-                let embedded = Task { @MainActor in
-                    await HighlightQueryCache.shared.query(
-                        for: language, kind: .injections, data: injectionsData
-                    )
-                }
-                let rootQuery = await root.value
-                let injectionsQuery = await embedded.value
-                guard let query = rootQuery, let self, let textContentManager else { return }
-                if let injectionsQuery {
-                    self.setInjectionTokenProvider(
-                        highlightsQuery: query, injectionsQuery: injectionsQuery,
-                        textContentManager: textContentManager
-                    )
-                } else {
-                    self.setTokenProvider(query: query, textContentManager: textContentManager)
-                }
-            } else {
-                guard let query = await HighlightQueryCache.shared.query(
-                    for: language, data: highlightsData
-                ), let self, let textContentManager else { return }
-                self.setTokenProvider(query: query, textContentManager: textContentManager)
-            }
-        }
-    }
-
-    private func setTokenProvider(query: SwiftTreeSitter.Query, textContentManager: NSTextContentManager) {
-        let provider = tsClient.tokenProvider(with: query) { [weak textContentManager] range, _ in
-            guard range.length > 0, let textContentManager else { return nil }
-            return textContentManager.attributedString(in: NSTextRange(range, provider: textContentManager))?.string
-        }
-        highlighter?.tokenProvider = { [weak self] range, completion in
-            guard let self else { return }
-            let revision = self.highlightRevision
-            provider(range) { [weak self] result in
-                guard self?.highlightRevision == revision else { return }
-                completion(result)
-            }
-        }
-        // Re-run highlighting now that the provider exists (the no-op provider
-        // produced nothing during the initial parse).
-        highlighter?.invalidate()
-    }
-
-    /// A token provider that highlights the root language *and* any embedded
-    /// languages. For each request it runs the root highlights query for the
-    /// base tokens, then the injections query to find embedded regions, and
-    /// sub-highlights each region with its own grammar. Injected tokens are
-    /// appended after the base ones so they win on the shared range: markdown
-    /// tags fenced content `@none` (dropped), and the embedded bash/js/… tokens
-    /// paint over it — e.g. a shell comment finally gets the comment color.
-    private func setInjectionTokenProvider(
-        highlightsQuery: SwiftTreeSitter.Query,
-        injectionsQuery: SwiftTreeSitter.Query,
-        textContentManager: NSTextContentManager
-    ) {
-        let textProvider: SwiftTreeSitter.Predicate.TextProvider = { [weak textContentManager] range, _ in
-            guard range.length > 0, let textContentManager else { return nil }
-            return textContentManager.attributedString(in: NSTextRange(range, provider: textContentManager))?.string
-        }
-
-        highlighter?.tokenProvider = { [weak self] range, completion in
-            guard let self else { return }
-            let revision = self.highlightRevision
-
-            self.tsClient.executeHighlightsQuery(highlightsQuery, in: range, textProvider: textProvider) { [weak self] baseResult in
-                guard let self, self.highlightRevision == revision else { return }
-                switch baseResult {
-                case .failure(let error):
-                    completion(.failure(error))
-                case .success(let baseRanges):
-                    self.tsClient.executeInjectionsQuery(injectionsQuery, in: range, textProvider: textProvider) { [weak self] injectionResult in
-                        guard let self, self.highlightRevision == revision else { return }
-                        Task { @MainActor [weak self] in
-                            guard self?.highlightRevision == revision else { return }
-                            var tokens = baseRanges.compactMap { capture -> Neon.Token? in
-                                let clipped = NSIntersectionRange(capture.range, range)
-                                return clipped.length > 0 ? Neon.Token(name: capture.name, range: clipped) : nil
-                            }
-                            if case .success(let injections) = injectionResult {
-                                for injection in injections {
-                                    let pending: Task<[SwiftTreeSitter.NamedRange], Never>?
-                                    do {
-                                        guard let owner = self, owner.highlightRevision == revision else { return }
-                                        pending = owner.injectedCaptureTask(
-                                            for: injection, revision: revision, textProvider: textProvider
-                                        )
-                                    }
-                                    guard let pending else { continue }
-                                    let captures = await pending.value
-                                    guard self?.highlightRevision == revision else { return }
-                                    for capture in captures {
-                                        let shifted = NSRange(location: capture.range.location + injection.range.location,
-                                                              length: capture.range.length)
-                                        let clipped = NSIntersectionRange(shifted, range)
-                                        if clipped.length > 0 {
-                                            tokens.append(Neon.Token(name: capture.name, range: clipped))
-                                        }
-                                    }
-                                }
-                            }
-                            guard self?.highlightRevision == revision else { return }
-                            completion(.success(TokenApplication(tokens: tokens)))
-                        }
-                    }
-                }
-            }
-        }
-        highlighter?.invalidate()
-    }
-
-    private func injectedCaptureTask(
-        for injection: SwiftTreeSitter.NamedRange,
-        revision: UInt,
-        textProvider: SwiftTreeSitter.Predicate.TextProvider
-    ) -> Task<[SwiftTreeSitter.NamedRange], Never>? {
-        let injectionRange = injection.range
-        guard highlightRevision == revision, injectionRange.length > 0,
-              let language = SyntaxHighlighting.language(forInjectionName: injection.name),
-              let query = injectedHighlightsQuery(for: language)
-        else { return nil }
-        if let task = injectedFragments[injection] { return task }
-        guard let grammarIndex = language.grammarIndex,
-              let fragment = textProvider(injectionRange, Point.zero..<Point.zero),
-              !fragment.isEmpty, highlightRevision == revision
-        else { return nil }
-        let task = Task.detached(priority: .userInitiated) { () -> [SwiftTreeSitter.NamedRange] in
-            guard !Task.isCancelled, let grammar = SyntaxLanguage.parser(grammarIndex: grammarIndex) else { return [] }
-            let parser = Parser()
-            do { try parser.setLanguage(grammar) } catch { return [] }
-            guard let tree = parser.parseWhileActive(readBlock: Parser.readFunction(for: fragment),
-                                                     isCancelled: { Task.isCancelled }),
-                  let root = tree.rootNode else { return [] }
-            let context = SwiftTreeSitter.Predicate.Context(string: fragment)
-            return query.execute(node: root, in: tree).resolve(with: context).highlights().filter {
-                $0.range.length > 0 && !Self.ignoredCaptures.contains($0.name)
-            }
-        }
-        injectedFragments[injection] = task
-        return task
-    }
-
-    private func injectedHighlightsQuery(for language: SyntaxLanguage) -> SwiftTreeSitter.Query? {
+    private func prepareQueries(_ language: SyntaxLanguage) {
         let cache = HighlightQueryCache.shared
-        if let query = cache.cached(language) {
-            return query
+        cache.prepare(language)
+        queryPreparation = Task { [weak self] in
+            guard let highlights = await cache.query(for: language), !Task.isCancelled else { return }
+            let needsInjectionResult = language.injectionResource != nil && !cache.isComplete(language, kind: .injections)
+            self?.highlights = highlights
+            self?.injections = cache.cached(language, kind: .injections)
+            self?.pendingInjectionDefinition = needsInjectionResult
+            self?.schedule()
+            guard needsInjectionResult else { return }
+            let injections = await cache.query(for: language, kind: .injections)
+            guard !Task.isCancelled, let self else { return }
+            self.injections = injections
+            self.pendingInjectionDefinition = false
+            self.awaitingDefinition.removeAll()
+            self.active?.task.cancel()
+            self.schedule()
         }
-        guard !cache.isComplete(language), pendingInjectionQueries.insert(language).inserted else { return nil }
-        let data = SyntaxHighlighting.highlightsData(for: language)
-        Task { @MainActor [weak self] in
-            let query = await cache.query(for: language, data: data)
-            guard let self else { return }
-            self.pendingInjectionQueries.remove(language)
-            if query != nil { self.injectedQueryBecameAvailable() }
-        }
-        return nil
     }
 
-    func injectedQueryBecameAvailable() {
-        highlightRevision &+= 1
-        highlighter?.invalidate()
+    func updateViewport(_ ranges: IndexSet) {
+        guard textView != nil, viewport != ranges else { return }
+        viewport = ranges
+        failed.removeAll()
+        if let active, active.coverage.intersection(ranges).isEmpty {
+            active.task.cancel()
+        }
+        schedule()
     }
 
-    func updateViewport() {
-        let visible = textInterface.visibleRanges
-        guard visible != previousVisibleIndices else { return }
-        previousVisibleIndices = visible
-        highlighter?.visibleContentDidChange()
+    private func schedule() {
+        guard active == nil, textView != nil, let highlights,
+              let revision = tsClient.currentRevision else { return }
+        var coverage = viewport.subtracting(valid).subtracting(failed).subtracting(awaitingDefinition)
+        for child in childWork.values { coverage.subtract(child.coverage) }
+        guard !coverage.isEmpty else { return }
+
+        let request = SyntaxViewportQuery.Requests(
+            ranges: coverage, highlights: highlights, injections: injections,
+            childQueries: childQueries, unavailableChildren: unavailableChildren
+        )
+        let id = UUID()
+        let root = tsClient
+        let evaluate = evaluate
+        let task = Task(priority: .userInitiated) { [weak self] in
+            let result = await SyntaxViewportQuery.run(request, root: root, revision: revision, evaluate: evaluate)
+            self?.finish(id, result: Task.isCancelled ? .cancelled : result)
+        }
+        active = Work(id: id, revision: revision, coverage: coverage, task: task)
+    }
+
+    private func finish(_ id: UUID, result: SyntaxViewportQuery.Result) {
+        guard let request = active, request.id == id else { return }
+        active = nil
+        guard let textView else { return }
+        defer { schedule() }
+        guard tsClient.currentRevision == request.revision else { return }
+        let coverage = request.coverage.intersection(viewport)
+        guard !coverage.isEmpty else { return }
+        switch result {
+        case .cancelled:
+            return
+        case .incomplete:
+            // Incomplete results are not empty success and not retried on
+            // this geometry until a real input or viewport change.
+            failed.formUnion(coverage)
+        case .complete(let tokens):
+            let foreground = SyntaxForegroundRun.resolve(tokens.runs, in: coverage) {
+                Self.themeColor(for: $0, theme: theme)
+            }
+            textView.updateSyntaxForeground(foreground, in: coverage)
+            var checked = coverage
+            for (language, deferred) in tokens.waitingForChildren {
+                let visible = deferred.intersection(coverage)
+                if !visible.isEmpty { prepareChild(language, coverage: visible) }
+                checked.subtract(visible)
+            }
+            if pendingInjectionDefinition {
+                awaitingDefinition.formUnion(checked)
+            } else {
+                valid.formUnion(checked)
+            }
+        }
+    }
+
+    private func prepareChild(_ index: Int, coverage: IndexSet) {
+        if childWork[index] != nil {
+            childWork[index]?.coverage.formUnion(coverage)
+            return
+        }
+        guard let language = SyntaxLanguage(grammarIndex: index) else { return }
+        let task = Task { [weak self] in
+            let query = await HighlightQueryCache.shared.query(for: language)
+            guard !Task.isCancelled, let self, let waiting = self.childWork.removeValue(forKey: index) else { return }
+            if let query { self.childQueries[index] = query }
+            else { self.unavailableChildren.insert(index) }
+            // A request prepared before this query became available cannot
+            // publish a newer viewport as final without this child.
+            if let active = self.active, !active.coverage.intersection(waiting.coverage).isEmpty {
+                active.task.cancel()
+            }
+            self.schedule()
+        }
+        childWork[index] = (coverage, task)
+    }
+
+    func invalidatePublishedForeground(in changed: IndexSet? = nil) {
+        if let changed {
+            valid.subtract(changed)
+        } else {
+            valid.removeAll()
+            failed.removeAll()
+            awaitingDefinition.removeAll()
+            active?.task.cancel()
+            schedule()
+        }
     }
 
     func deactivate() {
+        queryPreparation?.cancel()
+        queryPreparation = nil
+        active?.task.cancel()
+        active = nil
+        for entry in childWork.values { entry.task.cancel() }
+        childWork.removeAll()
+        viewport.removeAll()
+        valid.removeAll()
+        failed.removeAll()
+        awaitingDefinition.removeAll()
         tsClient.retire()
-        highlightRevision &+= 1
-        for task in injectedFragments.values { task.cancel() }
-        injectedFragments.removeAll()
-        // Neon may retain a queued main-queue token callback after the owner
-        // drops its Highlighter. Disconnect its adapter before TextKit retires.
-        textInterface.deactivate()
-        highlighter = nil
+        textView = nil
     }
 
-    func willChangeContent(in range: NSRange) {
-        highlightRevision &+= 1
-        for task in injectedFragments.values { task.cancel() }
-        injectedFragments.removeAll()
-        tsClient.willChangeContent(in: range)
+    func didChangeContent(_ string: String, edit: InputEdit?, in range: NSRange, delta: Int, contentLength: Int) {
+        active?.task.cancel()
+        failed.removeAll()
+        awaitingDefinition.removeAll()
+        for index in Array(childWork.keys) { childWork[index]?.coverage.removeAll() }
+        if let edit {
+            valid = RangeMutation(range: range, delta: delta).transform(set: valid)
+            tsClient.updateContent(string, edit: edit, length: contentLength)
+        } else {
+            valid.removeAll()
+            tsClient.replaceContent(string)
+        }
     }
-
-    func didChangeContent(_ string: String, in range: NSRange, replacementString: String) {
-        coordinates.replace(in: range, with: replacementString)
-        let delta = replacementString.utf16.count - range.length
-        highlighter?.didChangeContent(in: range, delta: delta)
-        tsClient.didChangeContent(
-            in: range,
-            delta: delta,
-            limit: string.utf16.count,
-            readHandler: Parser.readFunction(for: string),
-            completionHandler: {}
-        )
-    }
-}
-
-/// Bridges Neon's colors onto native TextKit 2 using temporary rendering attributes.
-private final class SyntaxHighlightTextInterface: TextSystemInterface {
-    typealias ColorProvider = (Neon.Token) -> NSColor?
-
-    /// Weak: the text view owns this interface transitively (view → plugins →
-    /// events → coordinator → highlighter → here), so a strong reference back
-    /// would keep every editor — and its whole document — alive forever.
-    private weak var textView: NativeCodeTextView?
-    private let colorProvider: ColorProvider
-
-    init(textView: NativeCodeTextView, colorProvider: @escaping ColorProvider) {
-        self.textView = textView
-        self.colorProvider = colorProvider
-    }
-
-    func deactivate() { textView = nil }
-
-    func clearStyle(in range: NSRange) {
-        textView?.setSyntaxForeground(nil, in: range)
-    }
-
-    func applyStyle(to token: Neon.Token) {
-        // TextKit cannot apply rendering attributes to zero-length tokens.
-        guard let color = colorProvider(token) else { return }
-        textView?.setSyntaxForeground(color, in: token.range)
-    }
-
-    var length: Int {
-        // NSTextStorage notifications can arrive before its TextKit 2 content
-        // manager has synchronized documentRange. Neon requires the *edited*
-        // length immediately, so use the authoritative backing storage.
-        textView?.textStorage?.length ?? 0
-    }
-
-    var visibleRanges: IndexSet { textView?.syntaxVisibleRanges() ?? [] }
 }

@@ -321,12 +321,13 @@ final class Project: nonisolated Identifiable {
     func openFile(_ path: String, editorState: EditorState? = nil,
                   inGroup groupID: UUID? = nil, activating: Bool = true) {
         openFile(path, backend: workspaceBackend, workspace: workspaceIdentity,
-                 editorState: editorState, inGroup: groupID, activating: activating)
+                 editorState: editorState, inGroup: groupID, activating: activating, directSourceOpen: true)
     }
 
     /// Finder opens a Mac document regardless of the project's terminal machine.
     func openLocalFile(_ path: String, inGroup groupID: UUID? = nil) {
-        openFile(path, backend: LocalWorkspaceBackend.shared, workspace: nil, inGroup: groupID)
+        openFile(path, backend: LocalWorkspaceBackend.shared, workspace: nil, inGroup: groupID,
+                 directSourceOpen: true)
     }
 
     func openMarkdownLink(_ action: MarkdownNavigation, from file: FileTab, origin: DockItem, in sourceGroup: UUID,
@@ -418,7 +419,7 @@ final class Project: nonisolated Identifiable {
     private func openFile(
         _ path: String, backend: WorkspaceBackend, workspace: String?,
         editorState: EditorState? = nil, inGroup groupID: UUID? = nil,
-        activating: Bool = true, openingReadDirectory: String? = nil
+        activating: Bool = true, openingReadDirectory: String? = nil, directSourceOpen: Bool = false
     ) -> PaneTab {
         if let tab = findFileTab(path: path, workspace: workspace) {
             if activating, selectedTabID == tab.id, let workspace {
@@ -430,6 +431,12 @@ final class Project: nonisolated Identifiable {
         let file = FileTab(
             path: path, backend: backend, workspaceIdentity: workspace, openingReadDirectory: openingReadDirectory
         )
+        // A direct Files/Finder open selects this new tab even when keyboard
+        // focus stays in the Files pane. Preview navigation and restoration do
+        // not go through this early source hook.
+        if directSourceOpen, let language = file.sourceLanguageForPresentation(previewOnly: false) {
+            HighlightQueryCache.shared.prepare(language)
+        }
         if let editorState {
             file.editorState = editorState
         }
