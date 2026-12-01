@@ -661,36 +661,26 @@ final class DiffTab: nonisolated Identifiable {
             self.fileEncoding = result.encoding
             self.savedSourceVersion = result.sourceVersion
             self.resolvedWorktreePath = result.resolvedPath
-            let filteredBaselineChanged: Bool
-            switch (self.editComparisonOld, result.editBaseline) {
-            case (nil, nil): filteredBaselineChanged = false
-            case (let previous?, let current?):
-                filteredBaselineChanged = !DiffEngine.haveSameUTF8(previous, current)
-            default: filteredBaselineChanged = true
-            }
-            let baselineChanged = !DiffEngine.haveSameUTF8(self.oldContent, result.old)
-                || !DiffEngine.haveSameUTF8(self.comparisonOld, result.baseline)
-                || filteredBaselineChanged
-            let changed = baselineChanged
-                || !DiffEngine.haveSameUTF8(self.comparisonNew, result.reviewNew)
+            let original = DiffSyntaxInput.accept(
+                path: oldPath, text: result.baseline, previous: self.originalSyntax)
+            let modified = DiffSyntaxInput.accept(
+                path: result.resolvedPath ?? path, text: result.reviewNew, previous: self.modifiedSyntax)
+            let rawBaseline = DiffSyntaxInput.accept(
+                path: oldPath, rawBaseline: result.editBaseline, previous: self.rawBaselineSyntax)
+            let baselineChanged = original.textChanged || rawBaseline.changed
+                || !DiffEngine.haveSameUTF8(self.oldContent, result.old)
+            let changed = baselineChanged || modified.textChanged
                 || !DiffEngine.haveSameUTF8(self.newContent, result.new)
                 || self.encodingOnlyChange != result.encodingOnlyChange
+            let syntaxChanged = self.originalSyntax?.id != original.input.id
+                || self.modifiedSyntax?.id != modified.input.id
             self.oldContent = result.old
-            let newPath = result.resolvedPath ?? path
-            let originalSyntax = DiffSyntaxInput.accept(
-                path: oldPath, text: result.baseline, previous: self.originalSyntax)
-            let modifiedSyntax = DiffSyntaxInput.accept(
-                path: newPath, text: result.reviewNew, previous: self.modifiedSyntax)
-            let syntaxChanged = self.originalSyntax?.id != originalSyntax.id
-                || self.modifiedSyntax?.id != modifiedSyntax.id
-            self.originalSyntax = originalSyntax
-            self.modifiedSyntax = modifiedSyntax
+            self.originalSyntax = original.input
+            self.modifiedSyntax = modified.input
             self.encodingOnlyChange = result.encodingOnlyChange
             self.hasChanges = !DiffEngine.haveSameUTF8(result.baseline, result.reviewNew)
                 || result.encodingOnlyChange != nil
-            self.rawBaselineSyntax = result.editBaseline.map {
-                DiffSyntaxInput.accept(path: oldPath, text: $0, previous: self.rawBaselineSyntax)
-            }
+            self.rawBaselineSyntax = rawBaseline.input
             self.newContent = result.new
             if changed {
                 if baselineChanged { self.revealedOldLines.removeAll() }
