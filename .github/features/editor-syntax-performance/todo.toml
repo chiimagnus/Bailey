@@ -76,7 +76,7 @@ note = "阅读围栏 9ab59f3c、Git Diff 591a5531，独立复核。签名 Releas
 [[tasks]]
 id = "P3-T3"
 title = "完成真实交互、跨语言及长会话验收"
-status = "pending"
+status = "blocked"
 plan = "plan-p3.md#p3-t3"
 commit = ""
-note = ""
+note = "20 仓 200 编辑器、固定 500 操作后同一宿主 52 活跃分钟通过；60 分钟需可控的更长 Mac 执行器。原签名 Release UI 92/97、3 失败、2 跳过；两个 Git 红经修复/测试前置校正后签名 Dev 2/2，剪贴板计数未归属。不改 P2-T3 或 P3-T1 暖近界 No-Go。"
