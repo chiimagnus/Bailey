@@ -333,7 +333,6 @@ struct MarkdownResourceImage: View {
     let url: URL
     let alt: String
     let resource: PreviewResource
-    let refresh: UInt
     var width: CGFloat? = nil
     var height: CGFloat? = nil
     var sourceRange: NSRange? = nil
@@ -351,8 +350,7 @@ struct MarkdownResourceImage: View {
         let target: Target = online ? .online(url)
             : .file(url, path: resource.path, directory: resource.directory,
                     backend: ObjectIdentifier(resource.backend as AnyObject))
-        let request = Request(target: target, refresh: online ? nil : (refreshed?.revision ?? refresh),
-                              retry: retryRevision)
+        let request = Request(target: target, refresh: refreshed?.revision, retry: retryRevision)
         let fallbackDark = appearanceDependent ? colorScheme == .dark : nil
         Group {
             if let loaded, loaded.request.target == target {

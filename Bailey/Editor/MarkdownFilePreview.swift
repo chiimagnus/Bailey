@@ -28,7 +28,7 @@ struct MarkdownFilePreview: View {
             if let parsed = file.markdownSnapshot, parsed.target == target {
                 MarkdownPreview(
                     document: parsed.document, revision: parsed.request,
-                    resource: file.previewResource(in: directory), assetRefresh: 0,
+                    resource: file.previewResource(in: directory),
                     detailsState: file.markdownDetailsState,
                     isCurrent: { file.currentMarkdownSnapshot === parsed },
                     collapsedHeadings: file.markdownCollapsedHeadings,

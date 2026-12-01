@@ -140,7 +140,10 @@ final class SwiftMarkdownNativeTests: XCTestCase {
                 let source = (["\u{FEFF}---", "title: table", "---", ""] + opening
                               + lines.map { prefix + $0 }).joined(separator: ending)
                 let document = try await MarkdownDocument.parse(source)
-                let content = try XCTUnwrap(document.blocks.first?.content)
+                let firstBodyLine = opening.isEmpty ? lines[0] : "intro"
+                let location = (source as NSString).range(of: firstBodyLine).location
+                let body = try XCTUnwrap(document.sourceIndex.block(atUTF16Offset: location))
+                let content = document.blocks[body].content
                 let table: MarkdownNativeBlock
                 switch content {
                 case .quote(let children): table = try XCTUnwrap(children.first)
@@ -172,7 +175,9 @@ final class SwiftMarkdownNativeTests: XCTestCase {
     func testLinkNodesRetainOriginalMarkdownAndHTMLTokens() async throws {
         let source = "\u{FEFF}---\r\ntitle: 中文 🧪\r\n---\r\n\r\n前 [same](one.md) <a href=\"two.md\">same</a> [same][ref]\r\n\r\n[ref]: three.md"
         let document = try await MarkdownDocument.parse(source)
-        guard case .paragraph(let inline) = document.blocks.first?.content else {
+        let location = (source as NSString).range(of: "前 [same]").location
+        let body = try XCTUnwrap(document.sourceIndex.block(atUTF16Offset: location))
+        guard case .paragraph(let inline) = document.blocks[body].content else {
             return XCTFail("Missing link paragraph")
         }
         let links = inline.compactMap { item -> (String, NSRange)? in
@@ -278,7 +283,9 @@ final class SwiftMarkdownNativeTests: XCTestCase {
     func testGFMAutolinksKeepExplicitLinksCodeAndOriginalEntityTokens() async throws {
         let source = "\u{FEFF}---\r\ntitle: 测试\r\n---\r\n\r\n前🧪 **www&#46;example.com** a&#64;b.c www.example.com [www.example.com](one.md) <a href=\"two.md\">www.example.com</a> `www.example.com` www.invalid._host.com x@y.123."
         let document = try await MarkdownDocument.parse(source)
-        guard case .paragraph(let nodes) = document.blocks.first?.content else {
+        let location = (source as NSString).range(of: "前🧪 **www").location
+        let body = try XCTUnwrap(document.sourceIndex.block(atUTF16Offset: location))
+        guard case .paragraph(let nodes) = document.blocks[body].content else {
             return XCTFail("Missing GFM paragraph")
         }
         let links = nativeLinks(nodes)
@@ -1100,13 +1107,15 @@ final class SwiftMarkdownNativeTests: XCTestCase {
                           "~~~mermaid", "not a valid diagram", "~~~"].joined(separator: newline)
             let document = try await MarkdownDocument.parse(source)
             let blocks = document.blocks
-            XCTAssertEqual(blocks.count, 6)
-            guard blocks.count == 6, case .paragraph(let before) = blocks[0].content,
-                  case .mathBlock(let a, let aRange?) = blocks[1].content,
-                  case .mathBlock(let b, let bRange?) = blocks[2].content,
-                  case .paragraph(let after) = blocks[3].content,
-                  case .mermaid(let yes, let yesLine, _) = blocks[4].content,
-                  case .mermaid(let no, let noLine, _) = blocks[5].content else {
+            XCTAssertEqual(blocks.count, 7)
+            guard blocks.count == 7, case .html(let metadata) = blocks[0].content,
+                  case .table = metadata.first,
+                  case .paragraph(let before) = blocks[1].content,
+                  case .mathBlock(let a, let aRange?) = blocks[2].content,
+                  case .mathBlock(let b, let bRange?) = blocks[3].content,
+                  case .paragraph(let after) = blocks[4].content,
+                  case .mermaid(let yes, let yesLine, _) = blocks[5].content,
+                  case .mermaid(let no, let noLine, _) = blocks[6].content else {
                 XCTFail("Expected separate prose, display math, prose and diagrams: \(blocks.map(\.content))")
                 continue
             }
@@ -1118,7 +1127,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             let pixels = try XCTUnwrap(image.cgImage, "The scientific formula must produce a native Canvas")
             XCTAssertGreaterThan(pixels.height, 22)
             XCTAssertEqual(b, "a_{i}\n+b_j")
-            for (index, span, lines) in [(1, aRange, ["$$", tex, "$$"]), (2, bRange, ["$$", "a_{i}", "+b_j", "$$"])] {
+            for (index, span, lines) in [(2, aRange, ["$$", tex, "$$"]), (3, bRange, ["$$", "a_{i}", "+b_j", "$$"])] {
                 XCTAssertEqual(span, (source as NSString).range(of: lines.joined(separator: newline)))
                 XCTAssertEqual(blocks[index].sourceRange, span)
                 XCTAssertEqual(document.sourceIndex.block(containing: span), index)
@@ -1559,6 +1568,20 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         let deepText = MarkdownSelectionText.copy(try XCTUnwrap(MarkdownSelectionText.fullSelection(in: deep)), from: deep)
         XCTAssertTrue(deepText.contains("visible value"))
         XCTAssertTrue(deepText.contains("Body"))
+
+        let entries = Array(repeating: "item", count: 120).joined(separator: ", ")
+        let aliases = (0..<80).map { "copy\($0): *list" }.joined(separator: "\n")
+        let expandedSource = "---\nshared: &list [\(entries)]\n\(aliases)\n---\n# Body"
+        XCTAssertLessThan(expandedSource.utf8.count, 2_000)
+        let expanded = try await MarkdownDocument.parse(expandedSource)
+        XCTAssertEqual(expanded.warning, "Front matter is too complex to preview.")
+        let expandedText = MarkdownSelectionText.copy(
+            try XCTUnwrap(MarkdownSelectionText.fullSelection(in: expanded)), from: expanded
+        )
+        for original in ["shared:", "copy79:", "Body"] {
+            XCTAssertTrue(expandedText.contains(original), original)
+        }
+
         let emptyValue = try await MarkdownDocument.parse("---\n? empty\nnext: value\n---\n# Body")
         guard case .html(let emptyNodes) = emptyValue.blocks.first?.content else {
             return XCTFail("Implicit empty values must not be mistaken for YAML aliases")
@@ -1571,12 +1594,24 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         let duplicateText = MarkdownSelectionText.copy(try XCTUnwrap(MarkdownSelectionText.fullSelection(in: duplicate)), from: duplicate)
         XCTAssertTrue(duplicateText.contains("one"))
         XCTAssertTrue(duplicateText.contains("two"))
-        for value in ["[one, two]", "[]", "{}"] {
-            let aliased = try await MarkdownDocument.parse("---\ndefault: &value \(value)\ncopy: *value\n---\n# Body")
+        for value in ["one", "[one, two]", "{nested: value}", "[]", "{}"] {
+            let yaml = "default: &value \(value)\ncopy: *value\n"
+            let source = "---\n" + yaml + "---\n# Body"
+            let aliased = try await MarkdownDocument.parse(source)
+            guard case .rawHTML(let visible, let range) = aliased.blocks.first?.content else {
+                return XCTFail("An alias cannot use its definition's source coordinates")
+            }
+            XCTAssertEqual(visible, yaml)
+            XCTAssertEqual(range, (source as NSString).range(of: yaml))
             let copied = MarkdownSelectionText.copy(try XCTUnwrap(MarkdownSelectionText.fullSelection(in: aliased)), from: aliased)
             XCTAssertTrue(copied.contains("*value"), "Alias source stays visible instead of claiming the anchor's coordinates")
             XCTAssertTrue(copied.contains("Body"))
         }
+        let literal = try await MarkdownDocument.parse("---\ntext: '*literal'\n---\n# Body")
+        guard case .html(let literalNodes) = literal.blocks.first?.content else {
+            return XCTFail("An asterisk in quoted text is not an alias")
+        }
+        XCTAssertEqual(MarkdownSelectionText.plainHTMLText(literalNodes), "text\t*literal")
         let flowSource = "---\nflow: {emoji: 🧪, later: \"quoted\\nvalue\"}\n---\n# Body"
         let flow = try await MarkdownDocument.parse(flowSource)
         let matches = await MarkdownSelectionText.find("quoted\nvalue", in: flow)
@@ -1884,7 +1919,9 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         let inline = svg.replacingOccurrences(of: "\n", with: "")
         let source = "---\ntitle: Test\n---\n\nBefore $x^2$ " + inline + " after[^note].\n\n[^note]: 中文"
         let document = try await MarkdownDocument.parse(source)
-        guard case .paragraph(let inlines)? = document.blocks.first?.content else {
+        let location = (source as NSString).range(of: "Before $x^2$").location
+        let body = try XCTUnwrap(document.sourceIndex.block(atUTF16Offset: location))
+        guard case .paragraph(let inlines) = document.blocks[body].content else {
             return XCTFail("Expected original paragraph")
         }
         let nodes = inlines.flatMap { value -> [MarkdownHTML] in
@@ -2002,8 +2039,10 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         let source = "\u{FEFF}---\r\nname: try\r\n---\r\n## Destination 👩‍🚀\r\n\r\n**Strong** paragraph."
         let document = try await MarkdownDocument.parse(source)
         let original = source as NSString
-        let heading = try XCTUnwrap(document.blocks.first)
-        XCTAssertEqual(heading.sourceRange, original.range(of: "## Destination 👩‍🚀"))
+        let headingRange = original.range(of: "## Destination 👩‍🚀")
+        let headingIndex = try XCTUnwrap(document.sourceIndex.block(containing: headingRange))
+        let heading = document.blocks[headingIndex]
+        XCTAssertEqual(heading.sourceRange, headingRange)
         guard case .heading(_, let title, _) = heading.content, case .text(_, let headingText) = title.first
         else { return XCTFail("Expected original heading text") }
         XCTAssertEqual(headingText, original.range(of: "Destination 👩‍🚀"),
@@ -2211,7 +2250,9 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         let paragraph = "首段 $x_y$ **e\u{301}中文** 脚注[^note] 最后 👩‍🚀。"
         let source = "\u{FEFF}---\r\nname: text\r\n---\r\n\(paragraph)\r\n\r\n[^note]: 注释"
         let document = try await MarkdownDocument.parse(source)
-        guard case .paragraph(let inline) = document.blocks.first?.content else {
+        let location = (source as NSString).range(of: "首段 ").location
+        let body = try XCTUnwrap(document.sourceIndex.block(atUTF16Offset: location))
+        guard case .paragraph(let inline) = document.blocks[body].content else {
             return XCTFail("Expected the original prose block")
         }
         let original = source as NSString
@@ -3307,8 +3348,9 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         ].joined(separator: "\r\n")
         let document = try await MarkdownDocument.parse(source)
         let original = source as NSString
-        let body = try XCTUnwrap(document.blocks.first { $0.anchor == nil })
-        guard case let .paragraph(bodyNodes) = body.content else {
+        let bodyOffset = original.range(of: "[Body][inside]").location
+        let bodyIndex = try XCTUnwrap(document.sourceIndex.block(atUTF16Offset: bodyOffset))
+        guard case let .paragraph(bodyNodes) = document.blocks[bodyIndex].content else {
             return XCTFail("Expected body paragraph")
         }
         let definition = try XCTUnwrap(document.blocks.first { $0.anchor == "fn-note" })

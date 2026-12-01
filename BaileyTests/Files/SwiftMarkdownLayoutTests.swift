@@ -700,7 +700,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         let firstPicture = try await resource.picture(XCTUnwrap(URL(string: "first.png")))
         XCTAssertEqual(firstPicture.poster.width, 320)
         func view(synced: Int?) -> MarkdownPreview {
-            MarkdownPreview(document: document, revision: "image-same", resource: resource, assetRefresh: 0,
+            MarkdownPreview(document: document, revision: "image-same", resource: resource,
                             restoredSourceOffset: first,
                             synchronizedSourceOffset: synced)
         }
@@ -754,7 +754,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
                                         directory: "/tmp/Bailey-Markdown-Layout",
                                         backend: LocalWorkspaceBackend.shared)
         func view(synced: Int?) -> MarkdownPreview {
-            MarkdownPreview(document: document, revision: "same", resource: resource, assetRefresh: 0,
+            MarkdownPreview(document: document, revision: "same", resource: resource,
                             restoredSourceOffset: first,
                             synchronizedSourceOffset: synced)
         }
@@ -804,7 +804,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
                                         directory: "/tmp/Bailey-Markdown-Layout",
                                         backend: LocalWorkspaceBackend.shared)
         func view(sourceOffset: Int?) -> MarkdownPreview {
-            MarkdownPreview(document: parsed, revision: "same", resource: resource, assetRefresh: 0,
+            MarkdownPreview(document: parsed, revision: "same", resource: resource,
                             restoredSourceOffset: first,
                             synchronizedSourceOffset: sourceOffset,
                             onLocateSource: { _ in })
@@ -918,8 +918,11 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
                         XCTAssertEqual(position, NSMaxRange(range), context)
                         start = NSMaxRange(range)
                     }
-                    let hidden = await MarkdownSelectionText.find("hiddenneedle", in: document)
-                    XCTAssertEqual(hidden?.count, 0, context)
+                    let metadata = await MarkdownSelectionText.find("hiddenneedle", in: document)
+                    let field = raw.range(of: "hiddenneedle", options: .literal)
+                    XCTAssertEqual(metadata?.count, 1, "Only the metadata value is visible: \(context)")
+                    XCTAssertEqual(metadata?.location(at: 0)?.sourceOffset, field.location, context)
+                    XCTAssertEqual(metadata?.sourceRanges(at: 0), [field], context)
                     let entity = await MarkdownSelectionText.find("&", in: document)
                     XCTAssertEqual(entity?.sourceRanges(at: 0), [raw.range(of: "&amp;")], context)
                 }
@@ -1347,8 +1350,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
             document: document, revision: "resize-link",
             resource: PreviewResource(path: "/tmp/Bailey-Markdown-Layout/Resize.md",
                                        directory: "/tmp/Bailey-Markdown-Layout",
-                                       backend: LocalWorkspaceBackend.shared),
-            assetRefresh: 0
+                                       backend: LocalWorkspaceBackend.shared)
         )
         let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 280, height: 500),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -1407,8 +1409,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
             document: document, revision: "scroll-link",
             resource: PreviewResource(path: "/tmp/Bailey-Markdown-Layout/Long.md",
                                        directory: "/tmp/Bailey-Markdown-Layout",
-                                       backend: LocalWorkspaceBackend.shared),
-            assetRefresh: 0
+                                       backend: LocalWorkspaceBackend.shared)
         )
         let window = NSWindow(
             contentRect: NSRect(x: -2000, y: -2000, width: 440, height: 220),
@@ -1495,7 +1496,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
             window.isReleasedWhenClosed = false
             let host = NSHostingView(rootView: MarkdownPreview(
                 document: document, revision: "\(count)",
-                resource: resource, assetRefresh: 0
+                resource: resource
             ))
             host.sizingOptions = []
             window.contentView = host
@@ -1554,7 +1555,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         let resource = PreviewResource(path: "/tmp/Bailey-Markdown-Layout/Structures.md",
                                        directory: "/tmp/Bailey-Markdown-Layout",
                                        backend: LocalWorkspaceBackend.shared)
-        let preview = MarkdownPreview(document: document, revision: "structures", resource: resource, assetRefresh: 0)
+        let preview = MarkdownPreview(document: document, revision: "structures", resource: resource)
         let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 720, height: 350),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -1645,7 +1646,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
                                        directory: "/tmp/Bailey-Markdown-Layout",
                                        backend: LocalWorkspaceBackend.shared)
         func view(_ document: MarkdownDocument, revision: String) -> AnyView {
-            AnyView(MarkdownPreview(document: document, revision: revision, resource: resource, assetRefresh: 0))
+            AnyView(MarkdownPreview(document: document, revision: revision, resource: resource))
         }
         let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 720, height: 350),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -1682,8 +1683,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
             document: document, revision: "link-rect",
             resource: PreviewResource(path: "/tmp/Bailey-Markdown-Layout/Pointer.md",
                                        directory: "/tmp/Bailey-Markdown-Layout",
-                                       backend: LocalWorkspaceBackend.shared),
-            assetRefresh: 0
+                                       backend: LocalWorkspaceBackend.shared)
         )
         let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 720, height: 350),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -1821,7 +1821,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
                 }
                 let range = (source as NSString).range(of: text)
                 XCTAssertEqual(MarkdownSelectionText.copy(range, from: document), text)
-                let view = MarkdownHTMLContent(nodes: nodes, resource: resource, assetRefresh: 0)
+                let view = MarkdownHTMLContent(nodes: nodes, resource: resource)
                     .font(.system(size: 24, design: .monospaced))
                     .foregroundStyle(dark ? Color.white : Color.black)
                     .fixedSize()
@@ -1912,7 +1912,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
             )
             window.isReleasedWhenClosed = false
             let view = MarkdownPreview(document: document, revision: "README",
-                                       resource: resource, assetRefresh: 0)
+                                       resource: resource)
                 .environment(\.colorScheme, dark ? .dark : .light)
             let host = NSHostingView(rootView: view)
             host.sizingOptions = []
@@ -1998,7 +1998,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
                 window.isReleasedWhenClosed = false
                 let host = NSHostingView(rootView: MarkdownPreview(
                     document: document, revision: relativePath,
-                    resource: resource, assetRefresh: 0
+                    resource: resource
                 ).environment(\.colorScheme, dark ? .dark : .light))
                 host.sizingOptions = []
                 window.contentView = host
@@ -2356,7 +2356,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
                 let window = try visibleRenderingWindow(width: 360, height: 620)
                 window.isReleasedWhenClosed = false
                 let host = NSHostingView(rootView: MarkdownPreview(document: document, revision: source,
-                                                                   resource: resource, assetRefresh: 0))
+                                                                   resource: resource))
                 host.sizingOptions = []
                 window.contentView = host
                 window.orderFront(nil)
@@ -2413,7 +2413,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
             window.isReleasedWhenClosed = false
             let host = NSHostingView(rootView: MarkdownPreview(
                 document: document, revision: source,
-                resource: resource, assetRefresh: 0
+                resource: resource
             ))
             host.sizingOptions = []
             window.contentView = host
@@ -2489,7 +2489,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
             XCTAssertEqual(document.headingOutline.last?.title, "End marker")
             XCTAssertEqual(document.headingOutline.count, (count - 1) / sectionHeight + 1)
             let preview = MarkdownPreview(document: document, revision: "0",
-                                          resource: resource, assetRefresh: 0)
+                                          resource: resource)
                 .environment(\.colorScheme, .dark)
             let window = NSWindow(
                 contentRect: NSRect(x: -2000, y: -2000, width: 340, height: 600),
@@ -2525,7 +2525,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
             let scrollStart = clock.now
             let endHeading = try XCTUnwrap(document.headingOutline.last)
             host.rootView = MarkdownPreview(document: document, revision: "0",
-                                            resource: resource, assetRefresh: 0,
+                                            resource: resource,
                                             synchronizedSourceOffset: endHeading.identity.offset)
                 .environment(\.colorScheme, .dark)
             host.layoutSubtreeIfNeeded()
