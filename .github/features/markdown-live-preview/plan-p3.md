@@ -444,7 +444,7 @@ MarkdownFilePreview、MarkdownPreview、MarkdownSelectionText、MarkdownReaderCo
   裸 www/http(s)/邮件、尾部标点与括号、代码及转义。对 HTML ordered start 的现有 ±1,000,000
   边界和整数溢出也验证真实编号，不因标签格式重构产生算术崩溃。
 - Front Matter：保留既有 YAML 专项；本次验证 BOM、换行、合法／错误／超限 metadata 与 Markdown 源重写组合，
-  核对元数据菜单、首末正文及后续标题／脚注／公式／链接的原始坐标，无磁盘改写。
+  核对顶部元数据键值表、首末正文及后续标题／脚注／公式／链接的原始坐标，无磁盘改写。
 - 脚注：首次／重复／相邻引用、重名、Unicode／大小写、空／无定义／未引用定义、列表／引用嵌套、
   空行后续段、4 空格／tab／代码缩进、表格／HTML／公式及真实链接在定义内。
   定义放在首／中／末，读者末尾重排、重复引用往返、跨折叠章节及 details；

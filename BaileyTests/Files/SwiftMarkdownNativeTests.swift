@@ -1420,26 +1420,105 @@ final class SwiftMarkdownNativeTests: XCTestCase {
     func testFrontMatterWithBOMAndInvalidHeaderIsNondestructive() async throws {
         let source = "\u{FEFF}---\r\nname: Example\r\ndescription: |\r\n  First line\r\n  Second line\r\n---\r\n# Body\r\n"
         let document = try await MarkdownDocument.parse(source)
-        let metadata = await MarkdownDocument.metadata(source)
-        XCTAssertEqual(metadata.properties.first(where: { $0.name == "name" })?.value, "Example")
-        XCTAssertTrue(metadata.properties.contains { $0.name == "description" && $0.value.contains("First line") })
-        XCTAssertNil(metadata.warning)
         XCTAssertNil(document.warning)
-        guard case .heading = document.blocks.first?.content else {
-            return XCTFail("Front matter must not display as horizontal rule")
+        guard case .html(let nodes) = document.blocks.first?.content,
+              case .table(_, let rows) = nodes.first else {
+            return XCTFail("Front matter must display above the body as a key/value table")
         }
-        XCTAssertEqual(document.blocks.first?.line, 7)
+        XCTAssertEqual(MarkdownSelectionText.plainHTMLText(rows[0].cells[0].nodes), "name")
+        XCTAssertEqual(MarkdownSelectionText.plainHTMLText(rows[0].cells[1].nodes), "Example")
+        XCTAssertTrue(MarkdownSelectionText.plainHTMLText(rows[1].cells[1].nodes).contains("First line"))
+        guard case .heading = document.blocks.dropFirst().first?.content else {
+            return XCTFail("Original body must follow the table")
+        }
+        XCTAssertEqual(document.blocks[1].line, 7)
 
         let unclosed = try await MarkdownDocument.parse("---\nname: broken\nNo ending marker")
         XCTAssertNotNil(unclosed.warning)
         XCTAssertTrue(unclosed.blocks.count > 0)
 
-        let nonLeading = await MarkdownDocument.metadata("# Heading\n\n---\nname: value\n---")
-        XCTAssertTrue(nonLeading.properties.isEmpty)
+        let nonLeading = try await MarkdownDocument.parse("# Heading\n\n---\nname: value\n---")
+        guard case .heading = nonLeading.blocks.first?.content else {
+            return XCTFail("A non-leading thematic break must not become front matter")
+        }
 
         let oversized = "---\nname: " + String(repeating: "b", count: 65536) + "\n---\n# Body"
         let oversizedDocument = try await MarkdownDocument.parse(oversized)
         XCTAssertNotNil(oversizedDocument.warning)
+    }
+
+    func testFrontMatterPreservesNestedValuesAndOriginalUnicodeCoordinates() async throws {
+        for ending in ["\n", "\r\n", "\r"] {
+            let source = ["\u{FEFF}---", "title: '中文 🧪'", "enabled: false", "count: 0", "none: null",
+                          "emptyList: []", "emptyMap: {}", "nested:", "  values:", "    - first",
+                          "    - \"second\\nline\"", "firstValue: one", "secondValue: two", "---", "# Body"].joined(separator: ending)
+            let document = try await MarkdownDocument.parse(source)
+            XCTAssertNil(document.warning)
+            guard case .html(let nodes) = document.blocks.first?.content,
+                  case .table(_, let rows) = nodes.first else { return XCTFail("Missing metadata table") }
+            XCTAssertEqual(rows.count, 9)
+            let text = MarkdownSelectionText.plainHTMLText(nodes)
+            for value in ["中文 🧪", "false", "0", "null", "[]", "{}", "first", "second\nline", "one", "two"] {
+                XCTAssertTrue(text.contains(value), value)
+            }
+            guard case .table(_, let nestedRows) = rows[6].cells[1].nodes.first,
+                  case .list(_, _, let items) = nestedRows[0].cells[1].nodes.first else {
+                return XCTFail("Nested maps and sequences must remain native structures")
+            }
+            XCTAssertEqual(items.count, 2)
+            let all = try XCTUnwrap(MarkdownSelectionText.fullSelection(in: document))
+            let copied = MarkdownSelectionText.copy(all, from: document)
+            XCTAssertTrue(copied.hasPrefix("title\t中文 🧪\nenabled\tfalse\ncount\t0\nnone\tnull\n"), copied)
+            XCTAssertTrue(copied.contains("nested\tvalues\t- first\n- second\nline\nfirstValue\tone\nsecondValue\ttwo"), copied)
+            XCTAssertTrue(copied.contains("Body"))
+            XCTAssertFalse(copied.contains("---"))
+            let matches = await MarkdownSelectionText.find("second\nline", in: document)
+            let results = try XCTUnwrap(matches)
+            XCTAssertEqual(results.count, 1)
+            let expected = (source as NSString).range(of: "\"second\\nline\"")
+            XCTAssertEqual(results.location(at: 0)?.sourceOffset, expected.location)
+            XCTAssertEqual(document.sourceIndex.block(atUTF16Offset: expected.location), 0)
+            let body = try XCTUnwrap(document.blocks.first { $0.anchor == "body" })
+            XCTAssertEqual(body.sourceRange, (source as NSString).range(of: "# Body"))
+        }
+        for header in ["", "{}"] {
+            let document = try await MarkdownDocument.parse("---\n\(header)\n---\n# Body")
+            guard case .heading = document.blocks.first?.content else { return XCTFail("Empty metadata needs no table") }
+        }
+        let ambiguous = try await MarkdownDocument.parse("---\n# A real Markdown heading\n---\n# Body")
+        XCTAssertNil(ambiguous.warning)
+        XCTAssertTrue(ambiguous.headingOutline.contains { $0.title == "A real Markdown heading" })
+        let deepSource = "---\nkey: " + String(repeating: "[", count: 40) + "visible value"
+            + String(repeating: "]", count: 40) + "\n---\n# Body"
+        let deep = try await MarkdownDocument.parse(deepSource)
+        XCTAssertEqual(deep.warning, "Front matter is too complex to preview.")
+        let deepText = MarkdownSelectionText.copy(try XCTUnwrap(MarkdownSelectionText.fullSelection(in: deep)), from: deep)
+        XCTAssertTrue(deepText.contains("visible value"))
+        XCTAssertTrue(deepText.contains("Body"))
+        let emptyValue = try await MarkdownDocument.parse("---\n? empty\nnext: value\n---\n# Body")
+        guard case .html(let emptyNodes) = emptyValue.blocks.first?.content else {
+            return XCTFail("Implicit empty values must not be mistaken for YAML aliases")
+        }
+        let emptyText = MarkdownSelectionText.copy(try XCTUnwrap(MarkdownSelectionText.fullSelection(in: emptyValue)), from: emptyValue)
+        XCTAssertEqual(MarkdownSelectionText.plainHTMLText(emptyNodes), "empty\t\nnext\tvalue")
+        XCTAssertTrue(emptyText.hasPrefix("empty\t\nnext\tvalue"), emptyText)
+        let duplicate = try await MarkdownDocument.parse("---\nkey: one\nkey: two\n---\n# Body")
+        XCTAssertNotNil(duplicate.warning)
+        let duplicateText = MarkdownSelectionText.copy(try XCTUnwrap(MarkdownSelectionText.fullSelection(in: duplicate)), from: duplicate)
+        XCTAssertTrue(duplicateText.contains("one"))
+        XCTAssertTrue(duplicateText.contains("two"))
+        for value in ["[one, two]", "[]", "{}"] {
+            let aliased = try await MarkdownDocument.parse("---\ndefault: &value \(value)\ncopy: *value\n---\n# Body")
+            let copied = MarkdownSelectionText.copy(try XCTUnwrap(MarkdownSelectionText.fullSelection(in: aliased)), from: aliased)
+            XCTAssertTrue(copied.contains("*value"), "Alias source stays visible instead of claiming the anchor's coordinates")
+            XCTAssertTrue(copied.contains("Body"))
+        }
+        let flowSource = "---\nflow: {emoji: 🧪, later: \"quoted\\nvalue\"}\n---\n# Body"
+        let flow = try await MarkdownDocument.parse(flowSource)
+        let matches = await MarkdownSelectionText.find("quoted\nvalue", in: flow)
+        XCTAssertEqual(matches?.count, 1)
+        XCTAssertEqual(matches?.location(at: 0)?.sourceOffset,
+                       (flowSource as NSString).range(of: "\"quoted\\nvalue\"").location)
     }
 
     func testMarkdownFormatsAndHTMLNeverExecute() async throws {
@@ -1932,7 +2011,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
                            "The \(label) range must index the untouched UTF-16 file, not the rewritten AST")
             XCTAssertEqual(nsSource.substring(with: mapped), original)
         }
-        XCTAssertEqual(document.blocks.first?.line, 4)
+        XCTAssertEqual(document.blocks.first(where: { $0.anchor != nil })?.line, 4)
         XCTAssertTrue(document.blocks.contains {
             if case .mathBlock = $0.content { return true }
             if case .paragraph(let inline) = $0.content {
@@ -2039,7 +2118,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             + "[^note]: reminder"
         let original = source as NSString
         let document = try await MarkdownDocument.parse(source)
-        guard case .paragraph(let inline) = document.blocks.first?.content else {
+        guard case .paragraph(let inline) = document.blocks.dropFirst().first?.content else {
             return XCTFail("Expected paragraph after front matter")
         }
         let direct = try XCTUnwrap(inline.first {

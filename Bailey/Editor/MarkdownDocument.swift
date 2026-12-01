@@ -6,11 +6,6 @@ import Yams
 
 /// An immutable, Sendable projection of swift-markdown's AST for the native SwiftUI reader.
 nonisolated struct MarkdownDocument: Sendable {
-    struct Property: Sendable, Equatable {
-        let name: String
-        let value: String
-    }
-
     struct Block: Sendable {
         var anchor: String?
         let line: Int
@@ -323,11 +318,6 @@ nonisolated struct MarkdownDocument: Sendable {
         ["md", "markdown", "mdx"].contains((path as NSString).pathExtension.lowercased())
     }
 
-    @concurrent static func metadata(_ source: String) async -> (properties: [Property], warning: String?) {
-        let header = splitHeader(source)
-        return (header.properties, header.warning)
-    }
-
     @concurrent static func parse(_ source: String) async throws -> Self {
         try Task.checkCancellation()
         let header = splitHeader(source)
@@ -609,7 +599,8 @@ nonisolated struct MarkdownDocument: Sendable {
         }
         let document = fences?.parsed ?? initial
         let footnotes = try MarkdownFootnotes.resolve(source: inputSource, document: document, project: projectBlocks)
-        var blocks = footnotes.body
+        var blocks = header.block.map { [$0] } ?? []
+        blocks.append(contentsOf: footnotes.body)
         try Task.checkCancellation()
         let notes = footnotes.notes
         var footnoteNames: [Int: MarkdownFootnoteName] = [:]
@@ -881,11 +872,11 @@ nonisolated struct MarkdownDocument: Sendable {
     }
 
     private static func splitHeader(_ source: String)
-        -> (body: Substring, properties: [Property], warning: String?) {
+        -> (body: Substring, block: Block?, warning: String?) {
         let content = source.first == "\u{FEFF}" ? source.dropFirst() : source[...]
         guard let firstLineEnd = content.firstIndex(where: \.isMarkdownLineEnding),
               content[..<firstLineEnd] == "---"
-        else { return (content, [], nil) }
+        else { return (content, nil, nil) }
         let yamlStart = content.index(after: firstLineEnd)
         var cursor = yamlStart
         while cursor < content.endIndex {
@@ -897,44 +888,131 @@ nonisolated struct MarkdownDocument: Sendable {
                 let body = content[bodyStart...]
                 let yaml = content[yamlStart..<cursor]
                 guard yaml.utf8.count <= 64 << 10 else {
-                    return (content, [], "Front matter is too large to preview.")
+                    return (content, nil, "Front matter is too large to preview.")
                 }
                 do {
-                    guard let node = try Yams.compose(yaml: String(yaml)) else { return (body, [], nil) }
+                    guard let node = try Yams.compose(yaml: String(yaml)) else {
+                        return (yaml.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? body : content, nil, nil)
+                    }
                     guard let mapping = node.mapping else {
-                        return (content, [], "Front matter must be a YAML mapping.")
+                        return (content, nil, "Front matter must be a YAML mapping.")
                     }
                     var budget = 64 << 10
-                    let properties = try mapping.map { pair in
-                        try limitMetadata(pair.key, budget: &budget)
-                        try limitMetadata(pair.value, budget: &budget)
-                        return Property(name: pair.key.scalar?.string ?? "Key",
-                                        value: try pair.value.scalar?.string ?? Yams.serialize(node: pair.value))
-                    }
-                    return (body, properties, nil)
+                    try limitMetadata(node, budget: &budget)
+                    guard !mapping.isEmpty else { return (body, nil, nil) }
+                    return (body, frontMatterBlock(node, yaml: yaml, source: source), nil)
+                } catch WorkspaceError.tooLarge {
+                    return (content, nil, "Front matter is too complex to preview.")
                 } catch {
-                    return (content, [], "Invalid YAML front matter.")
+                    return (content, nil, "Invalid YAML front matter.")
                 }
             }
             guard let newline else { break }
             cursor = content.index(after: newline)
         }
-        return (content, [], "Unclosed YAML front matter.")
+        return (content, nil, "Unclosed YAML front matter.")
     }
 
-    private static func limitMetadata(_ node: Yams.Node, budget: inout Int) throws {
+    private static func frontMatterBlock(_ root: Yams.Node, yaml: Substring, source: String) -> Block {
+        let start = source[..<yaml.startIndex].utf16.count
+        let end = start + yaml.utf16.count
+        var offsets = [[start]]
+        var offset = start
+        for character in yaml {
+            if character.isNewline {
+                offset += character.utf16.count
+                offsets.append([offset])
+            } else {
+                for scalar in character.unicodeScalars {
+                    offset += scalar.utf16.count
+                    offsets[offsets.count - 1].append(offset)
+                }
+            }
+        }
+        func position(_ node: Yams.Node) -> Int? {
+            guard let mark = node.mark, offsets.indices.contains(mark.line - 1),
+                  offsets[mark.line - 1].indices.contains(mark.column - 1) else { return nil }
+            return offsets[mark.line - 1][mark.column - 1]
+        }
+        var positions: Set<Int> = [end]
+        var terminalPositions = Set<Int>()
+        var hasAlias = false
+        func collect(_ node: Yams.Node) {
+            if let offset = position(node) {
+                positions.insert(offset)
+                let terminal: Bool
+                switch node {
+                case .scalar(let value): terminal = !value.string.isEmpty
+                case .alias: terminal = true
+                case .mapping(let children): terminal = children.isEmpty
+                case .sequence(let children): terminal = children.isEmpty
+                }
+                if terminal, !terminalPositions.insert(offset).inserted { hasAlias = true }
+            }
+            switch node {
+            case .sequence(let children): children.forEach(collect)
+            case .mapping(let pairs):
+                for (key, value) in pairs { collect(key); collect(value) }
+            case .alias: hasAlias = true
+            case .scalar: break
+            }
+        }
+        collect(root)
+        let ordered = positions.sorted()
+        let original = source as NSString
+        let ranges = Dictionary(uniqueKeysWithValues: zip(ordered, ordered.dropFirst()).map { lower, upper in
+            var end = upper
+            while end > lower, let scalar = UnicodeScalar(original.character(at: end - 1)),
+                  CharacterSet.whitespacesAndNewlines.contains(scalar) { end -= 1 }
+            return (lower, NSRange(location: lower, length: end - lower))
+        })
+        func html(_ node: Yams.Node) -> [MarkdownHTML] {
+            let range = position(node).flatMap { ranges[$0] }
+            switch node {
+            case .scalar(let value):
+                guard !value.string.isEmpty else { return [.text("")] }
+                if value.style == .plain, let offset = position(node), let range {
+                    let exact = NSRange(location: offset, length: value.string.utf16.count)
+                    if NSMaxRange(exact) <= NSMaxRange(range),
+                       original.substring(with: exact).utf16.elementsEqual(value.string.utf16) {
+                        return [.text(value.string, source: exact)]
+                    }
+                }
+                return [.text(value.string, source: range)]
+            case .sequence(let children):
+                return children.isEmpty ? [.text("[]", source: range)]
+                    : [.list(ordered: false, start: 1, items: children.map(html))]
+            case .mapping(let pairs):
+                guard !pairs.isEmpty else { return [.text("{}", source: range)] }
+                return [.table(caption: [], rows: pairs.enumerated().map { row, pair in
+                    .init(cells: [
+                        .init(nodes: html(pair.key), isHeader: true, columns: 0..<1, rowSpan: 1, alignment: .leading),
+                        .init(nodes: html(pair.value), isHeader: false, columns: 1..<2, rowSpan: 1, alignment: .leading)
+                    ], shaded: !row.isMultiple(of: 2))
+                })]
+            case .alias(let alias): return [.text("*" + alias.anchor.rawValue, source: range)]
+            }
+        }
+        let range = NSRange(location: start, length: end - start)
+        // Yams resolves aliases to the anchor's original mark. Keep such YAML
+        // visible as source rather than publishing false click/find coordinates.
+        let content: MarkdownNativeBlock = hasAlias ? .rawHTML(String(yaml), source: range) : .html(html(root))
+        return Block(anchor: nil, line: 2, content: content, sourceRanges: [range])
+    }
+
+    private static func limitMetadata(_ node: Yams.Node, budget: inout Int, depth: Int = 0) throws {
         budget -= 8
-        guard budget >= 0 else { throw WorkspaceError.tooLarge }
+        guard budget >= 0, depth < 32 else { throw WorkspaceError.tooLarge }
         switch node {
         case .scalar(let scalar):
             budget -= scalar.string.utf8.count
             guard budget >= 0 else { throw WorkspaceError.tooLarge }
         case .sequence(let sequence):
-            for child in sequence { try limitMetadata(child, budget: &budget) }
+            for child in sequence { try limitMetadata(child, budget: &budget, depth: depth + 1) }
         case .mapping(let mapping):
             for (key, value) in mapping {
-                try limitMetadata(key, budget: &budget)
-                try limitMetadata(value, budget: &budget)
+                try limitMetadata(key, budget: &budget, depth: depth + 1)
+                try limitMetadata(value, budget: &budget, depth: depth + 1)
             }
         case .alias: break
         }
