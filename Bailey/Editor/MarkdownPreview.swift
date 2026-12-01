@@ -2155,8 +2155,7 @@ struct MarkdownCodeText: View {
         guard source.utf8.count <= 1 << 20,
               let marker, let language = SyntaxHighlighting.language(forInjectionName: marker),
               let grammarIndex = language.grammarIndex else { return nil }
-        let data = SyntaxHighlighting.highlightsData(for: language)
-        guard let query = await HighlightQueryCache.shared.query(for: language, data: data)
+        guard let query = await HighlightQueryCache.shared.query(for: language)
         else { return nil }
         let context = DiffHighlightContext(grammarIndex: grammarIndex, query: query)
         let sourceParser = DiffSyntaxSource()

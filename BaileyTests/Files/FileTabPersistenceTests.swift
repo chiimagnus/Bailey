@@ -6,6 +6,7 @@ import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 import XCTest
+import TreeSitterClient
 @testable import Bailey
 
 // Test setup uses the tab's real native storage and dirty-state reconciliation.
@@ -149,6 +150,164 @@ nonisolated func publishIndependentFile(_ source: URL, to path: String, replacin
 @MainActor
 final class FileTabPersistenceTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
+
+    func testConcurrentSourceQueryPreparesWhileReadsAreBlockedAndInputIsConsumedOnce() async throws {
+        let fixtures = [
+            ("/workspace/top.rs", "fn first() { let n = \"中文👋\"; }\rfn next() {}\r\n"),
+            ("/workspace/second.rs", "struct Second { value: usize }\n"),
+            ("/workspace/other.go", "package fixture\r\nconst greeting = \"另一份👋\"\u{2028}\n"),
+        ]
+        let opened = try fixtures.map { path, source in
+            let bytes = Data(source.utf8)
+            let backend = EditorWorkspaceFixture(path: path, contents: bytes)
+            let file = FileTab(path: path, backend: backend, workspaceIdentity: nil)
+            let language = try XCTUnwrap(file.sourceLanguageForPresentation(previewOnly: false))
+            XCTAssertNil(file.sourceLanguageForPresentation(previewOnly: true))
+            return (path: path, source: source, bytes: bytes, backend: backend, file: file, language: language)
+        }
+        defer { for document in opened { document.file.retireContent() } }
+        let cache = HighlightQueryCache.shared
+        for document in opened { await document.backend.pauseOneRead() }
+        // Attach all three FileTabs in one MainActor turn to independently held reads.
+        for document in opened { document.file.attachFilePresentation(UUID(), sourceLanguage: document.language) }
+        try await waitForFileTabState {
+            for document in opened {
+                if await document.backend.pendingReadCount != 1 { return false }
+            }
+            return true
+        }
+        try await waitForFileTabState { opened.allSatisfy { cache.cached($0.language) != nil } }
+        let queries = try opened.map { try XCTUnwrap(cache.cached($0.language)) }
+        XCTAssertTrue(queries[0] === queries[1], "Both simultaneous Rust tabs share exactly one compiled query")
+        XCTAssertFalse(queries[0] === queries[2], "Simultaneously opened Go has its own grammar query")
+        var waiting = Set(opened.indices)
+
+        for selected in [1, 2, 0] {
+            for index in waiting {
+                let file = opened[index].file
+                guard case .loading = file.content else {
+                    return XCTFail("A sibling's result cannot release this held source")
+                }
+                XCTAssertNil(file.editorView)
+                XCTAssertNil(file.takeSourceSyntaxPreparation())
+            }
+
+            let (path, source, bytes, backend, file, language) = opened[selected]
+            await backend.finishRead(with: bytes)
+            waiting.remove(selected)
+            try await file.waitForText()
+            let preparation = try XCTUnwrap(file.takeSourceSyntaxPreparation())
+            let root = try await preparation.root.syntaxSnapshot().tree
+            XCTAssertEqual(root.rootNode?.range.length, source.utf16.count, "Accepted bytes already own a complete root")
+            if selected == 1 {
+                XCTAssertNil(preparation.coordinates, "LF-only text shares the native index")
+            } else {
+                let coordinates: NativeTextLineIndex?
+                switch preparation.coordinates {
+                case .ready(let ready): coordinates = ready
+                case .pending(let task): coordinates = await task.value
+                case .none: coordinates = nil
+                }
+                XCTAssertEqual(try XCTUnwrap(coordinates).length, file.nativeTextStorage.length)
+            }
+            XCTAssertNil(file.takeSourceSyntaxPreparation(), "The per-file input transfers once")
+            XCTAssertTrue(cache.cached(language) === queries[selected])
+            let document = file.nativeTextStorage
+            file.refreshWhenSelected()
+            try await file.waitForText()
+            XCTAssertTrue(file.nativeTextStorage === document)
+            XCTAssertNil(file.takeSourceSyntaxPreparation(), "Same-byte refresh does not prepare again")
+            let stored = await backend.data(at: path)
+            XCTAssertEqual(stored, bytes)
+            let mounted = NativeCodeTextView(contentStorage: file.nativeContentStorage)
+            mounted.updateSyntaxHighlighting(for: path, preparation: preparation)
+            // Coordinate delivery may lag the text/root for unusual separators.
+            try await waitForFileTabState { mounted.syntaxCoordinator != nil }
+            XCTAssertTrue(mounted.syntaxCoordinator?.tsClient === preparation.root)
+            file.retireContent()
+            mounted.retireNativeDocument()
+        }
+        let documents = Set(opened.map { ObjectIdentifier($0.file.nativeTextStorage) })
+        XCTAssertEqual(documents.count, opened.count, "Shared queries never share a native document")
+    }
+
+    func testHiddenPreviewRenameAndRejectedReadDoNotRetainSourcePreparation() async throws {
+        let markdownPath = "/workspace/preview.md"
+        let data = Data("# 中文 👋\r\n".utf8)
+        let backend = EditorWorkspaceFixture(path: markdownPath, contents: data)
+        let preview = FileTab(path: markdownPath, backend: backend, workspaceIdentity: nil)
+        defer { preview.retireContent() }
+        XCTAssertTrue(preview.setFilePreview(true))
+        XCTAssertNil(preview.sourceLanguageForPresentation(previewOnly: false))
+        XCTAssertNil(preview.sourceLanguageForPresentation(previewOnly: true))
+        try await preview.waitForText()
+        XCTAssertNil(preview.takeSourceSyntaxPreparation(), "Reading a preview does not claim a source view")
+        XCTAssertNil(preview.editorView)
+
+        let original = "/workspace/gone.swift"
+        let renamed = "/workspace/now.ts"
+        let editBytes = Data("const source = \"原字节 👋\";\r\n".utf8)
+        let sourceBackend = EditorWorkspaceFixture(path: original, contents: editBytes)
+        let sourceFile = FileTab(path: original, backend: sourceBackend, workspaceIdentity: nil)
+        defer { sourceFile.retireContent() }
+        let first = UUID()
+        await sourceBackend.pauseOneRead()
+        sourceFile.attachFilePresentation(first, sourceLanguage: sourceFile.sourceLanguageForPresentation(previewOnly: false))
+        try await waitForFileTabState { await sourceBackend.pendingReadCount == 1 }
+        sourceFile.detachFilePresentation(first)
+        try await sourceBackend.rename(from: original, to: renamed)
+        sourceFile.updatePath(renamed)
+        await sourceBackend.finishRead(with: Data("obsolete".utf8))
+        try await sourceFile.waitForText()
+        XCTAssertEqual(Data(sourceFile.text.utf8), editBytes)
+        XCTAssertNil(sourceFile.takeSourceSyntaxPreparation(), "Hidden rename cannot install the old or speculative input")
+        let named = try XCTUnwrap(sourceFile.sourceLanguageForPresentation(previewOnly: false))
+        XCTAssertEqual(named, SyntaxHighlighting.language(for: renamed))
+        let restored = UUID()
+        sourceFile.attachFilePresentation(restored, sourceLanguage: named)
+        try await sourceFile.waitForText()
+        XCTAssertNil(sourceFile.takeSourceSyntaxPreparation(), "Reattaching stable bytes is not a replacement")
+        XCTAssertEqual(Data(sourceFile.text.utf8), editBytes)
+
+        let failedPath = "/workspace/fail.go"
+        let failedBackend = EditorWorkspaceFixture(path: failedPath, contents: Data("package fixture\n".utf8))
+        let failed = FileTab(path: failedPath, backend: failedBackend, workspaceIdentity: nil)
+        await failedBackend.pauseOneRead()
+        failed.attachFilePresentation(UUID(), sourceLanguage: failed.sourceLanguageForPresentation(previewOnly: false))
+        try await waitForFileTabState { await failedBackend.pendingReadCount == 1 }
+        await failedBackend.finishRead()
+        try await waitForFileTabState {
+            if case .unavailable = failed.content { return true }
+            return false
+        }
+        XCTAssertNil(failed.sourceLanguageForPresentation(previewOnly: false))
+        XCTAssertNil(failed.takeSourceSyntaxPreparation())
+        failed.retireContent()
+        XCTAssertNil(failed.takeSourceSyntaxPreparation())
+
+        let disguisedPath = "/workspace/image.swift"
+        let raster = try XCTUnwrap(CGContext(data: nil, width: 16, height: 16, bitsPerComponent: 8,
+                                            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        raster.setFillColor(CGColor(gray: 0.4, alpha: 1))
+        raster.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(raster.makeImage()))
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let imageBackend = EditorWorkspaceFixture(path: disguisedPath, contents: png)
+        let image = FileTab(path: disguisedPath, backend: imageBackend, workspaceIdentity: nil)
+        defer { image.retireContent() }
+        image.attachFilePresentation(UUID(), sourceLanguage: image.sourceLanguageForPresentation(previewOnly: false))
+        try await waitForFileTabState {
+            if case .loading = image.content { return false }
+            return true
+        }
+        guard case .image = image.content else {
+            return XCTFail("Valid PNG content, not the .swift suffix, must determine the viewer")
+        }
+        XCTAssertNil(image.sourceLanguageForPresentation(previewOnly: false))
+        XCTAssertNil(image.takeSourceSyntaxPreparation())
+        XCTAssertNil(image.editorView)
+    }
 
     func testMarkdownPreviewPreservesBOMCRLFAndDefaultSourceMode() async throws {
         let folder = FileManager.default.temporaryDirectory

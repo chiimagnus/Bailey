@@ -44,6 +44,8 @@ Debug 与优化构建分开，冷开和热操作分开；按实际改动选择�
 热操作至少重复 30 次，记录样本数、中位数、p95 与最差值；少量冷启动只报中位数和最差值。
 代码编辑性能要分别测裸原生视图与真实加载 Tree-sitter／Neon 高亮的文件，
 不得拿前者的输入延迟代替后者；同步核对正文原字节及解析后的语法树。
+长行分别记录原生通知范围、实际字符范围、输入返回与树就绪；树就绪不是正确颜色的显示帧。
+密集短行把索引更新与原生编辑计时分开，进程累计峰值不能冒充单次编辑的分配量。
 用 Instruments Time Profiler 查 CPU，卡顿但 CPU 不高时查等待；
 涉及并发调度时核对实际 actor／线程执行和任务拥塞，必要时使用 Swift Concurrency 仪器。
 用 Allocations 检查视图与缓冲生命周期。对照主线程最长连续占用、热输入尾延迟、
@@ -107,6 +109,23 @@ CSV 容量回归由 `DelimitedTablePresentationTests`、`DelimitedGridInteractio
 
 没有测量就不宣称提速。历史数据是带环境的观测，不是永久预算；当前没有统一内存硬阈值。
 实验和失败证据留在对应 Feature 资料，长期文档只提炼会影响后续行动的约束。
+
+### 编辑器语法基线
+
+`BaileyTests/SyntaxParserBaselineTests` 用同一 Tree-sitter runtime 和 grammar 比较输入与增量；
+`BaileyTests/SyntaxNativeBaselineTests` 分开验证真实后台视口查询、谓词、嵌入 token、TextKit 属性及离屏绘制。
+历史主线程谓词计时仅属于 P1 已记录的版本。
+使用 Release 宿主测试；语法容量组需在 shell 和 XCTest runner 都设置 `BAILEY_SYNTAX_BASELINE=1`。
+
+```sh
+BAILEY_SYNTAX_BASELINE=1 TEST_RUNNER_BAILEY_SYNTAX_BASELINE=1 make test CONFIGURATION=Release \
+  ONLY_TESTING="BaileyTests/SyntaxParserBaselineTests BaileyTests/SyntaxNativeBaselineTests"
+```
+
+回调次数和复制字节只衡量输入桥。属性和离屏字形都不等于有色首帧；
+实际帧须用授权的独占 Dev 窗口，先校准纯文本与预期 token，再用完整帧显示时间报告观察区间。
+只获目标窗口流不等于证明整块屏幕无遮挡。单次实验及适用范围见
+[P1‑T1 证据](../.github/features/editor-syntax-performance/evidence-p1-t1.md)。
 
 ### 图片长会话
 

@@ -381,8 +381,9 @@ nonisolated private final class FoldedDiffContentStorage: SourceContentStorage {
 /// of placing a caret in the separator row.
 final class DiffTextView: NativeCodeTextView, NSTextLayoutManagerDelegate {
     override init(contentStorage storage: NSTextContentStorage = FoldedDiffContentStorage(),
-                  undoManager: UndoManager = UndoManager()) {
-        super.init(contentStorage: storage, undoManager: undoManager)
+                  undoManager: UndoManager = UndoManager(),
+                  evaluateSyntaxViewport: @escaping SyntaxViewportQuery.Evaluation = SyntaxViewportQuery.evaluate) {
+        super.init(contentStorage: storage, undoManager: undoManager, evaluateSyntaxViewport: evaluateSyntaxViewport)
     }
 
     let glyphWork = DiffGlyphWork()
@@ -536,9 +537,9 @@ final class DiffTextView: NativeCodeTextView, NSTextLayoutManagerDelegate {
         finishAcceptedEdits(applied: false)
     }
 
-    override func setSyntaxForeground(_ color: NSColor?, in source: NSRange) {
-        super.setSyntaxForeground(color, in: source)
-        glyphWork.setForeground(color, in: source)
+    override func updateSyntaxForeground(_ desired: [SyntaxForegroundRun], in coverage: IndexSet) {
+        super.updateSyntaxForeground(desired, in: coverage)
+        glyphWork.updateSyntaxForeground(desired, in: coverage)
     }
     // A find or IME request can arrive before the native glyphs for its real
     // source range. Replay only the most recent active selection after layout.
@@ -2121,7 +2122,6 @@ final class DiffCodePaneView: NSView {
             guard let self else { return }
             self.textView.inputContext?.invalidateCharacterCoordinates()
             self.invalidateDocumentLayout(preservingWrappedHeights: true)
-            self.textView.refreshSyntaxViewport()
             self.textView.needsDisplay = true
             self.updateTypesettingStatus()
             // A retained tab may no longer be mounted. Accepted input belongs
@@ -2203,7 +2203,6 @@ final class DiffCodePaneView: NSView {
             }
             lastViewportBounds = scrollView.contentView.bounds
             isRefreshingViewport = false
-            textView.refreshSyntaxViewport()
         }
         if foldOverlay.frame != viewport { foldOverlay.frame = viewport }
         underlay.needsDisplay = true

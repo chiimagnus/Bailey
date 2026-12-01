@@ -3,7 +3,7 @@ import AppKit
 /// TextKit shapes an entire paragraph on the main thread, even if its tail is
 /// truncated. Keep one editable document; give layout real, bounded source
 /// ranges instead of letting a single source line allocate gigabytes of glyphs.
-nonisolated class SourceContentStorage: NSTextContentStorage, NSTextLayoutManagerDelegate {
+nonisolated class SourceContentStorage: NSTextContentStorage, NSTextLayoutManagerDelegate, NSTextStorageDelegate {
     static let paragraphLimit = 65_536
     private static let sliceLength = 8_192
 
@@ -31,6 +31,8 @@ nonisolated class SourceContentStorage: NSTextContentStorage, NSTextLayoutManage
 
     private(set) var paragraphs = [Paragraph]()
     private var pieces = [NSRange: Piece]()
+    private var isUpdatingSyntaxForeground = false
+    var beforeProjectionChanges: ((IndexSet, IndexSet, IndexSet) -> Void)?
     var usesOnlyVerifiedTruncation: Bool { false }
     var projectsLongParagraphs: Bool { !usesOnlyVerifiedTruncation || !wrapsLongParagraphs }
     var wrapsLongParagraphs = false {
@@ -84,7 +86,9 @@ nonisolated class SourceContentStorage: NSTextContentStorage, NSTextLayoutManage
 
     func install(_ storage: NSTextStorage, paragraphs: [Paragraph], index: InitialIndex? = nil) {
         if !pieces.isEmpty { invalidatePieces() }
+        if self.textStorage?.delegate === self { self.textStorage?.delegate = nil }
         self.textStorage = storage
+        if !usesOnlyVerifiedTruncation { storage.delegate = self }
         self.paragraphs = paragraphs
         initialIndex = index
         for manager in textLayoutManagers { configure(manager) }
@@ -135,50 +139,128 @@ nonisolated class SourceContentStorage: NSTextContentStorage, NSTextLayoutManage
         pieces.removeAll(keepingCapacity: false)
     }
 
+    /// Attribute-only syntax edits never change the native geometry or source
+    /// coordinates. AppKit's actual invalidation still reaches its layout manager.
+    func updateSyntaxForeground(_ edit: () -> Void) {
+        isUpdatingSyntaxForeground = true
+        defer { isUpdatingSyntaxForeground = false }
+        edit()
+    }
+
+    var projectedSourceOffsets: IndexSet {
+        paragraphs.reduce(into: IndexSet()) { $0.insert(integersIn: $1.start..<$1.end) }
+    }
+
+    private static func survivingOffsets(_ old: IndexSet, replacing edit: NSRange, delta: Int) -> IndexSet {
+        var result = IndexSet()
+        for range in old.rangeView {
+            let leftEnd = min(range.upperBound, edit.location)
+            if range.lowerBound < leftEnd { result.insert(integersIn: range.lowerBound..<leftEnd) }
+            let rightStart = max(range.lowerBound, NSMaxRange(edit))
+            if rightStart < range.upperBound {
+                result.insert(integersIn: (rightStart + delta)..<(range.upperBound + delta))
+            }
+        }
+        return result
+    }
+
+    // NSTextStorage allows foreground repair in this callback, before native
+    // attribute fixing and before TextKit adopts the new projected paragraphs.
+    // The existing will-process notification has already captured the raw edit.
+    func textStorage(_ storage: NSTextStorage, willProcessEditing mask: NSTextStorageEditActions,
+                     range edit: NSRange, changeInLength delta: Int) {
+        guard mask.contains(.editedCharacters) else { return }
+        initialIndex = nil
+        let old = NSRange(location: edit.location, length: edit.length - delta)
+        if paragraphs.isEmpty, storage.length <= Self.paragraphLimit {
+            beforeProjectionChanges?(IndexSet(), IndexSet(integersIn: edit.location..<NSMaxRange(edit)), IndexSet())
+            return
+        }
+        let previous = beforeProjectionChanges == nil ? [] : projectedSourceOffsets
+        let text = storage.mutableString
+        var next = paragraphs
+        if let touched = next.firstIndex(where: {
+            $0.start < edit.location && NSMaxRange(old) <= $0.bodyEnd
+        }), text.rangeOfCharacter(from: .newlines, options: [], range: edit).location == NSNotFound {
+            let paragraph = next[touched]
+            if delta != 0 {
+                for i in next.indices where next[i].start >= paragraph.end {
+                    next[i].start += delta; next[i].bodyEnd += delta; next[i].end += delta
+                }
+                if paragraph.end + delta - paragraph.start > Self.paragraphLimit {
+                    next[touched].bodyEnd += delta; next[touched].end += delta
+                } else {
+                    next.remove(at: touched)
+                }
+            }
+        } else {
+            // A terminator edit may split/join adjacent native paragraphs.
+            let left = min(text.length, max(0, edit.location - 1))
+            let right = min(text.length, NSMaxRange(edit) + 1)
+            var first = 0, firstEnd = 0, firstBodyEnd = 0
+            var last = 0
+            var replacement = [Paragraph]()
+            // Reuse the paragraph information found at each edge. Scanning an
+            // edge again to classify it can traverse a whole 32 MiB line twice.
+            if text.length > 0 {
+                text.getParagraphStart(&first, end: &firstEnd, contentsEnd: &firstBodyEnd,
+                                       for: NSRange(location: left, length: 0))
+                if firstEnd - first > Self.paragraphLimit {
+                    replacement.append(Paragraph(start: first, bodyEnd: firstBodyEnd, end: firstEnd))
+                }
+                last = firstEnd
+                if right > firstEnd {
+                    var lastStart = 0, lastBodyEnd = 0
+                    text.getParagraphStart(&lastStart, end: &last, contentsEnd: &lastBodyEnd,
+                                           for: NSRange(location: right - 1, length: 0))
+                    replacement.append(contentsOf: Self.longParagraphs(in: text, from: firstEnd, to: lastStart))
+                    if last - lastStart > Self.paragraphLimit {
+                        replacement.append(Paragraph(start: lastStart, bodyEnd: lastBodyEnd, end: last))
+                    }
+                }
+            }
+            next = next.compactMap { previous in
+                if previous.end <= first { return previous }
+                guard previous.start >= last - delta else { return nil }
+                return Paragraph(start: previous.start + delta, bodyEnd: previous.bodyEnd + delta,
+                                 end: previous.end + delta)
+            }
+            next.append(contentsOf: replacement)
+        }
+        if let beforeProjectionChanges {
+            var upcoming = IndexSet()
+            for paragraph in next { upcoming.insert(integersIn: paragraph.start..<paragraph.end) }
+            let previousOnNew = Self.survivingOffsets(previous, replacing: old, delta: delta)
+            let upcomingOnOld = Self.survivingOffsets(upcoming, replacing: edit, delta: -delta)
+            // Backing attributes have already moved with the text; temporary
+            // layout attributes still refer to the old layout here.
+            let removedProjection = previous.subtracting(upcomingOnOld)
+            let changedRoles = previous.symmetricDifference(upcomingOnOld)
+            var retireBacking = upcoming.subtracting(previousOnNew)
+            if let inserted = Range(edit) { retireBacking.insert(integersIn: inserted) }
+            beforeProjectionChanges(removedProjection, retireBacking, changedRoles)
+        }
+        paragraphs = next
+    }
+
     override func processEditing(for textStorage: NSTextStorage, edited mask: NSTextStorageEditActions,
                                  range edit: NSRange, changeInLength delta: Int,
                                  invalidatedRange invalidated: NSRange) {
-        if mask.contains(.editedCharacters) { initialIndex = nil }
-        // The view applies Diff's measured projection from the native edit
-        // notification; this content-manager callback can arrive after it.
-        let hadLong = !paragraphs.isEmpty
-        if !usesOnlyVerifiedTruncation, mask.contains(.editedCharacters), hadLong || textStorage.length > Self.paragraphLimit {
-            let text = textStorage.mutableString
-            if let touched = paragraphs.firstIndex(where: {
-                $0.start < edit.location && NSMaxRange(edit) - delta <= $0.bodyEnd
-            }), text.rangeOfCharacter(from: .newlines, options: [], range: edit).location == NSNotFound {
-                let old = paragraphs[touched]
-                if delta != 0 {
-                    for i in paragraphs.indices where paragraphs[i].start >= old.end {
-                        paragraphs[i].start += delta; paragraphs[i].bodyEnd += delta; paragraphs[i].end += delta
-                    }
-                    if old.end + delta - old.start > Self.paragraphLimit {
-                        paragraphs[touched].bodyEnd += delta; paragraphs[touched].end += delta
-                    } else {
-                        paragraphs.remove(at: touched)
-                    }
+        if mask.contains(.editedCharacters) {
+            initialIndex = nil
+            if !usesOnlyVerifiedTruncation {
+                for manager in textLayoutManagers where (manager.delegate === self) == paragraphs.isEmpty {
+                    configure(manager)
                 }
-            } else {
-                // Expand through the adjacent terminators as inserting/deleting a
-                // CR or LF can split/join two paragraphs. All other ranges just shift.
-                let left = min(text.length, max(0, edit.location - 1))
-                let right = min(text.length, NSMaxRange(edit) + 1)
-                var first = 0, last = 0
-                if left < right || text.length > 0 {
-                    text.getParagraphStart(&first, end: &last, contentsEnd: nil,
-                                           for: NSRange(location: left, length: max(0, right - left)))
-                }
-                let replacement = Self.longParagraphs(in: text, from: first, to: last)
-                paragraphs = paragraphs.compactMap { old in
-                    if old.end <= first { return old }
-                    guard old.start >= last - delta else { return nil }
-                    return Paragraph(start: old.start + delta, bodyEnd: old.bodyEnd + delta, end: old.end + delta)
-                }
-                paragraphs.append(contentsOf: replacement)
             }
-            if hadLong != !paragraphs.isEmpty { for manager in textLayoutManagers { configure(manager) } }
         }
-        if !pieces.isEmpty { invalidatePieces() }
+        if !pieces.isEmpty {
+            if isUpdatingSyntaxForeground, mask == .editedAttributes, delta == 0 {
+                pieces = pieces.filter { NSIntersectionRange($0.key, invalidated).length == 0 }
+            } else {
+                invalidatePieces()
+            }
+        }
         super.processEditing(for: textStorage, edited: mask, range: edit, changeInLength: delta,
                              invalidatedRange: invalidated)
     }

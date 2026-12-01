@@ -77,6 +77,10 @@ final class FileTab: nonisolated Identifiable {
     private(set) var mediaSleeping = false
     @ObservationIgnored private var mediaEnvironmentObservation: NativeMediaEnvironmentObservation?
     @ObservationIgnored private var filePresentation: UUID?
+    @ObservationIgnored private var sourceSyntaxLanguage: SyntaxLanguage?
+    @ObservationIgnored private var sourceInputPreparation: (
+        generation: UInt, accepted: Bool, source: SyntaxSourcePreparation
+    )?
     private(set) var htmlPreview: HTMLPreview? {
         didSet {
             if let oldValue, oldValue !== htmlPreview { oldValue.retire() }
@@ -189,6 +193,7 @@ final class FileTab: nonisolated Identifiable {
     func retireContent() {
         isRetired = true
         filePresentation = nil
+        sourceSyntaxLanguage = nil
         markdownFind?.dismiss()
         markdownFind = nil
         delimitedDraft = nil
@@ -303,6 +308,7 @@ final class FileTab: nonisolated Identifiable {
         pendingMarkdownSource = nil
         if pendingMarkdownFragment != nil { pendingMarkdownFragment = nil }
         preparedLineWidths = nil
+        cancelSourceInputPreparation()
         pendingStorageChange = true
         if !isDirty {
             isDirty = true
@@ -321,6 +327,7 @@ final class FileTab: nonisolated Identifiable {
     }
 
     isolated deinit {
+        sourceInputPreparation?.source.cancel()
         markdownTask?.task.cancel()
         htmlPreview?.retire()
         if let nativeEditObserver { NotificationCenter.default.removeObserver(nativeEditObserver) }
@@ -1042,7 +1049,7 @@ final class FileTab: nonisolated Identifiable {
         self.backend = backend
         self.workspaceIdentity = workspaceIdentity
         content = .loading
-        nativeContentStorage.textStorage = nativeTextStorage
+        nativeContentStorage.install(nativeTextStorage, paragraphs: [])
         observeNativeEdits()
     }
 
@@ -1084,18 +1091,54 @@ final class FileTab: nonisolated Identifiable {
         }
     }
 
-    func attachFilePresentation(_ identity: UUID) {
+    /// The FileViewer's actual source route is distinct from generic read demand.
+    /// While loading, extension and the current mode are the only type hints.
+    func sourceLanguageForPresentation(previewOnly: Bool) -> SyntaxLanguage? {
+        guard !isRetired, !previewOnly, !isMediaFile, !showsFilePreview,
+              !isPreparingMarkdownLocation else { return nil }
+        switch content {
+        case .loading, .text: return SyntaxHighlighting.language(for: path)
+        case .image, .media, .unavailable: return nil
+        }
+    }
+
+    func attachFilePresentation(_ identity: UUID, sourceLanguage: SyntaxLanguage? = nil) {
         guard !isRetired else { return }
         filePresentation = identity
+        updateSourceSyntaxDemand(identity, language: sourceLanguage)
         refreshWhenSelected()
+    }
+
+    func updateSourceSyntaxDemand(_ identity: UUID, language: SyntaxLanguage?) {
+        guard filePresentation == identity, !isRetired, sourceSyntaxLanguage != language,
+              language == nil || language == sourceLanguageForPresentation(previewOnly: false) else { return }
+        sourceSyntaxLanguage = language
+        cancelSourceInputPreparation()
+        if let language { HighlightQueryCache.shared.prepare(language) }
     }
 
     func detachFilePresentation(_ identity: UUID) {
         guard filePresentation == identity else { return }
+        updateSourceSyntaxDemand(identity, language: nil)
         filePresentation = nil
         // Text IO and saves have their own owners. Only media validation
         // requires a mounted consumer, including its initial loading view.
         if isMediaFile { cancelReload() }
+    }
+
+    /// Transfer this accepted generation to the native owner once. File text
+    /// does not wait for the query or coordinate worker before being published.
+    func takeSourceSyntaxPreparation() -> SyntaxSourcePreparation? {
+        guard !isRetired, let sourceSyntaxLanguage,
+              sourceSyntaxLanguage == sourceLanguageForPresentation(previewOnly: false),
+              let preparation = sourceInputPreparation, preparation.accepted else { return nil }
+        sourceInputPreparation = nil
+        return preparation.source
+    }
+
+    private func cancelSourceInputPreparation() {
+        sourceInputPreparation?.source.cancel()
+        sourceInputPreparation = nil
     }
 
     func refreshWhenSelected() {
@@ -1850,10 +1893,37 @@ final class FileTab: nonisolated Identifiable {
             }
             // Prepare only an actual replacement. Same-byte refreshes keep
             // the existing native document, undo state, and first-mount index.
+            self.cancelSourceInputPreparation()
             var geometry: (paragraphs: [SourceContentStorage.Paragraph], index: SourceContentStorage.InitialIndex)?
             var prepared: (font: NSFont, widths: NativeMeasuredLineWidths.Prepared)?
+            let syntaxLanguage = SyntaxHighlighting.language(for: expectedPath)
+            defer {
+                if let preparation = self.sourceInputPreparation,
+                   preparation.generation == generation, !preparation.accepted {
+                    self.cancelSourceInputPreparation()
+                }
+            }
             if case .text = loaded.content {
+                if let syntaxLanguage, self.sourceSyntaxLanguage == syntaxLanguage,
+                   self.sourceLanguageForPresentation(previewOnly: false) == syntaxLanguage {
+                    self.sourceInputPreparation = (generation, false,
+                        SyntaxSourcePreparation(language: syntaxLanguage, text: loaded.text))
+                }
                 geometry = await Self.prepareNativeGeometry(loaded.text)
+                if geometry?.index.lines.hasNativeOnlySeparators == true,
+                   !Task.isCancelled, self.reloadGeneration == generation, !self.isDirty,
+                   self.sourceInputPreparation?.generation == generation {
+                    let text = loaded.text
+                    let task = Task { [weak self] in
+                        let coordinates = await SyntaxSourcePreparation.prepareCoordinates(text)
+                        // No deferred actor turn if the accepted input is ready at mount.
+                        if let coordinates, self?.sourceInputPreparation?.generation == generation {
+                            self?.sourceInputPreparation?.source.coordinates = .ready(coordinates)
+                        }
+                        return coordinates
+                    }
+                    self.sourceInputPreparation?.source.coordinates = .pending(task)
+                }
                 if let index = geometry?.index, !Task.isCancelled, !AppSettings.shared.wrapLines {
                     let font = TerminalFont.editor()
                     if let descriptorData = try? NSKeyedArchiver.archivedData(
@@ -1890,6 +1960,10 @@ final class FileTab: nonisolated Identifiable {
                 self.installNativeDocument(loaded.text, paragraphs: geometry?.paragraphs ?? [], index: geometry?.index)
             }
             self.preparedLineWidths = prepared
+            if self.sourceInputPreparation?.generation == generation, self.sourceSyntaxLanguage == syntaxLanguage,
+               self.sourceLanguageForPresentation(previewOnly: false) == syntaxLanguage {
+                self.sourceInputPreparation?.accepted = true
+            }
             self.savedText = loaded.text
             self.savedSourceVersion = loaded.sourceVersion
             self.savedTextPreservesOriginalBytes = loaded.textPreservesOriginalBytes
@@ -1909,6 +1983,7 @@ final class FileTab: nonisolated Identifiable {
     }
 
     private func cancelReload() {
+        cancelSourceInputPreparation()
         refreshPending = false
         reloadTask?.cancel()
         reloadTask = nil
@@ -2287,8 +2362,12 @@ struct FileViewerView: View {
                 file.detachFilePresentation(presentationIdentity)
                 file.loadIfNeeded()
             } else {
-                file.attachFilePresentation(presentationIdentity)
+                file.attachFilePresentation(presentationIdentity,
+                                            sourceLanguage: file.sourceLanguageForPresentation(previewOnly: false))
             }
+        }
+        .onChange(of: file.sourceLanguageForPresentation(previewOnly: rendersOnlyPreview)) { _, language in
+            file.updateSourceSyntaxDemand(presentationIdentity, language: language)
         }
         .onDisappear { file.detachFilePresentation(presentationIdentity) }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in

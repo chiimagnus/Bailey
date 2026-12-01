@@ -52,7 +52,7 @@ let package = Package(
     platforms: [.macOS("15.6")],
     products: [.library(name: "TreeSitterResource", targets: ["TreeSitterResource"])],
     dependencies: [
-        .package(url: "https://github.com/ChimeHQ/SwiftTreeSitter", from: "0.25.0"),
+        .package(path: "../SwiftTreeSitter"),
     ],
     targets: [resourceTarget] + grammarTargets
 )

@@ -41,8 +41,7 @@ Vendor/Neon/Sources/TreeSitterClient/TreeSitterClient.swift 的 processEditAsync
   挂载消费同一 owner 的结果或在途任务，不另建缓存或重新 parse。
   文本可用不等待颜色，隐藏/关闭或接受不同代次时终止实际工作。
 - 从旧树到新树计算 changed ranges；同长度编辑、谓词变化、注入和高亮失效仍需显式覆盖实际编辑范围。保留 Neon 中已正确的坐标变换，不能只取 Tree-sitter 结构变化。
-- 直接使用 P1-T2 确认的公开 C 取消能力与稳定输入。Task.cancel 不等于 native 工作终止；
-  取消后输入变化必须 reset，不能发布中断树。正常非空编辑始终后台，不复活同步阈值或任意限时阻塞。
+- 使用 P1-T2 稳定输入与锁定运行库的公开可续跑检查点。macOS 实测 4 ms 检查预算能及时结束可在原生检查点取消的过期工作，不必另 vendoring；现有 C 回调与超时共用检查点，超长单一 token 可能两者都不中断。Task.cancel 不等于立即停止 native；取消后输入变化必须 reset，不能发布中断或过期树。正常非空编辑始终后台，不设拒绝健康解析的总时限。
   TreeSitterClient 的同步分支、synchronousLengthThreshold/synchronousContentLengthThreshold、
   nullable transformer 与坐标 .zero 回退、逐编辑 outstandingEdits/queue/semaphore 及逐完成变换范围
   随新契约一起删除，保留确有必要的精确 TSInputEdit 与失效变换。
@@ -56,10 +55,8 @@ Vendor/Neon/Sources/TreeSitterClient/TreeSitterClient.swift 的 processEditAsync
   不另建全局线程池或优先级状态机；用真实多分屏、压力样本证明既有工作不会淹没执行器，
   若确有必要才在共享工作入口限制并发。
 - 退役包括 C tree/cursor 和输入缓冲真正析构的成本；深树释放不能在 UI 阻塞，不能借后台释放无界堆积。
-- 同步迁移 SourceTextEditor.Coordinator.candidate(at:request:)：
-  Markdown AST 和字面路径语义保留；同一当前语法结果查询 link_reference_definition/link_destination，
-  只返回当前版本的必要范围与值，不公开可变 parser/旧树，不让等待排队 parse 阻碍最新交互。
-  保留引用定义、脚注排除、目标身份、导航焦点及安全链接边界。
+- Markdown 源码导航已由 `FileTab.sourceNavigation()` 的现行源码索引负责，不依赖高亮树。
+  不把导航重新绑定到解析队列；回归引用定义、脚注排除、字面路径、目标身份、焦点及安全链接边界。
   将测试用 tsClient.currentTree、locationTransformer 改为真实当前语法快照/结果的断言；
   P2-T2 移除 requestLengthLimit 时同步迁移对应测试，不为旧测试保留生产兼容 API。
   若本任务替代 TreeSitterClient 但仍消费 Neon 的高亮接口，删除已无调用的 client 与转发扩展；
@@ -68,6 +65,8 @@ Vendor/Neon/Sources/TreeSitterClient/TreeSitterClient.swift 的 processEditAsync
 ### 验收
 
 用连续快速键入、粘贴、跨行编辑、IME marked text、Undo/Redo、文件重新加载，及在故意昂贵的解析/查询期间切换标签复现真实旧工作。记录活动、排队、取消、原生计算结束、快照峰值、最新版本变成完整正确颜色的时刻。不得只断言 cancellation flag；证明 native 工作退出或不再占有资源。对照 fresh parse 验证全部编辑后的树、捕获、颜色与字节。普通局部 parse 目标 P95 ≤8 ms，输入预算保持不退化；大型文本队列和内存有界，持续输入停止后迅速追上最新版。
+
+实测方法、结果与边界见 [P2-T1 证据](evidence-p2-t1.md)。
 
 <a id="p2-t2"></a>
 ## P2-T2 将视口查询和谓词移出主线程并优先可见内容
@@ -118,6 +117,8 @@ Highlighter.nextNeededTokenRange 的 1,024 单元固定请求与带离屏余量�
 
 真实文件首屏、恢复中部/尾部、快速远跳、上下/水平滚动、超长行、改视口、缩放、双窗及后台返回；断言第一批有效查询对应可见内容、查询次数和跨主线程切换减少、首屏 query+predicate P95 目标 ≤8 ms。全部谓词、重叠捕获、跨行区域与 fresh/full query oracle 一致。查询取消与视口失效后无永久无色区；大文件不可为视口查询构建完整高亮 runs。
 
+实测方法、结果与底层适配见 [P2-T2 证据](evidence-p2-t2.md)。
+
 <a id="p2-t3"></a>
 ## P2-T3 更新变更颜色区间并让首帧同步绘制
 
@@ -141,6 +142,8 @@ Highlighter.nextNeededTokenRange 的 1,024 单元固定请求与带离屏余量�
 ### 验收
 
 像素 oracle 检查冷/热首开、切换、滚动、修改主题、文件改名、IME 和快速编辑。普通热文件至少 95% 同帧或下一实际刷新周期完整着色；冷文件与解析/查询预算按 idea.md 报告。分别报告点击到文字、点击到正确颜色、色差时间和长尾，不能用回调计时冒充。主线程绘制与输入不超项目预算；确保大文件/长行不导致长时间卡死，关闭后所有者、worker 与树可回收。
+
+原生前景、实际首屏和阶段覆盖限制见 [P2-T3 证据](evidence-p2-t3.md)。
 
 ## 阶段回归
 

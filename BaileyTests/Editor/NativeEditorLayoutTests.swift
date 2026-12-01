@@ -16,6 +16,189 @@ private final class NativeParagraphCounter: NSObject, NSTextContentStorageDelega
 
 @MainActor
 final class NativeEditorLayoutTests: XCTestCase {
+    func testColorFollowsParagraphOwnershipThroughNativeMarkedInputAndUndo() throws {
+        let prefix = "kept\r\n"
+        let limit = SourceContentStorage.paragraphLimit
+        let original = prefix + "func " + String(repeating: "x", count: limit - 7) + "\n"
+        let start = prefix.utf16.count
+        let token = NSRange(location: start, length: 4)
+        let coverage = IndexSet(integersIn: start..<(start + 4))
+        let buffer = NSTextStorage(string: original)
+        let source = SourceContentStorage()
+        source.install(buffer, paragraphs: [])
+        let editor = NativeCodeTextView(contentStorage: source)
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 660, height: 250),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = editor
+        defer { window.contentView = nil; window.close(); editor.retireNativeDocument() }
+
+        editor.setSourceBaseForeground(.textColor)
+        editor.updateSyntaxForeground([SyntaxForegroundRun(range: token, color: .systemRed)], in: coverage)
+        XCTAssertEqual(buffer.attribute(.foregroundColor, at: start, effectiveRange: nil) as? NSColor, .systemRed)
+        XCTAssertTrue(SyntaxForegroundRun.installed(in: coverage, on: editor.nativeLayoutManager).isEmpty)
+
+        var accepted: [(range: NSRange, replacement: String)] = []
+        editor.onCharacterEdit = { accepted.append(($0, $1)); _ = $2 }
+        let position = buffer.length - 1
+        editor.setSelectedRange(NSRange(location: position, length: 0))
+        editor.setMarkedText("拼音", selectedRange: NSRange(location: 2, length: 0),
+                             replacementRange: .notFound)
+        XCTAssertTrue(editor.hasMarkedText())
+        XCTAssertEqual(source.paragraphs.map(\.start), [start])
+        XCTAssertNotEqual(buffer.attribute(.foregroundColor, at: start, effectiveRange: nil) as? NSColor, .systemRed)
+        XCTAssertNotEqual(buffer.attribute(.foregroundColor, at: position, effectiveRange: nil) as? NSColor, .systemRed)
+        XCTAssertEqual(accepted.last?.range, NSRange(location: position, length: 0))
+        XCTAssertEqual(accepted.last?.replacement, "拼音")
+
+        editor.updateSyntaxForeground([SyntaxForegroundRun(range: token, color: .systemGreen)], in: coverage)
+        XCTAssertEqual(SyntaxForegroundRun.installed(in: coverage, on: editor.nativeLayoutManager).first?.color,
+                       .systemGreen)
+        editor.insertText("中", replacementRange: .notFound)
+        XCTAssertFalse(editor.hasMarkedText())
+        XCTAssertTrue(source.paragraphs.isEmpty)
+        XCTAssertTrue(SyntaxForegroundRun.installed(in: coverage, on: editor.nativeLayoutManager).isEmpty)
+        XCTAssertEqual(buffer.string, String(original.dropLast()) + "中\n")
+        XCTAssertEqual(accepted.last?.range, NSRange(location: position, length: 2))
+        XCTAssertEqual(accepted.last?.replacement, "中")
+        editor.undoManager?.undo()
+        XCTAssertEqual(Data(buffer.string.utf8), Data(original.utf8))
+    }
+
+    func testProjectedTailRetiresOldNativeForegroundWhenDeletionMovesItIntoOrdinaryText() throws {
+        let prefix = String(repeating: "x", count: SourceContentStorage.paragraphLimit + 1)
+        let suffix = "func smallTail() {}"
+        let buffer = NSTextStorage(string: prefix + suffix)
+        let source = SourceContentStorage()
+        source.install(buffer, paragraphs: SourceContentStorage.longParagraphs(in: buffer.mutableString,
+                       from: 0, to: buffer.length))
+        source.wrapsLongParagraphs = true
+        let editor = NativeCodeTextView(contentStorage: source)
+        defer { editor.retireNativeDocument() }
+        editor.setSourceBaseForeground(.textColor)
+        let start = prefix.utf16.count
+        let oldToken = start..<(start + 4)
+        let layout = editor.nativeLayoutManager
+        editor.updateSyntaxForeground([.init(range: NSRange(oldToken), color: .systemRed)],
+                                      in: IndexSet(integersIn: oldToken))
+        XCTAssertEqual(SyntaxForegroundRun.installed(in: IndexSet(integersIn: oldToken), on: layout).first?.color,
+                       .systemRed)
+        let native = try XCTUnwrap(NSTextRange(NSRange(oldToken), in: source))
+        layout.addRenderingAttribute(.backgroundColor, value: NSColor.systemOrange, for: native)
+
+        buffer.replaceCharacters(in: NSRange(location: 0, length: start), with: "")
+        let coverage = IndexSet(integersIn: 0..<4)
+        XCTAssertEqual(buffer.string, suffix)
+        XCTAssertTrue(source.paragraphs.isEmpty)
+        XCTAssertTrue(SyntaxForegroundRun.installed(in: coverage, on: layout).isEmpty)
+        var background: NSColor?
+        layout.enumerateRenderingAttributes(from: source.documentRange.location, reverse: false) { _, attributes, _ in
+            background = attributes[.backgroundColor] as? NSColor
+            return false
+        }
+        XCTAssertEqual(background, .systemOrange)
+        editor.updateSyntaxForeground([.init(range: NSRange(0..<4), color: .systemGreen)], in: coverage)
+        XCTAssertEqual(buffer.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, .systemGreen)
+        XCTAssertTrue(SyntaxForegroundRun.installed(in: coverage, on: layout).isEmpty)
+    }
+
+    func testSourceForegroundPreservesOtherAttributesAcrossPaletteRenameAndDiskReload() async throws {
+        let path = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).swift")
+        try Data("func f() {}\n".utf8).write(to: path)
+        defer { try? FileManager.default.removeItem(at: path) }
+        let file = FileTab(path: path.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        let host = NSHostingView(rootView: SourceTextEditor(file: file, font: TerminalFont.editor(),
+            palette: .theme(dark: false), wrapLines: false, isFocused: false))
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 720, height: 400),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close(); file.retireContent() }
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+
+        let editor = try XCTUnwrap((file.editorView as? NSScrollView)?.documentView as? NativeCodeTextView)
+        let buffer = file.nativeTextStorage
+        let token = NSRange(location: 0, length: 4)
+        let coverage = IndexSet(integersIn: 0..<4)
+        let base = try XCTUnwrap(editor.textColor)
+        buffer.addAttribute(.backgroundColor, value: NSColor.systemBrown, range: token)
+        editor.updateSyntaxForeground([SyntaxForegroundRun(range: token, color: .systemRed)], in: coverage)
+        editor.setSourceBaseForeground(base)
+        XCTAssertEqual(buffer.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, .systemRed)
+        XCTAssertEqual(buffer.attribute(.backgroundColor, at: 0, effectiveRange: nil) as? NSColor, .systemBrown)
+        XCTAssertFalse(file.isDirty)
+        XCTAssertFalse(editor.undoManager?.canUndo ?? true)
+
+        editor.setSourceBaseForeground(.systemBlue)
+        XCTAssertEqual(buffer.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, .systemBlue)
+        editor.updateSyntaxForeground([SyntaxForegroundRun(range: token, color: .systemRed)], in: coverage)
+        editor.updateSyntaxHighlighting(for: "renamed.txt")
+        XCTAssertEqual(buffer.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, .systemBlue)
+        XCTAssertEqual(buffer.attribute(.backgroundColor, at: 0, effectiveRange: nil) as? NSColor, .systemBrown)
+
+        editor.insertText("中文", replacementRange: NSRange(location: 5, length: 1))
+        await file.save()
+        XCTAssertEqual(try Data(contentsOf: path), Data("func 中文() {}\n".utf8))
+        let disk = Data("struct External { }\r\n".utf8)
+        try disk.write(to: path, options: .atomic)
+        file.reloadFromDiskIfClean()
+        try await file.waitForText()
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(Data(file.text.utf8), disk)
+        XCTAssertFalse(file.nativeTextStorage === buffer)
+        XCTAssertTrue(buffer.string.isEmpty)
+        XCTAssertFalse(file.isDirty)
+    }
+
+    func testSourceForegroundDoesNotMaterializeSingle32MiBParagraphOnBoundaryEdit() throws {
+        let bytes = 32 * 1024 * 1024
+        let original = "func curr() {}\n" + String(repeating: "x", count: bytes - 15)
+        XCTAssertEqual(original.utf8.count, bytes)
+        let buffer = NSTextStorage(string: original)
+        let source = SourceContentStorage()
+        source.install(buffer, paragraphs: SourceContentStorage.longParagraphs(in: buffer.mutableString,
+                       from: 0, to: buffer.length), index: SourceContentStorage.InitialIndex(buffer.mutableString))
+        source.wrapsLongParagraphs = true
+        let editor = NativeCodeTextView(contentStorage: source)
+        defer { editor.retireNativeDocument() }
+        editor.setSourceBaseForeground(.textColor)
+        let token = NSRange(location: 0, length: 4)
+        let coverage = IndexSet(integersIn: 0..<4)
+        let separator = (original as NSString).range(of: "\n")
+        let longStart = try XCTUnwrap(source.location(source.documentRange.location,
+                                                     offsetBy: NSMaxRange(separator)))
+        func firstTailPiece() -> NSTextElement? {
+            var cached: NSTextElement?
+            _ = source.enumerateTextElements(from: longStart, options: []) { cached = $0; return false }
+            return cached
+        }
+        let piece = try XCTUnwrap(firstTailPiece())
+        editor.updateSyntaxForeground([SyntaxForegroundRun(range: token, color: .systemRed)], in: coverage)
+        XCTAssertEqual(buffer.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, .systemRed)
+        XCTAssertTrue(firstTailPiece() === piece, "An ordinary token must not evict the unrelated giant paragraph piece")
+        var before = rusage(), after = rusage()
+        getrusage(RUSAGE_SELF, &before)
+        let started = ContinuousClock.now
+        buffer.replaceCharacters(in: separator, with: "")
+        let elapsed = started.duration(to: .now)
+        getrusage(RUSAGE_SELF, &after)
+        XCTAssertEqual(source.paragraphs, [.init(start: 0, bodyEnd: bytes - 1, end: bytes - 1)])
+        XCTAssertNotEqual(buffer.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, .systemRed)
+        var sizes: [Int] = []
+        _ = source.enumerateTextElements(from: nil, options: []) {
+            sizes.append(($0 as? NSTextParagraph)?.attributedString.length ?? 0)
+            return sizes.count < 2
+        }
+        XCTAssertEqual(sizes, [8192, 8192])
+        editor.updateSyntaxForeground([SyntaxForegroundRun(range: token, color: .systemGreen)], in: coverage)
+        XCTAssertEqual(SyntaxForegroundRun.installed(in: coverage, on: editor.nativeLayoutManager).first?.color,
+                       .systemGreen)
+        XCTAssertNotEqual(buffer.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, .systemGreen)
+        XCTAssertEqual(buffer.length, bytes - 1)
+        XCTAssertEqual(buffer.mutableString.character(at: bytes - 2), 120)
+        print("Single32MiB projection join: \(elapsed), high-water delta \(after.ru_maxrss - before.ru_maxrss) B")
+    }
     func testLargeCSVSourceKeepsLayoutElementsBoundedWithoutChangingTheDocument() async throws {
         let path = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).csv")
         let body = "kind,value\r\nsingle,\"" + String(repeating: "0123456789abcdef", count: 20_000) + "\"\r\n"
@@ -233,18 +416,26 @@ final class NativeEditorLayoutTests: XCTestCase {
                 XCTAssertTrue(editor.textStorage === file.nativeTextStorage)
                 XCTAssertEqual(editor.syntaxCoordinator != nil, suffix != "txt")
                 if suffix != "txt" {
-                    // Inspect the visible native rendering attributes, not merely
-                    // the existence of a parser; no full AX serialization.
+                    // Each fixture exercises a different native display contract.
+                    // Inspect actual colors at visible glyph ranges, not parser state.
                     let end = clock.now.advanced(by: .seconds(10))
+                    let base = EditorPalette.theme(dark: false).text
                     var colors = Set<NSColor>()
                     repeat {
                         editor.nativeLayoutManager.textViewportLayoutController.layoutViewport()
                         editor.layoutSubtreeIfNeeded()
-                        editor.nativeLayoutManager.enumerateRenderingAttributes(
-                            from: editor.nativeContentManager.documentRange.location, reverse: false
-                        ) { _, attributes, _ in
-                            if let color = attributes[.foregroundColor] as? NSColor { colors.insert(color) }
-                            return colors.count < 2
+                        let visible = editor.syntaxVisibleRanges()
+                        colors.removeAll()
+                        if minified {
+                            for run in SyntaxForegroundRun.installed(in: visible, on: editor.nativeLayoutManager) {
+                                if let color = run.color, color != base { colors.insert(color) }
+                            }
+                        } else {
+                            for range in visible.rangeView {
+                                file.nativeTextStorage.enumerateAttribute(.foregroundColor, in: NSRange(range)) { value, _, _ in
+                                    if let color = value as? NSColor, color != base { colors.insert(color) }
+                                }
+                            }
                         }
                         if colors.count < 2 { try await Task.sleep(for: .milliseconds(15)) }
                     } while colors.count < 2 && clock.now < end

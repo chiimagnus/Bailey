@@ -61,7 +61,7 @@ final class DiffGlyphWorkTests: XCTestCase {
         view.setSelectedRange(needle)
         view.scrollRangeToVisible(needle)
         if view.glyphWork.isPending(at: needle.location) {
-            view.refreshSyntaxViewport()
+            view.scheduleSyntaxViewport()
             XCTAssertFalse(view.syntaxVisibleRanges().contains(needle.location),
                            "A paragraph without glyphs cannot be visible syntax work")
             var actual = needle
@@ -73,7 +73,7 @@ final class DiffGlyphWorkTests: XCTestCase {
         XCTAssertEqual(view.selectedRange(), needle)
         XCTAssertGreaterThan(pane.scrollOffset.y, 50, "A pending find/caret reveal must reach the real tail when glyphs arrive")
         view.nativeLayoutManager.textViewportLayoutController.layoutViewport()
-        view.refreshSyntaxViewport()
+        view.scheduleSyntaxViewport()
         let visibleInk = view.syntaxVisibleRanges()
         XCTAssertTrue(visibleInk.contains(needle.location), "Visible tail needs its real syntax colors")
         XCTAssertFalse(visibleInk.contains(12), "Offscreen wrapped lines must not become token requests")
@@ -128,7 +128,10 @@ final class DiffGlyphWorkTests: XCTestCase {
         }
         let uncolored = try pixels(proxy)
         XCTAssertTrue(try uncolored == pixels(full), "The unchanged real glyph pixels must match native TextKit")
-        view.setSyntaxForeground(nativeInk, in: token)
+        view.updateSyntaxHighlighting(for: "test.swift")
+        let coverage = IndexSet(integersIn: token.location..<NSMaxRange(token))
+        let foreground = [SyntaxForegroundRun(range: token, color: nativeInk)]
+        view.updateSyntaxForeground(foreground, in: coverage)
         layout.addRenderingAttribute(.foregroundColor, value: nativeInk, for: try XCTUnwrap(NSTextRange(token, in: reference)))
         layout.ensureLayout(for: range)
         let repainted = try pixels(proxy)
@@ -142,6 +145,13 @@ final class DiffGlyphWorkTests: XCTestCase {
         }
         XCTAssertEqual(ink, nativeInk, "Syntax colors must reach the published native glyphs without changing the raw source")
         XCTAssertTrue(zip(glyphs, proxy.textLineFragments).allSatisfy { $0 === $1 })
+        let donorRange = try XCTUnwrap(NSTextRange(token, in: exact.content))
+        exact.layout.removeRenderingAttribute(.foregroundColor, for: donorRange)
+        XCTAssertEqual(SyntaxForegroundRun.installed(in: coverage, on: liveLayout), foreground)
+        view.updateSyntaxForeground(foreground, in: coverage)
+        XCTAssertEqual(SyntaxForegroundRun.installed(in: coverage, on: exact.layout), foreground)
+        XCTAssertTrue(try pixels(proxy) == repainted,
+                      "A correct live layout must not suppress a real delta in the independently invalidated donor")
         view.installSyntaxHighlighting(nil)
         XCTAssertTrue(try pixels(proxy) == uncolored, "Removing syntax or resetting the palette must clear all old drawn ink")
         XCTAssertTrue(zip(glyphs, proxy.textLineFragments).allSatisfy { $0 === $1 })

@@ -1,346 +1,250 @@
 import Foundation
 import os
-import SwiftTreeSitter
 import Rearrange
+import SwiftTreeSitter
 
 public enum TreeSitterClientError: Error {
     case stateInvalid
     case staleContent
 }
 
+/// Main-actor demand for one displayed source document. The worker owns the
+/// only parser and its mutable tree; submission never waits for native work.
 @MainActor
-@preconcurrency
 public final class TreeSitterClient {
-    public typealias TextProvider = SwiftTreeSitter.Predicate.TextProvider
+    public struct Snapshot: Sendable {
+        public let revision: UInt
+        public let tree: Tree
+        public let text: String
+    }
 
-    struct ContentEdit {
-        var rangeMutation: RangeMutation
-        var inputEdit: InputEdit
-        var limit: Int
+    nonisolated private static let checkpoint: TimeInterval = 0.004
 
-        var size: Int {
-            return max(abs(rangeMutation.delta), rangeMutation.range.length)
-        }
+    private struct Demand: Sendable {
+        var revision: UInt
+        var text: String
+        var rebuild: Bool
+        var length: Int? = nil
+        var edits: [InputEdit] = []
+    }
 
-        var affectedRange: NSRange {
-            let range = rangeMutation.range
+    /// Let a small parse finish naturally, but abandon superseded expensive
+    /// work at its next real native checkpoint. Retirement cancels immediately.
+    private final class Supersession: Sendable {
+        private let superseded = OSAllocatedUnfairLock(initialState: false)
 
-            // we want to expand our affected range just slightly, so that
-            // changes to immediately-adjacent tokens are included in the range checks
-            // for the cursor.
-            let start = max(range.location - 1, 0)
-            let end = min(max(range.max, range.max + rangeMutation.delta) + 1, limit)
+        func replace() { superseded.withLock { $0 = true } }
 
-            return NSRange(start..<end)
+        func shouldStop(started: ContinuousClock.Instant) -> Bool {
+            Task.isCancelled || (superseded.withLock { $0 }
+                && started.duration(to: .now) >= .seconds(TreeSitterClient.checkpoint))
         }
     }
 
-    private var oldEndPoint: Point?
-    private let parser: Parser
-    private var parseState: TreeSitterParseState
-    private var outstandingEdits: [ContentEdit]
-    private var version: Int
-    private let queue: DispatchQueue
-    private let retired = OSAllocatedUnfairLock(initialState: false)
-    private let semaphore: DispatchSemaphore
-    private let synchronousLengthThreshold: Int
+    private actor Worker {
+        typealias Reader = @Sendable (String) -> Parser.ReadBlock
 
-    // This was roughly determined to be the limit in characters
-    // before it's likely that tree-sitter edit processing
-    // and tree-diffing will start to become noticeably laggy
-    private let synchronousContentLengthThreshold: Int = 1_000_000
+        private let language: Language
+        private let read: Reader
+        private var parser: Parser?
+        // Keep the last published tree, interpolated through every exact edit.
+        // An obsolete returned tree must not replace that diff baseline.
+        private var baseline: (revision: UInt?, tree: MutableTree, text: String?)?
+        private var candidate: (revision: UInt, tree: MutableTree, text: String)?
+        private var isRetired = false
 
-    public let locationTransformer: Point.LocationTransformer?
+        init(language: Language, read: @escaping Reader) {
+            self.language = language
+            self.read = read
+        }
 
-    /// Invoked when parts of the text content have changed
-    ///
-    /// This function always returns values that represent
-    /// the current state of the content, even if the
-    /// system is working in the background.
-    public var invalidationHandler: (IndexSet) -> Void
+        func accept(_ revision: UInt) {
+            guard let candidate, candidate.revision == revision else { return }
+            baseline = (revision, candidate.tree, candidate.text)
+            self.candidate = nil
+        }
 
-    public init(language: Language, transformer: Point.LocationTransformer? = nil, synchronousLengthThreshold: Int = 1024) throws {
-        self.parser = Parser()
-        self.parseState = TreeSitterParseState(tree: nil)
-        self.outstandingEdits = []
-        self.version = 0
-        self.queue = DispatchQueue(label: "com.chimehq.Neon.TreeSitterClient")
-        self.semaphore = DispatchSemaphore(value: 1)
+        func parse(_ demand: Demand, accepted: UInt?, supersession: Supersession) -> IndexSet? {
+            guard !isRetired else { return nil }
+            if let accepted { accept(accepted) }
+            candidate = nil
+            if demand.rebuild { baseline = nil }
+            if let baseline {
+                self.baseline?.revision = nil
+                self.baseline?.text = nil
+                for edit in demand.edits { baseline.tree.edit(edit) }
+            }
+            // Apply the input edits even when canceled before the first read,
+            // so another demand starts from the right coordinate version.
+            let started = ContinuousClock.now
+            let shouldStop = { supersession.shouldStop(started: started) }
+            guard !shouldStop() else { return nil }
+            let active: Parser
+            if let parser {
+                active = parser
+            } else {
+                active = Parser()
+                do { try active.setLanguage(language) } catch { return nil }
+                parser = active
+            }
+            guard let parsed = active.parseWhileActive(tree: baseline?.tree, readBlock: read(demand.text),
+                                                       checkpoint: TreeSitterClient.checkpoint,
+                                                       isCancelled: shouldStop) else { return nil }
+            let length = demand.length ?? demand.text.utf16.count
+            let ranges: IndexSet
+            if let baseline {
+                ranges = baseline.tree.changedRanges(from: parsed).reduce(into: IndexSet()) {
+                    $0.insert(range: $1.bytes.range.clamped(to: length))
+                }
+            } else {
+                ranges = IndexSet(integersIn: 0..<length)
+            }
+            guard !shouldStop() else { return nil }
+            candidate = (demand.revision, parsed, demand.text)
+            return ranges
+        }
 
-        try parser.setLanguage(language)
+        func snapshot(_ revision: UInt) -> Snapshot? {
+            if let candidate, candidate.revision == revision, let tree = candidate.tree.copy() {
+                return Snapshot(revision: revision, tree: tree, text: candidate.text)
+            }
+            if let baseline, baseline.revision == revision, let text = baseline.text, let tree = baseline.tree.copy() {
+                return Snapshot(revision: revision, tree: tree, text: text)
+            }
+            return nil
+        }
 
-        self.invalidationHandler = { _ in }
-        self.locationTransformer = transformer
-        self.synchronousLengthThreshold = synchronousLengthThreshold
+        func retire() {
+            isRetired = true
+            candidate = nil
+            baseline = nil
+            parser = nil
+        }
     }
 
-    /// Called when this document stops owning syntax work, including viewport detachment.
+    private let worker: Worker
+    private var revision: UInt = 0
+    private var accepted: UInt?
+    private var pending: Demand?
+    private var edited = IndexSet()
+    private var active: (task: Task<Void, Never>, supersession: Supersession)?
+    private var isRetired = false
+
+    public var invalidationHandler: (IndexSet) -> Void = { _ in }
+
+    public convenience init(language: Language) {
+        self.init(language: language, read: { Parser.utf16SnapshotReader(for: $0) })
+    }
+
+    @_spi(Testing)
+    public init(language: Language, read: @escaping @Sendable (String) -> Parser.ReadBlock) {
+        worker = Worker(language: language, read: read)
+    }
+
+    public func replaceContent(_ text: String) {
+        guard !isRetired else { return }
+        revision &+= 1
+        pending = Demand(revision: revision, text: text, rebuild: true)
+        edited = []
+        schedule()
+    }
+
+    /// The previous range and new positions come from the native edit that
+    /// already happened, never from a guessed delta against a stale snapshot.
+    public func updateContent(_ text: String, edit: InputEdit, length: Int) {
+        guard !isRetired else { return }
+        let start = Int(edit.startByte) / 2
+        let oldEnd = Int(edit.oldEndByte) / 2
+        let newEnd = Int(edit.newEndByte) / 2
+        let range = NSRange(start..<oldEnd)
+        let delta = newEnd - oldEnd
+        revision &+= 1
+        if pending != nil {
+            pending?.revision = revision
+            pending?.text = text
+            pending?.length = length
+            if pending?.rebuild == false { pending?.edits.append(edit) }
+        } else {
+            pending = Demand(revision: revision, text: text, rebuild: false, length: length, edits: [edit])
+        }
+        edited = RangeMutation(range: range, delta: delta).transform(set: edited)
+        // A same-width token can still change a predicate/capture; include its
+        // neighbors so paired punctuation and boundary tokens are invalidated.
+        let lower = max(start - 1, 0)
+        let upper = min(newEnd + 1, length)
+        if lower < upper { edited.insert(integersIn: lower..<upper) }
+        schedule()
+    }
+
+    private func schedule() {
+        if let active {
+            active.supersession.replace()
+            return
+        }
+        guard let demand = pending else { return }
+        pending = nil
+        let worker = worker
+        let accepted = accepted
+        let supersession = Supersession()
+        let task = Task(priority: .userInitiated) { [weak self] in
+            let changes = await worker.parse(demand, accepted: accepted, supersession: supersession)
+            self?.finish(demand.revision, changes: changes)
+        }
+        active = (task, supersession)
+    }
+
+    private func finish(_ completed: UInt, changes: IndexSet?) {
+        active = nil
+        guard !isRetired else { return }
+        if completed == revision, let changes {
+            accepted = completed
+            let invalidated = changes.union(edited)
+            edited = []
+            let worker = worker
+            // Reclaim the superseded baseline on the worker even if no next
+            // edit arrives. A concurrent submission carries the same acceptance.
+            Task { await worker.accept(completed) }
+            if !invalidated.isEmpty { invalidationHandler(invalidated) }
+        }
+        if active == nil { schedule() }
+    }
+
     public func retire() {
-        retired.withLock { $0 = true }
-        version += 1
+        guard !isRetired else { return }
+        isRetired = true
+        pending = nil
+        edited = []
+        accepted = nil
         invalidationHandler = { _ in }
+        active?.task.cancel()
+        let worker = worker
+        Task { await worker.retire() }
     }
 
-    private nonisolated var isRetired: Bool { retired.withLock { $0 } }
-
-    private var hasQueuedWork: Bool {
-        return outstandingEdits.count > 0
-    }
-}
-
-extension TreeSitterClient {
-    /// Prepare for a content change.
-    ///
-    /// This method must be called before any content changes have been applied that
-    /// would affect how the `transformer`parameter will behave.
-    ///
-    /// - Parameter range: the range of content that will be affected by an edit
-    public func willChangeContent(in range: NSRange) {
-        oldEndPoint = locationTransformer?(range.max)
+    public var currentRevision: UInt? {
+        !isRetired && accepted == revision ? accepted : nil
     }
 
-    /// Process a change in the underlying text content.
-    ///
-    /// This method will re-parse the sections of the content
-    /// needed by tree-sitter. It may do so **asynchronously**
-    /// which means you **must** guarantee that `readHandler`
-    /// provides a stable, thread-safe view of the
-    /// content up until `completionHandler` is called.
-    ///
-    /// - Parameter range: the range that was affected by the edit
-    /// - Parameter delta: the change in length of the content
-    /// - Parameter limit: the current length of the content
-    /// - Parameter readHandler: a function that returns the text data
-    /// - Parameter completionHandler: invoked when the edit has been fully processed
-    public func didChangeContent(in range: NSRange,
-                                 delta: Int,
-                                 limit: Int,
-                                 readHandler: @escaping Parser.ReadBlock,
-                                 completionHandler: @escaping () -> Void) {
-        if locationTransformer != nil && oldEndPoint == nil {
-            assertionFailure("oldEndPoint unavailable")
-            return
+    /// Source and its independent immutable tree come from a single acceptance.
+    /// UI never blocks; queries schedule only for a non-nil current revision.
+    public func syntaxSnapshot() async throws -> Snapshot {
+        let expected = revision
+        while expected == revision, !isRetired, accepted != expected, let task = active?.task {
+            await task.value
         }
-        let oldEndPoint = self.oldEndPoint ?? .zero
-        self.oldEndPoint = nil
-
-        guard let inputEdit = InputEdit(range: range, delta: delta, oldEndPoint: oldEndPoint, transformer: locationTransformer) else {
-            assertionFailure("unable to build InputEdit")
-            return
+        try requireCurrent(expected)
+        guard accepted == expected, let tree = await worker.snapshot(expected) else {
+            try requireCurrent(expected)
+            throw TreeSitterClientError.stateInvalid
         }
-
-        // RangeMutation has a "limit" concept, used for bounds checking. However,
-        // they are treated as pre-application of the mutation. Here, the content
-        // has already changed. That's why it's optional!
-        //
-        // So, why use RangeMutation at all? Because we want to make use of its
-        // transformation capabilities for invalidations.
-        let mutation = RangeMutation(range: range, delta: delta)
-        let edit = ContentEdit(rangeMutation: mutation, inputEdit: inputEdit, limit: limit)
-
-        processEdit(edit, readHandler: readHandler, completionHandler: completionHandler)
+        try requireCurrent(expected)
+        return tree
     }
 
-
-}
-
-extension TreeSitterClient {
-    func processEdit(_ edit: ContentEdit, readHandler: @escaping Parser.ReadBlock, completionHandler: @escaping () -> Void) {
-        dispatchPrecondition(condition: .onQueue(.main))
-
-        let largeEdit = edit.size > synchronousLengthThreshold
-        let largeDocument = edit.limit > synchronousContentLengthThreshold
-        let runAsync = hasQueuedWork || largeEdit || largeDocument
-
-		self.version += 1
-
-        if runAsync == false {
-            processEditSync(edit, readHandler: readHandler, completionHandler: completionHandler)
-            return
-        }
-
-        processEditAsync(edit, readHandler: readHandler, completionHandler: completionHandler)
-    }
-
-    private func applyEdit(_ edit: ContentEdit, readHandler: @escaping Parser.ReadBlock) -> IndexSet {
-        let states: (TreeSitterParseState, TreeSitterParseState)? = {
-            semaphore.wait()
-            defer { semaphore.signal() }
-            guard !isRetired else { return nil }
-            let old = parseState
-            old.applyEdit(edit.inputEdit)
-            let tree = parser.parseWhileActive(tree: old.tree, readBlock: readHandler,
-                                               isCancelled: { self.isRetired })
-            parseState = TreeSitterParseState(tree: tree)
-            guard !isRetired else { return nil }
-            return (old.copy(), parseState.copy())
-        }()
-        guard let (old, new) = states else { return [] }
-        return computeInvalidatedSet(from: old, to: new, with: edit)
-    }
-
-    private func processEditSync(_ edit: ContentEdit, readHandler: @escaping Parser.ReadBlock, completionHandler: () -> Void) {
-        let set = applyEdit(edit, readHandler: readHandler)
-
-        completionHandler()
-
-        dispatchInvalidatedSet(set)
-    }
-
-    private func processEditAsync(_ edit: ContentEdit, readHandler: @escaping Parser.ReadBlock, completionHandler: @escaping () -> Void) {
-        outstandingEdits.append(edit)
-
-        queue.async {
-            let set = self.applyEdit(edit, readHandler: readHandler)
-
-			OperationQueue.main.addOperation {
-				let completedEdit = self.outstandingEdits.removeFirst()
-
-				assert(completedEdit.inputEdit == edit.inputEdit)
-
-				self.dispatchInvalidatedSet(set)
-
-				completionHandler()
-			}
+    private func requireCurrent(_ expected: UInt) throws {
+        guard !Task.isCancelled, !isRetired, expected == revision else {
+            throw TreeSitterClientError.staleContent
         }
     }
 
-    func computeInvalidatedSet(from oldState: TreeSitterParseState, to newState: TreeSitterParseState, with edit: ContentEdit) -> IndexSet {
-        let changedRanges = oldState.changedByteRanges(for: newState).map({ $0.range })
-
-        // we have to ensure that any invalidated ranges don't fall outside of limit
-        let clampedRanges = changedRanges.compactMap({ $0.clamped(to: edit.limit) })
-
-        var set = IndexSet(integersIn: edit.affectedRange)
-
-        set.insert(ranges: clampedRanges)
-
-        return set
-    }
-}
-
-extension TreeSitterClient {
-    private func transformRangeSet(_ set: IndexSet) -> IndexSet {
-        let rangeMutations = outstandingEdits.map({ $0.rangeMutation })
-
-        var transformedSet = set
-
-        // this ensures that the set we have computed lines up with
-        // the current state of the world
-        for rangeMutation in rangeMutations {
-            transformedSet = rangeMutation.transform(set: transformedSet)
-        }
-
-        return transformedSet
-    }
-
-    private func dispatchInvalidatedSet(_ set: IndexSet) {
-		dispatchPrecondition(condition: .onQueue(.main))
-
-        let transformedSet = transformRangeSet(set)
-
-        if transformedSet.isEmpty {
-            return
-        }
-
-        self.invalidationHandler(transformedSet)
-    }
-}
-
-extension TreeSitterClient {
-    private func executeQuery(
-        _ query: Query,
-        in range: NSRange,
-        textProvider: TextProvider?,
-        resolve: @escaping (ResolvingQueryMatchSequence<[QueryMatch]>) -> [NamedRange],
-        completionHandler: @escaping (Result<[NamedRange], TreeSitterClientError>) -> Void
-    ) {
-        dispatchPrecondition(condition: .onQueue(.main))
-        let startedVersion = version
-        queue.async {
-            self.semaphore.wait()
-            let state = self.parseState.copy()
-            self.semaphore.signal()
-
-            DispatchQueue.global().async {
-                let result: Result<[QueryMatch], TreeSitterClientError>
-                if let tree = state.tree, let node = tree.rootNode {
-                    let cursor = query.execute(node: node, in: tree)
-                    cursor.setRange(range)
-                    result = .success(Array(cursor))
-                } else {
-                    result = .failure(.stateInvalid)
-                }
-                OperationQueue.main.addOperation {
-                    guard startedVersion == self.version else {
-                        completionHandler(.failure(.staleContent))
-                        return
-                    }
-                    let context = Predicate.Context(textProvider: textProvider ?? { _, _ in nil })
-                    let resolved = result.map { resolve($0.resolve(with: context)) }
-                    guard startedVersion == self.version else {
-                        completionHandler(.failure(.staleContent))
-                        return
-                    }
-                    completionHandler(resolved)
-                }
-            }
-        }
-    }
-
-    public func executeHighlightsQuery(
-        _ query: Query, in range: NSRange, textProvider: TextProvider? = nil,
-        completionHandler: @escaping (Result<[NamedRange], TreeSitterClientError>) -> Void
-    ) {
-        executeQuery(query, in: range, textProvider: textProvider,
-                     resolve: { $0.highlights() }, completionHandler: completionHandler)
-    }
-
-    public func executeInjectionsQuery(
-        _ query: Query, in range: NSRange, textProvider: TextProvider? = nil,
-        completionHandler: @escaping (Result<[NamedRange], TreeSitterClientError>) -> Void
-    ) {
-        executeQuery(query, in: range, textProvider: textProvider,
-                     resolve: { $0.injections() }, completionHandler: completionHandler)
-    }
-
-    /// Fetches the current stable version of Tree
-    ///
-    /// This function always fetches the tree that represents the current state of the content, even if the
-    /// system is working in the background.
-    public func currentTree(completionHandler: @escaping (Result<Tree, TreeSitterClientError>) -> Void) {
-		dispatchPrecondition(condition: .onQueue(.main))
-
-        let startedVersion = version
-        queue.async {
-            self.semaphore.wait()
-            let tree = self.parseState.tree?.copy()
-            self.semaphore.signal()
-
-            OperationQueue.main.addOperation {
-                guard startedVersion == self.version else {
-                    completionHandler(.failure(.staleContent))
-                    return
-                }
-                if let tree {
-                    completionHandler(.success(tree))
-                } else {
-                    completionHandler(.failure(.stateInvalid))
-                }
-            }
-        }
-    }
-
-    /// Fetches the current stable version of Tree
-    ///
-    /// This function always fetches the tree that represents the current state of the content, even if the
-    /// system is working in the background.
-	@MainActor
-    public func currentTree() async throws -> Tree {
-        try await withCheckedThrowingContinuation { continuation in
-            currentTree() { result in
-				continuation.resume(with: result)
-            }
-        }
-    }
 }

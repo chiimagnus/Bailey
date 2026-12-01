@@ -100,6 +100,11 @@ nonisolated final class DiffGlyphSnapshot {
         self.fragment = fragment
     }
 
+    @MainActor
+    func updateSyntaxForeground(_ desired: [SyntaxForegroundRun], in coverage: IndexSet) {
+        if SyntaxForegroundRun.apply(desired, in: coverage, to: layout) { hasPaintChanges = true }
+    }
+
     func draw(at point: CGPoint, in context: CGContext) {
         if hasPaintChanges {
             hasPaintChanges = false
@@ -327,28 +332,14 @@ nonisolated final class DiffDeferredRowFragment: DiffFixedRowFragment {
             entry.slot.useNativeFallback = snapshot == nil
             if let snapshot {
                 let raw = NSRange(range, in: manager)
-                live.enumerateRenderingAttributes(from: range.location, reverse: false) { _, attributes, region in
-                    let source = NSRange(region, in: manager)
-                    guard source.location < NSMaxRange(raw) else { return false }
-                    if let color = attributes[.foregroundColor] as? NSColor {
-                        Self.paint(color, source: source, paragraph: raw, in: snapshot)
-                    }
-                    return true
-                }
+                let coverage = IndexSet(integersIn: raw.location..<NSMaxRange(raw))
+                let desired = SyntaxForegroundRun.installed(in: coverage, on: live)
+                snapshot.updateSyntaxForeground(desired, in: coverage)
             }
             live.invalidateLayout(for: range)
         }
         onChange?()
     }
-
-    private static func paint(_ color: NSColor?, source: NSRange, paragraph: NSRange, in seed: DiffGlyphSnapshot) {
-        let part = NSIntersectionRange(source, paragraph)
-        guard part.length > 0, let local = NSTextRange(part, in: seed.content) else { return }
-        if let color { seed.layout.addRenderingAttribute(.foregroundColor, value: color, for: local) }
-        else { seed.layout.removeRenderingAttribute(.foregroundColor, for: local) }
-        seed.hasPaintChanges = true
-    }
-
 
     /// The real text system may keep old elements alive after an edit. Apply
     /// that same transaction once per published donor, so unaffected native
@@ -404,12 +395,21 @@ nonisolated final class DiffDeferredRowFragment: DiffFixedRowFragment {
         schedule()
     }
 
-    func setForeground(_ color: NSColor?, in source: NSRange) {
+    func updateSyntaxForeground(_ desired: [SyntaxForegroundRun], in coverage: IndexSet) {
         for entry in entries.values {
             guard let seed = entry.slot.ready, let display = entry.displayed,
                   let manager = display.textLayoutManager?.textContentManager,
                   let range = display.textElement?.elementRange else { continue }
-            Self.paint(color, source: source, paragraph: NSRange(range, in: manager), in: seed)
+            let source = NSRange(range, in: manager)
+            let visible = coverage.intersection(IndexSet(integersIn: source.location..<NSMaxRange(source)))
+            guard !visible.isEmpty else { continue }
+            // Native live and donor invalidation can differ. Compare against
+            // the target's actual colors, not just the other layout's delta.
+            let clipped = desired.compactMap { run -> SyntaxForegroundRun? in
+                let overlap = NSIntersectionRange(source, run.range)
+                return overlap.length > 0 ? SyntaxForegroundRun(range: overlap, color: run.color) : nil
+            }
+            seed.updateSyntaxForeground(clipped, in: visible)
         }
     }
 

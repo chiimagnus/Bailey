@@ -43,7 +43,7 @@ import TreeSitterTypeScriptQueries
 import TreeSitterYAML
 import TreeSitterYAMLQueries
 
-public enum TreeSitterLanguage: CaseIterable, Hashable {
+public enum TreeSitterLanguage: CaseIterable, Hashable, Sendable {
     case bash
     case c
     case cpp

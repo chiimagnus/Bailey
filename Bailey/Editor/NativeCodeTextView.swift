@@ -1,4 +1,6 @@
 import AppKit
+import SwiftTreeSitter
+import TreeSitterClient
 
 /// Maximum unwrapped display width, in points. Full display wraps exceptionally
 /// long lines inside a bounded native TextKit 2 layout instead of hiding text.
@@ -114,10 +116,14 @@ class NativeCodeTextView: NSTextView {
         storage.replaceCharacters(in: range, with: replacement)
     }
 
+    private let evaluateSyntaxViewport: SyntaxViewportQuery.Evaluation
     private(set) var syntaxCoordinator: SyntaxHighlightCoordinator?
     private var syntaxConfiguration: SyntaxHighlightConfiguration?
+    private var syntaxPreparation: (source: SyntaxSourcePreparation, delivery: Task<Void, Never>)?
+    private var syntaxGitLFIndex: NativeTextLineIndex?
     private var syntaxSuspended = false
-    private var syntaxNeedsRepaint = false
+    private var syntaxForegroundIsStale = false
+    private var sourceBaseForeground: NSColor?
     private var nativeDocumentRetired = false
 
     /// Only a true content-owner retirement may detach this TextKit document.
@@ -135,12 +141,14 @@ class NativeCodeTextView: NSTextView {
         documentUndoManager.removeAllActions()
         suspendSyntaxHighlighting()
         syntaxConfiguration = nil
+        if sourceBaseForeground != nil {
+            (textContentStorage as? SourceContentStorage)?.beforeProjectionChanges = nil
+        }
         delegate = nil
         onCharacterEdit = nil
-        if let textEditObserver {
-            NotificationCenter.default.removeObserver(textEditObserver)
-            self.textEditObserver = nil
-        }
+        for observer in textEditObservers { NotificationCenter.default.removeObserver(observer) }
+        textEditObservers.removeAll()
+        charactersBeforeAttributeRepair = nil
         // AppKit can retain a detached NSTextView after a tab is closed.
         // Retirement must release the old document bytes now, independently
         // of when the view object itself is eventually deallocated.
@@ -171,7 +179,7 @@ class NativeCodeTextView: NSTextView {
         }
     }
 
-    private var cachedGlyphViewport: (source: NSRange, clip: NSRect, width: CGFloat, visible: IndexSet)?
+    private var syntaxViewportUpdate: Task<Void, Never>?
 
     /// TextKit's viewport can name the entire source paragraph when only a few
     /// wrapped glyph lines are on screen. Request their real UTF-16 ranges;
@@ -180,14 +188,8 @@ class NativeCodeTextView: NSTextView {
         guard let layout = textLayoutManager, let manager = layout.textContentManager,
               let viewport = layout.textViewportLayoutController.viewportRange else { return [] }
         let source = NSRange(viewport, in: manager)
-        guard source.length > SourceContentStorage.paragraphLimit else {
-            return Range(source).map { IndexSet(integersIn: $0) } ?? []
-        }
         let clip = visibleRect.offsetBy(dx: -textContainerOrigin.x, dy: -textContainerOrigin.y)
-        let width = layout.textContainer?.size.width ?? 0
-        if let cached = cachedGlyphViewport, cached.source == source, cached.clip == clip, cached.width == width {
-            return cached.visible
-        }
+        guard !clip.isEmpty else { return [] }
         var visible = IndexSet()
         layout.enumerateTextLayoutFragments(in: viewport) { fragment in
             guard fragment.state == .layoutAvailable else { return true }
@@ -203,54 +205,149 @@ class NativeCodeTextView: NSTextView {
             }
             return true
         }
-        cachedGlyphViewport = (source, clip, width, visible)
         return visible
     }
 
-    func refreshSyntaxViewport() {
-        cachedGlyphViewport = nil
-        syntaxCoordinator?.updateViewport()
+    /// Read after existing native layout or scroll work settles. Do not force
+    /// another layout pass, and don't capture a Files-only clip notification.
+    func scheduleSyntaxViewport() {
+        guard syntaxViewportUpdate == nil, syntaxCoordinator != nil, window != nil,
+              !syntaxSuspended, !isHiddenOrHasHiddenAncestor else { return }
+        syntaxViewportUpdate = Task { [weak self] in
+            guard !Task.isCancelled, let self else { return }
+            self.syntaxViewportUpdate = nil
+            self.syntaxCoordinator?.updateViewport(self.syntaxVisibleRanges())
+        }
     }
 
-    func setSyntaxForeground(_ color: NSColor?, in source: NSRange) {
-        guard source.length > 0, let range = NSTextRange(source, in: nativeContentManager) else { return }
-        if let color { nativeLayoutManager.addRenderingAttribute(.foregroundColor, value: color, for: range) }
-        else { nativeLayoutManager.removeRenderingAttribute(.foregroundColor, for: range) }
+    /// NSTextView.textColor can describe the first known token rather than
+    /// the applied default. Focus/reselection is not a palette transition.
+    func setSourceBaseForeground(_ base: NSColor) {
+        guard sourceBaseForeground != base, let source = textContentStorage as? SourceContentStorage else { return }
+        let first = sourceBaseForeground == nil
+        sourceBaseForeground = base
+        if first {
+            source.beforeProjectionChanges = { [weak self] temporary, backing, projectionChanged in
+                MainActor.assumeIsolated {
+                    self?.retireSourceForeground(temporary: temporary, backing: backing, changed: projectionChanged)
+                }
+            }
+        }
+        textColor = base
+        syntaxCoordinator?.invalidatePublishedForeground()
     }
 
-    func updateSyntaxHighlighting(for path: String) {
-        guard SyntaxHighlighting.language(for: path) != syntaxConfiguration?.language else { return }
-        installSyntaxHighlighting(SyntaxHighlighting.configuration(for: path))
+    private func retireSourceForeground(temporary: IndexSet, backing: IndexSet, changed: IndexSet) {
+        guard let storage = textStorage, let base = sourceBaseForeground else { return }
+        let retired = SyntaxForegroundRun.retireTemporary(in: temporary, on: nativeLayoutManager,
+                                                          currentLength: storage.length)
+        SyntaxForegroundRun.apply([], in: backing, to: storage, base: base)
+        let invalidated = changed.union(retired)
+        if !invalidated.isEmpty { syntaxCoordinator?.invalidatePublishedForeground(in: invalidated) }
     }
 
-    func installSyntaxHighlighting(_ configuration: SyntaxHighlightConfiguration?) {
-        guard !nativeDocumentRetired else { return }
+    func updateSyntaxForeground(_ desired: [SyntaxForegroundRun], in coverage: IndexSet) {
+        guard let base = sourceBaseForeground, let source = textContentStorage as? SourceContentStorage,
+              let storage = textStorage else {
+            SyntaxForegroundRun.apply(desired, in: coverage, to: nativeLayoutManager)
+            return
+        }
+        let projected = coverage.intersection(source.projectedSourceOffsets)
+        let ordinary = coverage.subtracting(projected)
+        if !ordinary.isEmpty {
+            source.updateSyntaxForeground {
+                storage.beginEditing()
+                defer { storage.endEditing() }
+                SyntaxForegroundRun.apply(projected.isEmpty ? desired : SyntaxForegroundRun.clipped(desired, to: ordinary),
+                                          in: ordinary, to: storage, base: base)
+            }
+        }
+        if !projected.isEmpty {
+            SyntaxForegroundRun.apply(ordinary.isEmpty ? desired : SyntaxForegroundRun.clipped(desired, to: projected),
+                                      in: projected, to: nativeLayoutManager)
+        }
+    }
+
+    func updateSyntaxHighlighting(for path: String, preparation: SyntaxSourcePreparation? = nil) {
+        guard SyntaxHighlighting.language(for: path) != syntaxConfiguration?.language else {
+            preparation?.cancel()
+            return
+        }
+        installSyntaxHighlighting(SyntaxHighlighting.configuration(for: path), preparation: preparation)
+    }
+
+    func installSyntaxHighlighting(_ configuration: SyntaxHighlightConfiguration?,
+                                   preparation: SyntaxSourcePreparation? = nil) {
+        guard !nativeDocumentRetired else {
+            preparation?.cancel()
+            return
+        }
+        cancelSyntaxPreparation()
         syntaxCoordinator?.deactivate()
         syntaxCoordinator = nil
+        syntaxGitLFIndex = nil
+        syntaxForegroundIsStale = syntaxForegroundIsStale || syntaxConfiguration != nil
         syntaxConfiguration = configuration
-        syntaxNeedsRepaint = true
-        if !syntaxSuspended { resumeSyntaxHighlighting() }
+        if syntaxSuspended { preparation?.cancel() }
+        else { resumeSyntaxHighlighting(preparation: preparation) }
+    }
+
+    private func cancelSyntaxPreparation() {
+        syntaxPreparation?.source.cancel()
+        syntaxPreparation?.delivery.cancel()
+        syntaxPreparation = nil
     }
 
     private func suspendSyntaxHighlighting() {
         syntaxSuspended = true
+        syntaxViewportUpdate?.cancel()
+        syntaxViewportUpdate = nil
+        cancelSyntaxPreparation()
         syntaxCoordinator?.deactivate()
         syntaxCoordinator = nil
+        syntaxGitLFIndex = nil
     }
 
-    private func resumeSyntaxHighlighting() {
-        guard !nativeDocumentRetired else { return }
-        syntaxSuspended = false
-        if syntaxNeedsRepaint {
-            setSyntaxForeground(nil, in: NSRange(location: 0, length: textStorage?.length ?? 0))
-            syntaxNeedsRepaint = false
+    private func resumeSyntaxHighlighting(preparation: SyntaxSourcePreparation? = nil) {
+        guard !nativeDocumentRetired else {
+            preparation?.cancel()
+            return
         }
-        guard syntaxCoordinator == nil, let configuration = syntaxConfiguration else { return }
+        syntaxSuspended = false
+        if syntaxForegroundIsStale {
+            updateSyntaxForeground([], in: IndexSet(integersIn: 0..<(textStorage?.length ?? 0)))
+            syntaxForegroundIsStale = false
+        }
+        guard syntaxCoordinator == nil, syntaxPreparation == nil, let configuration = syntaxConfiguration else {
+            preparation?.cancel()
+            return
+        }
+        switch preparation?.coordinates {
+        case .none:
+            mountSyntaxCoordinator(configuration, source: preparation, coordinates: nil)
+        case .ready(let coordinates):
+            mountSyntaxCoordinator(configuration, source: preparation, coordinates: coordinates)
+        case .pending(let task):
+            guard let preparation else { return }
+            // Text can paint and accept edits while the uncommon LF index is
+            // being prepared. The already-running root still has one owner.
+            let delivery = Task { [weak self] in
+                let coordinates = await task.value
+                guard !Task.isCancelled, let self else { return }
+                self.syntaxPreparation = nil
+                self.mountSyntaxCoordinator(configuration, source: preparation, coordinates: coordinates)
+            }
+            syntaxPreparation = (preparation, delivery)
+        }
+    }
+
+    private func mountSyntaxCoordinator(_ configuration: SyntaxHighlightConfiguration,
+                                        source: SyntaxSourcePreparation?, coordinates: NativeTextLineIndex?) {
         syntaxCoordinator = SyntaxHighlightCoordinator(
             textView: self, theme: configuration.theme, language: configuration.language,
-            highlightsData: configuration.highlightsData,
-            injectionsData: configuration.injectionsData
+            root: source?.root, coordinates: coordinates, evaluate: evaluateSyntaxViewport
         )
+        scheduleSyntaxViewport()
     }
 
     // Parsing is presentation state, not part of the retained native document.
@@ -326,7 +423,8 @@ class NativeCodeTextView: NSTextView {
     }
     var onCharacterEdit: ((NSRange, String, CharacterReplacement?) -> Void)?
     private var pendingCharacterReplacement: CharacterReplacement?
-    private var textEditObserver: (any NSObjectProtocol)?
+    private var textEditObservers: [any NSObjectProtocol] = []
+    private var charactersBeforeAttributeRepair: (range: NSRange, delta: Int)?
     private struct CompositionChange {
         let range: NSRange
         let removed: String
@@ -353,7 +451,7 @@ class NativeCodeTextView: NSTextView {
         if let storage = textStorage, affectedCharRange.location != NSNotFound,
            affectedCharRange.location >= 0, affectedCharRange.length >= 0,
            NSMaxRange(affectedCharRange) <= storage.length {
-            let removed = storage.attributedSubstring(from: affectedCharRange).string
+            let removed = storage.mutableString.substring(with: affectedCharRange)
             if let replacementString {
                 pendingCharacterReplacement = CharacterReplacement(
                     range: affectedCharRange, removed: removed,
@@ -543,8 +641,10 @@ class NativeCodeTextView: NSTextView {
     }
 
     init(contentStorage storage: NSTextContentStorage = NSTextContentStorage(),
-         undoManager: UndoManager = UndoManager()) {
+         undoManager: UndoManager = UndoManager(),
+         evaluateSyntaxViewport: @escaping SyntaxViewportQuery.Evaluation = SyntaxViewportQuery.evaluate) {
         documentUndoManager = undoManager
+        self.evaluateSyntaxViewport = evaluateSyntaxViewport
         let layout = NSTextLayoutManager()
         let container = NSTextContainer(size: CGSize(width: 1000, height: CGFloat.greatestFiniteMagnitude))
         storage.addTextLayoutManager(layout)
@@ -576,20 +676,35 @@ class NativeCodeTextView: NSTextView {
             resetDocumentIndex(textStorage?.string ?? "")
         }
         if let textStorage {
-            textEditObserver = NotificationCenter.default.addObserver(
-                forName: NSTextStorage.didProcessEditingNotification,
-                object: textStorage, queue: .main
-            ) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self, let storage = self.textStorage else { return }
-                    self.processStorageEdit(storage)
-                }
-            }
+            let notifications = NotificationCenter.default
+            textEditObservers = [
+                notifications.addObserver(forName: NSTextStorage.willProcessEditingNotification,
+                                          object: textStorage, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, let storage = self.textStorage else { return }
+                        // AppKit fixes attributes after this event, which can
+                        // extend the reported character edit to a paragraph.
+                        self.charactersBeforeAttributeRepair = storage.editedMask.contains(.editedCharacters)
+                            ? (storage.editedRange, storage.changeInLength) : nil
+                    }
+                },
+                notifications.addObserver(forName: NSTextStorage.didProcessEditingNotification,
+                                          object: textStorage, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, let storage = self.textStorage else { return }
+                        self.processStorageEdit(storage)
+                    }
+                },
+            ]
         }
     }
 
     isolated deinit {
-        if let textEditObserver { NotificationCenter.default.removeObserver(textEditObserver) }
+        syntaxPreparation?.source.cancel()
+        syntaxPreparation?.delivery.cancel()
+        syntaxViewportUpdate?.cancel()
+        syntaxCoordinator?.deactivate()
+        for observer in textEditObservers { NotificationCenter.default.removeObserver(observer) }
     }
 
     @available(*, unavailable)
@@ -943,7 +1058,7 @@ class NativeCodeTextView: NSTextView {
         super.layout()
         defer {
             findMarks?.needsDisplay = true
-            refreshSyntaxViewport()
+            scheduleSyntaxViewport()
         }
         if let height = overrideContentHeight, height > 0 {
             updatePinnedContentHeight()
@@ -1015,6 +1130,21 @@ class NativeCodeTextView: NSTextView {
         if let source = textContentStorage as? SourceContentStorage, source.usesOnlyVerifiedTruncation {
             source.installVerifiedTruncation(ranges: [])
         }
+    }
+
+    private var canShareNativeSyntaxCoordinates: Bool {
+        lineIndex?.hasNativeOnlySeparators == false && lineIndex?.length == textStorage?.length
+    }
+
+    func installSyntaxCoordinates(for text: String, prepared: NativeTextLineIndex?) {
+        syntaxGitLFIndex = canShareNativeSyntaxCoordinates ? nil : (prepared ?? NativeTextLineIndex(gitLF: text))
+    }
+
+    /// Borrow only a point from the current owner; never retain a native index
+    /// snapshot across an edit (which would copy its backing arrays).
+    func syntaxPoint(at offset: Int) -> Point? {
+        guard let point = (syntaxGitLFIndex ?? lineIndex)?.utf16Coordinate(at: offset) else { return nil }
+        return Point(row: point.row, column: point.byteColumn)
     }
 
     /// Git-LF rows coincide with native paragraphs when no bare CR or Unicode
@@ -1180,32 +1310,39 @@ class NativeCodeTextView: NSTextView {
         guard storage.editedMask.contains(.editedCharacters) else { return }
         let pending = pendingCharacterReplacement
         pendingCharacterReplacement = nil
-        cachedGlyphViewport = nil
-        if syntaxSuspended, syntaxConfiguration != nil { syntaxNeedsRepaint = true }
-        let edited = storage.editedRange
+        if syntaxSuspended, syntaxConfiguration != nil { syntaxForegroundIsStale = true }
+        let repaired = storage.editedRange
+        let delta = storage.changeInLength
         let attributesChanged = storage.editedMask.contains(.editedAttributes)
-        let priorLength = edited.length - storage.changeInLength
-        guard edited.location != NSNotFound, edited.location >= 0,
-              priorLength >= 0, NSMaxRange(edited) <= storage.length else {
+        let early = charactersBeforeAttributeRepair
+        charactersBeforeAttributeRepair = nil
+        guard repaired.location != NSNotFound, repaired.location >= 0,
+              repaired.length >= max(0, delta), NSMaxRange(repaired) <= storage.length else {
             resetDocumentIndex(storage.string)
+            if syntaxCoordinator != nil || syntaxPreparation != nil {
+                installSyntaxHighlighting(syntaxConfiguration)
+            }
             updateGutter()
             findOwner?.documentChanged(in: self)
             return
         }
-        let previousRange = NSRange(location: edited.location, length: priorLength)
-        let replacement = storage.attributedSubstring(from: edited).string
-        // TextKit 2 may report the entire paragraph. Validate the pre-edit
-        // range and bytes once for every consumer of the actual replacement.
+        let edited: NSRange
+        if let early, early.delta == delta, early.range.location >= repaired.location,
+           early.range.location <= NSMaxRange(repaired), early.range.length >= max(0, delta),
+           early.range.length <= NSMaxRange(repaired) - early.range.location {
+            edited = early.range
+        } else {
+            edited = repaired
+        }
+        let previousRange = NSRange(location: edited.location, length: edited.length - delta)
+        let currentText = storage.mutableString
+        let replacement = currentText.substring(with: edited)
+        // Only an exact aggregate match proves a single proposed edit. An
+        // enclosing range can contain a second coalesced character mutation.
         let precise: CharacterReplacement?
-        if let pending, previousRange.location <= pending.range.location,
-           NSMaxRange(previousRange) >= NSMaxRange(pending.range),
-           pending.originalLength == storage.length - storage.changeInLength,
-           storage.changeInLength == pending.inserted.utf16.count - pending.range.length,
-           NSMaxRange(NSRange(location: pending.range.location,
-                              length: pending.inserted.utf16.count)) <= storage.length,
-           storage.attributedSubstring(from: NSRange(location: pending.range.location,
-                                                      length: pending.inserted.utf16.count))
-               .string.utf8.elementsEqual(pending.inserted.utf8) {
+        if let pending, previousRange == pending.range,
+           pending.originalLength == storage.length - delta,
+           replacement.utf8.elementsEqual(pending.inserted.utf8) {
             precise = pending
         } else {
             precise = nil
@@ -1222,23 +1359,25 @@ class NativeCodeTextView: NSTextView {
             if NSMaxRange(insertedRange) <= storage.length {
                 composition?.changes.append(CompositionChange(
                     range: pending.range, removed: pending.removed,
-                    inserted: storage.attributedSubstring(from: insertedRange).string
+                    inserted: currentText.substring(with: insertedRange)
                 ))
                 composition?.pending = nil
             }
         }
-        let currentText = storage.string as NSString
-        // Search the native UTF-16 storage; a TextKit replacement can be
-        // the whole document, not a small Swift string.
-        let formFeedRange = hasFormFeed ? NSRange(location: 0, length: storage.length) : edited
-        hasFormFeed = currentText.range(of: "\u{000C}", options: .literal,
-                                        range: formFeedRange).location != NSNotFound
+        if replacement.utf16.contains(0x000C) {
+            hasFormFeed = true
+        } else if hasFormFeed, precise?.removed.utf16.contains(0x000C) != false {
+            hasFormFeed = currentText.range(of: "\u{000C}", options: .literal).location != NSNotFound
+        }
         let previousParagraphCount = lineIndex?.lineCount
         let previousNativeOnlySeparators = lineIndex?.hasNativeOnlySeparators
-        syntaxCoordinator?.willChangeContent(in: previousRange)
-        if lineIndex?.length == storage.length - storage.changeInLength,
+        let oldLength = storage.length - delta
+        let syntaxHasOldCoordinates = (syntaxGitLFIndex?.length ?? lineIndex?.length) == oldLength
+        let start = syntaxCoordinator != nil && syntaxHasOldCoordinates ? syntaxPoint(at: previousRange.location) : nil
+        let oldEnd = start != nil ? syntaxPoint(at: NSMaxRange(previousRange)) : nil
+        if lineIndex?.length == oldLength,
            let changed = lineIndex?.replace(
-               in: previousRange, replacementLength: replacement.utf16.count,
+               in: previousRange, replacementLength: edited.length,
                text: currentText
            ), let index = lineIndex {
             if let measured = measuredLineWidths, measured.font.isEqual(font) {
@@ -1251,22 +1390,52 @@ class NativeCodeTextView: NSTextView {
         }
         // The parser needs immutable bytes, not a reconstructed attributed
         // document on every edit. Storage already owns the current string.
-        syntaxCoordinator?.didChangeContent(storage.string, in: previousRange,
-                                           replacementString: replacement)
+        if let preparation = syntaxPreparation {
+            // Missing pre-edit points forbid interpolation. Replace only the
+            // demand, not the document's parser owner or its pending lifetime.
+            var source = preparation.source
+            source.cancelCoordinates()
+            preparation.delivery.cancel()
+            syntaxPreparation = nil
+            let text = storage.string
+            source.root.replaceContent(text)
+            source.coordinates = canShareNativeSyntaxCoordinates ? nil
+                : .pending(Task { await SyntaxSourcePreparation.prepareCoordinates(text) })
+            resumeSyntaxHighlighting(preparation: source)
+        } else if let syntaxCoordinator {
+            let source = storage.string
+            if canShareNativeSyntaxCoordinates {
+                syntaxGitLFIndex = nil
+            } else if syntaxGitLFIndex?.length == oldLength {
+                syntaxGitLFIndex?.replace(in: previousRange, replacementLength: edited.length, text: currentText)
+            } else {
+                syntaxGitLFIndex = NativeTextLineIndex(gitLF: source)
+            }
+            let edit: InputEdit?
+            if let start, let oldEnd, let newEnd = syntaxPoint(at: NSMaxRange(edited)) {
+                edit = InputEdit(startByte: previousRange.location * 2,
+                                 oldEndByte: NSMaxRange(previousRange) * 2, newEndByte: NSMaxRange(edited) * 2,
+                                 startPoint: start, oldEndPoint: oldEnd, newEndPoint: newEnd)
+            } else {
+                edit = nil
+            }
+            syntaxCoordinator.didChangeContent(source, edit: edit, in: previousRange,
+                                               delta: delta, contentLength: storage.length)
+        }
+        scheduleSyntaxViewport()
         updateGutter()
         if !isWrappingLines, let width = enclosingScrollView?.contentView.bounds.width {
             configureWrapping(false, viewportWidth: width)
         }
-        storageCharactersDidChange(in: precise?.range ?? previousRange, replacement: precise?.inserted ?? replacement,
+        storageCharactersDidChange(in: previousRange, replacement: replacement,
                                    nativeParagraphGeometryChanged: previousParagraphCount != lineIndex?.lineCount
                                        || previousNativeOnlySeparators != lineIndex?.hasNativeOnlySeparators)
         onCharacterEdit?(previousRange, replacement, precise)
-        findOwner?.documentChanged(in: self, previousRange: precise?.range ?? previousRange,
-                                   insertedLength: precise?.inserted.utf16.count ?? edited.length)
+        findOwner?.documentChanged(in: self, previousRange: previousRange, insertedLength: edited.length)
         // Native attributed replacements can replace paragraph styles without
         // changing the current width mode. Repair only the edited range.
         if attributesChanged, isTruncatingLongLines {
-            applyLineBreakMode(.byTruncatingTail, to: storage, in: edited)
+            applyLineBreakMode(.byTruncatingTail, to: storage, in: repaired)
         }
     }
 
@@ -1288,7 +1457,17 @@ class NativeCodeClipView: NSClipView {
         finish()
     }
 
+    override func setBoundsOrigin(_ newOrigin: NSPoint) {
+        let previous = bounds.origin
+        super.setBoundsOrigin(newOrigin)
+        if bounds.origin != previous { (documentView as? NativeCodeTextView)?.scheduleSyntaxViewport() }
+    }
+
     override func scroll(to newOrigin: NSPoint) {
+        let previous = bounds.origin
+        defer {
+            if bounds.origin != previous { (documentView as? NativeCodeTextView)?.scheduleSyntaxViewport() }
+        }
         guard let anchor = resizeAnchor else {
             super.scroll(to: newOrigin)
             return

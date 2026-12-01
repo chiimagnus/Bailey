@@ -2,12 +2,12 @@ import AppKit
 import SwiftTreeSitter
 import TreeSitterResource
 // Base query files, for languages whose highlights inherit another language's
-// (see `highlightsData(for:)`).
+// (see HighlightQueryCache's bundled resources).
 import TreeSitterCQueries
 import TreeSitterJavaScriptQueries
 import TreeSitterTypeScriptQueries
-// Injection query files, for languages that embed other languages (see
-// `injectionsData(for:)`). Like the base-query modules above, these are
+// Fixed injection resources for languages that embed other languages.
+// Like the base-query modules above, these are
 // internal plugin targets imported directly for MemberImportVisibility.
 import TreeSitterHTMLQueries
 import TreeSitterMarkdownQueries
@@ -27,7 +27,7 @@ import TreeSitterTSX
 /// with the `typescript` grammar makes every element a parse error, which is
 /// why the JSX in one used to render as one long unbroken string. See
 /// `Vendor/TreeSitterTSX`.
-nonisolated enum SyntaxLanguage: Hashable {
+nonisolated enum SyntaxLanguage: Hashable, Sendable {
     case bundled(TreeSitterLanguage)
     case tsx
 
@@ -39,8 +39,8 @@ nonisolated enum SyntaxLanguage: Hashable {
         }
     }
 
-    /// A case index is Sendable; the upstream enum and raw parser pointers
-    /// are not. Recreate the immutable grammar on the compilation worker.
+    /// Recreate the immutable grammar on the worker from its stable case
+    /// index rather than moving raw C pointers across actors.
     var grammarIndex: Int? {
         switch self {
         case .tsx: TreeSitterLanguage.allCases.count
@@ -48,11 +48,25 @@ nonisolated enum SyntaxLanguage: Hashable {
         }
     }
 
-    static func parser(grammarIndex: Int) -> OpaquePointer? {
+    init?(grammarIndex: Int) {
         let grammars = TreeSitterLanguage.allCases
         guard grammarIndex >= 0 && grammarIndex <= grammars.count else { return nil }
-        return grammarIndex == grammars.count
-            ? tree_sitter_tsx() : grammars[grammarIndex].parser
+        self = grammarIndex == grammars.count ? .tsx : .bundled(grammars[grammarIndex])
+    }
+
+    static func parser(grammarIndex: Int) -> OpaquePointer? {
+        SyntaxLanguage(grammarIndex: grammarIndex)?.parser
+    }
+
+    /// Select the fixed resource without touching the filesystem or bundle URL.
+    var injectionResource: SyntaxInjectionResource? {
+        switch self {
+        case .bundled(.markdown): .markdown
+        case .bundled(.html): .html
+        case .bundled(.php): .php
+        case .bundled(.rust): .rust
+        default: nil
+        }
     }
 
     static func compileQuery(grammarIndex: Int, data: Data) -> SwiftTreeSitter.Query? {
@@ -60,6 +74,19 @@ nonisolated enum SyntaxLanguage: Hashable {
         return try? SwiftTreeSitter.Query(
             language: SwiftTreeSitter.Language(language: parser), data: data
         )
+    }
+}
+
+nonisolated enum SyntaxInjectionResource {
+    case markdown, html, php, rust
+
+    var url: URL {
+        switch self {
+        case .markdown: TreeSitterMarkdownQueries.Query.injectionsFileURL
+        case .html: TreeSitterHTMLQueries.Query.injectionsFileURL
+        case .php: TreeSitterPHPQueries.Query.injectionsFileURL
+        case .rust: TreeSitterRustQueries.Query.injectionsFileURL
+        }
     }
 }
 
@@ -95,14 +122,88 @@ enum SyntaxHighlighting {
     @MainActor
     static func configuration(for path: String) -> SyntaxHighlightConfiguration? {
         guard let language = language(for: path) else { return nil }
-        return SyntaxHighlightConfiguration(
-            theme: theme,
-            language: language,
-            highlightsData: highlightsData(for: language),
-            injectionsData: injectionsData(for: language)
-        )
+        return SyntaxHighlightConfiguration(theme: theme, language: language)
     }
 
+    /// The tree-sitter language named by an injection's `@injection.language`
+    /// capture — the info string after a code fence (` ```bash `), or a name a
+    /// grammar hard-codes (HTML injects `"javascript"`/`"css"`). Resolved
+    /// against a small alias table and then the file-extension map, since fence
+    /// info strings are usually just extensions (`sh`, `js`, `py`). Names with
+    /// no bundled grammar (`text`, `diff`, `markdown_inline`, …) return `nil`
+    /// and that region is left as plain text.
+    nonisolated static func language(forInjectionName name: String) -> SyntaxLanguage? {
+        let key = name.lowercased()
+        if key == tsxExtension || key == "typescriptreact" { return .tsx }
+        if let language = injectionAliases[key] { return .bundled(language) }
+        return byExtension[key].map(SyntaxLanguage.bundled)
+    }
+
+    /// Long-form injection names not already covered by `byExtension` (which
+    /// handles `sh`, `js`, `ts`, `py`, `rb`, `rs`, `cpp`, `c++`, `yml`, …).
+    nonisolated private static let injectionAliases: [String: TreeSitterLanguage] = [
+        "shell": .bash, "shellscript": .bash, "shell-script": .bash,
+        "javascript": .javascript, "node": .javascript, "javascriptreact": .javascript,
+        "typescript": .typescript,
+        "python": .python,
+        "ruby": .ruby,
+        "rust": .rust,
+        "golang": .go,
+        "cplusplus": .cpp,
+        "csharp": .csharp, "c#": .csharp,
+        "markdown": .markdown,
+    ]
+
+    /// The tree-sitter language for a file, matched by extension first and
+    /// then by a few well-known extensionless names.
+    static func language(for path: String) -> SyntaxLanguage? {
+        let name = (path as NSString).lastPathComponent.lowercased()
+        let ext = (name as NSString).pathExtension
+        // Kept out of `byExtension`, which only holds the plugin's grammars.
+        if ext == tsxExtension { return .tsx }
+        if let language = byExtension[ext] {
+            return .bundled(language)
+        }
+        return byName[name].map(SyntaxLanguage.bundled)
+    }
+
+    /// The one extension that needs the vendored grammar. `.mts`/`.cts` stay on
+    /// plain TypeScript — only `.tsx` may contain JSX.
+    nonisolated private static let tsxExtension = "tsx"
+
+    nonisolated private static let byExtension: [String: TreeSitterLanguage] = [
+        "swift": .swift,
+        "js": .javascript, "mjs": .javascript, "cjs": .javascript, "jsx": .javascript,
+        "ts": .typescript, "mts": .typescript, "cts": .typescript,
+        "json": .json, "jsonc": .json, "json5": .json,
+        "py": .python, "pyi": .python, "pyw": .python,
+        "rb": .ruby, "rake": .ruby, "gemspec": .ruby,
+        "rs": .rust,
+        "go": .go,
+        "c": .c, "h": .c,
+        "cc": .cpp, "cpp": .cpp, "cxx": .cpp, "c++": .cpp,
+        "hpp": .cpp, "hh": .cpp, "hxx": .cpp, "h++": .cpp,
+        "cs": .csharp,
+        "css": .css,
+        "html": .html, "htm": .html, "xhtml": .html,
+        "java": .java,
+        "php": .php, "phtml": .php,
+        "sh": .bash, "bash": .bash, "zsh": .bash, "ksh": .bash,
+        "sql": .sql,
+        "toml": .toml,
+        "yaml": .yaml, "yml": .yaml,
+        "md": .markdown, "markdown": .markdown, "mdown": .markdown, "mkd": .markdown, "mdx": .markdown,
+    ]
+
+    private static let byName: [String: TreeSitterLanguage] = [
+        ".bashrc": .bash, ".bash_profile": .bash, ".profile": .bash,
+        ".zshrc": .bash, ".zprofile": .bash, ".zshenv": .bash,
+        "gemfile": .ruby, "rakefile": .ruby, "podfile": .ruby, "brewfile": .ruby,
+    ]
+}
+
+// Fixed resources belong to the shared query cache, not to each view.
+extension HighlightQueryCache {
     /// The combined highlights query for a language: the query files it
     /// *inherits* (nvim-treesitter's `; inherits:` convention) concatenated
     /// ahead of its own, so the language-specific captures win. SwiftTreeSitter
@@ -114,7 +215,13 @@ enum SyntaxHighlighting {
     /// `@tag`/`@attribute` captures have to beat the generic `(identifier)`
     /// rules both parents apply to the same node, so that `<main>` and `<Foo>`
     /// come out looking alike.
-    static func highlightsData(for language: SyntaxLanguage) -> Data {
+    nonisolated static func bundledData(
+        for language: SyntaxLanguage, kind: Kind
+    ) -> Data? {
+        if kind == .injections {
+            guard let url = language.injectionResource?.url else { return nil }
+            return try? Data(contentsOf: url)
+        }
         var urls: [URL] = []
         switch language {
         case .tsx:
@@ -149,103 +256,6 @@ enum SyntaxHighlighting {
             data.append(chunk)
             data.append(0x0A) // keep concatenated query files on separate lines
         }
-        return data
+        return data.isEmpty ? nil : data
     }
-
-    /// The injections query for a language that embeds *other* languages — e.g.
-    /// markdown fenced code blocks (` ```sh `), HTML `<script>`/`<style>`, PHP's
-    /// interleaved HTML, Rust macro bodies — or `nil` for a self-contained
-    /// language. When non-nil, `SyntaxHighlightCoordinator` sub-parses each
-    /// embedded region with its own grammar so, say, a shell block's comments
-    /// get the comment color instead of rendering as plain text.
-    ///
-    /// The single `.scm` isn't inheritance-merged (unlike `highlightsData`):
-    /// injection queries don't use nvim's `; inherits:` convention.
-    static func injectionsData(for language: SyntaxLanguage) -> Data? {
-        let url: URL
-        switch language {
-        case .bundled(.markdown): url = TreeSitterMarkdownQueries.Query.injectionsFileURL
-        case .bundled(.html):     url = TreeSitterHTMLQueries.Query.injectionsFileURL
-        case .bundled(.php):      url = TreeSitterPHPQueries.Query.injectionsFileURL
-        case .bundled(.rust):     url = TreeSitterRustQueries.Query.injectionsFileURL
-        default:                  return nil
-        }
-        return try? Data(contentsOf: url)
-    }
-
-    /// The tree-sitter language named by an injection's `@injection.language`
-    /// capture — the info string after a code fence (` ```bash `), or a name a
-    /// grammar hard-codes (HTML injects `"javascript"`/`"css"`). Resolved
-    /// against a small alias table and then the file-extension map, since fence
-    /// info strings are usually just extensions (`sh`, `js`, `py`). Names with
-    /// no bundled grammar (`text`, `diff`, `markdown_inline`, …) return `nil`
-    /// and that region is left as plain text.
-    static func language(forInjectionName name: String) -> SyntaxLanguage? {
-        let key = name.lowercased()
-        if key == tsxExtension || key == "typescriptreact" { return .tsx }
-        if let language = injectionAliases[key] { return .bundled(language) }
-        return byExtension[key].map(SyntaxLanguage.bundled)
-    }
-
-    /// Long-form injection names not already covered by `byExtension` (which
-    /// handles `sh`, `js`, `ts`, `py`, `rb`, `rs`, `cpp`, `c++`, `yml`, …).
-    private static let injectionAliases: [String: TreeSitterLanguage] = [
-        "shell": .bash, "shellscript": .bash, "shell-script": .bash,
-        "javascript": .javascript, "node": .javascript, "javascriptreact": .javascript,
-        "typescript": .typescript,
-        "python": .python,
-        "ruby": .ruby,
-        "rust": .rust,
-        "golang": .go,
-        "cplusplus": .cpp,
-        "csharp": .csharp, "c#": .csharp,
-        "markdown": .markdown,
-    ]
-
-    /// The tree-sitter language for a file, matched by extension first and
-    /// then by a few well-known extensionless names.
-    static func language(for path: String) -> SyntaxLanguage? {
-        let name = (path as NSString).lastPathComponent.lowercased()
-        let ext = (name as NSString).pathExtension
-        // Kept out of `byExtension`, which only holds the plugin's grammars.
-        if ext == tsxExtension { return .tsx }
-        if let language = byExtension[ext] {
-            return .bundled(language)
-        }
-        return byName[name].map(SyntaxLanguage.bundled)
-    }
-
-    /// The one extension that needs the vendored grammar. `.mts`/`.cts` stay on
-    /// plain TypeScript — only `.tsx` may contain JSX.
-    private static let tsxExtension = "tsx"
-
-    private static let byExtension: [String: TreeSitterLanguage] = [
-        "swift": .swift,
-        "js": .javascript, "mjs": .javascript, "cjs": .javascript, "jsx": .javascript,
-        "ts": .typescript, "mts": .typescript, "cts": .typescript,
-        "json": .json, "jsonc": .json, "json5": .json,
-        "py": .python, "pyi": .python, "pyw": .python,
-        "rb": .ruby, "rake": .ruby, "gemspec": .ruby,
-        "rs": .rust,
-        "go": .go,
-        "c": .c, "h": .c,
-        "cc": .cpp, "cpp": .cpp, "cxx": .cpp, "c++": .cpp,
-        "hpp": .cpp, "hh": .cpp, "hxx": .cpp, "h++": .cpp,
-        "cs": .csharp,
-        "css": .css,
-        "html": .html, "htm": .html, "xhtml": .html,
-        "java": .java,
-        "php": .php, "phtml": .php,
-        "sh": .bash, "bash": .bash, "zsh": .bash, "ksh": .bash,
-        "sql": .sql,
-        "toml": .toml,
-        "yaml": .yaml, "yml": .yaml,
-        "md": .markdown, "markdown": .markdown, "mdown": .markdown, "mkd": .markdown, "mdx": .markdown,
-    ]
-
-    private static let byName: [String: TreeSitterLanguage] = [
-        ".bashrc": .bash, ".bash_profile": .bash, ".profile": .bash,
-        ".zshrc": .bash, ".zprofile": .bash, ".zshenv": .bash,
-        "gemfile": .ruby, "rakefile": .ruby, "podfile": .ruby, "brewfile": .ruby,
-    ]
 }

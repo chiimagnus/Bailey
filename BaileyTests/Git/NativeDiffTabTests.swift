@@ -627,11 +627,11 @@ final class NativeDiffTabTests: XCTestCase {
             scrollViews.append(pane.scrollView)
             weakResources.append(WeakNativeResource(editor: pane.textView))
             retainedEditors.append(pane.textView)
-            let highlighter = try XCTUnwrap(pane.textView.syntaxCoordinator?.highlighter)
+            let syntax = try XCTUnwrap(pane.textView.syntaxCoordinator)
             lateHighlightChecks.append {
-                XCTAssertEqual(highlighter.textInterface.length, 0)
-                XCTAssertTrue(highlighter.textInterface.visibleRanges.isEmpty)
-                highlighter.visibleContentDidChange()
+                syntax.updateViewport(IndexSet(integersIn: 0..<100))
+                XCTAssertNil(syntax.tsClient.currentRevision)
+                XCTAssertTrue(syntax.valid.isEmpty)
             }
         }
         XCTAssertEqual(project.tabs.count, 20)
@@ -642,9 +642,8 @@ final class NativeDiffTabTests: XCTestCase {
             XCTAssertNil(scrollView.documentView,
                          "Old cached NSScrollViews must not retain their retired content")
         }
-        // Neon can schedule a main-queue token request before retirement and
-        // execute it afterwards, while AppKit still strongly holds the view.
-        // Those requests must never touch an already detached TextKit layout.
+        // A stale viewport update may arrive while AppKit still retains the
+        // old surface. It must neither restart syntax nor validate old coverage.
         for check in lateHighlightChecks { check() }
         retainedEditors.removeAll()
         try await wait({
