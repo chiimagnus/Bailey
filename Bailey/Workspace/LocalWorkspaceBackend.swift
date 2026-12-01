@@ -167,6 +167,32 @@ nonisolated final class LocalWorkspaceBackend: WorkspaceBackend {
         return try Self.readSync(path: candidate, maxBytes: maxBytes, confinedTo: root, prefixOnly: prefixOnly)
     }
 
+    @concurrent func revalidatePreviewFile(
+        _ path: String, maxBytes: Int, confinedTo directory: String, previous: ReadableFile?
+    ) async throws -> (data: Data?, file: ReadableFile) {
+        try Task.checkCancellation()
+        let (candidate, root) = try Self.confinedCandidate(path, in: directory)
+        let handle = try Self.openForReading(candidate)
+        defer { try? handle.close() }
+        let resolved = try Self.pathOfOpenFile(handle)
+        guard LocalPathScope.contains(resolved, in: root) else { throw CocoaError(.fileReadNoPermission) }
+        let info = try Self.regularFileStat(handle)
+        guard maxBytes >= 0, maxBytes < .max, UInt64(info.st_size) <= UInt64(maxBytes) else {
+            throw WorkspaceError.tooLarge
+        }
+        let file = ReadableFile(path: resolved, identity: .init(info), dataGeneration: Self.dataGeneration(of: handle))
+        if let previous, file.hasSameData(as: previous) { return (nil, file) }
+
+        let data = try Self.readBytes(from: handle, fileLength: UInt64(info.st_size),
+                                      maxBytes: maxBytes, prefixOnly: false)
+        let after = ReadableFile(path: try Self.pathOfOpenFile(handle), identity: .init(try Self.regularFileStat(handle)),
+                                 dataGeneration: Self.dataGeneration(of: handle))
+        guard LocalPathScope.contains(after.path, in: root) else { throw CocoaError(.fileReadNoPermission) }
+        // The stamp and the bytes must describe the same authorized descriptor.
+        guard file.hasSameData(as: after) else { throw WorkspaceError.changedExternally }
+        return (data, after)
+    }
+
     @concurrent func confinedFilePath(_ path: String, in directory: String) async throws -> String {
         let (candidate, root) = try Self.confinedCandidate(path, in: directory)
         let resolved = try Self.readableFile(at: candidate, confinedTo: root).path
@@ -293,7 +319,11 @@ nonisolated final class LocalWorkspaceBackend: WorkspaceBackend {
             throw CocoaError(.fileReadNoPermission)
         }
         let info = try regularFileStat(handle)
-        let fileLength = UInt64(info.st_size)
+        return try readBytes(from: handle, fileLength: UInt64(info.st_size), maxBytes: maxBytes, prefixOnly: prefixOnly)
+    }
+
+    private static func readBytes(from handle: FileHandle, fileLength: UInt64, maxBytes: Int,
+                                  prefixOnly: Bool) throws -> Data {
         guard prefixOnly || fileLength <= UInt64(maxBytes) else { throw WorkspaceError.tooLarge }
         let length = min(fileLength, UInt64(maxBytes))
 

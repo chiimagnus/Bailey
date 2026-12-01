@@ -388,7 +388,7 @@ final class FileTab: nonisolated Identifiable {
     private(set) var delimitedDraft: DelimitedDraft?
     var hasPendingDelimitedEdit: Bool { delimitedEditingGrid != nil || delimitedEditTask != nil || delimitedDraft != nil }
     private var textEditRevision: UInt = 0
-    @ObservationIgnored private var cachedMarkdownResource: (refresh: UInt, resource: PreviewResource)?
+    @ObservationIgnored private var cachedMarkdownResource: PreviewResource?
     @ObservationIgnored var markdownReadingOffset: Int?
     @ObservationIgnored var markdownReadingViewportY: CGFloat = 0
     var markdownScrollSyncEnabled = true
@@ -836,21 +836,22 @@ final class FileTab: nonisolated Identifiable {
         }
     }
 
-    func previewResource(in directory: String?) -> PreviewResource {
+    private func previewAssetDirectory(in directory: String?) -> String? {
+        guard readOnlyReason == nil else { return nil }
         // A Finder-opened document may be outside the active project's root.
         // Its own parent is the narrowest authorized scope for relative assets.
-        let scope = directory.flatMap { LocalPathScope.contains(path, in: $0) ? $0 : nil }
+        return directory.flatMap { LocalPathScope.contains(path, in: $0) ? $0 : nil }
             ?? (path as NSString).deletingLastPathComponent
-        let authorized = readOnlyReason == nil ? scope : nil
+    }
+
+    func previewResource(in directory: String?) -> PreviewResource {
+        let authorized = previewAssetDirectory(in: directory)
         if previewKind == .markdown,
-           let cached = cachedMarkdownResource, cached.refresh == previewAssetRevision,
-           cached.resource.path == path, cached.resource.directory == authorized {
-            return cached.resource
+           let cached = cachedMarkdownResource, cached.path == path, cached.directory == authorized {
+            return cached
         }
         let resource = PreviewResource(path: path, directory: authorized, backend: backend)
-        if previewKind == .markdown {
-            cachedMarkdownResource = (previewAssetRevision, resource)
-        }
+        if previewKind == .markdown { cachedMarkdownResource = resource }
         return resource
     }
 
@@ -982,10 +983,20 @@ final class FileTab: nonisolated Identifiable {
         }
     }
 
+    func mountedPreviewAssetDirectory(in directory: String?) -> String? {
+        guard !isRetired, readOnlyReason == nil else { return nil }
+        switch previewKind {
+        case .markdown where markdownFind != nil: return previewAssetDirectory(in: directory)
+        case .html: return htmlPreview?.mountedAssetDirectory
+        default: return nil
+        }
+    }
+
     func refreshPreviewAssets() {
         guard !isRetired, readOnlyReason == nil else { return }
         switch previewKind {
         case .markdown:
+            cachedMarkdownResource = nil
             previewAssetRevision &+= 1
         case .html where htmlPreview?.hasRefreshableAssets == true:
             previewAssetRevision &+= 1
@@ -1829,13 +1840,13 @@ final class FileTab: nonisolated Identifiable {
                     break
                 }
             }
-            self.reloadError = nil
-            self.saveError = nil
+            if self.reloadError != nil { self.reloadError = nil }
+            if self.saveError != nil { self.saveError = nil }
             if self.matches(loaded) {
                 // Reload can accept changed bytes without changing decoded text.
                 self.savedSourceVersion = loaded.sourceVersion
                 self.savedTextPreservesOriginalBytes = loaded.textPreservesOriginalBytes
-                self.installImageAnnotations(loaded)
+                if case .image = loaded.content { self.installImageAnnotations(loaded) }
                 return
             }
             // Prepare only an actual replacement. Same-byte refreshes keep
@@ -2158,7 +2169,7 @@ struct FileViewerView: View {
                         switch kind {
                         case .markdown:
                             MarkdownFilePreview(
-                                file: file, directory: resourceDirectory, assetRefresh: file.previewAssetRevision,
+                                file: file, directory: resourceDirectory,
                                 onOpenLink: { await onMarkdownLink(.reader($0)) },
                                 onLocateSource: { offset in
                                     file.pendingMarkdownSource = (

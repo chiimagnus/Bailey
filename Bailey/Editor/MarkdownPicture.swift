@@ -3,14 +3,22 @@ import SwiftUI
 
 nonisolated extension PreviewResource {
     @concurrent func picture(_ url: URL) async throws -> MarkdownPicture {
-        let data: Data
+        try await picture(url, reusing: nil).picture
+    }
+
+    @concurrent func picture(_ url: URL, reusing previous: MarkdownPicture.Versioned?) async throws
+        -> MarkdownPicture.Versioned {
         if MarkdownPicture.isOnline(url) {
-            data = try await MarkdownPicture.download(url)
-        } else {
-            data = try await read(url, maxBytes: MarkdownPicture.byteLimit)
+            let data = try await MarkdownPicture.download(url)
+            try Task.checkCancellation()
+            return try .init(picture: MarkdownPicture.decode(data), version: nil)
         }
-        try Task.checkCancellation()
-        return try MarkdownPicture.decode(data)
+        let update = try await revalidate(url, maxBytes: MarkdownPicture.byteLimit, previous: previous?.version)
+        if let replacement = update.replacement {
+            return try .init(picture: MarkdownPicture.decode(replacement), version: update.version)
+        }
+        guard let previous else { throw WorkspaceError.changedExternally }
+        return .init(picture: previous.picture, version: update.version)
     }
 }
 
@@ -32,6 +40,11 @@ private nonisolated final class MarkdownPictureRedirect: NSObject, URLSessionTas
 }
 
 nonisolated struct MarkdownPicture: Identifiable, Sendable {
+    struct Versioned: Sendable {
+        let picture: MarkdownPicture
+        let version: PreviewResource.AssetVersion?
+    }
+
     let raster: RasterPreview
     let pointSize: CGSize?
     private let original: Data?
@@ -150,7 +163,6 @@ struct MarkdownNativeImage: View {
     var failure: String? = nil
     var retry: (() -> Void)? = nil
     var sourceRange: NSRange? = nil
-    var fallbackRefresh: UInt? = nil
     var fallbackDark: Bool? = nil
     @Environment(\.openURL) private var openURL
     @State private var inspection: MarkdownPicture?
@@ -177,7 +189,7 @@ struct MarkdownNativeImage: View {
             }
         }
         .modifier(MarkdownFindFallbackReport(source: sourceRange, text: picture == nil ? fallbackText : nil,
-                                             refresh: fallbackRefresh, dark: fallbackDark))
+                                             dark: fallbackDark))
         .accessibilityLabel(alt)
         .contextMenu {
             if let picture {
@@ -307,9 +319,15 @@ private struct MarkdownAnimatedImage<Content: View>: View {
 }
 
 struct MarkdownResourceImage: View {
-    private enum Request: Hashable {
-        case online(URL, retry: UInt)
-        case file(URL, path: String, directory: String?, backend: ObjectIdentifier, refresh: UInt, retry: UInt)
+    private enum Target: Hashable {
+        case online(URL)
+        case file(URL, path: String, directory: String?, backend: ObjectIdentifier)
+    }
+
+    private struct Request: Hashable {
+        let target: Target
+        let refresh: UInt?
+        let retry: UInt
     }
 
     let url: URL
@@ -322,45 +340,54 @@ struct MarkdownResourceImage: View {
     var link: URL? = nil
     var appearanceDependent = false
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.markdownResourceRefresh) private var resourceRefresh
     @State private var retryRevision: UInt = 0
-    @State private var loaded: (request: Request, result: Result<MarkdownPicture, Error>)?
+    @State private var loaded: (request: Request, result: Result<MarkdownPicture.Versioned, Error>)?
 
     var body: some View {
-        let request = MarkdownPicture.isOnline(url)
-            ? Request.online(url, retry: retryRevision)
+        let online = MarkdownPicture.isOnline(url)
+        let refreshed = online ? nil : resourceRefresh?()
+        let resource = refreshed?.resource ?? self.resource
+        let target: Target = online ? .online(url)
             : .file(url, path: resource.path, directory: resource.directory,
-                    backend: ObjectIdentifier(resource.backend as AnyObject), refresh: refresh, retry: retryRevision)
-        let fallbackRefresh = MarkdownPicture.isOnline(url) ? nil : refresh
+                    backend: ObjectIdentifier(resource.backend as AnyObject))
+        let request = Request(target: target, refresh: online ? nil : (refreshed?.revision ?? refresh),
+                              retry: retryRevision)
         let fallbackDark = appearanceDependent ? colorScheme == .dark : nil
         Group {
-            if let loaded, loaded.request == request {
+            if let loaded, loaded.request.target == target {
                 switch loaded.result {
-                case .success(let picture):
-                    MarkdownNativeImage(picture: picture, alt: alt, url: url,
+                case .success(let accepted):
+                    MarkdownNativeImage(picture: accepted.picture, alt: alt, url: url,
                                         width: width, height: height, link: link, sourceRange: sourceRange,
-                                        fallbackRefresh: fallbackRefresh, fallbackDark: fallbackDark)
+                                        fallbackDark: fallbackDark)
                 case .failure(let error):
                     MarkdownNativeImage(picture: nil, alt: alt, url: url,
                                         width: width, height: height, link: link,
                                         failure: error.localizedDescription, retry: { retryRevision &+= 1 },
-                                        sourceRange: sourceRange, fallbackRefresh: fallbackRefresh, fallbackDark: fallbackDark)
+                                        sourceRange: sourceRange, fallbackDark: fallbackDark)
                 }
             } else {
                 ProgressView().controlSize(.small)
                     .accessibilityLabel(alt.isEmpty ? String(localized: "Image", table: "Editor") : alt)
-                    .modifier(MarkdownFindFallbackReport(source: sourceRange, text: nil, resolved: retryRevision > 0,
-                                                         refresh: fallbackRefresh, dark: fallbackDark))
+                    .modifier(MarkdownFindFallbackReport(source: sourceRange, text: nil,
+                                                         resolved: loaded != nil, dark: fallbackDark))
             }
         }
         .modifier(MarkdownEmbeddedSourceMapping(source: sourceRange))
         .task(id: request) {
             guard loaded?.request != request else { return }
-            loaded = nil
-            let result: Result<MarkdownPicture, Error>
+            let previous = loaded.flatMap { $0.request.target == target ? try? $0.result.get() : nil }
+            let result: Result<MarkdownPicture.Versioned, Error>
             do {
-                result = .success(try await resource.picture(url))
+                result = .success(try await resource.picture(url, reusing: previous))
             } catch {
-                result = .failure(error)
+                switch error {
+                case WorkspaceError.timedOut, RemoteConnectionError.notConnected, WorkspaceError.changedExternally:
+                    result = previous.map { .success($0) } ?? .failure(error)
+                default:
+                    result = .failure(error)
+                }
             }
             guard !Task.isCancelled else { return }
             loaded = (request, result)

@@ -97,6 +97,7 @@ struct MarkdownMediaView: View {
     @State private var playback: Playback?
     @Environment(\.appearsActive) private var windowAppearsActive
     @Environment(\.openURL) private var openURL
+    @Environment(\.markdownResourceRefresh) private var resourceRefresh
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -127,7 +128,7 @@ struct MarkdownMediaView: View {
         .task(id: loading) {
             guard loading else { return }
             do {
-                let source = try await MarkdownMedia.load(candidates, from: resource)
+                let source = try await MarkdownMedia.load(candidates, from: resourceRefresh?().resource ?? resource)
                 try Task.checkCancellation()
                 playback = Playback(source: source, player: source.media.makePlayer())
                 failed = false
