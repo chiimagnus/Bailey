@@ -2,12 +2,14 @@
 
 [简体中文](README.md) · **English**
 
-**A native macOS workspace for the AI coding era.**
+Bailey is a native macOS development workspace with a VS Code-style layout, designed for
+responsiveness and low memory usage.
 
-I like the workflow of VS Code and want the responsiveness and low memory usage of Zed.
-I prefer to choose my own AI coding tools, whether they run in a terminal or a desktop app,
-without needing AI built into the editor. So I built Bailey: a native workspace with
-freely rearrangeable panels and tabs for browsing files, reviewing Git diffs, and exploring commit history.
+If you like Zed's performance but prefer VS Code's Git Graph and diff views, Bailey offers
+that workflow: visualize branches and commit relationships, expand commits to see changed files,
+and open their diffs directly from the Git Graph panel.
+
+Bailey has no built-in AI and works alongside your preferred AI coding tools, whether CLI or desktop apps.
 
 ## Screenshots
 
