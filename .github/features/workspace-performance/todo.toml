@@ -1,0 +1,146 @@
+version = 1
+current_task_id = ""
+
+[[tasks]]
+id = "P1-T1"
+title = "合并 Git 完整刷新中的重复状态扫描"
+status = "pending"
+plan = "plan-p1.md#p1-t1"
+commit = ""
+note = ""
+
+[[tasks]]
+id = "P1-T2"
+title = "让 Command Palette 搜索结果与选区共享同一快照"
+status = "pending"
+plan = "plan-p1.md#p1-t2"
+commit = ""
+note = ""
+
+[[tasks]]
+id = "P2-T1"
+title = "降低大型 Git Graph 的拓扑与行投影成本"
+status = "pending"
+plan = "plan-p2.md#p2-t1"
+commit = ""
+note = ""
+
+[[tasks]]
+id = "P2-T2"
+title = "减少不可见编辑器布局驻留与连续缩放重排"
+status = "pending"
+plan = "plan-p2.md#p2-t2"
+commit = ""
+note = ""
+
+[[tasks]]
+id = "P2-T3"
+title = "降低超宽 CSV／TSV 的列几何与原生安装成本"
+status = "pending"
+plan = "plan-p2.md#p2-t3"
+commit = ""
+note = ""
+
+[[tasks]]
+id = "P2-T4"
+title = "减少大型 Git Diff 的重复中间数据和临时分配"
+status = "pending"
+plan = "plan-p2.md#p2-t4"
+commit = ""
+note = ""
+
+[[tasks]]
+id = "P3-T1"
+title = "消除实测的无关 SwiftUI 更新和后台工作"
+status = "pending"
+plan = "plan-p3.md#p3-t1"
+commit = ""
+note = ""
+
+[[tasks]]
+id = "P3-T2"
+title = "完成长会话、资源释放和完整 Release 前后对照"
+status = "pending"
+plan = "plan-p3.md#p3-t2"
+commit = ""
+note = ""
+
+[[tasks]]
+id = "P1-T3"
+title = "降低 Files 文件事件与树投影的重复工作"
+status = "pending"
+plan = "plan-p1.md#p1-t3"
+commit = ""
+note = ""
+
+[[tasks]]
+id = "P1-T4"
+title = "收敛 Git 刷新的附加查询与其他 Worktree 扫描"
+status = "pending"
+plan = "plan-p1.md#p1-t4"
+commit = ""
+note = ""
+
+[[tasks]]
+id = "P1-T5"
+title = "让窗口快照与终端历史只在有效变化时写入"
+status = "pending"
+plan = "plan-p1.md#p1-t5"
+commit = ""
+note = ""
+
+[[tasks]]
+id = "P1-T6"
+title = "降低 SSH 多会话的重复探测与网络往返"
+status = "pending"
+plan = "plan-p1.md#p1-t6"
+commit = ""
+note = ""
+
+[[tasks]]
+id = "P2-T5"
+title = "约束内容查找与替换的全文扫描和任务积压"
+status = "pending"
+plan = "plan-p2.md#p2-t5"
+commit = ""
+note = ""
+
+[[tasks]]
+id = "P2-T6"
+title = "降低终端非可见表面与标签切换缩略图的开销"
+status = "pending"
+plan = "plan-p2.md#p2-t6"
+commit = ""
+note = ""
+
+[[tasks]]
+id = "P2-T7"
+title = "降低大量会话恢复的启动竞争与浏览器驻留成本"
+status = "pending"
+plan = "plan-p2.md#p2-t7"
+commit = ""
+note = ""
+
+[[tasks]]
+id = "P2-T8"
+title = "减少 Markdown 与 HTML 实时预览的重复解析和重排"
+status = "pending"
+plan = "plan-p2.md#p2-t8"
+commit = ""
+note = ""
+
+[[tasks]]
+id = "P2-T9"
+title = "降低图像、SVG、GIF 与音视频预览的解码和驻留成本"
+status = "pending"
+plan = "plan-p2.md#p2-t9"
+commit = ""
+note = ""
+
+[[tasks]]
+id = "P2-T10"
+title = "减少文件打开、重载与解码的重复 IO 和整份缓冲"
+status = "pending"
+plan = "plan-p2.md#p2-t10"
+commit = ""
+note = ""
