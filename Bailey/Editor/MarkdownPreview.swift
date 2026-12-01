@@ -39,7 +39,7 @@ struct MarkdownPreview: View {
 
     var body: some View {
         let rows = renderRows
-        let fallbackScope = MarkdownFindFallbackScope(revision: revision, refresh: assetRefresh, dark: colorScheme == .dark)
+        let fallbackScope = MarkdownFindFallbackScope(revision: revision, dark: colorScheme == .dark)
         let request = find.isPresented && !find.query.isEmpty && isCurrent?() != false
             ? MarkdownReaderFind.Request(revision: revision, query: find.query,
                 expanded: detailsState.expanded, collapsed: collapsedHeadings,
@@ -933,7 +933,6 @@ private final class MarkdownReaderClipView: NSView, NSGestureRecognizerDelegate 
 
 private struct MarkdownFindFallbackScope: Equatable {
     let revision: String
-    let refresh: UInt
     let dark: Bool
 }
 
@@ -941,12 +940,10 @@ struct MarkdownFindFallback: Hashable, Sendable {
     let revision: String
     let source: NSRange
     let text: String?
-    let refresh: UInt?
     let dark: Bool?
 
     fileprivate func isCurrent(in scope: MarkdownFindFallbackScope) -> Bool {
-        revision == scope.revision && (refresh == nil || refresh == scope.refresh)
-            && (dark == nil || dark == scope.dark)
+        revision == scope.revision && (dark == nil || dark == scope.dark)
     }
 }
 
@@ -974,14 +971,13 @@ struct MarkdownFindFallbackReport: ViewModifier {
     let source: NSRange?
     let text: String?
     var resolved = true
-    var refresh: UInt? = nil
     var dark: Bool? = nil
     @Environment(\.markdownFindRevision) private var revision
 
     func body(content: Content) -> some View {
         content.preference(key: MarkdownFindFallbackPreference.self,
             value: resolved ? source.map {
-                [.init(revision: revision, source: $0, text: text, refresh: refresh, dark: dark)]
+                [.init(revision: revision, source: $0, text: text, dark: dark)]
             } ?? [] : [])
     }
 }

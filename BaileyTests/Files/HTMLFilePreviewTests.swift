@@ -1147,7 +1147,7 @@ final class HTMLFilePreviewTests: XCTestCase {
                 case 1:
                     MarkdownOutlineView(file: file, onChoose: { _ in }, onDismiss: {})
                 default:
-                    MarkdownFilePreview(file: file, directory: root.path, assetRefresh: 0, onOpenLink: { _ in false })
+                    MarkdownFilePreview(file: file, directory: root.path, onOpenLink: { _ in false })
                         .onPreferenceChange(MarkdownEmbeddedSourceHitPreference.self) { hits = $0 }
                 }
             }
@@ -1281,7 +1281,7 @@ final class HTMLFilePreviewTests: XCTestCase {
         try bytes.write(to: url)
         let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
         try await file.waitForText()
-        let view = MarkdownFilePreview(file: file, directory: root.path, assetRefresh: 0, onOpenLink: { _ in false })
+        let view = MarkdownFilePreview(file: file, directory: root.path, onOpenLink: { _ in false })
         let bounds = NSRect(x: 0, y: 0, width: 700, height: 800)
         let window = NSWindow(contentRect: bounds.offsetBy(dx: -2000, dy: -2000),
                               styleMask: [.titled], backing: .buffered, defer: false)

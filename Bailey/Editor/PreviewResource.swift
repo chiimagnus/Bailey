@@ -5,6 +5,11 @@ nonisolated struct PreviewResource: Sendable {
     let directory: String?
     let backend: any WorkspaceBackend
 
+    struct AssetVersion: Sendable {
+        let bytes: WorkspaceFileVersion
+        let localFile: LocalWorkspaceBackend.ReadableFile?
+    }
+
     // One lazy lookup per resource generation, shared by mounted images and links.
     private let repository = RepositoryRoot()
 
@@ -75,6 +80,48 @@ nonisolated struct PreviewResource: Sendable {
             throw CocoaError(.fileReadNoPermission)
         }
         return try await readScoped(absolutePath, directory: directory, maxBytes: maxBytes, prefixOnly: prefixOnly)
+    }
+
+    func revalidate(_ url: URL, maxBytes: Int, previous: AssetVersion?) async throws
+        -> (replacement: Data?, version: AssetVersion) {
+        let (candidate, directory) = try await markdownPath(for: url)
+        return try await revalidateScoped(candidate, directory: directory, maxBytes: maxBytes, previous: previous)
+    }
+
+    func revalidate(path absolutePath: String, maxBytes: Int, previous: AssetVersion?) async throws
+        -> (replacement: Data?, version: AssetVersion) {
+        let directory = try authorizedDirectory()
+        guard absolutePath.hasPrefix("/"), !absolutePath.contains("\\"), !absolutePath.utf8.contains(0) else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        return try await revalidateScoped(absolutePath, directory: directory, maxBytes: maxBytes, previous: previous)
+    }
+
+    @concurrent private func revalidateScoped(
+        _ candidate: String, directory: String, maxBytes: Int, previous: AssetVersion?
+    ) async throws -> (replacement: Data?, version: AssetVersion) {
+        let bytes: Data
+        let localFile: LocalWorkspaceBackend.ReadableFile?
+        if let backend = backend as? LocalWorkspaceBackend {
+            let sample = try await backend.revalidatePreviewFile(
+                candidate, maxBytes: maxBytes, confinedTo: directory, previous: previous?.localFile)
+            if let data = sample.data {
+                bytes = data
+            } else if let previous {
+                return (nil, previous)
+            } else {
+                throw WorkspaceError.changedExternally
+            }
+            localFile = sample.file
+        } else {
+            // No comparable descriptor stamp is available through SSH. Compare
+            // the exact bytes from the bounded, confined read, not size/mtime.
+            bytes = try await remoteResource(candidate, directory: directory, maxBytes: maxBytes)
+            localFile = nil
+        }
+        try Task.checkCancellation()
+        let version = AssetVersion(bytes: WorkspaceFileVersion(data: bytes), localFile: localFile)
+        return (previous?.bytes == version.bytes ? nil : bytes, version)
     }
 
     // Preserve symlink/.. until the backend resolves the actual file.

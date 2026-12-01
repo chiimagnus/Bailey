@@ -1,9 +1,19 @@
 import SwiftUI
 
+private struct MarkdownResourceRefreshKey: EnvironmentKey {
+    static let defaultValue: (@MainActor () -> (revision: UInt, resource: PreviewResource))? = nil
+}
+
+extension EnvironmentValues {
+    var markdownResourceRefresh: (@MainActor () -> (revision: UInt, resource: PreviewResource))? {
+        get { self[MarkdownResourceRefreshKey.self] }
+        set { self[MarkdownResourceRefreshKey.self] = newValue }
+    }
+}
+
 struct MarkdownFilePreview: View {
     let file: FileTab
     let directory: String?
-    let assetRefresh: UInt
     let onOpenLink: (URL) async -> Bool
     var onLocateSource: (Int) -> Void = { _ in }
     var canFocus: () -> Bool = { true }
@@ -18,7 +28,7 @@ struct MarkdownFilePreview: View {
             if let parsed = file.markdownSnapshot, parsed.target == target {
                 MarkdownPreview(
                     document: parsed.document, revision: parsed.request,
-                    resource: file.previewResource(in: directory), assetRefresh: assetRefresh,
+                    resource: file.previewResource(in: directory), assetRefresh: 0,
                     detailsState: file.markdownDetailsState,
                     isCurrent: { file.currentMarkdownSnapshot === parsed },
                     collapsedHeadings: file.markdownCollapsedHeadings,
@@ -63,6 +73,10 @@ struct MarkdownFilePreview: View {
                     canFocus: canFocus, onFocused: onFocused
                 )
                 .id("\(target)-\(directory ?? "")")
+                // Observe refresh at the referenced resource, not the document's lazy layout.
+                .environment(\.markdownResourceRefresh, {
+                    (file.previewAssetRevision, file.previewResource(in: directory))
+                })
             } else if file.markdownFailed {
                 ContentUnavailableView(String(localized: "Could not render Markdown.", table: "Editor"), systemImage: "doc.text")
             } else {

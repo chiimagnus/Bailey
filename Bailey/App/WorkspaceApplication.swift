@@ -315,6 +315,22 @@ final class WorkspaceApplication {
             case .session, .browser: break
             }
         }
+        // An open document can refer to an asset changed by the Git operation
+        // even when the document itself is not one of its affected paths.
+        let workspace = scope == "local" ? nil : scope
+        let paths = affectedPaths ?? [repository]
+        for project in windows.flatMap(\.projects) {
+            for tab in project.tabs {
+                guard case .file(let file) = tab.content, file.workspaceIdentity == workspace else { continue }
+                let root = project.workspaceIdentity == workspace ? project.customDirectory : nil
+                guard let directory = file.mountedPreviewAssetDirectory(in: root),
+                      paths.contains(where: {
+                          matchesFile($0, inside: directory, workspace: workspace)
+                              || matchesFile(directory, inside: $0, workspace: workspace)
+                      }) else { continue }
+                file.refreshPreviewAssets()
+            }
+        }
     }
 
     /// Coordinate file and editable worktree diff tabs across registered windows.

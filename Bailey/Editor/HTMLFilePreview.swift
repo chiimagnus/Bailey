@@ -166,6 +166,9 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
     @ObservationIgnored private var scrollToRestore: CGPoint?
 
     var hasRefreshableAssets: Bool { !failed && handler.hasRequestedAssets }
+    var mountedAssetDirectory: String? {
+        webView.superview != nil && hasRefreshableAssets ? handler.assetDirectory : nil
+    }
 
     private static let contentRules = Task { @MainActor in
         try await WKContentRuleListStore.default().compileContentRuleList(
@@ -213,6 +216,16 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
         }
         let sameTarget = self.revision?.sharesReadingPosition(with: revision) == true
         let editing = sameTarget && self.revision?.document != request
+        if sameTarget, !editing, navigation != nil, !failed {
+            let liveAttempt = attempt
+            let changed = await handler.assetsChanged(in: resource)
+            guard !Task.isCancelled, self.attempt == liveAttempt, isCurrent() else { return }
+            if !changed {
+                self.revision = revision
+                handler.enabled = true
+                return
+            }
+        }
         let pendingScroll = sameTarget ? scrollToRestore : nil
         invalidate()
         self.revision = revision
@@ -448,12 +461,49 @@ private final class HTMLPreviewScheme: NSObject, WKURLSchemeHandler {
     private var pending: [(any WKURLSchemeTask, String, HTMLPreviewAsset)] = []
     private var running: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var callbacks: [ObjectIdentifier: any WKURLSchemeTask] = [:]
+    private struct ObservedAsset {
+        let asset: HTMLPreviewAsset
+        let version: PreviewResource.AssetVersion?
+    }
+    private var observed: [String: ObservedAsset] = [:]
     private var remainingReads = 0
     private var remainingBytes = 0
     private var remainingRasterPixels = 0
     var enabled = false
     var isLoading: Bool { !pending.isEmpty || !callbacks.isEmpty }
     var hasRequestedAssets: Bool { documentURL != nil && remainingReads < Self.resourceLimit }
+    var assetDirectory: String? { resource?.directory }
+
+    /// Check only paths that the displayed document has actually requested.
+    /// A refresh alone does not navigate or change the live WebKit document.
+    func assetsChanged(in resource: PreviewResource) async -> Bool {
+        let assets = observed.sorted {
+            if ($0.value.version != nil) != ($1.value.version != nil) { return $0.value.version != nil }
+            return $0.key < $1.key
+        }
+        var budget = Self.byteLimit
+        for (path, observed) in assets {
+            guard !Task.isCancelled, budget > 0 else { return false }
+            do {
+                let update = try await resource.revalidate(path: path, maxBytes: min(budget, observed.asset.byteLimit),
+                                                           previous: observed.version)
+                budget -= update.version.bytes.byteCount
+                guard let replacement = update.replacement else { continue }
+                if observed.version != nil { return true }
+                // A broken/missing resource only changes the rendered page if
+                // the replacement can now be served by the same scheme.
+                _ = try await observed.asset.payload(replacement, version: update.version)
+                return true
+            } catch WorkspaceError.timedOut, RemoteConnectionError.notConnected {
+                return false
+            } catch WorkspaceError.changedExternally {
+                continue
+            } catch {
+                if !Task.isCancelled, observed.version != nil { return true }
+            }
+        }
+        return false
+    }
 
     func install(document: Data, resource: PreviewResource) throws -> URL {
         var components = URLComponents()
@@ -476,6 +526,7 @@ private final class HTMLPreviewScheme: NSObject, WKURLSchemeHandler {
         documentURL = nil
         document = nil
         resource = nil
+        observed.removeAll()
         let stopped = pending.map(\.0) + Array(callbacks.values)
         pending.removeAll()
         callbacks.removeAll()
@@ -528,25 +579,28 @@ private final class HTMLPreviewScheme: NSObject, WKURLSchemeHandler {
                 let result: Result<HTMLPreviewAsset.Payload, any Error>
                 do { result = .success(try await asset.read(from: resource, path: path, limit: limit)) }
                 catch { result = .failure(error) }
-                self?.complete(ObjectIdentifier(callback), at: url, type: asset.contentType, with: result)
+                self?.complete(ObjectIdentifier(callback), at: url, path: path, asset: asset, with: result)
             }
         }
     }
 
     private func complete(
-        _ id: ObjectIdentifier, at url: URL, type: String, with result: Result<HTMLPreviewAsset.Payload, any Error>
+        _ id: ObjectIdentifier, at url: URL, path: String, asset: HTMLPreviewAsset,
+        with result: Result<HTMLPreviewAsset.Payload, any Error>
     ) {
         running.removeValue(forKey: id)
         defer { startReads() }
         guard let callback = callbacks.removeValue(forKey: id) else { return }
         switch result {
-        case .success(let asset) where asset.byteCost <= remainingBytes && asset.rasterPixels <= remainingRasterPixels:
-            remainingBytes -= asset.byteCost
-            remainingRasterPixels -= asset.rasterPixels
-            respond(to: callback, at: url, data: asset.data, type: type)
+        case .success(let payload) where payload.byteCost <= remainingBytes && payload.rasterPixels <= remainingRasterPixels:
+            remainingBytes -= payload.byteCost
+            remainingRasterPixels -= payload.rasterPixels
+            observed[path] = ObservedAsset(asset: asset, version: payload.version)
+            respond(to: callback, at: url, data: payload.data, type: asset.contentType)
         case .success:
             callback.didFailWithError(WorkspaceError.tooLarge)
         case .failure(let error):
+            if observed[path] == nil { observed[path] = ObservedAsset(asset: asset, version: nil) }
             callback.didFailWithError(error)
         }
     }
@@ -575,6 +629,7 @@ private nonisolated enum HTMLPreviewAsset {
         let data: Data
         let byteCost: Int
         let rasterPixels: Int
+        let version: PreviewResource.AssetVersion
     }
 
     init?(path: String) {
@@ -612,7 +667,12 @@ private nonisolated enum HTMLPreviewAsset {
     }
 
     @concurrent func read(from resource: PreviewResource, path: String, limit: Int) async throws -> Payload {
-        let data = try await resource.read(path: path, maxBytes: limit)
+        let update = try await resource.revalidate(path: path, maxBytes: limit, previous: nil)
+        guard let data = update.replacement else { throw WorkspaceError.changedExternally }
+        return try await payload(data, version: update.version)
+    }
+
+    @concurrent func payload(_ data: Data, version: PreviewResource.AssetVersion) async throws -> Payload {
         try Task.checkCancellation()
         var rasterPixels = 0
         switch self {
@@ -623,7 +683,7 @@ private nonisolated enum HTMLPreviewAsset {
             }
         case .svg:
             let validated = try SVGArtwork.webPreviewDocument(data)
-            return Payload(data: validated, byteCost: max(data.count, validated.count), rasterPixels: 0)
+            return Payload(data: validated, byteCost: max(data.count, validated.count), rasterPixels: 0, version: version)
         case .raster(let format):
             guard let source = try RasterPreview.source(data),
                   let identifier = CGImageSourceGetType(source),
@@ -641,6 +701,6 @@ private nonisolated enum HTMLPreviewAsset {
         case .font(_, let signature):
             guard data.starts(with: signature) else { throw CocoaError(.fileReadCorruptFile) }
         }
-        return Payload(data: data, byteCost: data.count, rasterPixels: rasterPixels)
+        return Payload(data: data, byteCost: data.count, rasterPixels: rasterPixels, version: version)
     }
 }
