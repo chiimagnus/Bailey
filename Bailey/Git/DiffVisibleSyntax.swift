@@ -10,10 +10,20 @@ nonisolated struct DiffSyntaxInput: Sendable {
     let path: String
     let text: String
 
-    static func accept(path: String, text: String, previous: Self?) -> Self {
-        if let previous, DiffEngine.haveSameUTF8(previous.path, path),
-           DiffEngine.haveSameUTF8(previous.text, text) { return previous }
-        return Self(path: path, text: text)
+    /// Layout only cares about bytes; syntax also depends on the path's grammar.
+    static func accept(path: String, text: String, previous: Self?) -> (input: Self, textChanged: Bool) {
+        let textChanged = !DiffEngine.haveSameUTF8(previous?.text ?? "", text)
+        if !textChanged, let previous, DiffEngine.haveSameUTF8(previous.path, path) {
+            return (previous, false)
+        }
+        return (Self(path: path, text: text), textChanged)
+    }
+
+    /// No raw baseline falls back to the comparison side; an empty one does not.
+    static func accept(path: String, rawBaseline text: String?, previous: Self?) -> (input: Self?, changed: Bool) {
+        guard let text else { return (nil, previous != nil) }
+        let accepted = accept(path: path, text: text, previous: previous)
+        return (accepted.input, previous == nil || accepted.textChanged)
     }
 }
 

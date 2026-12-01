@@ -392,10 +392,8 @@ nonisolated private final class FoldedDiffContentStorage: SourceContentStorage {
 /// The pane's text view expands collapsed-run separators on click instead
 /// of placing a caret in the separator row.
 final class DiffTextView: NativeCodeTextView, NSTextLayoutManagerDelegate {
-    override init(contentStorage storage: NSTextContentStorage = FoldedDiffContentStorage(),
-                  undoManager: UndoManager = UndoManager(),
-                  evaluateSyntaxViewport: @escaping SyntaxViewportQuery.Evaluation = SyntaxViewportQuery.evaluate) {
-        super.init(contentStorage: storage, undoManager: undoManager, evaluateSyntaxViewport: evaluateSyntaxViewport)
+    init() {
+        super.init(contentStorage: FoldedDiffContentStorage())
     }
 
     let glyphWork = DiffGlyphWork()

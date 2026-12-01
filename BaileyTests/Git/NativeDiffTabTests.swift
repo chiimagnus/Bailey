@@ -8084,6 +8084,48 @@ final class NativeDiffTabTests: XCTestCase {
         try await verify(.commit(hash: latest, parent: parent, status: "R"), path: yaml, oldPath: json)
     }
 
+    func testByteIdenticalGitReloadPreservesReviewAndPathOnlyRenameChangesSyntaxIdentity() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let originalPath = "settings.json"
+        let newPath = "settings.yaml"
+        let file = root.appendingPathComponent(originalPath)
+        let values = (0..<24).map { "  \"value\($0)\": \($0)" }.joined(separator: ",\n")
+        let original = "{\n" + values + ",\n  \"enabled\": true\n}\n"
+        let edited = original.replacingOccurrences(of: "true", with: "false")
+        try Data(original.utf8).write(to: file)
+        try gitOK(["add", originalPath], root: root)
+        try gitOK(["commit", "-qm", "initial file"], root: root)
+        try Data(edited.utf8).write(to: file)
+        let diff = DiffTab(repoRoot: root.path, path: originalPath, source: .revisionWorktree(hash: "HEAD"),
+                           untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared,
+                           workspaceIdentity: nil, preferences: try isolatedPreferences())
+        try await wait { !diff.isLoading && diff.display != nil }
+        let display = try XCTUnwrap(diff.display)
+        let originalInput = try XCTUnwrap(diff.syntaxInput(.old))
+        let modifiedInput = try XCTUnwrap(diff.syntaxInput(.new))
+
+        diff.reload()
+        try await wait { !diff.isLoading }
+        XCTAssertNil(diff.error)
+        XCTAssertTrue(diff.display === display)
+        XCTAssertEqual(diff.syntaxInput(.old)?.id, originalInput.id)
+        XCTAssertEqual(diff.syntaxInput(.new)?.id, modifiedInput.id)
+
+        try gitOK(["mv", originalPath, newPath], root: root)
+        try gitOK(["add", newPath], root: root)
+        diff.reload()
+        try await wait { !diff.isLoading }
+        XCTAssertNil(diff.error)
+        XCTAssertTrue(diff.display === display, "A path-only refresh must not recompute line layout")
+        XCTAssertEqual(diff.syntaxInput(.old)?.id, originalInput.id)
+        let renamed = try XCTUnwrap(diff.syntaxInput(.new))
+        XCTAssertEqual(renamed.path, newPath)
+        XCTAssertNotEqual(renamed.id, modifiedInput.id)
+        XCTAssertEqual(Data(renamed.text.utf8), Data(modifiedInput.text.utf8))
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent(newPath)), Data(edited.utf8))
+    }
+
     func testRealUTF16GitReadAndParsedTreeUseSeparateFiveMiBLimits() async throws {
         let root = try repository()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -8480,7 +8522,7 @@ final class NativeDiffTabTests: XCTestCase {
         let fold = try XCTUnwrap(initial.unified.rows.compactMap(\.collapsed).first)
         let expanded = DiffComputation.build(core: core, revealedLines: fold.revealNext(excluding: []))
         let language = try XCTUnwrap(SyntaxHighlighting.language(for: "fixture.swift"))
-        let first = DiffSyntaxInput.accept(path: "fixture.swift", text: text, previous: nil)
+        let first = DiffSyntaxInput.accept(path: "fixture.swift", text: text, previous: nil).input
         let reader = SyntaxReadOnlySource(text: first.text, language: language, maxRetainedUTF8Bytes: 5 << 20)
         var trees: [Tree] = []
         for document in [initial.splitLeft, expanded.splitLeft] {
@@ -8495,15 +8537,26 @@ final class NativeDiffTabTests: XCTestCase {
         }
         XCTAssertTrue(trees[0] === trees[1])
         let duplicate = String(decoding: Data(text.utf8), as: UTF8.self)
-        XCTAssertEqual(DiffSyntaxInput.accept(path: "fixture.swift", text: duplicate, previous: first).id, first.id)
-        XCTAssertNotEqual(DiffSyntaxInput.accept(path: "fixture.swift", text: after, previous: first).id, first.id)
-        XCTAssertNotEqual(DiffSyntaxInput.accept(path: "fixture.yml", text: text, previous: first).id, first.id)
-        let composed = DiffSyntaxInput.accept(path: "canon.swift", text: "// caf\u{e9}", previous: nil)
-        XCTAssertNotEqual(DiffSyntaxInput.accept(path: "canon.swift", text: "// cafe\u{301}", previous: composed).id,
-                          composed.id)
-        let composedPath = DiffSyntaxInput.accept(path: "caf\u{e9}.swift", text: text, previous: nil)
-        XCTAssertNotEqual(DiffSyntaxInput.accept(path: "cafe\u{301}.swift", text: text, previous: composedPath).id,
-                          composedPath.id, "Git paths are exact bytes, not Swift canonical equality")
+        let identical = DiffSyntaxInput.accept(path: "fixture.swift", text: duplicate, previous: first)
+        XCTAssertEqual(identical.input.id, first.id)
+        XCTAssertFalse(identical.textChanged)
+        let edited = DiffSyntaxInput.accept(path: "fixture.swift", text: after, previous: first)
+        XCTAssertNotEqual(edited.input.id, first.id)
+        XCTAssertTrue(edited.textChanged)
+        let renamed = DiffSyntaxInput.accept(path: "fixture.yml", text: text, previous: first)
+        XCTAssertNotEqual(renamed.input.id, first.id)
+        XCTAssertFalse(renamed.textChanged)
+        let composed = DiffSyntaxInput.accept(path: "canon.swift", text: "// caf\u{e9}", previous: nil).input
+        let decomposed = DiffSyntaxInput.accept(path: "canon.swift", text: "// cafe\u{301}", previous: composed)
+        XCTAssertNotEqual(decomposed.input.id, composed.id)
+        XCTAssertTrue(decomposed.textChanged)
+        let composedPath = DiffSyntaxInput.accept(path: "caf\u{e9}.swift", text: text, previous: nil).input
+        let decomposedPath = DiffSyntaxInput.accept(path: "cafe\u{301}.swift", text: text, previous: composedPath)
+        XCTAssertNotEqual(decomposedPath.input.id, composedPath.id,
+                          "Git paths are exact bytes, not Swift canonical equality")
+        XCTAssertFalse(decomposedPath.textChanged)
+        let initiallyEmpty = DiffSyntaxInput.accept(path: "empty.swift", text: "", previous: nil)
+        XCTAssertFalse(initiallyEmpty.textChanged, "Unloaded comparison sides use an empty display baseline")
     }
 
     func testVisibleSyntaxRangesMatchFullCapturesAfterFoldingAndExpansion() async throws {
@@ -8974,6 +9027,26 @@ final class NativeDiffTabTests: XCTestCase {
                        "Review must show exactly the Git-cleaned comparison")
         XCTAssertEqual(filtered.editedNewContent, "changed\nTRANSIENT\n")
         XCTAssertEqual(try Data(contentsOf: lines), Data("changed\nTRANSIENT\n".utf8))
+    }
+
+    func testDiffSyntaxDistinguishesAbsentAndEmptyRawEditBaseline() throws {
+        let path = "sample.swift"
+        let absent = DiffSyntaxInput.accept(path: path, rawBaseline: nil, previous: nil)
+        XCTAssertNil(absent.input)
+        XCTAssertFalse(absent.changed)
+
+        let empty = DiffSyntaxInput.accept(path: path, rawBaseline: "", previous: absent.input)
+        let input = try XCTUnwrap(empty.input)
+        XCTAssertEqual(input.text, "")
+        XCTAssertTrue(empty.changed)
+
+        let refresh = DiffSyntaxInput.accept(path: path, rawBaseline: "", previous: input)
+        XCTAssertEqual(refresh.input?.id, input.id)
+        XCTAssertFalse(refresh.changed)
+
+        let removed = DiffSyntaxInput.accept(path: path, rawBaseline: nil, previous: refresh.input)
+        XCTAssertNil(removed.input)
+        XCTAssertTrue(removed.changed)
     }
 
     func testLargeSwiftWorktreeWithManyIndependentHunksRendersWithoutReadError() async throws {
