@@ -1000,9 +1000,13 @@ final class DelimitedGridInteractionTests: XCTestCase {
         let anchor = try record(2)
         XCTAssertTrue(anchor.accessibilityPerformPress())
         XCTAssertEqual(grid.table.selection.caret?.row, 36)
-        let expectedFrame = grid.table.convert(grid.table.rect(ofRow: 36), to: nil)
+        let clip = grid.scrollView.contentView
+        let rowFrame = grid.table.convert(grid.table.rect(ofRow: 36), to: nil)
+        let expectedFrame = rowFrame.intersection(clip.convert(clip.bounds, to: nil))
         let actualFrame = window.convertFromScreen(anchor.accessibilityFrame())
+        XCTAssertFalse(expectedFrame.isEmpty)
         XCTAssertEqual(actualFrame.midY, expectedFrame.midY, accuracy: 1)
+        XCTAssertEqual(actualFrame.height, expectedFrame.height, accuracy: 1)
 
         grid.table.select(.init(row: 36, column: 1), reveal: true)
         grid.paste("semi;colon")

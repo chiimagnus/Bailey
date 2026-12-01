@@ -1030,8 +1030,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
             guard let field = snapshot.index.field(record: record, column: column),
                   field.contentRange(in: source).length > 0 else { continue }
             let width = table.documentColumns[column].width
-            let padding = min(DelimitedCellLayout.horizontalPadding(scale: fontScale), width / 4)
-            let innerWidth = width - 2 * padding
+            let innerWidth = width - 2 * DelimitedCellLayout.horizontalInset(width: width, scale: fontScale)
             let markers = isHeader ? DelimitedCellLayout.headerSymbols(
                 presentation?.configuration ?? .init(), column: column).count : 0
             let markerWidth = DelimitedCellLayout.headerMarkerWidth(
@@ -2135,8 +2134,12 @@ fileprivate enum DelimitedCellLayout {
         }
     }
 
+    static func horizontalInset(width: CGFloat, scale: CGFloat) -> CGFloat {
+        min(horizontalPadding(scale: scale), width / 4)
+    }
+
     static func textRect(in bounds: NSRect, scale: CGFloat) -> NSRect {
-        bounds.insetBy(dx: min(horizontalPadding(scale: scale), bounds.width / 4),
+        bounds.insetBy(dx: horizontalInset(width: bounds.width, scale: scale),
                        dy: min(verticalPadding(scale: scale), bounds.height / 4))
     }
 }
@@ -2334,7 +2337,7 @@ final class DelimitedNativeTable: NSTableView, NSMenuItemValidation {
     private var hoveredCell: Cell?
     // AppKit scans every attached column when it creates a row. Keep only
     // viewport columns attached without changing the logical scroll geometry.
-    struct DocumentColumn: Equatable {
+    struct DocumentColumn {
         var title: String
         var width: CGFloat
     }
