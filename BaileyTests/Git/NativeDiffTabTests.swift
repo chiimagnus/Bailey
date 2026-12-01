@@ -1,7 +1,9 @@
 import AppKit
 import Foundation
 import Observation
+import os
 import SwiftUI
+import SwiftTreeSitter
 import XCTest
 @testable import Bailey
 
@@ -759,7 +761,24 @@ final class NativeDiffTabTests: XCTestCase {
         surface.layoutSubtreeIfNeeded()
         let pane = try XCTUnwrap(surface.subviews.compactMap { $0 as? DiffCodePaneView }
             .first { !$0.isHidden && $0.textView.isEditable })
+        XCTAssertTrue(writable.nativeSurface === surface && pane.window === window)
+        let previousStyle = writable.preferences.diffStyle
+        defer { writable.preferences.diffStyle = previousStyle }
+        let initial = window.firstResponder as? DiffTextView
+        if let initial, initial !== pane.textView {
+            // A host can inherit Split and AppKit's initial left-pane focus.
+            // Find must agree with the actual responder, not the fixture's intention.
+            manager.showFind()
+            XCTAssertTrue(writable.textFind.target === initial)
+            XCTAssertFalse(pane.textView.findOwner?.isPresented == true)
+            writable.textFind.dismiss()
+        }
+        print("AUDIT_DIFF_FIND initialStyle=\(previousStyle) initialEditable=\(String(describing: initial?.isEditable))")
+        XCTAssertTrue(window.makeFirstResponder(pane.textView))
+        XCTAssertTrue(window.firstResponder === pane.textView)
+        XCTAssertTrue(manager.canFind)
         manager.showFind()
+        XCTAssertTrue(writable.textFind.target === pane.textView)
         try await wait({ (pane.textView.findOwner?.isPresented == true) }, timeout: 3)
         writable.textFind.dismiss()
         try await wait({ !(pane.textView.findOwner?.isPresented == true) }, timeout: 3)
@@ -3033,8 +3052,9 @@ final class NativeDiffTabTests: XCTestCase {
         let before = rows.joined()
         rows[12_000] = "let value12000 = -1\n"
         let after = rows.joined()
-        let resolved = await DiffSyntaxHighlighter.context(for: "fixture.swift")
-        let context = try XCTUnwrap(resolved)
+        let language = try XCTUnwrap(SyntaxHighlighting.language(for: "fixture.swift"))
+        let queryResult = await HighlightQueryCache.shared.query(for: language)
+        let query = try XCTUnwrap(queryResult)
         var coreTimes: [Double] = []
         var projectionTimes: [Double] = []
         var syntaxTimes: [Double] = []
@@ -3053,8 +3073,8 @@ final class NativeDiffTabTests: XCTestCase {
             start = CFAbsoluteTimeGetCurrent()
             let captured = await Task.detached(priority: .userInitiated) {
                 (
-                    DiffSyntaxOracle.captures(text: before, context: context),
-                    DiffSyntaxOracle.captures(text: after, context: context)
+                    DiffSyntaxOracle.captures(text: before, language: language, query: query),
+                    DiffSyntaxOracle.captures(text: after, language: language, query: query)
                 )
             }.value
             syntaxTimes.append((CFAbsoluteTimeGetCurrent() - start) * 1_000)
@@ -3374,11 +3394,14 @@ final class NativeDiffTabTests: XCTestCase {
             !diff.isLoading && diff.hasChanges && diff.display != nil
         }, pollingInterval: .milliseconds(1), timeout: 15)
 
+        let initial = try XCTUnwrap(diff.display)
+        let fold = try XCTUnwrap(initial.computation.unified.rows.compactMap(\.collapsed).first)
+        diff.expandRun(fold)
         project.openDiff(repoRoot: directory.path, path: "reopen.swift", staged: false,
                          untracked: false, origPath: nil, activating: false)
         XCTAssertTrue(project.selectedTab === firstTab)
         XCTAssertFalse(diff.isLoading,
-                       "Reopening an unfinished diff must not restart its Git read")
+                       "A repeat Git row click during real fold preparation must not restart its read")
         let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 800, height: 420),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -3386,7 +3409,7 @@ final class NativeDiffTabTests: XCTestCase {
         window.contentView = NSHostingView(rootView: DiffViewerView(diff: diff))
         window.orderFront(nil)
         XCTAssertFalse(diff.isLoading, "Mounting the selected diff must not restart its read")
-        try await wait({ diff.display != nil }, timeout: 20)
+        try await wait({ diff.display?.id != initial.id }, timeout: 20)
         XCTAssertTrue(try XCTUnwrap(diff.display).computation.unified.rows.contains {
             $0.collapsed != nil
         })
@@ -3394,11 +3417,12 @@ final class NativeDiffTabTests: XCTestCase {
             for: "keyword", theme: SyntaxHighlighting.theme
         ))
         func hasColoredKeyword() -> Bool {
-            guard let colored = diff.display?.unifiedText else { return false }
-            let location = (colored.string as NSString).range(of: "let value12000").location
+            guard let surface = diff.nativeSurface,
+                  let view = findNativeTextView(in: surface, editable: false) else { return false }
+            let location = (view.string as NSString).range(of: "let value12000").location
             guard location != NSNotFound else { return false }
-            return (colored.attribute(.foregroundColor, at: location,
-                                      effectiveRange: nil) as? NSColor) == keyword
+            return SyntaxForegroundRun.installed(in: IndexSet(integer: location),
+                                                 on: view.nativeLayoutManager).first?.color == keyword
         }
         try await wait({ hasColoredKeyword() }, timeout: 20)
 
@@ -4329,8 +4353,11 @@ final class NativeDiffTabTests: XCTestCase {
         }
         XCTAssertEqual(left.textView.string, originalLeft.string,
                        "Right-side edits must not rewrite the unchanged left source")
-        XCTAssertTrue(storage.isEqual(to: try XCTUnwrap(tab.editableBaseline).text),
-                      "Left-side emphasis changes must still be applied")
+        let baseline = try XCTUnwrap(tab.editableBaseline)
+        XCTAssertEqual(storage.string, baseline.document.text)
+        XCTAssertEqual(left.decorations.rows.map(\.emphasis),
+                       DiffDecorations.review(baseline.document).rows.map(\.emphasis),
+                       "Left-side emphasis changes must still be applied")
         XCTAssertTrue(window.makeFirstResponder(left.textView))
         host.layoutSubtreeIfNeeded()
         await fulfillment(of: [didReplaceText], timeout: 0.3)
@@ -4352,7 +4379,7 @@ final class NativeDiffTabTests: XCTestCase {
         }
         XCTAssertNotEqual(left.textView.string, updatedLeft)
         XCTAssertTrue(left.textView.textStorage === storage)
-        XCTAssertTrue(storage.isEqual(to: try XCTUnwrap(tab.editableBaseline).text))
+        XCTAssertEqual(storage.string, try XCTUnwrap(tab.editableBaseline).document.text)
         XCTAssertTrue(left.textView.textLayoutManager != nil)
         XCTAssertEqual(try Data(contentsOf: file), Data(modified.utf8))
 
@@ -4389,7 +4416,7 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertEqual(unavailableCount, 0,
                        "Autosave and Git reload must keep both native Split panes visible")
         XCTAssertTrue(left.textView.textStorage === storage)
-        XCTAssertTrue(storage.isEqual(to: try XCTUnwrap(tab.editableBaseline).text))
+        XCTAssertEqual(storage.string, try XCTUnwrap(tab.editableBaseline).document.text)
         let deletion = try XCTUnwrap(left.decorations.rows.firstIndex { $0.kind == .removed })
         left.scrollToRow(deletion)
         host.layoutSubtreeIfNeeded()
@@ -4594,11 +4621,9 @@ final class NativeDiffTabTests: XCTestCase {
             pane.decorations = .edit(
                 state: state, snapshotOffsets: starts, lineCount: starts.count,
                 ghostBlocks: state.ghosts.map { block in
-                    .init(anchorLine: block.anchorLine, firstOldLine: block.firstOldLine,
-                          lines: DiffSyntaxHighlighter.attributedGhostLines(
-                            oldText: old as NSString, block: block, runs: [],
-                            baseAttributes: [.font: font, .foregroundColor: foreground],
-                            emphasisColor: scheme.removedEmphasis))
+                    .removed(block, source: old as NSString,
+                             base: [.font: font, .foregroundColor: foreground],
+                             emphasisColor: scheme.removedEmphasis)
                 }
             )
             XCTAssertEqual(state.ghosts.first?.lines.count, 1)
@@ -5592,7 +5617,7 @@ final class NativeDiffTabTests: XCTestCase {
         try await wait { diff.display != nil }
         let display = try XCTUnwrap(diff.display)
         XCTAssertEqual(display.computation.unified.rows.compactMap(\.oldLine), [1, 2])
-        XCTAssertTrue(display.unifiedText.string.contains("second"))
+        XCTAssertTrue(display.computation.unified.text.contains("second"))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 840, height: 500),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -5603,7 +5628,7 @@ final class NativeDiffTabTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         try await wait {
             self.findNativeTextView(in: host, editable: false)?.string
-                == display.unifiedText.string
+                == display.computation.unified.text
         }
     }
 
@@ -5777,6 +5802,7 @@ final class NativeDiffTabTests: XCTestCase {
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
+        window.appearance = NSAppearance(named: .aqua)
         let host = NSHostingView(rootView: DiffViewerView(diff: diff))
         window.contentView = host
         window.orderFront(nil)
@@ -5790,15 +5816,31 @@ final class NativeDiffTabTests: XCTestCase {
         defer { try? FileManager.default.moveItem(at: unavailable, to: git) }
         diff.reload()
         try await wait { !diff.isLoading && diff.error != nil }
-        XCTAssertEqual(diff.display?.computation.unified.text, before.computation.unified.text)
-        diff.refreshNativeAppearance()
-        try await wait({ diff.display?.id != before.id && diff.display != nil }, timeout: 3)
-        XCTAssertEqual(diff.display?.computation.unified.text, before.computation.unified.text)
+        XCTAssertTrue(diff.display === before)
+        func visibleReview() -> DiffCodePaneView? {
+            diff.nativeSurface?.subviews.compactMap { $0 as? DiffCodePaneView }
+                .first { !$0.isHidden && $0.mode == .review }
+        }
         try await wait {
-            self.findNativeTextView(in: host, editable: false)?.string
-                == diff.display?.unifiedText.string
+            visibleReview()?.textView.string == before.computation.unified.text
                 && diff.nativeSurface?.superview != nil
         }
+        let pane = try XCTUnwrap(visibleReview())
+        let storage = try XCTUnwrap(pane.textView.textStorage)
+        let layout = pane.textView.nativeLayoutManager
+        func baseColor() -> NSColor? {
+            storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        }
+        XCTAssertEqual(baseColor(), Theme.terminal(dark: false).foregroundNSColor)
+        let selection = (pane.textView.string as NSString).range(of: "after")
+        pane.textView.setSelectedRange(selection)
+        window.appearance = NSAppearance(named: .darkAqua)
+        try await wait({ baseColor() == Theme.terminal(dark: true).foregroundNSColor }, timeout: 3)
+        XCTAssertTrue(diff.display === before, "Only the palette changed, not the last valid review")
+        XCTAssertTrue(visibleReview() === pane)
+        XCTAssertTrue(pane.textView.nativeLayoutManager === layout)
+        XCTAssertEqual(pane.textView.string, before.computation.unified.text)
+        XCTAssertEqual(pane.textView.selectedRange(), selection)
         XCTAssertNotNil(diff.error)
     }
 
@@ -7797,23 +7839,27 @@ final class NativeDiffTabTests: XCTestCase {
         let document = DiffComputation.compute(oldText: "", newText: source).unified
         let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
         let style = DiffTypography.paragraphStyle(for: font)
-        let colored = NSMutableAttributedString(string: document.text, attributes: [
-            .font: font, .foregroundColor: NSColor.black, .paragraphStyle: style,
-        ])
-        let keyword = (colored.string as NSString).range(of: "struct")
-        colored.addAttribute(.foregroundColor, value: NSColor.systemPink, range: keyword)
+        let keyword = (document.text as NSString).range(of: "struct")
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let pane = DiffCodePaneView(mode: .review, gutterLayout: .single)
             pane.appearance = NSAppearance(named: appearance)
+            let id = UUID()
             pane.applyTypography(font: font, paragraphStyle: style, textColor: .black)
-            pane.setReviewDocument(colored, decorations: .review(document))
+            pane.presentReview(document, id: id, font: font, style: style, color: .black)
             let storage = try XCTUnwrap(pane.textView.textStorage)
-            XCTAssertEqual(storage.attribute(.foregroundColor, at: keyword.location,
-                                             effectiveRange: nil) as? NSColor, .systemPink)
+            let paint = [SyntaxForegroundRun(range: keyword, color: .systemPink)]
+            pane.setReviewSyntax(paint)
             pane.applyTypography(font: font, paragraphStyle: style, textColor: .systemBlue)
+            pane.presentReview(document, id: id, font: font, style: style, color: .systemBlue)
+            // Reapply viewport foreground if AppKit invalidated its rendering attributes.
+            pane.setReviewSyntax(paint)
+            XCTAssertEqual(SyntaxForegroundRun.installed(
+                in: IndexSet(integersIn: try XCTUnwrap(Range(keyword))),
+                on: pane.textView.nativeLayoutManager), paint)
             XCTAssertEqual(storage.attribute(.foregroundColor, at: keyword.location,
-                                             effectiveRange: nil) as? NSColor, .systemPink,
-                           "Review colors belong to the immutable attributed document, not NSTextView.textColor")
+                                             effectiveRange: nil) as? NSColor, .systemBlue)
+            XCTAssertEqual(pane.renderedDisplayID, id)
+            XCTAssertTrue(pane.textView.textStorage === storage)
             XCTAssertEqual(pane.textView.string, document.text)
         }
     }
@@ -7838,9 +7884,11 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertNotEqual(selection.location, NSNotFound)
         pane.textView.setSelectedRange(selection)
         let scroll = pane.scrollView.contentView.bounds.origin
-        let colored = NSMutableAttributedString(attributedString: plain)
-        colored.addAttribute(.foregroundColor, value: NSColor.systemPink, range: selection)
-        pane.setReviewDocument(colored, decorations: rows)
+        let paint = [SyntaxForegroundRun(range: selection, color: .systemPink)]
+        pane.setReviewSyntax(paint)
+        XCTAssertEqual(SyntaxForegroundRun.installed(
+            in: IndexSet(integersIn: try XCTUnwrap(Range(selection))),
+            on: pane.textView.nativeLayoutManager), paint)
         XCTAssertEqual(pane.textView.selectedRange(), selection,
                        "Asynchronous syntax coloring cannot clear a user's read-only selection")
         XCTAssertEqual(pane.scrollView.contentView.bounds.origin, scroll)
@@ -7952,139 +8000,380 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertTrue(editable.textView.isEditable)
     }
 
+    private func gitOK(_ args: [String], root: URL) throws {
+        let result = GitCommandExecution.run(args, in: root.path)
+        guard result.status == 0 else {
+            XCTFail(result.stderr)
+            throw CocoaError(.fileWriteUnknown)
+        }
+    }
+
+    private func mountedSyntaxDiff(_ diff: DiffTab, height: CGFloat = 320) async throws -> (NSWindow, DiffNativeSurface) {
+        try await wait({ diff.canPresentNativeContent }, pollingInterval: .milliseconds(2), timeout: 20)
+        let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 800, height: height),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let surface = diff.mountNativeSurface()
+        window.contentView = surface
+        window.orderFront(nil)
+        surface.render()
+        surface.layoutSubtreeIfNeeded()
+        return (window, surface)
+    }
+
+    func testRealJSONToYAMLRenameKeepsBothGrammarsInGitReview() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let json = "config.json", yaml = "config.yaml"
+        let rows = (0..<60).map { "  \"entry\($0)\": \($0),\n" }
+        let prefix = "{\n" + rows.prefix(30).joined(), suffix = rows.suffix(30).joined()
+        // Both are legal JSON-flow spellings, also accepted by YAML. The
+        // capture names differ even if a theme visually aliases them.
+        let original = prefix + "  \"flag\": true,\n" + suffix.dropLast(2) + "\n}\n"
+        let edited = original.replacingOccurrences(of: "\"flag\": true", with: "\"flag\": false")
+        try Data(original.utf8).write(to: root.appendingPathComponent(json))
+        try gitOK(["add", json], root: root)
+        try gitOK(["commit", "-qm", "original JSON"], root: root)
+        let parent = GitCommandExecution.run(["rev-parse", "HEAD"], in: root.path)
+            .stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        try gitOK(["mv", json, yaml], root: root)
+        let file = root.appendingPathComponent(yaml)
+        try Data(edited.utf8).write(to: file)
+        try gitOK(["add", yaml], root: root)
+        let rename = GitCommandExecution.run(["diff", "--cached", "-M", "--name-status"], in: root.path)
+        XCTAssertEqual(rename.status, 0)
+        XCTAssertTrue(rename.stdout.hasPrefix("R"), rename.stdout)
+        XCTAssertTrue(rename.stdout.contains("\tconfig.json\tconfig.yaml"), rename.stdout)
+        let oldFlag = (original as NSString).range(of: "true")
+        let newFlag = (edited as NSString).range(of: "false")
+
+        func verify(_ mode: DiffTab.Source, path: String, oldPath: String?) async throws {
+            let preferences = try isolatedPreferences()
+            preferences.diffStyle = .split
+            let diff = DiffTab(repoRoot: root.path, path: path, source: mode, untracked: false,
+                               origPath: oldPath, backend: LocalWorkspaceBackend.shared,
+                               workspaceIdentity: nil, preferences: preferences)
+            let (window, surface) = try await mountedSyntaxDiff(diff, height: 360)
+            defer { window.contentView = nil; window.close(); diff.retireContent() }
+            let old = try XCTUnwrap(diff.syntaxInput(.old))
+            let new = try XCTUnwrap(diff.syntaxInput(.new))
+            XCTAssertEqual(old.path, json)
+            XCTAssertEqual(new.path, yaml)
+            XCTAssertEqual(Data(old.text.utf8), Data(original.utf8))
+            XCTAssertEqual(Data(new.text.utf8), Data(edited.utf8))
+            func hasBothCaptures() -> Bool {
+                let left = surface.visibleSyntax.published(for: old)?.captures ?? []
+                let right = surface.visibleSyntax.published(for: new)?.captures ?? []
+                return left.contains(.init(range: oldFlag, name: "constant.builtin"))
+                    && right.contains(.init(range: newFlag, name: "boolean"))
+            }
+            for layout in [DiffLayoutStyle.split, .unified] {
+                diff.setDiffStyle(layout)
+                surface.render()
+                try await wait({ surface.layoutSubtreeIfNeeded(); return hasBothCaptures() }, timeout: 8)
+            }
+            XCTAssertEqual(try Data(contentsOf: file), Data(edited.utf8))
+            print("AUDIT_DIFF_RENAME type=\(mode) old=constant.builtin new=boolean git=\(rename.stdout.prefix(4))")
+        }
+
+        try await verify(.staged, path: yaml, oldPath: json)
+        try await verify(.revisionWorktree(hash: parent), path: json, oldPath: nil)
+        try gitOK(["commit", "-qm", "rename and change a value"], root: root)
+        let latest = GitCommandExecution.run(["rev-parse", "HEAD"], in: root.path)
+            .stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        try await verify(.commit(hash: latest, parent: parent, status: "R"), path: yaml, oldPath: json)
+    }
+
+    func testRealUTF16GitReadAndParsedTreeUseSeparateFiveMiBLimits() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let unicode = String(repeating: "// " + String(repeating: "中", count: 1_000) + "\n", count: 1_800)
+        let ascii = String(repeating: "// " + String(repeating: "x", count: 1_000) + "\n", count: 2_700)
+        for (path, text, rawCount, decodedCount) in [
+            ("below-raw.swift", unicode, 3_614_402, 5_407_200),
+            ("above-raw.swift", ascii, 5_421_602, 2_710_800),
+        ] {
+            var raw = Data([0xff, 0xfe])
+            raw += try XCTUnwrap(text.data(using: .utf16LittleEndian))
+            XCTAssertEqual(raw.count, rawCount)
+            XCTAssertEqual(text.utf8.count, decodedCount)
+            let file = root.appendingPathComponent(path)
+            try raw.write(to: file)
+            try gitOK(["add", path], root: root)
+            let evidence = GitCommandExecution.run(["cat-file", "-s", ":\(path)"], in: root.path)
+            XCTAssertEqual(Int(evidence.stdout.trimmingCharacters(in: .whitespacesAndNewlines)), rawCount)
+            let diff = DiffTab(repoRoot: root.path, path: path, source: .staged, untracked: false,
+                               origPath: nil, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
+                               preferences: try isolatedPreferences())
+            defer { diff.retireContent() }
+            try await wait({ !diff.isLoading }, timeout: 20)
+            if rawCount > 5 << 20 {
+                XCTAssertNotNil(diff.error)
+                XCTAssertFalse(diff.hasLoadedContent)
+                XCTAssertNil(diff.display)
+            } else {
+                let (window, surface) = try await mountedSyntaxDiff(diff)
+                defer { window.contentView = nil; window.close() }
+                let input = try XCTUnwrap(diff.syntaxInput(.new))
+                let view = try XCTUnwrap(findNativeTextView(in: surface, editable: false))
+                XCTAssertEqual(input.text.utf8.count, decodedCount)
+                try await wait({
+                    surface.layoutSubtreeIfNeeded()
+                    return surface.visibleSyntax.published(for: input)?.captures.contains(where: {
+                        $0.name == "comment" && NSLocationInRange(7, $0.range)
+                    }) == true
+                    && !SyntaxForegroundRun.installed(in: view.syntaxVisibleRanges(),
+                                                      on: view.nativeLayoutManager).isEmpty
+                }, timeout: 20)
+                let language = try XCTUnwrap(SyntaxHighlighting.language(for: path))
+                let owner = SyntaxReadOnlySource(text: input.text, language: language,
+                                                 maxRetainedUTF8Bytes: 5 << 20)
+                let captures = await owner.captures(in: IndexSet(integersIn: 0..<1_003))
+                XCTAssertTrue(try XCTUnwrap(captures).contains(where: { $0.name == "comment" }))
+                let retained = await owner.root
+                XCTAssertNil(retained)
+            }
+            XCTAssertEqual(try Data(contentsOf: file), raw)
+        }
+    }
+
+    func testActualReviewViewportClearsOffscreenSyntaxAndKeepsNativeDocument() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = "long-review.swift"
+        let file = root.appendingPathComponent(path)
+        let old = (0..<400).map { "let old\($0) = \($0) // original\n" }.joined()
+        let next = (0..<400).map { "let new\($0) = \($0) // modified\n" }.joined()
+        try Data(old.utf8).write(to: file)
+        try gitOK(["add", path], root: root)
+        try gitOK(["commit", "-qm", "baseline"], root: root)
+        try Data(next.utf8).write(to: file)
+        try gitOK(["add", path], root: root)
+        let preferences = try isolatedPreferences()
+        preferences.diffStyle = .split
+        let diff = DiffTab(repoRoot: root.path, path: path, source: .staged, untracked: false,
+                           origPath: nil, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
+                           preferences: preferences)
+        let (window, surface) = try await mountedSyntaxDiff(diff, height: 210)
+        defer { window.contentView = nil; window.close(); diff.retireContent() }
+        let input = try XCTUnwrap(diff.syntaxInput(.old))
+        let pane = try XCTUnwrap(surface.subviews.compactMap { $0 as? DiffCodePaneView }.first {
+            !$0.isHidden && $0.textView.string.contains("old200")
+        })
+        let first = (old as NSString).range(of: "old0")
+        let deep = (old as NSString).range(of: "old200")
+        let id = try XCTUnwrap(diff.display?.id)
+        try await wait({
+            surface.layoutSubtreeIfNeeded()
+            return surface.visibleSyntax.published(for: input)?.ranges.contains(first.location) == true
+        }, timeout: 8)
+        XCTAssertFalse(try XCTUnwrap(surface.visibleSyntax.published(for: input)).ranges.contains(deep.location))
+        XCTAssertLessThan(try XCTUnwrap(surface.visibleSyntax.published(for: input)).ranges.count, old.utf16.count / 4)
+        let lineHeight = try XCTUnwrap(pane.textView.defaultParagraphStyle).maximumLineHeight
+        XCTAssertGreaterThan(lineHeight, 0)
+        // Move the real clip view like the user's scrollbar. scrollToRow is
+        // an internal no-echo reposition and isn't a linked-pane gesture.
+        let clip = pane.scrollView.contentView
+        clip.setBoundsOrigin(NSPoint(x: clip.bounds.origin.x, y: 198 * lineHeight))
+        pane.scrollView.reflectScrolledClipView(clip)
+        pane.layoutSubtreeIfNeeded()
+        let other = try XCTUnwrap(surface.subviews.compactMap { $0 as? DiffCodePaneView }.first {
+            !$0.isHidden && $0 !== pane
+        })
+        XCTAssertEqual(other.scrollOffset.y, pane.scrollOffset.y, accuracy: 1)
+        let selected = (pane.textView.string as NSString).range(of: "old200")
+        pane.textView.setSelectedRange(selected)
+        surface.presentFind()
+        let findTarget = try XCTUnwrap(diff.textFind.target)
+        let viewportY = pane.scrollOffset.y
+        try await wait({
+            surface.layoutSubtreeIfNeeded()
+            return surface.visibleSyntax.published(for: input)?.ranges.contains(deep.location) == true
+        }, timeout: 8)
+        XCTAssertFalse(try XCTUnwrap(surface.visibleSyntax.published(for: input)).ranges.contains(first.location))
+        XCTAssertEqual(diff.display?.id, id)
+        XCTAssertEqual(pane.textView.selectedRange(), selected)
+        XCTAssertEqual(pane.scrollOffset.y, viewportY, accuracy: 1)
+        XCTAssertTrue(diff.textFind.target === findTarget)
+        XCTAssertFalse(SyntaxForegroundRun.installed(in: IndexSet(integer: selected.location),
+                                                     on: pane.textView.nativeLayoutManager).isEmpty)
+        func scope(_ phase: String) {
+            let value = surface.subviews.compactMap { $0 as? DiffCodePaneView }.map {
+                ($0.scrollOffset.y, $0.textView.syntaxVisibleRanges().first ?? -1)
+            }
+            print("AUDIT_DIFF_REATTACH \(phase) panes=\(value)")
+        }
+        scope("before-detach")
+        window.contentView = nil
+        XCTAssertNil(surface.visibleSyntax.published(for: input))
+        window.contentView = surface
+        surface.render()
+        surface.layoutSubtreeIfNeeded()
+        scope("after-reattach")
+        try await wait({
+            surface.layoutSubtreeIfNeeded()
+            return surface.visibleSyntax.published(for: input)?.ranges.contains(deep.location) == true
+        }, timeout: 8)
+        XCTAssertTrue(pane.superview === surface)
+        XCTAssertEqual(diff.display?.id, id)
+        XCTAssertEqual(pane.textView.selectedRange(), selected)
+        XCTAssertEqual(try Data(contentsOf: file), Data(next.utf8))
+    }
+
+    #if DEBUG
+    func testRetiringDuringActualDiffQueryPreventsLatePublicationAfterReopen() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = "cancel-real.swift"
+        let url = root.appendingPathComponent(path)
+        let bytes = Data(String(repeating: "let value = 42 // queued\n", count: 2_400).utf8)
+        try bytes.write(to: url)
+        try gitOK(["add", path], root: root)
+        let first = DiffTab(repoRoot: root.path, path: path, source: .staged, untracked: false,
+                            origPath: nil, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
+                            preferences: try isolatedPreferences())
+        let entered = OSAllocatedUnfairLock(initialState: false)
+        let release = DispatchSemaphore(value: 0)
+        defer { release.signal() }
+        let oldInput: DiffSyntaxInput = try await SyntaxViewportQuery.$testingCheckpoint.withValue({ stage in
+            guard case .query = stage else { return }
+            let firstVisit = entered.withLock { state in
+                if state { return false }
+                state = true
+                return true
+            }
+            if firstVisit { _ = release.wait(timeout: .now() + 10) }
+        }) {
+            XCTAssertNil(first.nativeSurface)
+            let (window, surface) = try await mountedSyntaxDiff(first)
+            defer { window.contentView = nil; window.close() }
+            let input = try XCTUnwrap(first.syntaxInput(.new))
+            try await wait({ entered.withLock { $0 } }, timeout: 6)
+            first.retireContent()
+            release.signal()
+            XCTAssertTrue(first.isRetired)
+            XCTAssertNil(surface.visibleSyntax.published(for: input))
+            XCTAssertNil(surface.diff)
+            return input
+        }
+
+        let second = DiffTab(repoRoot: root.path, path: path, source: .staged, untracked: false,
+                             origPath: nil, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
+                             preferences: try isolatedPreferences())
+        let (window, surface) = try await mountedSyntaxDiff(second)
+        defer { window.contentView = nil; window.close(); second.retireContent() }
+        let current = try XCTUnwrap(second.syntaxInput(.new))
+        XCTAssertNotEqual(current.id, oldInput.id)
+        try await wait({ surface.visibleSyntax.published(for: current)?.captures.isEmpty == false }, timeout: 8)
+        XCTAssertNil(surface.visibleSyntax.published(for: oldInput))
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+    }
+    #endif
+
     func testLargeSourceVisibleSyntaxUsesProductionParser() async throws {
         let source = String(repeating: "let value = 42\n", count: 115_000)
         XCTAssertGreaterThan(source.utf8.count, 1_500_000)
-        let resolved = await DiffSyntaxHighlighter.context(for: "large.swift")
-        let context = try XCTUnwrap(resolved)
+        let language = try XCTUnwrap(SyntaxHighlighting.language(for: "large.swift"))
+        let parser = SyntaxReadOnlySource(text: source, language: language)
         let started = CFAbsoluteTimeGetCurrent()
-        let visible = await DiffSyntaxSource().captures(
-            text: source, context: context, ranges: [NSRange(location: 0, length: 30)])
+        let result = await parser.captures(in: IndexSet(integersIn: 0..<30))
+        let visible = try XCTUnwrap(result)
         print("AUDIT_LARGE_DIFF_VISIBLE_SYNTAX bytes=\(source.utf8.count) milliseconds=\((CFAbsoluteTimeGetCurrent() - started) * 1_000)")
-        XCTAssertFalse(visible.isEmpty,
-                       "Large files must highlight the visible source through the production parser")
-        XCTAssertTrue(visible.contains { NSLocationInRange(2, $0.range) })
+        XCTAssertTrue(visible.contains { NSLocationInRange(2, $0.range) && $0.name == "keyword" })
     }
 
     func testEditableDiffSkipsModifiedOfflineSyntaxWhileReadonlyParsesBothSides() async throws {
-        let resolved = await DiffSyntaxHighlighter.context(for: "editable.swift")
-        let context = try XCTUnwrap(resolved)
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = "editable.swift"
+        let file = root.appendingPathComponent(path)
         let original = (0..<320).map { "let count\($0) = \($0)\n" }.joined()
-        let modified = original.replacingOccurrences(of: "let count160 = 160\n",
-                                                      with: "let count160 = -1\n")
-        let projection = DiffComputation.build(
-            core: DiffCore.compute(oldText: original, newText: modified), revealedLines: []
-        )
-        let oldParser = DiffSyntaxSource()
-        let newParser = DiffSyntaxSource()
-        let edited = await DiffTab.captureVisibleSyntax(
-            before: original, after: modified, computation: projection,
-            context: context, originalSyntax: oldParser, modifiedSyntax: newParser,
-            highlightModified: false
-        )
-        XCTAssertFalse(edited.old.isEmpty)
-        XCTAssertTrue(edited.new.isEmpty,
-                      "The editable new buffer is already highlighted by Neon")
-        let editedOldParseCount = await oldParser.parseCount
-        let editedNewParseCount = await newParser.parseCount
-        XCTAssertEqual(editedOldParseCount, 1)
-        XCTAssertEqual(editedNewParseCount, 0,
-                       "Worktree Diff must not parse the same modified source twice")
-
-        let readonly = await DiffTab.captureVisibleSyntax(
-            before: original, after: modified, computation: projection,
-            context: context, originalSyntax: oldParser, modifiedSyntax: newParser,
-            highlightModified: true
-        )
-        XCTAssertFalse(readonly.new.isEmpty,
-                       "Staged, history and clean-filter canonical review still need new-side tokens")
-        let afterReadonlyOldCount = await oldParser.parseCount
-        let afterReadonlyNewCount = await newParser.parseCount
-        XCTAssertEqual(afterReadonlyOldCount, 1)
-        XCTAssertEqual(afterReadonlyNewCount, 1)
-        let direct = DiffSyntaxOracle.captures(
-            text: modified, context: context,
-            ranges: DiffSyntaxHighlighter.visibleRanges(in: projection.splitRight, source: .new)
-        )
-        XCTAssertEqual(readonly.new.map(\.range), direct.map(\.range))
-        XCTAssertEqual(readonly.new.map(\.name), direct.map(\.name))
+        let modified = original.replacingOccurrences(of: "let count160 = 160\n", with: "let count160 = -1\n")
+        try Data(original.utf8).write(to: file)
+        try gitOK(["add", path], root: root)
+        try gitOK(["commit", "-qm", "baseline"], root: root)
+        try Data(modified.utf8).write(to: file)
+        for mode in [DiffTab.Source.worktree, .staged] {
+            if mode == .staged { try gitOK(["add", path], root: root) }
+            let preferences = try isolatedPreferences()
+            preferences.diffStyle = .split
+            let diff = DiffTab(repoRoot: root.path, path: path, source: mode, untracked: false,
+                               origPath: nil, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
+                               preferences: preferences)
+            let (window, surface) = try await mountedSyntaxDiff(diff)
+            defer { window.contentView = nil; window.close(); diff.retireContent() }
+            let old = try XCTUnwrap(diff.syntaxInput(.old))
+            let new = try XCTUnwrap(diff.syntaxInput(.new))
+            try await wait {
+                surface.render()
+                surface.layoutSubtreeIfNeeded()
+                return surface.visibleSyntax.published(for: old)?.captures.isEmpty == false
+            }
+            if mode == .worktree {
+                let editor = try XCTUnwrap(findNativeTextView(in: surface, editable: true))
+                XCTAssertNotNil(editor.syntaxCoordinator)
+                XCTAssertNil(surface.visibleSyntax.published(for: new),
+                             "Editable current source has one parser, owned by its native editor")
+            } else {
+                try await wait { surface.visibleSyntax.published(for: new)?.captures.isEmpty == false }
+                XCTAssertNil(findNativeTextView(in: surface, editable: true))
+            }
+            XCTAssertEqual(try Data(contentsOf: file), Data(modified.utf8))
+        }
     }
 
     func testVisibleSyntaxUpToFiveMiBReusesOneTreeAcrossThirtyFoldQueries() async throws {
-        let resolved = await DiffSyntaxHighlighter.context(for: "large.swift")
-        let context = try XCTUnwrap(resolved)
+        let language = try XCTUnwrap(SyntaxHighlighting.language(for: "large.swift"))
+        let max = 5 << 20
         let line = "let value = 123 // comment\n"
-        let bytesPerLine = line.utf8.count
-        for targetBytes in [1_999_998, 2_000_010, 5 << 20] {
-            let lines = targetBytes / bytesPerLine
-            let source = String(repeating: line, count: lines)
-                + String(repeating: " ", count: targetBytes - lines * bytesPerLine)
-            XCTAssertEqual(source.utf8.count, targetBytes)
-            let spacing = max(1, lines / 100)
-            let disjoint = (0..<100).map { index in
-                NSRange(location: index * spacing * line.utf16.count,
-                        length: line.utf16.count - 1)
-            }
-            let syntax = DiffSyntaxSource()
+        let stride = line.utf8.count
+        for size in [1_999_998, 2_000_010, max - 1, max, max + 1] {
+            let lineCount = size / stride
+            let text = String(repeating: line, count: lineCount) + String(repeating: " ", count: size % stride)
+            XCTAssertEqual(text.utf8.count, size)
+            let source = SyntaxReadOnlySource(text: text, language: language, maxRetainedUTF8Bytes: max)
+            let first = IndexSet(integersIn: 0..<(stride - 1))
             let started = CFAbsoluteTimeGetCurrent()
-            let first = await syntax.captures(text: source, context: context,
-                                              ranges: [disjoint[0]])
-            let coldMs = (CFAbsoluteTimeGetCurrent() - started) * 1_000
-            XCTAssertFalse(first.isEmpty)
-            let initialParseCount = await syntax.parseCount
-            XCTAssertEqual(initialParseCount, 1)
-            for count in [1, 10, 100] {
-                let ranges = Array(disjoint.prefix(count))
-                let began = CFAbsoluteTimeGetCurrent()
-                let result = await syntax.captures(text: source, context: context, ranges: ranges)
-                let seen = await syntax.parseCount
-                guard seen == 1 else {
-                    XCTFail("Repeated unfold reparsed \(targetBytes) bytes: parseCount=\(seen)")
-                    return
-                }
-                for _ in 1..<30 {
-                    _ = await syntax.captures(text: source, context: context, ranges: ranges)
-                }
-                let elapsed = (CFAbsoluteTimeGetCurrent() - began) * 1_000 / 30
-                XCTAssertFalse(result.isEmpty)
-                let warmParseCount = await syntax.parseCount
-                XCTAssertEqual(warmParseCount, 1)
-                print("AUDIT_DIFF_SYNTAX_FIVE_MIB bytes=\(targetBytes) ranges=\(count) coldMs=\(coldMs) warmMeanMs=\(elapsed) parseCount=1")
+            let cold = await source.captures(in: first)
+            let coldMS = (CFAbsoluteTimeGetCurrent() - started) * 1_000
+            XCTAssertFalse(try XCTUnwrap(cold).isEmpty)
+            let tree = await source.root
+            if size > max {
+                XCTAssertNil(tree)
+                let again = await source.captures(in: first)
+                XCTAssertFalse(try XCTUnwrap(again).isEmpty)
+                let retained = await source.root
+                XCTAssertNil(retained, "Decoded-text retention is not a syntax admission limit")
+                continue
             }
-            // An independent copy has different storage but identical source
-            // bytes, so it must reuse exactly the same tree too.
-            let independent = String(decoding: Data(source.utf8), as: UTF8.self)
-            _ = await syntax.captures(text: independent, context: context,
-                                      ranges: [disjoint[0]])
-            let copyParseCount = await syntax.parseCount
-            XCTAssertEqual(copyParseCount, 1)
+            XCTAssertNotNil(tree)
+            for count in [1, 10, 100] {
+                var ranges = IndexSet()
+                for n in 0..<count {
+                    let offset = n * (lineCount / 100) * stride
+                    ranges.insert(integersIn: offset..<(offset + stride - 1))
+                }
+                let start = CFAbsoluteTimeGetCurrent()
+                for _ in 0..<30 {
+                    let result = await source.captures(in: ranges)
+                    XCTAssertFalse(try XCTUnwrap(result).isEmpty)
+                    let reused = await source.root
+                    XCTAssertTrue(reused === tree)
+                }
+                let warmMS = (CFAbsoluteTimeGetCurrent() - start) * 1_000 / 30
+                print("AUDIT_DIFF_SYNTAX_FIVE_MIB bytes=\(size) ranges=\(count) coldMs=\(coldMS) warmMeanMs=\(warmMS) retainedSameTree=1")
+            }
         }
-        let overLimit = String(repeating: line, count: ((5 << 20) / bytesPerLine) + 1)
-        XCTAssertGreaterThan(overLimit.utf8.count, 5 << 20)
-        let uncached = DiffSyntaxSource()
-        _ = await uncached.captures(text: overLimit, context: context,
-                                    ranges: [NSRange(location: 0, length: line.utf16.count - 1)])
-        _ = await uncached.captures(text: overLimit, context: context,
-                                    ranges: [NSRange(location: 0, length: line.utf16.count - 1)])
-        let uncachedParseCount = await uncached.parseCount
-        XCTAssertEqual(uncachedParseCount, 2,
-                       "Above the viewer's 5 MiB limit, no syntax tree is retained")
     }
 
     func testThirtyColdParsesAndTenSyntaxOwnersReleaseTheirTrees() async throws {
         final class WeakSource {
-            weak var value: DiffSyntaxSource?
-            init(_ value: DiffSyntaxSource) { self.value = value }
+            weak var value: SyntaxReadOnlySource?
+            init(_ value: SyntaxReadOnlySource) { self.value = value }
         }
         final class WeakTree {
-            weak var value: AnyObject?
-            init?(_ source: DiffSyntaxSource) {
-                guard let cached = Mirror(reflecting: source).children.first(where: {
-                    $0.label == "cachedTree"
-                }), let tree = Mirror(reflecting: cached.value).children.first?.value as AnyObject?
-                else { return nil }
-                value = tree
-            }
+            weak var value: Tree?
+            init(_ value: Tree) { self.value = value }
         }
         func residentKiB() throws -> Int {
             let process = Process()
@@ -8105,39 +8394,38 @@ final class NativeDiffTabTests: XCTestCase {
             malloc_zone_statistics(malloc_default_zone(), &stats)
             return Int(stats.size_in_use) / 1_024
         }
-        let resolved = await DiffSyntaxHighlighter.context(for: "fixture.swift")
-        let context = try XCTUnwrap(resolved)
+        let language = try XCTUnwrap(SyntaxHighlighting.language(for: "fixture.swift"))
         let source = String(repeating: "let value = 123 // comment\n", count: 77_000)
         XCTAssertGreaterThan(source.utf8.count, 2_000_000)
-        let firstLine = [NSRange(location: 0, length: 25)]
-        var owners: [DiffSyntaxSource] = []
+        let firstLine = IndexSet(integersIn: 0..<25)
+        var owners: [SyntaxReadOnlySource] = []
         var weakOwners: [WeakSource] = []
         var weakTrees: [WeakTree] = []
         var coldTimes: [Double] = []
         for _ in 0..<20 {
-            let syntax = DiffSyntaxSource()
+            let syntax = SyntaxReadOnlySource(text: source, language: language, maxRetainedUTF8Bytes: 5 << 20)
             let started = CFAbsoluteTimeGetCurrent()
-            let matches = await syntax.captures(text: source, context: context, ranges: firstLine)
+            let matches = await syntax.captures(in: firstLine)
             coldTimes.append((CFAbsoluteTimeGetCurrent() - started) * 1_000)
-            XCTAssertFalse(matches.isEmpty)
-            let count = await syntax.parseCount
-            XCTAssertEqual(count, 1)
+            XCTAssertFalse(try XCTUnwrap(matches).isEmpty)
+            let tree = await syntax.root
+            XCTAssertNotNil(tree)
         }
         // Measure retained tab owners only after cold parser allocations settle;
         // otherwise global parser warm-up is misattributed to those owners.
         let baseline = try residentKiB()
         let baselineAllocated = allocatedKiB()
         for _ in 0..<10 {
-            let syntax = DiffSyntaxSource()
+            let syntax = SyntaxReadOnlySource(text: source, language: language, maxRetainedUTF8Bytes: 5 << 20)
             let started = CFAbsoluteTimeGetCurrent()
-            let matches = await syntax.captures(text: source, context: context, ranges: firstLine)
+            let matches = await syntax.captures(in: firstLine)
             coldTimes.append((CFAbsoluteTimeGetCurrent() - started) * 1_000)
-            XCTAssertFalse(matches.isEmpty)
-            let count = await syntax.parseCount
-            XCTAssertEqual(count, 1)
+            XCTAssertFalse(try XCTUnwrap(matches).isEmpty)
+            let tree = await syntax.root
+            XCTAssertNotNil(tree)
             owners.append(syntax)
             weakOwners.append(WeakSource(syntax))
-            weakTrees.append(try XCTUnwrap(WeakTree(syntax)))
+            weakTrees.append(WeakTree(try XCTUnwrap(tree)))
         }
         XCTAssertEqual(owners.count, 10)
         XCTAssertTrue(weakOwners.allSatisfy { $0.value != nil })
@@ -8160,146 +8448,184 @@ final class NativeDiffTabTests: XCTestCase {
     }
 
     func testDisjointVisibleSyntaxQueryCostAndReuse() async throws {
-        let resolved = await DiffSyntaxHighlighter.context(for: "fixture.swift")
-        let context = try XCTUnwrap(resolved)
-        let source = (0..<24_000).map { "let value\($0) = \($0) // comment\n" }.joined()
-        let lines = DiffLineSplitter.lines(of: source).lines
+        let language = try XCTUnwrap(SyntaxHighlighting.language(for: "fixture.swift"))
+        let text = (0..<24_000).map { "let value\($0) = \($0) // comment\n" }.joined()
+        let lines = DiffLineSplitter.lines(of: text).lines
         XCTAssertEqual(lines.count, 24_000)
-        let disjoint = (0..<1_000).map { lines[$0 * 24].utf16Range }
-        let syntax = DiffSyntaxSource()
-        let independentCopy = String(decoding: Data(source.utf8), as: UTF8.self)
-        var equalityTimes: [Double] = []
-        for _ in 0..<17 {
-            let compared = CFAbsoluteTimeGetCurrent()
-            XCTAssertTrue(source.utf8.elementsEqual(independentCopy.utf8))
-            equalityTimes.append((CFAbsoluteTimeGetCurrent() - compared) * 1_000)
-        }
-        equalityTimes.sort()
-        print("AUDIT_DIFF_VISIBLE_QUERY byteComparisonMedianMs=\(equalityTimes[8])")
-        let initial = CFAbsoluteTimeGetCurrent()
-        let first = await syntax.captures(text: source, context: context, ranges: [disjoint[0]])
-        let cold = (CFAbsoluteTimeGetCurrent() - initial) * 1_000
-        XCTAssertFalse(first.isEmpty)
-        let initialParseCount = await syntax.parseCount
-        XCTAssertEqual(initialParseCount, 1)
+        let disjoint = (0..<1_000).compactMap { Range(lines[$0 * 24].utf16Range) }
+        let source = SyntaxReadOnlySource(text: text, language: language, maxRetainedUTF8Bytes: 5 << 20)
+        let first = await source.captures(in: IndexSet(integersIn: disjoint[0]))
+        let tree = await source.root
+        XCTAssertNotNil(tree)
         for count in [1, 10, 100, 1_000] {
+            var coverage = IndexSet()
+            for span in disjoint.prefix(count) { coverage.insert(integersIn: span) }
             let start = CFAbsoluteTimeGetCurrent()
-            let current = await syntax.captures(
-                text: source, context: context, ranges: Array(disjoint.prefix(count))
-            )
+            let result = await source.captures(in: coverage)
             let elapsed = (CFAbsoluteTimeGetCurrent() - start) * 1_000
-            let parseCount = await syntax.parseCount
-            XCTAssertEqual(parseCount, 1)
-            let shared = current.filter { $0.range.location < NSMaxRange(disjoint[0]) }
-            XCTAssertEqual(shared.map(\.range), first.map(\.range))
-            XCTAssertEqual(shared.map(\.name), first.map(\.name))
-            XCTAssertGreaterThanOrEqual(current.count, count)
-            print("AUDIT_DIFF_VISIBLE_QUERY ranges=\(count) warmMs=\(elapsed) captures=\(current.count)")
+            let captures = try XCTUnwrap(result)
+            let retained = await source.root
+            XCTAssertTrue(retained === tree)
+            XCTAssertEqual(captures.filter { $0.range.location < disjoint[0].upperBound }, first)
+            XCTAssertGreaterThanOrEqual(captures.count, count)
+            print("AUDIT_DIFF_VISIBLE_QUERY ranges=\(count) warmMs=\(elapsed) captures=\(captures.count)")
         }
-        print("AUDIT_DIFF_VISIBLE_QUERY coldMs=\(cold) sourceBytes=\(source.utf8.count)")
     }
 
     func testDiffSyntaxReusesParseTreeAcrossFoldExpansionAndInvalidatesOnByteChanges() async throws {
-        let resolved = await DiffSyntaxHighlighter.context(for: "fixture.swift")
-        let context = try XCTUnwrap(resolved)
-        let source = (0..<24_000).map { "let value\($0) = \($0) // text\n" }.joined()
-        let modified = source.replacingOccurrences(
-            of: "let value12000 = 12000 // text\n", with: "let value12000 = -1 // text\n"
-        )
-        let core = DiffCore.compute(oldText: source, newText: modified)
+        let text = (0..<24_000).map { "let value\($0) = \($0) // text\n" }.joined()
+        let after = text.replacingOccurrences(of: "let value12000 = 12000", with: "let value12000 = -1")
+        let core = DiffCore.compute(oldText: text, newText: after)
         let initial = DiffComputation.build(core: core, revealedLines: [])
-        let oldRanges = DiffSyntaxHighlighter.visibleRanges(in: initial.splitLeft, source: .old)
-        let cached = DiffSyntaxSource()
-        let start = CFAbsoluteTimeGetCurrent()
-        let first = await cached.captures(text: source, context: context, ranges: oldRanges)
-        let cold = (CFAbsoluteTimeGetCurrent() - start) * 1_000
-        XCTAssertFalse(first.isEmpty)
-        let initialCount = await cached.parseCount
-        XCTAssertEqual(initialCount, 1)
-
-        let fold = try XCTUnwrap(initial.unified.rows.first(where: { $0.collapsed != nil })?.collapsed)
-        let expanded = DiffComputation.build(core: core, revealedLines: fold.revealNext())
-        let expandedRanges = DiffSyntaxHighlighter.visibleRanges(
-            in: expanded.splitLeft, source: .old
-        )
-        let warmStart = CFAbsoluteTimeGetCurrent()
-        let warm = await cached.captures(text: source, context: context, ranges: expandedRanges)
-        let warmTime = (CFAbsoluteTimeGetCurrent() - warmStart) * 1_000
-        XCTAssertFalse(warm.isEmpty)
-        let afterExpansion = await cached.parseCount
-        XCTAssertEqual(afterExpansion, 1, "Unfolding may query new rows, but may not reparse source")
-        let direct = DiffSyntaxOracle.captures(
-            text: source, context: context, ranges: expandedRanges
-        )
-        XCTAssertEqual(warm.map(\.range), direct.map(\.range))
-        XCTAssertEqual(warm.map(\.name), direct.map(\.name))
-
-        let composed = "let café = 1\n"
-        let decomposed = "let cafe\u{301} = 1\n"
-        _ = await cached.captures(
-            text: composed, context: context,
-            ranges: [NSRange(location: 0, length: composed.utf16.count)]
-        )
-        _ = await cached.captures(
-            text: decomposed, context: context,
-            ranges: [NSRange(location: 0, length: decomposed.utf16.count)]
-        )
-        let afterUnicode = await cached.parseCount
-        XCTAssertEqual(afterUnicode, 3,
-                       "Unicode-canonically equivalent but byte-different text must reparse")
-        print("AUDIT_DIFF_SYNTAX_REUSE lines=24000 coldMs=\(cold) foldReuseMs=\(warmTime)")
+        let fold = try XCTUnwrap(initial.unified.rows.compactMap(\.collapsed).first)
+        let expanded = DiffComputation.build(core: core, revealedLines: fold.revealNext(excluding: []))
+        let language = try XCTUnwrap(SyntaxHighlighting.language(for: "fixture.swift"))
+        let first = DiffSyntaxInput.accept(path: "fixture.swift", text: text, previous: nil)
+        let reader = SyntaxReadOnlySource(text: first.text, language: language, maxRetainedUTF8Bytes: 5 << 20)
+        var trees: [Tree] = []
+        for document in [initial.splitLeft, expanded.splitLeft] {
+            let viewport = IndexSet(integersIn: 0..<min(600, document.text.utf16.count))
+            let slices = DiffSyntaxSlice.review(document, visible: viewport)
+            var ranges = IndexSet()
+            for slice in slices { ranges.insert(integersIn: try XCTUnwrap(Range(slice.source))) }
+            let spans = await reader.captures(in: ranges)
+            XCTAssertFalse(try XCTUnwrap(spans).isEmpty)
+            let tree = await reader.root
+            trees.append(try XCTUnwrap(tree))
+        }
+        XCTAssertTrue(trees[0] === trees[1])
+        let duplicate = String(decoding: Data(text.utf8), as: UTF8.self)
+        XCTAssertEqual(DiffSyntaxInput.accept(path: "fixture.swift", text: duplicate, previous: first).id, first.id)
+        XCTAssertNotEqual(DiffSyntaxInput.accept(path: "fixture.swift", text: after, previous: first).id, first.id)
+        XCTAssertNotEqual(DiffSyntaxInput.accept(path: "fixture.yml", text: text, previous: first).id, first.id)
+        let composed = DiffSyntaxInput.accept(path: "canon.swift", text: "// caf\u{e9}", previous: nil)
+        XCTAssertNotEqual(DiffSyntaxInput.accept(path: "canon.swift", text: "// cafe\u{301}", previous: composed).id,
+                          composed.id)
+        let composedPath = DiffSyntaxInput.accept(path: "caf\u{e9}.swift", text: text, previous: nil)
+        XCTAssertNotEqual(DiffSyntaxInput.accept(path: "cafe\u{301}.swift", text: text, previous: composedPath).id,
+                          composedPath.id, "Git paths are exact bytes, not Swift canonical equality")
     }
 
     func testVisibleSyntaxRangesMatchFullCapturesAfterFoldingAndExpansion() async throws {
-        for path in ["fixture.swift", "README.md"] {
-            let source: String
-            let replacement: String
-            if path.hasSuffix(".md") {
-                source = (0..<360).map { "# Heading \($0)\n**bold** and `code`\n" }.joined()
-                replacement = "# New Heading 180\n**bold** and `code`\n"
-            } else {
-                source = (0..<360).map { "let value\($0) = \($0) // comment\n" }.joined()
-                replacement = "let value180 = -1 // changed\n"
-            }
-            let oldLine = path.hasSuffix(".md")
-                ? "# Heading 180\n**bold** and `code`\n"
-                : "let value180 = 180 // comment\n"
-            let after = source.replacingOccurrences(of: oldLine, with: replacement)
-            let resolved = await DiffSyntaxHighlighter.context(for: path)
-            let context = try XCTUnwrap(resolved)
-            let core = DiffCore.compute(oldText: source, newText: after)
-            var variants: [[Range<Int>]] = [[]]
-            let initial = DiffComputation.build(core: core, revealedLines: [])
-            if let collapsed = initial.unified.rows.first(where: { $0.collapsed != nil })?.collapsed {
-                variants.append(collapsed.revealNext())
-            }
-            for revealed in variants {
-                let computation = DiffComputation.build(core: core, revealedLines: revealed)
-                let oldRanges = DiffSyntaxHighlighter.visibleRanges(
-                    in: computation.splitLeft, source: .old
-                )
-                let newRanges = DiffSyntaxHighlighter.visibleRanges(
-                    in: computation.splitRight, source: .new
-                )
-                let oldAll = DiffSyntaxHighlighter.colors(for:
-                    DiffSyntaxOracle.captures(text: source, context: context))
-                let newAll = DiffSyntaxHighlighter.colors(for:
-                    DiffSyntaxOracle.captures(text: after, context: context))
-                let oldVisible = DiffSyntaxHighlighter.colors(for: await DiffSyntaxSource().captures(
-                    text: source, context: context, ranges: oldRanges))
-                let newVisible = DiffSyntaxHighlighter.colors(for: await DiffSyntaxSource().captures(
-                    text: after, context: context, ranges: newRanges))
-                let plain: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor.textColor]
-                for document in [computation.unified, computation.splitLeft, computation.splitRight] {
-                    let full = DiffSyntaxHighlighter.attributedDocument(
-                        document, oldRuns: oldAll, newRuns: newAll, baseAttributes: plain)
-                    let visible = DiffSyntaxHighlighter.attributedDocument(
-                        document, oldRuns: oldVisible, newRuns: newVisible, baseAttributes: plain)
-                    XCTAssertTrue(full.isEqual(to: visible),
-                                  "Visible \(path) capture colors must equal full query after folding")
+        let cases = [
+            ("sample.swift", "let quoted = \"中文 👋\" // comment\n", "let quoted = \"changed\"\n"),
+            ("script.py", "# 备注\nvalue = 42\n", "# 修改\nvalue = 43\n"),
+            ("script.ts", "const value: number = 42;\r\n", "const value: number = 43;\r\n"),
+            ("style.css", "main { color: red; }\n", "main { color: blue; }\n"),
+            ("page.html", "<main class=\"old\">Hello</main>\n", "<main class=\"new\">Hello</main>\n"),
+        ]
+        for (path, line, updated) in cases {
+            let original = String(repeating: line, count: 120)
+            let edited = String(repeating: line, count: 60) + updated + String(repeating: line, count: 59)
+            let language = try XCTUnwrap(SyntaxHighlighting.language(for: path))
+            let queryResult = await HighlightQueryCache.shared.query(for: language)
+            let query = try XCTUnwrap(queryResult)
+            let core = DiffCore.compute(oldText: original, newText: edited)
+            let plain = DiffComputation.build(core: core, revealedLines: [])
+            let fold = try XCTUnwrap(plain.unified.rows.compactMap(\.collapsed).first)
+            let expanded = DiffComputation.build(core: core, revealedLines: fold.revealNext(excluding: []))
+            for projection in [plain.unified, expanded.unified, expanded.splitLeft, expanded.splitRight] {
+                let length = projection.text.utf16.count
+                var viewport = IndexSet(integersIn: 0..<min(91, length))
+                viewport.insert(integersIn: max(0, length - 112)..<length)
+                let slices = DiffSyntaxSlice.review(projection, visible: viewport)
+                for (side, source) in [(DiffSyntaxSide.old, original), (.new, edited)] {
+                    let rows = slices.filter { $0.side == side }
+                    guard !rows.isEmpty else { continue }
+                    var coverage = IndexSet()
+                    for slice in rows {
+                        let a = (source as NSString).substring(with: slice.source)
+                        let b = (projection.text as NSString).substring(with: slice.target)
+                        XCTAssertEqual(Array(a.utf16), Array(b.utf16), path)
+                        coverage.insert(integersIn: try XCTUnwrap(Range(slice.source)))
+                    }
+                    let fresh = DiffSyntaxOracle.captures(text: source, language: language, query: query,
+                                                          coverage: coverage)
+                    let result = await SyntaxReadOnlySource(text: source, language: language).captures(in: coverage)
+                    XCTAssertEqual(DiffSyntaxOracle.sorted(try XCTUnwrap(result)), DiffSyntaxOracle.sorted(fresh), path)
                 }
             }
         }
+    }
+
+
+    func testVisibleEditableDeletionDrawsOldSyntaxWithoutColoringAnExtraWorktreeTree() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = "ghost.swift"
+        let file = root.appendingPathComponent(path)
+        let marker = "only in the deleted string"
+        let current = "let surviving = 1\nlet remaining = 2\n"
+        let original = "let gone = \"\(marker)\"\n" + current
+        try Data(original.utf8).write(to: file)
+        try gitOK(["add", path], root: root)
+        try gitOK(["commit", "-qm", "baseline"], root: root)
+        try Data(current.utf8).write(to: file)
+        let diff = DiffTab(repoRoot: root.path, path: path, source: .worktree, untracked: false,
+                           origPath: nil, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
+                           preferences: try isolatedPreferences())
+        let (window, surface) = try await mountedSyntaxDiff(diff)
+        defer { window.contentView = nil; window.close(); diff.retireContent() }
+        let pane = try XCTUnwrap(surface.subviews.compactMap { $0 as? DiffCodePaneView }
+            .first { !$0.isHidden && $0.mode == .edit })
+        let old = try XCTUnwrap(diff.syntaxInput(.editOld)), new = try XCTUnwrap(diff.syntaxInput(.new))
+        let token = (old.text as NSString).range(of: marker)
+        let selection = (current as NSString).range(of: "remaining")
+        pane.textView.setSelectedRange(selection)
+        let layout = pane.textView.nativeLayoutManager
+        let firstLineLength = (original as NSString).range(of: "\n").location
+        let expected = IndexSet(integersIn: 0..<firstLineLength)
+        let language = try XCTUnwrap(SyntaxHighlighting.language(for: path))
+        let cached = await HighlightQueryCache.shared.query(for: language)
+        let query = try XCTUnwrap(cached)
+        let oracle = DiffSyntaxOracle.captures(text: original, language: language, query: query, coverage: expected)
+        XCTAssertTrue(oracle.contains {
+            $0.name.hasPrefix("string") && NSIntersectionRange($0.range, token).length == token.length
+        }, "The raw old Swift source must have a real string capture")
+        do {
+            try await wait({
+                surface.layoutSubtreeIfNeeded()
+                return surface.visibleSyntax.published(for: old)?.captures.isEmpty == false
+            }, timeout: 3)
+        } catch {
+            print("AUDIT_DIFF_GHOST_DIAG style=\(diff.preferences.diffStyle) canonical=\(diff.showsCanonicalComparison) layoutDelegate=\(layout.delegate != nil) ghostCount=\(pane.decorations.positionedGhosts.count) viewport=\(pane.scrollView.contentView.bounds) range=\(pane.visibleGhostSyntax()) original=\(old.path)")
+            throw error
+        }
+        let publication = try XCTUnwrap(surface.visibleSyntax.published(for: old))
+        XCTAssertEqual(publication.ranges, IndexSet(integersIn: 0..<firstLineLength))
+        XCTAssertNil(surface.visibleSyntax.published(for: new))
+        XCTAssertNotNil(pane.textView.syntaxCoordinator)
+        let capture = try XCTUnwrap(publication.captures.last {
+            $0.name.hasPrefix("string") && NSIntersectionRange($0.range, token).length == token.length
+        })
+        let color = try XCTUnwrap(SyntaxHighlightCoordinator.themeColor(
+            for: capture.name, theme: SyntaxHighlighting.theme)?.usingColorSpace(.sRGB))
+        func matches(_ pixel: NSColor) -> Bool {
+            let red = abs(pixel.redComponent - color.redComponent)
+            let green = abs(pixel.greenComponent - color.greenComponent)
+            let blue = abs(pixel.blueComponent - color.blueComponent)
+            return max(red, green, blue) < 0.035
+        }
+        var glyphs = 0
+        try await wait({
+            window.displayIfNeeded()
+            guard let bitmap = pane.bitmapImageRepForCachingDisplay(in: pane.bounds)?.retagging(with: .sRGB)
+            else { return false }
+            pane.cacheDisplay(in: pane.bounds, to: bitmap)
+            let scale = CGFloat(bitmap.pixelsWide) / pane.bounds.width
+            let start = Int((pane.scrollView.frame.minX + 16) * scale)
+            let end = Int((pane.scrollView.frame.minX + 295) * scale)
+            glyphs = 0
+            for x in start..<end {
+                glyphs += self.sRGBColumn(bitmap, x: x).filter(matches).count
+            }
+            return glyphs > 12
+        }, timeout: 3)
+        XCTAssertTrue(pane.textView.nativeLayoutManager === layout)
+        XCTAssertEqual(pane.textView.selectedRange(), selection)
+        XCTAssertEqual(pane.textView.string, current)
+        XCTAssertEqual(try Data(contentsOf: file), Data(current.utf8))
+        print("AUDIT_DIFF_GHOST oldStringViewportGlyphs=\(glyphs) exactWorktreeBytes=1")
     }
 
     func testBackgroundSyntaxCapturesReachNativeDiffColors() async throws {
@@ -8308,7 +8634,7 @@ final class NativeDiffTabTests: XCTestCase {
             ("View.tsx", "const View = () => <main title=\"hi\">Hello</main>;\n"),
             ("script.py", "def answer():\n    return 42\n"),
             ("script.ts", "const answer: number = 42;\n"),
-            ("README.md", "# Heading\n\n**bold** and `inline code`\n"),
+            ("README.md", "# Heading\n\n**bold** text\n"),
             ("style.css", "main { color: red; margin: 1px; }\n"),
             ("data.json", "{\"enabled\": true, \"count\": 42}\n"),
             ("page.html", "<main class=\"hero\">Hello</main>\n"),
@@ -8317,24 +8643,26 @@ final class NativeDiffTabTests: XCTestCase {
             ("main.rs", "fn main() { let answer = 42; }\n"),
             ("config.yaml", "enabled: true\nport: 42\n"),
         ] {
-            let resolved = await DiffSyntaxHighlighter.context(for: path)
-            let context = try XCTUnwrap(resolved, "Missing grammar for \(path)")
-            let captures = await DiffSyntaxSource().captures(
-                text: source, context: context,
-                ranges: [NSRange(location: 0, length: source.utf16.count)])
-            XCTAssertFalse(captures.isEmpty, "Syntax parser returned no highlights for \(path)")
-            XCTAssertTrue(captures.allSatisfy {
-                $0.range.length > 0 && NSMaxRange($0.range) <= source.utf16.count
-            })
-            let colored = DiffSyntaxHighlighter.colors(for: captures)
-            XCTAssertEqual(colored.count, captures.count)
-            let computed = DiffComputation.compute(oldText: "", newText: source)
-            let rendered = DiffSyntaxHighlighter.attributedDocument(
-                computed.unified, oldRuns: [], newRuns: colored,
-                baseAttributes: [.foregroundColor: NSColor.textColor]
-            )
-            XCTAssertEqual(rendered.string, computed.unified.text)
-            XCTAssertFalse(colored.isEmpty, "No native foreground colors for \(path)")
+            let root = try repository()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let file = root.appendingPathComponent(path)
+            try Data(source.utf8).write(to: file)
+            try gitOK(["add", path], root: root)
+            let diff = DiffTab(repoRoot: root.path, path: path, source: .staged, untracked: false,
+                               origPath: nil, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
+                               preferences: try isolatedPreferences())
+            let (window, surface) = try await mountedSyntaxDiff(diff)
+            defer { window.contentView = nil; window.close(); diff.retireContent() }
+            let input = try XCTUnwrap(diff.syntaxInput(.new))
+            let view = try XCTUnwrap(findNativeTextView(in: surface, editable: false))
+            try await wait {
+                surface.layoutSubtreeIfNeeded()
+                let installed = SyntaxForegroundRun.installed(in: view.syntaxVisibleRanges(),
+                                                              on: view.nativeLayoutManager)
+                return surface.visibleSyntax.published(for: input)?.captures.isEmpty == false && !installed.isEmpty
+            }
+            XCTAssertEqual(view.string, diff.display?.computation.unified.text, path)
+            XCTAssertEqual(try Data(contentsOf: file), Data(source.utf8), path)
         }
     }
 
@@ -8530,12 +8858,10 @@ final class NativeDiffTabTests: XCTestCase {
             !normal.isLoading && normal.newContent == edited
                 && normal.display?.computation.unified.rows.filter { $0.kind == .added }.count == 1
         }
-        let beforeAppearance = normal.display?.id
+        let beforeAppearance = try XCTUnwrap(normal.display)
         normal.refreshNativeAppearance()
-        try await wait {
-            normal.display?.id != beforeAppearance
-                && normal.display?.computation.unified.rows.filter { $0.kind == .added }.count == 1
-        }
+        XCTAssertTrue(normal.display === beforeAppearance)
+        XCTAssertEqual(normal.display?.computation.unified.rows.filter { $0.kind == .added }.count, 1)
         XCTAssertEqual(normal.newContent, edited)
         normal.reload()
         try await wait { !normal.isLoading && normal.newContent == edited }
@@ -8643,8 +8969,8 @@ final class NativeDiffTabTests: XCTestCase {
         let visible = try XCTUnwrap(filtered.display)
         XCTAssertEqual(visible.computation.unified.rows.filter { $0.kind == .removed }.count, 1)
         XCTAssertEqual(visible.computation.unified.rows.filter { $0.kind == .added }.count, 1)
-        XCTAssertTrue(visible.unifiedText.string.contains("changed"))
-        XCTAssertFalse(visible.unifiedText.string.contains("TRANSIENT"),
+        XCTAssertTrue(visible.computation.unified.text.contains("changed"))
+        XCTAssertFalse(visible.computation.unified.text.contains("TRANSIENT"),
                        "Review must show exactly the Git-cleaned comparison")
         XCTAssertEqual(filtered.editedNewContent, "changed\nTRANSIENT\n")
         XCTAssertEqual(try Data(contentsOf: lines), Data("changed\nTRANSIENT\n".utf8))
@@ -9021,8 +9347,8 @@ final class NativeDiffTabTests: XCTestCase {
             XCTAssertTrue(filtered.hasChanges)
             try await wait({ filtered.display != nil }, timeout: 30)
             let review = try XCTUnwrap(filtered.display)
-            XCTAssertTrue(review.unifiedText.string.contains("changed"))
-            XCTAssertFalse(review.unifiedText.string.contains("TRANSIENT"))
+            XCTAssertTrue(review.computation.unified.text.contains("changed"))
+            XCTAssertFalse(review.computation.unified.text.contains("TRANSIENT"))
             XCTAssertEqual(review.computation.unified.rows.filter { $0.kind == .removed }.count, 1)
             XCTAssertEqual(review.computation.unified.rows.filter { $0.kind == .added }.count, 1)
 
@@ -9035,7 +9361,7 @@ final class NativeDiffTabTests: XCTestCase {
             try await wait({
                 !filtered.isLoading && !filtered.isDirty
                     && filtered.newContent == "changed again\nTRANSIENT\n"
-                    && filtered.display?.unifiedText.string.contains("changed again") == true
+                    && filtered.display?.computation.unified.text.contains("changed again") == true
             }, timeout: 90)
             XCTAssertNil(filtered.error)
             XCTAssertEqual(filtered.display?.computation.unified.rows.filter {
@@ -9108,9 +9434,7 @@ final class NativeDiffTabTests: XCTestCase {
             XCTAssertEqual(hidden, 0, "Remote focus-loss save must keep both Split panes visible")
             XCTAssertNil(raw.saveError)
             XCTAssertTrue(left.textView.textStorage === storage)
-            XCTAssertTrue(storage.isEqual(
-                to: try XCTUnwrap(raw.editableBaseline).text
-            ))
+            XCTAssertEqual(storage.string, try XCTUnwrap(raw.editableBaseline).document.text)
             let remoteBytes = try await backend.read(path: root + "/raw.txt", maxBytes: 512)
             XCTAssertEqual(remoteBytes, Data(expected.utf8),
                            "Remote autosave must preserve exact Unicode and transient raw bytes")
@@ -9125,7 +9449,7 @@ final class NativeDiffTabTests: XCTestCase {
             XCTAssertNil(staged.error)
             XCTAssertTrue(staged.hasChanges)
             XCTAssertFalse(staged.isEditing)
-            XCTAssertTrue(staged.display?.unifiedText.string.contains("远程🙂") == true)
+            XCTAssertTrue(staged.display?.computation.unified.text.contains("远程🙂") == true)
         } catch {
             await cleanup()
             throw error

@@ -76,36 +76,58 @@ extension NamedRange: CustomDebugStringConvertible {
 	}
 }
 
+/// A resolved injection match, still in the original source's byte coordinates.
+public struct QueryInjection: Sendable {
+	public let language: String
+	public let patternIndex: Int
+	public let combined: Bool
+	public let ranges: [TSRange]
+}
+
 extension QueryMatch {
-	/// Interpret the match using the "injections.scm" definition
-	///
-	/// - `injection.content` defines the range of the injection
-	/// - a node with `injection.language` specifies the value of the language in the text
-	/// - if that is not present, uses `injection.language` metadata
-	///
-	/// If `textProvider` is nil and a node contents is needed, the injection is dropped.
-	public func injection(with textProvider: Predicate.TextProvider) -> NamedRange? {
-		guard let contentCapture = captures(named: "injection.content").first else {
-			return nil
+	public func injection(with textProvider: Predicate.TextProvider) -> QueryInjection? {
+		let resolvedLanguage = captures(named: "injection.language").first.flatMap {
+			textProvider($0.node.range, $0.node.pointRange)
+		} ?? metadata["injection.language"]
+		guard let language = resolvedLanguage else { return nil }
+		let includeChildren = metadata["injection.include-children"] != nil
+		let includeUnnamed = metadata["injection.include-unnamed-children"] != nil
+		let ranges = captures(named: "injection.content").flatMap {
+			Self.injectionRanges(in: $0.node, includeChildren: includeChildren, includeUnnamed: includeUnnamed)
 		}
+		guard !ranges.isEmpty else { return nil }
+		return QueryInjection(language: language, patternIndex: patternIndex,
+			combined: metadata["injection.combined"] != nil, ranges: ranges)
+	}
 
-		let languageCapture = captures(named: "injection.language").first
-
-		let nodeLanguage: String?
-
-		if let node = languageCapture?.node {
-			nodeLanguage = textProvider(node.range, node.pointRange)
-		} else {
-			nodeLanguage = nil
+	private static func injectionRanges(in node: Node, includeChildren: Bool, includeUnnamed: Bool) -> [TSRange] {
+		let range = node.tsRange
+		guard !range.bytes.isEmpty else { return [] }
+		guard !includeChildren, (includeUnnamed ? node.namedChildCount : node.childCount) > 0 else { return [range] }
+		let cursor = node.treeCursor
+		guard cursor.goToFirstChild() else { return [range] }
+		var result: [TSRange] = []
+		var byte = range.bytes.lowerBound
+		var point = range.points.lowerBound
+		// Indexed child lookup restarts traversal. A long Markdown fence
+		// can have thousands of punctuation children; walk siblings once.
+		repeat {
+			guard let child = cursor.currentNode, !includeUnnamed || child.isNamed else { continue }
+			let omitted = child.tsRange
+			guard !omitted.bytes.isEmpty else { continue }
+			if byte < omitted.bytes.lowerBound {
+				result.append(TSRange(points: point..<omitted.points.lowerBound,
+					bytes: byte..<omitted.bytes.lowerBound))
+			}
+			if omitted.bytes.upperBound > byte {
+				byte = omitted.bytes.upperBound
+				point = omitted.points.upperBound
+			}
+		} while cursor.gotoNextSibling()
+		if byte < range.bytes.upperBound {
+			result.append(TSRange(points: point..<range.points.upperBound, bytes: byte..<range.bytes.upperBound))
 		}
-
-		let setLanguage = metadata["injection.language"]
-
-		guard let language = nodeLanguage ?? setLanguage else {
-			return nil
-		}
-
-		return NamedRange(nameComponents: [language], tsRange: contentCapture.node.tsRange)
+		return result
 	}
 }
 
@@ -142,27 +164,9 @@ extension Sequence where Element == QueryMatch {
 			.compactMap { $0.highlight }
 	}
 
-	/// Interpret the match using the "injections.scm" definition.
-	///
-	/// - `injection.content` defines the range of the injection
-	/// - a node with `injection.language` specifies the value of the language in the text
-	/// - if that is not present, uses `injection.language` metadata
-	///
-	/// If `textProvider` returns nil and node contents is needed, the injection is dropped.
-	public func injections(with textProvider: Predicate.TextProvider) -> [NamedRange] {
-		return compactMap({ $0.injection(with: textProvider) })
-	}
-
 	/// Interpret the cursor using the "locals.scm" definition
 	public func locals() -> [NamedRange] {
 		captures
 			.compactMap({ $0.locals })
-	}
-}
-
-@available(*, deprecated, message: "Please use ResolvingQueryMatchSequence")
-extension ResolvingQueryCursor {
-	public func injections() -> [NamedRange] {
-		return compactMap({ $0.injection(with: context.textProvider) })
 	}
 }

@@ -38,6 +38,8 @@ SyntaxHighlightCoordinator.setInjectionTokenProvider 需等待 root/injection qu
 
 真实复杂 README（徽章、链接、列表、表格、嵌套与多语言围栏）、长 Markdown 中远距离代码块、HTML 等；同长度编辑、围栏前插入、语言改变、取消/重新打开、两个文档并行及快速滚动。以现有完整捕获实现或 fresh parse oracle 检查每个可见片段与根颜色。报告根和子语法分别的 parse/query 时间、首屏完整颜色与片段复用/失效计数；验证普通 Markdown 首帧目标，不允许用根颜色冒充已完成全部可见嵌入着色。大型复杂文档在 UI 预算内渐进完成。
 
+定点验收和未通过项见 [P3-T1 证据](evidence-p3-t1.md)。
+
 <a id="p3-t2"></a>
 ## P3-T2 收口 Git Diff 与 Markdown 代码块共享着色链
 
@@ -156,7 +158,7 @@ SyntaxHighlightCoordinator.setInjectionTokenProvider 需等待 root/injection qu
 - 源码 0/1/短文件、64 KiB、256 KiB、1/8/16/32 MiB；每个边界前一字节/恰好/后一字节。
   32 MiB 以真实原始编码字节（含 BOM）为准，验证合法上限与超限拒绝、UTF-16 内存膨胀、
   保存后实际字节。行数独立覆盖 1/382/1,000/10,000/100,000 行及安全可行的更大行数。
-- Diff 5 MiB 文本读取限制、DiffSyntaxSource 的 UTF-8 5 MiB 缓存限制分别验证；
+- Diff 原始字节 5 MiB 的读取限制、共享只读语法解码后 UTF-8 5 MiB 的树保留预算分别验证；
   MarkdownCodeText 单围栏 UTF-8 1 MiB 上限前/等于/后。
   编码改变后同样大小的真实来源与 UTF-8 缓存大小可能不同，不混为一个上限。
 - 行密度独立于文件大小：单行 32 MiB（不含容量之外内容）、全 LF、连续空行、每行一字符、
@@ -325,8 +327,9 @@ A–J 是所有阶段共用的覆盖条件，不允许把本阶段应完成的�
 
 - `make test:NativeSyntaxHighlightingTests,HighlightQueryCacheTests,TextCoordinateIndexTests,NativeEditorLayoutTests,NativeEditorCompositionTests,FileTabPersistenceTests CONFIGURATION=Release`
 - `make test:NativeDiffTabTests,NativeGitHistoryFileTests,SwiftMarkdownNativeTests,SwiftMarkdownLayoutTests,MarkdownNavigationTests,NativePaneRetentionIntegrationTests,NativeContentIdentityIntegrationTests,TextFindTests`
-- `BAILEY_WORKSPACE_LONG_SESSION=1 TEST_RUNNER_BAILEY_WORKSPACE_LONG_SESSION=1 make test ONLY_TESTING=BaileyTests/GitPanelVisibilityTests/testTwentyProjectsWithTwoHundredMountedSourceEditorsAndRepeatedResourceRelease`
-  （现有 docs/testing-performance.md 入口，确认 fixture 中本次语法实际激活）。
+- 按 [长会话入口](../../../docs/testing-performance.md#容量与长会话)运行
+  `GitPanelVisibilityTests/testTwentyProjectsWithTwoHundredMountedSourceEditorsAndRepeatedResourceRelease`：
+  确认当前语法真实激活与退役；500 次操作和持续 60 分钟分别核对。
 - `make test:ui ONLY_TESTING="BaileyUITests/EditorHighlightingUITests BaileyUITests/EditorNavigationUITests BaileyUITests/MarkdownPreviewUITests BaileyUITests/FindWidgetUITests BaileyUITests/WorkspaceGitUITests BaileyUITests/WorkspaceRetentionUITests"`
   （在隔离图形会话；各任务选择真正受影响的用例，最终全量复验）。
 - 最终完整验收：`make test`、`make test:ui`（独占图形环境）、`make build`、`make build:ui`、`make build:release`。

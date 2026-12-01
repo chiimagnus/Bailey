@@ -23,14 +23,19 @@ final class HighlightQueryCacheTests: XCTestCase {
         let markdown = try XCTUnwrap(SyntaxHighlighting.language(for: source.path))
         let json = try XCTUnwrap(SyntaxHighlighting.language(for: restored.path))
         let swift = try XCTUnwrap(SyntaxHighlighting.language(for: selected.path))
-        XCTAssertFalse(cache.isComplete(markdown))
-        XCTAssertFalse(cache.isComplete(json))
-        XCTAssertFalse(cache.isComplete(swift))
+        // The process cache may already be warm after another host case.
+        // A dedicated invocation of this same test verifies the cold branch.
+        let readySwift = cache.cached(swift)
+        let unrelated: [(SyntaxLanguage, HighlightQueryCache.Kind)] = [
+            (markdown, .highlights), (markdown, .injections), (json, .highlights),
+        ]
+        let before = unrelated.map { cache.isComplete($0.0, kind: $0.1) }
 
         let project = Project(customDirectory: folder.path, layout: .init())
         defer { project.terminateAll() }
-        _ = project.restoreTab(from: .init(content: .file(path: restored.path, editorState: nil),
-                                          historyKey: nil, localFile: true))
+        let parkedTab = project.restoreTab(from: .init(content: .file(path: restored.path, editorState: nil),
+                                                       historyKey: nil, localFile: true))
+        guard case .file(let parked) = parkedTab.content else { return XCTFail("Missing restored file") }
         let tab = project.restoreTab(from: .init(content: .file(path: source.path, editorState: nil),
                                                 historyKey: nil, localFile: true))
         project.selectTab(tab.id)
@@ -60,10 +65,15 @@ final class HighlightQueryCacheTests: XCTestCase {
         while !cache.isComplete(swift), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
-        XCTAssertNotNil(cache.cached(swift), "The selected file open must prepare before any view attaches")
-        XCTAssertFalse(cache.isComplete(markdown))
-        XCTAssertFalse(cache.isComplete(markdown, kind: .injections))
-        XCTAssertFalse(cache.isComplete(json))
+        let prepared = try XCTUnwrap(cache.cached(swift), "Open must prepare the query before any view attaches")
+        if let readySwift { XCTAssertTrue(readySwift === prepared, "An open must reuse the already-warm query") }
+        for file in [parked, origin, reader] {
+            XCTAssertNil(file.editorView)
+            XCTAssertNil(file.takeSourceSyntaxPreparation(), "Preview and restore must not create a native parse")
+        }
+        XCTAssertEqual(unrelated.map { cache.isComplete($0.0, kind: $0.1) }, before,
+                       "Preview or restore must not seed an unrelated query")
+        print("SYNTAX_QUERY_BEFORE_MOUNT swift_initial=\(readySwift == nil ? "cold" : "warm") unrelated_initial=\(before)")
     }
     func testMissingFixedResourceDoesNotPoisonTheOtherKind() async throws {
         let language = try XCTUnwrap(SyntaxHighlighting.language(for: "fixture.swift"))
@@ -112,6 +122,10 @@ final class HighlightQueryCacheTests: XCTestCase {
         let language = try XCTUnwrap(SyntaxHighlighting.language(for: "fixture.md"))
         let rootResult = await cache.query(for: language)
         let rootQuery = try XCTUnwrap(rootResult)
+        let index = try XCTUnwrap(language.grammarIndex)
+        let unopened = try XCTUnwrap(SyntaxHighlighting.language(for: "unopened.go"))
+        XCTAssertTrue(cache.readyChildren().highlights.isEmpty, "A root may be ready before its injected children")
+        XCTAssertFalse(cache.isComplete(unopened))
         cache.prepare(language)
         XCTAssertFalse(cache.isComplete(language, kind: .injections))
         let fence = String(repeating: "\u{60}", count: 3)
@@ -126,9 +140,15 @@ final class HighlightQueryCacheTests: XCTestCase {
         let injection = await cache.query(for: language, kind: .injections)
         let embedded = try XCTUnwrap(injection).execute(node: root, in: tree).resolve(with: context).injections()
         XCTAssertTrue(embedded.contains {
-            $0.name == "swift" && (text as NSString).substring(with: $0.range).contains("let x = 42")
+            $0.language == "swift" && $0.ranges.contains {
+                (text as NSString).substring(with: $0.bytes.range).contains("let x = 42")
+            }
         })
         XCTAssertTrue(cache.cached(language) === rootQuery)
+        let ready = cache.readyChildren()
+        XCTAssertTrue(ready.highlights[index] === rootQuery)
+        XCTAssertTrue(ready.injections[index] === injection)
+        XCTAssertFalse(cache.isComplete(unopened), "Borrowing fixed pairs must not schedule unrelated languages")
     }
 
     func testPreparedQueriesCompleteWithoutRetainingAnActiveWaiter() async throws {

@@ -6,6 +6,7 @@ enum ParserError: Error {
     case languageFailure
     case languageInvalid
     case unsupportedEncoding(String.Encoding)
+    case invalidIncludedRanges
 }
 
 public class Parser {
@@ -51,33 +52,21 @@ extension Parser {
         ts_parser_reset(internalParser)
     }
 
-	/// The ranges this parser will operate on.
-	///
-	/// This defaults to the entire document. This is useful for working with embedded languages.
-	///
-	/// > Warning: These values must be manually updated, and must be in ascending order. The `includedRanges` property of `Tree` can be useful for this, as it is updtaed when edits are applied.
+	/// The ranges supplied to the native parser, in UTF-16 byte coordinates.
 	public var includedRanges: [TSRange] {
-		get {
-			var count: UInt32 = 0
-			let tsRangePointer = ts_parser_included_ranges(internalParser, &count)
+		var count: UInt32 = 0
+		let pointer = ts_parser_included_ranges(internalParser, &count)
+		return UnsafeBufferPointer(start: pointer, count: Int(count)).map { TSRange(internalRange: $0) }
+	}
 
-			let tsRangeBuffer = UnsafeBufferPointer<TreeSitter.TSRange>(start: tsRangePointer, count: Int(count))
-
-			return tsRangeBuffer.map({ TSRange(internalRange: $0) })
+	/// Empty ranges explicitly restore whole-document parsing. If native rejects
+	/// the ordering or overlap, return the failure instead of parsing old ranges.
+	public func setIncludedRanges(_ ranges: [TSRange]) throws {
+		let ranges = ranges.map(\.internalRange)
+		let accepted = ranges.withUnsafeBufferPointer {
+			ts_parser_set_included_ranges(internalParser, $0.baseAddress, UInt32($0.count))
 		}
-		set {
-			let ranges = newValue.map({ $0.internalRange })
-
-			ranges.withUnsafeBytes { bufferPtr in
-				let count = newValue.count
-
-				guard let ptr = bufferPtr.baseAddress?.bindMemory(to: TreeSitter.TSRange.self, capacity: count) else {
-					preconditionFailure("unable to convert pointer")
-				}
-
-				ts_parser_set_included_ranges(internalParser, ptr, UInt32(count))
-			}
-		}
+		guard accepted else { throw ParserError.invalidIncludedRanges }
 	}
 
 	/// The maximum time interval the parser can run before halting.

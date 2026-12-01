@@ -36,52 +36,22 @@ enum DiffLayoutStyle: String {
     case split
 }
 
-/// Compute a text layout only when a visible pane needs it. The editable
-/// worktree never displays these review documents unless Git requires a
-/// separate canonical comparison, so building all three on every load wastes
-/// main-thread time and memory.
+/// Diff structure owns only text and row mapping. Syntax publication cannot
+/// change this identity or reinstall a native review document.
 @MainActor
 final class DiffDisplay {
     let id = UUID()
     let computation: DiffComputation
-    private let oldRuns: [DiffHighlightRun]
-    private let newRuns: [DiffHighlightRun]
-    private let baseAttributes: [NSAttributedString.Key: Any]
 
-    fileprivate init(computation: DiffComputation, inputs: DiffDisplayInputs,
-         font: NSFont, paragraphStyle: NSParagraphStyle, textColor: NSColor) {
+    fileprivate init(computation: DiffComputation) {
         self.computation = computation
-        oldRuns = inputs.oldRuns
-        newRuns = inputs.newRuns
-        baseAttributes = [.font: font, .foregroundColor: textColor,
-                          .paragraphStyle: paragraphStyle]
     }
-
-    lazy var unifiedText = DiffSyntaxHighlighter.attributedDocument(
-        computation.unified, oldRuns: oldRuns, newRuns: newRuns,
-        baseAttributes: baseAttributes
-    )
-    lazy var leftText = DiffSyntaxHighlighter.attributedDocument(
-        computation.splitLeft, oldRuns: oldRuns, newRuns: newRuns,
-        baseAttributes: baseAttributes
-    )
-    lazy var rightText = DiffSyntaxHighlighter.attributedDocument(
-        computation.splitRight, oldRuns: oldRuns, newRuns: newRuns,
-        baseAttributes: baseAttributes
-    )
 }
 
 /// The readonly split side, projected from the same live buffer as edit decorations.
 struct DiffEditableBaseline {
     let id = UUID()
     let document: DiffSideDocument
-    let text: NSAttributedString
-}
-
-private struct DiffDisplayInputs {
-    let core: DiffCore
-    let oldRuns: [DiffHighlightRun]
-    let newRuns: [DiffHighlightRun]
 }
 
 /// Git and worktree text live with the tab, surviving view remounts and
@@ -156,9 +126,19 @@ final class DiffTab: nonisolated Identifiable {
 
     let preferences: DiffViewPreferences
     private(set) var oldContent = ""
-    private var comparisonOld = ""
-    private var comparisonNew = ""
-    private var editComparisonOld: String?
+    @ObservationIgnored private var originalSyntax: DiffSyntaxInput?
+    @ObservationIgnored private var modifiedSyntax: DiffSyntaxInput?
+    @ObservationIgnored private var rawBaselineSyntax: DiffSyntaxInput?
+    private var comparisonOld: String { originalSyntax?.text ?? "" }
+    private var comparisonNew: String { modifiedSyntax?.text ?? "" }
+    private var editComparisonOld: String? { rawBaselineSyntax?.text }
+    func syntaxInput(_ side: DiffSyntaxSide) -> DiffSyntaxInput? {
+        switch side {
+        case .old: originalSyntax
+        case .new: modifiedSyntax
+        case .editOld: rawBaselineSyntax ?? originalSyntax
+        }
+    }
     private(set) var newContent = ""
     private(set) var display: DiffDisplay?
     private(set) var editDecorations = DiffDecorations.empty
@@ -170,8 +150,7 @@ final class DiffTab: nonisolated Identifiable {
     @ObservationIgnored var nativeSurface: DiffNativeSurface?
     let textFind = TextFind()
 
-    // Every live tab owns syntax work even when no grammar matches its file.
-    var isRetired: Bool { syntaxWork == nil }
+    private(set) var isRetired = false
 
     func mountNativeSurface() -> DiffNativeSurface {
         if let nativeSurface { return nativeSurface }
@@ -183,9 +162,8 @@ final class DiffTab: nonisolated Identifiable {
     func retireContent() {
         // Actual Project close has resolved saving. A cached SwiftUI model
         // must no longer own any native or derived document.
-        guard let syntaxWork else { return }
-        self.syntaxWork = nil
-        syntaxWork.context.cancel()
+        guard !isRetired else { return }
+        isRetired = true
         invalidateReload()
         displayTask?.cancel()
         displayCoreTask?.cancel()
@@ -198,9 +176,9 @@ final class DiffTab: nonisolated Identifiable {
         nativeSurface = nil
 
         oldContent = ""
-        comparisonOld = ""
-        comparisonNew = ""
-        editComparisonOld = nil
+        originalSyntax = nil
+        modifiedSyntax = nil
+        rawBaselineSyntax = nil
         newContent = ""
         savedNewContent = ""
         savedSourceVersion = nil
@@ -208,7 +186,7 @@ final class DiffTab: nonisolated Identifiable {
         textEditDelta = .init()
         reversibleEdit = nil
         display = nil
-        displayInputs = nil
+        displayCore = nil
         editableBaseline = nil
         editDecorations = .empty
         editFolds = []
@@ -262,7 +240,7 @@ final class DiffTab: nonisolated Identifiable {
     @ObservationIgnored private var displayTask: Task<Void, Never>?
     @ObservationIgnored private var displayCoreTask: Task<DiffCore?, Never>?
     @ObservationIgnored private var hasAppeared = false
-    @ObservationIgnored private var displayInputs: DiffDisplayInputs?
+    @ObservationIgnored private var displayCore: DiffCore?
     @ObservationIgnored private var revealedOldLines: [Range<Int>] = []
     @ObservationIgnored private var editGeneration: UInt = 0
     @ObservationIgnored private var editTask: Task<Void, Never>?
@@ -281,9 +259,6 @@ final class DiffTab: nonisolated Identifiable {
     /// follows the session onto another machine — and re-binds to a new
     /// connection to the same machine when one arrives.
     @ObservationIgnored private var backend: WorkspaceBackend
-    @ObservationIgnored private var syntaxWork: (
-        context: Task<DiffHighlightContext?, Never>, original: DiffSyntaxSource, modified: DiffSyntaxSource
-    )?
     /// The workspace this diff belongs to: nil for this Mac, else the machine
     /// it was opened from. Part of the tab's identity, so the same path on two
     /// machines is two tabs, and a diff opened locally is never read-only.
@@ -307,14 +282,10 @@ final class DiffTab: nonisolated Identifiable {
         self.source = source
         self.untracked = untracked
         self.origPath = origPath
-        // Compile the immutable syntax query while Git and file IO are
-        // running, rather than adding first-use compilation after the read.
-        syntaxWork = (Task { await DiffSyntaxHighlighter.context(for: path) }, .init(), .init())
         reload()
     }
 
     deinit {
-        syntaxWork?.context.cancel()
         reloadTask?.cancel()
         displayTask?.cancel()
         displayCoreTask?.cancel()
@@ -705,12 +676,21 @@ final class DiffTab: nonisolated Identifiable {
                 || !DiffEngine.haveSameUTF8(self.newContent, result.new)
                 || self.encodingOnlyChange != result.encodingOnlyChange
             self.oldContent = result.old
-            self.comparisonOld = result.baseline
-            self.comparisonNew = result.reviewNew
+            let newPath = result.resolvedPath ?? path
+            let originalSyntax = DiffSyntaxInput.accept(
+                path: oldPath, text: result.baseline, previous: self.originalSyntax)
+            let modifiedSyntax = DiffSyntaxInput.accept(
+                path: newPath, text: result.reviewNew, previous: self.modifiedSyntax)
+            let syntaxChanged = self.originalSyntax?.id != originalSyntax.id
+                || self.modifiedSyntax?.id != modifiedSyntax.id
+            self.originalSyntax = originalSyntax
+            self.modifiedSyntax = modifiedSyntax
             self.encodingOnlyChange = result.encodingOnlyChange
             self.hasChanges = !DiffEngine.haveSameUTF8(result.baseline, result.reviewNew)
                 || result.encodingOnlyChange != nil
-            self.editComparisonOld = result.editBaseline
+            self.rawBaselineSyntax = result.editBaseline.map {
+                DiffSyntaxInput.accept(path: oldPath, text: $0, previous: self.rawBaselineSyntax)
+            }
             self.newContent = result.new
             if changed {
                 if baselineChanged { self.revealedOldLines.removeAll() }
@@ -723,6 +703,9 @@ final class DiffTab: nonisolated Identifiable {
             }
             if changed || (self.hasChanges && self.display == nil && self.displayTask == nil) {
                 self.recomputeDisplay(core: result.verifiedCore)
+            } else if syntaxChanged {
+                // A byte-identical rename can still select another grammar.
+                self.nativeSurface?.scheduleVisibleSyntax()
             }
             if !DiffEngine.haveSameUTF8(self.editedNewContent, result.new) {
                 self.editBufferRevision &+= 1
@@ -794,13 +777,13 @@ final class DiffTab: nonisolated Identifiable {
         if isEditing { refreshEditDecorations(immediate: true) }
     }
 
-    /// Generate review rows and syntax tokens off the main actor. Superseded
-    /// results never overwrite a newer local/remote target or edit.
-    func recomputeDisplay(core verifiedCore: DiffCore? = nil) {
-        guard let syntaxWork else { return }
+    /// Produce geometry independently of syntax. Only the actual native pane
+    /// can decide which parts of a source need tokens.
+    func recomputeDisplay(core verifiedCore: DiffCore? = nil, preservingCore: Bool = false) {
+        guard !isRetired else { return }
         displayGeneration &+= 1
         let generation = displayGeneration
-        displayInputs = nil
+        if !preservingCore { displayCore = nil }
         displayTask?.cancel()
         displayTask = nil
         displayCoreTask?.cancel()
@@ -811,11 +794,7 @@ final class DiffTab: nonisolated Identifiable {
         }
         let before = comparisonOld
         let after = comparisonNew
-        let revealedLines = revealedOldLines
-        let highlightModified = !isEditing || showsCanonicalComparison
-        // The edit decorations and review projection use the same initial
-        // old/new snapshot. Share the expensive line diff instead of running
-        // Myers twice while the initial worktree pane waits to appear.
+        let revealed = revealedOldLines
         let coreTask = Task.detached(priority: .userInitiated) { () -> DiffCore? in
             guard !Task.isCancelled else { return nil }
             return verifiedCore ?? DiffCore.computeIfActive(
@@ -824,53 +803,23 @@ final class DiffTab: nonisolated Identifiable {
         }
         displayCoreTask = coreTask
         displayTask = Task { [weak self] in
-            guard let core = await coreTask.value, !Task.isCancelled else { return }
-            let computed: DiffComputation? = await Self.runBackgroundDiffWork {
-                DiffComputation.build(core: core, revealedLines: revealedLines)
-            }
-            guard let computation = computed else { return }
-            do {
-                guard let self, !Task.isCancelled,
-                      self.displayGeneration == generation else { return }
-                let plain = DiffDisplayInputs(core: core, oldRuns: [], newRuns: [])
-                self.displayCoreTask = nil
-                // Do not retain the tab across a long syntax parse: a closed
-                // tab must be able to cancel and release its own work.
-                self.publishDisplay(computation, inputs: plain)
-                if self.isEditing && self.preferences.diffStyle == .split {
-                    self.refreshEditDecorations(immediate: true)
+            defer {
+                if let self, self.displayGeneration == generation {
+                    self.displayCoreTask = nil
+                    self.displayTask = nil
                 }
             }
-            let context = await syntaxWork.context.value
-            let captures = await Self.captureVisibleSyntax(
-                before: before, after: after, computation: computation, context: context,
-                originalSyntax: syntaxWork.original, modifiedSyntax: syntaxWork.modified,
-                highlightModified: highlightModified
-            )
-            guard let self, !Task.isCancelled,
-                  self.displayGeneration == generation else { return }
-            let colored = DiffDisplayInputs(
-                core: core,
-                oldRuns: DiffSyntaxHighlighter.colors(for: captures.old),
-                newRuns: DiffSyntaxHighlighter.colors(for: captures.new)
-            )
-            self.publishDisplay(computation, inputs: colored)
-            self.displayTask = nil
-            if self.isEditing && (!colored.oldRuns.isEmpty || self.preferences.diffStyle == .split) {
+            guard let core = await coreTask.value, !Task.isCancelled,
+                  let computation = await Self.runBackgroundDiffWork({
+                      DiffComputation.build(core: core, revealedLines: revealed)
+                  }),
+                  let self, !Task.isCancelled, self.displayGeneration == generation else { return }
+            self.displayCore = core
+            self.display = DiffDisplay(computation: computation)
+            if self.isEditing && self.preferences.diffStyle == .split {
                 self.refreshEditDecorations(immediate: true)
             }
         }
-    }
-
-    private func publishDisplay(_ computation: DiffComputation, inputs: DiffDisplayInputs) {
-        displayInputs = inputs
-        let font = TerminalFont.editor()
-        let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        display = DiffDisplay(
-            computation: computation, inputs: inputs,
-            font: font, paragraphStyle: DiffTypography.paragraphStyle(for: font),
-            textColor: Theme.terminal(dark: dark).foregroundNSColor
-        )
     }
 
     /// Structured child work inherits the owner task's cancellation instead
@@ -888,38 +837,8 @@ final class DiffTab: nonisolated Identifiable {
         }
     }
 
-    nonisolated static func captureVisibleSyntax(
-        before: String, after: String, computation: DiffComputation,
-        context: DiffHighlightContext?, originalSyntax: DiffSyntaxSource,
-        modifiedSyntax: DiffSyntaxSource, highlightModified: Bool
-    ) async -> (old: [DiffCaptureRun], new: [DiffCaptureRun]) {
-        guard !Task.isCancelled, let context else { return ([], []) }
-        let oldRanges = DiffSyntaxHighlighter.visibleRanges(
-            in: computation.splitLeft, source: .old
-        )
-        // The editable source is colored by Neon's live TextKit plugin.
-        // Only read-only/canonical views consume modified-side offline runs.
-        let newRanges = highlightModified
-            ? DiffSyntaxHighlighter.visibleRanges(in: computation.splitRight, source: .new)
-            : []
-        let captureTask = Task.detached(priority: .userInitiated) {
-            async let old = originalSyntax.captures(
-                text: before, context: context, ranges: oldRanges
-            )
-            async let new = modifiedSyntax.captures(
-                text: after, context: context, ranges: newRanges
-            )
-            return (await old, await new)
-        }
-        return await withTaskCancellationHandler {
-            await captureTask.value
-        } onCancel: {
-            captureTask.cancel()
-        }
-    }
-
     func expandRun(_ fold: DiffCollapsedRun) {
-        guard hasChanges, let inputs = displayInputs, let syntaxWork else { return }
+        guard !isRetired, hasChanges, let core = displayCore else { return }
         let next = fold.revealNext(excluding: revealedOldLines)
         guard !next.isEmpty else { return }
         revealedOldLines.append(contentsOf: next)
@@ -933,41 +852,9 @@ final class DiffTab: nonisolated Identifiable {
             }
         }
         revealedOldLines = merged
-        displayGeneration &+= 1
-        let generation = displayGeneration
-        let revealedLines = revealedOldLines
-        let core = inputs.core
-        let before = comparisonOld
-        let after = comparisonNew
-        let highlightModified = !isEditing || showsCanonicalComparison
-        displayTask?.cancel()
-        displayTask = Task { [weak self] in
-            let computed: DiffComputation? = await Self.runBackgroundDiffWork {
-                DiffComputation.build(core: core, revealedLines: revealedLines)
-            }
-            guard let computation = computed else { return }
-            do {
-                guard let self, !Task.isCancelled,
-                      self.displayGeneration == generation else { return }
-                self.publishDisplay(computation, inputs: inputs)
-                if self.isEditing { self.refreshEditDecorations(immediate: true) }
-            }
-            let context = await syntaxWork.context.value
-            let captures = await Self.captureVisibleSyntax(
-                before: before, after: after, computation: computation, context: context,
-                originalSyntax: syntaxWork.original, modifiedSyntax: syntaxWork.modified,
-                highlightModified: highlightModified
-            )
-            guard let self, !Task.isCancelled,
-                  self.displayGeneration == generation else { return }
-            let updated = DiffDisplayInputs(
-                core: core,
-                oldRuns: DiffSyntaxHighlighter.colors(for: captures.old),
-                newRuns: DiffSyntaxHighlighter.colors(for: captures.new)
-            )
-            self.publishDisplay(computation, inputs: updated)
-            self.displayTask = nil
-            if self.isEditing { self.refreshEditDecorations(immediate: true) }
+        recomputeDisplay(core: core, preservingCore: true)
+        if isEditing && preferences.diffStyle != .split {
+            refreshEditDecorations(immediate: true)
         }
     }
 
@@ -976,13 +863,12 @@ final class DiffTab: nonisolated Identifiable {
         editGeneration &+= 1
         let generation = editGeneration
         let before = editComparisonOld ?? comparisonOld
-        let oldRuns = editComparisonOld == nil ? (displayInputs?.oldRuns ?? []) : []
         let revealedLines = revealedOldLines
         let prepareSplit = isEditing && preferences.diffStyle == .split
             && editComparisonOld == nil
         let matchingReviewSnapshot = !isDirty && editComparisonOld == nil
         let inFlightCore = matchingReviewSnapshot ? displayCoreTask : nil
-        let cachedCore = matchingReviewSnapshot ? displayInputs?.core : nil
+        let cachedCore = matchingReviewSnapshot ? displayCore : nil
         let font = TerminalFont.editor()
         let style = DiffTypography.paragraphStyle(for: font)
         let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -1041,21 +927,11 @@ final class DiffTab: nonisolated Identifiable {
                         lines: Array(repeating: empty, count: count), kind: .filler
                     )
                 }
-                self.editableBaseline = DiffEditableBaseline(
-                    document: folded.splitLeft,
-                    text: DiffSyntaxHighlighter.attributedDocument(
-                        folded.splitLeft, oldRuns: oldRuns, newRuns: [], baseAttributes: base
-                    )
-                )
+                self.editableBaseline = DiffEditableBaseline(document: folded.splitLeft)
             } else {
                 ghosts = state.ghosts.map { block in
-                    DiffDecorations.GhostBlock(
-                        anchorLine: block.anchorLine,
-                        firstOldLine: block.firstOldLine,
-                        lines: DiffSyntaxHighlighter.attributedGhostLines(
-                            oldText: before as NSString, block: block, runs: oldRuns,
-                            baseAttributes: base, emphasisColor: emphasis
-                        )
+                    DiffDecorations.GhostBlock.removed(
+                        block, source: before as NSString, base: base, emphasisColor: emphasis
                     )
                 }
                 self.editableBaseline = nil
@@ -1073,11 +949,8 @@ final class DiffTab: nonisolated Identifiable {
     /// No parallel editor state: native NSTextView keeps selection and undo.
     func refreshNativeAppearance() {
         guard !isRetired else { return }
-        if let display, let inputs = displayInputs {
-            publishDisplay(display.computation, inputs: inputs)
-        } else if displayTask == nil, hasChanges {
-            recomputeDisplay()
-        }
+        if display == nil, displayTask == nil, hasChanges { recomputeDisplay() }
+        nativeSurface?.render()
         if isEditing { refreshEditDecorations(immediate: true) }
     }
 

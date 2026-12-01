@@ -6,7 +6,7 @@ let package = Package(
     platforms: [.macOS(.v10_13)],
     products: [.library(name: "SwiftTreeSitter", targets: ["SwiftTreeSitter"])],
     dependencies: [
-        .package(url: "https://github.com/tree-sitter/tree-sitter", .upToNextMinor(from: "0.25.0"))
+        .package(path: "../tree-sitter")
     ],
     targets: [
         .target(

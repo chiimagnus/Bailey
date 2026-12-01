@@ -7,7 +7,7 @@ let package = Package(
     products: [.library(name: "TreeSitterClient", targets: ["TreeSitterClient"])],
     dependencies: [
         .package(path: "../SwiftTreeSitter"),
-        .package(url: "https://github.com/tree-sitter/tree-sitter", .upToNextMinor(from: "0.25.0")),
+        .package(path: "../tree-sitter"),
         .package(url: "https://github.com/ChimeHQ/Rearrange", from: "1.6.0"),
     ],
     targets: [

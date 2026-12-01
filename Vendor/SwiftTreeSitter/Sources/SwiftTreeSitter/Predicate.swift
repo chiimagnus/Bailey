@@ -279,11 +279,11 @@ struct PredicateParser {
 
             return .isNot(name)
 		case "set!":
-			if strings.count != 2 || captures.count > 1 {
+			guard (1...2).contains(strings.count), captures.count <= 1 else {
 				return .generic(name, strings: strings, captureNames: captures)
 			}
 
-			return .set(captureName: captures.first, key: strings[0], value: strings[1])
+			return .set(captureName: captures.first, key: strings[0], value: strings.count == 2 ? strings[1] : "")
         default:
             return .generic(name, strings: strings, captureNames: captures)
         }

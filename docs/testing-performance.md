@@ -42,9 +42,11 @@ Debug 与优化构建分开，冷开和热操作分开；按实际改动选择�
 正式 Release 不启用测试接口；宿主性能测量不能替代独立 App 的 GUI 内存验收。
 
 热操作至少重复 30 次，记录样本数、中位数、p95 与最差值；少量冷启动只报中位数和最差值。
-代码编辑性能要分别测裸原生视图与真实加载 Tree-sitter／Neon 高亮的文件，
+代码编辑性能要分别测裸原生视图与真实加载 Tree-sitter 着色的文件，
 不得拿前者的输入延迟代替后者；同步核对正文原字节及解析后的语法树。
 长行分别记录原生通知范围、实际字符范围、输入返回与树就绪；树就绪不是正确颜色的显示帧。
+Diff 比较真实视口和源范围，分别计两侧、折叠展开、删除占位及离屏释放；保留原字节和颜色正确性。
+原始 5 MiB 读取边界与解码后 5 MiB 解析树保留预算分别测，不以整篇投影查询替代滚动。
 密集短行把索引更新与原生编辑计时分开，进程累计峰值不能冒充单次编辑的分配量。
 用 Instruments Time Profiler 查 CPU，卡顿但 CPU 不高时查等待；
 涉及并发调度时核对实际 actor／线程执行和任务拥塞，必要时使用 Swift Concurrency 仪器。
@@ -68,10 +70,22 @@ Files 容量由 `FileTreeTests` 在真实 1k／10k／100k 本机文件目录中�
 四仓库各 30 个标签、10,000 项暂存／未暂存变更与 301 个提交；每组分别执行展开／折叠切换及历史展开，
 核对可见原生编辑器、文档身份和磁盘字节；展开／折叠以原生 Graph 高度及身份为准，关闭后核验正文清空、
 原生视图退役和全部 FileTab 所有者释放。
-可选长会话用例扩至 20 个实际仓库、200 个真实源码编辑器、100,000 项资源文件变更及 10,020 个提交；
-逐仓库加载全部历史，重复切换、展开和折叠，共 500 次操作；记录阶段物理内存和原生界面耗时，最后关闭所有项目核验文档及视图退役。
-运行：`BAILEY_WORKSPACE_LONG_SESSION=1 TEST_RUNNER_BAILEY_WORKSPACE_LONG_SESSION=1 make test ONLY_TESTING=BaileyTests/GitPanelVisibilityTests/testTwentyProjectsWithTwoHundredMountedSourceEditorsAndRepeatedResourceRelease`。
-该用例在原生宿主内执行，不替代完整 App GUI 长时间运行测量。
+可选长会话用例扩至 20 个实际仓库、200 个真实源码编辑器、100,000 项资源文件变更及 10,020 个提交。
+先核对每个编辑器的当前原文树、真实可见区完整着色和独立 Swift 颜色锚；
+切走后确认旧语法所有者释放，原生 worker 不可再读。
+逐仓库加载实际变更和全部历史，重复切换、展开和折叠共 500 次。
+随后保持同一会话，定时切换、远滚、输入和撤销，逐次核对原文与磁盘字节；
+在 1／5／15／30／60 分钟及请求终点记录实际时间、RSS、物理占用、活跃堆、CPU 和唤醒。
+关闭所有项目后确认视图、文档和语法退出，另采样回落。
+
+```sh
+BAILEY_WORKSPACE_LONG_SESSION=60 TEST_RUNNER_BAILEY_WORKSPACE_LONG_SESSION=60 make test CONFIGURATION=Release \
+  ONLY_TESTING=BaileyTests/GitPanelVisibilityTests/testTwentyProjectsWithTwoHundredMountedSourceEditorsAndRepeatedResourceRelease
+```
+
+参数为固定 500 次操作后的活跃分钟数（1–60），不含夹具生成、预备操作或关闭后的稳定观察；
+完整 60 分钟要求执行器能容纳额外时间，短资格试验不能算通过该检查点。
+该用例在原生宿主内执行，不替代完整 App GUI 的长期内存和帧间隔测量。
 Git Changes 另以 2,001 项真实变更核对树／列表、暂存与未暂存同路径、跨区游标、窄／宽面板与字号组合的原生滚动定位。
 
 CSV 容量回归由 `DelimitedTablePresentationTests`、`DelimitedGridInteractionTests` 等核对实际实现的行与单元格，
@@ -121,6 +135,10 @@ CSV 容量回归由 `DelimitedTablePresentationTests`、`DelimitedGridInteractio
 BAILEY_SYNTAX_BASELINE=1 TEST_RUNNER_BAILEY_SYNTAX_BASELINE=1 make test CONFIGURATION=Release \
   ONLY_TESTING="BaileyTests/SyntaxParserBaselineTests BaileyTests/SyntaxNativeBaselineTests"
 ```
+
+工作区组合测试共享进程查询缓存。验证选中文件后、编辑器挂载前的冷查询时，
+单独运行 `HighlightQueryCacheTests/testDirectSourceOpenStartsQueryBeforeMountWithoutSeedingPreviewOrRestoredFiles`，
+并确认日志记录 `swift_initial=cold`。组合内的暖读只证明原查询复用。
 
 回调次数和复制字节只衡量输入桥。属性和离屏字形都不等于有色首帧；
 实际帧须用授权的独占 Dev 窗口，先校准纯文本与预期 token，再用完整帧显示时间报告观察区间。

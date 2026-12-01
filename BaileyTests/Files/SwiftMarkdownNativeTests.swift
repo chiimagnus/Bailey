@@ -983,6 +983,70 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         XCTAssertNil(oversized, "Very large code blocks must not monopolize syntax parsing")
     }
 
+    func testCodeFenceRequestDistinguishesCanonicallyEquivalentSourceBytes() async throws {
+        let composed = "func demo() { let title = \"Caf\u{00e9}\"; return }\n"
+        let decomposed = "func demo() { let title = \"Cafe\u{0301}\"; return }\n"
+        XCTAssertEqual(composed, decomposed, "The ordinary Swift String identity is the negative control")
+        XCTAssertNotEqual(Array(composed.utf8), Array(decomposed.utf8))
+        XCTAssertNotEqual(MarkdownCodeText.Request(source: composed, language: "swift"),
+                          MarkdownCodeText.Request(source: decomposed, language: "swift"))
+        let first = "e\u{0301}\u{0323}"
+        let second = "e\u{0323}\u{0301}"
+        XCTAssertEqual(first, second)
+        XCTAssertEqual(first.utf8.count, second.utf8.count)
+        XCTAssertNotEqual(MarkdownCodeText.Request(source: first, language: "swift"),
+                          MarkdownCodeText.Request(source: second, language: "swift"))
+
+        let expected = SyntaxHighlightCoordinator.themeColor(for: "keyword.return", theme: SyntaxHighlighting.theme)
+        for (source, units, bytes) in [(composed, 34, 35), (decomposed, 35, 36)] {
+            let result = await MarkdownCodeText.highlight(source, language: "swift")
+            let painted = NSAttributedString(try XCTUnwrap(result))
+            XCTAssertEqual(Array(painted.string.utf8), Array(source.utf8))
+            XCTAssertEqual((source as NSString).range(of: "return").location, units)
+            XCTAssertEqual(source.range(of: "return").map { source[..<$0.lowerBound].utf8.count }, bytes)
+            var effective = NSRange()
+            XCTAssertEqual(painted.attribute(.foregroundColor, at: units, effectiveRange: &effective) as? NSColor,
+                           expected)
+            XCTAssertEqual(effective, NSRange(location: units, length: 6))
+        }
+    }
+
+    func testCodeFenceKeepsSameSyntaxRequestWhenOnlySourceMappingMoves() async throws {
+        let fence = "\n\n```swift\nlet count = 42\n```\n"
+        let left = try await MarkdownDocument.parse("Before." + fence)
+        let right = try await MarkdownDocument.parse("Before. More." + fence)
+        func code(in document: MarkdownDocument) throws -> (MarkdownCodeText.Request, MarkdownSourceRun) {
+            let block = try XCTUnwrap(document.blocks.dropFirst().first)
+            guard case .code(let text, let language, let runs) = block.content else {
+                XCTFail("Fixture did not produce its expected native code block")
+                return (.init(source: "", language: nil), .init(displayed: .init(), original: .init()))
+            }
+            return (.init(source: text, language: language), try XCTUnwrap(runs.first))
+        }
+        let (previous, oldMap) = try code(in: left)
+        let (current, newMap) = try code(in: right)
+        XCTAssertEqual(previous, current, "Changing an unrelated paragraph should not restart this block’s task")
+        XCTAssertEqual(oldMap.displayed, newMap.displayed)
+        XCTAssertEqual(newMap.original.location - oldMap.original.location, " More.".utf16.count)
+    }
+
+    func testReadingFenceUsesEmbeddedGrammarInItsExactSourceCoordinates() async throws {
+        let source = "<script>const result = \"中文 👋\";</script>\n<style>.item { width: 42px; }</style>"
+        let rendered = await MarkdownCodeText.highlight(source, language: "html")
+        let highlighted = NSAttributedString(try XCTUnwrap(rendered))
+        let original = source as NSString
+        XCTAssertEqual(Array(highlighted.string.utf8), Array(source.utf8))
+        func color(_ word: String) -> NSColor? {
+            highlighted.attribute(.foregroundColor, at: original.range(of: word).location,
+                                  effectiveRange: nil) as? NSColor
+        }
+        let theme = SyntaxHighlighting.theme
+        XCTAssertEqual(color("const"), SyntaxHighlightCoordinator.themeColor(for: "keyword", theme: theme))
+        XCTAssertEqual(color("中文"), SyntaxHighlightCoordinator.themeColor(for: "string", theme: theme))
+        XCTAssertNotNil(color("42px"), "The HTML style element is an actual CSS source layer")
+        XCTAssertNotEqual(color("42px"), theme["plain"])
+    }
+
     func testNativeMathProjectionExcludesCodeAndEscapedDollars() async throws {
         let tick = String(Character(UnicodeScalar(96)!))
         let fence = String(repeating: tick, count: 3)

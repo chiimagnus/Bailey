@@ -3,6 +3,7 @@ import Foundation
 import SwiftTreeSitter
 import TreeSitter
 import TreeSitterClient
+import TreeSitterResource
 import XCTest
 @testable import Bailey
 
@@ -36,13 +37,79 @@ final class SyntaxParserBaselineTests: XCTestCase {
             ("yaml", "item:\n  label: \"世界 👋\"\n  score: 42\n"),
             ("tsx", "const Page = () => <main title=\"世界 👋\">{42}</main>;\n"),
         ]
-        var grammars = Set<Int>()
+        let repeatCount = ProcessInfo.processInfo.environment["BAILEY_SYNTAX_BASELINE"] == "1" ? 30 : 1
+        var grammars = Set<SyntaxLanguage>()
         for (suffix, text) in fixtures {
             let language = try XCTUnwrap(SyntaxHighlighting.language(for: "bench.\(suffix)"))
-            XCTAssertTrue(grammars.insert(try XCTUnwrap(language.grammarIndex)).inserted)
-            try measure(text, id: suffix, language: language, count: 1, incremental: true)
+            XCTAssertTrue(grammars.insert(language).inserted)
+            try measure(text, id: suffix, language: language, count: repeatCount, incremental: true)
         }
-        XCTAssertEqual(grammars, Set(0..<21))
+        XCTAssertEqual(grammars, Set(TreeSitterLanguage.allCases.map(SyntaxLanguage.bundled) + [.tsx]))
+    }
+
+    func testFileAndFenceAliasesUseTheirExactGrammar() {
+        // Independent spellings served by Bailey; no resource preparation or
+        // mutation of the shared process cache just to test a name lookup.
+        let supported: [(SyntaxLanguage, String, String)] = [
+            (.bundled(.bash), "sh bash zsh ksh", "shell shellscript shell-script"),
+            (.bundled(.c), "c h", ""),
+            (.bundled(.cpp), "cc cpp cxx c++ hpp hh hxx h++", "cplusplus"),
+            (.bundled(.csharp), "cs", "csharp c#"),
+            (.bundled(.css), "css", ""),
+            (.bundled(.go), "go", "golang"),
+            (.bundled(.html), "html htm xhtml", ""),
+            (.bundled(.java), "java", ""),
+            (.bundled(.javascript), "js mjs cjs jsx", "javascript node javascriptreact"),
+            (.bundled(.json), "json jsonc json5", ""),
+            (.bundled(.markdown), "md markdown mdown mkd mdx", "markdown"),
+            (.bundled(.php), "php phtml", ""),
+            (.bundled(.python), "py pyi pyw", "python"),
+            (.bundled(.ruby), "rb rake gemspec", "ruby"),
+            (.bundled(.rust), "rs", "rust"),
+            (.bundled(.swift), "swift", ""),
+            (.bundled(.sql), "sql", ""),
+            (.bundled(.toml), "toml", ""),
+            (.bundled(.typescript), "ts mts cts", "typescript"),
+            (.bundled(.yaml), "yaml yml", ""),
+            (.tsx, "tsx", "typescriptreact"),
+        ]
+        XCTAssertEqual(Set(supported.map { $0.0 }), Set(TreeSitterLanguage.allCases.map(SyntaxLanguage.bundled) + [.tsx]))
+        var extensions = Set<String>()
+        var aliases = Set<String>()
+        for (language, suffixes, otherFenceNames) in supported {
+            for suffix in suffixes.split(separator: " ").map(String.init) {
+                XCTAssertTrue(extensions.insert(suffix).inserted)
+                for spelling in [suffix, suffix.uppercased()] {
+                    XCTAssertEqual(SyntaxHighlighting.language(for: "/合成项目/测试.\(spelling)"), language, spelling)
+                    XCTAssertEqual(SyntaxHighlighting.language(forInjectionName: spelling), language, spelling)
+                }
+            }
+            for alias in otherFenceNames.split(separator: " ").map(String.init) {
+                XCTAssertTrue(aliases.insert(alias).inserted)
+                for spelling in [alias, alias.uppercased()] {
+                    XCTAssertEqual(SyntaxHighlighting.language(forInjectionName: spelling), language, spelling)
+                }
+            }
+        }
+        let names: [(TreeSitterLanguage, [String])] = [
+            (.bash, [".bashrc", ".bash_profile", ".profile", ".zshrc", ".zprofile", ".zshenv"]),
+            (.ruby, ["Gemfile", "Rakefile", "Podfile", "Brewfile"]),
+        ]
+        for (grammar, paths) in names {
+            for name in paths {
+                for spelling in [name, name.uppercased()] {
+                    XCTAssertEqual(SyntaxHighlighting.language(for: "/合成项目/\(spelling)"), .bundled(grammar))
+                    XCTAssertNil(SyntaxHighlighting.language(forInjectionName: spelling))
+                }
+            }
+        }
+        for name in ["README", "Editor.txt", "source.swift.bak", "difference.diff", ""] {
+            XCTAssertNil(SyntaxHighlighting.language(for: name))
+        }
+        for name in ["", "text", "diff", "markdown_inline", "unknown-grammar"] {
+            XCTAssertNil(SyntaxHighlighting.language(forInjectionName: name))
+        }
+        print("SYNTAX_ROUTE_COVERAGE grammars=\(supported.count) extensions=\(extensions.count) names=\(names.reduce(0) { $0 + $1.1.count }) extra_fence_aliases=\(aliases.count)")
     }
 
     func testSnapshotReaderUsesExactOffsetsAndRetainsUnchangedTextAcrossEdit() throws {
@@ -391,23 +458,21 @@ final class SyntaxParserBaselineTests: XCTestCase {
             let cursor = injections.execute(in: tree)
             cursor.setRange(visible)
             let source = text as NSString
-            let provider: SwiftTreeSitter.Predicate.TextProvider = { range, _ in
-                guard NSMaxRange(range) <= source.length else { return nil }
-                return source.substring(with: range)
-            }
-            for region in cursor.resolve(with: context).injections(with: provider) {
-                guard let language = SyntaxHighlighting.language(forInjectionName: region.name),
-                      let grammar = language.grammarIndex,
-                      let substring = provider(region.range, Point.zero..<Point.zero) else { continue }
+            for region in cursor.resolve(with: context).injections() {
+                guard let language = SyntaxHighlighting.language(forInjectionName: region.language),
+                      let grammar = language.grammarIndex else { continue }
                 if childQueries[grammar] == nil,
                    let data = HighlightQueryCache.bundledData(for: language, kind: .highlights) {
                     childQueries[grammar] = SyntaxLanguage.compileQuery(grammarIndex: grammar, data: data)
                 }
                 guard let query = childQueries[grammar] else { continue }
-                let child = Parser()
-                guard (try? child.setLanguage(language.parser)) != nil, let parsed = child.parse(substring) else { continue }
-                embedded.append(contentsOf: query.execute(in: parsed).resolve(with: .init(string: substring))
-                    .highlights().map { "\(region.name).\($0.name)@\(region.range.location + $0.range.location):\($0.range.length)" })
+                for regionRange in region.ranges.map({ $0.bytes.range }) where NSMaxRange(regionRange) <= source.length {
+                    let substring = source.substring(with: regionRange)
+                    let child = Parser()
+                    guard (try? child.setLanguage(language.parser)) != nil, let parsed = child.parse(substring) else { continue }
+                    embedded.append(contentsOf: query.execute(in: parsed).resolve(with: .init(string: substring))
+                        .highlights().map { "\(region.language).\($0.name)@\(regionRange.location + $0.range.location):\($0.range.length)" })
+                }
             }
         }
         let injectionMS = ms(injectionStart)

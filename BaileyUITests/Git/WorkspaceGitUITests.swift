@@ -339,13 +339,14 @@ final class WorkspaceGitUITests: XCTestCase {
         try fixture.initializeGit()
         try "let theme = 2\n".write(to: file, atomically: true, encoding: .utf8)
         try fixture.git(["add", "--", "theme-diff.swift"])
-        _ = try fixture.file(".config/bailey-dev/config.toml", text: """
+        let configuration = try fixture.file(".config/bailey-dev/config.toml", text: """
             theme = "light"
             theme-light = "Ayu Light"
             theme-dark = "Adwaita Dark"
             """)
         let app = try WorkspaceUITestSupport.launch(
-            in: self, language: "en", configurationHome: fixture.root, project: fixture.root
+            in: self, language: "en", configurationHome: fixture.root, project: fixture.root,
+            clipboardIsReadOnly: true
         )
         let window = app.windows.matching(identifier: "main-AppWindow-1").firstMatch
         XCTAssertTrue(window.waitForExistence(timeout: 15))
@@ -404,15 +405,27 @@ final class WorkspaceGitUITests: XCTestCase {
 
         app.typeKey(",", modifierFlags: .command)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
-        let darkPicker = settings.popUpButtons.element(boundBy: 1)
+        let darkPicker = settings.popUpButtons.matching(
+            NSPredicate(format: "value == %@", "Adwaita Dark")
+        ).firstMatch
         XCTAssertTrue(darkPicker.waitForExistence(timeout: 12))
         darkPicker.click()
         let ayuDark = darkPicker.menuItems["Ayu"]
         XCTAssertTrue(ayuDark.waitForExistence(timeout: 12))
         ayuDark.click()
+        let changedTheme = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let config = try? String(contentsOf: configuration, encoding: .utf8) else { return false }
+            return config.contains("theme-dark = \"Ayu\"")
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [changedTheme], timeout: 8), .completed,
+                       "The real native Picker must have saved Ayu in the isolated fixture")
+        let chosenTheme = settings.popUpButtons.matching(NSPredicate(format: "value == %@", "Ayu")).firstMatch
+        XCTAssertTrue(chosenTheme.exists, "The real native Picker must display the chosen palette")
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(settings.waitForNonExistence(timeout: 12))
         let changedDark = try capture("Native split diff, Ayu Dark without appearance change")
+        XCTAssertLessThan(difference(changedDark.header, changedDark.body), 0.04,
+                          "The existing Diff canvas and header must repaint to the same palette")
         XCTAssertGreaterThan(difference(changedDark.body, after.body), 0.03,
                              "Native diff must apply a new dark palette without changing appearance")
         XCTAssertLessThan(difference(changedDark.splitDivider, changedDark.body), 0.2,
@@ -716,8 +729,19 @@ final class WorkspaceGitUITests: XCTestCase {
         let tab = window.buttons[file.lastPathComponent]
         let preparing = WorkspaceUITestSupport.element("bailey.diff.preparing", in: app)
         let edit = window.textViews["bailey.diff.worktree"]
-        row.click()
-        XCTAssertTrue(preparing.waitForExistence(timeout: 10), "Exercise an actual pending native layout")
+        let layout = window.radioGroups["bailey.diff.layout"]
+        let unified = layout.radioButtons["Unified"]
+        func openPendingUnifiedDiff() {
+            row.click()
+            XCTAssertTrue(unified.exists || unified.waitForExistence(timeout: 15))
+            // A previous test (or session) can leave Split selected. Its native
+            // rows must stay aligned, so Show All does not defer glyph work there.
+            if String(describing: unified.value ?? "") != "1" { unified.click() }
+            XCTAssertEqual(String(describing: unified.value ?? ""), "1")
+            XCTAssertTrue(preparing.exists || preparing.waitForExistence(timeout: 10),
+                          "Exercise an actual pending native layout")
+        }
+        openPendingUnifiedDiff()
         XCTAssertTrue(edit.exists, "The real source editor remains mounted while only its heavy paragraph prepares")
         // Single-click in the changes list deliberately leaves keyboard focus with Git.
         // Activate the actual document tab before sending its Close shortcut.
@@ -749,10 +773,9 @@ final class WorkspaceGitUITests: XCTestCase {
 
         // Reopen and supersede the new native graph with the split layout.
         // Its stale completion must not replace the live, user-edited split pane.
-        row.click()
-        XCTAssertTrue(preparing.waitForExistence(timeout: 10))
-        let layout = window.radioGroups["bailey.diff.layout"]
-        layout.radioButtons.element(boundBy: 1).click()
+        openPendingUnifiedDiff()
+        layout.radioButtons["Split"].click()
+        XCTAssertEqual(String(describing: layout.radioButtons["Split"].value ?? ""), "1")
         XCTAssertTrue(window.textViews["bailey.diff.baseline"].waitForExistence(timeout: 22))
         XCTAssertTrue(edit.waitForExistence(timeout: 10))
         XCTAssertTrue((edit.value as? String)?.utf8.elementsEqual(bytes) == true)

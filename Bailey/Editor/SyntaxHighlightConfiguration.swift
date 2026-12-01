@@ -88,6 +88,33 @@ final class HighlightQueryCache {
         return false
     }
 
+    nonisolated struct ReadyChildren: Sendable {
+        var highlights: [Int: SwiftTreeSitter.Query] = [:]
+        var injections: [Int: SwiftTreeSitter.Query] = [:]
+        var unavailable: Set<Int> = []
+    }
+
+    /// Borrow compiled immutable resources for one real viewport. A new
+    /// document should not make an actor round trip for each already-warm
+    /// language it discovers. This never starts a missing grammar.
+    func readyChildren() -> ReadyChildren {
+        var ready = ReadyChildren()
+        for (key, stored) in entries where key.kind == .highlights {
+            guard case .complete(let highlight) = stored, let index = key.language.grammarIndex else { continue }
+            guard let highlight else {
+                ready.unavailable.insert(index)
+                continue
+            }
+            if key.language.injectionResource != nil {
+                guard case .complete(let injection) = entries[Key(language: key.language, kind: .injections)]
+                else { continue }
+                ready.injections[index] = injection
+            }
+            ready.highlights[index] = highlight
+        }
+        return ready
+    }
+
     /// Start only the fixed queries that this sourced document can use.
     func prepare(_ language: SyntaxLanguage) {
         _ = entry(for: language, kind: .highlights)
@@ -142,6 +169,7 @@ final class SyntaxHighlightCoordinator {
     let tsClient: TreeSitterClient
     private weak var textView: NativeCodeTextView?
     private let theme: [String: NSColor]
+    private let language: SyntaxLanguage
     private let mayInject: Bool
     private let evaluate: SyntaxViewportQuery.Evaluation
 
@@ -155,8 +183,7 @@ final class SyntaxHighlightCoordinator {
     private var failed = IndexSet()
     private var awaitingDefinition = IndexSet()
 
-    private var childQueries: [Int: SwiftTreeSitter.Query] = [:]
-    private var unavailableChildren = Set<Int>()
+    private(set) var injectionTrees: [SyntaxInjectionKey: Tree] = [:]
     private var childWork: [Int: (coverage: IndexSet, task: Task<Void, Never>)] = [:]
 
     private struct Work {
@@ -173,6 +200,7 @@ final class SyntaxHighlightCoordinator {
         self.textView = textView
         self.theme = theme
         self.evaluate = evaluate
+        self.language = language
         mayInject = language.injectionResource != nil
         pendingInjectionDefinition = mayInject
         let source = textView.textStorage?.string ?? ""
@@ -180,11 +208,11 @@ final class SyntaxHighlightCoordinator {
         tsClient = root ?? SyntaxSourcePreparation(language: language, text: source).root
         tsClient.invalidationHandler = { [weak self] indexSet in
             guard let self else { return }
-            if self.mayInject {
-                self.valid.removeAll()
-            } else {
-                self.valid.subtract(indexSet)
-            }
+            self.valid.subtract(indexSet)
+            // An unchanged root node type can still select a different
+            // grammar after a fence label edit. Recheck declarations only
+            // in the actual viewport; existing child trees are not cleared.
+            if self.mayInject { self.valid.subtract(self.viewport) }
             self.schedule()
         }
         prepareQueries(language)
@@ -252,10 +280,20 @@ final class SyntaxHighlightCoordinator {
         }
     }
 
+    var needsInitialEmbeddedViewport: Bool { mayInject && viewport.isEmpty }
+
     func updateViewport(_ ranges: IndexSet) {
         guard textView != nil, viewport != ranges else { return }
         viewport = ranges
         failed.removeAll()
+        if mayInject {
+            valid.formIntersection(ranges)
+            injectionTrees = injectionTrees.filter { $0.key.intersects(ranges) }
+            for index in Array(childWork.keys) {
+                guard let waiting = childWork[index], waiting.coverage.intersection(ranges).isEmpty else { continue }
+                childWork.removeValue(forKey: index)?.task.cancel()
+            }
+        }
         if let active, active.coverage.intersection(ranges).isEmpty {
             active.task.cancel()
         }
@@ -267,18 +305,19 @@ final class SyntaxHighlightCoordinator {
               let revision = tsClient.currentRevision else { return }
         var coverage = viewport.subtracting(valid).subtracting(failed).subtracting(awaitingDefinition)
         for child in childWork.values { coverage.subtract(child.coverage) }
-        guard !coverage.isEmpty else { return }
+        guard !coverage.isEmpty, let read = tsClient.snapshotRead(for: revision) else { return }
 
+        let children = injections == nil ? .init() : HighlightQueryCache.shared.readyChildren()
         let request = SyntaxViewportQuery.Requests(
             ranges: coverage, highlights: highlights, injections: injections,
-            childQueries: childQueries, unavailableChildren: unavailableChildren
+            childQueries: children.highlights, childInjections: children.injections, rootLanguage: language,
+            unavailableChildren: children.unavailable, layerTrees: injectionTrees
         )
         let id = UUID()
-        let root = tsClient
         let evaluate = evaluate
-        let task = Task(priority: .userInitiated) { [weak self] in
-            let result = await SyntaxViewportQuery.run(request, root: root, revision: revision, evaluate: evaluate)
-            self?.finish(id, result: Task.isCancelled ? .cancelled : result)
+        let task = Task.detached(priority: .userInitiated) { [weak self] in
+            let result = await SyntaxViewportQuery.run(request, read: read, evaluate: evaluate)
+            await self?.finish(id, result: Task.isCancelled ? .cancelled : result)
         }
         active = Work(id: id, revision: revision, coverage: coverage, task: task)
     }
@@ -299,6 +338,10 @@ final class SyntaxHighlightCoordinator {
             // this geometry until a real input or viewport change.
             failed.formUnion(coverage)
         case .complete(let tokens):
+            injectionTrees = injectionTrees.filter { !$0.key.intersects(coverage) }
+            for (layer, tree) in tokens.layerTrees where layer.intersects(viewport) {
+                injectionTrees[layer] = tree
+            }
             let foreground = SyntaxForegroundRun.resolve(tokens.runs, in: coverage) {
                 Self.themeColor(for: $0, theme: theme)
             }
@@ -323,11 +366,13 @@ final class SyntaxHighlightCoordinator {
             return
         }
         guard let language = SyntaxLanguage(grammarIndex: index) else { return }
+        let cache = HighlightQueryCache.shared
+        cache.prepare(language)
         let task = Task { [weak self] in
-            let query = await HighlightQueryCache.shared.query(for: language)
+            if await cache.query(for: language) != nil, language.injectionResource != nil {
+                _ = await cache.query(for: language, kind: .injections)
+            }
             guard !Task.isCancelled, let self, let waiting = self.childWork.removeValue(forKey: index) else { return }
-            if let query { self.childQueries[index] = query }
-            else { self.unavailableChildren.insert(index) }
             // A request prepared before this query became available cannot
             // publish a newer viewport as final without this child.
             if let active = self.active, !active.coverage.intersection(waiting.coverage).isEmpty {
@@ -357,6 +402,7 @@ final class SyntaxHighlightCoordinator {
         active = nil
         for entry in childWork.values { entry.task.cancel() }
         childWork.removeAll()
+        injectionTrees.removeAll()
         viewport.removeAll()
         valid.removeAll()
         failed.removeAll()
@@ -371,9 +417,11 @@ final class SyntaxHighlightCoordinator {
         awaitingDefinition.removeAll()
         for index in Array(childWork.keys) { childWork[index]?.coverage.removeAll() }
         if let edit {
+            injectionTrees = injectionTrees.filter { $0.key.survives(edit) }
             valid = RangeMutation(range: range, delta: delta).transform(set: valid)
             tsClient.updateContent(string, edit: edit, length: contentLength)
         } else {
+            injectionTrees.removeAll()
             valid.removeAll()
             tsClient.replaceContent(string)
         }

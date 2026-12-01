@@ -2089,9 +2089,13 @@ private struct MarkdownCodeBlockView: View {
 
 struct MarkdownCodeText: View {
     @Environment(\.panelFontScale) private var fontScale
-    struct Request: Hashable {
+    struct Request: Equatable {
         let source: String
         let language: String?
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.language == rhs.language && lhs.source.utf8.elementsEqual(rhs.source.utf8)
+        }
     }
 
     private struct Rendered {
@@ -2142,31 +2146,29 @@ struct MarkdownCodeText: View {
         .lineSpacing(3 * fontScale)
         .pointerStyle(.horizontalText)
         .task(id: request) {
-            rendered = nil
-            guard let value = await Self.highlight(source, language: language),
+            let current = request
+            guard rendered?.request != current,
+                  let value = await Self.highlight(current.source, language: current.language),
                   !Task.isCancelled else { return }
-            rendered = Rendered(request: request, value: value)
+            rendered = Rendered(request: current, value: value)
         }
     }
 
-    /// Reuse the editor's Tree-sitter grammars, query cache and Diff capture pipeline.
-    /// Large code blocks remain readable without forcing a full syntax parse.
+    /// Code fences use the same query and injected language semantics as source editors.
     static func highlight(_ source: String, language marker: String?) async -> AttributedString? {
-        guard source.utf8.count <= 1 << 20,
-              let marker, let language = SyntaxHighlighting.language(forInjectionName: marker),
-              let grammarIndex = language.grammarIndex else { return nil }
-        guard let query = await HighlightQueryCache.shared.query(for: language)
-        else { return nil }
-        let context = DiffHighlightContext(grammarIndex: grammarIndex, query: query)
-        let sourceParser = DiffSyntaxSource()
-        let captures = await sourceParser.captures(
-            text: source, context: context,
-            ranges: [NSRange(location: 0, length: source.utf16.count)]
-        )
-        guard !Task.isCancelled else { return nil }
+        guard !source.isEmpty, source.utf8.count <= 1 << 20,
+              let marker, let language = SyntaxHighlighting.language(forInjectionName: marker) else { return nil }
+        let coverage = IndexSet(integersIn: 0..<source.utf16.count)
+        let input = SyntaxReadOnlySource(text: source, language: language)
+        guard let captures = await input.captures(in: coverage), !Task.isCancelled else { return nil }
         let attributed = NSMutableAttributedString(string: source)
-        for run in DiffSyntaxHighlighter.colors(for: captures) {
-            attributed.addAttribute(.foregroundColor, value: run.color, range: run.range)
+        let theme = SyntaxHighlighting.theme
+        for run in SyntaxForegroundRun.resolve(captures, in: coverage, color: {
+            SyntaxHighlightCoordinator.themeColor(for: $0, theme: theme)
+        }) {
+            if let color = run.color {
+                attributed.addAttribute(.foregroundColor, value: color, range: run.range)
+            }
         }
         return AttributedString(attributed)
     }
