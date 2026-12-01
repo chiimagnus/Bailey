@@ -897,10 +897,8 @@ nonisolated struct MarkdownDocument: Sendable {
                     guard let mapping = node.mapping else {
                         return (content, nil, "Front matter must be a YAML mapping.")
                     }
-                    var budget = 64 << 10
-                    try limitMetadata(node, budget: &budget)
                     guard !mapping.isEmpty else { return (body, nil, nil) }
-                    return (body, frontMatterBlock(node, yaml: yaml, source: source), nil)
+                    return (body, try frontMatterBlock(node, yaml: yaml, source: source), nil)
                 } catch WorkspaceError.tooLarge {
                     return (content, nil, "Front matter is too complex to preview.")
                 } catch {
@@ -913,7 +911,7 @@ nonisolated struct MarkdownDocument: Sendable {
         return (content, nil, "Unclosed YAML front matter.")
     }
 
-    private static func frontMatterBlock(_ root: Yams.Node, yaml: Substring, source: String) -> Block {
+    private static func frontMatterBlock(_ root: Yams.Node, yaml: Substring, source: String) throws -> Block {
         let start = source[..<yaml.startIndex].utf16.count
         let end = start + yaml.utf16.count
         var offsets = [[start]]
@@ -934,30 +932,44 @@ nonisolated struct MarkdownDocument: Sendable {
                   offsets[mark.line - 1].indices.contains(mark.column - 1) else { return nil }
             return offsets[mark.line - 1][mark.column - 1]
         }
+        var budget = 64 << 10
         var positions: Set<Int> = [end]
         var terminalPositions = Set<Int>()
         var hasAlias = false
-        func collect(_ node: Yams.Node) {
+        func collect(_ node: Yams.Node, depth: Int) throws {
+            budget -= 8
+            guard budget >= 0, depth < 32 else { throw WorkspaceError.tooLarge }
+            let terminal: Bool
+            switch node {
+            case .scalar(let value):
+                budget -= value.string.utf8.count
+                guard budget >= 0 else { throw WorkspaceError.tooLarge }
+                terminal = !value.string.isEmpty
+            case .sequence(let children):
+                for child in children { try collect(child, depth: depth + 1) }
+                terminal = children.isEmpty
+            case .mapping(let pairs):
+                for (key, value) in pairs {
+                    try collect(key, depth: depth + 1)
+                    try collect(value, depth: depth + 1)
+                }
+                terminal = pairs.isEmpty
+            case .alias:
+                hasAlias = true
+                return
+            }
             if let offset = position(node) {
                 positions.insert(offset)
-                let terminal: Bool
-                switch node {
-                case .scalar(let value): terminal = !value.string.isEmpty
-                case .alias: terminal = true
-                case .mapping(let children): terminal = children.isEmpty
-                case .sequence(let children): terminal = children.isEmpty
-                }
                 if terminal, !terminalPositions.insert(offset).inserted { hasAlias = true }
             }
-            switch node {
-            case .sequence(let children): children.forEach(collect)
-            case .mapping(let pairs):
-                for (key, value) in pairs { collect(key); collect(value) }
-            case .alias: hasAlias = true
-            case .scalar: break
-            }
         }
-        collect(root)
+        try collect(root, depth: 0)
+
+        let range = NSRange(location: start, length: end - start)
+        // Yams resolves aliases to the anchor's original mark, not the reference.
+        if hasAlias {
+            return Block(anchor: nil, line: 2, content: .rawHTML(String(yaml), source: range), sourceRanges: [range])
+        }
         let ordered = positions.sorted()
         let original = source as NSString
         let ranges = Dictionary(uniqueKeysWithValues: zip(ordered, ordered.dropFirst()).map { lower, upper in
@@ -990,32 +1002,10 @@ nonisolated struct MarkdownDocument: Sendable {
                         .init(nodes: html(pair.value), isHeader: false, columns: 1..<2, rowSpan: 1, alignment: .leading)
                     ], shaded: !row.isMultiple(of: 2))
                 })]
-            case .alias(let alias): return [.text("*" + alias.anchor.rawValue, source: range)]
+            case .alias: return [] // The markup above preserves these documents as source.
             }
         }
-        let range = NSRange(location: start, length: end - start)
-        // Yams resolves aliases to the anchor's original mark. Keep such YAML
-        // visible as source rather than publishing false click/find coordinates.
-        let content: MarkdownNativeBlock = hasAlias ? .rawHTML(String(yaml), source: range) : .html(html(root))
-        return Block(anchor: nil, line: 2, content: content, sourceRanges: [range])
-    }
-
-    private static func limitMetadata(_ node: Yams.Node, budget: inout Int, depth: Int = 0) throws {
-        budget -= 8
-        guard budget >= 0, depth < 32 else { throw WorkspaceError.tooLarge }
-        switch node {
-        case .scalar(let scalar):
-            budget -= scalar.string.utf8.count
-            guard budget >= 0 else { throw WorkspaceError.tooLarge }
-        case .sequence(let sequence):
-            for child in sequence { try limitMetadata(child, budget: &budget, depth: depth + 1) }
-        case .mapping(let mapping):
-            for (key, value) in mapping {
-                try limitMetadata(key, budget: &budget, depth: depth + 1)
-                try limitMetadata(value, budget: &budget, depth: depth + 1)
-            }
-        case .alias: break
-        }
+        return Block(anchor: nil, line: 2, content: .html(html(root)), sourceRanges: [range])
     }
 }
 

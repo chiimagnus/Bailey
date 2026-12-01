@@ -6,7 +6,6 @@ struct MarkdownPreview: View {
     let document: MarkdownDocument
     let revision: String
     let resource: PreviewResource
-    let assetRefresh: UInt
     var detailsState = MarkdownDetailsState()
     var isCurrent: (@MainActor () -> Bool)? = nil
     var collapsedHeadings: Set<MarkdownDocument.HeadingIdentity> = []
@@ -82,7 +81,7 @@ struct MarkdownPreview: View {
                                         .modifier(MarkdownGlyphMapping(row: row.start, viewportSize: geometry.size))
                                 } else {
                                     MarkdownNativeBlockView(block: document.blocks[row.start].content,
-                                                            resource: resource, assetRefresh: assetRefresh,
+                                                            resource: resource,
                                                             anchor: document.blocks[row.start].anchor,
                                                             headingIdentity: headingIdentity(at: row.start),
                                                             collapsed: headingIdentity(at: row.start)
@@ -1586,7 +1585,6 @@ struct MarkdownNativeBlockView: View {
     @Environment(\.markdownFootnoteFragments) private var footnoteFragments
     let block: MarkdownNativeBlock
     let resource: PreviewResource
-    let assetRefresh: UInt
     var anchor: String? = nil
     var headingIdentity: MarkdownDocument.HeadingIdentity?
     var collapsed = false
@@ -1648,7 +1646,6 @@ struct MarkdownNativeBlockView: View {
                     Group {
                         if MarkdownMixedParagraph.containsEmbedded(inline) {
                             MarkdownMixedParagraph(inline: inline, resource: resource,
-                                                   assetRefresh: assetRefresh,
                                                    formulaFontSize: Self.headingSize(level))
                         } else {
                             MarkdownNativeText.make(inline, fontScale: fontScale, fragments: footnoteFragments).pointerStyle(.horizontalText)
@@ -1691,7 +1688,7 @@ struct MarkdownNativeBlockView: View {
             }))
         case .paragraph(let inline):
             if MarkdownMixedParagraph.containsEmbedded(inline) {
-                MarkdownMixedParagraph(inline: inline, resource: resource, assetRefresh: assetRefresh)
+                MarkdownMixedParagraph(inline: inline, resource: resource)
             } else {
                 MarkdownNativeText.make(inline, fontScale: fontScale, fragments: footnoteFragments)
                     .fixedSize(horizontal: false, vertical: true)
@@ -1700,7 +1697,7 @@ struct MarkdownNativeBlockView: View {
         case .image(let source, let alt, let range):
             if let url = MarkdownNavigation.documentURL(source) {
                 MarkdownResourceImage(url: url, alt: alt, resource: resource,
-                                      refresh: assetRefresh, sourceRange: range)
+                                      sourceRange: range)
             } else {
                 MarkdownFindFallbackText(text: alt, source: range).foregroundStyle(.secondary)
                     .modifier(MarkdownFindFallbackReport(source: range, text: alt))
@@ -1722,7 +1719,7 @@ struct MarkdownNativeBlockView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             ForEach(items[index].blocks.indices, id: \.self) { blockIndex in
                                 MarkdownNativeBlockView(block: items[index].blocks[blockIndex],
-                                                        resource: resource, assetRefresh: assetRefresh)
+                                                        resource: resource)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1761,7 +1758,7 @@ struct MarkdownNativeBlockView: View {
                 .padding(.vertical, 6)
                 .frame(maxWidth: .infinity, alignment: .center)
         case .html(let nodes):
-            MarkdownHTMLContent(nodes: nodes, resource: resource, assetRefresh: assetRefresh)
+            MarkdownHTMLContent(nodes: nodes, resource: resource)
         case .rawHTML(let text, let source):
             MarkdownNativeText.make([.text(text, source: source)], fontScale: fontScale)
                 .panelFont(size: 14, design: .monospaced)
@@ -1791,8 +1788,7 @@ struct MarkdownNativeBlockView: View {
                 .accessibilityAddTraits(.isHeader)
             }
             ForEach(blocks.indices, id: \.self) { index in
-                MarkdownNativeBlockView(block: blocks[index], resource: resource,
-                                        assetRefresh: assetRefresh)
+                MarkdownNativeBlockView(block: blocks[index], resource: resource)
             }
         }
         .foregroundStyle(alert == nil ? MarkdownReaderColors.secondary(dark: dark)
@@ -1807,8 +1803,7 @@ struct MarkdownNativeBlockView: View {
     private func cell(_ inline: [MarkdownInline], alignment: MarkdownColumnAlignment, header: Bool) -> some View {
         Group {
             if MarkdownMixedParagraph.containsEmbedded(inline) {
-                MarkdownMixedParagraph(inline: inline, resource: resource,
-                                       assetRefresh: assetRefresh)
+                MarkdownMixedParagraph(inline: inline, resource: resource)
             } else {
                 MarkdownNativeText.make(inline, fontScale: fontScale, fragments: footnoteFragments)
                     .pointerStyle(.horizontalText)
@@ -1854,7 +1849,6 @@ struct MarkdownMixedParagraph: View {
 
     let inline: [MarkdownInline]
     let resource: PreviewResource
-    let assetRefresh: UInt
     var formulaFontSize: CGFloat? = nil
 
     static func containsEmbedded(_ nodes: [MarkdownInline]) -> Bool {
@@ -1929,7 +1923,7 @@ struct MarkdownMixedParagraph: View {
                 .pointerStyle(.horizontalText)
         case .image(let source, let alt, let range, let link):
             if let url = MarkdownNavigation.documentURL(source) {
-                MarkdownResourceImage(url: url, alt: alt, resource: resource, refresh: assetRefresh,
+                MarkdownResourceImage(url: url, alt: alt, resource: resource,
                                       sourceRange: range, link: link)
             } else {
                 MarkdownNativeImage(picture: nil, alt: alt, url: nil, link: link, sourceRange: range)
@@ -1946,7 +1940,7 @@ struct MarkdownMixedParagraph: View {
             }
         case .html(let nodes, let link):
             VStack(alignment: .leading, spacing: 4 * fontScale) {
-                MarkdownHTMLContent(nodes: nodes, resource: resource, assetRefresh: assetRefresh, linkTarget: link)
+                MarkdownHTMLContent(nodes: nodes, resource: resource, linkTarget: link)
             }
         case .lineBreak:
             Text(verbatim: " ").hidden()

@@ -941,12 +941,13 @@ final class HTMLFilePreviewTests: XCTestCase {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(document.blocks.indices, id: \.self) { index in
                     MarkdownNativeBlockView(block: document.blocks[index].content,
-                                            resource: resource, assetRefresh: refresh)
+                                            resource: resource)
                 }
             }
             .frame(width: 600, alignment: .leading)
             .coordinateSpace(name: "bailey.markdown.content")
             .coordinateSpace(name: "bailey.markdown.reader")
+            .environment(\.markdownResourceRefresh, { (refresh, resource) })
             .onPreferenceChange(MarkdownEmbeddedSourceHitPreference.self) { hits = $0 }
         }
         let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 600, height: 400),
@@ -1000,7 +1001,8 @@ final class HTMLFilePreviewTests: XCTestCase {
         let ranges = [first, formula, second].map { (source as NSString).range(of: $0) }
         var hits: [MarkdownEmbeddedSourceHit] = []
         func view(width: CGFloat, dark: Bool, refresh: UInt) -> some View {
-            MarkdownNativeBlockView(block: block.content, resource: resource, assetRefresh: refresh)
+            MarkdownNativeBlockView(block: block.content, resource: resource)
+                .environment(\.markdownResourceRefresh, { (refresh, resource) })
                 .frame(width: width, alignment: .leading)
                 .coordinateSpace(name: "bailey.markdown.content")
                 .coordinateSpace(name: "bailey.markdown.reader")
@@ -1083,7 +1085,7 @@ final class HTMLFilePreviewTests: XCTestCase {
         let ranges = [first, second, "$x^2$", wide].map { (source as NSString).range(of: $0) }
         var hits: [MarkdownEmbeddedSourceHit] = []
         func view(width: CGFloat) -> some View {
-            MarkdownNativeBlockView(block: block.content, resource: resource, assetRefresh: 0)
+            MarkdownNativeBlockView(block: block.content, resource: resource)
                 .frame(width: width, alignment: .leading)
                 .coordinateSpace(name: "bailey.markdown.content")
                 .coordinateSpace(name: "bailey.markdown.reader")
@@ -1340,7 +1342,8 @@ final class HTMLFilePreviewTests: XCTestCase {
             """)).nodes
         let bounds = NSRect(x: 0, y: 0, width: 96, height: 96)
         func view(dark: Bool, refresh: UInt) -> some View {
-            MarkdownHTMLContent(nodes: nodes, resource: resource, assetRefresh: refresh)
+            MarkdownHTMLContent(nodes: nodes, resource: resource)
+                .environment(\.markdownResourceRefresh, { (refresh, resource) })
                 .frame(width: bounds.width, height: bounds.height)
                 .environment(\.colorScheme, dark ? .dark : .light)
         }

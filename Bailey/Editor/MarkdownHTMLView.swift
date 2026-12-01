@@ -63,7 +63,6 @@ extension EnvironmentValues {
 struct MarkdownHTMLContent: View {
     let nodes: [MarkdownHTML]
     let resource: PreviewResource
-    let assetRefresh: UInt
     var linkTarget: URL? = nil
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.panelFontScale) private var fontScale
@@ -78,14 +77,14 @@ struct MarkdownHTMLContent: View {
             case .inline(let children):
                 nativeInline(children).pointerStyle(.horizontalText)
             case .markdown(let block):
-                MarkdownNativeBlockView(block: block, resource: resource, assetRefresh: assetRefresh)
+                MarkdownNativeBlockView(block: block, resource: resource)
             case .paragraph(let children):
                 if let inline = MarkdownHTML.nativeInline(children) {
                     nativeInline(inline).pointerStyle(.horizontalText)
                 } else {
                     VStack(alignment: .leading, spacing: 16) {
                         MarkdownHTMLContent(nodes: children, resource: resource,
-                                            assetRefresh: assetRefresh, linkTarget: linkTarget)
+                                            linkTarget: linkTarget)
                     }
                 }
             case .preformatted(let children):
@@ -96,7 +95,7 @@ struct MarkdownHTMLContent: View {
                             .fixedSize(horizontal: true, vertical: false)
                     } else {
                         MarkdownHTMLContent(nodes: children, resource: resource,
-                                            assetRefresh: assetRefresh, linkTarget: linkTarget)
+                                            linkTarget: linkTarget)
                             .fontDesign(.monospaced)
                     }
                 }
@@ -105,7 +104,7 @@ struct MarkdownHTMLContent: View {
                 HStack(alignment: .top, spacing: 0) {
                     MarkdownReaderColors.border(dark: colorScheme == .dark).frame(width: 4)
                     MarkdownHTMLContent(nodes: children, resource: resource,
-                                        assetRefresh: assetRefresh, linkTarget: linkTarget)
+                                        linkTarget: linkTarget)
                         .foregroundStyle(MarkdownReaderColors.secondary(dark: colorScheme == .dark))
                         .padding(.leading, 16)
                 }
@@ -121,7 +120,7 @@ struct MarkdownHTMLContent: View {
             case .image(let image):
                 let appearanceDependent = image.url(dark: true) != image.url(dark: false)
                 if let url = image.url(dark: colorScheme == .dark) {
-                    MarkdownResourceImage(url: url, alt: image.alt, resource: resource, refresh: assetRefresh,
+                    MarkdownResourceImage(url: url, alt: image.alt, resource: resource,
                                           width: image.width.map(CGFloat.init), height: image.height.map(CGFloat.init),
                                           sourceRange: image.source, link: linkTarget, appearanceDependent: appearanceDependent)
                 } else {
@@ -174,11 +173,11 @@ struct MarkdownHTMLContent: View {
             case .heading(let level, let children, let source):
                 if let inline = MarkdownHTML.nativeInline(children) {
                     MarkdownNativeBlockView(block: .heading(level, inline, source: source),
-                                            resource: resource, assetRefresh: assetRefresh)
+                                            resource: resource)
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
                         MarkdownHTMLContent(nodes: children, resource: resource,
-                                            assetRefresh: assetRefresh, linkTarget: linkTarget)
+                                            linkTarget: linkTarget)
                             .font(.system(size: [32, 24, 20, 16, 14, 13.6][max(1, min(level, 6)) - 1] * fontScale,
                                           weight: .semibold))
                             .foregroundStyle(level == 6
@@ -202,7 +201,6 @@ struct MarkdownHTMLContent: View {
                                 nativeInline(inline).pointerStyle(.horizontalText)
                             } else {
                                 MarkdownHTMLContent(nodes: items[item], resource: resource,
-                                                    assetRefresh: assetRefresh,
                                                     linkTarget: linkTarget)
                             }
                         }
@@ -217,7 +215,7 @@ struct MarkdownHTMLContent: View {
                     .modifier(MarkdownEmbeddedSourceMapping(source: source))
             case .details(let label, let children, let open, let identity):
                 MarkdownHTMLDetails(label: label, children: children, initiallyOpen: open, identity: identity,
-                                    resource: resource, assetRefresh: assetRefresh,
+                                    resource: resource,
                                     linkTarget: linkTarget)
             case .link(let url, let children, _):
                 if let inline = MarkdownHTML.nativeInline([layoutNodes[index]]) {
@@ -226,7 +224,7 @@ struct MarkdownHTMLContent: View {
                         .pointerStyle(.horizontalText)
                 } else {
                     MarkdownHTMLContent(nodes: children, resource: resource,
-                                        assetRefresh: assetRefresh, linkTarget: url)
+                                        linkTarget: url)
                         .foregroundStyle(MarkdownReaderColors.link(dark: colorScheme == .dark))
                 }
             case .format(let children, let style):
@@ -234,7 +232,7 @@ struct MarkdownHTMLContent: View {
                     nativeInline(inline).pointerStyle(.horizontalText)
                 } else {
                     let content = MarkdownHTMLContent(nodes: children, resource: resource,
-                                                      assetRefresh: assetRefresh, linkTarget: linkTarget)
+                                                      linkTarget: linkTarget)
                     switch style {
                     case .bold: content.fontWeight(.bold)
                     case .italic: content.italic()
@@ -253,7 +251,7 @@ struct MarkdownHTMLContent: View {
         if let inline = MarkdownHTML.nativeInline(nodes) {
             nativeInline(inline)
         } else {
-            MarkdownHTMLContent(nodes: nodes, resource: resource, assetRefresh: assetRefresh,
+            MarkdownHTMLContent(nodes: nodes, resource: resource,
                                 linkTarget: linkTarget)
         }
     }
@@ -262,7 +260,7 @@ struct MarkdownHTMLContent: View {
     private func nativeInline(_ inline: [MarkdownInline]) -> some View {
         let effective = linkTarget.map { [MarkdownInline.link($0.relativeString, inline)] } ?? inline
         if MarkdownMixedParagraph.containsEmbedded(effective) {
-            MarkdownMixedParagraph(inline: effective, resource: resource, assetRefresh: assetRefresh)
+            MarkdownMixedParagraph(inline: effective, resource: resource)
         } else {
             MarkdownNativeText.make(effective, fontScale: fontScale, fragments: footnoteFragments)
         }
@@ -386,7 +384,6 @@ private struct MarkdownHTMLDetails: View {
     let initiallyOpen: Bool
     let identity: MarkdownHTML.DetailIdentity
     let resource: PreviewResource
-    let assetRefresh: UInt
     var linkTarget: URL? = nil
     @Environment(MarkdownDetailsState.self) private var disclosure
     @Environment(\.markdownCanToggleDetails) private var canToggle
@@ -429,13 +426,13 @@ private struct MarkdownHTMLDetails: View {
             } else {
                 HStack(alignment: .top, spacing: 6) {
                     toggle { indicator }
-                    MarkdownHTMLContent(nodes: label, resource: resource, assetRefresh: assetRefresh,
+                    MarkdownHTMLContent(nodes: label, resource: resource,
                                         linkTarget: linkTarget)
                 }
             }
             if expanded {
                 MarkdownHTMLContent(nodes: children, resource: resource,
-                                    assetRefresh: assetRefresh, linkTarget: linkTarget)
+                                    linkTarget: linkTarget)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
