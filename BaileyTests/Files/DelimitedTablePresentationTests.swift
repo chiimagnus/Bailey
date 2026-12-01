@@ -452,7 +452,8 @@ final class DelimitedTablePresentationTests: XCTestCase {
         try edit(multiline, row: 0, column: 2)
         _ = try await wait { value($0, 0, 2) == multiline }
         XCTAssertGreaterThan(grid.table.rect(ofRow: 0).height, baseHeight)
-        XCTAssertGreaterThan(grid.table.documentColumns[2].width, baseWidth)
+        XCTAssertEqual(grid.table.documentColumns[2].width, baseWidth, accuracy: 1,
+                       "Editing grows the row, not its automatic column")
         XCTAssertEqual(grid.table.documentColumns[0].width, pinnedWidth)
         file.documentUndoManager.undo()
         _ = try await wait { value($0, 0, 2) == "one" }
@@ -460,6 +461,7 @@ final class DelimitedTablePresentationTests: XCTestCase {
         XCTAssertEqual(grid.table.documentColumns[2].width, baseWidth, accuracy: 1)
         file.documentUndoManager.redo()
         _ = try await wait { value($0, 0, 2) == multiline }
+        XCTAssertEqual(grid.table.documentColumns[2].width, baseWidth, accuracy: 1)
 
         let settings = AppSettings.shared
         let startingSize = settings.tableFontSize
