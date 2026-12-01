@@ -276,8 +276,9 @@ final class SyntaxNativeBaselineTests: XCTestCase {
                 let matchingEnd = clock.now
                 let resolveStart = clock.now
                 let context = SwiftTreeSitter.Predicate.Context(string: source)
-                let results = hasInjection ? matches.resolve(with: context).injections()
-                    : matches.resolve(with: context).highlights()
+                let resolved = matches.resolve(with: context)
+                let injectionResults = hasInjection ? resolved.injections() : []
+                let highlightResults = hasInjection ? [] : resolved.highlights()
                 let resolveEnd = clock.now
                 let rootQuery = await HighlightQueryCache.shared.query(for: language)
                 var request = SyntaxViewportQuery.Requests(
@@ -296,14 +297,18 @@ final class SyntaxNativeBaselineTests: XCTestCase {
                     return XCTFail("Expected one complete actual background viewport result")
                 }
                 if hasInjection {
-                    XCTAssertTrue(results.contains { $0.name == "swift" && NSLocationInRange(tokenUTF16.location, $0.range) })
+                    XCTAssertTrue(injectionResults.contains {
+                        $0.language == "swift" && $0.ranges.contains {
+                            NSLocationInRange(tokenUTF16.location, $0.bytes.range)
+                        }
+                    })
                     let color = live.runs.last { NSLocationInRange(tokenUTF16.location, $0.range) }.flatMap {
                         SyntaxHighlightCoordinator.themeColor(for: $0.name, theme: SyntaxHighlighting.theme)
                     }
                     XCTAssertEqual(color, SyntaxHighlightCoordinator.themeColor(
                         for: "keyword.function", theme: SyntaxHighlighting.theme))
                 } else {
-                    let oracle = results.filter { !SyntaxHighlightCoordinator.ignoredCaptures.contains($0.name) }
+                    let oracle = highlightResults.filter { !SyntaxHighlightCoordinator.ignoredCaptures.contains($0.name) }
                         .map { SyntaxColorSpan(range: $0.range, name: $0.name) }
                     XCTAssertEqual(live.runs, oracle)
                     XCTAssertTrue(live.runs.contains { $0.name == "constant" && $0.range == tokenUTF16 })
@@ -368,7 +373,11 @@ final class SyntaxNativeBaselineTests: XCTestCase {
         let submitted = clock.now
         XCTAssertEqual(match, colored, "The actual palette must be installed at the keyword, not merely another token")
         XCTAssertEqual(try Data(contentsOf: url), bytes)
-        let layoutFragment = try XCTUnwrap(editor.nativeLayoutManager.textLayoutFragment(for: range.location))
+        // Foreground edits can invalidate fragments after the viewport sample.
+        // Realize this range before timing the independent offscreen draw.
+        let layout = editor.nativeLayoutManager
+        layout.ensureLayout(for: range)
+        let layoutFragment = try XCTUnwrap(layout.textLayoutFragment(for: range.location))
         let rasterMS = try drawOffscreen(layoutFragment)
         print("SYNTAX_DRAW \(label) \(name) viewportLayoutMS=\(ms(layoutStart, layoutEnd)) firstNativeFragmentRasterMS=\(rasterMS)")
         print("SYNTAX_NATIVE \(label) name=\(name) bytes=\(bytes.count) wrap=\(wraps) font=\(size) readPrepare=\(ms(request, loaded)) mount=\(ms(loaded, viewport)) hostInkSample=\(ms(viewport, firstPaint)) hostInkPixels=\(first.inkPixels) samples=\(attempts) attributeLower=\(ms(viewport, lastMiss)) attributeUpper=\(ms(viewport, submitted))")

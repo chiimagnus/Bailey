@@ -17,8 +17,7 @@
   (inheritance_modifier)
 ] @keyword
 
-(function_declaration (simple_identifier) @method)
-(function_declaration ["init" @constructor])
+(function_declaration [(simple_identifier) @method "init" @constructor])
 (throws) @keyword
 "async" @keyword
 "await" @keyword
@@ -60,10 +59,10 @@
 (enum_entry ["case" @keyword])
 
 ; Function calls
-(call_expression (simple_identifier) @function.call) ; foo()
-(call_expression ; foo.bar.baz(): highlight the baz()
-  (navigation_expression
-    (navigation_suffix (simple_identifier) @function.call)))
+(call_expression [
+  (simple_identifier) @function.call ; foo()
+  (navigation_expression (navigation_suffix (simple_identifier) @function.call)) ; foo.bar.baz()
+])
 ((navigation_expression
    (simple_identifier) @type) ; SomeType.method(): highlight SomeType as a type
    (#match? @type "^[A-Z]"))

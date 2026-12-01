@@ -859,6 +859,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         let samples: [(TextFileEncoding, String)] = [
             (.utf8, "中文🧪"), (.utf8BOM, "中文🧪"),
             (.utf16LEBOM, "中文🧪"), (.utf16BEBOM, "中文🧪"),
+            (.utf16LE, "中文🧪"), (.utf16BE, "中文🧪"),
             (.gbk, "模型装配件"), (.gb18030, "字符𠮷😀"),
             (.shiftJIS, "日本語かな"), (.windows1252, "Café résumé"), (.latin1, "café"),
         ]

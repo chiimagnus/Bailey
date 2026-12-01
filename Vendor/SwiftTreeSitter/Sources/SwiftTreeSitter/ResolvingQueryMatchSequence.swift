@@ -12,7 +12,7 @@ public struct ResolvingQueryMatchSequence<MatchSequence: Sequence> where MatchSe
 	}
 
 	/// Interpret the sequence using the "injections.scm" definition
-	public func injections() -> [NamedRange] {
+	public func injections() -> [QueryInjection] {
 		return compactMap({ $0.injection(with: context.textProvider) })
 	}
 }

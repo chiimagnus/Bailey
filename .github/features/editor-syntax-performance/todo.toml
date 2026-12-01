@@ -1,5 +1,5 @@
 version = 1
-current_task_id = "P2-T3"
+current_task_id = ""
 
 [[tasks]]
 id = "P1-T1"
@@ -52,26 +52,26 @@ note = "Release Host 26/26，标准 Debug/Release 验签；真实视口、后台
 [[tasks]]
 id = "P2-T3"
 title = "更新变更颜色区间并让首帧同步绘制"
-status = "in_progress"
+status = "blocked"
 plan = "plan-p2.md#p2-t3"
 commit = ""
-note = ""
+note = "真实 58 KiB Swift 无探针配对 0/5；无可用的提前原生提交不破坏当前行的路径。Chii 同意保留 No-Go 暂缓，先做 P3；门槛未改。"
 
 [[tasks]]
 id = "P3-T1"
 title = "让 Markdown、HTML 等嵌入语法按视口增量更新"
-status = "pending"
+status = "blocked"
 plan = "plan-p3.md#p3-t1"
 commit = ""
-note = ""
+note = "暖近界实际 12/14，仍低于 95%，保留 No-Go 暂缓；两尺寸冷窗口 132/132 合格，P95 上界 77.231／85.616 ms，仅此冷分支通过。用户确认继续独立 P3-T2。"
 
 [[tasks]]
 id = "P3-T2"
 title = "收口 Git Diff 与 Markdown 代码块共享着色链"
-status = "pending"
+status = "completed"
 plan = "plan-p3.md#p3-t2"
-commit = ""
-note = ""
+commit = "591a5531"
+note = "阅读围栏 9ab59f3c、Git Diff 591a5531，独立复核。签名 Release 宿主 475 通过、3 项 Windows SSH 未配置跳过；隔离 UIXCTest 8/8、正式 Debug 构建及验签。4 个交错块未复现达到门槛的稳定退化，保留全部收据及边界；P2-T3 与 P3-T1 暖近界未销项。"
 
 [[tasks]]
 id = "P3-T3"

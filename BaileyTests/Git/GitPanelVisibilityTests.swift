@@ -1,6 +1,7 @@
 import AppKit
 import Darwin
 import SwiftUI
+import TreeSitterClient
 import XCTest
 @testable import Bailey
 
@@ -16,12 +17,15 @@ final class GitPanelVisibilityTests: XCTestCase {
     }
 
     func testTwentyProjectsWithTwoHundredMountedSourceEditorsAndRepeatedResourceRelease() async throws {
-        guard ProcessInfo.processInfo.environment["BAILEY_WORKSPACE_LONG_SESSION"] == "1" else {
-            throw XCTSkip("Set BAILEY_WORKSPACE_LONG_SESSION=1 for the large workspace stress test")
+        guard let duration = ProcessInfo.processInfo.environment["BAILEY_WORKSPACE_LONG_SESSION"] else {
+            throw XCTSkip("Set BAILEY_WORKSPACE_LONG_SESSION to 1–60 active minutes for the large workspace stress test")
         }
+        let minutes = try XCTUnwrap(Int(duration), "Workspace long-session duration must be in minutes")
+        XCTAssertTrue((1...60).contains(minutes))
+        guard (1...60).contains(minutes) else { return }
         try await exerciseLoadedProjects(projectCount: 20, tabCount: 10, historyCount: 5_000,
                                          earlierCommits: 500, realSources: realSourceFiles(),
-                                         longSession: true)
+                                         longSessionMinutes: minutes)
     }
 
     private func realSourceFiles() throws -> [(String, Data)] {
@@ -45,10 +49,21 @@ final class GitPanelVisibilityTests: XCTestCase {
         }
     }
 
+    private struct VisibleSourceSyntax {
+        weak var coordinator: SyntaxHighlightCoordinator?
+        let read: @Sendable () async -> TreeSitterClient.Snapshot?
+
+        func isRetired() async -> Bool {
+            guard coordinator == nil else { return false }
+            return await read() == nil
+        }
+    }
+
     private func exerciseLoadedProjects(
         projectCount: Int, tabCount: Int, historyCount: Int,
-        earlierCommits: Int = 0, realSources: [(String, Data)] = [], longSession: Bool = false
+        earlierCommits: Int = 0, realSources: [(String, Data)] = [], longSessionMinutes: Int? = nil
     ) async throws {
+        let longSession = longSessionMinutes != nil
         let hasStagedResources = !realSources.isEmpty
         let base = FileManager.default.temporaryDirectory
             .appendingPathComponent("Bailey-LoadedProjects-" + UUID().uuidString)
@@ -118,15 +133,14 @@ final class GitPanelVisibilityTests: XCTestCase {
                 try data.write(to: path)
                 paths.append(path)
             }
-            for index in 0..<historyCount {
-                try Data("original resource \(index)\n".utf8).write(
-                    to: resourcePath(index))
-            }
+            // Exercise real Git paths and status rather than allocating a
+            // separate loose blob for each otherwise equivalent tiny file.
+            let original = Data("original resource\n".utf8)
+            let modified = Data("modified workspace resource\n".utf8)
+            for index in 0..<historyCount { try original.write(to: resourcePath(index)) }
             try git(["add", "-A"], in: root)
             try git(["commit", "-qm", "Large real source history"], in: root)
-            for index in 0..<historyCount {
-                try Data("modified resource \(index)\n".utf8).write(to: resourcePath(index))
-            }
+            for index in 0..<historyCount { try modified.write(to: resourcePath(index)) }
             if hasStagedResources { try git(["add", "--", "StagedResources"], in: root) }
             return (root, paths)
         }
@@ -192,7 +206,8 @@ final class GitPanelVisibilityTests: XCTestCase {
             [view] + view.subviews.flatMap(views)
         }
 
-        func memory(_ stage: String) {
+        let sessionStarted = ProcessInfo.processInfo.systemUptime
+        func memory(_ stage: String, activeSeconds: TimeInterval? = nil) {
             guard longSession else { return }
             var info = task_vm_info_data_t()
             var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
@@ -202,11 +217,88 @@ final class GitPanelVisibilityTests: XCTestCase {
                 }
             }
             XCTAssertEqual(result, KERN_SUCCESS)
-            print("WORKSPACE_MEMORY stage=\(stage) rss_mib=\(Double(info.resident_size)/1_048_576) footprint_mib=\(Double(info.phys_footprint)/1_048_576)")
+            var heap = malloc_statistics_t()
+            malloc_zone_statistics(malloc_default_zone(), &heap)
+            var usage = rusage_info_v4()
+            let usageResult = withUnsafeMutablePointer(to: &usage) {
+                $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                    proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0)
+                }
+            }
+            XCTAssertEqual(usageResult, 0)
+            var timebase = mach_timebase_info_data_t()
+            XCTAssertEqual(mach_timebase_info(&timebase), KERN_SUCCESS)
+            XCTAssertNotEqual(timebase.denom, 0)
+            print("WORKSPACE_MEMORY stage=\(stage) pid=\(getpid()) seconds=\(ProcessInfo.processInfo.systemUptime-sessionStarted)"
+                + " active_seconds=\(activeSeconds.map { String($0) } ?? "-")"
+                + " rss_bytes=\(info.resident_size) rss_peak_bytes=\(info.resident_size_peak)"
+                + " footprint_bytes=\(info.phys_footprint) footprint_peak_bytes=\(info.ledger_phys_footprint_peak)"
+                + " heap_live_bytes=\(heap.size_in_use) heap_allocated_bytes=\(heap.size_allocated)"
+                + " cpu_user_ticks=\(usage.ri_user_time) cpu_system_ticks=\(usage.ri_system_time)"
+                + " cpu_timebase=\(timebase.numer)/\(timebase.denom)"
+                + " idle_wakeups=\(usage.ri_pkg_idle_wkups) interrupt_wakeups=\(usage.ri_interrupt_wkups)")
         }
+        func requireVisibleSyntax(_ file: FileTab, in scroll: NSScrollView,
+                                  editedPrefix: String? = nil) async throws -> VisibleSourceSyntax {
+            let editor = try XCTUnwrap(scroll.documentView as? NativeCodeTextView)
+            let storage = file.nativeTextStorage
+            let text = storage.string as NSString
+            // These real Swift fixtures start with imports; the generated
+            // shorter fixtures start with a function. Use the grammar's
+            // explicit @include / @keyword.function rather than "any color".
+            let offsets: IndexSet
+            let capture: String
+            if let editedPrefix {
+                XCTAssertTrue(storage.string.utf8.starts(with: editedPrefix.utf8))
+                offsets = IndexSet(integersIn: 0..<(editedPrefix.utf16.count - 1)) // exclude LF
+                capture = "comment"
+            } else {
+                let token = text.hasPrefix("func ") ? "func" : "import"
+                let keyword = text.range(of: "(?m)^" + token + " ", options: .regularExpression)
+                let tokenOffset = try XCTUnwrap(keyword.location == NSNotFound ? nil : keyword.location, file.path)
+                offsets = IndexSet(integersIn: tokenOffset..<(tokenOffset + token.utf16.count))
+                capture = token == "func" ? "keyword.function" : "include"
+            }
+            let expected = try XCTUnwrap(SyntaxHighlighting.theme[capture])
+            try await waitFor("Current Swift viewport did not finish: \(URL(fileURLWithPath: file.path).lastPathComponent)") {
+                guard scroll.window === window, !editor.isHiddenOrHasHiddenAncestor,
+                      let coordinator = editor.syntaxCoordinator, coordinator.tsClient.currentRevision != nil
+                else { return false }
+                let visible = editor.syntaxVisibleRanges()
+                return offsets.isSubset(of: visible) && visible.isSubset(of: coordinator.valid)
+                    && offsets.allSatisfy {
+                        (storage.attribute(.foregroundColor, at: $0, effectiveRange: nil) as? NSColor) == expected
+                    }
+            }
+            let coordinator = try XCTUnwrap(editor.syntaxCoordinator)
+            let revision = try XCTUnwrap(coordinator.tsClient.currentRevision)
+            let read = try XCTUnwrap(coordinator.tsClient.snapshotRead(for: revision))
+            let accepted = await read()
+            let snapshot = try XCTUnwrap(accepted)
+            XCTAssertEqual(snapshot.revision, coordinator.tsClient.currentRevision)
+            XCTAssertTrue(snapshot.text.utf8.elementsEqual(storage.string.utf8), "Color must come from this exact source")
+            let root = try XCTUnwrap(snapshot.tree.rootNode)
+            XCTAssertEqual(root.byteRange.upperBound, UInt32(storage.length * 2))
+            return VisibleSourceSyntax(coordinator: coordinator, read: read)
+        }
+
+        func requireSyntaxRetirement(_ observation: VisibleSourceSyntax) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while !(await observation.isRetired()) {
+                guard .now < deadline else {
+                    throw NSError(domain: "LoadedProjects", code: 2,
+                        userInfo: [NSLocalizedDescriptionKey: "An eligible hidden Swift source still owns its coordinator or a readable old native parse"])
+                }
+                layout()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+        }
+
         let cycles = longSession ? 100 : 30
-        let sessionStarted = ProcessInfo.processInfo.systemUptime
         memory("initial")
+        var lastSyntax: VisibleSourceSyntax?
+        var qualifiedMounts = 0
+        var retiredSyntaxOwners = 0
         var fixtures: [(project: Project, files: [(FileTab, NSScrollView)], root: URL)] = []
         func verifyVisibleParsers() {
             let editors = fixtures.flatMap { $0.files.compactMap { $0.1.documentView as? NativeCodeTextView } }
@@ -223,8 +315,17 @@ final class GitPanelVisibilityTests: XCTestCase {
             manager.projects.append(project)
             manager.selectProject(id: project.id)
             manager.syncGitStatus(model)
-            try await waitFor { model.hasResolvedStatus && !model.isRefreshing && model.canUseCurrentHistory && !model.recentCommits.isEmpty }
+            let expectedRoot = LocalPathScope.physicalPath(root.path)
+            try await waitFor {
+                model.hasResolvedStatus && !model.isRefreshing && model.canUseCurrentHistory
+                    && !model.recentCommits.isEmpty && LocalPathScope.physicalPath(model.repoRoot) == expectedRoot
+            }
             if longSession {
+                let expectedStaged = (historyCount + 2) / 3
+                XCTAssertTrue(model.mergeEntries.isEmpty)
+                XCTAssertEqual(model.stagedEntries.count, expectedStaged)
+                XCTAssertEqual(model.changedEntries.count, historyCount - expectedStaged)
+                print("WORKSPACE_CHANGES project=\(projectIndex) staged=\(model.stagedEntries.count) unstaged=\(model.changedEntries.count)")
                 while model.hasMoreRecentCommits {
                     let previous = model.recentCommits.count
                     XCTAssertTrue(model.loadMoreCommits())
@@ -248,6 +349,12 @@ final class GitPanelVisibilityTests: XCTestCase {
                 }
                 let scroll = try XCTUnwrap(file.editorView as? NSScrollView)
                 XCTAssertTrue((scroll.documentView as? NSTextView)?.textStorage === file.nativeTextStorage)
+                if let previous = lastSyntax {
+                    try await requireSyntaxRetirement(previous)
+                    retiredSyntaxOwners += 1
+                }
+                lastSyntax = try await requireVisibleSyntax(file, in: scroll)
+                qualifiedMounts += 1
                 files.append((file, scroll))
             }
             XCTAssertEqual(project.tabs.count, tabCount)
@@ -255,8 +362,86 @@ final class GitPanelVisibilityTests: XCTestCase {
             verifyVisibleParsers()
             memory("loaded-\(projectIndex + 1)")
         }
-        print("LOADED_PROJECTS_READY projects=\(projectCount) tabs=\(tabCount * projectCount) changes_per_repo=\(historyCount) earlier_commits=\(earlierCommits) actual_source=\(!realSources.isEmpty)")
+        XCTAssertEqual(qualifiedMounts, tabCount * projectCount)
+        XCTAssertEqual(retiredSyntaxOwners, qualifiedMounts - 1)
+        print("LOADED_PROJECTS_READY projects=\(projectCount) tabs=\(tabCount * projectCount) changes_per_repo=\(historyCount) earlier_commits=\(earlierCommits) actual_source=\(!realSources.isEmpty) syntax_qualified=\(qualifiedMounts) hidden_worker_retirements=\(retiredSyntaxOwners)")
+        var lastTimedSyntax: VisibleSourceSyntax?
+        func exerciseActiveTurn(_ turn: Int) async throws {
+            let started = ProcessInfo.processInfo.systemUptime
+            let projectIndex = turn % projectCount
+            let fixture = fixtures[projectIndex]
+            let (file, scroll) = try XCTUnwrap(fixture.files.last)
+            var stage = "mount"
+            do {
+                manager.selectProject(id: fixture.project.id)
+                manager.syncGitStatus(model)
+                try await waitFor("Selected native editor did not remount") {
+                    file.editorView === scroll && scroll.window === window
+                }
+                stage = "retire"
+                if let previous = lastTimedSyntax {
+                    try await requireSyntaxRetirement(previous)
+                    lastTimedSyntax = nil
+                }
+                stage = "initial-color"
+                _ = try await requireVisibleSyntax(file, in: scroll)
+                let editor = try XCTUnwrap(scroll.documentView as? NativeCodeTextView)
+                let original = file.nativeTextStorage.string
+                let length = file.nativeTextStorage.length
+                // A non-empty native glyph, not a blank line terminator.
+                let match = (original as NSString).range(of: #"\S"#, options: .regularExpression,
+                    range: NSRange(location: length / 2, length: length - length / 2))
+                let initial = editor.syntaxVisibleRanges()
+                stage = "distant-color"
+                let target = try XCTUnwrap(match.location == NSNotFound ? nil : match,
+                                            "The real Swift fixture needs a distant visible glyph")
+                editor.scrollRangeToVisible(target)
+                try await waitFor("Distant native viewport did not complete: \(target)") {
+                    let ranges = editor.syntaxVisibleRanges()
+                    return ranges.contains(target.location) && ranges.intersection(initial).isEmpty
+                        && editor.syntaxCoordinator?.valid.isSuperset(of: ranges) == true
+                }
+                stage = "return-to-start"
+                editor.scrollRangeToVisible(NSRange(location: 0, length: 1))
+                _ = try await requireVisibleSyntax(file, in: scroll)
+
+                let before = try XCTUnwrap(editor.syntaxCoordinator?.tsClient.currentRevision)
+                let selection = editor.selectedRange()
+                let prefix = "// 会话 \(turn) 👩🏽‍💻\n"
+                let undo = file.documentUndoManager
+                let groupsByEvent = undo.groupsByEvent
+                undo.groupsByEvent = false
+                defer { undo.groupsByEvent = groupsByEvent }
+                stage = "edit-color"
+                editor.breakUndoCoalescing()
+                undo.beginUndoGrouping()
+                editor.insertText(prefix, replacementRange: NSRange(location: 0, length: 0))
+                editor.breakUndoCoalescing()
+                undo.endUndoGrouping()
+                _ = try await requireVisibleSyntax(file, in: scroll, editedPrefix: prefix)
+                XCTAssertNotEqual(editor.syntaxCoordinator?.tsClient.currentRevision, before)
+                stage = "undo-color"
+                undo.undo()
+                editor.setSelectedRange(selection)
+                lastTimedSyntax = try await requireVisibleSyntax(file, in: scroll)
+                XCTAssertTrue(file.nativeTextStorage.string.utf8.elementsEqual(original.utf8))
+                XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: file.path)), Data(original.utf8))
+                XCTAssertFalse(file.isDirty)
+                print("WORKSPACE_ACTIVE turn=\(turn+1) project=\(projectIndex)"
+                    + " activity_ms=\((ProcessInfo.processInfo.systemUptime-started)*1000)")
+            } catch {
+                // Preserve the operative failure before SwiftUI can report an
+                // independent recognizer teardown exception (see c51599d6).
+                XCTFail("Active turn \(turn+1), project \(projectIndex), \(stage): \(error.localizedDescription)")
+                throw error
+            }
+        }
+        if !longSession {
+            // Qualify the very same AppKit path without requiring an hour.
+            try await exerciseActiveTurn(0)
+        }
         // Measure switching separately from disclosure and accessibility enumeration.
+        // The exact syntax qualification above is not part of switching latency.
         for pass in 0..<2 {
             for cycle in 0..<cycles {
                 let fixture = fixtures[cycle % projectCount]
@@ -343,11 +528,13 @@ final class GitPanelVisibilityTests: XCTestCase {
             XCTAssertTrue(graphView() === graph)
             XCTAssertTrue(model.expandedCommitIDs.contains(commit.id))
             XCTAssertEqual(model.historicalFiles(for: commit)?.count, historyCount + tabCount)
+            let collapsing = ProcessInfo.processInfo.systemUptime
             model.expandedCommitIDs.remove(commit.id)
             XCTAssertTrue(model.historicalFilesByOID.isEmpty)
             try await waitFor("Commit did not collapse, cycle \(cycle)") { graphHeightMatches(extraRows: 0) }
             XCTAssertTrue(graphView() === graph)
             XCTAssertEqual(scroll.documentView?.frame.height ?? 0, beforeHeight, accuracy: 2)
+            print("LOADED_GRAPH_COLLAPSE cycle=\(cycle) shown_ms=\((ProcessInfo.processInfo.systemUptime-collapsing)*1000)")
             if let last = fixture.project.tabs.last { fixture.project.selectTab(last.id, extending: .preserve) }
             layout()
             if cycle.isMultiple(of: 20) {
@@ -355,6 +542,42 @@ final class GitPanelVisibilityTests: XCTestCase {
                 memory("disclosure-\(cycle)")
             }
         }
+        if let previous = lastSyntax {
+            try await requireSyntaxRetirement(previous)
+            retiredSyntaxOwners += 1
+            lastSyntax = nil
+        }
+        XCTAssertEqual(retiredSyntaxOwners, qualifiedMounts)
+
+        if let minutes = longSessionMinutes {
+            let activeStarted = ProcessInfo.processInfo.systemUptime
+            let checkpoints = Set([1, 5, 15, 30, 60, minutes].filter { $0 <= minutes }).sorted()
+            var next = 0
+            var turns = 0
+            var nextActivity = activeStarted
+            memory("active-start", activeSeconds: 0)
+            while next < checkpoints.count {
+                let now = ProcessInfo.processInfo.systemUptime
+                if now >= activeStarted + Double(checkpoints[next] * 60) {
+                    memory("active-\(checkpoints[next])m", activeSeconds: now-activeStarted)
+                    next += 1
+                    continue
+                }
+                if now < nextActivity {
+                    let nextSample = activeStarted + Double(checkpoints[next] * 60)
+                    try await Task.sleep(for: .seconds(min(nextSample, nextActivity)-now))
+                    continue
+                }
+                // All projects and tabs remain loaded. These repeated turns
+                // are not included in the fixed 500-operation timings.
+                try await exerciseActiveTurn(turns)
+                turns += 1
+                nextActivity = now + 15
+            }
+            XCTAssertGreaterThanOrEqual(turns, min(projectCount, minutes * 4))
+            print("WORKSPACE_ACTIVE_DONE seconds=\(ProcessInfo.processInfo.systemUptime-activeStarted) turns=\(turns)")
+        }
+
         for fixture in fixtures {
             for (file, scroll) in fixture.files {
                 XCTAssertTrue((scroll.documentView as? NSTextView)?.textStorage === file.nativeTextStorage)
@@ -384,10 +607,19 @@ final class GitPanelVisibilityTests: XCTestCase {
         XCTAssertTrue(model.recentCommits.isEmpty)
         layout()
         try await waitFor("Closed source editor owners remain retained") { owners.allSatisfy { $0.file == nil } }
-        print("WORKSPACE_RELEASED editors=\(owners.count)")
+        if let previous = lastTimedSyntax {
+            try await requireSyntaxRetirement(previous)
+            lastTimedSyntax = nil
+        }
+        print("WORKSPACE_RELEASED editors=\(owners.count) initially_qualified_syntax_workers=\(retiredSyntaxOwners)")
         memory("after-close")
         if longSession {
-            print("WORKSPACE_LONG_SESSION_DONE seconds=\(ProcessInfo.processInfo.systemUptime-sessionStarted) cycles=\(cycles * 5)")
+            let settledAt = ContinuousClock.now
+            try await Task.sleep(until: settledAt.advanced(by: .seconds(5)), clock: .continuous)
+            memory("settled-5s")
+            try await Task.sleep(until: settledAt.advanced(by: .seconds(30)), clock: .continuous)
+            memory("settled-30s")
+            print("WORKSPACE_LONG_SESSION_DONE seconds=\(ProcessInfo.processInfo.systemUptime-sessionStarted) timed_original_ops=\(cycles * 5)")
         }
     }
 

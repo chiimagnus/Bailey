@@ -56,8 +56,9 @@ SVG 共用 [本地 SwiftDraw](../Vendor/SwiftDraw/README.md)；版本、许可�
 查询完成、前台属性及实际着色分别验证，不能仅以树正确代替屏幕。
 
 [Vendor/SwiftTreeSitter](../Vendor/SwiftTreeSitter/README.md) 用锁定的 0.25.0 Swift 模块
-暴露查询游标的原生取消及超限状态；项目、语法资源和根解析共用一份模块和原 C Tree-sitter。
-不复制 C、grammar 或整个上游 Layer。根解析、Diff 和嵌入仍使用同一按精确 UTF-16 码元读取的
+暴露查询游标的原生取消、超限及 included-ranges 拒绝状态，并保留 bundled query 的注入范围和属性；
+项目、语法资源和根解析共用一份模块以及[单一 C Tree-sitter 包](../Vendor/tree-sitter/README.md)。
+Swift 桥不另带 C、grammar 或整个上游 Layer。根解析、Diff 和嵌入仍使用同一按精确 UTF-16 码元读取的
 `utf16SnapshotReader`；锁定 wrapper 仍为 C 回调复制每块，没有第二套 parser。
 升级时复验读取偏移、代理对、增量、取消、匹配顺序、谓词及真实视口。
 `SyntaxBoundedQueryTests` 验证合法耗尽、超限与取消；`SyntaxViewportQueryTests` 检查原生恢复及可见覆盖。
@@ -72,12 +73,13 @@ SVG 共用 [本地 SwiftDraw](../Vendor/SwiftDraw/README.md)；版本、许可�
 保留原许可，不含 STTextView／插件运行时。独立 `Vendor/TreeSitterTSX` 负责 TSX；
 不能用普通 TypeScript grammar 代替，因为它不解析 JSX。
 `HighlightQueryCache` 按语言和查询种类统一读取、合并并编译内置资源。语法查询沿用
-JavaScript／JSX 与 TypeScript、C 与 C++ 的继承合并，以及 Markdown／HTML 嵌入语言。
+JavaScript／JSX 与 TypeScript、C 与 C++ 的继承合并，以及 Markdown、HTML、PHP 和 Rust 已声明的嵌入语言。
 
 Neon 的默认配色是原生资源目录
 [`NeonThemes.xcassets`](../Bailey/Resources/NeonThemes.xcassets)，不再通过插件资源 bundle 定位；
-`SyntaxHighlightCoordinator` 只对原生 TextKit 2 渲染属性着色，不写入正文与 Undo。
-资源迁移必须保持亮／暗外观颜色一致，并核对保存、快速编辑、重命名切换语法及 Diff 着色。
+编辑器、Diff 和阅读围栏使用同一查询与嵌入语言实现，各自在原生视图交付前景，
+不改变正文字符或 Undo。资源迁移须核对亮／暗外观、保存、快速编辑、
+重命名选语法与真实 Diff 着色。
 
 此前对 `STTextView-Plugin-TreeSitter` 的 2026-10-16 对照表明，它当时不能保留
 TypeScript／JSX 基础着色及增量视口查询，因此仍使用 Neon 解析核心。
@@ -114,6 +116,7 @@ bun scripts/generate-material-file-icons.ts /path/to/vscode-material-icon-theme
 | 组件 | 来源与许可证 |
 | --- | --- |
 | STTextView 原生行号索引 | [原许可证与署名](../Bailey/Resources/Licenses/LICENSE-sttextview-source.txt) |
+| Tree-sitter C 运行库 | [来源与固定版本](../Vendor/tree-sitter/README.md) · [MIT](../Bailey/Resources/Licenses/LICENSE-tree-sitter.txt) · [Unicode](../Bailey/Resources/Licenses/LICENSE-tree-sitter-unicode.txt) |
 | Tree-sitter 语法资源 | [来源与固定版本](../Vendor/BaileyGrammars/README.md) · [MIT](../Vendor/BaileyGrammars/LICENSE) |
 | Neon 根解析 | [来源与本地补丁](../Vendor/Neon/README.md) · [BSD](../Vendor/Neon/LICENSE) · [App 内许可证](../Bailey/Resources/Licenses/LICENSE-neon.txt) |
 | SwiftTreeSitter | [来源与游标适配](../Vendor/SwiftTreeSitter/README.md) · [BSD](../Vendor/SwiftTreeSitter/LICENSE) · [App 内许可证](../Bailey/Resources/Licenses/LICENSE-swifttreesitter.txt) |

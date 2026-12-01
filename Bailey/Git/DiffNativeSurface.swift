@@ -29,6 +29,10 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
     private var editPane: DiffCodePaneView?
     private weak var focusedFindPane: DiffCodePaneView?
     private var renderedEditRevision: UInt?
+    private var renderedPaletteRevision: Int?
+    private var renderedGhostSourceID: UUID?
+    let visibleSyntax = DiffVisibleSyntax()
+    private var syntaxViewportTask: Task<Void, Never>?
 
     func awaitAcceptedEdits() async -> Bool { await editPane?.textView.awaitAcceptedEdits() ?? true }
 
@@ -44,6 +48,8 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
 
     /// True tab/project closure, never a temporary SwiftUI dismantle.
     func retireNativeDocument() {
+        suspendVisibleSyntax()
+        visibleSyntax.onChange = nil
         onFocused = nil
         canFocus = { false }
         pendingFocus = false
@@ -74,6 +80,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
         self.diff = diff.isRetired ? nil : diff
         super.init(frame: .zero)
         wantsLayer = true
+        visibleSyntax.onChange = { [weak self] in self?.scheduleVisibleSyntax() }
     }
 
     @available(*, unavailable)
@@ -88,13 +95,106 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
         if window != nil, newWindow == nil {
             pendingViewportOffsets = [unifiedPane, leftPane, rightPane, editPane]
                 .compactMap { pane in pane.map { ($0, $0.scrollView.contentView.bounds.origin) } }
+            suspendVisibleSyntax()
         }
         super.viewWillMove(toWindow: newWindow)
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil, !pendingViewportOffsets.isEmpty { needsLayout = true }
+        if window != nil {
+            if !pendingViewportOffsets.isEmpty { needsLayout = true }
+            scheduleVisibleSyntax()
+        }
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        suspendVisibleSyntax()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        scheduleVisibleSyntax()
+    }
+
+    func suspendVisibleSyntax() {
+        syntaxViewportTask?.cancel()
+        syntaxViewportTask = nil
+        visibleSyntax.update([:])
+        for pane in [unifiedPane, leftPane, rightPane].compactMap({ $0 }) {
+            pane.setReviewSyntax([])
+        }
+        editPane?.setGhostSyntax([:])
+    }
+
+    func scheduleVisibleSyntax() {
+        guard syntaxViewportTask == nil, window != nil, !isHiddenOrHasHiddenAncestor else { return }
+        syntaxViewportTask = Task { [weak self] in
+            guard !Task.isCancelled, let self else { return }
+            self.syntaxViewportTask = nil
+            self.updateVisibleSyntax()
+        }
+    }
+
+    private func updateVisibleSyntax() {
+        guard let diff, window?.isVisible == true, !isHiddenOrHasHiddenAncestor else {
+            suspendVisibleSyntax()
+            return
+        }
+        let display = diff.display
+        let baseline = diff.editableBaseline
+        let left = diff.isEditing ? baseline?.document : display?.computation.splitLeft
+        let actual: [(DiffCodePaneView?, UUID?, DiffSideDocument?)] = [
+            (unifiedPane, display?.id, display?.computation.unified),
+            (leftPane, diff.isEditing ? baseline?.id : display?.id, left),
+            (rightPane, display?.id, display?.computation.splitRight),
+        ]
+        let review = actual.compactMap { pane, id, document -> (DiffCodePaneView, [DiffSyntaxSlice])? in
+            guard let pane else { return nil }
+            guard !pane.isHidden, let id, pane.renderedDisplayID == id, let document else { return (pane, []) }
+            return (pane, DiffSyntaxSlice.review(document, visible: pane.textView.syntaxVisibleRanges()))
+        }
+        let input = Dictionary(uniqueKeysWithValues: [DiffSyntaxSide.old, .new, .editOld].compactMap { side in
+            diff.syntaxInput(side).map { (side, $0) }
+        })
+        // The ghost ranges index the accepted old bytes, not the newest layout revision.
+        let hasRenderedGhostSource = input[.editOld].map { $0.id == renderedGhostSourceID } == true
+        let ghostLines = editPane?.isHidden == false && hasRenderedGhostSource
+            ? editPane?.visibleGhostSyntax() ?? [] : []
+        var needs: [UUID: DiffVisibleSyntax.Need] = [:]
+        func include(_ range: NSRange, side: DiffSyntaxSide) {
+            guard let source = input[side], let offsets = Range(range) else { return }
+            needs[source.id, default: .init(input: source, ranges: [])].ranges.insert(integersIn: offsets)
+        }
+        for (_, slices) in review {
+            for slice in slices { include(slice.source, side: slice.side) }
+        }
+        for ghost in ghostLines { include(ghost.source, side: .editOld) }
+        visibleSyntax.update(needs)
+
+        let theme = SyntaxHighlighting.theme
+        let colored = needs.compactMapValues { need in
+            visibleSyntax.published(for: need.input).map { published in
+                SyntaxForegroundRun.resolve(published.captures, in: published.ranges) {
+                    SyntaxHighlightCoordinator.themeColor(for: $0, theme: theme)
+                }
+            }
+        }
+        func runs(for side: DiffSyntaxSide) -> [SyntaxForegroundRun] {
+            input[side].flatMap { colored[$0.id] } ?? []
+        }
+        for (pane, slices) in review {
+            pane.setReviewSyntax(slices.flatMap { $0.project(runs(for: $0.side)) })
+        }
+        let old = runs(for: .editOld)
+        var ghosts: [Int: [SyntaxForegroundRun]] = [:]
+        for ghost in ghostLines {
+            let line = DiffSyntaxSlice(side: .editOld, source: ghost.source,
+                                       target: NSRange(location: 0, length: ghost.source.length))
+            ghosts[ghost.line] = line.project(old)
+        }
+        editPane?.setGhostSyntax(ghosts)
     }
 
     private func restorePendingViewports() {
@@ -157,6 +257,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
             }
         }
         focusIfRequested()
+        scheduleVisibleSyntax()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -209,16 +310,15 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
                                  longLineDisplayWidth: width)
             pane.textView.insertionPointColor = palette.insertionPoint
             pane.textView.isEditable = diff.isEditableNow
-            if renderedEditRevision != diff.editBufferRevision {
-                loadSourceText(diff.editedNewContent, revision: diff.editBufferRevision,
-                               path: diff.path, into: pane)
-            }
+            loadSourceText(diff.editedNewContent, revision: diff.editBufferRevision,
+                           path: diff.resolvedWorktreePath ?? diff.path, into: pane)
             pane.setEditingFolds(folds, baseDecorations: diff.editDecorations,
                                  revision: diff.editPresentationRevision)
+            renderedGhostSourceID = diff.syntaxInput(.editOld)?.id
             if let display = diff.display {
                 if diff.showsCanonicalComparison {
                     let review = unifiedPane ?? makeUnifiedPane()
-                    apply(display.unifiedText, document: display.computation.unified,
+                    apply(display.computation.unified,
                           id: display.id, to: review, font: font, style: style, palette: palette,
                           longLineDisplayWidth: longLineDisplayWidth)
                     _ = ensureDivider()
@@ -226,7 +326,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
             }
             if split, !diff.showsCanonicalComparison, let baseline = diff.editableBaseline {
                 let left = leftPane ?? makeSplitPane(side: .oldOnly)
-                apply(baseline.text, document: baseline.document,
+                apply(baseline.document,
                       id: baseline.id, to: left, font: font, style: style, palette: palette,
                       longLineDisplayWidth: width)
                 _ = ensureDivider()
@@ -256,10 +356,10 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
                     ? .expanded : longLineDisplayWidth
                 let left = leftPane ?? makeSplitPane(side: .oldOnly)
                 let right = rightPane ?? makeSplitPane(side: .newOnly)
-                apply(display.leftText, document: display.computation.splitLeft,
+                apply(display.computation.splitLeft,
                       id: display.id, to: left, font: font, style: style, palette: palette,
                       longLineDisplayWidth: splitWidth)
-                apply(display.rightText, document: display.computation.splitRight,
+                apply(display.computation.splitRight,
                       id: display.id, to: right, font: font, style: style, palette: palette,
                       longLineDisplayWidth: splitWidth)
                 left.onScroll = { [weak right] offset in right?.setScrollOffset(offset) }
@@ -268,7 +368,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
                 left.setScrollOffset(right.scrollOffset)
             } else {
                 let pane = unifiedPane ?? makeUnifiedPane()
-                apply(display.unifiedText, document: display.computation.unified,
+                apply(display.computation.unified,
                       id: display.id, to: pane, font: font, style: style, palette: palette,
                       longLineDisplayWidth: longLineDisplayWidth)
                 restoreAnchor(to: pane, rows: display.computation.unified.rows)
@@ -300,19 +400,28 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
                 diff.textFind.attach(to: pane.textView)
             }
         }
+        let paletteRevision = Theme.changes.revision
+        if renderedPaletteRevision != paletteRevision {
+            renderedPaletteRevision = paletteRevision
+            for pane in [editPane, unifiedPane, leftPane, rightPane].compactMap({ $0 }) {
+                pane.invalidatePaletteDrawing()
+            }
+        }
         needsLayout = true
+        scheduleVisibleSyntax()
     }
 
     /// Both a historical source and a live worktree use the same native
     /// source editor and token provider; only the write permission differs.
     private func loadSourceText(_ text: String, revision: UInt, path: String,
                                 into pane: DiffCodePaneView) {
-        guard renderedEditRevision != revision else { return }
-        renderedEditRevision = revision
-        let onEdit = pane.textView.onCharacterEdit
-        pane.textView.onCharacterEdit = nil
-        pane.setEditBufferText(text)
-        pane.textView.onCharacterEdit = onEdit
+        if renderedEditRevision != revision {
+            renderedEditRevision = revision
+            let onEdit = pane.textView.onCharacterEdit
+            pane.textView.onCharacterEdit = nil
+            pane.setEditBufferText(text)
+            pane.textView.onCharacterEdit = onEdit
+        }
         pane.textView.updateSyntaxHighlighting(for: path)
     }
 
@@ -349,6 +458,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
             self.onFocused?()
         }
         pane.onExpandCollapsedRun = { [weak self] run in self?.diff?.expandRun(run) }
+        pane.onSyntaxViewportChange = { [weak self] in self?.scheduleVisibleSyntax() }
         addSubview(pane)
         return pane
     }
@@ -414,15 +524,13 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
     }
 
     private func apply(
-        _ text: NSAttributedString, document: DiffSideDocument, id: UUID,
+        _ document: DiffSideDocument, id: UUID,
         to pane: DiffCodePaneView, font: NSFont, style: NSParagraphStyle,
         palette: EditorPalette, longLineDisplayWidth: LongLineDisplayWidth
     ) {
         pane.applyTypography(font: font, paragraphStyle: style, textColor: palette.text,
                              longLineDisplayWidth: longLineDisplayWidth)
-        guard pane.renderedDisplayID != id else { return }
-        pane.renderedDisplayID = id
-        pane.setReviewDocument(text, decorations: .review(document))
+        pane.presentReview(document, id: id, font: font, style: style, color: palette.text)
     }
 
     private func restoreAnchor(to pane: DiffCodePaneView, rows: [DiffRow]) {
@@ -477,6 +585,7 @@ struct DiffNativeRoot: NSViewRepresentable {
         view.onFocused = nil
         view.canFocus = { false }
         view.requestFocus(false)
+        view.suspendVisibleSyntax()
         view.detachFind()
     }
 

@@ -694,12 +694,34 @@ final class GitChangesUITests: XCTestCase {
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 25), .completed,
                            "The same folded editable TextKit document owns all real Bailey bytes")
-            let folded = window.buttons.matching(
+            let folds = window.buttons.matching(
                 NSPredicate(format: "label CONTAINS %@", "unmodified lines")
-            ).firstMatch
-            XCTAssertTrue(folded.waitForExistence(timeout: 15))
+            )
+            let folded = folds.firstMatch
+            // Real source history can put an entire changed block on screen.
+            // Reveal its leading fold through the editor's native scroll command.
+            if !folded.exists {
+                editor.typeKey(XCUIKeyboardKey.home, modifierFlags: [])
+            }
+            guard folded.waitForExistence(timeout: 15) else {
+                return XCTFail("A real source Diff must expose a fold when its separator is on screen")
+            }
             let label = folded.label
-            editor.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5)).click()
+            let windowFrame = window.frame
+            let visible = editor.frame.intersection(windowFrame)
+            let foldFrames = folds.allElementsBoundByIndex.map(\.frame)
+            let candidates = [0.25, 0.50, 0.75].map {
+                CGPoint(x: visible.midX, y: visible.minY + visible.height * $0)
+            }
+            guard !visible.isEmpty, let click = candidates.first(where: { point in
+                !foldFrames.contains { $0.contains(point) }
+            }) else {
+                return XCTFail("A normal text click must target a visible point outside every fold button")
+            }
+            window.coordinate(withNormalizedOffset: CGVector(
+                dx: (click.x - windowFrame.minX) / windowFrame.width,
+                dy: (click.y - windowFrame.minY) / windowFrame.height
+            )).click()
             XCTAssertEqual(folded.label, label,
                            "Ordinary clicking in a real source Diff must not expand any fold")
         }

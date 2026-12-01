@@ -619,7 +619,20 @@ final class FocusReportingTextView: NativeCodeTextView {
     var onResignFirstResponder: (() -> Void)?
     weak var navigationCoordinator: SourceTextEditor.Coordinator? {
         didSet {
-            if (oldValue == nil) != (navigationCoordinator == nil) { updateTrackingAreas() }
+            // AppKit keeps an inVisibleRect area current as the clip moves.
+            // Bind one area to the navigation lifetime, not each layout pass.
+            if navigationCoordinator == nil {
+                guard let navigationTracking else { return }
+                self.navigationTracking = nil
+                removeTrackingArea(navigationTracking)
+            } else if navigationTracking == nil {
+                let area = NSTrackingArea(rect: .zero,
+                                          options: [.inVisibleRect, .activeInKeyWindow, .mouseMoved,
+                                                    .mouseEnteredAndExited, .cursorUpdate],
+                                          owner: self, userInfo: nil)
+                navigationTracking = area
+                addTrackingArea(area)
+            }
         }
     }
     var navigationHover: MarkdownSourceLink? {
@@ -632,18 +645,6 @@ final class FocusReportingTextView: NativeCodeTextView {
         }
     }
     private var navigationTracking: NSTrackingArea?
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let navigationTracking { removeTrackingArea(navigationTracking) }
-        navigationTracking = nil
-        guard navigationCoordinator != nil else { return }
-        let area = NSTrackingArea(rect: .zero,
-                                  options: [.inVisibleRect, .activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited, .cursorUpdate],
-                                  owner: self, userInfo: nil)
-        addTrackingArea(area)
-        navigationTracking = area
-    }
 
     private func commandOnly(_ event: NSEvent) -> Bool {
         event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command
@@ -751,15 +752,20 @@ private final class RestorableScrollView: NSScrollView {
     var restoreOnFirstLayout: (() -> Void)? {
         didSet {
             // A requested source position supersedes an origin saved before unmount.
-            if restoreOnFirstLayout != nil { reparentedOffset = nil }
+            if restoreOnFirstLayout != nil {
+                reparentedOffset = nil
+                allowsEarlyEmbeddedViewport = false
+            }
         }
     }
+    private var allowsEarlyEmbeddedViewport = true
     private var lastViewportSize: NSSize = .zero
     private var geometryUpdateScheduled = false
     private var reparentedOffset: NSPoint?
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         if window != nil, newWindow == nil {
             reparentedOffset = contentView.bounds.origin
+            allowsEarlyEmbeddedViewport = false
         }
         super.viewWillMove(toWindow: newWindow)
     }
@@ -784,6 +790,16 @@ private final class RestorableScrollView: NSScrollView {
             }
         }
         restoreInitialOffsetIfReady()
+        // An ordinary fresh mount already has positioned glyphs. Submit
+        // the first embedded query here, never from within scroll restoration.
+        // The document view's coalesced read still reconciles a later layout.
+        if allowsEarlyEmbeddedViewport, lastViewportSize != .zero, !geometryUpdateScheduled,
+           window != nil, let editor = documentView as? NativeCodeTextView,
+           !editor.isHiddenOrHasHiddenAncestor,
+           let owner = editor.syntaxCoordinator, owner.needsInitialEmbeddedViewport {
+            let ranges = editor.syntaxVisibleRanges()
+            if !ranges.isEmpty { owner.updateViewport(ranges) }
+        }
     }
 
     private func restoreInitialOffsetIfReady() {

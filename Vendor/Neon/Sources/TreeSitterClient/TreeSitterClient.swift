@@ -225,6 +225,14 @@ public final class TreeSitterClient {
         !isRetired && accepted == revision ? accepted : nil
     }
 
+    /// Authorize a background read of precisely this already-accepted
+    /// revision without a second MainActor turn; publication rechecks identity.
+    public func snapshotRead(for revision: UInt) -> (@Sendable () async -> Snapshot?)? {
+        guard currentRevision == revision else { return nil }
+        let worker = worker
+        return { await worker.snapshot(revision) }
+    }
+
     /// Source and its independent immutable tree come from a single acceptance.
     /// UI never blocks; queries schedule only for a non-nil current revision.
     public func syntaxSnapshot() async throws -> Snapshot {

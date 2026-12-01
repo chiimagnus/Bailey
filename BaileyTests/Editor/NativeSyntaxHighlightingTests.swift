@@ -3,6 +3,7 @@ import os
 import SwiftUI
 import SwiftTreeSitter
 @_spi(Testing) import TreeSitterClient
+import TreeSitterResource
 import XCTest
 @testable import Bailey
 
@@ -237,6 +238,248 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
         }
     }
 
+    func testEveryGrammarUsesKnownNativeColorsThroughIncompleteEdits() async throws {
+        let examples: [(suffix: String, witness: String, capture: String, unfinished: String, body: String)] = [
+            ("sh", "世界", "string", "if [ \"$name\" = ", ###"""
+             name='世界 👩🏽‍💻'
+             if [ -n "$name" ]; then
+               report=$(printf '%s' "$name")
+               cat <<'END_NOTE'
+             plain heredoc data
+             END_NOTE
+             fi
+             """###),
+            ("c", "世界", "string", "int broken(int n {", ###"""
+             #define DOUBLE(n) ((n) + (n))
+             #if defined(DOUBLE)
+             static const char *report = "世界";
+             int scale(int n) { return DOUBLE(n); }
+             #endif
+             """###),
+            ("cpp", "世界", "string", "template <typename ", ###"""
+             #include <string>
+             template <typename T>
+             auto format(T value) -> std::string {
+                 // C grammar inheritance and a C++ raw string are both tangible.
+                 return R"doc(世界 👋)doc" + std::to_string(value);
+             }
+             """###),
+            ("cs", "中文注释", "comment", "record Broken(", ###"""
+             using System;
+             [Obsolete]
+             public class Item<T> {
+             #if RELEASE
+                 public string Show(T value) => $"Result: {value}";
+             #else
+                 // 中文注释 👋
+                 public string Show(T value) => "fallback";
+             #endif
+             }
+             """###),
+            ("css", "@media", "keyword", ".partial { color: calc(", ###"""
+             :root { --gap: 2rem; }
+             @media screen and (min-width: 720px) {
+               .card { margin: calc(var(--gap) / 2); &:hover { color: #abc; } }
+             }
+             """###),
+            ("go", "世界", "string", "func unfinished(", ###"""
+             package main
+
+             // generic, compound result and raw string
+             func show[T ~int](n T) []string {
+               return []string{`世界 👋`, "ok"}
+             }
+             """###),
+            ("html", "世界", "string", "<script>const unfinished = ", ###"""
+             <section data-label="世界 &amp; 示例">
+               <p>body</p>
+               <script>
+                 const count = 42;
+               </script>
+               <style>.card { color: red; }</style>
+             </section>
+             """###),
+            ("java", "保留的 Java 注释", "comment", "class Partial <", ###"""
+             import java.util.List;
+             @Deprecated
+             class Item<T> {
+                 // 保留的 Java 注释
+                 String render(List<T> names) {
+                     return """
+                         世界
+                         """;
+                 }
+             }
+             """###),
+            ("js", "^IMG_", "string", "const late = `unfinished ${", ###"""
+             import { value } from './fixture.js';
+             const isImage = /^IMG_[0-9]+$/;
+             export const card = ({name}) => <article data-title={name}>{`世界 ${value}`}</article>;
+             """###),
+            ("json", "世界", "string", "{\"incomplete\": [", ###"""
+             {
+               "nested": [{"label": "世界 👋", "enabled": true, "sci": -1.2e+4}],
+               "escaped": "line\nquote\""
+             }
+             """###),
+            ("md", "func", "keyword.function", "```swift\nfunc unfinished(", ###"""
+             ---
+             title: 世界
+             ---
+             # 合成标题
+
+             ![badge](./badge.svg) · [next](./index.md)
+
+             > Quoted paragraph
+
+             - list
+
+             | a | b |
+             | - | - |
+             | 1 | 2 |
+
+             <div><strong>HTML</strong></div>
+
+             ```swift
+             func render() { }
+             ```
+             """###),
+            ("php", "世界", "string", "<?php $unfinished = [", ###"""
+             <article><?php if ($visible): ?>
+               <p><?= "世界 👋" ?></p><script>const tag = "asset";</script>
+             <?php endif; ?></article>
+             """###),
+            ("py", "中文 docstring", "string", "@decorator\ndef unfinished(", ###"""
+             @decorator
+             def format(value):
+                 """A multiline
+                 中文 docstring"""
+                 return f"世界 {value!r}"
+             """###),
+            ("rb", "/asset_/", "string", "def unfinished(", ###"""
+             values = [1, 2].map do |value|
+               /asset_/ =~ "asset_#{value}"
+               <<~REPORT
+                 中文 heredoc #{value}
+               REPORT
+             end
+             """###),
+            ("rs", "世界", "string", "fn unfinished<'a>(", ###"""
+             macro_rules! twice { ($n:expr) => { $n + $n }; }
+             fn render<'a>(value: &'a str) -> &'a str {
+                 /* outer /* inner */ comment */
+                 let title = r#"世界 👋"#;
+                 let _ = twice!(2);
+                 value
+             }
+             """###),
+            ("swift", "buildBlock", "method", "func unfinished(_ value:", ###"""
+             #if canImport(SwiftUI)
+             import SwiftUI
+             @resultBuilder struct Stack {
+                 static func buildBlock<T>(_ item: T) -> T { item }
+             }
+             protocol Renderable { var body: String { get } }
+             struct Sample<T>: Renderable {
+                 var body: String {
+                     /* outer /* inner */ comment */
+                     let raw = #"世界 \#(2)"#
+                     let pattern = /asset_[[:digit:]]+/
+                     return raw + String(describing: pattern)
+                 }
+             }
+             #endif
+             """###),
+            ("sql", "世界", "string", "SELECT FROM (", ###"""
+             -- A nested CTE uses independent quoted identifiers.
+             WITH "matches" AS (SELECT '世界' AS "label" FROM messages WHERE value > 3)
+             SELECT "label" FROM "matches" WHERE "label" IN (SELECT "label" FROM "matches");
+             """###),
+            ("toml", "世界", "string", "[unfinished.", ###"""
+             app.name = "世界 👋"
+             [app.render]
+             font = """two
+             lines"""
+             [[app.targets]]
+             path = "./fixture.swift"
+             """###),
+            ("ts", "世界", "string", "const partial = <T", ###"""
+             interface Renderable<T> { a: T; }
+             type Name = string;
+             export function run<T>(fn: (value: T) => void, value: T) {
+                 fn(value);
+                 return `世界 ${value}`;
+             }
+             """###),
+            ("tsx", "\"chip\"", "string", "const later = <span>", ###"""
+             type Props<T> = { title: T };
+             const identity = <T,>(value: T): T => value;
+             export function Card(input: Props<string>) {
+                 return <main data-title={identity(input.title)}><span className="chip">Body</span></main>;
+             }
+             """###),
+            ("yaml", "世界", "string", "partial: [", ###"""
+             defaults: &defaults
+               label: "世界"
+               body: |
+                 line 1
+                 line 2
+             ---
+             target:
+               <<: *defaults
+               enabled: true
+             """###),
+        ]
+        var tested = Set<SyntaxLanguage>()
+        for example in examples {
+            let path = "fixture.\(example.suffix)"
+            let language = try XCTUnwrap(SyntaxHighlighting.language(for: path))
+            XCTAssertTrue(tested.insert(language).inserted, path)
+            let source = example.body + "\n"
+            let mounted = try mountedPlugin(path: path, source: source)
+            defer {
+                mounted.window.contentView = nil
+                mounted.window.close()
+            }
+            let editor = mounted.editor
+            let expected = try XCTUnwrap(SyntaxHighlighting.theme[example.capture])
+            let continuous = Parser()
+            try continuous.setLanguage(language.parser)
+
+            func verify(_ exact: String) async throws {
+                let token = (exact as NSString).range(of: example.witness)
+                let offsets = try XCTUnwrap(Range(token), "\(path): witness missing from exact source")
+                try await wait {
+                    editor.layoutSubtreeIfNeeded()
+                    let viewport = editor.syntaxVisibleRanges()
+                    return mounted.coordinator.tsClient.currentRevision != nil
+                        && viewport.isSubset(of: mounted.coordinator.valid)
+                        && offsets.allSatisfy { viewport.contains($0) && self.color(editor, at: $0) == expected }
+                }
+                XCTAssertTrue(offsets.allSatisfy { self.color(editor, at: $0) == expected },
+                              "\(path): expected actual \(example.capture) foreground at \(token)")
+                let snapshot = try await mounted.coordinator.tsClient.syntaxSnapshot()
+                let fresh = try XCTUnwrap(continuous.parse(exact)?.rootNode)
+                XCTAssertTrue(snapshot.text.utf8.elementsEqual(exact.utf8), path)
+                XCTAssertTrue(editor.string.utf8.elementsEqual(exact.utf8), path)
+                XCTAssertEqual(snapshot.tree.rootNode?.sExpressionString, fresh.sExpressionString, path)
+                XCTAssertEqual(snapshot.tree.rootNode?.byteRange, fresh.byteRange, path)
+                XCTAssertEqual(snapshot.tree.rootNode?.pointRange, fresh.pointRange, path)
+            }
+
+            try await verify(source)
+            let firstRevision = try XCTUnwrap(mounted.coordinator.tsClient.currentRevision)
+            // A real CRLF edit moves the original Unicode token, and a
+            // partially written construct requires recoverable native syntax.
+            editor.insertText("\r\n", replacementRange: NSRange(location: 0, length: 0))
+            editor.insertText(example.unfinished, replacementRange: NSRange(location: source.utf16.count + 2, length: 0))
+            try await verify("\r\n" + source + example.unfinished)
+            XCTAssertNotEqual(mounted.coordinator.tsClient.currentRevision, firstRevision, path)
+        }
+        XCTAssertEqual(tested, Set(TreeSitterLanguage.allCases.map(SyntaxLanguage.bundled) + [.tsx]))
+        print("SYNTAX_NATIVE_GRAMMAR_WITNESSES grammar_count=\(tested.count) native_revisions=\(tested.count * 2)")
+    }
+
     func testEmbeddedRequestsStayWithinRequestedRangeAndMatchFreshCaptures() async throws {
         let cases = [
             ("fixture.md", "```swift\n", "// 中文 👋 e\u{301}\nlet value = 42\n", "```\n", "fixture.swift", "//"),
@@ -320,6 +563,94 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
         let tree = try await mounted.coordinator.tsClient.syntaxSnapshot().tree
         XCTAssertEqual(tree.rootNode?.range.length, 0)
         XCTAssertEqual(mounted.editor.string, "")
+    }
+
+    func testNativeEmbeddedTreesReuseExactRangesAndReleaseOffscreenOrRetiredLayers() async throws {
+        let first = "let swiftVisible = 42 // 中文👋"
+        let second = "const jsVisible = 58;"
+        let tail = "let swiftTail = 93"
+        let source = "# HeadA\n\n```swift\n" + first + "\n```\n\n```javascript\n" + second + "\n```\n\n"
+            + String(repeating: "Markdown body without a source layer.\n\n", count: 160)
+            + "```swift\n" + tail + "\n```\n"
+        let mounted = try mountedPlugin(path: "fixture.md", source: source)
+        let (window, editor, owner) = mounted
+        defer { editor.retireNativeDocument(); window.contentView = nil; window.close() }
+        let number = try XCTUnwrap(SyntaxHighlightCoordinator.themeColor(for: "number", theme: SyntaxHighlighting.theme))
+        func marker(_ text: String) -> NSRange { (editor.string as NSString).range(of: text) }
+        func tree(_ name: String) -> Tree? {
+            let range = marker(name)
+            guard range.location != NSNotFound else { return nil }
+            let visible = IndexSet(integersIn: range.location..<NSMaxRange(range))
+            return owner.injectionTrees.first { $0.key.intersects(visible) }?.value
+        }
+        func finished() -> Bool {
+            editor.layoutSubtreeIfNeeded()
+            let visible = editor.syntaxVisibleRanges()
+            return !visible.isEmpty && visible.isSubset(of: owner.valid)
+        }
+        func waitForStep(_ stage: String, _ condition: () -> Bool) async throws {
+            do { try await wait(condition) }
+            catch {
+                let clip = editor.enclosingScrollView?.contentView.bounds ?? .zero
+                let visible = editor.syntaxVisibleRanges()
+                XCTFail("Embedded stage \(stage): clip=\(clip), visible=\(visible), valid=\(owner.valid), layers=\(owner.injectionTrees.keys)")
+                throw error
+            }
+        }
+        try await waitForStep("initial") {
+            finished() && owner.injectionTrees.count == 2
+                && self.color(editor, at: marker("42").location) == number
+                && self.color(editor, at: marker("58").location) == number
+        }
+        let swift = try XCTUnwrap(tree("swiftVisible"))
+        let js = try XCTUnwrap(tree("jsVisible"))
+        XCTAssertNil(tree(tail), "Opening the first viewport does not create offscreen child work")
+
+        editor.setSelectedRange(marker("HeadA"))
+        editor.insertText("HeadB", replacementRange: marker("HeadA"))
+        let unrelated = try await owner.tsClient.syntaxSnapshot()
+        XCTAssertTrue(unrelated.text.hasPrefix("# HeadB"))
+        try await waitForStep("unrelated") { finished() && tree("swiftVisible") === swift && tree("jsVisible") === js }
+
+        editor.insertText("99", replacementRange: marker("42"))
+        let edited = try await owner.tsClient.syntaxSnapshot()
+        XCTAssertTrue(edited.text.contains("swiftVisible = 99"))
+        try await waitForStep("edit") {
+            finished() && tree("swiftVisible") != nil && tree("swiftVisible") !== swift && tree("jsVisible") === js
+                && self.color(editor, at: marker("99").location) == number
+        }
+        let changed = try XCTUnwrap(tree("swiftVisible"))
+
+        editor.insertText("\n", replacementRange: NSRange(location: 0, length: 0))
+        let shifted = try await owner.tsClient.syntaxSnapshot()
+        XCTAssertTrue(shifted.text.hasPrefix("\n# HeadB"))
+        try await waitForStep("shift") {
+            finished() && tree("swiftVisible") != nil && tree("swiftVisible") !== changed
+                && tree("jsVisible") != nil && tree("jsVisible") !== js
+                && self.color(editor, at: marker("99").location) == number
+        }
+        let shiftedJS = try XCTUnwrap(tree("jsVisible"))
+
+        let oldFenceLanguage = marker("```swift\n")
+        editor.insertText("xxxxx", replacementRange: NSRange(location: oldFenceLanguage.location + 3, length: 5))
+        let reclassified = try await owner.tsClient.syntaxSnapshot()
+        XCTAssertTrue(reclassified.text.contains("```xxxxx\n"))
+        try await waitForStep("reclassify") {
+            finished() && tree("swiftVisible") == nil && tree("jsVisible") === shiftedJS
+                && self.color(editor, at: marker("99").location) != number
+        }
+
+        editor.scrollRangeToVisible(marker(tail))
+        try await waitForStep("tail") {
+            finished() && owner.injectionTrees.count == 1 && tree(tail) != nil && tree("jsVisible") == nil
+                && self.color(editor, at: marker("93").location) == number
+        }
+        let bytesBeforeRetirement = Data(editor.string.utf8)
+        XCTAssertEqual(bytesBeforeRetirement, Data(reclassified.text.utf8))
+        editor.retireNativeDocument()
+        XCTAssertNil(editor.syntaxCoordinator)
+        XCTAssertTrue(owner.injectionTrees.isEmpty)
+        XCTAssertTrue(owner.valid.isEmpty)
     }
 
     func testRetiringEmbeddedEditorReleasesPendingHighlightRequests() async throws {
@@ -512,16 +843,17 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
         try await openThenClose()
         let second = try mountedPlugin(path: "second.go", source: source)
         defer { second.window.close() }
-        let contextResult = await DiffSyntaxHighlighter.context(for: "second.go")
-        let context = try XCTUnwrap(contextResult)
+        let language = try XCTUnwrap(SyntaxHighlighting.language(for: "second.go"))
         let comment = (source as NSString).range(of: "// shared").location
         let expected = SyntaxHighlightCoordinator.themeColor(for: "comment", theme: SyntaxHighlighting.theme)
         XCTAssertNotNil(expected)
         try await wait { self.color(second.editor, at: comment) == expected }
-        let captures = await DiffSyntaxSource().captures(
-            text: source, context: context,
-            ranges: [NSRange(location: 0, length: source.utf16.count)])
-        let colors = DiffSyntaxHighlighter.colors(for: captures)
+        let context = SyntaxReadOnlySource(text: source, language: language)
+        let coverage = IndexSet(integersIn: 0..<source.utf16.count)
+        let captures = await context.captures(in: coverage)
+        let colors = SyntaxForegroundRun.resolve(try XCTUnwrap(captures), in: coverage) {
+            SyntaxHighlightCoordinator.themeColor(for: $0, theme: SyntaxHighlighting.theme)
+        }
         XCTAssertTrue(colors.contains { NSLocationInRange(comment, $0.range) && $0.color == expected })
     }
 
@@ -1400,6 +1732,7 @@ final class NativeSyntaxHighlightingTests: XCTestCase {
                         switch point {
                         case .query: latch.pause(.query)
                         case .predicate: latch.pause(.predicate)
+                        case .childParser: break
                         }
                     }) {
                         await SyntaxViewportQuery.evaluate(request, snapshot: snapshot)
