@@ -373,7 +373,6 @@ struct DockTabGroupView: View {
     let git: GitStatusModel
     let dragging: DockTabDragCoordinator
     var isTopLeft = false
-    private let settings = AppSettings.shared
     @State private var showingPanelPicker = false
     @State private var tabKeyboard = TreeKeyboardOwner()
     @State private var tabCursor: DockItem?
@@ -450,20 +449,6 @@ struct DockTabGroupView: View {
                 dropPreview
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if active?.tabID != nil,
-               settings.toolbarVisibility != .hide,
-               (git.isRepo || settings.toolbarVisibility == .always) {
-                BottomToolbarView(
-                    model: git,
-                    height: BottomToolbarLayout.height,
-                    toggleGitPanel: { manager.showPanel(.git) },
-                    switchBranch: { name, oid in
-                        manager.switchGitBranch(to: name, expectedOID: oid,
-                                                in: project, model: git)
-                    },
-                    hideToolbar: { settings.toolbarVisibility = .hide }
-                )
-            }
         }
         .background(DockGroupFocusReader(
             groupID: group.id,
@@ -862,10 +847,7 @@ struct DockTabGroupView: View {
     private var content: some View {
         switch active {
         case .projects:
-            ProjectsPanelView(
-                manager: manager,
-                bottomBarHeight: BottomToolbarLayout.height
-            )
+            ProjectsPanelView(manager: manager)
             .onDrop(of: [UTType.fileURL.identifier], isTargeted: nil) { providers in
                 FinderWindowDrop.receive(providers, preferred: manager)
             }

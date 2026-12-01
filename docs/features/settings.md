@@ -38,7 +38,7 @@ Window 菜单 `⌘+`、`⌘-`、`⌘0` 按当前活动组的实际内容放大�
 不因并排预览指向同一文件而误调源码。HTML／Browser 使用当前 WebView 的页面缩放；
 图片／SVG 使用现有图形视口缩放，恢复适应窗口；音视频保留系统控件，无字号命令。
 调整立即作用于同类内容，不重建终端、编辑器或预览文档。
-Git Manager 提供树／列表布局、工具栏及自部署托管域名映射。
+Git Manager 提供树／列表布局及自部署托管域名映射。
 File Manager 只配置 Files 树排除规则；Browser 和 Projects 暂无选项。
 
 恢复默认重置普通偏好，不删除独立隧道、窗口快照或 Bark 凭据。
@@ -74,7 +74,7 @@ Tag 推送前的“以后总是继续”写入 `git.always-proceed-push-tag`，�
 主题与控件规范见 [ui.md](../ui.md)。
 
 窗口布局归各自窗口，见 [自由停靠](dock.md#布局与标签)。
-旧 `workspace.*` 配置键不再生效；读取时不改原文件，下次保存偏好时不再写入旧键。
+旧 `workspace.*` 与 `toolbar.visibility` 配置键不再生效；读取时不改原文件，下次保存偏好时不再写入旧键。
 
 字体加粗使用 `terminal.font-thicken`；Git 文件树／列表使用 `git.view-mode`，默认 `tree`。
 语言和 Diff 布局偏好另存 UserDefaults，不写入 TOML。

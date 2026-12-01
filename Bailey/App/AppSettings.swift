@@ -68,15 +68,6 @@ enum AppLanguage: String, CaseIterable, Identifiable {
     }
 }
 
-/// Whether the toolbar follows project context, always shows, or stays hidden.
-enum ToolbarVisibility: String, CaseIterable, Identifiable {
-    case auto
-    case always
-    case hide
-
-    var id: String { rawValue }
-}
-
 /// File presentation for working-tree changes and commit history in Git; not Files.
 nonisolated enum GitViewMode: String, CaseIterable, Identifiable, Sendable {
     case tree
@@ -166,7 +157,6 @@ final class AppSettings {
     static let fontSizeRange: ClosedRange<Double> = 8...32
     static let defaultPanelFontSize: Double = 14
     static let panelFontSizeRange: ClosedRange<Double> = 9...18
-    static let defaultToolbarVisibility: ToolbarVisibility = .hide
     static let defaultFilesExclude = ["**/.git"]
 
     /// The language this process launched with, kept separate from the pending
@@ -235,12 +225,6 @@ final class AppSettings {
 
     func adjustFontSize(_ role: FontSizeRole, action: ContentZoomAction) {
         setFontSize(action.fontSize(fontSize(for: role), role: role), for: role)
-    }
-
-    /// `auto` shows the toolbar only for Git projects; `always` keeps its Git
-    /// panel entry point visible in every project; `hide` suppresses it.
-    var toolbarVisibility: ToolbarVisibility {
-        didSet { save() }
     }
 
     var gitViewMode: GitViewMode {
@@ -348,9 +332,6 @@ final class AppSettings {
         editorFontSize = FontSizeRole.editor.validated(toml[FontSizeRole.editor.configKey]?.double)
         tableFontSize = FontSizeRole.table.validated(toml[FontSizeRole.table.configKey]?.double)
         readerFontSize = FontSizeRole.reader.validated(toml[FontSizeRole.reader.configKey]?.double)
-        toolbarVisibility = ToolbarVisibility(
-            rawValue: toml["toolbar.visibility"]?.string ?? ""
-        ) ?? Self.defaultToolbarVisibility
         gitViewMode = GitViewMode(rawValue: toml["git.view-mode"]?.string ?? "") ?? .tree
         if let rules = toml["git.host-providers"]?.strings,
            (try? GitHostedRemoteURL.validateHostProviders(rules)) != nil {
@@ -423,7 +404,6 @@ final class AppSettings {
         theme = .system
         themeDark = Theme.defaultDarkThemeName
         themeLight = Theme.defaultLightThemeName
-        toolbarVisibility = Self.defaultToolbarVisibility
         gitViewMode = .tree
         gitHostingRules = []
         gitAlwaysAcceptCheckout = false
@@ -461,9 +441,6 @@ final class AppSettings {
         }
         for role in FontSizeRole.allCases {
             lines.append("\(role.configKey) = \(TOML.number(fontSize(for: role)))")
-        }
-        if toolbarVisibility != Self.defaultToolbarVisibility {
-            lines.append("toolbar.visibility = \(TOML.quote(toolbarVisibility.rawValue))")
         }
         if gitViewMode != .tree {
             lines.append("git.view-mode = \(TOML.quote(gitViewMode.rawValue))")
