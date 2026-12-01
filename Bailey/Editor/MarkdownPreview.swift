@@ -1221,12 +1221,20 @@ struct MarkdownHorizontalScroll<Content: View>: View {
     @Environment(\.markdownHorizontalScopes) private var parents
     @State private var anchor = NSView()
     @State private var frame = CGRect.null
-    @ViewBuilder let content: () -> Content
+    let content: (CGFloat?) -> Content
+
+    init(@ViewBuilder content: @escaping () -> Content) {
+        self.content = { _ in content() }
+    }
+
+    init(@ViewBuilder content: @escaping (CGFloat?) -> Content) {
+        self.content = content
+    }
 
     var body: some View {
         let scopes = parents + [MarkdownHorizontalScope(anchor: anchor, frame: frame)]
         ScrollView(.horizontal) {
-            content()
+            content(frame.isNull ? nil : frame.width)
                 .background { MarkdownHorizontalAnchor(view: anchor).frame(width: 0, height: 0) }
                 .modifier(MarkdownLinkCursor())
                 .modifier(MarkdownGlyphMapping(row: nil, viewportSize: .zero, horizontalScopes: scopes))
@@ -1723,23 +1731,20 @@ struct MarkdownNativeBlockView: View {
             }
             .padding(.leading, 16)
         case .table(let head, let rows, let alignments):
-            MarkdownHorizontalScroll {
-                Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
-                    GridRow {
-                        ForEach(head.indices, id: \.self) { index in
-                            cell(head[index], alignment: aligned(at: index, in: alignments), header: true)
-                        }
+            MarkdownHorizontalScroll { width in
+                MarkdownTableLayout(columns: head.count, rows: rows.count + 1,
+                                    availableWidth: width, minimumColumnWidth: 64 * fontScale) {
+                    ForEach(head.indices, id: \.self) { index in
+                        cell(head[index], alignment: aligned(at: index, in: alignments), header: true)
                     }
                     ForEach(rows.indices, id: \.self) { row in
-                        GridRow {
-                            ForEach(rows[row].indices, id: \.self) { column in
-                                cell(rows[row][column],
-                                     alignment: aligned(at: column, in: alignments), header: false)
-                            }
+                        ForEach(rows[row].indices, id: \.self) { column in
+                            cell(rows[row][column],
+                                 alignment: aligned(at: column, in: alignments), header: false)
+                                .background(!row.isMultiple(of: 2)
+                                    ? MarkdownReaderColors.muted(dark: colorScheme == .dark)
+                                    : MarkdownReaderColors.background(dark: colorScheme == .dark))
                         }
-                        .background(!row.isMultiple(of: 2)
-                            ? MarkdownReaderColors.muted(dark: colorScheme == .dark)
-                            : MarkdownReaderColors.background(dark: colorScheme == .dark))
                     }
                 }
                 .overlay {
@@ -1766,9 +1771,9 @@ struct MarkdownNativeBlockView: View {
         }
     }
 
-    private func aligned(at index: Int, in alignments: [MarkdownColumnAlignment]) -> Alignment {
+    private func aligned(at index: Int, in alignments: [MarkdownColumnAlignment]) -> MarkdownColumnAlignment {
         guard alignments.indices.contains(index) else { return .leading }
-        return alignments[index].viewAlignment
+        return alignments[index]
     }
 
     private func quotation(_ blocks: [MarkdownNativeBlock], alert: MarkdownAlert? = nil) -> some View {
@@ -1799,7 +1804,7 @@ struct MarkdownNativeBlockView: View {
         }
     }
 
-    private func cell(_ inline: [MarkdownInline], alignment: Alignment, header: Bool) -> some View {
+    private func cell(_ inline: [MarkdownInline], alignment: MarkdownColumnAlignment, header: Bool) -> some View {
         Group {
             if MarkdownMixedParagraph.containsEmbedded(inline) {
                 MarkdownMixedParagraph(inline: inline, resource: resource,
@@ -1810,11 +1815,12 @@ struct MarkdownNativeBlockView: View {
             }
         }
             .fontWeight(header ? .semibold : .regular)
+            .multilineTextAlignment(alignment.textAlignment)
             .monospacedDigit()
             .accessibilityAddTraits(header ? .isHeader : [])
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .frame(minWidth: 64, maxWidth: .infinity, alignment: alignment)
+            .padding(.horizontal, 12 * fontScale)
+            .padding(.vertical, 7 * fontScale)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment.viewAlignment)
             .overlay(alignment: .trailing) {
                 MarkdownReaderColors.border(dark: colorScheme == .dark).frame(width: 1)
             }

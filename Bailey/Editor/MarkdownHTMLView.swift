@@ -133,12 +133,12 @@ struct MarkdownHTMLContent: View {
                 MarkdownInlineSVG(xml: xml, alt: alt, link: linkTarget, sourceRange: source)
                     .modifier(MarkdownEmbeddedSourceMapping(source: source))
             case .table(let caption, let rows):
-                MarkdownHorizontalScroll {
+                MarkdownHorizontalScroll { width in
                     VStack(alignment: .center, spacing: 6) {
                         if !caption.isEmpty {
-                            inlineOrBlock(caption)
+                            inlineOrBlock(caption).frame(maxWidth: width)
                         }
-                        MarkdownHTMLTableLayout(rows: rows) {
+                        MarkdownTableLayout(rows: rows, availableWidth: width, minimumColumnWidth: 64 * fontScale) {
                             ForEach(rows.indices, id: \.self) { row in
                                 ForEach(rows[row].cells.indices, id: \.self) { column in
                                     let cell = rows[row].cells[column]
@@ -147,8 +147,8 @@ struct MarkdownHTMLContent: View {
                                         .monospacedDigit()
                                         .multilineTextAlignment(cell.alignment.textAlignment)
                                         .accessibilityAddTraits(cell.isHeader ? .isHeader : [])
-                                        .padding(.horizontal, 13)
-                                        .padding(.vertical, 6)
+                                        .padding(.horizontal, 13 * fontScale)
+                                        .padding(.vertical, 6 * fontScale)
                                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: cell.alignment.viewAlignment)
                                         .background(rows[row].shaded
                                             ? MarkdownReaderColors.muted(dark: colorScheme == .dark)
@@ -289,7 +289,7 @@ extension MarkdownColumnAlignment {
 
 // SwiftUI Grid cannot span rows. Keep one native subview per real cell,
 // measuring both axes against the same rectangular regions.
-struct MarkdownHTMLTableLayout: Layout {
+struct MarkdownTableLayout: Layout {
     private struct Region {
         let columns: Range<Int>
         let rows: Range<Int>
@@ -298,9 +298,23 @@ struct MarkdownHTMLTableLayout: Layout {
     private let regions: [Region]
     private let columnCount: Int
     private let rowCount: Int
+    private let availableWidth: CGFloat?
+    private let minimumColumnWidth: CGFloat
 
-    init(rows: [MarkdownHTML.TableRow]) {
+    init(columns: Int, rows: Int, availableWidth: CGFloat? = nil, minimumColumnWidth: CGFloat = 64) {
+        columnCount = columns
+        rowCount = rows
+        self.availableWidth = availableWidth
+        self.minimumColumnWidth = minimumColumnWidth
+        regions = (0..<rows).flatMap { row in
+            (0..<columns).map { column in Region(columns: column..<(column + 1), rows: row..<(row + 1)) }
+        }
+    }
+
+    init(rows: [MarkdownHTML.TableRow], availableWidth: CGFloat? = nil, minimumColumnWidth: CGFloat = 64) {
         rowCount = rows.count
+        self.availableWidth = availableWidth
+        self.minimumColumnWidth = minimumColumnWidth
         let cells = rows.enumerated().flatMap { row, value in
             value.cells.map { cell in
                 Region(columns: cell.columns, rows: row..<(row + cell.rowSpan))
@@ -335,8 +349,16 @@ struct MarkdownHTMLTableLayout: Layout {
             }
         }
 
-        let x = tracks(regions.map(\.columns), count: columnCount,
-                       lengths: subviews.map { $0.sizeThatFits(.unspecified).width })
+        let natural = tracks(regions.map(\.columns), count: columnCount,
+                             lengths: subviews.map { $0.sizeThatFits(.unspecified).width })
+        let ideal = (0..<columnCount).map { max(minimumColumnWidth, natural[$0 + 1] - natural[$0]) }
+        let minimumWidth = CGFloat(columnCount) * minimumColumnWidth
+        let idealWidth = ideal.reduce(0, +)
+        let width = max(minimumWidth, min(availableWidth ?? proposal.width ?? idealWidth, idealWidth))
+        let fraction = idealWidth > minimumWidth ? (width - minimumWidth) / (idealWidth - minimumWidth) : 0
+        let x = ideal.reduce(into: [CGFloat.zero]) { edges, value in
+            edges.append(edges.last! + minimumColumnWidth + (value - minimumColumnWidth) * fraction)
+        }
         let widths = regions.map { x[$0.columns.upperBound] - x[$0.columns.lowerBound] }
         let y = tracks(regions.map(\.rows), count: rowCount, lengths: subviews.indices.map {
             subviews[$0].sizeThatFits(ProposedViewSize(width: widths[$0], height: nil)).height
@@ -349,7 +371,7 @@ struct MarkdownHTMLTableLayout: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGRect]) {
-        if cache.count != subviews.count { _ = sizeThatFits(proposal: proposal, subviews: subviews, cache: &cache) }
+        _ = sizeThatFits(proposal: ProposedViewSize(bounds.size), subviews: subviews, cache: &cache)
         for index in subviews.indices {
             let frame = cache[index]
             subviews[index].place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),

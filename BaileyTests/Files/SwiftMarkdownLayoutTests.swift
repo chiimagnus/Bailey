@@ -1584,7 +1584,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
             """))
         guard case .table(_, let rows)? = projection.nodes.first else { return XCTFail("Missing table") }
         var frames: [String: CGRect] = [:]
-        let surface = MarkdownHTMLTableLayout(rows: rows) {
+        let surface = MarkdownTableLayout(rows: rows) {
             ForEach(rows.indices, id: \.self) { row in
                 ForEach(rows[row].cells.indices, id: \.self) { column in
                     Text(verbatim: MarkdownSelectionText.plainHTMLText(rows[row].cells[column].nodes))
@@ -2145,9 +2145,13 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let needle = "farneedle"
         let wide = String(repeating: "W", count: 180)
+        let middleHeaders = Array(repeating: "Middle", count: 8).joined(separator: " | ")
+        let middleValues = Array(repeating: "value", count: 8).joined(separator: " | ")
+        let separators = Array(repeating: "---", count: 10).joined(separator: " | ")
+        let htmlMiddle = String(repeating: "<td>value</td>", count: 8)
         let cases: [(String, String, String?)] = [
-            ("gfm-table", "| Left | Right |\n| --- | --- |\n| \(wide) | \(needle) |", nil),
-            ("html-table", "<table><tr><td>\(wide)</td><td>\(needle)</td></tr></table>", nil),
+            ("gfm-table", "| Left | \(middleHeaders) | Right |\n| \(separators) |\n| \(wide) | \(middleValues) | \(needle) |", nil),
+            ("html-table", "<table><tr><td>\(wide)</td>\(htmlMiddle)<td>\(needle)</td></tr></table>", nil),
             ("code", "~~~text\n\(wide) \(needle)\n~~~", nil),
             ("pre", "<pre>\(wide) \(needle)</pre>", nil),
             ("mermaid", "~~~mermaid\ninvalid \(wide) \(needle)\n~~~", "invalid \(wide) \(needle)\n"),
@@ -2285,17 +2289,114 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         }
     }
 
+    func testMarkdownTableLayoutWrapsLongCellsAtAvailableWidth() async throws {
+        let values = ["Name", "说明", "Status", String(repeating: "unbroken", count: 24),
+                      String(repeating: "中文🛰️e\u{301}", count: 20), "first\n\nlast"]
+        var heights: [CGFloat] = []
+        for width: CGFloat in [280, 640, 280] {
+            var frames: [Int: CGRect] = [:]
+            let surface = MarkdownHorizontalScroll { viewportWidth in
+                MarkdownTableLayout(columns: 3, rows: 2, availableWidth: viewportWidth) {
+                    ForEach(values.indices, id: \.self) { index in
+                        Text(verbatim: values[index])
+                            .padding(8)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("table")) },
+                                              action: { frames[index] = $0 })
+                    }
+                }
+                .coordinateSpace(name: "table")
+            }
+            let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: width, height: 600),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            let host = NSHostingView(rootView: surface)
+            host.sizingOptions = []
+            window.contentView = host
+            window.orderFront(nil)
+            for _ in 0..<20 {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                await Task.yield()
+            }
+            XCTAssertEqual(frames.count, values.count)
+            let first = try XCTUnwrap(frames[3])
+            let middle = try XCTUnwrap(frames[4])
+            let last = try XCTUnwrap(frames[5])
+            XCTAssertEqual(first.height, middle.height, accuracy: 0.5)
+            XCTAssertEqual(first.height, last.height, accuracy: 0.5)
+            XCTAssertGreaterThan(first.height, 50, "Long unbroken/CJK content must occupy real wrapped lines")
+            XCTAssertLessThanOrEqual(last.maxX, width + 1, "Ordinary tables fit their actual viewport")
+            XCTAssertEqual(first.maxX, middle.minX, accuracy: 0.5)
+            XCTAssertEqual(middle.maxX, last.minX, accuracy: 0.5)
+            heights.append(first.height)
+            window.close()
+        }
+        XCTAssertGreaterThan(heights[0], heights[1])
+        XCTAssertEqual(heights[0], heights[2], accuracy: 0.5)
+    }
+
+    func testRealMarkdownTableGlyphsWrapAtSmallDefaultAndLargeReaderFonts() async throws {
+        let latin = String(repeating: "UNBROKEN", count: 20)
+        let cjk = String(repeating: "中文🛰️e\u{301}", count: 24)
+        let sources = [
+            "| [Latin](left.md) | [CJK](right.md) |\n| --- | --- |\n| [\(latin)](left.md) | [\(cjk)](right.md) |",
+            "<table><caption>Readable table caption</caption><tr><th><a href='left.md'>Latin</a></th><th><a href='right.md'>CJK</a></th></tr><tr><td><a href='left.md'>\(latin)</a></td><td><a href='right.md'>\(cjk)</a></td></tr></table>"
+        ]
+        let settings = AppSettings.shared
+        let originalSize = settings.readerFontSize
+        defer { settings.setFontSize(originalSize, for: .reader) }
+        let resource = PreviewResource(path: "/tmp/Bailey-Markdown-Layout/Table.md",
+                                       directory: "/tmp/Bailey-Markdown-Layout", backend: LocalWorkspaceBackend.shared)
+        for size in [8.0, 16, 32] {
+            settings.setFontSize(size, for: .reader)
+            for source in sources {
+                let document = try await MarkdownDocument.parse(source)
+                let window = try visibleRenderingWindow(width: 360, height: 620)
+                window.isReleasedWhenClosed = false
+                let host = NSHostingView(rootView: MarkdownPreview(document: document, revision: source,
+                                                                   resource: resource, assetRefresh: 0))
+                host.sizingOptions = []
+                window.contentView = host
+                window.orderFront(nil)
+                func glyphRects(_ view: NSView) -> [CGRect] {
+                    let own = (view as? MarkdownCursorRectView)?.linkRects.map { host.convert($0, from: view) } ?? []
+                    return own + view.subviews.flatMap(glyphRects)
+                }
+                for _ in 0..<20 {
+                    host.layoutSubtreeIfNeeded()
+                    window.displayIfNeeded()
+                    await Task.yield()
+                }
+                let rects = glyphRects(host)
+                let top = try XCTUnwrap(rects.map(\.minY).min())
+                let headers = rects.filter { abs($0.minY - top) < 1 }
+                let starts = Set(headers.map { ($0.minX * 10).rounded() / 10 }).sorted()
+                XCTAssertEqual(starts.count, 2, "Two actual header links, \(size)pt: \(rects)")
+                if let right = starts.last, starts.count == 2 {
+                    let body = rects.filter { $0.minY > top + CGFloat(size) * 0.6 }
+                    let leftLines = Set(body.filter { $0.minX < right - 1 }.map { ($0.minY * 2).rounded() / 2 })
+                    let rightLines = Set(body.filter { $0.minX >= right - 1 }.map { ($0.minY * 2).rounded() / 2 })
+                    XCTAssertGreaterThan(leftLines.count, 1, "Actual Latin glyphs must wrap at \(size)pt")
+                    XCTAssertGreaterThan(rightLines.count, 1, "Actual CJK/emoji glyphs must wrap at \(size)pt")
+                    XCTAssertTrue(body.allSatisfy { $0.minX >= -1 && $0.maxX <= host.bounds.width + 1 },
+                                  "A normal two-column table must not crop or escape the reader: \(body)")
+                }
+                window.close()
+            }
+        }
+    }
+
     func testWideGFMTableScrollsHorizontallyWithoutExpandingTheDocument() async throws {
         func scrollViews(in view: NSView) -> [NSScrollView] {
             let own = (view as? NSScrollView).map { [$0] } ?? []
             return own + view.subviews.flatMap(scrollViews)
         }
-        let wideCell = String(repeating: "UNBREAKABLECOLUMN", count: 40)
         let source = [
             "# Wide GFM table", "",
-            "| Kind | Long description | Status |",
-            "| --- | --- | --- |",
-            "| Markdown | \(wideCell) | Ready |"
+            "| " + (0..<14).map { "Column \($0)" }.joined(separator: " | ") + " |",
+            "| " + Array(repeating: "---", count: 14).joined(separator: " | ") + " |",
+            "| " + Array(repeating: "Markdown content", count: 14).joined(separator: " | ") + " |"
         ].joined(separator: "\n")
         let document = try await MarkdownDocument.parse(source)
         let resource = PreviewResource(
