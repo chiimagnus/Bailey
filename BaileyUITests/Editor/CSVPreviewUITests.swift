@@ -4,6 +4,57 @@ import XCTest
 
 @MainActor
 final class CSVPreviewUITests: XCTestCase {
+    func testColumnDividerDragReflowsCSVAndDoubleClickRestoresReadableFit() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let cjk = String(repeating: "页岩", count: 26)
+        let source = "Description,ID\r\n\(cjk),1\r\nshort,2\r\n"
+        let file = try fixture.file("Readable.csv", text: source)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        let table = WorkspaceUITestSupport.element("bailey.csv.table", in: app)
+        let header = table.buttons.matching(NSPredicate(format: "title == %@", "Description")).firstMatch
+        let body = table.staticTexts.matching(NSPredicate(format: "value == %@ OR label == %@", cjk, cjk)).firstMatch
+        XCTAssertTrue(header.waitForExistence(timeout: 12))
+        XCTAssertTrue(body.waitForExistence(timeout: 12))
+        let initialWidth = header.frame.width
+        let initialHeight = body.frame.height
+        XCTAssertGreaterThan(initialHeight, 30, "The initial readable width already wraps this CJK field")
+        XCTAssertLessThan(initialWidth, table.frame.width)
+        func divider() -> XCUICoordinate {
+            header.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+                .withOffset(CGVector(dx: -2, dy: 0))
+        }
+        let start = divider()
+        start.click(forDuration: 0.15, thenDragTo: start.withOffset(CGVector(dx: -48, dy: 0)))
+        let narrower = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            header.frame.width < initialWidth - 24 && body.frame.height > initialHeight + 12
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [narrower], timeout: 8), .completed,
+                       "Dragging the actual divider narrows the column and grows the record")
+        let narrow = XCTAttachment(screenshot: window.screenshot())
+        narrow.name = "CSV after narrowing the native divider"
+        narrow.lifetime = .keepAlways
+        add(narrow)
+        divider().doubleClick()
+        let fitted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            abs(header.frame.width - initialWidth) < 2 && abs(body.frame.height - initialHeight) < 2
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [fitted], timeout: 8), .completed,
+                       "Double-clicking the same divider restores readable fit and reflows the original field")
+        XCTAssertFalse(window.textViews["bailey.csv.cell.editor"].exists)
+        XCTAssertTrue(table.staticTexts["1"].exists)
+        XCTAssertEqual(try Data(contentsOf: file), Data(source.utf8))
+        let fit = XCTAttachment(screenshot: window.screenshot())
+        fit.name = "CSV after native divider fit"
+        fit.lifetime = .keepAlways
+        add(fit)
+    }
+
     func testBoundaryCSVSwitchesToSourceAndCanCloseWithoutBlockingOtherTabs() throws {
         guard let dir = ProcessInfo.processInfo.environment["BAILEY_PREVIEW_ACCEPTANCE_ROOT"] else {
             throw XCTSkip("Set BAILEY_PREVIEW_ACCEPTANCE_ROOT to test the near-32-MiB source transition")
@@ -734,7 +785,7 @@ final class CSVPreviewUITests: XCTestCase {
         app.typeKey(XCUIKeyboardKey.return.rawValue, modifierFlags: [])
         let renamed = header("Measured strain rate")
         XCTAssertTrue(renamed.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertGreaterThan(renamed.frame.width, narrow + 30)
+        XCTAssertEqual(renamed.frame.width, narrow, accuracy: 1)
         app.typeKey("s", modifierFlags: .command)
         let expected = original.replacingOccurrences(of: "A;", with: "Measured strain rate;")
         let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
