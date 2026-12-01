@@ -794,8 +794,6 @@ final class GitStatusModel {
     private(set) var ahead = 0
     private(set) var behind = 0
     private(set) var hasUpstream = false
-    private(set) var lineAdditions = 0
-    private(set) var lineDeletions = 0
     private(set) var mergeEntries: [Entry] = []
     private(set) var stagedEntries: [Entry] = []
     private(set) var changedEntries: [Entry] = []
@@ -1273,7 +1271,6 @@ final class GitStatusModel {
     }
 
     private(set) var branches: [String] = []
-    private(set) var defaultBranch: String?
     private(set) var remotes: [String] = []
 
     /// Only fetch URLs are needed to open hosted repositories.
@@ -1436,14 +1433,13 @@ final class GitStatusModel {
     var canUseCurrentReferences: Bool { canUseCurrentStatus && hasCurrentReferences }
     var canUseCurrentHistory: Bool { canUseCurrentReferences && hasCurrentHistory }
     var canUseCurrentStashes: Bool { canUseCurrentStatus && hasCurrentStashes }
-    private(set) var hasCurrentLineTotals = false
     /// A restored cache or a replaced SSH channel is display-only until
     /// the current core status verifies the active repository and HEAD.
     private(set) var needsCoreVerification = false
     var canUseCurrentStatus: Bool {
         !needsCoreVerification && statusError == nil
     }
-    /// Optional history, stash, ignored paths or line-count metadata failed.
+    /// Optional history, stash, ignored paths or worktree metadata failed.
     /// The independently verified core status remains usable.
     private var fullDetailError: String?
     private var historyPageError: String?
@@ -1710,7 +1706,6 @@ final class GitStatusModel {
                 hasCurrentHistory = false
                 hasCurrentStashes = false
                 hasCurrentWorktrees = false
-                hasCurrentLineTotals = false
                 needsCoreVerification = true
             }
         } else if targetChanged {
@@ -1720,7 +1715,6 @@ final class GitStatusModel {
             hasCurrentHistory = false
             hasCurrentStashes = false
             hasCurrentWorktrees = false
-            hasCurrentLineTotals = false
             releaseHistoryDetails()
             invalidateStatusRefresh()
             needsCoreVerification = true
@@ -1932,7 +1926,6 @@ final class GitStatusModel {
                                 || !self.canUseCurrentReferences
                                 || (latest.worktreeLocations != nil && latest.worktreeLocations != self.worktreeLocations)
                                 || (latest.history != nil && latest.history?.refsByName != self.refsByName) {
-                        self.hasCurrentLineTotals = false
                         self.queueRefresh(.full)
                     } else if let error = latest.detailError {
                         self.historyPageError = error
@@ -4230,15 +4223,11 @@ final class GitStatusModel {
     }
 
     private func clearDetails() {
-        lineAdditions = 0
-        lineDeletions = 0
         hasCurrentReferences = false
         hasCurrentHistory = false
         hasCurrentStashes = false
-        hasCurrentLineTotals = false
         branches = []
         refsByName = [:]
-        defaultBranch = nil
         remotes = []
         recentCommits = []
         releaseHistoryDetails()
@@ -4320,7 +4309,6 @@ final class GitStatusModel {
             hasCurrentHistory = false
             hasCurrentStashes = false
             hasCurrentWorktrees = false
-            hasCurrentLineTotals = false
         }
         if repositoryIdentity != result.topLevel {
             clearPanelNavigation()
@@ -4357,7 +4345,6 @@ final class GitStatusModel {
             if branches != core.branches { branches = core.branches }
             if refsByName != core.refsByName { refsByName = core.refsByName }
             if remotes != core.remotes { remotes = core.remotes }
-            if defaultBranch != core.defaultBranch { defaultBranch = core.defaultBranch }
             if !hasCurrentReferences { hasCurrentReferences = true }
         }
         if let history = result.history { applyHistory(history) }
@@ -4379,16 +4366,6 @@ final class GitStatusModel {
             }
             if hasCurrentStashes != (result.stashes != nil) {
                 hasCurrentStashes = result.stashes != nil
-            }
-        }
-        if let totals = result.lineTotals {
-            switch totals {
-            case .available(let additions, let deletions):
-                if lineAdditions != additions { lineAdditions = additions }
-                if lineDeletions != deletions { lineDeletions = deletions }
-                if !hasCurrentLineTotals { hasCurrentLineTotals = true }
-            case .unavailable:
-                if hasCurrentLineTotals { hasCurrentLineTotals = false }
             }
         }
         if presentation.decorations != fileDecorations {
@@ -4445,7 +4422,6 @@ final class GitStatusModel {
         var coreMetadata: StatusCoreMetadata?
         var detailsCompleted = false
         var detailError: String?
-        var lineTotals: StatusLineTotals?
         var history: StatusHistory?
         var stashes: [Stash]?
         var worktrees: [WorktreeChanges]?
@@ -4465,7 +4441,6 @@ final class GitStatusModel {
                 snapshot.ignoredLoaded = true
                 snapshot.ignoredPaths = previous.ignoredPaths
             }
-            if snapshot.lineTotals == nil { snapshot.lineTotals = previous.lineTotals }
             return snapshot
         }
 
@@ -4482,12 +4457,6 @@ final class GitStatusModel {
         var branches: [String] = []
         var refsByName: [String: GitRef] = [:]
         var remotes: [String] = []
-        var defaultBranch: String?
-    }
-
-    nonisolated enum StatusLineTotals: Equatable, Sendable {
-        case available(additions: Int, deletions: Int)
-        case unavailable
     }
 
     nonisolated struct StatusHistory: Equatable, Sendable {
@@ -4681,12 +4650,6 @@ final class GitStatusModel {
                     name.hasPrefix("refs/heads/") ? String(name.dropFirst("refs/heads/".count)) : nil
                 }.sorted()
                 metadata.remotes = remoteRun.stdout.split(separator: "\n").map(String.init).sorted()
-                if let remote = metadata.remotes.contains("origin") ? "origin" : metadata.remotes.first,
-                   let ref = metadata.refsByName["refs/remotes/\(remote)/HEAD"]?.symbolic,
-                   ref.hasPrefix("refs/remotes/\(remote)/") {
-                    let name = String(ref.dropFirst("refs/remotes/\(remote)/".count))
-                    if metadata.branches.contains(name) { metadata.defaultBranch = name }
-                }
                 result.coreMetadata = metadata
             } else {
                 result.detailError = gitFailureMessage(
@@ -4737,36 +4700,6 @@ final class GitStatusModel {
             }
         }
 
-        let diff = await statusGit(
-            result.hasHead ? ["diff", "--numstat", "HEAD", "--"] : ["diff", "--numstat", "--cached", "--"],
-            in: resolvedRoot, batched: false
-        )
-        if diff.status == 0 {
-            var totals = parseNumstat(diff.stdout)
-            var totalsReadable = true
-            if !result.hasHead {
-                let unstaged = await statusGit(["diff", "--numstat", "--"], in: resolvedRoot, batched: false)
-                if unstaged.status == 0 {
-                    let extra = parseNumstat(unstaged.stdout)
-                    totals.additions += extra.additions
-                    totals.deletions += extra.deletions
-                } else { totalsReadable = false }
-            }
-            if totalsReadable {
-                do {
-                    let untracked = try await untrackedLineAdditions(
-                        for: result.entries, in: resolvedRoot, backend: backend, deadline: deadline
-                    )
-                    result.lineTotals = untracked.complete
-                        ? .available(additions: totals.additions + untracked.lines, deletions: totals.deletions)
-                        : .unavailable
-                } catch {
-                    result.lineTotals = .unavailable
-                }
-            } else { result.lineTotals = .unavailable }
-        } else {
-            result.lineTotals = .unavailable
-        }
         if kind == .full, let locations = result.worktreeLocations {
             let worktrees = await loadOtherWorktrees(
                 in: resolvedRoot, locations: locations, backend: backend, deadline: deadline
@@ -5101,105 +5034,6 @@ final class GitStatusModel {
             index += 1
         }
         return result
-    }
-
-    /// Adds the numeric columns from `git diff --numstat`. Binary-file rows
-    /// use `-` instead of a count and therefore contribute zero lines.
-    nonisolated static func parseNumstat(_ output: String) -> (additions: Int, deletions: Int) {
-        output.split(separator: "\n").reduce(into: (additions: 0, deletions: 0)) { total, row in
-            let fields = row.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
-            guard fields.count >= 2 else { return }
-            total.additions += Int(fields[0]) ?? 0
-            total.deletions += Int(fields[1]) ?? 0
-        }
-    }
-
-    private nonisolated static func untrackedLineAdditions(
-        for entries: [Entry], in root: String, backend: WorkspaceBackend, deadline: Date
-    ) async throws -> (lines: Int, complete: Bool) {
-        let maximumFiles = 2_048
-        let maximumFileBytes = 8 * 1_024 * 1_024
-        var remainingBytes = 32 * 1_024 * 1_024
-        let rootURL = URL(fileURLWithPath: root, isDirectory: true).standardizedFileURL
-        let rootPrefix = rootURL.path.hasSuffix("/") ? rootURL.path : rootURL.path + "/"
-        let untracked = entries.filter { $0.staged == "?" }
-        let paths = untracked.prefix(maximumFiles).compactMap { entry -> URL? in
-            let url = rootURL.appendingPathComponent(entry.path).standardizedFileURL
-            return url.path.hasPrefix(rootPrefix) ? url : nil
-        }
-        var complete = paths.count == untracked.count
-        guard !paths.isEmpty else { return (0, complete) }
-        if !(backend is LocalWorkspaceBackend) {
-            let remaining = deadline.timeIntervalSinceNow
-            guard remaining > 0 else { throw WorkspaceError.timedOut }
-            let result = try await backend.run(
-                argv: ["sh", "-c", RemoteCommands.untrackedLineCountsCommand(
-                    totalByteBudget: remainingBytes, perFileByteCap: maximumFileBytes)],
-                cwd: root, env: nil,
-                stdin: RemoteCommands.untrackedLineCountsInput(paths: paths.map(\.path)),
-                timeout: remaining
-            )
-            guard result.status == 0,
-                  let output = String(data: result.stdout, encoding: .utf8),
-                  let counts = RemoteCommands.parseUntrackedLineCounts(
-                    output, maximumFiles: paths.count, totalByteBudget: remainingBytes,
-                    perFileByteCap: maximumFileBytes
-                  ) else {
-                throw RemoteConnectionError.commandFailed(status: result.status,
-                    message: String(localized: "Unable to read Git status.", table: "Git"))
-            }
-            complete = complete && counts.count == paths.count && counts.allSatisfy(\.complete)
-            return (counts.reduce(0) { $0 + $1.lines }, complete)
-        }
-        var total = 0
-        for url in paths {
-            guard deadline.timeIntervalSinceNow > 0 else { throw WorkspaceError.timedOut }
-            guard remainingBytes > 0 else { return (total, false) }
-            let count = try textLineCount(
-                at: url, maximumBytes: min(maximumFileBytes, remainingBytes), deadline: deadline
-            )
-            total += count.lines
-            remainingBytes -= count.bytesRead
-            complete = complete && count.complete
-        }
-        return (total, complete)
-    }
-
-    nonisolated static func textLineCount(
-        at url: URL, maximumBytes: Int, deadline: Date
-    ) throws -> (lines: Int, bytesRead: Int, complete: Bool) {
-        let values = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
-        if values.isSymbolicLink == true { return (1, 0, true) }
-        guard values.isRegularFile == true,
-              let fileSize = values.fileSize, fileSize <= maximumBytes else { return (0, 0, false) }
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        let count = try countTextLines(maximumBytes: maximumBytes) { limit in
-            guard deadline.timeIntervalSinceNow > 0 else { throw WorkspaceError.timedOut }
-            return try handle.read(upToCount: limit)
-        }
-        if count.binary { return (0, count.bytesRead, true) }
-        let complete = try handle.seekToEnd() == UInt64(count.bytesRead)
-        return (complete ? count.lines : 0, count.bytesRead, complete)
-    }
-
-    nonisolated static func countTextLines(
-        maximumBytes: Int, read: (Int) throws -> Data?
-    ) throws -> (lines: Int, bytesRead: Int, binary: Bool) {
-        guard maximumBytes > 0 else { return (0, 0, false) }
-        let probe = try read(min(8_000, maximumBytes)) ?? Data()
-        if probe.contains(0) { return (0, probe.count, true) }
-        var bytesRead = probe.count
-        var lines = probe.reduce(0) { $0 + ($1 == 10 ? 1 : 0) }
-        var lastByte = probe.last
-        while bytesRead < maximumBytes {
-            guard let chunk = try read(min(64 * 1_024, maximumBytes - bytesRead)),
-                  !chunk.isEmpty else { break }
-            bytesRead += chunk.count
-            lines += chunk.reduce(0) { $0 + ($1 == 10 ? 1 : 0) }
-            lastByte = chunk.last
-        }
-        return (lines + (lastByte == nil || lastByte == 10 ? 0 : 1), bytesRead, false)
     }
 
     private nonisolated static let refSnapshotArguments = [

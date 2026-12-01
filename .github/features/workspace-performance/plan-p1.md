@@ -95,7 +95,7 @@ CPU 和主线程最长占用，取消后不得残留积压任务或完整旧索�
 ### P1-T4 收敛 Git 刷新的附加查询与其他 Worktree 扫描
 
 `GitStatusModel.runGitStatus` 的 full 路径除了 P1-T1 的状态扫描，还查询 Ref、远端、历史、Stash、
-numstat、未跟踪行数及工作树；`loadOtherWorktrees` 对每个非当前且非 prunable 的 Worktree
+忽略装饰及工作树；`loadOtherWorktrees` 对每个非当前且非 prunable 的 Worktree
 执行完整 porcelain 状态读取，本机逐个执行，远端已有批处理。
 即使状态未变，文件事件与重新激活也进入完整刷新；`configureLocalWatcher` 监听共享元数据及所有工作树。
 这些是源码事实，不代表所有查询都多余。现有 indexOnly/historyOnly、预算和分阶段发布必须复用。
@@ -105,12 +105,12 @@ P1-T1 后按真实触发来源统计各命令的耗时、CPU、读取字节和�
 对仍需读的详情保留一致性和错误资格；若多个消费者有重叠刷新，在现有生产任务所有者合并，
 不做全局轮询、无依据的 freshness TTL 或将全部 Worktree 变更延迟到展开。
 仅在具有可靠失效条件及实测收益时缩小刷新范围，丢事件、手动刷新、重连和未知变化仍完整核验。
-未跟踪统计保持现有读取预算，不能把截断值当精确值。
+状态刷新不为汇总行数读取文件正文。
 
 验证 `GitStatusModelTests`、`GitPanelVisibilityTests`、`GitGraphWorktreePresentationTests`、
 `GitRemoteRefreshIntegrationTests`；1／4／20 个真实 Worktree、连续文件改动、
 外部 commit/checkout/stash、Ref 与 ignore 变化、分支重写、共享 HEAD、其他工作树缺失或失效；
-核对底栏行数、全部 Graph/Changes 数据及写资格，分别测核心和详情。
+核对全部 Graph/Changes 数据及写资格，分别测核心和详情。
 更新 [Git](../../../docs/features/git.md)。
 
 <a id="p1-t5"></a>

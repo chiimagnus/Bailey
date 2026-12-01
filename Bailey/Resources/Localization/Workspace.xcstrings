@@ -201,16 +201,6 @@
         }
       }
     },
-    "Clean" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无更改"
-          }
-        }
-      }
-    },
     "Commands" : {
       "comment" : "Command palette section title.",
       "localizations" : {
@@ -278,16 +268,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法重命名为“%@”。"
-          }
-        }
-      }
-    },
-    "detached HEAD" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "分离 HEAD"
           }
         }
       }

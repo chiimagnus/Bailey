@@ -741,7 +741,7 @@ final class GitStatusModelTests: XCTestCase {
         XCTAssertTrue(git(["status", "--porcelain=v1"]).isEmpty)
     }
 
-    func testBackgroundRefreshPreservesUnchangedToolbarAndGraphData() async throws {
+    func testUnchangedBackgroundRefreshDoesNotRepublishChangesOrGraph() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -764,19 +764,16 @@ final class GitStatusModelTests: XCTestCase {
         let model = GitStatusModel()
         model.sync(root: directory.path, backend: backend, scope: "ssh:poll-test")
         try await wait { model.hasResolvedStatus && !model.isRefreshing }
-        XCTAssertEqual(model.lineAdditions, 1)
-        XCTAssertTrue(model.hasCurrentLineTotals)
+        let originalChanges = model.changedEntries
+        XCTAssertEqual(originalChanges.map(\.path), ["tracked.txt"])
         let originalCommits = model.recentCommits
 
-        let toolbarChanged = expectation(description: "Unchanged refresh does not invalidate status bar")
-        toolbarChanged.isInverted = true
+        let changesPublished = expectation(description: "Unchanged refresh does not republish Changes")
+        changesPublished.isInverted = true
         withObservationTracking({
-            _ = model.hasCurrentLineTotals
-            _ = model.lineAdditions
-            _ = model.lineDeletions
             _ = model.branch
             _ = model.changedEntries
-        }) { toolbarChanged.fulfill() }
+        }) { changesPublished.fulfill() }
         let menuChanged = expectation(description: "Unchanged refresh does not rebuild graph menu")
         menuChanged.isInverted = true
         withObservationTracking({
@@ -797,17 +794,17 @@ final class GitStatusModelTests: XCTestCase {
         }
         let suspended = await backend.awaitingGit
         XCTAssertTrue(suspended, "The test must observe an actual in-flight refresh")
-        XCTAssertTrue(model.hasCurrentLineTotals, "In-flight refresh must preserve confirmed totals")
-        XCTAssertEqual(model.lineAdditions, 1)
+        XCTAssertEqual(model.changedEntries, originalChanges, "In-flight refresh must preserve confirmed entries")
         await backend.releaseGitRequest()
         try await wait { !model.isRefreshing }
         XCTAssertEqual(model.recentCommits, originalCommits)
-        await fulfillment(of: [toolbarChanged, menuChanged], timeout: 0.2)
+        await fulfillment(of: [changesPublished, menuChanged], timeout: 0.2)
 
-        try Data("one\ntwo\nthree\n".utf8).write(to: file)
+        try Data("another change\n".utf8).write(to: directory.appendingPathComponent("other.txt"))
         model.refresh()
         try await wait { !model.isRefreshing }
-        XCTAssertEqual(model.lineAdditions, 2, "Real changes must still update the status bar")
+        XCTAssertEqual(Set(model.changedEntries.map(\.path)), ["tracked.txt", "other.txt"])
+        XCTAssertEqual(model.recentCommits, originalCommits)
     }
 
     func testLocalFileChangesRefreshWithoutPollingOrManualRefresh() async throws {
@@ -1524,8 +1521,7 @@ final class GitStatusModelTests: XCTestCase {
         XCTAssertEqual(model.headOID, initialHead)
         XCTAssertEqual(model.recentCommits, initialHistory)
         XCTAssertTrue(model.canUseCurrentHistory)
-        XCTAssertTrue(model.hasCurrentLineTotals)
-        XCTAssertEqual(model.lineAdditions, 2)
+        XCTAssertEqual(model.stagedEntries.map(\.path), ["fresh.txt"])
         XCTAssertEqual(GitCommandExecution.run(["diff", "--cached", "--name-only"], in: directory.path).stdout,
             "fresh.txt\n")
         let stagedCommands = Array((await backend.commands).dropFirst(beforeStage)).joined(separator: "\n")
@@ -1536,7 +1532,7 @@ final class GitStatusModelTests: XCTestCase {
         try Data("three\n".utf8).write(to: directory.appendingPathComponent("untracked.txt"))
         model.refresh()
         try await wait { !model.isRefreshing }
-        XCTAssertEqual(model.lineAdditions, 3)
+        XCTAssertEqual(model.changedEntries.map(\.path), ["untracked.txt"])
 
         let beforePage = await backend.commands.count
         XCTAssertTrue(model.loadMoreCommits())
@@ -1552,7 +1548,7 @@ final class GitStatusModelTests: XCTestCase {
         XCTAssertFalse(pageCommands.contains("count_bytes()"), pageCommands)
         XCTAssertFalse(pageCommands.contains("git 'stash' 'list' "), pageCommands)
         XCTAssertTrue(model.canUseCurrentHistory)
-        XCTAssertEqual(model.lineAdditions, 3)
+        XCTAssertEqual(model.changedEntries.map(\.path), ["untracked.txt"])
 
         XCTAssertEqual(GitCommandExecution.run(["tag", "outside"], in: directory.path).status, 0)
         model.refresh()
@@ -1689,7 +1685,6 @@ final class GitStatusModelTests: XCTestCase {
         try await wait { !model.isBusy && !model.isRefreshing }
         XCTAssertNotNil(model.refsByName["refs/tags/new-external"])
         XCTAssertEqual(model.stagedEntries.map(\.path), ["new.txt"])
-        XCTAssertTrue(model.hasCurrentLineTotals)
     }
 
     func testHistoryPageEscalatesWhenExternalReferenceChanges() async throws {
@@ -1775,7 +1770,7 @@ final class GitStatusModelTests: XCTestCase {
         let model = GitStatusModel()
         model.sync(root: directory.path, backend: backend, scope: "ssh:page-files")
         try await wait { model.hasResolvedStatus && !model.isRefreshing }
-        XCTAssertEqual(model.lineAdditions, 0)
+        XCTAssertTrue(model.changedEntries.isEmpty)
         await backend.suspendHistoryRequest()
         XCTAssertTrue(model.loadMoreCommits())
         let deadline = Date().addingTimeInterval(10)
@@ -1792,8 +1787,6 @@ final class GitStatusModelTests: XCTestCase {
         try await wait { !model.isRefreshing && !model.isLoadingMoreCommits }
         XCTAssertEqual(model.recentCommits.count, 32)
         XCTAssertEqual(model.changedEntries.map(\.path), ["new.txt"])
-        XCTAssertEqual(model.lineAdditions, 1)
-        XCTAssertTrue(model.hasCurrentLineTotals)
     }
 
     func testFileDecorationsMatchFullScanForModifiedRenamedIgnoredAndDuplicatePath() async throws {
@@ -1980,7 +1973,6 @@ final class GitStatusModelTests: XCTestCase {
         XCTAssertEqual(model.changedEntries.map(\.path), ["new.txt"])
         XCTAssertNil(model.repositoryOperation)
         XCTAssertFalse(model.canUseCurrentHistory)
-        XCTAssertFalse(model.hasCurrentLineTotals)
         let timeouts = await backend.requestTimeouts
         XCTAssertTrue(timeouts.allSatisfy { $0 != nil && $0! > 0 && $0! <= 24 })
         let runsBeforeAction = await backend.gitRuns
@@ -2090,27 +2082,52 @@ final class GitStatusModelTests: XCTestCase {
         XCTAssertEqual(runs, 1)
     }
 
-    func testCappedLineTotalsAreUnknownUntilACompleteReadSucceeds() async throws {
+    func testStatusRefreshDoesNotReadChangedFileBodies() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        XCTAssertEqual(GitCommandExecution.run(["init", "-q"], in: directory.path).status, 0)
-        let file = directory.appendingPathComponent("untracked")
-        try Data(repeating: 65, count: 8 * 1_024 * 1_024 + 1).write(to: file)
+        for args in [["init", "-q", "-b", "main"], ["config", "user.name", "Status Test"],
+                     ["config", "user.email", "status@invalid"], ["config", "commit.gpgsign", "false"]] {
+            let result = GitCommandExecution.run(args, in: directory.path)
+            XCTAssertEqual(result.status, 0, result.stderr)
+        }
+        let tracked = directory.appendingPathComponent("tracked.txt")
+        try Data("staged\n".utf8).write(to: tracked)
+        XCTAssertEqual(GitCommandExecution.run(["add", "tracked.txt"], in: directory.path).status, 0)
+        try Data("staged\nunstaged\n".utf8).write(to: tracked)
+        let untrackedName = "新\n记录.txt"
+        let untracked = directory.appendingPathComponent(untrackedName)
+        let body = Data(repeating: 65, count: (8 << 20) + 1)
+        try body.write(to: untracked)
+
+        let backend = DiscardRemoteWorkspaceFixture()
         let model = GitStatusModel()
-        model.sync(root: directory.path)
+        model.sync(root: directory.path, backend: backend, scope: "ssh:metadata-only")
         try await wait { model.hasResolvedStatus && !model.isRefreshing }
         XCTAssertTrue(model.isRepo)
+        XCTAssertFalse(model.hasHead)
         XCTAssertTrue(model.canUseCurrentHistory)
-        XCTAssertFalse(model.hasCurrentLineTotals)
         XCTAssertNil(model.statusError)
-        XCTAssertEqual(model.changedEntries.map(\.path), ["untracked"])
-        try Data("one\ntwo".utf8).write(to: file)
+        XCTAssertEqual(model.stagedEntries.map(\.path), ["tracked.txt"])
+        XCTAssertEqual(Set(model.changedEntries.map(\.path)), ["tracked.txt", untrackedName])
+
+        XCTAssertEqual(GitCommandExecution.run(["commit", "-qm", "initial"], in: directory.path).status, 0)
         model.refresh()
         try await wait { !model.isRefreshing }
-        XCTAssertTrue(model.hasCurrentLineTotals)
-        XCTAssertEqual(model.lineAdditions, 2)
-        XCTAssertEqual(model.lineDeletions, 0)
+        XCTAssertTrue(model.hasHead)
+        XCTAssertEqual(model.recentCommits.count, 1)
+        XCTAssertTrue(model.stagedEntries.isEmpty)
+        XCTAssertEqual(Set(model.changedEntries.map(\.path)), ["tracked.txt", untrackedName])
+        XCTAssertEqual(model.fileDecorations["tracked.txt"], .modified)
+        XCTAssertEqual(model.fileDecorations[untrackedName], .untracked)
+        XCTAssertEqual(try Data(contentsOf: untracked), body)
+
+        let commands = await backend.commands
+        XCTAssertTrue(commands.contains { $0.contains("--porcelain=v2") })
+        XCTAssertFalse(commands.contains { $0.contains("--numstat") },
+                       "Refresh cannot request invisible repository-wide diff totals")
+        XCTAssertFalse(commands.contains { $0.contains("count_bytes()") },
+                       "Refresh cannot read untracked file bodies to compute invisible totals")
     }
 
     func testDetailsQualificationFollowsCoreIdentityRatherThanRefreshActivity() async throws {
