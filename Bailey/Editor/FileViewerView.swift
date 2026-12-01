@@ -391,7 +391,6 @@ final class FileTab: nonisolated Identifiable {
     @ObservationIgnored private var cachedMarkdownResource: PreviewResource?
     @ObservationIgnored var markdownReadingOffset: Int?
     @ObservationIgnored var markdownReadingViewportY: CGFloat = 0
-    var markdownScrollSyncEnabled = true
     var markdownSourceOffset: Int?
     @ObservationIgnored var pendingMarkdownSource: (request: String, offset: Int, focus: Bool)?
     var pendingMarkdownFragment: String?

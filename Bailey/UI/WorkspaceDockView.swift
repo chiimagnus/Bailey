@@ -957,14 +957,6 @@ struct DockTabGroupView: View {
                 }
             }
             if file.canPreviewMarkdown {
-                Toggle(String(localized: "Synchronize Scrolling", table: "Editor"), isOn: Binding(
-                    get: { file.markdownScrollSyncEnabled },
-                    set: { value in
-                        guard case .file(let current)? = currentMenuTab(tabID)?.content else { return }
-                        current.markdownScrollSyncEnabled = value
-                        if value { current.editorCoordinator?.refreshMarkdownViewport() }
-                    }
-                ))
                 Button(String(localized: "Outline…", table: "Editor")) {
                     if currentMenuTab(tabID) != nil { markdownPopover = .outline(tabID) }
                 }

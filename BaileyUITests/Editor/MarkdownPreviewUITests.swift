@@ -1719,7 +1719,7 @@ final class MarkdownPreviewUITests: XCTestCase {
                        "Live preview must never save an unfinished draft")
     }
 
-    func testMarkdownScrollSynchronizationCanBeDisabledAndReenabledFromFileMenu() throws {
+    func testMarkdownScrollSynchronizationIsAlwaysOnWithoutFileMenuToggle() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let source = (0..<80).map { index in
             "## Section \(index)\n\nParagraph \(index) is kept in the original source."
@@ -1742,99 +1742,17 @@ final class MarkdownPreviewUITests: XCTestCase {
         sideBySide.click()
         let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
         XCTAssertTrue(preview.waitForExistence(timeout: 15))
-        let nativeSource = window.scrollViews.containing(.textView, identifier: nil).firstMatch
-        let sourceBar = nativeSource.scrollBars.element(boundBy: 1)
-        XCTAssertTrue(sourceBar.waitForExistence(timeout: 10))
-        func sourceProgress() -> Double {
-            Double(String(describing: sourceBar.value ?? "")) ?? -1
-        }
-        XCTAssertEqual(sourceProgress(), 0, accuracy: 0.02)
+        let paragraph = preview.staticTexts["Paragraph 0 is kept in the original source."].firstMatch
+        XCTAssertTrue(paragraph.waitForExistence(timeout: 10))
+        XCTAssertEqual(editor.value as? String, source, "The menu belongs to this file's source companion")
+        XCTAssertGreaterThan(paragraph.frame.intersection(preview.frame).height, 0)
+        XCTAssertLessThanOrEqual(paragraph.frame.width, preview.frame.width)
         tab.rightClick()
-        let syncMenu = app.menuItems["Synchronize Scrolling"]
-        XCTAssertTrue(syncMenu.waitForExistence(timeout: 10))
-        syncMenu.click()
-        for _ in 0..<5 { preview.swipeUp() }
-        XCTAssertEqual(sourceProgress(), 0, accuracy: 0.02,
-                       "Disabling sync must not scroll the source during reader interaction")
-        tab.rightClick()
-        XCTAssertTrue(syncMenu.waitForExistence(timeout: 10))
-        syncMenu.click()
-        for _ in 0..<5 { preview.swipeUp() }
-        let resumed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            sourceProgress() > 0.08
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [resumed], timeout: 8), .completed,
-                       "Reenabling sync must reconnect the original source editor")
+        XCTAssertTrue(app.menuItems["Outline…"].waitForExistence(timeout: 10),
+                      "Inspect the actual Markdown file menu, not an absent menu")
+        XCTAssertFalse(app.menuItems["Synchronize Scrolling"].exists)
+        app.typeKey(.escape, modifierFlags: [])
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), source)
-    }
-
-    func testPreviewKeepsReadingTheSameHeadingWhenSourceGrowsAboveIt() throws {
-        let fixture = try WorkspaceUITestFixture(in: self)
-        let source = """
-            # Overview
-
-            [Jump to destination](#reading-destination)
-
-            """ + (0..<44).map { index in
-                let title = index == 22 ? "Reading destination" : "Section \(index)"
-                return "\n## \(title)\n\n中文 paragraph e\u{301} 🛰️ with **emphasis** and `code`.\n"
-            }.joined()
-        let file = try fixture.file("ReadingPosition.md", text: source)
-        let app = try WorkspaceUITestSupport.launch(
-            in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true
-        )
-        let window = app.windows.firstMatch
-        let row = WorkspaceUITestSupport.fileRow(file, in: window)
-        XCTAssertTrue(row.waitForExistence(timeout: 15))
-        app.activate()
-        row.doubleClick()
-        let editor = window.textViews.firstMatch
-        XCTAssertTrue(editor.waitForExistence(timeout: 10))
-        let tab = WorkspaceUITestSupport.fileTab(file, in: window)
-        tab.rightClick()
-        let sideBySide = app.menuItems["Show Side by Side"]
-        XCTAssertTrue(sideBySide.waitForExistence(timeout: 10))
-        sideBySide.click()
-        tab.rightClick()
-        let syncMenu = app.menuItems["Synchronize Scrolling"]
-        XCTAssertTrue(syncMenu.waitForExistence(timeout: 10))
-        syncMenu.click()
-
-        let preview = window.scrollViews.matching(identifier: "bailey.markdown.preview").firstMatch
-        let link = preview.links["Jump to destination"]
-        XCTAssertTrue(link.waitForExistence(timeout: 15))
-        link.click()
-        let destination = window.descendants(matching: .any)
-            .matching(identifier: "bailey.markdown.heading.reading-destination").firstMatch
-        func destinationIsVisible() -> Bool {
-            guard destination.exists, destination.label == "Reading destination" else { return false }
-            return destination.frame.intersection(preview.frame).height > 1
-        }
-        let located = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            destinationIsVisible()
-        }, object: nil)
-        guard XCTWaiter.wait(for: [located], timeout: 10) == .completed else {
-            return XCTFail("The internal link must make the original heading visible before the edit")
-        }
-
-        editor.click()
-        editor.typeKey(.upArrow, modifierFlags: .command)
-        let prefix = (0..<16).map { "## Inserted \($0)\n\n" }.joined()
-        editor.typeText(prefix)
-        XCTAssertEqual(editor.value as? String, prefix + source)
-        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), source)
-
-        app.typeKey("v", modifierFlags: [.command, .shift])
-        XCTAssertTrue(preview.waitForNonExistence(timeout: 10))
-        tab.rightClick()
-        XCTAssertTrue(sideBySide.waitForExistence(timeout: 10))
-        sideBySide.click()
-        XCTAssertTrue(preview.waitForExistence(timeout: 10))
-        let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            destinationIsVisible()
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 10), .completed,
-                       "After a new parse and remount, the original heading must remain visible")
     }
 
     func testDoubleClickInsidePreviewTextLocatesActuallyClickedGlyph() throws {

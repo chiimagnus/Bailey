@@ -410,7 +410,6 @@ struct SourceTextEditor: NSViewRepresentable {
         @discardableResult
         func showMarkdownSource(atUTF16Offset offset: Int) -> Bool {
             guard let file, file.editorCoordinator === self,
-                  file.markdownScrollSyncEnabled,
                   let scrollView, file.editorView === scrollView, scrollView.window != nil,
                   let editor = scrollView.documentView as? NativeCodeTextView,
                   editor.textStorage === file.nativeTextStorage,
@@ -449,7 +448,7 @@ struct SourceTextEditor: NSViewRepresentable {
         }
 
         func refreshMarkdownViewport() {
-            guard let file, file.canPreviewMarkdown, file.markdownScrollSyncEnabled,
+            guard let file, file.canPreviewMarkdown,
                   let mapping = file.currentMarkdownSnapshot?.document.sourceIndex,
                   let scrollView, scrollView.window != nil,
                   let editor = scrollView.documentView as? NativeCodeTextView else { return }
