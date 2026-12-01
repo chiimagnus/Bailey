@@ -14,6 +14,38 @@ final class MarkdownPreviewUITests: XCTestCase {
             .matching(identifier: "bailey.markdown.heading.\(anchor)").firstMatch
     }
 
+    func testThousandCharacterMarkdownTablesWrapInsideTheReader() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let values = [String(repeating: "UNBROKEN", count: 140), String(repeating: "中文🛰️", count: 520)]
+        let sources = [
+            "| Latin | CJK |\n| --- | --- |\n| \(values[0]) | \(values[1]) |",
+            "<table><tr><th>Latin</th><th>CJK</th></tr><tr><td>\(values[0])</td><td>\(values[1])</td></tr></table>"
+        ]
+        let files = try sources.enumerated().map { try fixture.file("LongTable\($0.offset).md", text: $0.element) }
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        for (index, file) in files.enumerated() {
+            let row = WorkspaceUITestSupport.fileRow(file, in: window)
+            XCTAssertTrue(row.waitForExistence(timeout: 15))
+            row.doubleClick()
+            XCTAssertTrue(window.textViews.firstMatch.waitForExistence(timeout: 10))
+            app.typeKey("v", modifierFlags: [.command, .shift])
+            let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
+            XCTAssertTrue(preview.waitForExistence(timeout: 15))
+            for value in values {
+                let text = preview.staticTexts.matching(NSPredicate(format: "value == %@ OR label == %@", value, value)).firstMatch
+                XCTAssertTrue(text.waitForExistence(timeout: 10))
+                let wrapped = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    text.frame.height > 30 && text.frame.width <= preview.frame.width
+                        && text.frame.maxX <= preview.frame.maxX + 1
+                }, object: nil)
+                XCTAssertEqual(XCTWaiter.wait(for: [wrapped], timeout: 10), .completed)
+            }
+            XCTAssertEqual(try Data(contentsOf: file), Data(sources[index].utf8))
+        }
+    }
+
     func testGitHubAlertsShowFiveNativeTitlesAndPreserveQuotedContent() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let titles = ["Note", "Tip", "Important", "Warning", "Caution"]
