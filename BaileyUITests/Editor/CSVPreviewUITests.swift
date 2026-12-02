@@ -4,6 +4,165 @@ import XCTest
 
 @MainActor
 final class CSVPreviewUITests: XCTestCase {
+    func testOrdinaryCSVScrollPreservesNativeGeometry() throws {
+        try checkHorizontalScroll(columns: 15)
+    }
+
+    func test4096ColumnCSVScrollAndNativeScrollbarPreserveRenderedContent() throws {
+        try checkHorizontalScroll(columns: 4096)
+    }
+
+    private func checkHorizontalScroll(columns: Int) throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let detail = String(repeating: "中文材料", count: 8)
+        let headings = ["Details"] + (1..<columns).map { "Column\($0)" }
+        let rows = (0..<20).map { row in
+            ([detail] + (1..<columns).map { column in "r\(row)c\(column)" }).joined(separator: ",")
+        }
+        let source = headings.joined(separator: ",") + "\n" + rows.joined(separator: "\n")
+        let file = try fixture.file("Horizontal.csv", text: source)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        if columns == 4096 {
+            // Exercise the real native thumb, not an AX rectangle left behind by an auto-hidden overlay.
+            app.terminate()
+            app.launchArguments += ["-AppleShowScrollBars", "Always"]
+            app.launch()
+        }
+        let window = app.windows.firstMatch
+        let fileRow = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(fileRow.waitForExistence(timeout: 15))
+        fileRow.doubleClick()
+        let table = WorkspaceUITestSupport.element("bailey.csv.table", in: app)
+        let surface = window.scrollViews.containing(.table, identifier: "bailey.csv.table").firstMatch
+        XCTAssertTrue(surface.waitForExistence(timeout: 12))
+        let first = table.staticTexts["r0c1"]
+        XCTAssertTrue(first.waitForExistence(timeout: 12))
+        let laidOut = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            first.frame.height > 25
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [laidOut], timeout: 10), .completed)
+        let geometry = first.frame
+        func assertVisibleBodyHasInk(_ screenshot: XCUIScreenshot) throws {
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: screenshot.pngRepresentation))
+            let scaleX = CGFloat(bitmap.pixelsWide) / window.frame.width
+            let scaleY = CGFloat(bitmap.pixelsHigh) / window.frame.height
+            let viewport = surface.frame
+            let left = Int((viewport.minX - window.frame.minX + 8) * scaleX)
+            let right = Int((viewport.maxX - window.frame.minX - 8) * scaleX)
+            let top = Int((geometry.minY - window.frame.minY + 2) * scaleY)
+            let bottom = Int((geometry.minY - window.frame.minY + 16) * scaleY)
+            var ink = 0
+            for y in top..<bottom {
+                for x in left..<right {
+                    if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+                       min(color.redComponent, color.greenComponent, color.blueComponent) > 0.6 { ink += 1 }
+                }
+            }
+            XCTAssertGreaterThan(ink, Int(40 * scaleX * scaleY),
+                                 "The populated visible CSV row must actually paint glyphs, not merely exist in AX")
+        }
+        let baseline = XCTAttachment(screenshot: window.screenshot())
+        baseline.name = "CSV complete-row height before horizontal scroll"
+        baseline.lifetime = .keepAlways
+        add(baseline)
+        if columns == 4096 {
+            for delta in [-1.0, 1.0, -1_024.0, 1_024.0] {
+                surface.scroll(byDeltaX: delta, deltaY: 0)
+                let screenshot = window.screenshot()
+                try assertVisibleBodyHasInk(screenshot)
+                let frame = XCTAttachment(screenshot: screenshot)
+                frame.name = "CSV 4096 isolated window immediately after input \(delta)"
+                frame.lifetime = .keepAlways
+                add(frame)
+            }
+        }
+        let marker = table.staticTexts["r0c5"]
+        let title = table.buttons["Column5"]
+        XCTAssertTrue(marker.isHittable)
+        let body = marker.frame, heading = title.frame
+        print("CSV_FRAME_GEOMETRY window=\(window.frame) body=\(body) heading=\(heading) viewport=\(surface.frame) document=\(table.frame)")
+        for delta in [-1.0, 1.0, -20.0, 20.0] {
+            surface.scroll(byDeltaX: delta, deltaY: 0)
+            var previous: CGRect?
+            let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                let current = table.frame
+                defer { previous = current }
+                return previous == current
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 4), .completed)
+            let viewport = surface.frame
+            // One realized native row is bounded; never enumerate the logical wide table.
+            let visible = try XCTUnwrap(table.tableRows.firstMatch.staticTexts.allElementsBoundByIndex.first { field in
+                let value = field.value as? String ?? field.label
+                let frame = field.frame
+                return value.hasPrefix("r0c") && frame.minX >= viewport.minX && frame.maxX <= viewport.maxX
+            })
+            let value = visible.value as? String ?? visible.label
+            let logical = try XCTUnwrap(Int(value.dropFirst(3)))
+            let currentTitle = table.buttons["Column\(logical)"]
+            XCTAssertTrue(visible.isHittable)
+            XCTAssertTrue(currentTitle.isHittable)
+            XCTAssertEqual(visible.frame.minY, geometry.minY, accuracy: 1)
+            XCTAssertEqual(visible.frame.height, geometry.height, accuracy: 1)
+            XCTAssertEqual(visible.frame.minX - currentTitle.frame.minX,
+                           body.minX - heading.minX, accuracy: 1)
+            print("CSV_FRAME_STEP input=\(delta) logical=\(logical) body=\(visible.frame) heading=\(currentTitle.frame) viewport=\(viewport) document=\(table.frame)")
+            let frame = XCTAttachment(screenshot: window.screenshot())
+            frame.name = "CSV visible logical column after input \(delta)"
+            frame.lifetime = .keepAlways
+            add(frame)
+        }
+        for _ in 0..<3 {
+            if columns == 4096 {
+                let scroll = window.scrollViews.containing(.table, identifier: "bailey.csv.table").firstMatch
+                let bar = try XCTUnwrap(scroll.scrollBars.allElementsBoundByIndex.first { $0.frame.width > $0.frame.height })
+                bar.hover()
+                let knob = bar.descendants(matching: .valueIndicator).firstMatch
+                XCTAssertTrue(knob.waitForExistence(timeout: 5))
+                XCTAssertTrue(knob.isHittable)
+                knob.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                    .click(forDuration: 0.15, thenDragTo: bar.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+                        .withOffset(CGVector(dx: -2, dy: 0)))
+            } else {
+                surface.scroll(byDeltaX: -6_400, deltaY: 0)
+            }
+            let screenshot = window.screenshot()
+            try assertVisibleBodyHasInk(screenshot)
+            let jumped = XCTAttachment(screenshot: screenshot)
+            jumped.name = "CSV window after far horizontal jump"
+            jumped.lifetime = .keepAlways
+            add(jumped)
+            let last = table.staticTexts["r0c\(columns - 1)"]
+            XCTAssertTrue(last.waitForExistence(timeout: 5))
+            XCTAssertTrue(last.isHittable)
+            XCTAssertEqual(last.frame.minY, geometry.minY, accuracy: 1)
+            XCTAssertEqual(last.frame.height, geometry.height, accuracy: 1,
+                           "Hiding the wrapped column must not collapse records")
+            if columns == 4096 {
+                let scroll = window.scrollViews.containing(.table, identifier: "bailey.csv.table").firstMatch
+                let bar = try XCTUnwrap(scroll.scrollBars.allElementsBoundByIndex.first { $0.frame.width > $0.frame.height })
+                bar.hover()
+                let knob = bar.descendants(matching: .valueIndicator).firstMatch
+                XCTAssertTrue(knob.isHittable)
+                knob.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                    .click(forDuration: 0.15, thenDragTo: bar.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+                        .withOffset(CGVector(dx: 2, dy: 0)))
+            } else {
+                surface.scroll(byDeltaX: 6_400, deltaY: 0)
+            }
+            XCTAssertTrue(table.buttons["Details"].waitForExistence(timeout: 5))
+            XCTAssertEqual(first.frame.minY, geometry.minY, accuracy: 1)
+            XCTAssertEqual(first.frame.height, geometry.height, accuracy: 1)
+        }
+        let returned = XCTAttachment(screenshot: window.screenshot())
+        returned.name = "CSV same row geometry after three real scroll round trips"
+        returned.lifetime = .keepAlways
+        add(returned)
+        XCTAssertEqual(try Data(contentsOf: file), Data(source.utf8))
+    }
+
     func testColumnDividerDragReflowsCSVAndDoubleClickRestoresReadableFit() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

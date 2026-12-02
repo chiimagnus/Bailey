@@ -531,6 +531,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         didSet {
             guard file !== oldValue else { return }
             cancelColumnPreparation()
+            cancelWrappedPreparation()
             if oldValue?.delimitedTable.grid === self { oldValue?.delimitedTable.grid = nil }
             table.file = file
             controls?.grid = self
@@ -544,15 +545,10 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     private var snapshot: FileTab.DelimitedSnapshot?
     private var presentation: DelimitedTablePresentation?
     private var source: NSString = ""
-    private var wrappedColumns: Range<Int>?
     private var measuredRows = IndexSet()
-    private struct WrappedHeight {
-        let height: CGFloat
-        let column: Int
-    }
-    private var wrappedRowHeights: [Int: WrappedHeight] = [:]
+    private var wrappedRowHeights: [Int: CGFloat] = [:]
     private var wrappedHeaderHeight: CGFloat?
-    private var updatingWrappedRows = false
+    private var rowPreparation: (rows: IndexSet, header: Bool, task: Task<Void, Never>)?
     private var copyTask: Task<Void, Never>?
     private struct CellEdit {
         let editor: NSTextView
@@ -909,6 +905,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     }
 
     private func setSource(_ snapshot: FileTab.DelimitedSnapshot) {
+        cancelWrappedPreparation()
         self.snapshot = snapshot
         source = snapshot.source as NSString
         previousMatches = []
@@ -983,7 +980,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         controls?.columnWidths[column.index] = column.width / fontScale
         let changed = table.documentColumns[column.index].width != column.width
         table.updateColumns { table.documentColumns[column.index].width = column.width }
-        if changed, wrappedColumns?.contains(column.index) == true {
+        if changed {
             refreshWrappedRows(changedColumn: column.index)
         }
         if let edit = editing { styleEditor(edit) }
@@ -1013,44 +1010,20 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         guard let presentation, presentation.rows.indices.contains(row) else { return table.rowHeight }
-        if let result = wrappedRowHeights[row] { return result.height }
+        if let height = wrappedRowHeights[row] { return height }
         return baseHeight(record: presentation.rows[row])
     }
 
+    private func cancelWrappedPreparation() {
+        rowPreparation?.task.cancel()
+        rowPreparation = nil
+    }
+
     private func clearWrappedRows() {
-        wrappedColumns = nil
+        cancelWrappedPreparation()
         measuredRows.removeAll()
         wrappedRowHeights.removeAll(keepingCapacity: true)
         wrappedHeaderHeight = nil
-    }
-
-    private func wrappedHeight(
-        record: Int, columns: Range<Int>, measuredColumns: Range<Int>? = nil,
-        changedColumn: Int? = nil, previous: WrappedHeight? = nil
-    ) -> WrappedHeight? {
-        guard let snapshot, snapshot.index.records.indices.contains(record) else { return nil }
-        let isHeader = record == 0
-        let font = isHeader ? table.columnTitleFont : table.cellFont
-        let base = baseHeight(record: record)
-        var result = previous
-        for column in columns where column == changedColumn || measuredColumns?.contains(column) != true {
-            guard let field = snapshot.index.field(record: record, column: column),
-                  field.contentRange(in: source).length > 0 else { continue }
-            let width = table.documentColumns[column].width
-            let innerWidth = width - 2 * DelimitedCellLayout.horizontalInset(width: width, scale: fontScale)
-            let markers = isHeader ? DelimitedCellLayout.headerSymbols(
-                presentation?.configuration ?? .init(), column: column).count : 0
-            let markerWidth = DelimitedCellLayout.headerMarkerWidth(
-                scale: fontScale, count: markers, availableWidth: innerWidth)
-            let lines = DelimitedCellLayout.wrappedLineCount(
-                field.value(in: source, limit: DelimitedTableIndex.displayLimit), font: font,
-                width: innerWidth - CGFloat(markers) * markerWidth)
-            let height = table.height(lines: lines)
-            if height > (result?.height ?? base) {
-                result = WrappedHeight(height: height, column: column)
-            }
-        }
-        return result
     }
 
     private func baseHeight(record: Int) -> CGFloat {
@@ -1059,66 +1032,66 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         return lines == 1 ? table.rowHeight : table.height(lines: lines)
     }
 
-    // The delegate is queried for all rows by AppKit. Shape only exposed cells;
-    // untouched rows keep the index's inexpensive physical-line estimate.
+    // Horizontal virtualization changes which views exist, never the geometry
+    // of a logical row. Shape complete rows off-main, only near the vertical viewport.
     private func refreshWrappedRows(changedColumn: Int? = nil, editedRow: Int? = nil) {
-        guard !updatingWrappedRows, let presentation, !scrollView.isHidden,
+        guard let snapshot, let presentation, !scrollView.isHidden,
               scrollView.contentView.bounds.height > 0 else { return }
-        updatingWrappedRows = true
-        defer { updatingWrappedRows = false }
-        let clip = scrollView.contentView
-        let viewport = clip.bounds
-        let topRow = table.row(at: viewport.origin)
-        let offset = topRow >= 0 ? viewport.minY - table.rect(ofRow: topRow).minY : 0
-        let columns = table.documentColumns(in: viewport)
-        let previousColumns = wrappedColumns
-        let needsRemeasure = previousColumns != columns || changedColumn != nil
-        let previousHeights = needsRemeasure ? wrappedRowHeights : [:]
-        let previousMeasuredRows = needsRemeasure ? measuredRows : []
-        var changed = IndexSet(previousHeights.keys)
-        if needsRemeasure {
-            clearWrappedRows()
-            wrappedColumns = columns
-        }
-        updateHeaderHeight(columns: columns)
-
-        func measure(_ row: Int) {
-            let record = presentation.rows[row]
-            let base = baseHeight(record: record)
-            let old = previousHeights[row]
-            let before = old?.height ?? tableView(table, heightOfRow: row)
-            // If its previous tallest column still contributes unchanged, the
-            // overlap cannot exceed it. An unwrapped row only needs its physical
-            // newline floor. Otherwise recompute this row from the full viewport.
-            let reuse = row != editedRow && previousMeasuredRows.contains(row)
-                && (old.map { columns.contains($0.column) && changedColumn != $0.column } ?? true)
-            let result = wrappedHeight(record: record, columns: columns,
-                measuredColumns: reuse ? previousColumns : nil,
-                changedColumn: changedColumn, previous: reuse ? old : nil)
-            wrappedRowHeights[row] = result
-            measuredRows.insert(row)
-            if (result?.height ?? base) != before { changed.insert(row) }
-            else { changed.remove(row) }
-        }
-        if let editedRow, presentation.rows.indices.contains(editedRow) {
-            measure(editedRow)
-            // AppKit may still hold the previous physical-line estimate.
-            changed.insert(editedRow)
-        }
-        repeat {
-            let visible = table.rows(in: table.visibleRect)
-            if visible.location != NSNotFound, visible.length > 0 {
-                let end = min(presentation.rows.count, NSMaxRange(visible) + 1)
-                for row in max(0, visible.location - 1)..<end where !measuredRows.contains(row) {
-                    measure(row)
-                }
+        if changedColumn != nil || editedRow != nil {
+            cancelWrappedPreparation()
+            if changedColumn != nil {
+                measuredRows.removeAll()
+                wrappedHeaderHeight = nil
+            } else if let editedRow {
+                measuredRows.remove(editedRow)
             }
-            guard !changed.isEmpty else { break }
+        }
+        let visible = table.rows(in: table.visibleRect)
+        var rows = IndexSet()
+        if visible.location != NSNotFound, visible.length > 0 {
+            rows = IndexSet(integersIn: max(0, visible.location - 1)..<min(presentation.rows.count, NSMaxRange(visible) + 1))
+        }
+        if let editedRow, presentation.rows.indices.contains(editedRow) { rows.insert(editedRow) }
+        rows.subtract(measuredRows)
+        let header = wrappedHeaderHeight == nil
+        guard !rows.isEmpty || header else { updateHeaderHeight(); return }
+        if let pending = rowPreparation, pending.rows.isSuperset(of: rows), pending.header || !header { return }
+        cancelWrappedPreparation()
+        let records = rows.map { (row: $0, record: presentation.rows[$0]) }
+        let widths = table.documentColumns.map(\.width)
+        let size = table.cellFont.pointSize
+        let scale = fontScale
+        let task = Task { [weak self] in
+            guard let result = try? await DelimitedRowMetrics.prepare(
+                source: snapshot.source, index: snapshot.index, records: records,
+                header: header, widths: widths, configuration: presentation.configuration, size: size, scale: scale
+            ), !Task.isCancelled, let self else { return }
+            self.rowPreparation = nil
+            self.applyWrappedRows(result)
+        }
+        rowPreparation = (rows, header, task)
+    }
+
+    private func applyWrappedRows(_ result: DelimitedRowMetrics) {
+        guard let presentation else { return }
+        let clip = scrollView.contentView
+        let topRow = table.row(at: clip.bounds.origin)
+        let offset = topRow >= 0 ? clip.bounds.minY - table.rect(ofRow: topRow).minY : 0
+        var changed = IndexSet()
+        for (row, lines) in result.rows {
+            let before = tableView(table, heightOfRow: row)
+            let height = table.height(lines: lines)
+            wrappedRowHeights[row] = height
+            measuredRows.insert(row)
+            if before != height { changed.insert(row) }
+        }
+        if let lines = result.header { wrappedHeaderHeight = table.height(lines: lines) }
+        updateHeaderHeight()
+        if !changed.isEmpty {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0
                 table.noteHeightOfRows(withIndexesChanged: changed)
             }
-            changed.removeAll()
             if presentation.rows.indices.contains(topRow) {
                 let row = table.rect(ofRow: topRow)
                 var target = clip.bounds
@@ -1126,17 +1099,16 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
                 clip.scroll(to: clip.constrainBoundsRect(target).origin)
                 scrollView.reflectScrolledClipView(clip)
             }
-        } while true
+        }
         gutter.needsDisplay = true
+        if let edit = editing { layoutEditor(edit) }
+        refreshWrappedRows()
     }
 
-    private func updateHeaderHeight(columns: Range<Int>) {
+    private func updateHeaderHeight() {
         guard let header = table.headerView else { return }
-        if wrappedHeaderHeight == nil {
-            wrappedHeaderHeight = wrappedHeight(record: 0, columns: columns)?.height ?? baseHeight(record: 0)
-        }
         // A large header must not consume the data viewport. The inline editor still opens its full value.
-        let height = min(wrappedHeaderHeight ?? table.rowHeight, max(table.rowHeight, bounds.height / 3))
+        let height = min(wrappedHeaderHeight ?? baseHeight(record: 0), max(table.rowHeight, bounds.height / 3))
         if header.frame.height != height {
             header.setFrameSize(NSSize(width: header.frame.width, height: height))
             scrollView.tile()
@@ -2000,6 +1972,54 @@ private final class DelimitedHeader: NSTableHeaderView {
     }
 }
 
+private nonisolated struct DelimitedRowMetrics: Sendable {
+    var rows: [Int: Int] = [:]
+    var header: Int?
+
+    @concurrent
+    static func prepare(
+        source: String, index: DelimitedTableIndex, records: [(row: Int, record: Int)],
+        header: Bool, widths: [CGFloat], configuration: DelimitedTablePresentation.Configuration,
+        size: CGFloat, scale: CGFloat
+    ) async throws -> Self {
+        let source = source as NSString
+        let font = NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        let titleFont = NSFont.systemFont(ofSize: size, weight: .medium)
+        func lines(record: Int) throws -> Int {
+            var maximum = index.records[record].displayLineCount
+            let isHeader = record == 0
+            for start in stride(from: 0, to: min(widths.count, index.records[record].fieldCount), by: 32) {
+                try Task.checkCancellation()
+                autoreleasepool {
+                    for column in start..<min(start + 32, widths.count, index.records[record].fieldCount) {
+                        guard let field = index.field(record: record, column: column),
+                              field.contentRange(in: source).length > 0 else { continue }
+                        let width = widths[column]
+                        let inner = width - 2 * DelimitedCellLayout.horizontalInset(width: width, scale: scale)
+                        let markers = isHeader ? DelimitedCellLayout.headerSymbols(configuration, column: column).count : 0
+                        let markerWidth = DelimitedCellLayout.headerMarkerWidth(
+                            scale: scale, count: markers, availableWidth: inner)
+                        maximum = max(maximum, DelimitedCellLayout.wrappedLineCount(
+                            field.value(in: source, limit: DelimitedTableIndex.displayLimit),
+                            font: isHeader ? titleFont : font, width: inner - CGFloat(markers) * markerWidth))
+                    }
+                }
+            }
+            return maximum
+        }
+        var result = Self()
+        if header {
+            result.header = 1
+            if !index.records.isEmpty { result.header = try lines(record: 0) }
+        }
+        for item in records {
+            try Task.checkCancellation()
+            result.rows[item.row] = try lines(record: item.record)
+        }
+        return result
+    }
+}
+
 private nonisolated struct DelimitedColumnMetrics: Sendable {
     let title: String
     let width: CGFloat
@@ -2066,7 +2086,7 @@ fileprivate enum DelimitedCellLayout {
     nonisolated static func minimumColumnWidth(scale: CGFloat) -> CGFloat { 24 * scale }
     nonisolated static func headerMarkerWidth(scale: CGFloat) -> CGFloat { 11 * scale }
 
-    static func headerMarkerWidth(scale: CGFloat, count: Int, availableWidth: CGFloat) -> CGFloat {
+    nonisolated static func headerMarkerWidth(scale: CGFloat, count: Int, availableWidth: CGFloat) -> CGFloat {
         min(headerMarkerWidth(scale: scale), availableWidth / CGFloat(max(1, count)))
     }
 
@@ -2108,7 +2128,7 @@ fileprivate enum DelimitedCellLayout {
     // Core Text may break an overlong word at a grapheme. Restrict its
     // suggestion to Unicode line opportunities so that word stays clipped
     // on one line, while prose and CJK can wrap without changing the field.
-    private static func visitLines(
+    nonisolated private static func visitLines(
         _ value: String, attributes: [NSAttributedString.Key: Any], width: CGFloat,
         visit: (NSAttributedString, NSRange) -> Bool
     ) {
@@ -2152,7 +2172,7 @@ fileprivate enum DelimitedCellLayout {
         }
     }
 
-    static func wrappedLineCount(_ value: String, font: NSFont, width: CGFloat) -> Int {
+    nonisolated static func wrappedLineCount(_ value: String, font: NSFont, width: CGFloat) -> Int {
         var count = 0
         visitLines(value, attributes: [.font: font], width: width) { _, _ in
             count += 1
@@ -2178,7 +2198,7 @@ fileprivate enum DelimitedCellLayout {
         }
     }
 
-    static func horizontalInset(width: CGFloat, scale: CGFloat) -> CGFloat {
+    nonisolated static func horizontalInset(width: CGFloat, scale: CGFloat) -> CGFloat {
         min(horizontalPadding(scale: scale), width / 4)
     }
 
@@ -2400,6 +2420,7 @@ final class DelimitedNativeTable: NSTableView, NSMenuItemValidation {
     }
     private var columnEdges: [CGFloat] = [0]
     private var attachedColumns: Range<Int> = 0..<0
+    private var columnPreparationRect: NSRect?
     private let leadingSpace = DelimitedSpacerColumn(identifier: .init("bailey.csv.leading"))
     private let trailingSpace = DelimitedSpacerColumn(identifier: .init("bailey.csv.trailing"))
     fileprivate private(set) var updatingColumns = false
@@ -2410,6 +2431,7 @@ final class DelimitedNativeTable: NSTableView, NSMenuItemValidation {
         columnEdges = [0]
         columnEdges.reserveCapacity(documentColumnCount + 1)
         for column in documentColumns { columnEdges.append(columnEdges.last! + column.width) }
+        columnPreparationRect = nil
         installViewportColumns(force: true)
         updatingColumns = false
     }
@@ -2421,6 +2443,29 @@ final class DelimitedNativeTable: NSTableView, NSMenuItemValidation {
     override func layout() {
         refreshViewportColumns()
         super.layout()
+    }
+
+    override func prepareContent(in rect: NSRect) {
+        guard !updatingColumns else { return }
+        let preparation = boundedColumnPreparation(rect)
+        columnPreparationRect = preparation
+        refreshViewportColumns()
+        super.prepareContent(in: preparation)
+        constrainPreparedColumns()
+    }
+
+    private func boundedColumnPreparation(_ rect: NSRect) -> NSRect {
+        let viewport = visibleRect
+        let nearby = rect.intersection(viewport.insetBy(dx: -viewport.width, dy: -viewport.height))
+        return (nearby.isEmpty ? viewport : viewport.union(nearby)).intersection(bounds)
+    }
+
+    private func constrainPreparedColumns() {
+        let left = columnEdges[attachedColumns.lowerBound]
+        let right = columnEdges[attachedColumns.upperBound]
+        let prepared = preparedContentRect
+        preparedContentRect = NSIntersectionRect(prepared,
+            NSRect(x: left, y: prepared.minY, width: right - left, height: prepared.height))
     }
 
     private func edgeIndex(after x: CGFloat) -> Int {
@@ -2498,11 +2543,23 @@ final class DelimitedNativeTable: NSTableView, NSMenuItemValidation {
     private func installViewportColumns(force: Bool) {
         let clip = enclosingScrollView?.contentView
         let viewport = clip?.bounds ?? visibleRect
-        let visible = documentColumns(in: viewport)
+        // Vertical scrolling must not retire the prepared horizontal columns.
+        let preparation = columnPreparationRect.map {
+            boundedColumnPreparation(NSRect(x: $0.minX, y: visibleRect.minY,
+                                              width: $0.width, height: visibleRect.height))
+        } ?? viewport
+        let visible = documentColumns(in: preparation)
         if !force, attachedColumns.lowerBound <= visible.lowerBound, attachedColumns.upperBound >= visible.upperBound,
            attachedColumns.count <= visible.count + 2 { return }
+        // Reusing a physical slot changes its data identity, not its position in a visual transition.
+        // AppKit must publish the new fields and native geometry together during responsive scrolling.
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.current.duration = 0
+        NSAnimationContext.current.allowsImplicitAnimation = false
+        defer { NSAnimationContext.endGrouping() }
         let range = max(0, visible.lowerBound - 1)..<min(documentColumnCount, visible.upperBound + 1)
         let current = tableColumns
+        let originals = Set(current.map(ObjectIdentifier.init))
         var next: [NSTableColumn] = []
         func attachSpace(_ spacer: NSTableColumn, width: CGFloat) {
             guard documentColumnCount > 0 else { return }
@@ -2522,7 +2579,7 @@ final class DelimitedNativeTable: NSTableView, NSMenuItemValidation {
         for index in range {
             let column = if let resizing, resizing.index == index { resizing }
                 else { available.next() ?? DelimitedColumn(index: index) }
-            if column.index != index {
+            if column.index != index || !originals.contains(ObjectIdentifier(column)) {
                 column.index = index
                 rebound.insert(next.count)
             }
@@ -2542,7 +2599,6 @@ final class DelimitedNativeTable: NSTableView, NSMenuItemValidation {
         attachedColumns = range
         if current != next {
             let retained = Set(next.map(ObjectIdentifier.init))
-            let originals = Set(current.map(ObjectIdentifier.init))
             for column in current where !retained.contains(ObjectIdentifier(column)) { removeTableColumn(column) }
             for column in next where !originals.contains(ObjectIdentifier(column)) { addTableColumn(column) }
 
@@ -2582,6 +2638,7 @@ final class DelimitedNativeTable: NSTableView, NSMenuItemValidation {
             }
             if !records.isEmpty { reloadData(forRowIndexes: records, columnIndexes: rebound) }
         }
+        constrainPreparedColumns()
     }
 
     private(set) var selection = DelimitedTablePresentation.Selection()
