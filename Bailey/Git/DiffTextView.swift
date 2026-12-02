@@ -320,71 +320,7 @@ nonisolated class DiffFixedRowFragment: NSTextLayoutFragment {
 /// every hidden paragraph, making initial layout proportional to source size.
 nonisolated private final class FoldedDiffContentStorage: SourceContentStorage {
     override var usesOnlyVerifiedTruncation: Bool { true }
-    var hiddenRanges: [Range<Int>] = []
 
-    override func enumerateTextElements(
-        from location: (any NSTextLocation)?,
-        options: NSTextContentManager.EnumerationOptions,
-        using block: (NSTextElement) -> Bool
-    ) -> (any NSTextLocation)? {
-        guard !hiddenRanges.isEmpty else {
-            return super.enumerateTextElements(from: location, options: options, using: block)
-        }
-        let reverse = options.contains(.reverse)
-        let base = documentRange.location
-        let endOffset = offset(from: base, to: documentRange.endLocation)
-        var cursor: any NSTextLocation = location ?? (reverse ? documentRange.endLocation : base)
-        while true {
-            let position = offset(from: base, to: cursor)
-            var low = 0
-            var high = hiddenRanges.count
-            while low < high {
-                let middle = (low + high) / 2
-                if reverse ? hiddenRanges[middle].lowerBound < position
-                    : hiddenRanges[middle].upperBound <= position {
-                    low = middle + 1
-                } else {
-                    high = middle
-                }
-            }
-            let next = reverse
-                ? (low > 0 ? hiddenRanges[low - 1] : nil)
-                : (low < hiddenRanges.count ? hiddenRanges[low] : nil)
-            if let next {
-                let within = reverse
-                    ? position > next.lowerBound && position <= next.upperBound
-                    : next.contains(position)
-                if within {
-                    let target = reverse ? next.lowerBound : min(next.upperBound, endOffset)
-                    if target == position { return cursor }
-                    guard let advanced = self.location(base, offsetBy: target) else { return cursor }
-                    cursor = advanced
-                    continue
-                }
-            }
-            var skippedTo: Int?
-            var stoppedByCaller = false
-            let edge = super.enumerateTextElements(from: cursor, options: options) { element in
-                guard let elementRange = element.elementRange else {
-                    let proceed = block(element)
-                    if !proceed { stoppedByCaller = true }
-                    return proceed
-                }
-                let start = offset(from: base, to: elementRange.location)
-                if let next, reverse ? next.contains(start) : start >= next.lowerBound {
-                    skippedTo = reverse ? next.lowerBound : min(next.upperBound, endOffset)
-                    return false
-                }
-                let proceed = block(element)
-                if !proceed { stoppedByCaller = true }
-                return proceed
-            }
-            if stoppedByCaller { return edge }
-            guard let skippedTo else { return edge }
-            guard let advanced = self.location(base, offsetBy: skippedTo) else { return edge }
-            cursor = advanced
-        }
-    }
 }
 
 /// The pane's text view expands collapsed-run separators on click instead
@@ -1750,6 +1686,10 @@ final class DiffCodePaneView: NSView {
     private let underlay = DiffDecorationUnderlayView()
     private let gutter = DiffGutterView()
     private let foldOverlay = DiffFoldOverlayView()
+    private lazy var overview = NativeEditorOverviewRuler(editor: textView) { [weak self] height in
+        self?.overviewMarks(height: height) ?? []
+    }
+    private var overviewChanges: [(row: Range<Int>, kind: EditorOverviewMark.Kind)] = []
     /// Re-entrancy guard for vertical scroll syncing between split panes.
     private var isSyncingScroll = false
     private var isRefreshingViewport = false
@@ -1822,6 +1762,7 @@ final class DiffCodePaneView: NSView {
             underlay.decorations = decorations
             gutter.decorations = decorations
             foldOverlay.decorations = decorations
+            refreshOverviewChanges()
             guard scrollView.documentView === textView else { return }
             let thickness = gutter.thickness
             if abs(thickness - gutterWidth) > 0.5 {
@@ -1841,9 +1782,15 @@ final class DiffCodePaneView: NSView {
     private var appliedFoldRevision: UInt?
     private var needsCompleteDocumentLayout = false
     private var measuredDocumentHeight: CGFloat?
-    private struct WrappedExtra: Equatable {
+    private struct WrappedExtra {
+        struct VisualLine {
+            let start: Int
+            let y: CGFloat
+        }
         let nativeRow: Int
         let prefix: Int
+        let range: NSRange
+        let lines: [VisualLine]
     }
     private var wrappedExtras: [WrappedExtra] = []
     private var lastWrappedContainerWidth: CGFloat?
@@ -1948,17 +1895,23 @@ final class DiffCodePaneView: NSView {
             // multiple logical lines, all already counted by the line index.
             let firstRow = textView.lineNumber(atUTF16Offset: paragraph.location) - 1
             let lastRow = textView.lineNumber(atUTF16Offset: measuredThrough - 1) - 1
-            let visualRows = estimatedRows ?? fragment.textLineFragments.filter { $0.characterRange.length > 0 }.count
-            let extra = visualRows - (lastRow - firstRow + 1)
+            let shaped = estimatedRows == nil ? fragment.textLineFragments.filter { $0.characterRange.length > 0 } : []
+            let extra = (estimatedRows ?? shaped.count) - (lastRow - firstRow + 1)
             guard extra > 0 else { continue }
             if firstShiftedLocation == nil {
                 firstShiftedLocation = range.endLocation
             }
             prefix += extra
-            mapped.append(WrappedExtra(nativeRow: lastRow, prefix: prefix))
+            mapped.append(WrappedExtra(nativeRow: lastRow, prefix: prefix, range: paragraph,
+                                      lines: shaped.map {
+                .init(start: paragraph.location + $0.characterRange.location, y: $0.typographicBounds.minY)
+            }))
         }
-        if wrappedExtras != mapped {
-            wrappedExtras = mapped
+        let geometryChanged = !wrappedExtras.elementsEqual(mapped) {
+            $0.nativeRow == $1.nativeRow && $0.prefix == $1.prefix
+        }
+        wrappedExtras = mapped
+        if geometryChanged {
             // Added visual rows move later fragments, not the paragraph that
             // contributed them. Keep that first paragraph's native shaping.
             if let firstShiftedLocation,
@@ -2224,6 +2177,8 @@ final class DiffCodePaneView: NSView {
         addSubview(underlay)
         addSubview(gutter)
         addSubview(scrollView)
+        addSubview(overview)
+        textView.overviewRuler = overview
         // The clipped document layer covers source glyphs, not native scrollers.
         clipView.addSubview(foldOverlay, positioned: .above, relativeTo: textView)
         foldOverlay.frame = clipView.bounds
@@ -2272,6 +2227,7 @@ final class DiffCodePaneView: NSView {
         underlay.needsDisplay = true
         gutter.needsDisplay = true
         foldOverlay.needsDisplay = true
+        overview.align(with: scrollView)
         if !isSyncingScroll {
             onScroll?(scrollView.contentView.bounds.origin)
         }
@@ -2346,6 +2302,7 @@ final class DiffCodePaneView: NSView {
         // NSClipView does not necessarily re-constrain that old origin when
         // NSTextView changes its frame during the same layout pass.
         scrollView.layoutSubtreeIfNeeded()
+        overview.align(with: scrollView)
         let clip = scrollView.contentView
         var constrained = clip.constrainBoundsRect(clip.bounds).origin
         if mode == .review, let fixedRowCount,
@@ -2374,6 +2331,7 @@ final class DiffCodePaneView: NSView {
         underlay.needsDisplay = true
         gutter.needsDisplay = true
         foldOverlay.needsDisplay = true
+        overview.needsDisplay = true
     }
 
     /// Follow a sibling pane without echoing scroll events back to it.
@@ -2395,6 +2353,125 @@ final class DiffCodePaneView: NSView {
     }
 
     var scrollOffset: NSPoint { scrollView.contentView.bounds.origin }
+
+    private func refreshOverviewChanges() {
+        var changes: [(row: Range<Int>, kind: EditorOverviewMark.Kind)] = []
+        for (index, row) in decorations.rows.enumerated() {
+            let kind: EditorOverviewMark.Kind
+            switch row.kind {
+            case .added: kind = .added
+            case .removed: kind = .removed
+            default: continue
+            }
+            if let last = changes.last, last.kind == kind, last.row.upperBound == index {
+                changes[changes.count - 1].row = last.row.lowerBound..<(index + 1)
+            } else { changes.append((index..<(index + 1), kind)) }
+        }
+        overviewChanges = changes
+        overview.needsDisplay = true
+    }
+
+    private func overviewY(forRow row: Int) -> CGFloat {
+        guard rowHeight > 0 else { return 0 }
+        if row >= decorations.rows.count {
+            return textView.overrideContentHeight ?? CGFloat(displayRow(forSourceRow: row)) * rowHeight
+        }
+        let offset = mode == .review
+            ? decorations.lineStartOffsets.indices.contains(row) ? decorations.lineStartOffsets[row] : nil
+            : textView.liveGitOffset(forLine: row)
+        if let offset {
+            return CGFloat(fixedFragmentRow(atUTF16: offset)) * rowHeight + textView.textContainerInset.height
+        }
+        return CGFloat(displayRow(forSourceRow: row)) * rowHeight
+    }
+
+
+    private func overviewY(forWrapped paragraph: WrappedExtra) -> CGFloat {
+        CGFloat(fixedFragmentRow(atUTF16: paragraph.range.location)) * rowHeight
+            + textView.textContainerInset.height
+    }
+
+    private func overviewWrappedY(atUTF16 offset: Int) -> CGFloat? {
+        var low = 0, high = wrappedExtras.count
+        while low < high {
+            let middle = (low + high) / 2
+            if wrappedExtras[middle].range.location <= offset { low = middle + 1 } else { high = middle }
+        }
+        guard low > 0 else { return nil }
+        let paragraph = wrappedExtras[low - 1]
+        guard NSLocationInRange(offset, paragraph.range), !paragraph.lines.isEmpty else { return nil }
+        low = 0
+        high = paragraph.lines.count
+        while low < high {
+            let middle = (low + high) / 2
+            if paragraph.lines[middle].start <= offset { low = middle + 1 } else { high = middle }
+        }
+        return overviewY(forWrapped: paragraph) + paragraph.lines[max(0, low - 1)].y
+    }
+
+    private func overviewWrappedOffset(atY y: CGFloat, includingNextRow: Bool) -> Int? {
+        var low = 0, high = wrappedExtras.count
+        while low < high {
+            let middle = (low + high) / 2
+            if overviewY(forWrapped: wrappedExtras[middle]) <= y { low = middle + 1 } else { high = middle }
+        }
+        guard low > 0 else { return nil }
+        let paragraph = wrappedExtras[low - 1]
+        let localY = y - overviewY(forWrapped: paragraph)
+        guard let last = paragraph.lines.last, localY < last.y + rowHeight else { return nil }
+        low = 0
+        high = paragraph.lines.count
+        while low < high {
+            let middle = (low + high) / 2
+            if paragraph.lines[middle].y <= localY { low = middle + 1 } else { high = middle }
+        }
+        let row = max(0, low - 1) + (includingNextRow ? 1 : 0)
+        return row < paragraph.lines.count ? paragraph.lines[row].start : NSMaxRange(paragraph.range)
+    }
+
+    private func overviewOffset(atY y: CGFloat, includingNextRow: Bool = false) -> Int {
+        if let offset = overviewWrappedOffset(atY: y, includingNextRow: includingNextRow) { return offset }
+        var lower = 0, upper = decorations.rows.count
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            if overviewY(forRow: middle) <= y { lower = middle + 1 } else { upper = middle }
+        }
+        let row = max(0, lower - 1) + (includingNextRow ? 1 : 0)
+        guard row < decorations.rows.count else { return textView.textStorage?.length ?? 0 }
+        return mode == .review
+            ? decorations.lineStartOffsets[row]
+            : textView.liveGitOffset(forLine: row) ?? 0
+    }
+
+    private func overviewMarks(height: CGFloat) -> [EditorOverviewMark] {
+        var result = overviewChanges.map {
+            let start = overviewY(forRow: $0.row.lowerBound)
+            return EditorOverviewMark(start: start, end: max(start + rowHeight, overviewY(forRow: $0.row.upperBound)),
+                                      kind: $0.kind)
+        }
+        if mode == .edit {
+            for (anchor, block) in decorations.ghostsByAnchor where block.kind == .removed {
+                let end = overviewY(forRow: anchor)
+                result.append(.init(start: max(0, end - CGFloat(block.lines.count) * rowHeight),
+                                    end: end, kind: .removed))
+            }
+        }
+        return result + EditorOverviewGeometry.searchMarks(
+            find: textView.findOwner, railHeight: height, documentHeight: max(1, textView.frame.height),
+            contentBottom: overviewY(forRow: decorations.rows.count), length: textView.textStorage?.length ?? 0,
+            lineHeight: rowHeight, offsets: { firstY, lastY in
+                let first = overviewOffset(atY: firstY)
+                let last = overviewOffset(atY: lastY, includingNextRow: true)
+                return first..<max(first, last)
+            }, lineY: { offset in
+                if let wrapped = overviewWrappedY(atUTF16: offset) { return wrapped }
+                let row = mode == .review
+                    ? decorations.rowIndex(forUTF16Offset: offset)
+                    : textView.liveGitLine(atUTF16: offset)
+                return row.map(overviewY(forRow:)) ?? 0
+            }
+        )
+    }
 
     /// The fixed row height from the last applied paragraph style, for
     /// layout-independent scroll math.

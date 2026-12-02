@@ -70,7 +70,7 @@ struct SourceTextEditor: NSViewRepresentable {
         let textView = scrollView.documentView as? FocusReportingTextView
         textView?.onBecomeFirstResponder = nil
         textView?.onResignFirstResponder = nil
-        let container = SourceEditorContainer(scrollView: scrollView)
+        let container = SourceEditorContainer(scrollView: scrollView, sourceChanges: file.sourceGitChanges)
         if let textView {
             textView.onBecomeFirstResponder = onFocused
             textView.onResignFirstResponder = onResignFirstResponder
@@ -87,7 +87,10 @@ struct SourceTextEditor: NSViewRepresentable {
                 }
             }
         }
-        if let textView { file.textFind.attach(to: textView) }
+        if let textView {
+            file.textFind.attach(to: textView)
+            file.sourceGitChanges.attach(to: textView)
+        }
         container.focusOnAttach = isFocused && !file.textFind.isPresented
         container.canFocus = canFocus
         return container
@@ -189,6 +192,8 @@ struct SourceTextEditor: NSViewRepresentable {
             context.coordinator.bindNavigation(file.canPreviewMarkdown ? onMarkdownNavigation : nil, directory: resourceDirectory, to: editor)
         }
         apply(to: textView, scrollView: scrollView)
+        file.sourceGitChanges.attach(to: textView)
+        textView.overviewRuler?.needsDisplay = true
         // Take focus on the unfocused→focused edge (keyboard navigation moving
         // focus here), never on every render.
         if isFocused, !context.coordinator.wasFocused {
@@ -212,6 +217,7 @@ struct SourceTextEditor: NSViewRepresentable {
         container.scrollView.removeFromSuperview()
         if coordinator.file?.editorView === container.scrollView {
             coordinator.file?.textFind.detach(from: container.scrollView.documentView as? NativeCodeTextView)
+            coordinator.file?.sourceGitChanges.detach()
             coordinator.file?.editorView = nil
         }
     }
@@ -501,6 +507,7 @@ struct SourceTextEditor: NSViewRepresentable {
                     let clipView = scrollView.contentView
                     let editor = scrollView.documentView as? NativeCodeTextView
                     editor?.gutterView?.needsDisplay = true
+                    editor?.overviewRuler?.align(with: scrollView)
                     // Ignore early AppKit clip updates until the saved
                     // position is applied to a sized document view.
                     if (scrollView as? RestorableScrollView)?.restoreOnFirstLayout != nil { return }
@@ -585,10 +592,19 @@ final class SourceEditorContainer: NSView {
     var focusOnAttach = false
     var canFocus: () -> Bool = { true }
 
-    init(scrollView: NSScrollView) {
+    init(scrollView: NSScrollView, sourceChanges: SourceGitChanges? = nil) {
         self.scrollView = scrollView
         super.init(frame: .zero)
         addSubview(scrollView)
+        if let editor = scrollView.documentView as? NativeCodeTextView {
+            let ruler = NativeEditorOverviewRuler(editor: editor) { [weak editor, weak sourceChanges] height in
+                guard let editor else { return [] }
+                return SourceOverviewProjection.marks(for: editor, changes: sourceChanges?.marks ?? [],
+                                                      railHeight: height)
+            }
+            editor.overviewRuler = ruler
+            addSubview(ruler)
+        }
     }
 
     @available(*, unavailable)
@@ -604,7 +620,8 @@ final class SourceEditorContainer: NSView {
     override func layout() {
         super.layout()
         guard scrollView.superview === self, bounds.width > 0, bounds.height > 0 else { return }
-        let gutter = (scrollView.documentView as? NativeCodeTextView)?.gutterView
+        let editor = scrollView.documentView as? NativeCodeTextView
+        let gutter = editor?.gutterView
         if let gutter {
             if gutter.superview !== self { addSubview(gutter) }
             let frame = NSRect(x: 0, y: 0, width: gutter.preferredWidth, height: bounds.height)
@@ -614,6 +631,7 @@ final class SourceEditorContainer: NSView {
         let frame = NSRect(x: leading, y: 0,
                            width: max(0, bounds.width - leading), height: bounds.height)
         if scrollView.frame != frame { scrollView.frame = frame }
+        editor?.overviewRuler?.align(with: scrollView)
     }
 }
 

@@ -157,6 +157,48 @@ Files／Git 接收同一原生后置事件；有前置替换通知时须按 UTF-
 普通未折行源码的辅助功能行号和行文本范围查询不排版视口之外的前文；
 折行、分页符和折叠 Diff 仍由 AppKit 按实际布局回答。
 
+## 文档概览标记
+
+原生滚动条边缘的透明标记显示整个文档的位置：右轨为黄色搜索命中，当前命中用橙色；
+左轨显示 Git 新增（绿）、删除（红）和修改（蓝）。标记不占源码宽度，点击滚动轨道、
+拖动滑块、滚轮、键盘与无障碍仍由原生滚动条处理。
+
+普通源码的 Git 标记比较当前缓冲与 Git 暂存区，不把最近一次保存当成 Git 基线；
+暂存、切换版本后沿已有仓库刷新事件重新核对不可变对象，未改变的对象不重新读取或解码。
+未跟踪、忽略、符号链接、冲突和非文本文件不画错误标记。Git Diff 则使用自身已验证的比较行，
+不为概览重新读取仓库或运行另一份差异计算。「显示全部」下，超长行的命中按 Diff 已排版的视觉行落点绘制。
+所有标记保留原始源码坐标，折叠只改变显示投影，
+不改变文件字节、原生选区、Undo 或保存。离屏即取消该源文件的比较、释放暂存区文本；
+重新显示时重新核对，未编辑的 SwiftUI 重绘不重启同一比较。
+
+交互参考 VS Code 的
+[`decorationsOverviewRuler.ts`](https://github.com/microsoft/vscode/blob/9ae533a5ef3a6d11228aa7534e09f21b9373c917/src/vs/editor/browser/viewParts/overviewRuler/decorationsOverviewRuler.ts)、
+[`findDecorations.ts`](https://github.com/microsoft/vscode/blob/9ae533a5ef3a6d11228aa7534e09f21b9373c917/src/vs/editor/contrib/find/browser/findDecorations.ts)
+及 [Git Quick Diff](https://github.com/microsoft/vscode/blob/9ae533a5ef3a6d11228aa7534e09f21b9373c917/extensions/git/src/quickDiffProvider.ts)。
+原生实现复用 Bailey 的完整压缩查找索引、Git 对象解码、差异引擎及显示行坐标，不引入网页编辑器。
+
+## 源码折叠
+
+普通源码编辑器在行号右侧显示折叠箭头，不限于 JSON。已解析的对象、数组和代码块使用当前
+Tree-sitter 文档的结构；其它内容按缩进确定范围。单行不增加无意义的折叠入口，
+JSON 对象／数组的闭合括号保持可见；字符串中的括号不会变成结构。
+
+点击箭头切换该区域，Shift 点击先折叠子区域，再折叠父区域；Option 点击切换不包含当前区域的
+其它折叠。收起父区域不丢失子区域的选择，展开后仍保留。
+折叠行末的省略标记可展开；「编辑 → 代码折叠」提供折叠、展开和全部操作。
+保留现有项目切换快捷键，不与 VS Code 的 macOS 括号快捷键争用，也不增加第二套按键监听。
+
+折叠仅跳过 TextKit 排版中的完整段，不替换正文或插入假文本；半段不提供折叠入口。
+原始行号、保存、复制、Undo 和搜索坐标仍对应唯一原生正文；搜索和跳转命中隐藏位置时自动展开包含它的区域。
+主动折叠把落在隐藏区的选区端点移到标题正文末端，重新解析则优先保留当前选区。
+输入只移动受影响的折叠锚点，候选范围在后台重新验证；标签离屏取消计算但保留折叠选择。
+重新挂载或切换文件类型时按当前正文恢复计算，不接受旧请求的结果。
+Diff 继续使用其已有的上下文折叠所有者，不把语法折叠状态混入 Git 差异。
+
+范围和交互参考固定版本的 [VS Code 折叠实现](https://github.com/microsoft/vscode/tree/9ae533a5ef3a6d11228aa7534e09f21b9373c917/src/vs/editor/contrib/folding/browser)
+及 [JSON provider](https://github.com/microsoft/vscode-json-languageservice/blob/51f7edb5a9a74b9679e89559c5d046914e1c493e/src/services/jsonFolding.ts)。
+语言服务、VS Code 自定义快捷键和持久化格式不搬入 Bailey。
+
 ## 文档退役
 
 AppKit 经 `NSTextViewDelegate.undoManager(for:)` 使用各标签的撤销管理器。

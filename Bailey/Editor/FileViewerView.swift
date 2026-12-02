@@ -156,6 +156,15 @@ final class FileTab: nonisolated Identifiable {
     @ObservationIgnored weak var editorView: NSView?
     @ObservationIgnored var editorCoordinator: SourceTextEditor.Coordinator?
     let textFind = TextFind()
+    @ObservationIgnored private var sourceGitOwner: SourceGitChanges?
+    var sourceGitChanges: SourceGitChanges {
+        if let sourceGitOwner { return sourceGitOwner }
+        let owner = SourceGitChanges(file: self)
+        sourceGitOwner = owner
+        return owner
+    }
+    var sourceGitBackend: WorkspaceBackend { backend }
+    var canShowSourceGitChanges: Bool { !isRetired && readOnlyReason == nil }
     @ObservationIgnored var preparedLineWidths: (font: NSFont, widths: NativeMeasuredLineWidths.Prepared)?
 
     /// A true close or accepted replacement releases the old native document,
@@ -181,6 +190,8 @@ final class FileTab: nonisolated Identifiable {
             self.nativeEditObserver = nil
         }
         textFind.detach()
+        sourceGitOwner?.detach()
+        sourceGitOwner = nil
         let coordinator = editorCoordinator
         editorCoordinator = nil
         editorView = nil
@@ -308,6 +319,7 @@ final class FileTab: nonisolated Identifiable {
         }
         markdownDetailsState.move(by: edited, delta: delta)
         textEditRevision &+= 1
+        sourceGitOwner?.documentChanged()
         invalidateMarkdown(keepingLast: true)
         invalidateSourceNavigation()
         cancelMarkdownLocation()

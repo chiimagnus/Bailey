@@ -31,6 +31,8 @@ class NativeCodeTextView: NSTextView {
         return stops.count > 1 ? stops[1].location - stops[0].location : 28
     }()
     weak var findOwner: TextFind?
+    weak var overviewRuler: NativeEditorOverviewRuler?
+    private(set) var sourceFolding: NativeSourceFolding?
     private var findMarks: NativeFindMarks?
     private let documentUndoManager: UndoManager
 
@@ -132,6 +134,8 @@ class NativeCodeTextView: NSTextView {
         guard !nativeDocumentRetired else { return }
         nativeDocumentRetired = true
         findOwner?.detach(from: self)
+        sourceFolding?.retire()
+        sourceFolding = nil
         composition = nil
         pendingCharacterReplacement = nil
         isEditable = false
@@ -269,11 +273,26 @@ class NativeCodeTextView: NSTextView {
     }
 
     func updateSyntaxHighlighting(for path: String, preparation: SyntaxSourcePreparation? = nil) {
-        guard SyntaxHighlighting.language(for: path) != syntaxConfiguration?.language else {
-            preparation?.cancel()
-            return
+        let language = SyntaxHighlighting.language(for: path)
+        var newFolding = false
+        if sourceFolding == nil, let source = nativeContentManager as? SourceContentStorage,
+           !source.usesOnlyVerifiedTruncation {
+            sourceFolding = NativeSourceFolding(editor: self)
+            if syntaxSuspended { sourceFolding?.suspend() }
+            newFolding = true
+            // Reserve the fold lane before first mount, not when ranges arrive.
+            updateGutter()
         }
-        installSyntaxHighlighting(SyntaxHighlighting.configuration(for: path), preparation: preparation)
+        let offSide = ["py", "pyw", "yaml", "yml"].contains((path as NSString).pathExtension.lowercased())
+        let providerChanged = sourceFolding?.configure(language: language, offSide: offSide) == true
+        if language != syntaxConfiguration?.language {
+            installSyntaxHighlighting(SyntaxHighlighting.configuration(for: path), preparation: preparation)
+            // A mounted syntax owner schedules folding once its parser is ready.
+            if syntaxCoordinator == nil, syntaxPreparation == nil { sourceFolding?.refresh() }
+        } else {
+            preparation?.cancel()
+            if newFolding || providerChanged { sourceFolding?.refresh() }
+        }
     }
 
     func installSyntaxHighlighting(_ configuration: SyntaxHighlightConfiguration?,
@@ -299,6 +318,7 @@ class NativeCodeTextView: NSTextView {
     }
 
     private func suspendSyntaxHighlighting() {
+        sourceFolding?.suspend()
         syntaxSuspended = true
         syntaxViewportUpdate?.cancel()
         syntaxViewportUpdate = nil
@@ -314,6 +334,7 @@ class NativeCodeTextView: NSTextView {
             return
         }
         syntaxSuspended = false
+        sourceFolding?.resume()
         if syntaxForegroundIsStale {
             updateSyntaxForeground([], in: IndexSet(integersIn: 0..<(textStorage?.length ?? 0)))
             syntaxForegroundIsStale = false
@@ -347,6 +368,7 @@ class NativeCodeTextView: NSTextView {
             textView: self, theme: configuration.theme, language: configuration.language,
             root: source?.root, coordinates: coordinates, evaluate: evaluateSyntaxViewport
         )
+        sourceFolding?.refresh()
         scheduleSyntaxViewport()
     }
 
@@ -396,6 +418,8 @@ class NativeCodeTextView: NSTextView {
     var highlightSelectedLine = false
     private(set) var gutterView: NativeLineNumberGutter?
     private var lineIndex: NativeTextLineIndex?
+    private var sourceLineRevision: UInt = 0
+    private var sourceProjectionCache: (source: UInt, hidden: UInt, projection: SourceLineProjection)?
     private var hasFormFeed = false
     private var measuredLineWidths: NativeMeasuredLineWidths?
 
@@ -752,7 +776,25 @@ class NativeCodeTextView: NSTextView {
         return NSTextRange(requested, in: manager)
     }
 
+    @objc func foldSource(_ sender: Any?) {
+        for value in selectedRanges { sourceFolding?.fold(at: value.rangeValue.location, collapse: true) }
+    }
+
+    @objc func unfoldSource(_ sender: Any?) {
+        for value in selectedRanges { sourceFolding?.fold(at: value.rangeValue.location, collapse: false) }
+    }
+
+    @objc func foldAllSource(_ sender: Any?) { sourceFolding?.setAllCollapsed(true) }
+    @objc func unfoldAllSource(_ sender: Any?) { sourceFolding?.setAllCollapsed(false) }
+
+    override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity,
+                                    stillSelecting: Bool) {
+        for value in ranges { sourceFolding?.reveal(value.rangeValue) }
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+    }
+
     override func scrollRangeToVisible(_ range: NSRange) {
+        sourceFolding?.reveal(range)
         guard let layout = textLayoutManager, let manager = textContentStorage,
               let target = layoutRange(for: range, in: manager) else {
             super.scrollRangeToVisible(range)
@@ -838,6 +880,7 @@ class NativeCodeTextView: NSTextView {
     }
 
     func refreshFindMarks() {
+        overviewRuler?.needsDisplay = true
         needsDisplay = true
         guard (findOwner?.total ?? 0) > 0, selectedRanges.contains(where: { $0.rangeValue.length > 0 }),
               let scroll = enclosingScrollView, scroll.documentView === self else {
@@ -1000,8 +1043,14 @@ class NativeCodeTextView: NSTextView {
         } else { super.cancelOperation(sender) }
     }
 
+    override func mouseDown(with event: NSEvent) {
+        if sourceFolding?.unfoldMarker(at: convert(event.locationInWindow, from: nil)) == true { return }
+        super.mouseDown(with: event)
+    }
+
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
+        defer { sourceFolding?.drawMarkers(in: rect) }
         defer {
             if let context = NSGraphicsContext.current?.cgContext {
                 drawFindMatches(in: rect, context: context, selectedOnly: false)
@@ -1119,12 +1168,14 @@ class NativeCodeTextView: NSTextView {
         let attributes: [NSAttributedString.Key: Any] = [.font: gutterNumberFont]
         let digitWidth = (0...9).map { (String($0) as NSString).size(withAttributes: attributes).width }.max() ?? 0
         let digits = String(lineIndex?.lineCount ?? 1).count
-        return ceil(CGFloat(digits) * digitWidth + 2 * NativeLineNumberGutter.horizontalPadding)
+        return ceil(CGFloat(digits) * digitWidth + 2 * NativeLineNumberGutter.horizontalPadding
+                    + (sourceFolding == nil ? 0 : NativeLineNumberGutter.foldWidth))
     }
 
     private func resetDocumentIndex(_ document: String) {
         let index = SourceContentStorage.InitialIndex(document as NSString)
         lineIndex = index.lines
+        sourceLineRevision &+= 1
         hasFormFeed = index.hasFormFeed
         measuredLineWidths = nil
         if let source = textContentStorage as? SourceContentStorage, source.usesOnlyVerifiedTruncation {
@@ -1182,6 +1233,32 @@ class NativeCodeTextView: NSTextView {
     }
 
     var hasNativeOnlySeparators: Bool { lineIndex?.hasNativeOnlySeparators ?? false }
+    var sourceNativeLineIndexSnapshot: NativeTextLineIndex? { lineIndex }
+
+    var sourceLineProjection: SourceLineProjection {
+        let content = nativeContentManager as? SourceContentStorage
+        let revision = content?.hiddenRangesRevision ?? 0
+        if let cached = sourceProjectionCache,
+           cached.source == sourceLineRevision, cached.hidden == revision { return cached.projection }
+        let hidden = (content?.hiddenRanges ?? []).compactMap { range -> Range<Int>? in
+            let first = lineNumber(atUTF16Offset: range.lowerBound) - 1
+            let last = lineNumber(atUTF16Offset: range.upperBound - 1)
+            return first < last ? first..<last : nil
+        }
+        let projection = SourceLineProjection(sourceLineCount: lineIndex?.lineCount ?? 1, hidden: hidden)
+        sourceProjectionCache = (sourceLineRevision, revision, projection)
+        return projection
+    }
+
+    var totalVisibleSourceRows: Int { sourceLineProjection.visibleLineCount }
+
+    func sourceDisplayRow(forUTF16 offset: Int) -> Int {
+        sourceLineProjection.displayRow(forSourceRow: lineNumber(atUTF16Offset: offset) - 1)
+    }
+
+    func sourceUTF16Offset(forDisplayRow row: Int) -> Int {
+        lineIndex?.offset(atLine: sourceLineProjection.sourceRow(forDisplayRow: row)) ?? 0
+    }
 
     /// UTF-16 starts of logical lines wider than the native container.
     /// Several such lines can belong to one TextKit paragraph.
@@ -1199,7 +1276,7 @@ class NativeCodeTextView: NSTextView {
         guard let lineIndex, let font else { return nil }
         let lineHeight = max(1, ceil(font.ascender - font.descender + font.leading))
         let line = min(lineIndex.lineCount - 1, max(0, Int(y / lineHeight)))
-        return lineIndex.offset(atLine: line)
+        return sourceUTF16Offset(forDisplayRow: line)
     }
 
     func configureWrapping(_ wraps: Bool, viewportWidth: CGFloat) {
@@ -1237,7 +1314,10 @@ class NativeCodeTextView: NSTextView {
                 )
             }
             let padding = (textContainer?.lineFragmentPadding ?? 5) * 2
-            let naturalWidth = max(viewportWidth, ceil((measuredLineWidths?.maximum ?? 0) + padding))
+            let width = sourceFolding == nil ? measuredLineWidths?.maximum
+                : measuredLineWidths?.maximum(excluding: sourceLineProjection.hiddenSourceRows)
+            let marker = sourceFolding?.hasCollapsed == true ? CGFloat(23) : 0
+            let naturalWidth = max(viewportWidth, ceil((width ?? 0) + padding + marker))
             // TextKit 2 can omit glyphs from very wide single-line surfaces.
             // Full display keeps every glyph by wrapping only beyond the
             // largest width verified in the real App compositor.
@@ -1388,6 +1468,7 @@ class NativeCodeTextView: NSTextView {
         } else {
             resetDocumentIndex(storage.string)
         }
+        sourceLineRevision &+= 1
         // The parser needs immutable bytes, not a reconstructed attributed
         // document on every edit. Storage already owns the current string.
         if let preparation = syntaxPreparation {
@@ -1422,6 +1503,7 @@ class NativeCodeTextView: NSTextView {
             syntaxCoordinator.didChangeContent(source, edit: edit, in: previousRange,
                                                delta: delta, contentLength: storage.length)
         }
+        sourceFolding?.edited(previousRange, replacementLength: edited.length)
         scheduleSyntaxViewport()
         updateGutter()
         if !isWrappingLines, let width = enclosingScrollView?.contentView.bounds.width {
@@ -1640,9 +1722,24 @@ final class NativeMeasuredLineWidths {
     let font: NSFont
     let measurementLimit: CGFloat
     private var widths: [CGFloat]
+    private var excludedMaximum: (ranges: [Range<Int>], width: CGFloat)?
     private(set) var widePrefixRows: Set<Int>
     private(set) var maximum: CGFloat = 0
     var count: Int { widths.count }
+
+    func maximum(excluding hidden: [Range<Int>]) -> CGFloat {
+        guard !hidden.isEmpty else { return maximum }
+        if let cached = excludedMaximum, cached.ranges == hidden { return cached.width }
+        var end = 0
+        var widest: CGFloat = 0
+        for range in hidden {
+            if end < range.lowerBound { widest = max(widest, widths[end..<range.lowerBound].max() ?? 0) }
+            end = range.upperBound
+        }
+        if end < widths.count { widest = max(widest, widths[end...].max() ?? 0) }
+        excludedMaximum = (hidden, widest)
+        return widest
+    }
 
     func rowsExceeding(_ width: CGFloat) -> [Int] {
         widths.indices.filter { widths[$0] >= width }
@@ -1665,6 +1762,28 @@ final class NativeMeasuredLineWidths {
     ) {
         let updated = Self.scan(index: index, rows: changed.inserted, text: text, font: font,
                                 tabInterval: NativeCodeTextView.tabInterval, measurementLimit: measurementLimit)
+        if let cached = excludedMaximum, changed.replaced.count == changed.inserted.count {
+            // Same-row typing can carry the previous visible maximum forward.
+            // Only the actual widest visible line becoming narrower needs a rescan.
+            func isVisible(_ row: Int) -> Bool {
+                var low = 0, high = cached.ranges.count
+                while low < high {
+                    let mid = (low + high) / 2
+                    if cached.ranges[mid].upperBound <= row { low = mid + 1 } else { high = mid }
+                }
+                return low == cached.ranges.count || !cached.ranges[low].contains(row)
+            }
+            var replacedVisibleMaximum = false
+            var nextVisibleMaximum: CGFloat = 0
+            for (offset, row) in changed.replaced.enumerated() where isVisible(row) {
+                replacedVisibleMaximum = replacedVisibleMaximum || widths[row] >= cached.width
+                nextVisibleMaximum = max(nextVisibleMaximum, updated.widths[offset])
+            }
+            excludedMaximum = replacedVisibleMaximum && nextVisibleMaximum < cached.width
+                ? nil : (cached.ranges, max(cached.width, nextVisibleMaximum))
+        } else {
+            excludedMaximum = nil
+        }
         let replacedMaximum = widths[changed.replaced].contains(maximum)
         widths.replaceSubrange(changed.replaced, with: updated.widths)
         if !widePrefixRows.isEmpty {
@@ -1817,6 +1936,8 @@ extension NSTextContentManager {
 final class NativeLineNumberGutter: NSView {
     weak var editor: NativeCodeTextView?
     static let horizontalPadding: CGFloat = 6
+    static let foldWidth: CGFloat = 16
+    private var foldButtons: [Int: NSButton] = [:]
     var preferredWidth: CGFloat = 0
     var backgroundColor: NSColor = .textBackgroundColor {
         didSet { if backgroundColor != oldValue { needsDisplay = true } }
@@ -1847,15 +1968,28 @@ final class NativeLineNumberGutter: NSView {
                                 to: NSPoint(x: bounds.maxX - 0.5, y: visible.maxY))
     }
 
+    @objc private func toggleFold(_ sender: NSButton) {
+        let flags = NSApp.currentEvent?.modifierFlags ?? []
+        _ = editor?.sourceFolding?.toggle(header: sender.tag,
+            recursive: flags.contains(.shift), surrounding: flags.contains(.option))
+    }
+
     private func drawLineNumbers(in rect: NSRect) {
         guard let editor, let content = editor.textContentStorage,
               let layout = editor.textLayoutManager else { return }
         let font = editor.gutterNumberFont
+        var visibleFolds = Set<Int>()
+        defer {
+            for (header, button) in foldButtons where !visibleFolds.contains(header) {
+                button.removeFromSuperview()
+                foldButtons.removeValue(forKey: header)
+            }
+        }
         let selection = editor.selectedRange()
         let firstSelectedRow = editor.lineNumber(atUTF16Offset: selection.location)
         let lastSelectedRow = editor.lineNumber(atUTF16Offset:
             selection.length == 0 ? selection.location : NSMaxRange(selection) - 1)
-        func drawLine(_ number: Int, at centerY: CGFloat, height: CGFloat) {
+        func drawLine(_ number: Int, header: Int, at centerY: CGFloat, height: CGFloat) {
             let selected = number >= firstSelectedRow && number <= lastSelectedRow
             if selected && selection.length == 0 && editor.highlightSelectedLine {
                 selectedLineHighlightColor.setFill()
@@ -1869,15 +2003,44 @@ final class NativeLineNumberGutter: NSView {
             ])
             let size = label.size()
             let y = centerY - size.height / 2
-            if y + size.height >= rect.minY, y <= rect.maxY {
-                label.draw(at: NSPoint(x: bounds.maxX - size.width - Self.horizontalPadding, y: y))
+            if y + size.height >= bounds.minY, y <= bounds.maxY {
+                let foldSpace = editor.sourceFolding == nil ? 0 : Self.foldWidth
+                if y + size.height >= rect.minY, y <= rect.maxY {
+                    label.draw(at: NSPoint(x: bounds.maxX - foldSpace - size.width - Self.horizontalPadding, y: y))
+                }
+                if let source = editor.sourceFolding, source.region(atHeader: header) != nil {
+                    visibleFolds.insert(header)
+                    let button = foldButtons[header] ?? NSButton()
+                    if button.superview == nil {
+                        button.isBordered = false
+                        button.refusesFirstResponder = true
+                        button.imagePosition = .imageOnly
+                        button.target = self
+                        button.action = #selector(toggleFold(_:))
+                        addSubview(button)
+                        foldButtons[header] = button
+                    }
+                    let collapsed = source.isCollapsed(header)
+                    button.tag = header
+                    button.setAccessibilityIdentifier("bailey.editor.fold.\(number)")
+                    button.image = NSImage(systemSymbolName: collapsed ? "chevron.right" : "chevron.down",
+                                           accessibilityDescription: nil)
+                    button.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 9, weight: .medium)
+                    button.contentTintColor = selected && editor.highlightSelectedLine
+                        ? selectedLineTextColor : textColor
+                    button.frame = NSRect(x: bounds.maxX - Self.foldWidth,
+                                          y: centerY - 7, width: Self.foldWidth, height: 14)
+                    let label = collapsed ? String(localized: "Unfold", table: "Editor") : String(localized: "Fold", table: "Editor")
+                    button.toolTip = label
+                    button.setAccessibilityLabel("\(label), \(number)")
+                }
             }
         }
         if content.documentRange.isEmpty {
             // TextKit 2 has no paragraph to enumerate for an empty document.
             let height = ceil(NSLayoutManager().defaultLineHeight(for: editor.font ?? font))
             let centerY = bounds.maxY - height / 2
-            drawLine(1, at: centerY, height: height)
+            drawLine(1, header: 0, at: centerY, height: height)
             return
         }
         guard let viewport = layout.textViewportLayoutController.viewportRange else { return }
@@ -1896,7 +2059,7 @@ final class NativeLineNumberGutter: NSView {
                 let number = editor.lineNumber(atUTF16Offset: position)
                 let point = editor.convert(NSPoint(x: 0,
                     y: fragment.layoutFragmentFrame.minY + line.typographicBounds.midY), to: self)
-                drawLine(number, at: point.y, height: line.typographicBounds.height)
+                drawLine(number, header: position, at: point.y, height: line.typographicBounds.height)
             }
             return true
         }

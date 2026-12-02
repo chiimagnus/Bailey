@@ -20,12 +20,10 @@ nonisolated struct DiffSourceLine {
 nonisolated enum DiffLineSplitter {
     typealias Result = (lines: [DiffSourceLine], hasTrailingNewline: Bool)
 
-    /// Splits on `\n` only (git content normalizes nothing; a `\r` stays part
-    /// of the line and renders as-is, matching `git diff`). A trailing
-    /// newline's phantom empty last component is dropped — it is a terminator,
-    /// not a line. `hasTrailingNewline` preserves the distinction so callers
-    /// can still detect "\ No newline at end of file" changes.
-    static func lines(of text: String) -> Result {
+    /// Git Diff keeps raw text by default. Dirty source markers can compare
+    /// CRLF as LF without changing original UTF-16 ranges or a standalone CR.
+    /// A trailing LF is a terminator, not an extra empty line.
+    static func lines(of text: String, normalizingCRLF: Bool = false) -> Result {
         var lines: [DiffSourceLine] = []
         var lineStart = text.startIndex
         var utf16Offset = 0
@@ -39,7 +37,7 @@ nonisolated enum DiffLineSplitter {
                 let content = text[lineStart..<index]
                 let length = content.utf16.count
                 lines.append(DiffSourceLine(
-                    text: content,
+                    text: normalizingCRLF && content.last == "\r" ? content.dropLast() : content,
                     utf16Range: NSRange(location: utf16Offset, length: length)
                 ))
                 utf16Offset += length + 1

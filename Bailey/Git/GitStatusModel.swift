@@ -10,6 +10,7 @@ import OSLog
 @MainActor
 @Observable
 final class GitStatusModel {
+    nonisolated static let repositoryStatusRefreshed = Notification.Name("BaileyRepositoryStatusRefreshed")
     private nonisolated static let statusLogger = Logger(subsystem: "chiimagnus.bailey", category: "GitStatus")
 
     @ObservationIgnored private var activeObserver: AnyCancellable?
@@ -4388,6 +4389,8 @@ final class GitStatusModel {
         if backend is LocalWorkspaceBackend {
             configureLocalWatcher(root: result.topLevel, gitDirectory: result.gitDirectory)
         }
+        NotificationCenter.default.post(name: Self.repositoryStatusRefreshed, object: backend,
+                                        userInfo: ["root": result.topLevel])
     }
 
     nonisolated enum StatusLoadResult: Sendable {

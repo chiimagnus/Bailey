@@ -196,6 +196,15 @@ final class TextFindTests: XCTestCase {
                     ($0.location >= viewport.location || NSMaxRange($0) > viewport.location)
             }
             XCTAssertEqual(actual, wanted)
+            let otherHits = expected.enumerated().compactMap { offset, match -> NSRange? in
+                guard offset != i, match.location < NSMaxRange(viewport),
+                      match.location >= viewport.location || NSMaxRange(match) > viewport.location else { return nil }
+                return match
+            }
+            let endpoints = otherHits.first.flatMap { first in
+                otherHits.last.map { first.location...($0.location + max(0, $0.length - 1)) }
+            }
+            XCTAssertEqual(index.overviewHitEndpoints(in: viewport, excluding: i), endpoints)
         }
         XCTAssertLessThan(index.storageBytes, expected.count * MemoryLayout<NSRange>.stride / 4)
     }
@@ -259,6 +268,9 @@ final class TextFindTests: XCTestCase {
             XCTAssertEqual(index.lowerBound(position), position)
             XCTAssertEqual(index.range(at: position), NSRange(location: position, length: 1))
         }
+        let everyHit = NSRange(location: 0, length: capacity)
+        XCTAssertEqual(index.overviewHitEndpoints(in: everyHit, excluding: 0), 1...(capacity - 1))
+        XCTAssertEqual(index.overviewHitEndpoints(in: everyHit, excluding: capacity - 1), 0...(capacity - 2))
         XCTAssertLessThan(index.storageBytes, capacity * 3)
         print("FIND_DENSE_INDEX count=\(index.count) bytes=\(index.storageBytes) elapsed=\(started.duration(to: .now))")
     }
