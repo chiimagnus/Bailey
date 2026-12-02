@@ -454,6 +454,181 @@ final class GitGraphGeometryUITests: XCTestCase {
         }
     }
 
+    func testOpenGraphFollowsNewLocalAndLinkedCommitsThenARealMerge() throws {
+        let repo = try WorkspaceUITestFixture(in: self)
+        _ = try repo.file("base.txt", text: "shared ancestry\n")
+        try repo.initializeGit()
+        let base = try gitGraphOID(repo, ["rev-parse", "HEAD"])
+        let second = try WorkspaceUITestFixture(in: self)
+        let third = try WorkspaceUITestFixture(in: self)
+        for (branch, checkout) in [("second", second), ("third", third)] {
+            try repo.git(["worktree", "add", "-q", "-b", branch, checkout.root.path, base])
+            addTeardownBlock { _ = try? repo.git(["worktree", "remove", "--force", checkout.root.path]) }
+        }
+        func record(_ checkout: WorkspaceUITestFixture, file: String, title: String, hour: Int) throws -> String {
+            _ = try checkout.file(file, text: title + "\n")
+            try checkout.git(["add", "--", file])
+            try checkout.git(["commit", "-qm", title], date: liveGraphDate(hour))
+            return try gitGraphOID(checkout, ["rev-parse", "HEAD"])
+        }
+        let a0 = try record(repo, file: "main.txt", title: "Main original", hour: 6)
+        let b0 = try record(second, file: "second.txt", title: "Second original", hour: 5)
+        let c0 = try record(third, file: "third.txt", title: "Third original", hour: 4)
+        let app = try launchLiveGraph(repo)
+        let window = app.windows.firstMatch
+        func row(_ oid: String) throws -> XCUIElement { try requireGraphNode(oid, in: window) }
+
+        let original = try [a0, b0, c0].map(row)
+        let originalX = original.map { $0.frame.midX }
+        XCTAssertLessThan(originalX[0], originalX[1])
+        XCTAssertLessThan(originalX[1], originalX[2])
+        let originalParent = try row(base)
+        XCTAssertEqual(original[0].frame.midX, originalParent.frame.midX, accuracy: 0.8)
+        _ = try second.file("second.txt", text: "unsaved in second worktree\n")
+        let dirty = try row(second.root.path)
+        for (index, hash) in [a0, b0, c0].enumerated() {
+            XCTAssertEqual(try row(hash).frame.midX, originalX[index], accuracy: 0.8,
+                           "Uncommitted content alone must not move an existing rail")
+        }
+        XCTAssertEqual(dirty.frame.midX, original[1].frame.midX, accuracy: 0.8)
+
+        let a1 = try record(repo, file: "main.txt", title: "Main advances", hour: 7)
+        let newMain = try row(a1)
+        XCTAssertEqual(try gitGraphOID(repo, ["rev-parse", "HEAD^"]), a0)
+        XCTAssertEqual(newMain.frame.midX, original[0].frame.midX, accuracy: 0.8)
+        try verifyGraphRailPixels([(newMain, [(newMain.frame.midY + original[0].frame.midY) / 2],
+                                    "New main commit connects to the already visible main parent")],
+                                  in: window, screenshot: window.screenshot())
+
+        let b1 = try record(second, file: "second.txt", title: "Second advances", hour: 8)
+        let newSecond = try row(b1)
+        XCTAssertTrue(dirty.waitForNonExistence(timeout: 15), "A real commit replaces the dirty diamond")
+        XCTAssertEqual(try gitGraphOID(second, ["rev-parse", "HEAD^"]), b0)
+        XCTAssertLessThan(newSecond.frame.midY, newMain.frame.midY)
+        XCTAssertEqual(newSecond.frame.midX, original[1].frame.midX, accuracy: 0.8)
+        try verifyGraphRailPixels([(newSecond, [newMain.frame.midY, original[1].frame.midY - 9],
+                                    "Reordered second branch still reaches its own parent")],
+                                  in: window, screenshot: window.screenshot())
+
+        let c1 = try record(third, file: "third.txt", title: "Third advances", hour: 9)
+        let newThird = try row(c1)
+        XCTAssertEqual(try gitGraphOID(third, ["rev-parse", "HEAD^"]), c0)
+        XCTAssertLessThan(newThird.frame.midY, newSecond.frame.midY)
+        XCTAssertEqual(newThird.frame.midX, original[2].frame.midX, accuracy: 0.8)
+        try verifyGraphRailPixels([(newThird, [newSecond.frame.midY, newMain.frame.midY, original[2].frame.midY - 9],
+                                    "The newly leading third branch retains its continuous real edge")],
+                                  in: window, screenshot: window.screenshot())
+
+        try repo.git(["merge", "--no-ff", "-m", "Two actual parents", "second"], date: liveGraphDate(10))
+        let mergeOID = try gitGraphOID(repo, ["rev-parse", "HEAD"])
+        XCTAssertEqual(try gitGraphOID(repo, ["rev-parse", "HEAD^1", "HEAD^2"]), a1 + "\n" + b1)
+        let merge = try row(mergeOID)
+        XCTAssertEqual(merge.frame.midX, newMain.frame.midX, accuracy: 0.8)
+        XCTAssertLessThan(merge.frame.midY, newThird.frame.midY)
+        let screenshot = window.screenshot()
+        try verifyGraphRailPixels([
+            (merge, [newThird.frame.midY, newSecond.frame.midY, newMain.frame.midY - 9],
+             "The new merge still connects to its real first parent"),
+            (newSecond, [newThird.frame.midY, newSecond.frame.midY - 9],
+             "The real second-parent edge remains visible across the intervening branch"),
+        ], in: window, screenshot: screenshot)
+        let image = XCTAttachment(screenshot: screenshot)
+        image.name = "实时 Git 图谱：主分支、两条工作树与真实合并"
+        image.lifetime = .keepAlways
+        add(image)
+        _ = try row(base)
+        XCTAssertEqual(app.windows.count, 1, "No reopening or switching the Git Graph was required")
+        XCTAssertTrue(try repo.git(["status", "--porcelain=v1"]).isEmpty)
+        XCTAssertEqual(try Data(contentsOf: third.root.appendingPathComponent("third.txt")), Data("Third advances\n".utf8))
+    }
+
+    func testOpenGraphFollowsActualFetchAndThenKeepsRailsWhenHeadLabelChanges() throws {
+        let repo = try WorkspaceUITestFixture(in: self)
+        _ = try repo.file("remote.txt", text: "base\n")
+        try repo.initializeGit()
+        let base = try gitGraphOID(repo, ["rev-parse", "HEAD"])
+        let remote = try WorkspaceUITestFixture(in: self)
+        try repo.git(["init", "-q", "--bare", "-b", "main", remote.root.path])
+        try repo.git(["remote", "add", "origin", remote.root.path])
+        try repo.git(["push", "-q", "-u", "origin", "main"])
+        let writer = try WorkspaceUITestFixture(in: self)
+        try repo.git(["clone", "-q", "--no-local", remote.root.path, writer.root.path])
+        try writer.git(["config", "user.name", "BaileyUITest"])
+        try writer.git(["config", "user.email", "tests@example.invalid"])
+
+        let app = try launchLiveGraph(repo)
+        let window = app.windows.firstMatch
+        let original = try requireGraphNode(base, in: window)
+        _ = try writer.file("remote.txt", text: "now on origin\n")
+        try writer.git(["add", "--", "remote.txt"])
+        try writer.git(["commit", "-qm", "Remote advances independently"], date: liveGraphDate(10))
+        try writer.git(["push", "-q", "origin", "main"])
+        let fetched = try gitGraphOID(writer, ["rev-parse", "HEAD"])
+        let remoteRow = window.buttons.matching(NSPredicate(format: "value == %@", fetched)).firstMatch
+        XCTAssertFalse(remoteRow.exists, "An upstream push is not already present in the local DAG")
+        XCTAssertEqual(try gitGraphOID(repo, ["rev-parse", "refs/remotes/origin/main"]), base)
+
+        let more = app.descendants(matching: .any).matching(identifier: "bailey.git.more-actions").firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 12))
+        more.click()
+        let fetch = app.menuItems["Fetch"]
+        XCTAssertTrue(fetch.waitForExistence(timeout: 8))
+        XCTAssertTrue(fetch.isEnabled)
+        fetch.click()
+        _ = try requireGraphNode(fetched, in: window)
+        XCTAssertEqual(try gitGraphOID(repo, ["rev-parse", "refs/remotes/origin/main"]), fetched)
+        XCTAssertEqual(try gitGraphOID(repo, ["rev-parse", "HEAD"]), base, "Fetch cannot advance local HEAD")
+        XCTAssertEqual(remoteRow.frame.midX, original.frame.midX, accuracy: 0.8)
+        let previousCoordinates = [remoteRow.frame, original.frame]
+        try verifyGraphRailPixels([(remoteRow, [(remoteRow.frame.midY + original.frame.midY) / 2],
+                                    "The new remote node connects to the existing local commit")],
+                                  in: window, screenshot: window.screenshot())
+
+        try repo.git(["switch", "-qc", "follow-fetched", fetched])
+        let branch = window.buttons.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "follow-fetched")).firstMatch
+        XCTAssertTrue(branch.waitForExistence(timeout: 15))
+        XCTAssertLessThan(abs(branch.frame.midY - remoteRow.frame.midY), 16,
+                          "The current branch badge must belong to the fetched commit")
+        XCTAssertEqual(try gitGraphOID(repo, ["rev-parse", "HEAD"]), fetched)
+        XCTAssertEqual(try gitGraphOID(repo, ["rev-parse", "main"]), base)
+        for (index, row) in [remoteRow, original].enumerated() {
+            XCTAssertEqual(row.frame.midX, previousCoordinates[index].midX, accuracy: 0.8)
+        }
+        // The status header may change height when the newly checked-out
+        // branch has no upstream. Compare the graph's own row separation.
+        XCTAssertEqual(original.frame.midY - remoteRow.frame.midY,
+                       previousCoordinates[1].midY - previousCoordinates[0].midY, accuracy: 1)
+        try verifyGraphRailPixels([(remoteRow, [(remoteRow.frame.midY + original.frame.midY) / 2],
+                                    "Moving the checkout label keeps the parent rail painted")],
+                                  in: window, screenshot: window.screenshot())
+        XCTAssertTrue(try repo.git(["status", "--porcelain=v1"]).isEmpty)
+    }
+
+    private func gitGraphOID(_ repo: WorkspaceUITestFixture, _ args: [String]) throws -> String {
+        String(decoding: try repo.git(args), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func liveGraphDate(_ hour: Int) -> String {
+        String(format: "2026-02-02T%02d:00:00+0000", hour)
+    }
+
+    private func launchLiveGraph(_ repo: WorkspaceUITestFixture) throws -> XCUIApplication {
+        let home = try WorkspaceUITestFixture(in: self)
+        _ = try home.file(".config/bailey-dev/config.toml", text: "theme = \"dark\"\npanel.font-size = 9\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            configurationHome: home.root, project: repo.root, clipboardIsReadOnly: true)
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        return app
+    }
+
+    private func requireGraphNode(_ identity: String, in window: XCUIElement) throws -> XCUIElement {
+        let node = window.buttons.matching(NSPredicate(format: "value == %@", identity)).firstMatch
+        return try XCTUnwrap(node.waitForExistence(timeout: 15) ? node : nil,
+                             "Missing live Git Graph row for \(identity)")
+    }
+
     private func verifyGraphRailPixels(
         _ checks: [(node: XCUIElement, rows: [CGFloat], message: String)],
         in window: XCUIElement, screenshot: XCUIScreenshot

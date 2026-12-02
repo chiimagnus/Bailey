@@ -208,7 +208,8 @@ Merge 标题通常保持较弱对比度，悬停时恢复正常对比度；展�
 容量与长会话按 [testing-performance.md](../testing-performance.md) 的多仓库场景执行。
 
 `GitGraphUITests`、`GitGraphGeometryUITests` 核对真实 App 的行命中、Dock 拖动、横滚、
-深浅像素、键盘、多选、历史文件、分页、多级菜单及剪贴板。Tag／Stash 徽标右键需核对所属提交或混合选区。
+深浅像素、键盘、多选、历史文件、分页、多级菜单及剪贴板。图谱打开时，检查本地新提交、其他工作树提交、
+实际合并和 Fetch 后的节点及父边像素；只改检出标记或状态时既有真实轨道不动。Tag／Stash 徽标右键需核对所属提交或混合选区。
 
 多 Ref、多 Worktree 下实际展开 `+N → Branch → Worktree → 目录 → 操作`；
 菜单打开期间触发无变化刷新、外部文件修改、分支／Worktree 变更及侧栏宽度调整，
