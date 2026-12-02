@@ -14,6 +14,52 @@ final class SharedTreeUITests: XCTestCase {
                        "The real Files copy must publish both its path and transfer record")
     }
 
+    func testFileSelectionAlternatesWithoutClaimingSourceEditorShortcuts() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let first = try fixture.file("first.txt", text: "Files selection must not capture this text\n")
+        let second = try fixture.file("second.txt", text: "unchanged\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        WorkspaceUITestSupport.element("bailey.dock.files", in: app).click()
+        let window = app.windows.firstMatch
+        let a = WorkspaceUITestSupport.fileRow(first, in: window)
+        let b = WorkspaceUITestSupport.fileRow(second, in: window)
+        XCTAssertTrue(a.waitForExistence(timeout: 15) && b.waitForExistence(timeout: 15))
+        a.click()
+        XCTAssertTrue(a.isSelected && !b.isSelected)
+        b.rightClick()
+        let menu = window.menus.matching(identifier: "bailey.tree.file").firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 8), window.debugDescription)
+        let select = WorkspaceUITestSupport.menuItem("Select All", in: menu)
+        let deselect = WorkspaceUITestSupport.menuItem("Deselect", in: menu)
+        try WorkspaceUITestSupport.assertOptionAlternate(select, deselect)
+        XCTAssertTrue(a.isSelected && !b.isSelected, "Right-click must leave selection alone")
+        app.typeKey("a", modifierFlags: .command)
+        XCTAssertTrue(menu.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(a.isSelected && b.isSelected)
+
+        b.rightClick()
+        XCTAssertTrue(deselect.waitForExistence(timeout: 5))
+        app.typeKey("a", modifierFlags: [.command, .option])
+        XCTAssertTrue(menu.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(a.isSelected || b.isSelected)
+        app.typeKey("a", modifierFlags: .command)
+        XCTAssertTrue(a.isSelected && b.isSelected, "Files still owns keyboard focus after deselection")
+        app.typeKey("a", modifierFlags: [.command, .option])
+        XCTAssertFalse(a.isSelected || b.isSelected, "The Files-native Edit shortcut also works off-menu")
+
+        a.doubleClick()
+        let editor = window.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        editor.click()
+        app.typeKey("a", modifierFlags: .command)
+        app.typeKey("a", modifierFlags: [.command, .option])
+        app.typeKey("c", modifierFlags: .command)
+        WorkspaceUITestSupport.assertClipboard("Files selection must not capture this text\n")
+        XCTAssertEqual(try Data(contentsOf: first), Data("Files selection must not capture this text\n".utf8))
+        XCTAssertEqual(try Data(contentsOf: second), Data("unchanged\n".utf8))
+    }
+
     func testFinderAndBaileyCopyFilesBothWaysThroughNativeClipboard() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let source = try fixture.file("original-来自访达.txt", text: "exact Finder bytes 中文\n")
@@ -102,9 +148,9 @@ final class SharedTreeUITests: XCTestCase {
             .matching(NSPredicate(format: "label BEGINSWITH %@", "move-target")).firstMatch
         XCTAssertTrue(target.waitForExistence(timeout: 15))
         target.rightClick()
-        let command = app.windows.firstMatch.menus
-            .matching(identifier: "bailey.tree.folder").firstMatch.menuItems["Move Here"]
-        XCTAssertTrue(command.waitForExistence(timeout: 8))
+        let menu = app.windows.firstMatch.menus.matching(identifier: "bailey.tree.folder").firstMatch
+        let command = WorkspaceUITestSupport.menuItem("Move Here", in: menu)
+        try WorkspaceUITestSupport.assertOptionAlternate(WorkspaceUITestSupport.menuItem("Paste", in: menu), command)
         XCTAssertTrue(command.isEnabled, "Public Finder file URLs are eligible for explicit move")
         app.typeKey("v", modifierFlags: [.command, .option])
         let moved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in

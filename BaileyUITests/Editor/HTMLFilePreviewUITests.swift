@@ -36,16 +36,49 @@ final class HTMLFilePreviewUITests: XCTestCase {
         XCTAssertTrue(foregroundHeading.waitForExistence(timeout: 10))
         XCTAssertFalse(background.isSelected)
 
-        background.rightClick()
         let menu = app.menus.containing(.menuItem, identifier: "Reveal in File Manager").firstMatch
-        let show = WorkspaceUITestSupport.menuItem("Show Preview", in: menu)
-        XCTAssertTrue(show.waitForExistence(timeout: 5))
-        show.click()
+        let showPreview = WorkspaceUITestSupport.menuItem("Show Preview", in: menu)
+        let showSource = WorkspaceUITestSupport.menuItem("Show Source", in: menu)
+        let split = WorkspaceUITestSupport.menuItem("Show Side by Side", in: menu)
+        background.rightClick()
+        XCTAssertTrue(showPreview.waitForExistence(timeout: 5))
+        XCTAssertFalse(showPreview.isEnabled)
+        XCTAssertFalse(showSource.exists, "The context menu offers only the other presentation")
+        XCUIElement.perform(withKeyModifiers: .option) {
+            XCTAssertTrue(split.exists)
+            XCTAssertFalse(split.isEnabled)
+        }
+        XCTAssertTrue(WorkspaceUITestSupport.menuItem("Open HTML in Browser", in: menu).isEnabled,
+                      "Other HTML commands may still act on the unfocused right-click target")
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        if menu.exists { app.typeKey(.escape, modifierFlags: []) }
         XCTAssertTrue(foregroundHeading.exists)
         XCTAssertFalse(background.isSelected)
         background.click()
+        let editorInFirst = first.textViews.firstMatch
+        XCTAssertTrue(editorInFirst.waitForExistence(timeout: 10))
+        XCTAssertEqual(editorInFirst.value as? String, backgroundSource)
+        background.rightClick()
+        XCTAssertTrue(showPreview.waitForExistence(timeout: 5))
+        XCTAssertTrue(showPreview.isEnabled)
+        let attachment = XCTAttachment(screenshot: menu.screenshot())
+        attachment.name = "HTML 源码标签：显示预览及原生快捷键"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        XCTAssertTrue(menu.waitForNonExistence(timeout: 5))
         let backgroundHeading = heading("Background HTML", in: first)
         XCTAssertTrue(backgroundHeading.waitForExistence(timeout: 10))
+
+        background.rightClick()
+        XCTAssertTrue(showSource.waitForExistence(timeout: 5))
+        XCTAssertFalse(showPreview.exists)
+        showSource.click()
+        XCTAssertTrue(backgroundHeading.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(first.textViews.firstMatch.value as? String, backgroundSource)
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        XCTAssertTrue(backgroundHeading.waitForExistence(timeout: 10),
+                      "The regular File shortcut resumes when the context menu closes")
 
         app.typeKey("n", modifierFlags: [.command, .shift])
         let second = app.windows.matching(NSPredicate(format: "identifier != %@", firstID)).firstMatch
@@ -118,7 +151,7 @@ final class HTMLFilePreviewUITests: XCTestCase {
         tab.rightClick()
         let split = WorkspaceUITestSupport.menuItem("Show Side by Side", in: app)
         XCTAssertTrue(split.waitForExistence(timeout: 5))
-        split.click()
+        XCUIElement.perform(withKeyModifiers: .option) { split.click() }
         XCTAssertTrue(heading.waitForExistence(timeout: 10))
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         XCTAssertEqual(editor.value as? String, source)

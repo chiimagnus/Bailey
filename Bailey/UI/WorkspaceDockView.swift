@@ -453,24 +453,6 @@ struct DockTabGroupView: View {
             onFocused: { if dragging.position == nil && !tabKeyboardFocused { focusGroup() } },
             onPrimaryClick: { project.dock.clearContextTarget() }
         ).id(group.id))
-        .popover(isPresented: Binding(
-            get: { markdownOutlineTab != nil },
-            set: { if !$0 { markdownOutlineTab = nil } }
-        )) {
-            if let id = markdownOutlineTab, let tab = currentMenuTab(id), case .file(let file) = tab.content {
-                MarkdownOutlineView(file: file) { heading in
-                    guard let current = currentMenuTab(id) else { return }
-                    file.pendingMarkdownFragment = heading.anchor
-                    if project.filePreviewMode(for: current) == .source {
-                        project.setFilePreviewMode(.preview, for: current)
-                    }
-                    markdownOutlineTab = nil
-                } onDismiss: {
-                    markdownOutlineTab = nil
-                }
-                .id(file.id)
-            }
-        }
     }
 
     private var header: some View {
@@ -726,6 +708,33 @@ struct DockTabGroupView: View {
                         .disabled(project.isClosingPanels)
                     }
                 }
+                .popover(isPresented: Binding(
+                    get: { paneTab.map { markdownOutlineTab == $0.id } ?? false },
+                    set: { presented in
+                        if !presented, paneTab?.id == markdownOutlineTab { markdownOutlineTab = nil }
+                    }
+                ), arrowEdge: .bottom) {
+                    if let id = paneTab?.id, let tab = currentMenuTab(id), case .file(let file) = tab.content {
+                        let mode = project.filePreviewMode(for: tab)
+                        let usesSource = mode == .source || (mode == .sideBySide
+                            && project.dock.activeGroup?.selected != .filePreview(id))
+                        MarkdownOutlineView(file: file, usesSource: usesSource,
+                            availableSize: manager.attachedWindow?.contentLayoutRect.size) { heading in
+                            guard let current = currentMenuTab(id) else { return }
+                            file.pendingMarkdownFragment = heading.anchor
+                            if project.filePreviewMode(for: current) == .source {
+                                project.setFilePreviewMode(.preview, for: current)
+                            }
+                            markdownOutlineTab = nil
+                        } onDismiss: {
+                            markdownOutlineTab = nil
+                        }
+                        .id(file.id)
+                    }
+                }
+                .onDisappear {
+                    if let id = paneTab?.id, markdownOutlineTab == id { markdownOutlineTab = nil }
+                }
             }
         }
     }
@@ -802,6 +811,11 @@ struct DockTabGroupView: View {
     private func currentMenuTab(_ id: UUID) -> PaneTab? {
         guard isValidMenuTarget(.tab(id)) else { return nil }
         return project.tabs.first { $0.id == id }
+    }
+
+    private func focusedFileMenuTab(_ id: UUID) -> PaneTab? {
+        guard canFocusGroup(), project.dock.activeGroup?.selected == .tab(id) else { return nil }
+        return project.focusedTab
     }
 
     private func openHTML(_ tabID: UUID, saveFirst: Bool) {
@@ -915,14 +929,22 @@ struct DockTabGroupView: View {
     private func projectTabMenu(_ tab: PaneTab) -> some View {
         let tabID = tab.id
         if case .file(let file) = tab.content {
-            if file.canPreviewFile {
-                ForEach(FilePreviewMode.allCases, id: \.self) { mode in
-                    Button(mode.title(for: file.previewKind)) {
-                        if let current = currentMenuTab(tabID) {
-                            project.setFilePreviewMode(mode, for: current)
-                        }
+            let previewToggle = project.filePreviewToggle(for: tab)
+            let hasFocus = focusedFileMenuTab(tabID) != nil
+            if let previewToggle {
+                Button(previewToggle.title) {
+                    guard let current = focusedFileMenuTab(tabID) else { return }
+                    project.toggleFilePreview(for: current)
+                }
+                .keyboardShortcut(FilePreviewMode.toggleShortcut)
+                .disabled(!hasFocus || !previewToggle.canToggle)
+                .modifierKeyAlternate(.option) {
+                    Button(FilePreviewMode.sideBySide.title) {
+                        guard let current = focusedFileMenuTab(tabID) else { return }
+                        project.showFilePreviewSideBySide(for: current)
                     }
-                    .disabled(project.filePreviewMode(for: tab) == mode)
+                    .keyboardShortcut(FilePreviewMode.sideBySideShortcut)
+                    .disabled(!hasFocus || !previewToggle.canShowSideBySide)
                 }
             }
             if file.canPreviewFile, file.previewKind == .html {
@@ -942,12 +964,15 @@ struct DockTabGroupView: View {
                     }
                 }
             }
-            if file.canPreviewMarkdown {
+            if file.previewKind == .markdown {
                 Button(String(localized: "Outline…", table: "Editor")) {
-                    if currentMenuTab(tabID) != nil { markdownOutlineTab = tabID }
+                    guard case .file(let current)? = focusedFileMenuTab(tabID)?.content,
+                          current.canPreviewMarkdown else { return }
+                    markdownOutlineTab = tabID
                 }
+                .disabled(!hasFocus || !file.canPreviewMarkdown)
                 Divider()
-            } else if file.canPreviewFile {
+            } else if previewToggle != nil {
                 Divider()
             }
             Button(String(localized: "Reveal in File Manager", table: "Interface")) {

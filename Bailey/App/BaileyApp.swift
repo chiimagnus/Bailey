@@ -455,11 +455,19 @@ private struct BaileyCommands: Commands {
             .keyboardShortcut("o", modifiers: .command)
             .disabled(manager?.selectedProject == nil)
 
-            Button(manager?.filePreviewMenuTitle ?? FilePreviewMode.preview.title) {
+            let previewTitle = manager?.filePreviewMenuTitle
+            Button(previewTitle ?? FilePreviewMode.preview.title) {
                 manager?.toggleFilePreview()
             }
-            .keyboardShortcut("v", modifiers: [.command, .shift])
-            .disabled(manager?.filePreviewMenuMode == nil)
+            .keyboardShortcut(FilePreviewMode.toggleShortcut)
+            .disabled(previewTitle == nil)
+            .modifierKeyAlternate(.option) {
+                Button(FilePreviewMode.sideBySide.title) {
+                    manager?.showFilePreviewSideBySide()
+                }
+                .keyboardShortcut(FilePreviewMode.sideBySideShortcut)
+                .disabled(manager?.canShowFilePreviewSideBySide != true)
+            }
 
             Button(String(localized: "Save", table: "Interface")) {
                 manager?.saveSelectedFile()

@@ -45,7 +45,7 @@ final class SVGFilePreviewUITests: XCTestCase {
         tab.rightClick()
         let split = WorkspaceUITestSupport.menuItem("Show Side by Side", in: app)
         XCTAssertTrue(split.waitForExistence(timeout: 5))
-        split.click()
+        XCUIElement.perform(withKeyModifiers: .option) { split.click() }
         XCTAssertTrue(window.textViews.firstMatch.waitForExistence(timeout: 10))
         XCTAssertTrue(preview.waitForExistence(timeout: 10))
         preview.click()
@@ -229,7 +229,7 @@ final class SVGFilePreviewUITests: XCTestCase {
         tab.rightClick()
         let split = WorkspaceUITestSupport.menuItem("Show Side by Side", in: app)
         XCTAssertTrue(split.waitForExistence(timeout: 5))
-        split.click()
+        XCUIElement.perform(withKeyModifiers: .option) { split.click() }
         let editor = window.textViews.firstMatch
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         let stale = window.staticTexts["SVG preview not updated."]

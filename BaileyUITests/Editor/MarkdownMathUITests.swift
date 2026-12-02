@@ -157,7 +157,7 @@ final class MarkdownMathUITests: XCTestCase {
         tab.rightClick()
         let companion = app.menuItems["Show Side by Side"]
         XCTAssertTrue(companion.waitForExistence(timeout: 10))
-        companion.click()
+        XCUIElement.perform(withKeyModifiers: .option) { companion.click() }
         let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
         let diagram = preview.buttons["bailey.markdown.mermaid"]
         XCTAssertTrue(diagram.waitForExistence(timeout: 15))

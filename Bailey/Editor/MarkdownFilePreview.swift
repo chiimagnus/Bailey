@@ -98,99 +98,195 @@ struct MarkdownFilePreview: View {
 
 struct MarkdownOutlineView: View {
     let file: FileTab
+    var usesSource = true
+    var availableSize: CGSize? = nil
     let onChoose: (MarkdownDocument.OutlineHeading) -> Void
     let onDismiss: () -> Void
 
-    @State private var selected: MarkdownDocument.HeadingIdentity?
+    @State private var cursor: Int?
+    @State private var currentSection: Int?
+    @State private var hovered: MarkdownDocument.HeadingIdentity?
     @State private var consumer = UUID()
     @FocusState private var focused: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
-    private var headings: [MarkdownDocument.OutlineHeading] {
-        file.currentMarkdownSnapshot?.document.headingOutline ?? []
-    }
+    private let rowHeight: CGFloat = 27
+    private let listPadding: CGFloat = 6
 
     var body: some View {
         let snapshot = file.currentMarkdownSnapshot
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Outline", tableName: "Editor").font(.headline)
+        let headings = snapshot?.document.headingOutline ?? []
+        let theme = MarkdownReaderColors.theme(dark: colorScheme == .dark)
+        let foreground = Color(nsColor: theme.foregroundNSColor)
+        let secondary = Color(nsColor: theme.surfaceNSColor(elevation: 0.73))
+        let accent = Color(nsColor: theme.accentNSColor)
+        let hoverFill = foreground.opacity(0.12)
+        let width = min(336, max(220, (availableSize?.width ?? 360) - 24))
+        let heightLimit = min(300, max(96, (availableSize?.height ?? 600) - 90))
+
+        let candidate = cursor ?? currentSection ?? 0
+        Group {
             if file.markdownFailed {
-                ContentUnavailableView(String(localized: "Could not render Markdown.", table: "Editor"), systemImage: "doc.text")
+                status(Text("Could not render Markdown.", tableName: "Editor").foregroundStyle(secondary))
             } else if snapshot == nil {
-                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                status(ProgressView().controlSize(.small))
             } else if headings.isEmpty {
-                ContentUnavailableView(String(localized: "No headings", table: "Editor"), systemImage: "list.bullet.indent")
+                status(Text("No headings", tableName: "Editor").foregroundStyle(secondary))
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 2) {
-                            ForEach(headings) { heading in
-                                Button {
-                                    guard file.currentMarkdownSnapshot === snapshot else { return }
-                                    onChoose(heading)
-                                } label: {
-                                    HStack(spacing: 8) {
-                                        Text("H\(heading.level)")
-                                            .font(.caption.monospacedDigit())
-                                            .foregroundStyle(.secondary)
-                                        Text(verbatim: heading.title.isEmpty ? "Untitled" : heading.title)
-                                            .lineLimit(2)
-                                        Spacer(minLength: 0)
-                                    }
-                                    .padding(.leading, CGFloat(heading.level - 1) * 12)
-                                    .padding(.horizontal, 8)
-                                    .padding(.vertical, 7)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(selected == heading.id
-                                        ? Color.accentColor.opacity(0.12) : Color.clear,
-                                        in: RoundedRectangle(cornerRadius: 5))
-                                    .contentShape(Rectangle())
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(headings.indices, id: \.self) { index in
+                                let heading = headings[index]
+                                let selected = candidate == index
+                                let current = currentSection == index
+                                let over = hovered == heading.id
+                                let title = heading.title.isEmpty
+                                    ? String(localized: "Untitled Heading", table: "Editor") : heading.title
+                                Button { choose(heading, snapshot: snapshot) } label: {
+                                    Text(verbatim: title)
+                                        .font(.system(size: 12, weight: heading.level == 1 ? .semibold : .regular))
+                                        .lineLimit(1)
+                                        .padding(.leading, 10 + CGFloat(heading.level - 1) * 11)
+                                        .padding(.trailing, 20)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .frame(height: rowHeight)
+                                        .background(over ? hoverFill : selected ? accent.opacity(0.14) : .clear,
+                                                    in: RoundedRectangle(cornerRadius: 6))
+                                        .overlay(alignment: .leading) {
+                                            if selected {
+                                                Capsule().fill(accent).frame(width: 2, height: 13)
+                                                    .padding(.leading, 4)
+                                                    .allowsHitTesting(false)
+                                            }
+                                        }
+                                        .overlay(alignment: .trailing) {
+                                            if current {
+                                                Circle().fill(accent).frame(width: 5, height: 5)
+                                                    .padding(.trailing, 9)
+                                                    .allowsHitTesting(false)
+                                            }
+                                        }
+                                        .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
-                                .accessibilityLabel("Level \(heading.level), \(heading.title)")
+                                .onHover { inside in
+                                    if inside { hovered = heading.id }
+                                    else if hovered == heading.id { hovered = nil }
+                                }
+                                .help(title)
+                                .accessibilityLabel(title)
+                                .accessibilityValue(current
+                                    ? String(localized: "Current section, heading level \(heading.level)", table: "Editor")
+                                    : String(localized: "Heading level \(heading.level)", table: "Editor"))
+                                .accessibilityAddTraits(selected ? .isSelected : [])
                                 .accessibilityIdentifier("bailey.markdown.outline.\(heading.anchor)")
                                 .id(heading.id)
                             }
                         }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, listPadding)
                     }
+                    .frame(height: min(heightLimit, CGFloat(headings.count) * rowHeight + 2 * listPadding))
                     .focusable()
                     .focused($focused)
-                    .onKeyPress(.downArrow) {
-                        moveSelection(by: 1)
-                        return .handled
-                    }
-                    .onKeyPress(.upArrow) {
-                        moveSelection(by: -1)
-                        return .handled
-                    }
+                    .focusEffectDisabled()
+                    .onKeyPress(.downArrow) { moveCursor(to: candidate + 1, count: headings.count) }
+                    .onKeyPress(.upArrow) { moveCursor(to: candidate - 1, count: headings.count) }
+                    .onKeyPress(.home) { moveCursor(to: 0, count: headings.count) }
+                    .onKeyPress(.end) { moveCursor(to: headings.count - 1, count: headings.count) }
+                    .onKeyPress(.escape) { onDismiss(); return .handled }
                     .onKeyPress(.return) {
-                        if let heading = headings.first(where: { $0.id == selected }) { onChoose(heading) }
+                        guard headings.indices.contains(candidate) else { return .ignored }
+                        choose(headings[candidate], snapshot: snapshot)
                         return .handled
                     }
-                    .onKeyPress(.escape) {
-                        onDismiss()
-                        return .handled
+                    .onChange(of: cursor) { _, next in
+                        if let next, headings.indices.contains(next) { proxy.scrollTo(headings[next].id) }
                     }
-                    .onChange(of: selected) { _, next in
-                        if let next { proxy.scrollTo(next, anchor: .center) }
+                    .onChange(of: currentSection, initial: true) { _, index in
+                        if cursor == nil, let index, headings.indices.contains(index) {
+                            proxy.scrollTo(headings[index].id, anchor: .center)
+                        }
                     }
-                }
-                .onAppear {
-                    selected = headings.first?.id
-                    focused = true
+                    .onAppear { focused = true }
                 }
             }
         }
-        .padding(14)
-        .frame(width: 320, height: 410)
-        .onAppear { file.retainMarkdown(consumer) }
+        .font(.system(size: 12))
+        .foregroundStyle(foreground)
+        .frame(width: width)
+        .background {
+            if !theme.isBaileyDefault { Color(nsColor: theme.surfaceNSColor(elevation: 0.055)) }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(Text("Outline", tableName: "Editor"))
+        .onAppear {
+            file.retainMarkdown(consumer)
+            observeLocation()
+        }
+        .onChange(of: usesSource) { _, _ in observeLocation() }
         .onChange(of: file.textPreviewRequestID) { _, _ in file.refreshMarkdown(for: consumer) }
-        .onChange(of: file.currentMarkdownSnapshot?.request) { _, _ in selected = headings.first?.id }
-        .onDisappear { file.releaseMarkdown(consumer) }
+        .onChange(of: snapshot?.request, initial: true) { _, _ in
+            cursor = nil
+            hovered = nil
+            currentSection = Self.section(in: file, usesSource: usesSource)
+        }
+        .onDisappear {
+            if file.markdownOutlineLocationObserver?.id == consumer { file.markdownOutlineLocationObserver = nil }
+            file.releaseMarkdown(consumer)
+        }
     }
 
-    private func moveSelection(by delta: Int) {
-        guard !headings.isEmpty else { return }
-        let position = headings.firstIndex { $0.id == selected } ?? (delta > 0 ? -1 : headings.count)
-        selected = headings[min(max(0, position + delta), headings.count - 1)].id
+    private func status<Content: View>(_ content: Content) -> some View {
+        content.frame(maxWidth: .infinity, minHeight: 54)
+            .focusable().focused($focused).focusEffectDisabled()
+            .onKeyPress(.escape) { onDismiss(); return .handled }
+            .onAppear { focused = true }
+    }
+
+    private func observeLocation() {
+        let usesSource = self.usesSource
+        let current = $currentSection
+        let update = { [weak file] in
+            guard let file else { return }
+            let section = Self.section(in: file, usesSource: usesSource)
+            if current.wrappedValue != section { current.wrappedValue = section }
+        }
+        file.markdownOutlineLocationObserver = (consumer, update)
+        update()
+    }
+
+    private static func section(in file: FileTab, usesSource: Bool) -> Int? {
+        guard let document = file.currentMarkdownSnapshot?.document else { return nil }
+        let offset = (usesSource ? file.editorState.selectionLocation : file.markdownReadingOffset) ?? 0
+        let headings = document.headingOutline
+        if usesSource {
+            // The reader can move footnotes to the end. Source always uses original offsets.
+            return headings.indices.lazy.filter { headings[$0].identity.offset <= offset }.max {
+                headings[$0].identity.offset < headings[$1].identity.offset
+            }
+        }
+        guard let block = document.sourceIndex.block(atUTF16Offset: offset) else { return nil }
+        var lower = 0, upper = headings.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            let heading = headings[middle]
+            if (heading.blockIndex, heading.identity.offset) <= (block, offset) { lower = middle + 1 }
+            else { upper = middle }
+        }
+        return lower > 0 ? lower - 1 : nil
+    }
+
+    private func moveCursor(to index: Int, count: Int) -> KeyPress.Result {
+        guard count > 0 else { return .ignored }
+        hovered = nil
+        cursor = min(max(0, index), count - 1)
+        return .handled
+    }
+
+    private func choose(_ heading: MarkdownDocument.OutlineHeading, snapshot: FileTab.MarkdownSnapshot?) {
+        guard let snapshot, file.currentMarkdownSnapshot === snapshot else { return }
+        onChoose(heading)
     }
 }

@@ -388,11 +388,20 @@ final class AppIdentityTests: XCTestCase {
         })
         let previewIndex = try XCTUnwrap(file.items.firstIndex { $0 === preview })
         let saveIndex = try XCTUnwrap(file.items.firstIndex { $0 === save })
+        let splitIndex = try XCTUnwrap(file.items.firstIndex {
+            $0.title == String(localized: "Show Side by Side", table: "Editor")
+        })
+        let split = file.items[splitIndex]
+        XCTAssertTrue(split.isAlternate)
+        XCTAssertEqual(split.keyEquivalent, "v")
+        XCTAssertEqual(split.keyEquivalentModifierMask, [.command, .shift, .option])
+        XCTAssertFalse(split.isEnabled, "There is no focused previewable file")
         XCTAssertLessThan(openIndex, previewIndex)
-        XCTAssertLessThan(previewIndex, saveIndex)
+        XCTAssertEqual(splitIndex, previewIndex + 1, "Option must replace the neighboring default item")
+        XCTAssertLessThan(splitIndex, saveIndex)
         let allItems = main.items.compactMap(\.submenu).flatMap(\.items)
         for (key, modifiers) in [("s", NSEvent.ModifierFlags.command),
-                                 ("v", [.command, .shift])] {
+                                 ("v", [.command, .shift]), ("v", [.command, .shift, .option])] {
             XCTAssertEqual(allItems.filter {
                 $0.keyEquivalent == key && $0.keyEquivalentModifierMask == modifiers
             }.count, 1, "The File menu must own one native shortcut")

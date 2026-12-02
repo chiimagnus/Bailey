@@ -3,6 +3,102 @@ import XCTest
 
 @MainActor
 final class FilePreviewWorkspaceUITests: XCTestCase {
+    func testChineseTabMenusSwitchOnlyToTheOtherPresentation() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let documents = [
+            ("guide.md", "# 预览内容\n", "bailey.markdown.preview", "显示预览", false),
+            ("table.csv", "字段,值\n表格内容,1\n", "bailey.csv.table", "显示表格", true),
+            ("table.tsv", "字段\t值\n表格内容\t1\n", "bailey.csv.table", "显示表格", true),
+            ("diagram.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"30\"><rect width=\"40\" height=\"30\" fill=\"red\" /></svg>",
+             "bailey.svg.preview", "显示预览", true),
+        ]
+        let files = try documents.map { try fixture.file($0.0, text: $0.1) }
+        let plain = try fixture.file("plain.txt", text: "普通文本\n")
+        let unreadable = try fixture.file("decode-failure.md", text: "")
+        let bytes = Data(repeating: 0, count: 64)
+        try bytes.write(to: unreadable)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "zh-Hans",
+            project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let filesPanel = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        XCTAssertTrue(filesPanel.waitForExistence(timeout: 8))
+        filesPanel.click()
+
+        func open(_ file: URL) -> XCUIElement {
+            let row = WorkspaceUITestSupport.fileRow(file, in: window)
+            XCTAssertTrue(row.waitForExistence(timeout: 12))
+            row.doubleClick()
+            let tab = WorkspaceUITestSupport.fileTab(file, in: window)
+            XCTAssertTrue(tab.waitForExistence(timeout: 10))
+            return tab
+        }
+
+        func popup(_ tab: XCUIElement) {
+            tab.rightClick()
+            XCTAssertTrue(app.menus.containing(.menuItem, identifier: "在文件管理器中显示")
+                .firstMatch.waitForExistence(timeout: 8))
+        }
+
+        let menu = app.menus.containing(.menuItem, identifier: "在文件管理器中显示").firstMatch
+        let source = WorkspaceUITestSupport.menuItem("显示源码", in: menu)
+        let sideBySide = WorkspaceUITestSupport.menuItem("显示并排", in: menu)
+        let editor = window.textViews.firstMatch
+        for ((_, text, identifier, previewTitle, opensPreview), file) in zip(documents, files) {
+            let tab = open(file)
+            let preview = WorkspaceUITestSupport.element(identifier, in: app)
+            let mount = opensPreview ? preview : editor
+            XCTAssertTrue(mount.waitForExistence(timeout: 12))
+            let showPreview = WorkspaceUITestSupport.menuItem(previewTitle, in: menu)
+            for startsInPreview in [opensPreview, !opensPreview] {
+                popup(tab)
+                let action = startsInPreview ? source : showPreview
+                let reverse = startsInPreview ? showPreview : source
+                XCTAssertTrue(action.exists && action.isEnabled)
+                XCTAssertFalse(reverse.exists, "只应显示可切换的另一种展示方式：\(file.lastPathComponent)")
+                XCTAssertTrue(sideBySide.exists && sideBySide.isEnabled)
+                action.click()
+                if startsInPreview {
+                    XCTAssertTrue(editor.waitForExistence(timeout: 10))
+                    XCTAssertEqual(editor.value as? String, text)
+                    XCTAssertFalse(preview.exists)
+                } else {
+                    XCTAssertTrue(preview.waitForExistence(timeout: 10))
+                    XCTAssertFalse(editor.exists)
+                }
+            }
+            XCTAssertEqual(try Data(contentsOf: file), Data(text.utf8))
+            app.typeKey("w", modifierFlags: .command)
+            XCTAssertTrue(tab.waitForNonExistence(timeout: 8))
+        }
+
+        let unreadableTab = open(unreadable)
+        let encoding = window.descendants(matching: .any)
+            .matching(identifier: "选择编码").firstMatch
+        XCTAssertTrue(encoding.waitForExistence(timeout: 10), "The real viewer must be in its decoding fallback")
+        popup(unreadableTab)
+        let unavailablePreview = WorkspaceUITestSupport.menuItem("显示预览", in: menu)
+        XCTAssertTrue(unavailablePreview.exists)
+        XCTAssertFalse(unavailablePreview.isEnabled)
+        XCUIElement.perform(withKeyModifiers: .option) {
+            XCTAssertTrue(sideBySide.exists)
+            XCTAssertFalse(sideBySide.isEnabled)
+        }
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertEqual(try Data(contentsOf: unreadable), bytes)
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(unreadableTab.waitForNonExistence(timeout: 8))
+
+        let plainTab = open(plain)
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        popup(plainTab)
+        for title in ["显示源码", "显示预览", "显示表格", "显示并排"] {
+            XCTAssertFalse(WorkspaceUITestSupport.menuItem(title, in: menu).exists)
+        }
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertEqual(editor.value as? String, "普通文本\n")
+    }
+
     func testSevenRealFormatsKeepWindowOwnershipAcrossSwitchesAndNormalRelaunch() async throws {
         guard let path = ProcessInfo.processInfo.environment["BAILEY_PREVIEW_ACCEPTANCE_ROOT"] else {
             throw XCTSkip("Set BAILEY_PREVIEW_ACCEPTANCE_ROOT to the comprehensive sample directory")
@@ -218,7 +314,7 @@ final class FilePreviewWorkspaceUITests: XCTestCase {
         WorkspaceUITestSupport.fileTab(html, in: first).rightClick()
         let split = WorkspaceUITestSupport.menuItem("Show Side by Side", in: app)
         XCTAssertTrue(split.waitForExistence(timeout: 5))
-        split.click()
+        XCUIElement.perform(withKeyModifiers: .option) { split.click() }
         XCTAssertTrue(first.textViews.firstMatch.waitForExistence(timeout: 10))
         XCTAssertTrue(first.webViews.firstMatch.staticTexts["Bailey / HTML 综合验收"].waitForExistence(timeout: 10))
 

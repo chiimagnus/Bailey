@@ -23,7 +23,7 @@ final class HTMLExplicitBrowserUITests: XCTestCase {
         let menu = app.menus.containing(.menuItem, identifier: "Reveal in File Manager").firstMatch
         let split = WorkspaceUITestSupport.menuItem("Show Side by Side", in: menu)
         XCTAssertTrue(split.waitForExistence(timeout: 5))
-        split.click()
+        XCUIElement.perform(withKeyModifiers: .option) { split.click() }
         func heading(_ text: String) -> XCUIElement {
             window.webViews.firstMatch.staticTexts.matching(identifier: text).firstMatch
         }
