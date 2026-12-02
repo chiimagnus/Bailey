@@ -20,6 +20,40 @@ final class AppSettingsTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
+    func testDefaultBrowserPreferencePersistsAndResetsWithoutRelaunch() throws {
+        let suite = "bailey.external-browser.\(UUID().uuidString)"
+        let languageDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { languageDefaults.removePersistentDomain(forName: suite) }
+        func load() -> AppSettings {
+            AppSettings(configURL: configURL, languageDefaults: languageDefaults, languageDomain: suite)
+        }
+        let settings = load()
+        let view = SettingsView(application: WorkspaceApplication(), settings: settings)
+        XCTAssertTrue(settings.openWebLinksInDefaultBrowser)
+        XCTAssertFalse(view.hasCustomizedPreferences)
+        XCTAssertNil(TOML.parse(at: configURL)?["browser.open-web-links-in-default-browser"])
+
+        settings.openWebLinksInDefaultBrowser = false
+        XCTAssertTrue(view.hasCustomizedPreferences)
+        XCTAssertEqual(TOML.parse(at: configURL)?["browser.open-web-links-in-default-browser"]?.bool, false)
+        XCTAssertFalse(load().openWebLinksInDefaultBrowser)
+
+        settings.resetToDefaults()
+        XCTAssertTrue(settings.openWebLinksInDefaultBrowser)
+        XCTAssertTrue(load().openWebLinksInDefaultBrowser)
+        XCTAssertFalse(view.hasCustomizedPreferences)
+        XCTAssertNil(TOML.parse(at: configURL)?["browser.open-web-links-in-default-browser"])
+
+        for invalid in ["42", "\"false\"", "[]"] {
+            try "browser.open-web-links-in-default-browser = \(invalid)\n"
+                .write(to: configURL, atomically: true, encoding: .utf8)
+            XCTAssertTrue(load().openWebLinksInDefaultBrowser)
+        }
+        try "[browser]\nopen-web-links-in-default-browser = false\n"
+            .write(to: configURL, atomically: true, encoding: .utf8)
+        XCTAssertFalse(load().openWebLinksInDefaultBrowser)
+    }
+
     func testDefaultsAndRoundTrip() throws {
         let defaults = AppSettings(configURL: configURL)
         XCTAssertTrue(defaults.fontFamily.isEmpty)

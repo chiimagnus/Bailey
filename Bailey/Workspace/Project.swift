@@ -324,7 +324,8 @@ final class Project: nonisolated Identifiable {
     }
 
     func openMarkdownLink(_ action: MarkdownNavigation, from file: FileTab, origin: DockItem, in sourceGroup: UUID,
-                          isCurrent: @escaping () -> Bool) async -> Bool {
+                          isCurrent: @escaping () -> Bool, settings: AppSettings = .shared,
+                          openInSystemBrowser: (URL) -> Bool = { NSWorkspace.shared.open($0) }) async -> Bool {
         guard file.canPreviewMarkdown, let tabID = origin.contentTabID,
               let sourceTab = tabs.first(where: { $0.id == tabID }),
               case .file(let ownedFile) = sourceTab.content, ownedFile === file else { return false }
@@ -352,6 +353,7 @@ final class Project: nonisolated Identifiable {
             switch scheme {
             case "http", "https":
                 guard url.host != nil else { return false }
+                if settings.openWebLinksInDefaultBrowser { return openInSystemBrowser(url) }
                 newBrowserTab(initialURL: url.absoluteString, initialFocus: .webContent)
                 return true
             case "mailto": return NSWorkspace.shared.open(url)
