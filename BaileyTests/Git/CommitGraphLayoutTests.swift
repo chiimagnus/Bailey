@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import XCTest
 @testable import Bailey
 
@@ -20,15 +22,7 @@ final class CommitGraphLayoutTests: XCTestCase {
     ) {
         let source = graph.rows[child]
         let target = graph.rows[parent]
-        let outgoing = source.links.compactMap { link -> CommitGraphLayout.Rail? in
-            switch link {
-            case .outgoing(let rail): rail
-            case .depart(let from, let to, let color) where from == source.node.lane:
-                .init(lane: to, color: color)
-            default: nil
-            }
-        }
-        let connected = outgoing.contains { rail in
+        let connected = outgoingRails(source).contains { rail in
             guard rail.color == expectedColor else { return false }
             let reachesParent = target.links.contains {
                 switch $0 {
@@ -45,6 +39,141 @@ final class CommitGraphLayoutTests: XCTestCase {
         XCTAssertTrue(connected,
                       "Missing same-color path from row \(child) to real parent \(parent)",
                       file: file, line: line)
+    }
+
+    private func outgoingRails(_ row: CommitGraphLayout.Row) -> [CommitGraphLayout.Rail] {
+        row.links.compactMap {
+            switch $0 {
+            case .outgoing(let rail): rail
+            case .depart(let from, let lane, let color) where from == row.node.lane:
+                .init(lane: lane, color: color)
+            default: nil
+            }
+        }
+    }
+
+    func testPagedBranchesContinueTheirKnownParentEdgesToTheLoadedBoundary() throws {
+        let history = [
+            commit("left", parents: ["left-base"]),
+            commit("detached", parents: ["detached-base"], current: true),
+            commit("left-base", parents: ["common"]),
+            commit("right", parents: ["right-base"]),
+            commit("detached-base", parents: ["detached-older"]),
+            commit("right-base", parents: ["common"]),
+            commit("detached-older", parents: ["detached-root"]),
+        ]
+        let partial = CommitGraphLayout(commits: history)
+        XCTAssertEqual(partial.rows.count, history.count, "Do not invent unloaded commit rows")
+        XCTAssertEqual(partial.knownHeadHistory, ["detached", "detached-base", "detached-older"])
+        for child in [2, 5, 6] {
+            let rail = try XCTUnwrap(outgoingRails(partial.rows[child]).first)
+            XCTAssertEqual(rail.color, partial.rows[child].node.color)
+            for row in (child + 1)..<history.count {
+                XCTAssertTrue(partial.rows[row].links.contains(.through(rail)))
+                XCTAssertNotEqual(partial.rows[row].node.lane, rail.lane)
+            }
+            XCTAssertTrue(partial.rows[history.count - 1].bottomRails.contains(rail))
+        }
+        let full = CommitGraphLayout(commits: history + [
+            commit("common", parents: ["root"]), commit("detached-root"), commit("root"),
+        ])
+        for child in [2, 5] {
+            XCTAssertEqual(partial.rows[child].node, full.rows[child].node)
+            assertConnected(full, from: child, to: 7, color: partial.rows[child].node.color)
+        }
+        assertConnected(full, from: 6, to: 8, color: partial.rows[6].node.color)
+        XCTAssertTrue(full.rows.last?.bottomRails.isEmpty == true)
+    }
+
+    func testMissingMergeParentsKeepSeparateRailsWithoutCrossingLoadedNodes() {
+        let history = [
+            commit("merge", parents: ["main", "missing-a", "missing-b"], current: true),
+            commit("other", parents: ["other-root"]),
+            commit("main", parents: ["root"]),
+            commit("other-root"),
+            commit("root"),
+        ]
+        let graph = CommitGraphLayout(commits: history)
+        let rails = outgoingRails(graph.rows[0])
+        XCTAssertEqual(rails.count, 3)
+        let continued = rails.filter { graph.rows.last?.bottomRails.contains($0) == true }
+        XCTAssertEqual(continued.count, 2)
+        XCTAssertEqual(Set(continued.map(\.lane)).count, 2)
+        for rail in continued {
+            for row in 1..<history.count {
+                XCTAssertTrue(graph.rows[row].links.contains(.through(rail)))
+                XCTAssertNotEqual(graph.rows[row].node.lane, rail.lane)
+            }
+        }
+        assertConnected(graph, from: 0, to: 2, color: graph.rows[0].node.color)
+        XCTAssertFalse(graph.knownHeadHistory.contains("missing-a"))
+        XCTAssertFalse(graph.knownHeadHistory.contains("missing-b"))
+    }
+
+    func testTrueRootsAndInvalidBackwardParentsDoNotCreateBoundaryRails() {
+        for history in [
+            [commit("root")],
+            [commit("orphan"), commit("other-root")],
+            [commit("earlier"), commit("invalid", parents: ["earlier"])],
+        ] {
+            let graph = CommitGraphLayout(commits: history)
+            XCTAssertTrue(graph.rows.allSatisfy { $0.links.isEmpty })
+            XCTAssertTrue(graph.rows.allSatisfy { $0.bottomRails.isEmpty })
+        }
+        let lastRowParent = CommitGraphLayout(commits: [
+            commit("root"), commit("last", parents: ["unloaded"]),
+        ])
+        XCTAssertEqual(lastRowParent.rows[1].bottomRails,
+                       [.init(lane: lastRowParent.rows[1].node.lane,
+                              color: lastRowParent.rows[1].node.color)])
+    }
+
+    func testPagedParentRailPaintsThroughTheNativeCanvasInBothAppearances() throws {
+        let history = [
+            commit("left", parents: ["unloaded"]),
+            commit("side", parents: ["base"]),
+            commit("base", parents: ["root"]), commit("root"),
+        ]
+        let graph = CommitGraphLayout(commits: history)
+        let rowHeight: CGFloat = 38
+        let width: CGFloat = 64
+        for (dark, expanded) in [(false, false), (true, false), (false, true), (true, true)] {
+            let expansionHeight: CGFloat = expanded ? 76 : 0
+            let theme = Theme.terminal(dark: dark)
+            let palette = GitGraphPalette.resolved(theme: theme)
+            let content = VStack(spacing: 0) {
+                ForEach(Array(history.indices), id: \.self) { index in
+                    CommitGraphRails(row: graph.rows[index], fontScale: 1, laneSpacing: 9)
+                        .frame(width: width, height: rowHeight)
+                    if expanded && index == 0 {
+                        CommitGraphRails(bottomRails: graph.rows[index].bottomRails,
+                                         fontScale: 1, laneSpacing: 9)
+                            .frame(width: width, height: expansionHeight)
+                    }
+                }
+            }
+            .frame(width: width, height: rowHeight * CGFloat(history.count) + expansionHeight)
+            .background(Color(nsColor: theme.sidebarNSColor))
+            .environment(\.colorScheme, dark ? .dark : .light)
+            let renderer = ImageRenderer(content: content)
+            renderer.scale = 2
+            let image = try XCTUnwrap(renderer.cgImage)
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            let expected = try XCTUnwrap(NSColor(palette.color(graph.rows[0].node.color))
+                .usingColorSpace(.deviceRGB))
+            let x = Int((8 + CGFloat(graph.rows[0].node.lane) * 9) * renderer.scale)
+            for row in 1..<history.count {
+                let y = Int((CGFloat(row) * rowHeight + rowHeight * 0.75 + expansionHeight) * renderer.scale)
+                let actual = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
+                XCTAssertEqual(actual.redComponent, expected.redComponent, accuracy: 0.12)
+                XCTAssertEqual(actual.greenComponent, expected.greenComponent, accuracy: 0.12)
+                XCTAssertEqual(actual.blueComponent, expected.blueComponent, accuracy: 0.12)
+            }
+            let attachment = XCTAttachment(image: NSImage(cgImage: image, size: .zero))
+            attachment.name = "Paged Git rail — dark=\(dark), expanded=\(expanded)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
     }
 
     func testExpiredPathReleasesItsLaneButNotAColorStillInUse() {
@@ -532,7 +661,9 @@ final class CommitGraphLayoutTests: XCTestCase {
         let graph = CommitGraphLayout(commits: commits)
         XCTAssertEqual(commits.count, 41)
         XCTAssertEqual(Set(commits.compactMap { $0.stash?.id }).count, 40)
-        XCTAssertTrue(graph.rows.dropFirst().allSatisfy { $0.links.isEmpty })
+        let headRail = CommitGraphLayout.Rail(lane: graph.rows[0].node.lane, color: graph.rows[0].node.color)
+        XCTAssertTrue(graph.rows.dropFirst().allSatisfy { $0.links == [.through(headRail)] },
+                      "Stashes do not create outgoing edges, but must not interrupt a real commit's continuation")
         XCTAssertEqual(graph.laneCount, 2,
                        "Missing stash bases must not consume a new lane for each invisible edge")
     }
@@ -760,7 +891,7 @@ final class CommitGraphLayoutTests: XCTestCase {
         XCTAssertTrue(graph.rows.isEmpty)
     }
 
-    func testUnloadedHeadDoesNotInventPhantomEdgesOrReserveAColor() {
+    func testUnloadedHeadDoesNotInventMembershipOrReserveAColor() {
         // A paged Git history may omit HEAD while still showing unrelated branch commits.
         let graph = CommitGraphLayout(commits: [
             commit("other-tip", parents: ["other-parent"]),
@@ -770,20 +901,23 @@ final class CommitGraphLayoutTests: XCTestCase {
         XCTAssertEqual(graph.rows[0].node.color, 0,
                        "Palette starts at blue regardless of HEAD identity")
         XCTAssertEqual(graph.rows[0].node.lane, graph.rows[1].node.lane)
-        XCTAssertTrue(graph.rows[1].links.allSatisfy {
-            if case .outgoing = $0 { return false }
-            if case .depart = $0 { return false }
-            return true
-        }, "Unloaded parents cannot produce phantom outgoing edges")
+        XCTAssertEqual(graph.rows.count, 2)
+        XCTAssertTrue(graph.knownHeadHistory.isEmpty)
+        XCTAssertEqual(graph.rows[1].bottomRails, [.init(lane: 0, color: 0)],
+                       "A real parent edge continues without implying unloaded HEAD membership")
     }
 
-    func testPaginationKeepsVisibleLaneAssignmentsAndNeverDrawsUnknownParents() {
+    func testPaginationKeepsVisibleLanesAndDoesNotInventParentNodes() {
         let prefix = [
             commit("main", parents: ["base"], current: true),
             commit("side", parents: ["root"]),
         ]
         let short = CommitGraphLayout(commits: prefix)
-        XCTAssertTrue(short.rows.allSatisfy { $0.links.isEmpty })
+        XCTAssertEqual(short.rows.count, 2)
+        XCTAssertEqual(short.rows[1].bottomRails, [
+            .init(lane: short.rows[0].node.lane, color: short.rows[0].node.color),
+            .init(lane: short.rows[1].node.lane, color: short.rows[1].node.color),
+        ])
         let longer = CommitGraphLayout(commits: prefix + [
             commit("base", parents: ["root"]),
             commit("root"),
