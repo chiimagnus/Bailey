@@ -176,9 +176,10 @@ nonisolated struct CommitGraphLayout: Sendable {
         var endRows = IndexSet()
         var ending: [Int: [Int]] = [:]
         // Allocate paths in history order, independent of the active checkout.
-        // Stashes retain separate display lanes; dirty worktrees extend their HEAD.
-        let order = commits.indices.filter { commits[$0].stash == nil && commits[$0].worktree == nil }
-            + commits.indices.filter { commits[$0].stash != nil }
+        // Stashes retain separate display lanes; worktree rows are attached after the graph.
+        let historyRows = commits.indices.filter { commits[$0].worktree == nil }
+        let order = historyRows.filter { commits[$0].stash == nil }
+            + historyRows.filter { commits[$0].stash != nil }
         for start in order where nodes[start] == nil {
             var path: [Int] = []
             var cursor = start
@@ -234,72 +235,89 @@ nonisolated struct CommitGraphLayout: Sendable {
             reservations.append((lane, color, start, end))
         }
 
-        for index in commits.indices where commits[index].worktree != nil {
-            if let parentHash = commits[index].parentHashes.first,
-               let parentIndex = positions[parentHash], let parentNode = nodes[parentIndex] {
-                // A checkout's dirty state belongs on its actual HEAD rail.
-                nodes[index] = parentNode
-            } else {
-                let occupied = reservations.filter { $0.first <= index && index <= $0.last }
-                var lane = 0
-                while occupied.contains(where: { $0.lane == lane }) { lane += 1 }
-                nodes[index] = Node(lane: lane, color: Self.unconnectedWorktreeColor)
-                reservations.append((lane, Self.unconnectedWorktreeColor, index, index))
-            }
-        }
-
-        let placed = nodes.map { $0! }
-        var entries = placed.map { Rows.Entry(node: $0) }
+        var endpoints = [[Rows.RankedLink]](repeating: [], count: commits.count)
         var transit: [Int: [Rows.RankedLink]] = [:]
         var occupied: [Int: IndexSet] = [:]
-        for (index, node) in placed.enumerated() {
+        var largestLane = -1
+        for (index, node) in nodes.enumerated() {
+            guard let node else { continue }
+            largestLane = max(largestLane, node.lane)
             occupied[node.lane, default: IndexSet()].insert(index)
         }
-        var largestLane = placed.map(\.lane).max() ?? -1
+        func clear(_ lane: Int, across range: Range<Int>) -> Bool {
+            occupied[lane]?.intersects(integersIn: range) != true
+        }
+        func firstClearLane(across range: Range<Int>) -> Int {
+            var lane = 0
+            while !clear(lane, across: range) { lane += 1 }
+            return lane
+        }
+
         var ordinal = 0
-        for (index, commit) in commits.enumerated() {
-            let from = placed[index]
+        func connect(_ index: Int, to parentIndex: Int, via lane: Int, color: Int) {
+            let from = nodes[index]!
+            let rail = Rail(lane: lane, color: color)
+            let outgoing: Link = from.lane == lane
+                ? .outgoing(rail) : .depart(from: from.lane, to: lane, color: color)
+            endpoints[index].append(.init(ordinal: ordinal, link: outgoing))
+            if parentIndex < nodes.count, let to = nodes[parentIndex] {
+                let incoming: Link = to.lane == lane
+                    ? .incoming(rail) : .arrive(from: lane, to: to.lane, color: color)
+                endpoints[parentIndex].append(.init(ordinal: ordinal, link: incoming))
+            }
+            Rows.indexTransit(rail, ordinal: ordinal, range: (index + 1)..<parentIndex,
+                              rowCount: nodes.count, into: &transit)
+            ordinal += 1
+        }
+
+        // Occupancy is stored once in display coordinates. Routing may only
+        // see the interval bounded by history rows; inserting state in an
+        // otherwise empty gap must not change a real edge's departure.
+        var previousHistoryRow = [Int](repeating: -1, count: commits.count + 1)
+        for (previous, row) in zip(historyRows, historyRows.dropFirst()) {
+            previousHistoryRow[row] = previous
+        }
+        previousHistoryRow[commits.count] = historyRows.last ?? -1
+        for (row, index) in historyRows.enumerated() {
+            let commit = commits[index]
+            let from = nodes[index]!
+            let first = row + 1 < historyRows.count ? historyRows[row + 1] : commits.count
             for (parentOffset, hash) in commit.parentHashes.enumerated() {
                 let parentIndex = positions[hash] ?? commits.count
-                guard parentIndex > index,
-                      parentIndex < commits.count || (commit.stash == nil && commit.worktree == nil)
-                else { continue }
-                let to = parentIndex < commits.count ? placed[parentIndex] : nil
+                guard parentIndex > index, parentIndex < commits.count || commit.stash == nil else { continue }
+                let to = parentIndex < commits.count ? nodes[parentIndex] : nil
                 let color = parentOffset == 0 ? from.color : to?.color ?? from.color
-                let between = (index + 1)..<parentIndex
-
+                let between = first..<max(first, previousHistoryRow[parentIndex] + 1)
                 var lane = parentOffset == 0 ? from.lane : to?.lane ?? from.lane
-                // Worktree rows already share their visible HEAD node's lane.
-                // Only ordinary Git/stash edges reserve transit lanes.
-                if commit.worktree == nil {
-                    func clear(_ lane: Int) -> Bool {
-                        occupied[lane]?.intersects(integersIn: between) != true
-                    }
-                    if !clear(lane) {
-                        let alternate = parentOffset == 0 ? to?.lane ?? from.lane : from.lane
-                        if clear(alternate) {
-                            lane = alternate
-                        } else {
-                            lane = (0...largestLane).first(where: clear) ?? (largestLane + 1)
-                        }
-                    }
-                    largestLane = max(largestLane, lane)
-                    occupied[lane, default: IndexSet()].insert(integersIn: index..<min(parentIndex + 1, commits.count))
+                if !clear(lane, across: between) {
+                    let alternate = parentOffset == 0 ? to?.lane ?? from.lane : from.lane
+                    lane = clear(alternate, across: between) ? alternate : firstClearLane(across: between)
                 }
-                let rail = Rail(lane: lane, color: color)
-                let outgoing: Link = from.lane == lane
-                    ? .outgoing(rail) : .depart(from: from.lane, to: lane, color: color)
-                entries[index].endpoints.append(.init(ordinal: ordinal, link: outgoing))
-                if let to {
-                    let incoming: Link = to.lane == lane
-                        ? .incoming(rail) : .arrive(from: lane, to: to.lane, color: color)
-                    entries[parentIndex].endpoints.append(.init(ordinal: ordinal, link: incoming))
-                }
-                Rows.indexTransit(rail, ordinal: ordinal, range: between,
-                                  rowCount: placed.count, into: &transit)
-                ordinal += 1
+                largestLane = max(largestLane, lane)
+                occupied[lane, default: IndexSet()].insert(integersIn: index..<min(parentIndex + 1, commits.count))
+                connect(index, to: parentIndex, via: lane, color: color)
             }
         }
+
+        // Worktree state is not part of the DAG: place it after the real rails.
+        // The projection groups dirty checkouts immediately before their HEAD;
+        // the same group can share its route, and different groups never cross.
+        for index in commits.indices where commits[index].worktree != nil {
+            if let hash = commits[index].parentHashes.first, let head = positions[hash], head > index,
+               let parent = nodes[head] {
+                let range = index..<head
+                let lane = clear(parent.lane, across: range) ? parent.lane : firstClearLane(across: range)
+                nodes[index] = Node(lane: lane, color: parent.color)
+                largestLane = max(largestLane, lane)
+                connect(index, to: head, via: lane, color: parent.color)
+            } else {
+                let lane = firstClearLane(across: index..<(index + 1))
+                nodes[index] = Node(lane: lane, color: Self.unconnectedWorktreeColor)
+                largestLane = max(largestLane, lane)
+            }
+        }
+
+        let entries = zip(nodes, endpoints).map { Rows.Entry(node: $0.0!, endpoints: $0.1) }
         rows = Rows(entries: entries, transit: transit)
         laneCount = largestLane + 1
     }

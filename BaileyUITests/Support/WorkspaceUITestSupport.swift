@@ -582,7 +582,7 @@ struct WorkspaceUITestFixture {
     }
 
     @discardableResult
-    func git(_ args: [String]) throws -> Data {
+    func git(_ args: [String], date: String? = nil) throws -> Data {
         // /usr/bin/git invokes xcrun, which cannot run inside XCTest's sandbox.
         let developerGit = ProcessInfo.processInfo.environment["DEVELOPER_DIR"]
             .map { URL(fileURLWithPath: $0).appendingPathComponent("usr/bin/git").path }
@@ -599,6 +599,10 @@ struct WorkspaceUITestFixture {
         var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("GIT_") }
         environment["GIT_CONFIG_GLOBAL"] = "/dev/null"
         environment["GIT_CONFIG_NOSYSTEM"] = "1"
+        if let date {
+            environment["GIT_AUTHOR_DATE"] = date
+            environment["GIT_COMMITTER_DATE"] = date
+        }
         process.environment = environment
         process.arguments = ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
                              "-C", root.path] + args
