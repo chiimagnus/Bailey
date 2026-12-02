@@ -3,6 +3,80 @@ import XCTest
 
 @MainActor
 final class WorkspaceRetentionUITests: XCTestCase {
+
+    func testBrowserLinkPreferenceIsNativePersistentAndControlsMarkdownLinks() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let source = "# Browser preference\n\n[Open in Bailey](http://127.0.0.1:9/browser-preference)\n"
+        let file = try fixture.file("workspace/README.md", text: source)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: fixture.root,
+            project: file.deletingLastPathComponent(), clipboardIsReadOnly: true
+        )
+        let main = app.windows.firstMatch
+        let config = fixture.root.appendingPathComponent(".config/bailey-dev/config.toml")
+        func openSettings() -> XCUIElement {
+            app.typeKey(",", modifierFlags: .command)
+            let window = app.windows.matching(identifier: "com_apple_SwiftUI_Settings_window").firstMatch
+            XCTAssertTrue(window.waitForExistence(timeout: 12))
+            let page = window.staticTexts["Browser"].firstMatch
+            XCTAssertTrue(page.waitForExistence(timeout: 8))
+            page.click()
+            return window
+        }
+        let settings = openSettings()
+        let toggle = settings.descendants(matching: .any).matching(identifier: "bailey.settings.externalBrowser").firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        XCTAssertEqual(String(describing: toggle.value ?? ""), "1")
+        XCTAssertTrue(settings.staticTexts[
+            "Applies to web links in Markdown previews and source. Turn off to open them in Bailey."
+        ].exists)
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        XCTAssertEqual(String(describing: toggle.value ?? ""), "0")
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (try? String(contentsOf: config, encoding: .utf8))?
+                .contains("browser.open-web-links-in-default-browser = false") == true
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 8), .completed)
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 8))
+
+        let row = WorkspaceUITestSupport.fileRow(file, in: main)
+        XCTAssertTrue(row.waitForExistence(timeout: 12))
+        row.doubleClick()
+        XCTAssertTrue(main.textViews.firstMatch.waitForExistence(timeout: 10))
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
+        let link = preview.links["Open in Bailey"]
+        XCTAssertTrue(link.waitForExistence(timeout: 12))
+        link.click()
+        let address = main.textFields["Search or enter website name"].firstMatch
+        XCTAssertTrue(address.waitForExistence(timeout: 12))
+        XCTAssertTrue(main.buttons["Try Again"].waitForExistence(timeout: 12),
+                      "The loopback navigation must reach Bailey's embedded browser")
+
+        app.terminate()
+        app.launch()
+        app.activate()
+        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 12))
+        let restoredSettings = openSettings()
+        let restored = restoredSettings.descendants(matching: .any).matching(identifier: "bailey.settings.externalBrowser").firstMatch
+        XCTAssertTrue(restored.waitForExistence(timeout: 8))
+        XCTAssertEqual(String(describing: restored.value ?? ""), "0")
+        restored.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        XCTAssertEqual(String(describing: restored.value ?? ""), "1")
+        let reset = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let text = try? String(contentsOf: config, encoding: .utf8) else { return false }
+            return !text.contains("browser.open-web-links-in-default-browser")
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [reset], timeout: 8), .completed)
+        let shot = XCTAttachment(screenshot: restoredSettings.screenshot())
+        shot.name = "Browser web link destination"
+        shot.lifetime = .keepAlways
+        add(shot)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), source)
+    }
+
     func testEditorLongLineWidthIsConfigurableInNativeSettings() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let app = try WorkspaceUITestSupport.launch(

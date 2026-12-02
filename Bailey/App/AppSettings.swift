@@ -227,6 +227,10 @@ final class AppSettings {
         setFontSize(action.fontSize(fontSize(for: role), role: role), for: role)
     }
 
+    var openWebLinksInDefaultBrowser: Bool {
+        didSet { save() }
+    }
+
     var gitViewMode: GitViewMode {
         didSet { save() }
     }
@@ -332,6 +336,7 @@ final class AppSettings {
         editorFontSize = FontSizeRole.editor.validated(toml[FontSizeRole.editor.configKey]?.double)
         tableFontSize = FontSizeRole.table.validated(toml[FontSizeRole.table.configKey]?.double)
         readerFontSize = FontSizeRole.reader.validated(toml[FontSizeRole.reader.configKey]?.double)
+        openWebLinksInDefaultBrowser = toml["browser.open-web-links-in-default-browser"]?.bool ?? true
         gitViewMode = GitViewMode(rawValue: toml["git.view-mode"]?.string ?? "") ?? .tree
         if let rules = toml["git.host-providers"]?.strings,
            (try? GitHostedRemoteURL.validateHostProviders(rules)) != nil {
@@ -404,6 +409,7 @@ final class AppSettings {
         theme = .system
         themeDark = Theme.defaultDarkThemeName
         themeLight = Theme.defaultLightThemeName
+        openWebLinksInDefaultBrowser = true
         gitViewMode = .tree
         gitHostingRules = []
         gitAlwaysAcceptCheckout = false
@@ -441,6 +447,9 @@ final class AppSettings {
         }
         for role in FontSizeRole.allCases {
             lines.append("\(role.configKey) = \(TOML.number(fontSize(for: role)))")
+        }
+        if !openWebLinksInDefaultBrowser {
+            lines.append("browser.open-web-links-in-default-browser = false")
         }
         if gitViewMode != .tree {
             lines.append("git.view-mode = \(TOML.quote(gitViewMode.rawValue))")

@@ -111,6 +111,26 @@
         }
       }
     },
+    "Open web links in the default browser" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用系统默认浏览器打开网页链接"
+          }
+        }
+      }
+    },
+    "Applies to web links in Markdown previews and source. Turn off to open them in Bailey." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "适用于 Markdown 预览和源码中的网页链接。关闭后在 Bailey 内打开。"
+          }
+        }
+      }
+    },
     "Browser" : {
       "localizations" : {
         "zh-Hans" : {

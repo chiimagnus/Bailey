@@ -5,6 +5,91 @@ import XCTest
 
 @MainActor
 final class MarkdownNavigationTests: XCTestCase {
+
+    func testMarkdownWebLinksFollowLiveBrowserPreferenceWithoutChangingLocalNavigation() async throws {
+        continueAfterFailure = false
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let index = root.appending(path: "README.md")
+        let detail = root.appending(path: "详情.md")
+        let original = "# Start\n[Web](https://example.com/中文?q=1#section)\n[Local](详情.md)\n"
+        try Data(original.utf8).write(to: index)
+        try Data("# Detail\n".utf8).write(to: detail)
+        let suite = "bailey.external-browser.\(UUID().uuidString)"
+        let languageDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { languageDefaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(configURL: root.appending(path: "config.toml"),
+                                   languageDefaults: languageDefaults, languageDomain: suite)
+        let project = Project(customDirectory: root.path, layout: .init())
+        defer { project.terminateAll() }
+        project.openLocalFile(index.path)
+        let tab = try XCTUnwrap(project.focusedTab)
+        guard case .file(let file) = tab.content else { return XCTFail("Missing Markdown file") }
+        try await file.waitForText()
+        let group = try XCTUnwrap(project.dock.group(containing: .tab(tab.id)))
+        let web = try XCTUnwrap(URL(string: "https://example.invalid/中文?q=1#section"))
+        let loopback = try XCTUnwrap(URL(string: "http://127.0.0.1:9/browser-preference"))
+        var handedOff: [URL] = []
+        var acceptsHandoff = true
+        func open(_ action: MarkdownNavigation, current: Bool = true) async -> Bool {
+            await project.openMarkdownLink(action, from: file, origin: .tab(tab.id), in: group.id,
+                isCurrent: { current }, settings: settings, openInSystemBrowser: {
+                    handedOff.append($0)
+                    return acceptsHandoff
+                })
+        }
+
+        for action in [MarkdownNavigation.reader(web), .sourceURL(loopback)] {
+            project.setFilePreviewMode(action.fromSource ? .source : .preview, for: tab)
+            let before = project.tabs.count
+            let opened = await open(action)
+            XCTAssertTrue(opened)
+            XCTAssertEqual(handedOff.last, action.url)
+            XCTAssertEqual(project.tabs.count, before)
+            XCTAssertEqual(project.focusedTab?.id, tab.id)
+        }
+        let handoffCount = handedOff.count
+        let stale = await open(.reader(web), current: false)
+        XCTAssertFalse(stale)
+        XCTAssertEqual(handedOff.count, handoffCount)
+        let unsafe = await open(.reader(try XCTUnwrap(URL(string: "javascript:alert(1)"))))
+        XCTAssertFalse(unsafe)
+        XCTAssertEqual(handedOff.count, handoffCount)
+
+        project.setFilePreviewMode(.preview, for: tab)
+        acceptsHandoff = false
+        let rejected = await open(.reader(web))
+        XCTAssertFalse(rejected, "A rejected system handoff must remain visible as a link failure")
+        XCTAssertEqual(project.tabs.count, 1, "A failed handoff must not silently open an embedded browser")
+
+        settings.openWebLinksInDefaultBrowser = false
+        let embedded = await open(.reader(loopback))
+        XCTAssertTrue(embedded)
+        XCTAssertEqual(project.tabs.count, 2)
+        guard case .browser? = project.focusedContent else {
+            return XCTFail("Opting into Bailey must create a real browser tab")
+        }
+        XCTAssertEqual(handedOff.count, handoffCount + 1, "The embedded route must not also invoke the system browser")
+        project.selectTab(tab.id)
+
+        settings.openWebLinksInDefaultBrowser = true
+        acceptsHandoff = true
+        let local = await open(.reader(try XCTUnwrap(URL(string: "详情.md"))))
+        XCTAssertTrue(local)
+        guard case .file(let destination)? = project.focusedContent else { return XCTFail("Missing local target") }
+        XCTAssertEqual(destination.path, detail.path)
+        XCTAssertEqual(handedOff.count, handoffCount + 1)
+        project.selectTab(tab.id)
+        project.setFilePreviewMode(.source, for: tab)
+        let anchor = await open(.sourceURL(try XCTUnwrap(URL(string: "#start"))))
+        XCTAssertTrue(anchor)
+        XCTAssertEqual(project.focusedTab?.id, tab.id)
+        XCTAssertEqual(file.pendingMarkdownSource?.offset, 0)
+        XCTAssertEqual(handedOff.count, handoffCount + 1)
+        XCTAssertEqual(try String(contentsOf: index, encoding: .utf8), original)
+    }
+
     @MainActor
     private final class PausedMarkdownParser {
         private enum Failure: Error { case requested }

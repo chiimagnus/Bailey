@@ -103,7 +103,7 @@ struct SettingsView: View {
                 case .common: commonSettings
                 case .textEditor: textEditorSettings
                 case .terminal: terminalSettings
-                case .browser: placeholderSettings
+                case .browser: browserSettings
                 case .fileManager: fileManagerSettings
                 case .gitManager: gitManagerSettings
                 case .projects: placeholderSettings
@@ -219,6 +219,7 @@ struct SettingsView: View {
             || settings.theme != .system
             || settings.themeDark != Theme.defaultDarkThemeName
             || settings.themeLight != Theme.defaultLightThemeName
+            || !settings.openWebLinksInDefaultBrowser
             || settings.gitViewMode != .tree
             || !settings.gitHostingRules.isEmpty
             || settings.gitAlwaysAcceptCheckout
@@ -227,6 +228,18 @@ struct SettingsView: View {
             || settings.wrapLines
             || settings.longLineDisplayWidth != .standard
             || settings.restoreTerminalHistory
+    }
+
+    private var browserSettings: some View {
+        Section {
+            Toggle(String(localized: "Open web links in the default browser", table: "Settings"),
+                   isOn: $settings.openWebLinksInDefaultBrowser)
+                .tint(themeAccent)
+                .accessibilityIdentifier("bailey.settings.externalBrowser")
+        } footer: {
+            Text(String(localized: "Applies to web links in Markdown previews and source. Turn off to open them in Bailey.",
+                        table: "Settings"))
+        }
     }
 
     @ViewBuilder
