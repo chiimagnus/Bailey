@@ -375,6 +375,135 @@ final class RemoteLifetimeTests: XCTestCase {
     }
 
     @MainActor
+    func testAuthorizedWindowsInteractiveTerminalsResolveAndRecoverIndependently() async throws {
+        guard ProcessInfo.processInfo.environment["BAILEY_P4_TEST_SSH_HOST"] == "windows-tailscale" else {
+            throw XCTSkip("Requires the authorized Windows SSH test host")
+        }
+        let host = "windows-tailscale"
+        let ssh = "/usr/bin/ssh"
+        let base = ["-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=8"]
+
+        func remote(_ command: String) async throws -> String {
+            let result = await Task.detached {
+                ProcessRemoteCommandRunner.run(
+                    sshPath: ssh, arguments: base + ["-S", "none", "--", host, command],
+                    stdin: nil, timeout: 12
+                )
+            }.value
+            _ = try XCTUnwrap(result.status == 0 ? true : nil, String(decoding: result.stderr, as: UTF8.self))
+            return String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .newlines)
+        }
+
+        let identifier = UUID().uuidString.lowercased().prefix(8)
+        let fixture = "/tmp/bailey-dock-\(identifier)"
+        let local = URL(fileURLWithPath: "/tmp/bailey-dock-\(identifier)", isDirectory: true)
+        try FileManager.default.createDirectory(at: local, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: local) }
+        let left = fixture + "/left with space"
+        let right = fixture + "/right 二"
+        let changed = fixture + "/left after cd"
+        let fresh = fixture + "/next session"
+        let created = try await remote("umask 077; mkdir -- \(RemoteCommands.quote(fixture))")
+        XCTAssertEqual(created, "")
+        addTeardownBlock {
+            let check = "rm -rf -- \(RemoteCommands.quote(fixture)); test ! -e \(RemoteCommands.quote(fixture))"
+            let result = await Task.detached {
+                ProcessRemoteCommandRunner.run(
+                    sshPath: ssh, arguments: base + ["-S", "none", "--", host, check],
+                    stdin: nil, timeout: 15
+                )
+            }.value
+            XCTAssertEqual(result.status, 0, "Only the test-owned remote root should be removed")
+        }
+        _ = try await remote("mkdir -- " + [left, right, changed, fresh].map(RemoteCommands.quote).joined(separator: " "))
+
+        func awaitState(_ reason: String, seconds: Int = 15, _ condition: () -> Bool) async throws {
+            let clock = ContinuousClock()
+            let deadline = clock.now.advanced(by: .seconds(seconds))
+            while !condition(), clock.now < deadline { try await Task.sleep(for: .milliseconds(35)) }
+            _ = try XCTUnwrap(condition() ? true : nil, reason)
+        }
+
+        typealias Session = (process: Process, input: Pipe, terminal: TerminalSession, connection: RemoteConnection)
+        var sessions: [Session] = []
+        defer {
+            for session in sessions {
+                session.terminal.terminate()
+                if session.process.isRunning {
+                    Darwin.kill(session.process.processIdentifier, SIGCONT)
+                    session.process.terminate()
+                    session.process.waitUntilExit()
+                }
+            }
+        }
+
+        func write(_ command: String, to session: Session) throws {
+            try session.input.fileHandleForWriting.write(contentsOf: Data((command + "\n").utf8))
+        }
+
+        func start(_ name: String, directory: String) async throws -> Session {
+            let terminal = TerminalSession()
+            let socket = local.appendingPathComponent(name)
+            let process = Process()
+            let input = Pipe()
+            process.executableURL = URL(fileURLWithPath: ssh)
+            process.arguments = base + ["-tt", "-M", "-S", socket.path, "-oControlPersist=no", "--", host,
+                "export TERM=dumb HISTFILE=/dev/null LC_BAILEY_TERMINAL=\(terminal.id.uuidString); "
+                    + "exec bash --noprofile --norc -i"]
+            process.standardInput = input
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            let connection = RemoteConnection(user: "", host: host, port: 22, controlSocket: socket,
+                                              sshPID: process.processIdentifier)
+            let session = (process, input, terminal, connection)
+            sessions.append(session)
+            try await awaitState("The real Windows control socket must become available") {
+                process.isRunning && connection.controlSocketExists
+            }
+            try write("cd -- \(RemoteCommands.quote(directory))", to: session)
+            XCTAssertTrue(terminal.beginRemoteConnection(connection))
+            return session
+        }
+
+        let a = try await start("a", directory: left)
+        let b = try await start("b", directory: right)
+        try await awaitState("Interactive MSYS cwd must be discovered from each session's own shell") {
+            a.connection.state == .connected && a.connection.workingDirectory == left
+                && b.connection.state == .connected && b.connection.workingDirectory == right
+        }
+        try write("cd -- \(RemoteCommands.quote(changed))", to: a)
+        try await awaitState("A real cd in the first PTY must not overwrite the other pane's cwd") {
+            a.connection.workingDirectory == changed && b.connection.workingDirectory == right
+        }
+        let stallStarted = ContinuousClock.now
+        XCTAssertEqual(Darwin.kill(a.process.processIdentifier, SIGSTOP), 0)
+        try await awaitState("Only the suspended test-owned transport must be declared disconnected") {
+            a.connection.state == .disconnected && b.connection.state == .connected
+        }
+        XCTAssertGreaterThan(stallStarted.duration(to: .now), .seconds(5),
+                             "Do not publish a failure after the first remote timeout")
+        XCTAssertEqual(a.connection.workingDirectory, changed)
+        XCTAssertEqual(b.connection.workingDirectory, right)
+        XCTAssertEqual(Darwin.kill(a.process.processIdentifier, SIGCONT), 0)
+        try await awaitState("The existing live socket must recover without rebinding either pane") {
+            a.connection.state == .connected && a.connection.workingDirectory == changed
+                && b.connection.state == .connected
+        }
+        try write("exit", to: a)
+        try await awaitState("An ended SSH process must release only its own binding") {
+            !a.process.isRunning && !a.connection.controlSocketExists && a.terminal.remoteConnection == nil
+                && b.connection.state == .connected
+        }
+        let c = try await start("c", directory: fresh)
+        try await awaitState("A replacement authenticated session and the original survivor stay independent") {
+            c.connection.state == .connected && c.connection.workingDirectory == fresh
+                && b.connection.state == .connected && b.connection.workingDirectory == right
+        }
+    }
+
+    @MainActor
     func testInteractiveMonitorUsesOneChannelPerProbeAndKeepsEachTerminalState() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("bailey-ssh-watch-\(UUID())", isDirectory: true)

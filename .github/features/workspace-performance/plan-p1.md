@@ -94,9 +94,9 @@ CPU 和主线程最长占用，取消后不得残留积压任务或完整旧索�
 <a id="p1-t4"></a>
 ### P1-T4 收敛 Git 刷新的附加查询与其他 Worktree 扫描
 
-`GitStatusModel.runGitStatus` 的 full 路径除了 P1-T1 的状态扫描，还查询 Ref、远端、历史、Stash、
-忽略装饰及工作树；`loadOtherWorktrees` 对每个非当前且非 prunable 的 Worktree
-执行完整 porcelain 状态读取，本机逐个执行，远端已有批处理。
+`GitStatusModel.runGitStatus` 的 full 路径使用 P1-T1 同一次当前工作树状态扫描读取变化和忽略装饰，
+另查询 Ref、远端、历史、Stash 及工作树；`loadOtherWorktrees` 对每个非当前且非 prunable 的 Worktree
+读取 porcelain 状态并核对 HEAD，本机逐个执行，远端已有批处理。
 即使状态未变，文件事件与重新激活也进入完整刷新；`configureLocalWatcher` 监听共享元数据及所有工作树。
 这些是源码事实，不代表所有查询都多余。现有 indexOnly/historyOnly、预算和分阶段发布必须复用。
 

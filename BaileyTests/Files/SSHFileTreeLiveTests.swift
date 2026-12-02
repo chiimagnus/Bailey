@@ -627,6 +627,99 @@ final class SSHFileTreeLiveTests: XCTestCase {
         }
     }
 
+    func testAuthorizedWindowsMBCSRetainsActualEncodingAcrossReconnectAndSave() async throws {
+        guard ProcessInfo.processInfo.environment["BAILEY_P4_TEST_SSH_HOST"] == "windows-tailscale" else {
+            throw XCTSkip("Requires the authorized Windows SSH test host")
+        }
+        let host = "windows-tailscale"
+        let id = UUID().uuidString.prefix(8)
+        let socket = "/tmp/bailey-mbcs-a-\(id).sock"
+        let replacement = "/tmp/bailey-mbcs-b-\(id).sock"
+        let before = SSHWorkspaceBackend(runner: SSHHostCommandRunner(host: host, socket: socket), timeout: 25)
+        let after = SSHWorkspaceBackend(runner: SSHHostCommandRunner(host: host, socket: replacement), timeout: 25)
+        try await withPublicationSSHFixture(host: host, backend: after, sockets: [socket, replacement],
+                                            prefix: "bailey-mbcs") { root in
+            let sample = ["Café", "中文", "日本語", "한글", "Ж", "Ω", "€"]
+            let variants = sample.map { Data($0.utf8).base64EncodedString() }
+                .map { "'\($0)'" }.joined(separator: ",")
+            let encodingScript = """
+            $cp=[Text.Encoding]::Default.CodePage
+            $enc=[Text.Encoding]::GetEncoding($cp,[Text.EncoderFallback]::ExceptionFallback,[Text.DecoderFallback]::ExceptionFallback)
+            foreach($candidate in @(\(variants))) {
+                $probe=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($candidate))
+                try { [void]$enc.GetBytes($probe) } catch { continue }
+                [Console]::WriteLine($cp)
+                [Console]::WriteLine($candidate)
+                foreach($suffix in @('A','B','C')) {
+                    $document='# coding: mbcs'+[char]13+[char]10+'# '+$probe+' '+$suffix+[char]13+[char]10
+                    [Console]::WriteLine([Convert]::ToBase64String($enc.GetBytes($document)))
+                }
+                exit 0
+            }
+            exit 27
+            """
+            let generated = try await before.run(argv: ["powershell.exe", "-NoProfile", "-NonInteractive",
+                                                         "-Command", encodingScript],
+                                                 cwd: nil, env: nil, stdin: nil, timeout: 15)
+            XCTAssertEqual(generated.status, 0, String(decoding: generated.stderr, as: UTF8.self))
+            let all = String(decoding: generated.stdout, as: UTF8.self).split(whereSeparator: \.isNewline)
+            guard all.count == 5 else { return XCTFail("Actual Windows ACP fixture must produce five lines") }
+            let codePage = try XCTUnwrap(UInt32(all[0]))
+            let sampleBytes = try XCTUnwrap(Data(base64Encoded: String(all[1])))
+            let representative = String(decoding: sampleBytes, as: UTF8.self)
+            XCTAssertTrue(sample.contains(representative))
+            let firstBytes = try XCTUnwrap(Data(base64Encoded: String(all[2])))
+            let changedBytes = try XCTUnwrap(Data(base64Encoded: String(all[3])))
+            let expectedSaved = try XCTUnwrap(Data(base64Encoded: String(all[4])))
+            XCTAssertEqual(firstBytes.count, changedBytes.count)
+            XCTAssertNotEqual(firstBytes, changedBytes)
+            let name = codePage == 65001 ? "UTF-8" : (codePage == 936 ? "GBK (CP936)" : "Windows-\(codePage)")
+            let path = root + "/编码.py"
+            func text(_ suffix: String) -> String { "# coding: mbcs\r\n# \(representative) \(suffix)\r\n" }
+
+            try await before.write(path: path, data: firstBytes)
+            let file = FileTab(path: path, backend: before, workspaceIdentity: "ssh:\(host)")
+            defer { file.retireContent() }
+            try await file.waitForText()
+            XCTAssertEqual(file.text, text("A"))
+            XCTAssertEqual(file.fileEncoding.name, name)
+            let originallyAccepted = file.reloadRevision
+            file.reloadFromDiskIfClean()
+            try await file.waitForText()
+            XCTAssertEqual(file.reloadRevision, originallyAccepted)
+            XCTAssertEqual(file.text, text("A"))
+
+            let ended = await Task.detached {
+                ProcessRemoteCommandRunner.run(sshPath: "/usr/bin/ssh",
+                    arguments: ["-S", socket, "-O", "exit", host], stdin: nil, timeout: 10)
+            }.value
+            XCTAssertEqual(ended.status, 0)
+            file.rebindWorkspace(to: nil)
+            XCTAssertNotNil(file.readOnlyReason)
+            XCTAssertEqual(file.text, text("A"))
+            try await after.write(path: path, data: changedBytes)
+            file.rebindWorkspace(to: after)
+            try await file.waitForText()
+            XCTAssertNil(file.readOnlyReason)
+            XCTAssertNotEqual(file.reloadRevision, originallyAccepted)
+            XCTAssertEqual(file.text, text("B"))
+            XCTAssertEqual(file.fileEncoding.name, name)
+
+            file.replaceFixtureText(text("C"))
+            await file.save()
+            XCTAssertNil(file.saveError)
+            XCTAssertFalse(file.isDirty)
+            let actual = try await after.read(path: path, maxBytes: expectedSaved.count)
+            XCTAssertEqual(actual, expectedSaved)
+            let reopened = FileTab(path: path, backend: after, workspaceIdentity: "ssh:\(host)")
+            defer { reopened.retireContent() }
+            try await reopened.waitForText()
+            XCTAssertEqual(reopened.text, text("C"))
+            XCTAssertEqual(reopened.fileEncoding.name, name)
+            print("WINDOWS_MBCS_LIVE code_page=\(codePage) source_bytes=\(firstBytes.count) exact_reconnect_and_save=true")
+        }
+    }
+
     func testAuthorizedWindowsSSHFileTabCapacityAndBytePreservingSave() async throws {
         guard let host = ProcessInfo.processInfo.environment["BAILEY_P4_TEST_SSH_HOST"] else {
             throw XCTSkip("Set BAILEY_P4_TEST_SSH_HOST to an explicitly authorized SSH test host")
