@@ -7,8 +7,11 @@ import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 
-enum FilePreviewMode: CaseIterable {
+enum FilePreviewMode {
     case source, preview, sideBySide
+
+    static let toggleShortcut = KeyboardShortcut("v", modifiers: [.command, .shift])
+    static let sideBySideShortcut = KeyboardShortcut(toggleShortcut.key, modifiers: toggleShortcut.modifiers.union(.option))
 
     var title: String {
         switch self {
@@ -131,7 +134,13 @@ final class FileTab: nonisolated Identifiable {
     /// change. Lives here (not in the view) so the state survives tab
     /// switches, and in the session snapshot so it survives relaunches. Not
     /// published for the same reason as `text`.
-    @ObservationIgnored var editorState = EditorState()
+    @ObservationIgnored var editorState = EditorState() {
+        didSet {
+            if editorState.selectionLocation != oldValue.selectionLocation {
+                markdownOutlineLocationObserver?.changed()
+            }
+        }
+    }
 
     private(set) var isDirty = false
     private(set) var fileEncoding = TextFileEncoding.utf8
@@ -415,7 +424,13 @@ final class FileTab: nonisolated Identifiable {
     var hasPendingDelimitedEdit: Bool { delimitedEditingGrid != nil || delimitedEditTask != nil || delimitedDraft != nil }
     private var textEditRevision: UInt = 0
     @ObservationIgnored private var cachedMarkdownResource: PreviewResource?
-    @ObservationIgnored var markdownReadingOffset: Int?
+    @ObservationIgnored var markdownReadingOffset: Int? {
+        didSet {
+            if markdownReadingOffset != oldValue { markdownOutlineLocationObserver?.changed() }
+        }
+    }
+    // Only a mounted outline listens; scroll positions stay outside Observation.
+    @ObservationIgnored var markdownOutlineLocationObserver: (id: UUID, changed: () -> Void)?
     @ObservationIgnored var markdownReadingViewportY: CGFloat = 0
     var markdownSourceOffset: Int?
     @ObservationIgnored var pendingMarkdownSource: (request: String, offset: Int, focus: Bool)?
@@ -608,6 +623,11 @@ final class FileTab: nonisolated Identifiable {
     var canPreviewFile: Bool {
         guard case .text = content else { return false }
         return previewKind != nil
+    }
+
+    var canChangePreviewFromMenu: Bool {
+        canPreviewFile && !isRetired && delimitedEditTask == nil && delimitedDraft == nil
+            && delimitedEditingGrid?.canFinishEditing != false
     }
 
     var canPreviewMarkdown: Bool { canPreviewFile && previewKind == .markdown }

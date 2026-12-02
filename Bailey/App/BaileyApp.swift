@@ -252,12 +252,18 @@ private struct BaileyCommands: Commands {
         CommandGroup(replacing: .saveItem) {}
 
         CommandGroup(after: .pasteboard) {
+            let tree = manager?.attachedWindow?.firstResponder as? TreeKeyboardView
             Button(String(localized: "Move Here", table: "Sidebar")) {
                 NSApp.sendAction(#selector(TreeKeyboardView.moveTo(_:)), to: nil, from: nil)
             }
             .keyboardShortcut("v", modifiers: [.command, .option])
-            .disabled(manager?.attachedWindow?.firstResponder
-                .flatMap { $0 as? TreeKeyboardView }?.canEditCommand?(.moveTo) != true)
+            .disabled(tree?.canEditCommand?(.moveTo) != true)
+
+            Button(String(localized: "Deselect", table: "Sidebar")) {
+                NSApp.sendAction(#selector(TreeKeyboardView.deselectAll(_:)), to: nil, from: nil)
+            }
+            .keyboardShortcut("a", modifiers: [.command, .option])
+            .disabled(tree?.canEditCommand?(.deselectAll) != true)
 
             Divider()
 
@@ -449,11 +455,19 @@ private struct BaileyCommands: Commands {
             .keyboardShortcut("o", modifiers: .command)
             .disabled(manager?.selectedProject == nil)
 
-            Button(manager?.filePreviewMenuTitle ?? FilePreviewMode.preview.title) {
+            let previewTitle = manager?.filePreviewMenuTitle
+            Button(previewTitle ?? FilePreviewMode.preview.title) {
                 manager?.toggleFilePreview()
             }
-            .keyboardShortcut("v", modifiers: [.command, .shift])
-            .disabled(manager?.filePreviewMenuMode == nil)
+            .keyboardShortcut(FilePreviewMode.toggleShortcut)
+            .disabled(previewTitle == nil)
+            .modifierKeyAlternate(.option) {
+                Button(FilePreviewMode.sideBySide.title) {
+                    manager?.showFilePreviewSideBySide()
+                }
+                .keyboardShortcut(FilePreviewMode.sideBySideShortcut)
+                .disabled(manager?.canShowFilePreviewSideBySide != true)
+            }
 
             Button(String(localized: "Save", table: "Interface")) {
                 manager?.saveSelectedFile()

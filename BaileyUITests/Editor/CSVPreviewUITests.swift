@@ -367,11 +367,23 @@ final class CSVPreviewUITests: XCTestCase {
         XCTAssertFalse(background.isSelected)
         background.rightClick()
         let showSource = WorkspaceUITestSupport.menuItem("Show Source", in: tabMenu)
+        let split = WorkspaceUITestSupport.menuItem("Show Side by Side", in: tabMenu)
         XCTAssertTrue(showSource.waitForExistence(timeout: 5))
-        showSource.click()
+        XCTAssertFalse(showSource.isEnabled)
+        XCUIElement.perform(withKeyModifiers: .option) {
+            XCTAssertTrue(split.exists)
+            XCTAssertFalse(split.isEnabled)
+        }
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        if tabMenu.exists { app.typeKey(.escape, modifierFlags: []) }
         XCTAssertTrue(table(in: first).staticTexts["Foreground"].exists)
         XCTAssertFalse(background.isSelected)
         background.click()
+        XCTAssertTrue(table(in: first).staticTexts["Background"].waitForExistence(timeout: 10))
+        background.rightClick()
+        XCTAssertTrue(showSource.waitForExistence(timeout: 5))
+        XCTAssertTrue(showSource.isEnabled)
+        showSource.click()
         let firstEditor = first.textViews.firstMatch
         XCTAssertTrue(firstEditor.waitForExistence(timeout: 10))
         XCTAssertEqual(firstEditor.value as? String, backgroundSource)
@@ -391,9 +403,8 @@ final class CSVPreviewUITests: XCTestCase {
         XCTAssertEqual(firstEditor.value as? String, backgroundSource)
 
         WorkspaceUITestSupport.fileTab(otherFile, in: other).rightClick()
-        let split = WorkspaceUITestSupport.menuItem("Show Side by Side", in: tabMenu)
         XCTAssertTrue(split.waitForExistence(timeout: 5))
-        split.click()
+        XCUIElement.perform(withKeyModifiers: .option) { split.click() }
         XCTAssertTrue(secondTable.staticTexts["Other window"].waitForExistence(timeout: 10))
         let initial = secondTable.frame
         let edge = try XCTUnwrap(other.otherElements.matching(identifier: "bailey.dock.divider")
@@ -1292,10 +1303,12 @@ final class CSVPreviewUITests: XCTestCase {
         XCTAssertTrue(table.staticTexts["42"].exists)
         let tab = WorkspaceUITestSupport.fileTab(file, in: window)
         XCTAssertTrue(tab.exists)
+        tab.click()
+        XCTAssertTrue(tab.isSelected)
         tab.rightClick()
         let sideBySide = WorkspaceUITestSupport.menuItem("Show Side by Side", in: app)
         XCTAssertTrue(sideBySide.waitForExistence(timeout: 5))
-        sideBySide.click()
+        XCUIElement.perform(withKeyModifiers: .option) { sideBySide.click() }
         XCTAssertTrue(window.textViews.firstMatch.waitForExistence(timeout: 10))
         XCTAssertTrue(table.staticTexts["青🧪"].exists)
 

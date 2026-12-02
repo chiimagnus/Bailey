@@ -943,29 +943,36 @@ final class WorkspaceWindowModel {
 
     var canSaveSelectedFile: Bool { selectedProject?.focusedContent?.isDirty == true }
 
-    private var activePreviewTab: PaneTab? {
+    private var activeFilePreviewTarget: (Project, PaneTab)? {
         guard !isClosed, !isCommandPaletteVisible, !isSSHFolderPickerVisible,
               attachedWindow?.isKeyWindow == true, attachedWindow?.attachedSheet == nil,
-              let tab = selectedProject?.focusedTab, case .file(let file) = tab.content,
-              file.canPreviewFile else { return nil }
-        return tab
+              let project = selectedProject, project.dock.contextTarget == nil,
+              let tab = project.focusedTab else { return nil }
+        return (project, tab)
     }
 
-    var filePreviewMenuMode: FilePreviewMode? {
-        guard let project = selectedProject, let tab = activePreviewTab else { return nil }
-        return project.filePreviewMode(for: tab) == .source ? .preview : .source
-    }
-
-    var filePreviewMenuTitle: String {
-        guard let mode = filePreviewMenuMode, case .file(let file)? = activePreviewTab?.content else {
-            return FilePreviewMode.preview.title
-        }
-        return mode.title(for: file.previewKind)
+    var filePreviewMenuTitle: String? {
+        guard let (project, tab) = activeFilePreviewTarget,
+              let toggle = project.filePreviewToggle(for: tab), toggle.canToggle else { return nil }
+        return toggle.title
     }
 
     func toggleFilePreview() {
-        guard let project = selectedProject, let tab = activePreviewTab, let filePreviewMenuMode else { return }
-        project.setFilePreviewMode(filePreviewMenuMode, for: tab)
+        guard let (project, tab) = activeFilePreviewTarget else { return }
+        project.toggleFilePreview(for: tab)
+    }
+
+    private var sideBySideFilePreviewTarget: (Project, PaneTab)? {
+        guard let (project, tab) = activeFilePreviewTarget,
+              project.filePreviewToggle(for: tab)?.canShowSideBySide == true else { return nil }
+        return (project, tab)
+    }
+
+    var canShowFilePreviewSideBySide: Bool { sideBySideFilePreviewTarget != nil }
+
+    func showFilePreviewSideBySide() {
+        guard let (project, tab) = sideBySideFilePreviewTarget else { return }
+        project.showFilePreviewSideBySide(for: tab)
     }
 
     /// Saves the focused pane if it holds a file or an editable diff.

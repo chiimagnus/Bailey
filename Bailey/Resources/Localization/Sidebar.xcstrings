@@ -61,6 +61,26 @@
         }
       }
     },
+    "Select All" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全选"
+          }
+        }
+      }
+    },
+    "Deselect" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消选中"
+          }
+        }
+      }
+    },
     "Could not copy files to the clipboard." : {
       "localizations" : {
         "zh-Hans" : {

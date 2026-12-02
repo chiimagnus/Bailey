@@ -337,6 +337,7 @@ private struct FileTreeScrollView: View {
         case .moveTo: return sshHost == nil && canPasteFiles()
             && FileTreeClipboard.canReadFiles()
         case .selectAll: return model.items.contains { !$0.isDraft }
+        case .deselectAll: return !model.selectedPaths.isEmpty
         }
     }
 
@@ -349,6 +350,7 @@ private struct FileTreeScrollView: View {
         case .moveTo: onCommand(.paste(into: model.selectedDirectoryPath ?? model.rootPath, move: true))
         case .delete: onCommand(.delete(model.selectedOperationPaths))
         case .selectAll: model.selectAllVisible()
+        case .deselectAll: model.clearSelection()
         }
     }
 
@@ -617,20 +619,37 @@ private struct FileTreeRow: View {
 
         if !multiple && target.isDirectory {
             let pasteTitle = String(localized: "Paste", table: "Sidebar")
-            Button(pasteTitle) {
+            let hasFiles = isRemote
+                ? NSPasteboard.general.availableType(from: [FileTreeClipboard.type]) != nil
+                : FileTreeClipboard.canReadFiles()
+            let paste = Button(pasteTitle) {
                 if isCurrentTarget() { onCommand(.paste(into: target.path)) }
             }
             .keyboardShortcut("v", modifiers: .command)
-            .disabled(isRemote
-                ? NSPasteboard.general.availableType(from: [FileTreeClipboard.type]) == nil
-                : !FileTreeClipboard.canReadFiles())
-            if !isRemote {
-                Button(String(localized: "Move Here", table: "Sidebar")) {
-                    if isCurrentTarget() { onCommand(.paste(into: target.path, move: true)) }
+            .disabled(!hasFiles)
+            if isRemote {
+                paste
+            } else {
+                paste.modifierKeyAlternate(.option) {
+                    Button(String(localized: "Move Here", table: "Sidebar")) {
+                        if isCurrentTarget() { onCommand(.paste(into: target.path, move: true)) }
+                    }
+                    .keyboardShortcut("v", modifiers: [.command, .option])
+                    .disabled(!hasFiles)
                 }
-                .keyboardShortcut("v", modifiers: [.command, .option])
-                .disabled(!FileTreeClipboard.canReadFiles())
             }
+        }
+        Divider()
+        Button(String(localized: "Select All", table: "Sidebar")) {
+            if isCurrentTarget() { model.selectAllVisible() }
+        }
+        .keyboardShortcut("a", modifiers: .command)
+        .modifierKeyAlternate(.option) {
+            Button(String(localized: "Deselect", table: "Sidebar")) {
+                if isCurrentTarget() { model.clearSelection() }
+            }
+            .keyboardShortcut("a", modifiers: [.command, .option])
+            .disabled(model.selectedPaths.isEmpty)
         }
         Divider()
         Button(multiple ? String(localized: "Copy Paths", table: "Sidebar")

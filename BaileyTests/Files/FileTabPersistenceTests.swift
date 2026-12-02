@@ -311,6 +311,44 @@ final class FileTabPersistenceTests: XCTestCase {
         XCTAssertNil(image.editorView)
     }
 
+    func testSupportedPreviewMenuKeepsItsActionWhileTheTabIsUnread() async throws {
+        let path = "/workspace/preview-menu.md"
+        let backend = EditorWorkspaceFixture(path: path, contents: Data("# Existing heading\n".utf8))
+        let file = FileTab(path: path, backend: backend, workspaceIdentity: nil)
+        let project = Project(customDirectory: "/workspace", layout: .init())
+        let tab = PaneTab(content: .file(file))
+        project.append(tab)
+        defer { file.retireContent() }
+
+        let pending = try XCTUnwrap(project.filePreviewToggle(for: tab))
+        XCTAssertEqual(pending.mode, .preview)
+        XCTAssertEqual(pending.title, FilePreviewMode.preview.title(for: .markdown))
+        XCTAssertFalse(pending.canToggle)
+        XCTAssertFalse(pending.canShowSideBySide)
+        project.toggleFilePreview(for: tab)
+        project.showFilePreviewSideBySide(for: tab)
+        XCTAssertFalse(file.showsFilePreview, "An open menu cannot bypass an unread file")
+        XCTAssertEqual(project.filePreviewMode(for: tab), .source)
+        let unread = await backend.readCount
+        XCTAssertEqual(unread, 0, "Displaying or trying the disabled command must not start an IO request")
+
+        try await file.waitForText()
+        XCTAssertTrue(project.filePreviewToggle(for: tab)?.canToggle == true)
+        project.toggleFilePreview(for: tab)
+        XCTAssertEqual(project.filePreviewMode(for: tab), .preview)
+        XCTAssertEqual(project.filePreviewToggle(for: tab)?.mode, .source)
+        project.showFilePreviewSideBySide(for: tab)
+        XCTAssertEqual(project.filePreviewMode(for: tab), .sideBySide)
+        XCTAssertFalse(project.filePreviewToggle(for: tab)?.canShowSideBySide ?? true)
+        XCTAssertTrue(project.filePreviewToggle(for: tab)?.canToggle == true)
+
+        let unsupported = FileTab(path: "/workspace/plain.txt", backend: backend, workspaceIdentity: nil)
+        let plain = PaneTab(content: .file(unsupported))
+        project.append(plain)
+        defer { unsupported.retireContent() }
+        XCTAssertNil(project.filePreviewToggle(for: plain))
+    }
+
     func testMarkdownPreviewPreservesBOMCRLFAndDefaultSourceMode() async throws {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("bailey-markdown-encoding-\(UUID().uuidString)")
@@ -3073,6 +3111,56 @@ final class FileTabPersistenceTests: XCTestCase {
         XCTAssertTrue(file.canEditDelimited(snapshot))
         XCTAssertEqual(try Data(contentsOf: path), TextFileEncoding.utf16LEBOM.encoded(source))
         XCTAssertTrue(file.nativeTextStorage === storage)
+    }
+
+    func testCSVPreviewMenuWaitsForCompositionAndAcceptedGridInput() async throws {
+        let path = "/fixture/preview-menu.csv"
+        let backend = EditorWorkspaceFixture(path: path, contents: Data("Name,Value\nItem,old\n".utf8))
+        let file = FileTab(path: path, backend: backend, workspaceIdentity: nil)
+        let project = Project(customDirectory: "/fixture", layout: .init())
+        let tab = PaneTab(content: .file(file))
+        project.append(tab)
+        try await file.waitForText()
+        defer { file.retireContent() }
+
+        let loaded = try await file.delimitedSnapshot()
+        let snapshot = try XCTUnwrap(loaded)
+        let grid = DelimitedGrid()
+        grid.file = file
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 500, height: 260),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = grid
+        window.orderBack(nil)
+        defer { grid.detach(); window.close() }
+        let presentation = try await DelimitedTablePresentation.evaluate(
+            source: snapshot.source, index: snapshot.index, configuration: file.delimitedTable.configuration
+        )
+        await grid.install(snapshot, presentation: presentation)?.value
+        grid.layoutSubtreeIfNeeded()
+        grid.table.onEdit(.init(row: 0, column: 1))
+        let editor = try XCTUnwrap(grid.activeEditor)
+        editor.setMarkedText("n", selectedRange: NSRange(location: 1, length: 0),
+                             replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        XCTAssertTrue(editor.hasMarkedText())
+        XCTAssertEqual(project.filePreviewToggle(for: tab)?.mode, .source)
+        XCTAssertFalse(project.filePreviewToggle(for: tab)?.canToggle ?? true)
+        project.toggleFilePreview(for: tab)
+        XCTAssertTrue(file.showsFilePreview)
+        XCTAssertTrue(editor.hasMarkedText())
+
+        editor.insertText("new", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        XCTAssertTrue(project.filePreviewToggle(for: tab)?.canToggle == true,
+                      "Plain, finishable editing retains the existing command")
+        grid.finishEditing()
+        let accepted = try XCTUnwrap(file.delimitedEditTask)
+        XCTAssertFalse(project.filePreviewToggle(for: tab)?.canShowSideBySide ?? true)
+        project.showFilePreviewSideBySide(for: tab)
+        XCTAssertEqual(project.filePreviewMode(for: tab), .preview)
+        let applied = await accepted.value
+        XCTAssertTrue(applied)
+        XCTAssertTrue(project.filePreviewToggle(for: tab)?.canToggle == true)
+        XCTAssertEqual(file.text, "Name,Value\nItem,new\n")
     }
 
     func testAcceptedCSVInputSurvivesDisconnectAndSameMachineReconnect() async throws {

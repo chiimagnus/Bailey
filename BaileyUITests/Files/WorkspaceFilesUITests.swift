@@ -1366,7 +1366,7 @@ final class WorkspaceFilesUITests: XCTestCase {
         tab.rightClick()
         let sideBySide = app.menuItems["Show Side by Side"]
         XCTAssertTrue(sideBySide.waitForExistence(timeout: 10))
-        sideBySide.click()
+        XCUIElement.perform(withKeyModifiers: .option) { sideBySide.click() }
         let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
         let badge = preview.buttons["Scoped badge"]
         XCTAssertTrue(badge.waitForExistence(timeout: 25), "The real SSH image must decode")

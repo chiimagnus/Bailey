@@ -808,7 +808,7 @@ final class MarkdownPreviewUITests: XCTestCase {
         tab.rightClick()
         let sideBySide = app.menuItems["Show Side by Side"]
         XCTAssertTrue(sideBySide.waitForExistence(timeout: 10))
-        sideBySide.click()
+        XCUIElement.perform(withKeyModifiers: .option) { sideBySide.click() }
         let editor = app.windows.firstMatch.textViews.firstMatch
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         let edited = try String(contentsOf: file, encoding: .utf8)
@@ -1239,7 +1239,7 @@ final class MarkdownPreviewUITests: XCTestCase {
         tab.rightClick()
         let sideBySide = app.menuItems["Show Side by Side"]
         XCTAssertTrue(sideBySide.waitForExistence(timeout: 10))
-        sideBySide.click()
+        XCUIElement.perform(withKeyModifiers: .option) { sideBySide.click() }
         let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
         let details = preview.buttons["bailey.markdown.details"]
         XCTAssertTrue(details.waitForExistence(timeout: 15))
@@ -1343,7 +1343,7 @@ final class MarkdownPreviewUITests: XCTestCase {
         tab.rightClick()
         let sideBySide = app.menuItems["Show Side by Side"]
         XCTAssertTrue(sideBySide.waitForExistence(timeout: 10))
-        sideBySide.click()
+        XCUIElement.perform(withKeyModifiers: .option) { sideBySide.click() }
         let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
         let badge = preview.buttons["Badge"]
         XCTAssertTrue(badge.waitForExistence(timeout: 10), preview.debugDescription)
@@ -1759,7 +1759,7 @@ final class MarkdownPreviewUITests: XCTestCase {
         tab.rightClick()
         let companion = app.menuItems["Show Side by Side"]
         XCTAssertTrue(companion.waitForExistence(timeout: 10))
-        companion.click()
+        XCUIElement.perform(withKeyModifiers: .option) { companion.click() }
         let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
         XCTAssertTrue(preview.waitForExistence(timeout: 15))
         XCTAssertTrue(preview.staticTexts["Baseline heading"].waitForExistence(timeout: 20))
@@ -1814,7 +1814,7 @@ final class MarkdownPreviewUITests: XCTestCase {
         tab.rightClick()
         let sideBySide = app.menuItems["Show Side by Side"]
         XCTAssertTrue(sideBySide.waitForExistence(timeout: 10))
-        sideBySide.click()
+        XCUIElement.perform(withKeyModifiers: .option) { sideBySide.click() }
         let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
         XCTAssertTrue(preview.waitForExistence(timeout: 15))
         let paragraph = preview.staticTexts["Paragraph 0 is kept in the original source."].firstMatch
@@ -1935,7 +1935,7 @@ final class MarkdownPreviewUITests: XCTestCase {
         tab.rightClick()
         let sideBySide = app.menuItems["Show Side by Side"]
         XCTAssertTrue(sideBySide.waitForExistence(timeout: 10))
-        sideBySide.click()
+        XCUIElement.perform(withKeyModifiers: .option) { sideBySide.click() }
         let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
         XCTAssertTrue(preview.waitForExistence(timeout: 15))
         let destination = markdownHeading("destination", in: preview)
@@ -2039,7 +2039,7 @@ final class MarkdownPreviewUITests: XCTestCase {
         tab.rightClick()
         let sideBySide = app.menuItems["Show Side by Side"]
         XCTAssertTrue(sideBySide.waitForExistence(timeout: 10))
-        sideBySide.click()
+        XCUIElement.perform(withKeyModifiers: .option) { sideBySide.click() }
         let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
         XCTAssertTrue(preview.waitForExistence(timeout: 15))
         let sourceScroll = window.scrollViews.containing(.textView, identifier: nil).firstMatch
@@ -2228,6 +2228,252 @@ final class MarkdownPreviewUITests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), source)
     }
 
+    func testMarkdownPreviewMenusRespectRealDockFocus() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let backgroundText = "# Background\n\nBACKGROUND_ONLY\n"
+        let text = "# Current\n\nCURRENT_ONLY\n"
+        let first = try fixture.file("Background.md", text: backgroundText)
+        let second = try fixture.file("Current.md", text: text)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+            clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        for file in [first, second] {
+            let row = WorkspaceUITestSupport.fileRow(file, in: window)
+            XCTAssertTrue(row.waitForExistence(timeout: 12))
+            row.doubleClick()
+            XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: window).waitForExistence(timeout: 10))
+        }
+        let background = WorkspaceUITestSupport.fileTab(first, in: window)
+        let current = WorkspaceUITestSupport.fileTab(second, in: window)
+        let menu = app.menus.containing(.menuItem, identifier: "Reveal in File Manager").firstMatch
+        let editor = window.textViews.firstMatch
+        let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
+        let previewItem = WorkspaceUITestSupport.menuItem("Show Preview", in: menu)
+        let split = WorkspaceUITestSupport.menuItem("Show Side by Side", in: menu)
+        func openGreyMenu(_ tab: XCUIElement, reason: String) {
+            tab.rightClick()
+            XCTAssertTrue(previewItem.waitForExistence(timeout: 8), reason)
+            XCTAssertFalse(previewItem.isEnabled, reason)
+            let originalRow = previewItem.frame.midY
+            XCUIElement.perform(withKeyModifiers: .option) {
+                XCTAssertTrue(split.exists, reason)
+                XCTAssertFalse(split.isEnabled, reason)
+                XCTAssertEqual(split.frame.midY, originalRow, accuracy: 2, reason)
+            }
+            let outline = WorkspaceUITestSupport.menuItem("Outline…", in: menu)
+            XCTAssertTrue(outline.exists, reason)
+            XCTAssertFalse(outline.isEnabled, reason)
+        }
+        func dismissPopupIfOpen() {
+            if menu.exists { app.typeKey(.escape, modifierFlags: []) }
+            XCTAssertTrue(menu.waitForNonExistence(timeout: 5))
+        }
+        editor.click()
+        XCTAssertEqual(editor.value as? String, text)
+        openGreyMenu(background, reason: "A loaded background tab in the same group is not focused")
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        dismissPopupIfOpen()
+        XCTAssertFalse(preview.exists)
+        XCTAssertEqual(editor.value as? String, text, "A disabled popup shortcut must not reach the active file")
+        openGreyMenu(background, reason: "The same background tab is still unfocused")
+        app.typeKey("v", modifierFlags: [.command, .shift, .option])
+        dismissPopupIfOpen()
+        XCTAssertFalse(preview.exists)
+        XCTAssertEqual(editor.value as? String, text, "A disabled alternate must not reach the active file")
+
+        let fileMenu = app.menuBars.menuBarItems["File"]
+        let systemShow = WorkspaceUITestSupport.menuItem("Show Preview", in: fileMenu)
+        let systemSplit = WorkspaceUITestSupport.menuItem("Show Side by Side", in: fileMenu)
+        func captureSystemSlot(_ item: XCUIElement, named name: String) {
+            let attachment = XCTAttachment(screenshot: item.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        let projects = WorkspaceUITestSupport.element("bailey.dock.projects", in: app)
+        XCTAssertTrue(projects.waitForExistence(timeout: 8))
+        projects.click()
+        fileMenu.click()
+        XCUIElement.perform(withKeyModifiers: .option) {
+            XCTAssertTrue(systemSplit.exists)
+            XCTAssertFalse(systemSplit.isEnabled, "Tools must not borrow the last focused file")
+        }
+        app.typeKey(.escape, modifierFlags: [])
+        openGreyMenu(current, reason: "Projects owns focus although the editor still displays this file")
+        let clipboardVersion = NSPasteboard.general.changeCount
+        previewItem.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        dismissPopupIfOpen()
+        XCTAssertEqual(NSPasteboard.general.changeCount, clipboardVersion,
+                       "Clicking the disabled row must not select a neighboring clipboard action")
+        XCTAssertFalse(preview.exists)
+        XCTAssertEqual(editor.value as? String, text, "A real click on the disabled row must do nothing")
+
+        editor.click()
+        XCTAssertEqual(editor.value as? String, text)
+        fileMenu.click()
+        try WorkspaceUITestSupport.assertOptionAlternate(systemShow, systemSplit)
+        captureSystemSlot(systemShow, named: "System File default preview shortcut")
+        XCUIElement.perform(withKeyModifiers: .option) {
+            XCTAssertTrue(systemSplit.isEnabled)
+            captureSystemSlot(systemShow, named: "System File held Option in same slot")
+        }
+        app.typeKey("v", modifierFlags: [.command, .shift, .option])
+        XCTAssertTrue(preview.staticTexts["CURRENT_ONLY"].waitForExistence(timeout: 12))
+        XCTAssertFalse(preview.staticTexts["BACKGROUND_ONLY"].exists)
+        XCTAssertEqual(editor.value as? String, text, "The File menu keeps the focused file's source mounted")
+
+        background.click()
+        XCTAssertEqual(editor.value as? String, backgroundText)
+        let companion = WorkspaceUITestSupport.element("bailey.dock.markdown-preview", in: app)
+        XCTAssertTrue(companion.waitForExistence(timeout: 8), "A real second Dock group must stay visible")
+        companion.click()
+        openGreyMenu(background, reason: "The displayed file is not focused while another Dock group owns focus")
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        dismissPopupIfOpen()
+        XCTAssertEqual(editor.value as? String, backgroundText)
+        XCTAssertTrue(preview.staticTexts["CURRENT_ONLY"].exists, "The active companion must not close through the grey popup")
+        current.click()
+        editor.click()
+
+        fileMenu.click()
+        XCUIElement.perform(withKeyModifiers: .option) { XCTAssertFalse(systemSplit.isEnabled) }
+        app.typeKey(.escape, modifierFlags: [])
+        editor.click()
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 10))
+
+        app.typeKey("v", modifierFlags: [.command, .shift, .option])
+        XCTAssertTrue(preview.staticTexts["CURRENT_ONLY"].waitForExistence(timeout: 12),
+                      "The system shortcut also works with all menus closed")
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 10))
+
+        background.click()
+        XCTAssertEqual(editor.value as? String, backgroundText)
+        background.rightClick()
+        XCTAssertTrue(previewItem.waitForExistence(timeout: 8))
+        XCTAssertTrue(previewItem.isEnabled, "The same right-click target enables after receiving actual focus")
+        XCUIElement.perform(withKeyModifiers: .option) { XCTAssertTrue(split.isEnabled) }
+        func capture(_ name: String) {
+            let attachment = XCTAttachment(screenshot: menu.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        capture("File preview option 1 normal")
+        XCUIElement.perform(withKeyModifiers: .option) { capture("File preview option 2 held") }
+        try WorkspaceUITestSupport.assertOptionAlternate(previewItem, split)
+        capture("File preview option 3 released")
+        app.typeKey("v", modifierFlags: [.command, .shift, .option])
+        XCTAssertTrue(preview.staticTexts["BACKGROUND_ONLY"].waitForExistence(timeout: 12))
+        XCTAssertEqual(editor.value as? String, backgroundText)
+
+        background.rightClick()
+        let source = WorkspaceUITestSupport.menuItem("Show Source", in: menu)
+        XCTAssertTrue(source.waitForExistence(timeout: 8))
+        XCUIElement.perform(withKeyModifiers: .option) {
+            XCTAssertTrue(split.exists)
+            XCTAssertFalse(split.isEnabled, "An already split file cannot split again")
+        }
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        XCTAssertTrue(menu.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(editor.value as? String, backgroundText, "The focused popup changes only its own file")
+
+        current.click()
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        XCTAssertTrue(preview.staticTexts["CURRENT_ONLY"].waitForExistence(timeout: 12),
+                      "Closing a popup returns the shortcut to the active File target")
+        XCTAssertEqual(try Data(contentsOf: first), Data(backgroundText.utf8))
+        XCTAssertEqual(try Data(contentsOf: second), Data(text.utf8))
+    }
+
+    func testSystemAndTabPreviewMenusAgreeForTheSameMarkdown() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let readableText = "# Readable\n\nPREVIEW_READABLE\n"
+        let readable = try fixture.file("Readable.md", text: readableText)
+        let undecodable = try fixture.file("ChooseEncoding.md", text: "")
+        let plain = try fixture.file("Plain.txt", text: "PLAIN_ONLY\n")
+        let invalidBytes = Data(repeating: 0, count: 64)
+        try invalidBytes.write(to: undecodable)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true
+        )
+        let window = app.windows.firstMatch
+        let fileMenu = app.menuBars.menuBarItems["File"]
+        let nativePreview = WorkspaceUITestSupport.menuItem("Show Preview", in: fileMenu)
+        let nativeSplit = WorkspaceUITestSupport.menuItem("Show Side by Side", in: fileMenu)
+        let popup = app.menus.containing(.menuItem, identifier: "Reveal in File Manager").firstMatch
+        let contextualPreview = WorkspaceUITestSupport.menuItem("Show Preview", in: popup)
+        let contextualSplit = WorkspaceUITestSupport.menuItem("Show Side by Side", in: popup)
+        let contextualOutline = WorkspaceUITestSupport.menuItem("Outline…", in: popup)
+        let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
+
+        func open(_ url: URL) -> XCUIElement {
+            let row = WorkspaceUITestSupport.fileRow(url, in: window)
+            XCTAssertTrue(row.waitForExistence(timeout: 12))
+            row.doubleClick()
+            let tab = WorkspaceUITestSupport.fileTab(url, in: window)
+            XCTAssertTrue(tab.waitForExistence(timeout: 10))
+            return tab
+        }
+
+        func assertPreviewMenu(
+            _ item: XCUIElement, alternate: XCUIElement, canExecute: Bool
+        ) {
+            XCTAssertTrue(item.waitForExistence(timeout: 8))
+            XCTAssertEqual(item.isEnabled, canExecute)
+            XCUIElement.perform(withKeyModifiers: .option) {
+                XCTAssertTrue(alternate.exists)
+                XCTAssertEqual(alternate.isEnabled, canExecute)
+            }
+            app.typeKey(.escape, modifierFlags: [])
+        }
+
+        let readableTab = open(readable)
+        let editor = window.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertEqual(editor.value as? String, readableText)
+        readableTab.rightClick()
+        XCTAssertTrue(contextualOutline.waitForExistence(timeout: 8))
+        XCTAssertTrue(contextualOutline.isEnabled)
+        assertPreviewMenu(contextualPreview, alternate: contextualSplit, canExecute: true)
+        XCTAssertTrue(popup.waitForNonExistence(timeout: 5))
+        fileMenu.click()
+        assertPreviewMenu(nativePreview, alternate: nativeSplit, canExecute: true)
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        XCTAssertTrue(preview.staticTexts["PREVIEW_READABLE"].waitForExistence(timeout: 10))
+
+        let invalidTab = open(undecodable)
+        let encoding = window.descendants(matching: .any).matching(identifier: "Choose Encoding").firstMatch
+        XCTAssertTrue(encoding.waitForExistence(timeout: 10))
+        XCTAssertFalse(preview.exists, "The unreadable tab must own the displayed editor before testing File")
+        invalidTab.rightClick()
+        XCTAssertTrue(contextualOutline.waitForExistence(timeout: 8), "Unreadable Markdown still has the action")
+        XCTAssertFalse(contextualOutline.isEnabled, "Opening an outline requires the decoded source")
+        assertPreviewMenu(contextualPreview, alternate: contextualSplit, canExecute: false)
+        XCTAssertTrue(popup.waitForNonExistence(timeout: 5))
+        fileMenu.click()
+        assertPreviewMenu(nativePreview, alternate: nativeSplit, canExecute: false)
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        app.typeKey("v", modifierFlags: [.command, .shift, .option])
+        XCTAssertTrue(encoding.exists)
+        XCTAssertFalse(preview.exists)
+        XCTAssertEqual(try Data(contentsOf: undecodable), invalidBytes)
+
+        let plainTab = open(plain)
+        XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        XCTAssertEqual(editor.value as? String, "PLAIN_ONLY\n")
+        plainTab.rightClick()
+        XCTAssertTrue(popup.waitForExistence(timeout: 8))
+        XCTAssertFalse(contextualPreview.exists, "An unsupported file does not gain a disabled preview")
+        XCTAssertFalse(contextualOutline.exists, "Plain text does not gain a Markdown outline")
+        XCUIElement.perform(withKeyModifiers: .option) { XCTAssertFalse(contextualSplit.exists) }
+        app.typeKey(.escape, modifierFlags: [])
+    }
+
     func testChineseOutlineMenuUsesLocalizedLabel() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("中文大纲.md", text: "# 第一节\n\n内容。\n\n## 第二节\n\n尾声。")
@@ -2282,12 +2528,31 @@ final class MarkdownPreviewUITests: XCTestCase {
         row.doubleClick()
         let tab = WorkspaceUITestSupport.fileTab(file, in: window)
         XCTAssertTrue(tab.waitForExistence(timeout: 15))
+        let editor = window.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        editor.click()
+        editor.typeKey(.upArrow, modifierFlags: .command)
         let outlineAction = app.menuItems["Outline…"]
         tab.rightClick()
         XCTAssertTrue(outlineAction.waitForExistence(timeout: 10))
         outlineAction.click()
         let second = app.buttons["bailey.markdown.outline.second"]
         XCTAssertTrue(second.waitForExistence(timeout: 15))
+        let popover = app.popovers.firstMatch
+        XCTAssertTrue(popover.exists, app.debugDescription)
+        if popover.exists {
+            let attachment = XCTAttachment(screenshot: popover.screenshot())
+            attachment.name = "Markdown outline compact popover"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            XCTAssertLessThan(popover.frame.height, 185, "Three rows should not open a full-height outline")
+            let popupFrame = popover.frame, tabFrame = tab.frame
+            let gap = min(abs(popupFrame.minY - tabFrame.maxY), abs(popupFrame.maxY - tabFrame.minY))
+            XCTAssertLessThan(gap, 22, "The native popover may flip at the screen edge, but stays attached")
+            XCTAssertTrue(popupFrame.minX <= tabFrame.midX && popupFrame.maxX >= tabFrame.midX)
+            XCTAssertFalse(popover.staticTexts["Outline"].exists)
+            print("MARKDOWN_OUTLINE_GEOMETRY popup=\(popupFrame) tab=\(tabFrame) gap=\(gap)")
+        }
         app.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(second.waitForNonExistence(timeout: 10),
                       "Escape must dismiss the native outline without navigating")
@@ -2305,6 +2570,120 @@ final class MarkdownPreviewUITests: XCTestCase {
         XCTAssertGreaterThan(destination.frame.intersection(preview.frame).height, 1,
                              "Arrow and Return must navigate to the selected heading")
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), source)
+    }
+
+    func testEmptyOutlineStaysCompactInANarrowDockGroup() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let source = "Plain Markdown without headings.\n"
+        let file = try fixture.file("EmptyOutline.md", text: source)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true
+        )
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 12))
+        row.doubleClick()
+        let tab = WorkspaceUITestSupport.fileTab(file, in: window)
+        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        let editor = window.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        let initialWidth = editor.frame.width
+        let divider = try XCTUnwrap(window.otherElements.matching(identifier: "bailey.dock.divider")
+            .allElementsBoundByIndex.filter { $0.frame.height > $0.frame.width }.min {
+                abs($0.frame.midX - editor.frame.maxX) < abs($1.frame.midX - editor.frame.maxX)
+            })
+        let start = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.click(forDuration: 0.15, thenDragTo: start.withOffset(CGVector(dx: -145, dy: 0)))
+        XCTAssertLessThan(editor.frame.width, initialWidth - 70)
+        editor.click()
+        tab.rightClick()
+        let action = app.menuItems["Outline…"]
+        XCTAssertTrue(action.waitForExistence(timeout: 8))
+        XCTAssertTrue(action.isEnabled, "Readable Markdown need not have headings to open its outline")
+        action.click()
+        let popup = app.popovers.firstMatch
+        XCTAssertTrue(popup.staticTexts["No headings"].waitForExistence(timeout: 8))
+        XCTAssertLessThan(popup.frame.height, 125)
+        XCTAssertTrue(popup.frame.minX <= tab.frame.midX && popup.frame.maxX >= tab.frame.midX)
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(popup.waitForNonExistence(timeout: 8))
+        XCTAssertEqual(editor.value as? String, source)
+        XCTAssertEqual(try Data(contentsOf: file), Data(source.utf8))
+    }
+
+    func testOutlineTracksCaretAndReadingPositionWithoutChangingTheKeyboardCandidate() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let body = (1...18).map { "Paragraph \($0) at the end of the document." }.joined(separator: "\n\n")
+        let chapters = (1...28).map { "## Part \($0)\n\nDistinct paragraph \($0)." }.joined(separator: "\n\n")
+        let source = "# Introduction\n\nBeginning.\n\n" + chapters + "\n\n## Last\n\n" + body + "\n"
+        let file = try fixture.file("OutlinePosition.md", text: source)
+        let home = try WorkspaceUITestFixture(in: self)
+        _ = try home.file(".config/bailey-dev/config.toml", text: "theme = \"dark\"\ntheme-dark = \"Adwaita Dark\"\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: home.root,
+            project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        let tab = WorkspaceUITestSupport.fileTab(file, in: window)
+        let editor = window.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 12))
+        let last = app.buttons["bailey.markdown.outline.last"]
+        let previous = app.buttons["bailey.markdown.outline.part-28"]
+        let currentValue = "Current section, heading level 2"
+
+        func openOutline() {
+            tab.rightClick()
+            let action = app.menuItems["Outline…"]
+            XCTAssertTrue(action.waitForExistence(timeout: 8))
+            action.click()
+        }
+
+        editor.click()
+        editor.typeKey(.downArrow, modifierFlags: .command)
+        openOutline()
+        XCTAssertTrue(last.waitForExistence(timeout: 10))
+        XCTAssertTrue(last.isHittable, "The long list scrolls to the current source chapter on open")
+        XCTAssertEqual(last.value as? String, currentValue)
+        XCTAssertLessThan(app.popovers.firstMatch.frame.height, 345)
+        XCTAssertFalse(app.popovers.firstMatch.staticTexts["Outline"].exists)
+        app.typeKey(.upArrow, modifierFlags: [])
+        XCTAssertEqual(last.value as? String, currentValue, "Moving the candidate does not move the reading mark")
+        XCTAssertEqual(previous.value as? String, "Heading level 2")
+        let dark = XCTAttachment(screenshot: app.popovers.firstMatch.screenshot())
+        dark.name = "Markdown outline dark: current and candidate"
+        dark.lifetime = .keepAlways
+        add(dark)
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(app.popovers.firstMatch.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(editor.exists)
+
+        editor.click()
+        editor.typeKey(.upArrow, modifierFlags: .command)
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
+        XCTAssertTrue(preview.waitForExistence(timeout: 12))
+        XCTAssertTrue(markdownHeading("introduction", in: preview).waitForExistence(timeout: 10))
+        XCTAssertFalse(app.popovers.firstMatch.exists)
+        let tail = preview.staticTexts.matching(NSPredicate(
+            format: "label CONTAINS %@ OR value CONTAINS %@", "Paragraph 18", "Paragraph 18"
+        )).firstMatch
+        for _ in 0..<14 {
+            if tail.exists, tail.frame.intersection(preview.frame).height > 80 { break }
+            preview.swipeUp()
+        }
+        XCTAssertTrue(tail.waitForExistence(timeout: 10))
+        XCTAssertGreaterThan(tail.frame.intersection(preview.frame).height, 80,
+                             "The reader must genuinely scroll into the last section")
+        openOutline()
+        XCTAssertTrue(last.waitForExistence(timeout: 10))
+        XCTAssertTrue(last.isHittable)
+        XCTAssertEqual(last.value as? String, currentValue, "Real reader scrolling advances the current chapter")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(preview.exists)
+        XCTAssertEqual(try Data(contentsOf: file), Data(source.utf8))
     }
 
     func testLastFoldedChapterStillShowsGlobalFootnoteAndReturnRevealsReference() throws {
@@ -2549,7 +2928,22 @@ final class MarkdownPreviewUITests: XCTestCase {
         let destination = app.buttons["bailey.markdown.outline.topic-1"]
         XCTAssertTrue(destination.waitForExistence(timeout: 15),
                       "The native tab outline must distinguish repeated headings")
-        let outlineScreenshot = XCTAttachment(screenshot: window.screenshot())
+        let popup = app.popovers.firstMatch
+        func rowFill() -> CGFloat? {
+            guard let bitmap = NSBitmapImageRep(data: popup.screenshot().pngRepresentation) else { return nil }
+            let scale = CGFloat(bitmap.pixelsWide) / popup.frame.width
+            let x = Int((destination.frame.maxX - popup.frame.minX - 21) * scale)
+            let y = Int((destination.frame.midY - popup.frame.minY) * scale)
+            guard (0..<bitmap.pixelsWide).contains(x), (0..<bitmap.pixelsHigh).contains(y),
+                  let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return nil }
+            return (color.redComponent + color.greenComponent + color.blueComponent) / 3
+        }
+        let ordinaryFill = try XCTUnwrap(rowFill())
+        destination.hover()
+        let hoverFill = try XCTUnwrap(rowFill())
+        XCTAssertGreaterThan(abs(hoverFill - ordinaryFill), 0.025,
+                             "Pointer hover changes the actual outline row surface")
+        let outlineScreenshot = XCTAttachment(screenshot: popup.screenshot())
         outlineScreenshot.name = "Markdown native outline with duplicate headings"
         outlineScreenshot.lifetime = .keepAlways
         add(outlineScreenshot)
@@ -2609,7 +3003,7 @@ final class MarkdownPreviewUITests: XCTestCase {
         tab.rightClick()
         let sideBySide = app.menuItems["Show Side by Side"]
         XCTAssertTrue(sideBySide.waitForExistence(timeout: 10))
-        sideBySide.click()
+        XCUIElement.perform(withKeyModifiers: .option) { sideBySide.click() }
         let preview = window.scrollViews.matching(identifier: "bailey.markdown.preview").firstMatch
         let first = window.descendants(matching: .any)
             .matching(identifier: "bailey.markdown.heading.section-0").firstMatch
@@ -2668,7 +3062,7 @@ final class MarkdownPreviewUITests: XCTestCase {
         tab.rightClick()
         let sideBySide = app.menuItems["Show Side by Side"]
         XCTAssertTrue(sideBySide.waitForExistence(timeout: 10))
-        sideBySide.click()
+        XCUIElement.perform(withKeyModifiers: .option) { sideBySide.click() }
         let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
         let first = markdownHeading("section-0", in: preview)
         XCTAssertTrue(first.waitForExistence(timeout: 15))
@@ -2701,7 +3095,7 @@ final class MarkdownPreviewUITests: XCTestCase {
         tab.rightClick()
         let sideBySide = app.menuItems["Show Side by Side"]
         XCTAssertTrue(sideBySide.waitForExistence(timeout: 10))
-        sideBySide.click()
+        XCUIElement.perform(withKeyModifiers: .option) { sideBySide.click() }
         let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
         XCTAssertTrue(preview.waitForExistence(timeout: 15))
         if !preview.staticTexts["Initial heading"].waitForExistence(timeout: 5) {

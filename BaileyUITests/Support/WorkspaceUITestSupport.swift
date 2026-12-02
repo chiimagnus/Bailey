@@ -372,6 +372,44 @@ enum WorkspaceUITestSupport {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
 
+    static func assertOptionAlternate(_ normal: XCUIElement, _ alternate: XCUIElement) throws {
+        XCTAssertTrue(normal.waitForExistence(timeout: 8))
+        XCTAssertTrue(alternate.exists)
+        let slot = normal.frame
+        XCTAssertEqual(alternate.frame.midY, slot.midY, accuracy: 2)
+        let ordinaryPixels = try XCTUnwrap(NSBitmapImageRep(data: normal.screenshot().pngRepresentation))
+        func changedPixels(_ image: NSBitmapImageRep) -> Int {
+            guard image.pixelsWide == ordinaryPixels.pixelsWide,
+                  image.pixelsHigh == ordinaryPixels.pixelsHigh else { return Int.max }
+            var count = 0
+            for y in 0..<image.pixelsHigh {
+                for x in 0..<image.pixelsWide {
+                    guard let before = ordinaryPixels.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
+                          let after = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                    // Native translucent menu backgrounds can differ slightly between captures.
+                    if max(abs(before.redComponent - after.redComponent),
+                           abs(before.greenComponent - after.greenComponent),
+                           abs(before.blueComponent - after.blueComponent)) > 0.2 { count += 1 }
+                }
+            }
+            return count
+        }
+        var alternatePixels: NSBitmapImageRep?
+        XCUIElement.perform(withKeyModifiers: .option) {
+            XCTAssertEqual(alternate.frame.midY, slot.midY, accuracy: 2)
+            alternatePixels = NSBitmapImageRep(data: normal.screenshot().pngRepresentation)
+        }
+        let change = changedPixels(try XCTUnwrap(alternatePixels))
+        XCTAssertGreaterThan(change, 40, "Holding Option must redraw the real row")
+        XCTAssertLessThan(change, Int.max, "The native slot must not change size")
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let image = NSBitmapImageRep(data: normal.screenshot().pngRepresentation) else { return false }
+            return changedPixels(image) < max(12, change / 8)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 3), .completed,
+                       "Releasing Option restores the original row's glyphs")
+    }
+
     static func menuItem(_ title: String, in scope: XCUIElement) -> XCUIElement {
         scope.menuItems.matching(NSPredicate(
             format: "title == %@ OR title BEGINSWITH %@ OR title BEGINSWITH %@",

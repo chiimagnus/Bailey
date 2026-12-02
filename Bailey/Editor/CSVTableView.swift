@@ -1349,8 +1349,10 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
 
     func undoManager(for view: NSTextView) -> UndoManager? { editing?.undo }
 
+    var canFinishEditing: Bool { editing?.editor.hasMarkedText() != true }
+
     func finishEditing() {
-        guard let edit = editing, !edit.editor.hasMarkedText() else { return }
+        guard let edit = editing, canFinishEditing else { return }
         completeEditing(edit, returnFocus: true)
     }
 

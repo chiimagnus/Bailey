@@ -946,7 +946,6 @@ private enum DiffGhostGeometry {
         let block: DiffDecorations.GhostBlock
         let bottomY: CGFloat
         let rowHeight: CGFloat
-        let textX: CGFloat
 
         func visibleLines(in bounds: CGRect) -> Range<Int> {
             guard rowHeight > 0 else { return 0..<0 }
@@ -967,16 +966,15 @@ private enum DiffGhostGeometry {
             let rows = knownRows ?? DiffRowGeometry.visibleRows(textView: textView, decorations: decorations)
             var result: [VisibleBlock] = []
             for row in rows where decorations.rows.indices.contains(row.index) {
-                let x = row.frame.minX - viewport.minX
                 if !row.isContinuation, let block = decorations.ghostsByAnchor[row.index] {
                     result.append(.init(block: block, bottomY: row.frame.minY - viewport.minY,
-                                        rowHeight: row.frame.height, textX: x))
+                                        rowHeight: row.frame.height))
                 }
                 if row.isLastSegment, row.index == decorations.rows.count - 1,
                    let block = decorations.ghostsByAnchor[decorations.rows.count] {
                     result.append(.init(block: block,
                         bottomY: row.frame.maxY - viewport.minY + CGFloat(block.lines.count) * row.frame.height,
-                        rowHeight: row.frame.height, textX: x))
+                        rowHeight: row.frame.height))
                 }
             }
             return result
@@ -1013,8 +1011,7 @@ private enum DiffGhostGeometry {
             let bottom = top + CGFloat(ghost.block.lines.count) * rowHeight
             result.append(VisibleBlock(
                 block: ghost.block,
-                bottomY: bottom - viewport.minY, rowHeight: rowHeight,
-                textX: textView.textContainerInset.width - viewport.minX
+                bottomY: bottom - viewport.minY, rowHeight: rowHeight
             ))
         }
         return result
@@ -1112,9 +1109,11 @@ final class DiffDecorationUnderlayView: NSView {
             }
 
         }
+        let textX = textView.textContainerOrigin.x + (textView.textContainer?.lineFragmentPadding ?? 0)
+            - clipView.bounds.minX
         for ghost in DiffGhostGeometry.visibleBlocks(textView: textView, clipView: clipView,
                                                      decorations: decorations, knownRows: rows) {
-            drawGhostBlock(ghost, scheme: scheme)
+            drawGhostBlock(ghost, textX: textX, scheme: scheme)
         }
     }
 
@@ -1122,7 +1121,7 @@ final class DiffDecorationUnderlayView: NSView {
         didSet { if ghostForeground != oldValue { needsDisplay = true } }
     }
 
-    private func drawGhostBlock(_ ghost: DiffGhostGeometry.VisibleBlock, scheme: DiffColorScheme) {
+    private func drawGhostBlock(_ ghost: DiffGhostGeometry.VisibleBlock, textX: CGFloat, scheme: DiffColorScheme) {
         let block = ghost.block
         let startY = ghost.bottomY - CGFloat(block.lines.count) * ghost.rowHeight
         for index in ghost.visibleLines(in: bounds) {
@@ -1134,7 +1133,7 @@ final class DiffDecorationUnderlayView: NSView {
                 drawFillerStripes(in: rect, color: scheme.fillerStripe)
             } else {
                 let line = block.lines[index]
-                let point = CGPoint(x: ghost.textX, y: y)
+                let point = CGPoint(x: textX, y: y)
                 if let runs = ghostForeground[block.firstOldLine + index], !runs.isEmpty {
                     let colored = NSMutableAttributedString(attributedString: line)
                     for run in runs where NSMaxRange(run.range) <= line.length {

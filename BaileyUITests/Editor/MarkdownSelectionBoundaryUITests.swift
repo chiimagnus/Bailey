@@ -599,7 +599,7 @@ final class MarkdownSelectionBoundaryUITests: XCTestCase {
         tab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).rightClick()
         let sideBySide = app.menuItems["Show Side by Side"]
         XCTAssertTrue(sideBySide.waitForExistence(timeout: 10))
-        sideBySide.click()
+        XCUIElement.perform(withKeyModifiers: .option) { sideBySide.click() }
         let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
         let body = preview.staticTexts.matching(
             NSPredicate(format: "value CONTAINS %@", "Text bold")
