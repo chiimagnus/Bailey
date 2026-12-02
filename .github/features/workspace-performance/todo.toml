@@ -63,7 +63,7 @@ title = "完成长会话、资源释放和完整 Release 前后对照"
 status = "blocked"
 plan = "plan-p3.md#p3-t2"
 commit = ""
-note = "本轮一次本机 Release A/B 各 1/1：20 项目/200 编辑器、10万变更/500 热操作/5 分钟、200 所有者均释放；关闭 30 秒物理记账 336→290 MiB，Graph 展开 P95 119→160 ms、峰值 RSS 上升。保留阶段 No-Go；不再扩跑整 App 或外部 SSH。"
+note = "20 项目两组 Release Host A/B 均通过并释放 200 所有者；峰值 RSS、Git 尾部与物理记账分列。两版真实 GUI 各 2/2 冷热及各 1/1 混合、前后台、Shell 和关闭；大容量整 App、帧和环境矩阵未核销，阶段 No-Go。见证据。"
 
 [[tasks]]
 id = "P1-T3"
