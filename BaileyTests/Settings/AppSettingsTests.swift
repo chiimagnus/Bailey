@@ -226,7 +226,8 @@ final class AppSettingsTests: XCTestCase {
 
     func testFilesExcludeDefaultsExplicitEmptyAndPersistence() throws {
         let settings = AppSettings(configURL: configURL)
-        XCTAssertEqual(settings.filesExclude, ["**/.git"])
+        let defaultPatterns = ["**/.git", "**/.svn", "**/.hg", "**/.jj", "**/.DS_Store", "**/Thumbs.db"]
+        XCTAssertEqual(settings.filesExclude, defaultPatterns)
         XCTAssertNil(TOML.parse(at: configURL)?["files.exclude"])
 
         try settings.applyFilesExclude([])
@@ -238,31 +239,31 @@ final class AppSettingsTests: XCTestCase {
 
         try settings.applyFilesExclude(["**/.git", "**/node_modules", "**/*.log"])
         let before = try Data(contentsOf: configURL)
-        for invalid in ["../outside", "a/[bc]", "/tmp", "folder//other"] {
+        for invalid in ["../outside", "a/[bc", "/tmp", "folder//other"] {
             XCTAssertThrowsError(try settings.applyFilesExclude([invalid]))
             XCTAssertEqual(settings.filesExclude, ["**/.git", "**/node_modules", "**/*.log"])
             XCTAssertEqual(try Data(contentsOf: configURL), before)
         }
         settings.resetToDefaults()
-        XCTAssertEqual(settings.filesExclude, ["**/.git"])
-        XCTAssertEqual(AppSettings(configURL: configURL).filesExclude, ["**/.git"])
+        XCTAssertEqual(settings.filesExclude, defaultPatterns)
+        XCTAssertEqual(AppSettings(configURL: configURL).filesExclude, defaultPatterns)
         XCTAssertNil(TOML.parse(at: configURL)?["files.exclude"])
     }
 
     func testFilesExcludeInvalidDiskAndFailedApplyLeaveEffectiveValuesUnchanged() throws {
         try "files.exclude = [true]\n".write(to: configURL, atomically: true, encoding: .utf8)
-        XCTAssertEqual(AppSettings(configURL: configURL).filesExclude, ["**/.git"])
+        XCTAssertEqual(AppSettings(configURL: configURL).filesExclude, AppSettings.defaultFilesExclude)
         try "files.exclude = [\"../outside\"]\n".write(
             to: configURL, atomically: true, encoding: .utf8
         )
-        XCTAssertEqual(AppSettings(configURL: configURL).filesExclude, ["**/.git"])
+        XCTAssertEqual(AppSettings(configURL: configURL).filesExclude, AppSettings.defaultFilesExclude)
 
         let blocked = directory.appendingPathComponent("blocked-config")
         try Data("unmodified".utf8).write(to: blocked)
         let settings = AppSettings(configURL: blocked.appendingPathComponent("config.toml"))
-        XCTAssertEqual(settings.filesExclude, ["**/.git"])
+        XCTAssertEqual(settings.filesExclude, AppSettings.defaultFilesExclude)
         XCTAssertThrowsError(try settings.applyFilesExclude([]))
-        XCTAssertEqual(settings.filesExclude, ["**/.git"])
+        XCTAssertEqual(settings.filesExclude, AppSettings.defaultFilesExclude)
         XCTAssertEqual(try Data(contentsOf: blocked), Data("unmodified".utf8))
     }
 

@@ -389,7 +389,7 @@ struct SettingsView: View {
 
     private var fileManagerSettings: some View {
         Section(String(localized: "Excluded files", table: "Settings")) {
-            Text(String(localized: "One glob per line. Hidden files remain on disk and searchable in Command Palette.", table: "Settings"))
+            Text(String(localized: "One glob per line. Use ! to keep matching paths. Excluded files stay on disk but are hidden from Files and Quick Open.", table: "Settings"))
                 .font(.callout)
                 .foregroundStyle(.secondary)
             TextEditor(text: $excludeDraft)

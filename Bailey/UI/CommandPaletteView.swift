@@ -103,6 +103,7 @@ struct CommandPaletteView: View {
         let revision: UInt64
         let filesRevision: UInt64
         let changeEvent: Int
+        let exclusions: FilesExcludeGlob
     }
 
     private struct IndexedFiles {
@@ -224,7 +225,7 @@ struct CommandPaletteView: View {
                         throw ProjectFileIndex.RemoteIndexError.unavailable(String(localized: "Remote host is disconnected.", table: "Interface"))
                     }
                     let remote = try await ProjectFileIndex.loadRemote(
-                        in: root, backend: context.backend
+                        in: root, backend: context.backend, excluding: key.exclusions
                     )
                     files = remote.files
                     limited = remote.limited
@@ -257,7 +258,7 @@ struct CommandPaletteView: View {
                           project.matchesPanelTarget(context.identity) else { return }
                     tree.setLocalFileIndexGitDirectory(gitDirectory)
                     let indexingTask = Task.detached(priority: .userInitiated) {
-                        ProjectFileIndex.load(in: root)
+                        ProjectFileIndex.load(in: root, excluding: key.exclusions)
                     }
                     files = await withTaskCancellationHandler {
                         await indexingTask.value
@@ -441,7 +442,8 @@ struct CommandPaletteView: View {
             identity: context.identity,
             revision: context.connectionRevision,
             filesRevision: manager.selectedProject?.fileTree.contentRevision ?? 0,
-            changeEvent: connectionChangeEvent
+            changeEvent: connectionChangeEvent,
+            exclusions: manager.selectedProject?.fileTree.settings.fileExclusions ?? .defaults
         )
     }
 

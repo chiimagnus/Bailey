@@ -91,9 +91,11 @@ final class WorkspaceFilesUITests: XCTestCase {
     }
 
     func testRealSettingsExcludeAndFileTabRevealHiddenRow() throws {
+        continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
-        let hidden = try fixture.file("workspace/node_modules/hidden.swift", text: "real hidden editor bytes\n")
-        _ = try fixture.file("workspace/visible.swift", text: "visible\n")
+        let hidden = try fixture.file("workspace/node_modules/qxexclude-hidden.swift", text: "real hidden editor bytes\n")
+        let visible = try fixture.file("workspace/qxexclude-visible.swift", text: "visible\n")
+        let metadata = try fixture.file("workspace/.DS_Store", text: "default metadata exclusion\n")
         let workspace = fixture.root.appendingPathComponent("workspace", isDirectory: true)
         let config = fixture.root.appendingPathComponent(".config/bailey-dev/config.toml")
         let app = try WorkspaceUITestSupport.launch(
@@ -109,6 +111,7 @@ final class WorkspaceFilesUITests: XCTestCase {
         folder.click()
         let hiddenRow = WorkspaceUITestSupport.fileRow(hidden, in: window)
         XCTAssertTrue(hiddenRow.waitForExistence(timeout: 15))
+        XCTAssertFalse(WorkspaceUITestSupport.fileRow(metadata, in: window).exists)
         hiddenRow.doubleClick()
         let tab = WorkspaceUITestSupport.fileTab(hidden, in: window)
         XCTAssertTrue(tab.waitForExistence(timeout: 15))
@@ -124,6 +127,8 @@ final class WorkspaceFilesUITests: XCTestCase {
         let excluded = settingsWindow.textViews["Excluded file patterns"].firstMatch
         XCTAssertTrue(excluded.waitForExistence(timeout: 12),
                       "The native File Manager Settings page must expose a real pattern editor")
+        XCTAssertEqual((excluded.value as? String)?.split(separator: "\n").map(String.init),
+                       ["**/.git", "**/.svn", "**/.hg", "**/.jj", "**/.DS_Store", "**/Thumbs.db"])
         excluded.click()
         excluded.typeKey("a", modifierFlags: .command)
         excluded.typeText("**/.git\n**/node_modules")
@@ -152,6 +157,28 @@ final class WorkspaceFilesUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 12), .completed,
                        "Files must apply the settings to the existing visible tree")
 
+        func checkQuickOpen(hiddenIsSearchable: Bool) {
+            app.typeKey("p", modifierFlags: .command)
+            let search = app.textFields["bailey.commandPalette.search"]
+            XCTAssertTrue(search.waitForExistence(timeout: 10))
+            search.typeText("qxexclude")
+            func result(_ file: URL) -> XCUIElement {
+                app.buttons.matching(identifier: "bailey.commandPalette.result")
+                    .matching(NSPredicate(format: "value == %@", "file-" + file.path)).firstMatch
+            }
+            XCTAssertTrue(result(visible).waitForExistence(timeout: 15),
+                          "A visible sibling proves Quick Open has finished indexing this query")
+            if hiddenIsSearchable {
+                XCTAssertTrue(result(hidden).waitForExistence(timeout: 10))
+            } else {
+                XCTAssertFalse(result(hidden).exists, "Quick Open must use the same saved exclude rules")
+            }
+            app.typeKey(.escape, modifierFlags: [])
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(search.waitForNonExistence(timeout: 5))
+        }
+        checkQuickOpen(hiddenIsSearchable: false)
+
         tab.rightClick()
         let reveal = app.menuItems["Reveal in File Manager"]
         XCTAssertTrue(reveal.waitForExistence(timeout: 8))
@@ -163,11 +190,12 @@ final class WorkspaceFilesUITests: XCTestCase {
         XCTAssertTrue(hiddenRow.isSelected, "Reveal must select the actual hidden file row")
         XCTAssertEqual(try String(contentsOf: hidden, encoding: .utf8),
                        "real hidden editor bytes\n")
+        checkQuickOpen(hiddenIsSearchable: false)
 
         let menu = WorkspaceUITestSupport.element("bailey.files.showExcludedMenu", in: app)
         XCTAssertTrue(menu.waitForExistence(timeout: 10))
         menu.click()
-        let hideExcluded = app.menuItems["Hide Excluded Files"]
+        let hideExcluded = WorkspaceUITestSupport.menuItem("Hide Excluded Files", in: menu)
         XCTAssertTrue(hideExcluded.waitForExistence(timeout: 8))
         hideExcluded.click()
         let hiddenAgain = XCTNSPredicateExpectation(
@@ -193,10 +221,12 @@ final class WorkspaceFilesUITests: XCTestCase {
             }, object: nil
         )
         XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 12), .completed,
-                       "Restoring the default must omit files.exclude so the default .git rule applies")
+                       "Restoring defaults must omit an explicit replacement list")
         app.typeKey("w", modifierFlags: .command)
         WorkspaceUITestSupport.element("bailey.dock.files", in: app).click()
         XCTAssertTrue(folder.waitForExistence(timeout: 12))
+        XCTAssertFalse(WorkspaceUITestSupport.fileRow(metadata, in: window).exists)
+        checkQuickOpen(hiddenIsSearchable: true)
         XCTAssertEqual(try String(contentsOf: hidden, encoding: .utf8),
                        "real hidden editor bytes\n")
     }

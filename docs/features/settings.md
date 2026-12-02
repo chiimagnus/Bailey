@@ -56,12 +56,14 @@ Browser 默认开启「用系统默认浏览器打开网页链接」，适用于
 
 ## 文件管理器排除规则
 
-Settings → File Manager 每行输入一个 Glob（`*`、`?`、
-`**`），点击「应用」后才进行验证与原子写盘；失败时保留原有有效规则并显示错误。「恢复默认排除规则」恢复 `**/.git`。
-`config.toml` 中使用 `files.exclude = ["**/.git", "**/node_modules"]` 形式；
-缺少该键默认仅隐藏 `.git`，显式 `files.exclude = []` 则不隐藏任何条目。
-设置由 `AppSettings.shared` 唯一持有，变化即时更新 Files 树，绝不影响 Git、
-命令面板或以后独立的搜索／监听规则。详情见 [文件可见性](files.md#文件可见性)。
+Settings → File Manager 每行输入一条规则，点击「应用」后才生效。
+无效规则或写盘失败会显示错误，保留此前的有效规则。
+「恢复默认排除规则」隐藏任意层级的 `.git`、`.svn`、`.hg`、`.jj`、`.DS_Store` 和 `Thumbs.db`；
+不会默认隐藏 `node_modules` 或构建目录。
+
+`config.toml` 中省略 `files.exclude` 使用默认规则，显式列表替换默认规则，`files.exclude = []` 关闭全部配置排除。
+例如 `files.exclude = ["**/.git", "build", "!build/docs"]`。
+详情见 [文件可见性](files.md#文件可见性)。
 
 ## 设置传播
 

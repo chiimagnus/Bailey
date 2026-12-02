@@ -196,6 +196,53 @@ final class ProjectFileIndexTests: XCTestCase {
         XCTAssertFalse(after.files.contains { $0.relativePath == "nested/中文😀\nname.swift" })
     }
 
+    func testConfiguredExcludesAndExceptionsApplyToBothLocalAndRemoteGitIndexes() async throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        XCTAssertEqual(GitCommandExecution.run(["init", "-q"], in: root.path).status, 0)
+        try write("ignored/**\n", ".gitignore", in: root)
+        try write("not searchable", ".DS_Store", in: root)
+        try write("tracked but hidden", "generated/deep/code.swift", in: root)
+        try write("restored exception", "ignored/published/code.swift", in: root)
+        try write("still ignored", "ignored/private/code.swift", in: root)
+        try write("normal", "src/code.swift", in: root)
+        try write("no implicit package exclusion", "node_modules/code.js", in: root)
+        XCTAssertEqual(GitCommandExecution.run(
+            ["add", "--", "generated/deep/code.swift"], in: root.path
+        ).status, 0)
+
+        let rules = try FilesExcludeGlob(FilesExcludeGlob.defaults.patterns
+                                        + ["generated", "!ignored/published"])
+        let remote = try await ProjectFileIndex.loadRemote(in: root.path, backend: LocalWorkspaceBackend.shared,
+                                                          excluding: rules)
+        let local = ProjectFileIndex.load(in: root.path, excluding: rules)
+        let expected = Set([".gitignore", "src/code.swift", "ignored/published/code.swift", "node_modules/code.js"])
+        XCTAssertEqual(Set(local.map(\.relativePath)), expected)
+        XCTAssertEqual(Set(remote.files.map(\.relativePath)), expected)
+        XCTAssertFalse(remote.limited)
+        XCTAssertTrue(GitCommandExecution.run(["ls-files", "--", "generated"], in: root.path)
+            .stdout.contains("generated/deep/code.swift"), "Exclude never alters Git tracking")
+    }
+
+    func testConfiguredExcludesPrunePlainIndexesButKeepEligibleDescendants() async throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write("hidden", "generated/removed.log", in: root)
+        try write("kept", "generated/keep/sample.log", in: root)
+        try write("root-only glob", "src/output.log", in: root)
+        try write("excluded at root", "output.log", in: root)
+        try write("default metadata", "src/.DS_Store", in: root)
+        let rules = try FilesExcludeGlob(FilesExcludeGlob.defaults.patterns
+                                        + ["generated/**", "!generated/keep", "*.log"])
+        let remote = try await ProjectFileIndex.loadRemote(in: root.path, backend: LocalWorkspaceBackend.shared,
+                                                          excluding: rules)
+        let local = ProjectFileIndex.load(in: root.path, excluding: rules)
+        let expected = Set(["generated/keep/sample.log", "src/output.log"])
+        XCTAssertEqual(Set(local.map(\.relativePath)), expected)
+        XCTAssertEqual(Set(remote.files.map(\.relativePath)), expected)
+        XCTAssertFalse(remote.limited)
+    }
+
     func testRemotePlainDirectoryListingAvoidsGitObjectsAndDirectorySymlinkCycles() async throws {
         let root = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }

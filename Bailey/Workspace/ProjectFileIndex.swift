@@ -44,7 +44,9 @@ nonisolated enum ProjectFileIndex {
     private static let remoteCommandTimeout: TimeInterval = 25
 
     /// Remote roots never touch the Mac filesystem or its Git client.
-    static func loadRemote(in root: String, backend: WorkspaceBackend) async throws -> RemoteResult {
+    static func loadRemote(
+        in root: String, backend: WorkspaceBackend, excluding rules: FilesExcludeGlob = .defaults
+    ) async throws -> RemoteResult {
         guard !Task.isCancelled else { throw CancellationError() }
         guard root.hasPrefix("/"), root != "/" else { throw RemoteIndexError.restrictedRoot }
         // Compare remote physical directories, not user-entered spellings:
@@ -74,7 +76,7 @@ nonisolated enum ProjectFileIndex {
             guard probe.status == 128, probe.stderr.contains("not a git repository") else {
                 throw RemoteIndexError.unavailable(probe.stderr)
             }
-            return try await enumerateRemote(in: root, backend: backend)
+            return try await enumerateRemote(in: root, backend: backend, excluding: rules)
         }
 
         var tracked = try await remoteGit(
@@ -94,15 +96,24 @@ nonisolated enum ProjectFileIndex {
         }
         let paths = try Set(nulPaths(tracked.stdout) + nulPaths(others.stdout))
             .subtracting(nulPaths(deleted.stdout))
-        guard paths.count <= maxRemoteFiles else { throw RemoteIndexError.tooLarge }
-        let files = paths.compactMap { relative -> File? in
-            guard !Task.isCancelled, isSafeRelativePath(relative) else { return nil }
+        var files = paths.compactMap { relative -> File? in
+            guard !Task.isCancelled, isSafeRelativePath(relative),
+                  !rules.excludes(relative, ignoreCase: false) else { return nil }
             return File(name: (relative as NSString).lastPathComponent,
                         relativePath: relative,
                         absolutePath: (root as NSString).appendingPathComponent(relative))
-        }.sorted { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
+        }
+        guard files.count <= maxRemoteFiles else { throw RemoteIndexError.tooLarge }
+        var limited = false
+        if rules.hasExceptions {
+            let restored = try await enumerateRemote(in: root, backend: backend,
+                                                     excluding: rules, exceptionsOnly: true)
+            files = merging(files, with: restored.files)
+            guard files.count <= maxRemoteFiles else { throw RemoteIndexError.tooLarge }
+            limited = restored.limited
+        }
         guard !Task.isCancelled else { throw CancellationError() }
-        return RemoteResult(files: files, limited: false)
+        return RemoteResult(files: sorted(files), limited: limited)
     }
 
     private static func isSafeRelativePath(_ path: String) -> Bool {
@@ -192,7 +203,8 @@ nonisolated enum ProjectFileIndex {
     }
 
     private static func enumerateRemote(
-        in root: String, backend: WorkspaceBackend
+        in root: String, backend: WorkspaceBackend,
+        excluding rules: FilesExcludeGlob, exceptionsOnly: Bool = false
     ) async throws -> RemoteResult {
         var queue = [root]
         var files: [File] = []
@@ -216,14 +228,16 @@ nonisolated enum ProjectFileIndex {
                 guard let entries = listed[directory] else {
                     throw RemoteIndexError.unavailable(String(localized: "Could not list remote directory: \(directory)", table: "Interface"))
                 }
-                for entry in entries where entry.name != ".git" {
+                for entry in entries {
                     guard !Task.isCancelled else { throw CancellationError() }
-                    guard isSafeRelativePath(entry.name) else { continue }
+                    guard isSafeRelativePath(entry.name), !entry.isSymlink else { continue }
                     let absolute = (directory as NSString).appendingPathComponent(entry.name)
+                    let relative = String(absolute.dropFirst(root.count + (root.hasSuffix("/") ? 0 : 1)))
+                    guard shouldVisit(relative, directory: entry.isDirectory, rules: rules,
+                                      exceptionsOnly: exceptionsOnly, ignoreCase: false) else { continue }
                     if entry.isDirectory {
-                        if !entry.isSymlink { queue.append(absolute) }
-                    } else if !entry.isSymlink {
-                        let relative = String(absolute.dropFirst(root.count + (root.hasSuffix("/") ? 0 : 1)))
+                        queue.append(absolute)
+                    } else {
                         files.append(File(name: entry.name, relativePath: relative,
                                           absolutePath: absolute))
                         if files.count >= maxRemoteFiles {
@@ -237,12 +251,7 @@ nonisolated enum ProjectFileIndex {
             if limited { break }
         }
         if !queue.isEmpty { limited = true }
-        return RemoteResult(
-            files: files.sorted {
-                $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending
-            },
-            limited: limited
-        )
+        return RemoteResult(files: sorted(files), limited: limited)
     }
 
     static func gitDirectory(in root: String) -> String? {
@@ -252,11 +261,15 @@ nonisolated enum ProjectFileIndex {
         return path.hasPrefix("/") ? path : nil
     }
 
-    static func load(in root: String) -> [File] {
-        if let paths = gitProjectFilePaths(in: root) {
-            return projectFiles(for: paths, in: root)
+    static func load(in root: String, excluding rules: FilesExcludeGlob = .defaults) -> [File] {
+        guard let paths = gitProjectFilePaths(in: root) else {
+            return sorted(enumeratedProjectFiles(in: root, excluding: rules))
         }
-        return enumeratedProjectFiles(in: root)
+        let files = projectFiles(for: paths, in: root, excluding: rules)
+        guard rules.hasExceptions, !Task.isCancelled else { return sorted(files) }
+        // Git does not report ignored files. Only the exception route walks
+        // outside the Git candidate set; the ordinary index stays Git-backed.
+        return sorted(merging(files, with: enumeratedProjectFiles(in: root, excluding: rules, exceptionsOnly: true)))
     }
 
     /// Include tracked and non-ignored untracked files, even when one
@@ -279,10 +292,12 @@ nonisolated enum ProjectFileIndex {
         output.split(separator: "\0").map(String.init)
     }
 
-    private static func projectFiles(for paths: Set<String>, in root: String) -> [File] {
+    private static func projectFiles(
+        for paths: Set<String>, in root: String, excluding rules: FilesExcludeGlob
+    ) -> [File] {
         let manager = FileManager.default
         return paths.compactMap { relative in
-            guard !Task.isCancelled else { return nil }
+            guard !Task.isCancelled, !rules.excludes(relative) else { return nil }
             let path = (root as NSString).appendingPathComponent(relative)
             var directory: ObjCBool = false
             guard manager.fileExists(atPath: path, isDirectory: &directory),
@@ -291,31 +306,47 @@ nonisolated enum ProjectFileIndex {
                 name: (relative as NSString).lastPathComponent,
                 relativePath: relative, absolutePath: path
             )
-        }.sorted {
-            $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending
         }
     }
 
     /// Enumerating relative paths avoids the /var versus /private/var alias
     /// mismatch that would otherwise silently discard every plain-directory file.
-    private static func enumeratedProjectFiles(in root: String) -> [File] {
+    private static func enumeratedProjectFiles(
+        in root: String, excluding rules: FilesExcludeGlob, exceptionsOnly: Bool = false
+    ) -> [File] {
         guard let enumerator = FileManager.default.enumerator(atPath: root) else { return [] }
         var files: [File] = []
         while let relative = enumerator.nextObject() as? String {
             if Task.isCancelled { break }
-            let name = (relative as NSString).lastPathComponent
-            if name == ".git" {
-                enumerator.skipDescendants()
-                continue
-            }
             let absolute = (root as NSString).appendingPathComponent(relative)
             guard let values = try? URL(fileURLWithPath: absolute)
-                .resourceValues(forKeys: [.isRegularFileKey]),
-                  values.isRegularFile == true else { continue }
-            files.append(File(name: name, relativePath: relative, absolutePath: absolute))
+                .resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey]) else { continue }
+            let directory = values.isDirectory == true
+            guard shouldVisit(relative, directory: directory, rules: rules,
+                              exceptionsOnly: exceptionsOnly, ignoreCase: true) else {
+                if directory { enumerator.skipDescendants() }
+                continue
+            }
+            guard values.isRegularFile == true else { continue }
+            files.append(File(name: (relative as NSString).lastPathComponent,
+                              relativePath: relative, absolutePath: absolute))
         }
-        return files.sorted {
-            $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending
-        }
+        return files
+    }
+
+    private static func shouldVisit(
+        _ path: String, directory: Bool, rules: FilesExcludeGlob, exceptionsOnly: Bool, ignoreCase: Bool
+    ) -> Bool {
+        if exceptionsOnly { return rules.allowsException(path, directory: directory, ignoreCase: ignoreCase) }
+        return rules.isVisible(path, directory: directory, ignoreCase: ignoreCase)
+    }
+
+    private static func merging(_ files: [File], with restored: [File]) -> [File] {
+        let known = Set(files.map(\.relativePath))
+        return files + restored.filter { !known.contains($0.relativePath) }
+    }
+
+    private static func sorted(_ files: [File]) -> [File] {
+        files.sorted { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
     }
 }
