@@ -3,6 +3,59 @@ import XCTest
 
 @MainActor
 final class WorkspaceFileIndexRefreshUITests: XCTestCase {
+    func testCommandPaletteMovesThroughLargeFileResultsAndOpensTheHighlightedFile() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let directory = fixture.root.appendingPathComponent("bulk", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        func url(_ index: Int) -> URL {
+            directory.appendingPathComponent(String(format: "qzxwv%05d.swift", index))
+        }
+        let body = "let marker = \"selected actual file\"\n"
+        let bytes = Data(body.utf8)
+        for index in 0..<10_000 { try bytes.write(to: url(index)) }
+
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        app.typeKey("p", modifierFlags: .command)
+        let search = app.textFields["bailey.commandPalette.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        let start = ProcessInfo.processInfo.systemUptime
+        search.typeText("qzxwv")
+        func result(_ index: Int) -> XCUIElement {
+            app.buttons.matching(identifier: "bailey.commandPalette.result")
+                .matching(NSPredicate(format: "value == %@", "file-" + url(index).path)).firstMatch
+        }
+        XCTAssertTrue(result(0).waitForExistence(timeout: 20))
+        let initial = ProcessInfo.processInfo.systemUptime
+        var intervals: [TimeInterval] = []
+        for _ in 0..<30 {
+            let pressed = ProcessInfo.processInfo.systemUptime
+            app.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: [])
+            intervals.append((ProcessInfo.processInfo.systemUptime - pressed) * 1_000)
+        }
+        let end = ProcessInfo.processInfo.systemUptime
+        let sorted = intervals.sorted()
+        print("PALETTE_NAV start=\(initial) end=\(end) query_driver_ms=\((initial - start) * 1_000)"
+              + " key_driver_p50_p95_max=\((sorted[14] + sorted[15]) / 2)/\(sorted[28])/\(sorted[29])")
+        XCTAssertTrue(result(30).waitForExistence(timeout: 10),
+                      "Arrow navigation must reveal the actual highlighted result")
+        app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
+        let opened = url(30)
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(opened, in: app.windows.firstMatch)
+            .waitForExistence(timeout: 15), "Return must open the same file as the highlighted row")
+        XCTAssertEqual(try Data(contentsOf: opened), bytes)
+
+        app.typeKey("p", modifierFlags: .command)
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.typeText("qzxwv")
+        XCTAssertTrue(result(0).waitForExistence(timeout: 15))
+        search.typeKey("a", modifierFlags: .command)
+        search.typeText("qzxwvnoresult")
+        app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
+        XCTAssertTrue(search.exists, "A new query without matches must not submit a previous result")
+        XCTAssertFalse(WorkspaceUITestSupport.fileTab(url(0), in: app.windows.firstMatch).exists)
+    }
+
     func testCommandPaletteTracksExternalFilesAndGitScopeWithoutOpeningFilesPanel() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let original = try fixture.file("p4watch-original.swift", text: "original byte marker\n")

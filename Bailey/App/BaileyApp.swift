@@ -45,6 +45,7 @@ struct BaileyApp: App {
 struct WindowRootView: View {
     let application: WorkspaceApplication
     @State private var manager: WorkspaceWindowModel
+    @State private var didFinishRestoration = false
 
     init(application: WorkspaceApplication) {
         self.application = application
@@ -54,6 +55,18 @@ struct WindowRootView: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
+        Group {
+            if didFinishRestoration { workspaceContent }
+            else { Color.clear }
+        }
+        .task {
+            await application.finishLoadingRestoration()
+            guard !Task.isCancelled else { return }
+            didFinishRestoration = true
+        }
+    }
+
+    private var workspaceContent: some View {
         ContentView(manager: manager)
             .navigationTitle(manager.windowTitle)
             .focusedSceneValue(\.baileyManager, manager)

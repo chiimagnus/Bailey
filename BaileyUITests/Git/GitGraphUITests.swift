@@ -1894,11 +1894,9 @@ final class GitGraphUITests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [expected], timeout: 15), .completed,
                            "The actual Diff must use the selected worktree stage and baseline")
         }
+        let fileContextMenu = app.menus.matching(identifier: "bailey.tree.file").firstMatch
         rows.element(boundBy: 0).rightClick()
-        XCTAssertFalse(app.menuItems.matching(NSPredicate(
-            format: "title IN %@", ["Copy Path", "复制路径"])).firstMatch.exists)
-        XCTAssertFalse(app.menuItems.matching(NSPredicate(
-            format: "title IN %@", ["Open Staged Diff", "打开暂存区差异"])).firstMatch.exists)
+        XCTAssertFalse(fileContextMenu.exists, "The staged worktree row has no context menu")
         rows.element(boundBy: 0).click()
         XCTAssertTrue(rows.element(boundBy: 0).isSelected,
                       "The staged Worktree file must use Git Graph Selection styling")
@@ -1908,12 +1906,7 @@ final class GitGraphUITests: XCTestCase {
         requireDiff("committed\n", "index version\n")
 
         rows.element(boundBy: 1).rightClick()
-        XCTAssertFalse(app.menuItems.matching(NSPredicate(
-            format: "title IN %@", ["Copy Path", "复制路径",
-                                     "Copy Relative Path", "复制相对路径"])).firstMatch.exists)
-        XCTAssertFalse(app.menuItems.matching(NSPredicate(
-            format: "title IN %@", ["Open Working Changes", "打开工作区更改",
-                                     "Open Staged Diff", "打开暂存区差异"])).firstMatch.exists)
+        XCTAssertFalse(fileContextMenu.exists, "The unstaged worktree row has no context menu")
         rows.element(boundBy: 1).click()
         XCTAssertTrue(rows.element(boundBy: 1).isSelected)
         XCTAssertFalse(rows.element(boundBy: 0).isSelected,

@@ -10,22 +10,25 @@ struct WindowChromeAccessor: NSViewRepresentable {
     static let buttonSpacing: CGFloat = 20
 
     private let onAttach: (NSWindow) -> Void
+    private let needsPreparation: () -> Bool
     private let hasUnsavedEdits: () -> Bool
     private let saveBeforeClose: () async -> Bool
 
     init(
         onAttach: @escaping (NSWindow) -> Void,
+        needsPreparation: @escaping () -> Bool,
         hasUnsavedEdits: @escaping () -> Bool,
         saveBeforeClose: @escaping () async -> Bool
     ) {
         self.onAttach = onAttach
+        self.needsPreparation = needsPreparation
         self.hasUnsavedEdits = hasUnsavedEdits
         self.saveBeforeClose = saveBeforeClose
     }
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
-            onAttach: onAttach, hasUnsavedEdits: hasUnsavedEdits,
+            onAttach: onAttach, needsPreparation: needsPreparation, hasUnsavedEdits: hasUnsavedEdits,
             saveBeforeClose: saveBeforeClose
         )
     }
@@ -54,15 +57,18 @@ struct WindowChromeAccessor: NSViewRepresentable {
         private var savingBeforeClose = false
         private var approvedClose = false
         private let onAttach: (NSWindow) -> Void
+        private let needsPreparation: () -> Bool
         private let hasUnsavedEdits: () -> Bool
         private let saveBeforeClose: () async -> Bool
 
         init(
             onAttach: @escaping (NSWindow) -> Void,
+            needsPreparation: @escaping () -> Bool,
             hasUnsavedEdits: @escaping () -> Bool,
             saveBeforeClose: @escaping () async -> Bool
         ) {
             self.onAttach = onAttach
+            self.needsPreparation = needsPreparation
             self.hasUnsavedEdits = hasUnsavedEdits
             self.saveBeforeClose = saveBeforeClose
             super.init()
@@ -80,7 +86,7 @@ struct WindowChromeAccessor: NSViewRepresentable {
         }
 
         func windowShouldClose(_ sender: NSWindow) -> Bool {
-            if approvedClose || !hasUnsavedEdits() {
+            if approvedClose || !needsPreparation() {
                 return originalDelegate?.windowShouldClose?(sender) ?? true
             }
             guard !savingBeforeClose else { return false }

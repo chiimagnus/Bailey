@@ -548,21 +548,24 @@ struct SettingsView: View {
     }
 
     private func relaunch() {
-        application.saveForRelaunch()
+        Task { @MainActor in
+            guard await application.saveBeforeTermination() else { return }
 
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.createsNewApplicationInstance = true
-        configuration.activates = true
-        NSWorkspace.shared.openApplication(
-            at: Bundle.main.bundleURL,
-            configuration: configuration
-        ) { _, error in
-            DispatchQueue.main.async {
-                if let error {
-                    relaunchError = error.localizedDescription
-                    isShowingRelaunchError = true
-                } else {
-                    NSApp.terminate(nil)
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.createsNewApplicationInstance = true
+            configuration.activates = true
+            NSWorkspace.shared.openApplication(
+                at: Bundle.main.bundleURL,
+                configuration: configuration
+            ) { _, error in
+                DispatchQueue.main.async {
+                    if let error {
+                        application.cancelPreparedTermination()
+                        relaunchError = error.localizedDescription
+                        isShowingRelaunchError = true
+                    } else {
+                        NSApp.terminate(nil)
+                    }
                 }
             }
         }

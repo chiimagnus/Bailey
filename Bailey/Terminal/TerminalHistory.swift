@@ -5,28 +5,49 @@ import Foundation
 /// Captures and normalizes styled terminal history without reaching into a
 /// terminal backend's buffer representation. A backend writes its screen to a
 /// temporary VT file; the rest of this utility operates only on that stream.
-enum TerminalHistorySerializer {
-    enum CaptureResult {
+nonisolated enum TerminalHistorySerializer {
+    enum CaptureResult: Sendable {
         case captured(String?)
         case failed
     }
 
     private static let reset = "\u{1b}[0m"
 
-    /// Captures the screen and scrollback a backend exports, keeping at most
-    /// the last `maxLines` rows.
-    @MainActor
-    static func capture(
-        from surface: BaileyTerminalView, maxLines: Int
-    ) -> CaptureResult {
-        guard maxLines > 0,
-              let captureFile = validatedCaptureFile(for: surface.exportScreenFile())
-        else { return .failed }
-        defer { removeCaptureFile(captureFile) }
+    struct PreparedCapture: Sendable {
+        fileprivate let file: CaptureFile
+        fileprivate let handle: FileHandle
+    }
 
-        guard let capturedVT = try? String(contentsOf: captureFile.fileURL, encoding: .utf8) else {
-            return .failed
+    /// Ghostty synchronously exports an owned VT file from the native surface.
+    @MainActor
+    static func prepareCapture(from surface: BaileyTerminalView) -> PreparedCapture? {
+        guard let file = validatedCaptureFile(for: surface.exportScreenFile()) else { return nil }
+        let descriptor = Darwin.open(file.fileURL.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            removeCaptureFile(file)
+            return nil
         }
+        var attributes = stat()
+        guard fstat(descriptor, &attributes) == 0,
+              attributes.st_mode & S_IFMT == S_IFREG else {
+            _ = Darwin.close(descriptor)
+            removeCaptureFile(file)
+            return nil
+        }
+        return PreparedCapture(file: file, handle: FileHandle(fileDescriptor: descriptor, closeOnDealloc: true))
+    }
+
+    /// File reading and VT normalization have no UI dependency. Read the exact
+    /// exported descriptor, not a path that can have been replaced meanwhile.
+    @concurrent static func readCapture(_ capture: PreparedCapture, maxLines: Int) async -> CaptureResult {
+        defer {
+            try? capture.handle.close()
+            removeCaptureFile(capture.file)
+        }
+        guard maxLines > 0, !Task.isCancelled,
+              let data = try? capture.handle.readToEnd(),
+              let capturedVT = String(data: data, encoding: .utf8)
+        else { return .failed }
         return .captured(normalizedHistory(from: capturedVT, maxLines: maxLines))
     }
 
@@ -354,7 +375,7 @@ enum TerminalHistorySerializer {
             || string.hasSuffix("\u{9b}0m") || string.hasSuffix("\u{9b}m")
     }
 
-    private struct CaptureFile {
+    fileprivate struct CaptureFile: Sendable {
         let fileURL: URL
         let parentURL: URL
     }
@@ -396,8 +417,7 @@ enum TerminalHistorySerializer {
     }
 
     private static func removeCaptureFile(_ capture: CaptureFile) {
-        let manager = FileManager.default
-        guard (try? manager.removeItem(at: capture.fileURL)) != nil else { return }
+        guard unlink(capture.fileURL.path) == 0 else { return }
 
         // `rmdir` is deliberately non-recursive: if anything else appeared in
         // the supposedly unique directory, leave it untouched.
@@ -413,39 +433,60 @@ enum TerminalHistorySerializer {
 /// string that the session layout snapshot (in `UserDefaults`) references. Kept
 /// out of the snapshot itself so `UserDefaults` never holds large blobs.
 ///
-/// Each save rewrites the whole file from the live set of sessions, so keys
-/// belonging to sessions that no longer exist are pruned automatically.
-enum TerminalHistoryStore {
-    private static let fileURL: URL = {
+/// The workspace snapshot writer owns the order of layout and sidecar writes.
+nonisolated enum TerminalHistoryStore {
+    struct Revision: Equatable {
+        let inode: UInt64
+        let modified: Date
+        let bytes: UInt64
+    }
+
+    static let fileURL: URL = {
         if BaileyInstanceMode.isIsolated {
-            return FileManager.default.temporaryDirectory.appendingPathComponent(
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            let fixtureHome = home.lastPathComponent.hasPrefix("Bailey-UITest-")
+                || home.lastPathComponent.hasPrefix("bailey-persistence-bench-")
+            let directory = fixtureHome ? home : FileManager.default.temporaryDirectory
+            return directory.appendingPathComponent(
                 "bailey-terminal-history-test-\(BaileyInstanceMode.testRunID).json"
             )
         }
         return AppIdentity.historyDirectory.appendingPathComponent("terminal-history.json")
     }()
 
-    static func save(_ histories: [String: String]) {
-        // Nothing to persist: remove the file so a later restore finds nothing
-        // rather than replaying stale output.
-        guard !histories.isEmpty else {
-            try? FileManager.default.removeItem(at: fileURL)
-            return
-        }
-        guard let data = try? JSONEncoder().encode(histories) else { return }
+    static func revision() -> Revision? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+              let inode = attributes[.systemFileNumber] as? NSNumber,
+              let modified = attributes[.modificationDate] as? Date,
+              let bytes = attributes[.size] as? NSNumber else { return nil }
+        return .init(inode: inode.uint64Value, modified: modified, bytes: bytes.uint64Value)
+    }
+
+    @discardableResult
+    static func save(_ histories: [String: String]) -> Bool {
         do {
-            try FileManager.default.createDirectory(
-                at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try data.write(to: fileURL, options: .atomic)
+            if histories.isEmpty {
+                if unlink(fileURL.path) != 0, errno != ENOENT {
+                    throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+                }
+            } else {
+                let data = try JSONEncoder().encode(histories)
+                try FileManager.default.createDirectory(
+                    at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true
+                )
+                try data.write(to: fileURL, options: .atomic)
+            }
+            return true
         } catch {
-            NSLog("bailey: failed to write \(fileURL.path): \(error)")
+            NSLog("bailey: failed to write terminal history: \(error.localizedDescription)")
+            return false
         }
     }
 
-    static func load() -> [String: String] {
-        guard let data = try? Data(contentsOf: fileURL),
-              let histories = try? JSONDecoder().decode([String: String].self, from: data)
-        else { return [:] }
-        return histories
+    static func read() -> [String: String]? {
+        guard let data = try? Data(contentsOf: fileURL) else { return nil }
+        return try? JSONDecoder().decode([String: String].self, from: data)
     }
+
+    static func load() -> [String: String] { read() ?? [:] }
 }

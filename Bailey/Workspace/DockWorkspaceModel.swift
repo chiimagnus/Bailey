@@ -22,11 +22,11 @@ nonisolated enum DockItem: Codable, Hashable, Sendable {
     }
 }
 
-enum DockAxis: String, Codable {
+nonisolated enum DockAxis: String, Codable, Sendable {
     case horizontal, vertical
 }
 
-enum DockEdge: Equatable {
+nonisolated enum DockEdge: Equatable, Sendable {
     case left, right, top, bottom
 }
 
@@ -45,7 +45,7 @@ enum DockDropHitTest {
     }
 }
 
-struct DockGroup: Codable, Equatable {
+nonisolated struct DockGroup: Codable, Equatable, Sendable {
     let id: UUID
     var items: [DockItem]
     var selected: DockItem?
@@ -57,7 +57,7 @@ struct DockGroup: Codable, Equatable {
     }
 }
 
-struct DockSplit: Codable, Equatable {
+nonisolated struct DockSplit: Codable, Equatable, Sendable {
     let id: UUID
     var axis: DockAxis
     var fraction: Double
@@ -73,7 +73,7 @@ struct DockSplit: Codable, Equatable {
     }
 }
 
-indirect enum DockNode: Codable, Equatable {
+nonisolated indirect enum DockNode: Codable, Equatable, Sendable {
     case group(DockGroup)
     case split(DockSplit)
 
@@ -181,7 +181,7 @@ indirect enum DockNode: Codable, Equatable {
 
 /// Saved tab references are indices into the *persistable* project tab list:
 /// restored PaneTab UUIDs are intentionally different from the original IDs.
-enum DockSavedItem: Codable, Hashable {
+nonisolated enum DockSavedItem: Codable, Hashable, Sendable {
     case projects, files, git, tab(Int)
 
     init?(_ item: DockItem, tabIDs: [UUID]) {
@@ -208,7 +208,7 @@ enum DockSavedItem: Codable, Hashable {
     }
 }
 
-struct DockSavedGroup: Codable {
+nonisolated struct DockSavedGroup: Codable, Equatable, Sendable {
     var id: UUID
     var items: [DockSavedItem]
     var selected: DockSavedItem?

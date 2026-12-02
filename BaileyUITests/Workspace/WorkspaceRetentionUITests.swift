@@ -785,7 +785,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(String(decoding: stored, as: UTF8.self).contains("P4T5_DIRTY_QUIT"))
         XCTAssertNotEqual(stored, original)
 
-        // Same UUID and HOME: verify applicationWillTerminate's saved session.
+        // Same UUID and HOME: verify the snapshot committed before normal exit.
         app.launch()
         app.activate()
         let restored = app.windows.firstMatch
@@ -797,6 +797,114 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue((restored.textViews.firstMatch.value as? String)?
             .contains("P4T5_DIRTY_QUIT") == true)
         XCTAssertEqual(try Data(contentsOf: file), stored)
+    }
+
+    func testNativeLastWindowAndQuitPersistAndReplayOnlyTheTerminalOwnHistory() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "terminal.restore-history = true\n")
+        let entry = try fixture.file("workspace/fixture.txt", text: "untouched\n")
+        let firstMarker = fixture.root.appendingPathComponent("first-shell.pid")
+        let secondMarker = fixture.root.appendingPathComponent("second-shell.pid")
+        let alternateMarker = fixture.root.appendingPathComponent("alternate-ready")
+        let first = try fixture.file("terminal-first.sh", text: """
+            printf 'HISTORY_OLD_ROW\\n'
+            n=1
+            while [ "$n" -le 530 ]; do
+                printf 'ordinary line %s\\n' "$n"
+                n=$((n + 1))
+            done
+            printf '\\033[31mHISTORY_PRIMARY_ANCHOR\\033[0m\\n'
+            printf '%s' "$$" > '\(firstMarker.path)'
+            """)
+        let second = try fixture.file("terminal-second.sh", text: """
+            printf 'HISTORY_AFTER_RELAUNCH\\n'
+            printf '%s' "$$" > '\(secondMarker.path)'
+            """)
+        let alternate = try fixture.file("terminal-alternate.sh", text: """
+            printf '\\033[?1049hHISTORY_ALTERNATE_ONLY\\n'
+            : > '\(alternateMarker.path)'
+            exec /bin/sleep 120
+            """)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: fixture.root,
+            project: entry.deletingLastPathComponent(), clipboardIsReadOnly: true
+        )
+        let testID = try XCTUnwrap(app.launchEnvironment["BAILEY_UI_TEST_RUN_ID"])
+        XCTAssertNotNil(UUID(uuidString: testID))
+        let history = fixture.root.appendingPathComponent("bailey-terminal-history-test-\(testID).json")
+        defer { try? FileManager.default.removeItem(at: history) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: history.path))
+
+        func readHistory() throws -> [String: String] {
+            try JSONDecoder().decode([String: String].self, from: Data(contentsOf: history))
+        }
+        func awaitCondition(_ check: @escaping () -> Bool, message: String) {
+            let state = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in check() }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [state], timeout: 20), .completed, message)
+        }
+        func send(_ script: URL, marker: URL, source: Bool = true, in window: XCUIElement) {
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.58)).click()
+            app.typeText("\(source ? "." : "/bin/sh") '\(script.path)'")
+            app.typeKey(.return, modifierFlags: [])
+            awaitCondition({ FileManager.default.fileExists(atPath: marker.path) },
+                           message: "The actual terminal PTY must execute the fixture")
+        }
+        func quit() throws {
+            app.activate()
+            XCTAssertEqual(app.state, .runningForeground)
+            app.typeKey("q", modifierFlags: .command)
+            let stopped = XCTNSPredicateExpectation(
+                predicate: NSPredicate { _, _ in app.state == .notRunning }, object: nil
+            )
+            _ = try XCTUnwrap(XCTWaiter.wait(for: [stopped], timeout: 20) == .completed ? true : nil,
+                             "Normal Cmd-Q must finish the saved snapshot before relaunch")
+        }
+        func reopen() -> XCUIElement {
+            app.launch()
+            app.activate()
+            let window = app.windows.firstMatch
+            XCTAssertTrue(window.waitForExistence(timeout: 20))
+            XCTAssertEqual(app.windows.count, 1)
+            return window
+        }
+
+        let window = app.windows.firstMatch
+        app.typeKey("t", modifierFlags: .command)
+        send(first, marker: firstMarker, in: window)
+        let close = window.buttons["_XCUI:CloseWindow"]
+        XCTAssertTrue(close.waitForExistence(timeout: 10))
+        close.click()
+        XCTAssertTrue(window.waitForNonExistence(timeout: 15))
+        awaitCondition({ (try? readHistory().values.first)?.contains("HISTORY_PRIMARY_ANCHOR") == true },
+                       message: "Closing the actual last window must persist its Ghostty output")
+        let initial = try readHistory()
+        XCTAssertEqual(initial.count, 1)
+        let key = try XCTUnwrap(initial.keys.first)
+        let captured = try XCTUnwrap(initial[key])
+        XCTAssertFalse(captured.contains("HISTORY_OLD_ROW"), "Only the terminal tail is retained")
+        XCTAssertTrue(captured.contains("HISTORY_PRIMARY_ANCHOR"))
+        XCTAssertTrue(captured.contains("\u{1b}"), "Styled VT output is persisted for replay")
+
+        try quit()
+        let restored = reopen()
+        send(second, marker: secondMarker, in: restored)
+        XCTAssertNotEqual(try String(contentsOf: firstMarker, encoding: .utf8),
+                          try String(contentsOf: secondMarker, encoding: .utf8),
+                          "History replay must not resurrect the original process")
+        try quit()
+        let afterReplay = try readHistory()
+        XCTAssertEqual(Array(afterReplay.keys), [key])
+        let replayed = try XCTUnwrap(afterReplay[key])
+        XCTAssertTrue(replayed.contains("HISTORY_PRIMARY_ANCHOR"))
+        XCTAssertTrue(replayed.contains("HISTORY_AFTER_RELAUNCH"),
+                      "One actual new capture must contain both replayed and fresh output")
+
+        let withAlternate = reopen()
+        send(alternate, marker: alternateMarker, source: false, in: withAlternate)
+        try quit()
+        XCTAssertEqual(try readHistory(), afterReplay,
+                       "Closing a foreground alternate screen must not replace primary history")
+        XCTAssertEqual(try Data(contentsOf: entry), Data("untouched\n".utf8))
     }
 
     func testBrowserAddressFocusSurvivesPaletteAndRepeatedCommandL() throws {

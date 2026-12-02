@@ -14,6 +14,7 @@ import Observation
 @Observable
 final class TerminalSession: NSObject, nonisolated Identifiable {
     nonisolated let id: UUID
+    let historyPersistenceKey: String
 
     var title: String
     private(set) var workingDirectory: String? {
@@ -48,7 +49,7 @@ final class TerminalSession: NSObject, nonisolated Identifiable {
     @ObservationIgnored private var isTerminating = false
     init(
         initialDirectory: String? = nil,
-        restoredHistory: String? = nil,
+        restoredHistory: (key: String, content: String)? = nil,
         launchCommand: String? = nil,
         initialInput: String? = nil,
         remoteLaunchDirectory: String? = nil
@@ -56,7 +57,7 @@ final class TerminalSession: NSObject, nonisolated Identifiable {
         let sessionID = UUID()
         let shellPath = LocalWorkspaceBackend.loginShell
         let directory = Self.validWorkingDirectory(initialDirectory)
-        let artifacts = Self.makeLaunchArtifacts(restoredHistory: restoredHistory)
+        let artifacts = Self.makeLaunchArtifacts(restoredHistory: restoredHistory?.content)
         let environment = Self.surfaceEnvironment(sessionID: sessionID, shellPath: shellPath)
         let script = Self.makeLaunchScript(
             shellPath: shellPath,
@@ -72,6 +73,7 @@ final class TerminalSession: NSObject, nonisolated Identifiable {
         )
 
         id = sessionID
+        historyPersistenceKey = restoredHistory?.key ?? sessionID.uuidString
         self.remoteLaunchDirectory = remoteLaunchDirectory
         launchWorkingDirectory = directory
         launchDirectoryURL = artifacts.directoryURL
@@ -81,7 +83,7 @@ final class TerminalSession: NSObject, nonisolated Identifiable {
         let surface = BaileyTerminalView(launch: launch)
         self.surface = surface
         find = TerminalFind(surface: surface)
-        lastHistorySnapshot = restoredHistory
+        lastHistorySnapshot = restoredHistory?.content
         super.init()
 
         surface.ownerSession = self
@@ -240,6 +242,7 @@ final class TerminalSession: NSObject, nonisolated Identifiable {
 
             if connection.state == .connecting {
                 guard await connection.check() else { continue }
+                guard !Task.isCancelled, remoteConnection === connection else { return }
                 connection.markConnected()
                 // Probe at once rather than waiting a tick: the pane only
                 // switches to the remote once a directory is known.
@@ -257,7 +260,9 @@ final class TerminalSession: NSObject, nonisolated Identifiable {
             // `-O check`: the multiplexing master runs on this Mac and keeps
             // answering while the network is down, so only a command that
             // reaches the other machine can tell a live link from a dead one.
-            if await probeRemoteWorkingDirectory(connection) {
+            let reachedRemote = await probeRemoteWorkingDirectory(connection)
+            guard !Task.isCancelled, remoteConnection === connection else { return }
+            if reachedRemote {
                 consecutiveFailures = 0
                 if connection.state == .disconnected {
                     connection.markConnected()
@@ -265,6 +270,11 @@ final class TerminalSession: NSObject, nonisolated Identifiable {
                 continue
             }
 
+            // The socket can disappear while the bounded command is in flight.
+            guard connection.controlSocketExists else {
+                connection.markDisconnected(reason: "control socket removed")
+                continue
+            }
             consecutiveFailures += 1
             // Two in a row before saying so: a single timeout can be a busy
             // remote or a slow link, and a pane that flickers is worse than
@@ -286,21 +296,19 @@ final class TerminalSession: NSObject, nonisolated Identifiable {
     private func probeRemoteWorkingDirectory(
         _ connection: RemoteConnection
     ) async -> Bool {
-        let found: (pid: pid_t, directory: String)?
+        let directory: String?
         do {
             // Only a thrown error means the round trip failed. `try?` would
             // flatten "the remote answered, the shell was not found" into the
             // same nil as "the remote never answered", and the pane would
             // report a drop that had not happened.
-            found = try await connection.livenessBackend.remoteWorkingDirectory(
-                terminalTag: id.uuidString
-            )
+            directory = try await connection.probeWorkingDirectory(terminalTag: id.uuidString)
         } catch {
             return false
         }
-        guard let found, !found.directory.isEmpty else { return true }
-        if connection.workingDirectory != found.directory {
-            connection.workingDirectory = found.directory
+        guard !Task.isCancelled, remoteConnection === connection else { return false }
+        if let directory, connection.workingDirectory != directory {
+            connection.workingDirectory = directory
             if isRemoteLaunch { onSnapshotChange?() }
         }
         return true
@@ -346,31 +354,28 @@ final class TerminalSession: NSObject, nonisolated Identifiable {
         surface.clearScreen()
     }
 
-    /// Styled VT snapshot used by the existing sidecar history store. A
-    /// scrollback/PID heuristic keeps a full-screen alternate buffer from
-    /// replacing the last saved shell scrollback in normal shell/TUI use.
-    func serializedHistory(captureLive: Bool) -> String? {
-        guard AppSettings.shared.restoreTerminalHistory else { return nil }
-        guard captureLive else { return lastHistorySnapshot }
+    var persistedHistory: String? {
+        AppSettings.shared.restoreTerminalHistory ? lastHistorySnapshot : nil
+    }
 
-        let rootShellIsForeground = shellPid != nil
-            && surface.foregroundPid == shellPid
-        if !rootShellIsForeground,
-           !TerminalHistorySerializer.hasPrimaryScrollback(surface) {
-            // A primary screen with no rows above the viewport and an
-            // alternate screen both have no scrollback export. The root shell
-            // is foreground only in the former case; a TUI owns its own
-            // foreground process group in the latter.
-            return lastHistorySnapshot
-        }
-        switch TerminalHistorySerializer.capture(
-            from: surface, maxLines: Self.persistedHistoryLineLimit
-        ) {
-        case .captured(let snapshot):
-            lastHistorySnapshot = snapshot
-            return snapshot
-        case .failed:
-            return lastHistorySnapshot
+    /// Capture only for an explicit close or exit, and keep at most one
+    /// export open while its UTF-8 and ANSI stream is processed.
+    static func capturePersistedHistory(of sessions: [TerminalSession]) async {
+        guard AppSettings.shared.restoreTerminalHistory else { return }
+        for session in sessions {
+            guard !Task.isCancelled else { return }
+            let shellPID = session.shellPid
+            let rootShellIsForeground = shellPID != nil && session.surface.foregroundPid == shellPID
+            // A foreground TUI with no exported primary scrollback must not
+            // replace the last captured shell history with its alternate screen.
+            guard rootShellIsForeground || TerminalHistorySerializer.hasPrimaryScrollback(session.surface),
+                  let capture = TerminalHistorySerializer.prepareCapture(from: session.surface)
+            else { continue }
+            if case .captured(let history) = await TerminalHistorySerializer.readCapture(
+                capture, maxLines: Self.persistedHistoryLineLimit
+            ) {
+                session.lastHistorySnapshot = history
+            }
         }
     }
 

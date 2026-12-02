@@ -1592,7 +1592,9 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
     func testClosingOneWorkspaceWindowKeepsOtherManagerEditorAndSnapshot() async throws {
         let previousSnapshots = SessionStore.load()
         let previousHistories = TerminalHistoryStore.load()
-        defer {
+        let application = WorkspaceApplication(persistence: .new)
+        addTeardownBlock { @MainActor in
+            await application.finishPendingSnapshotWrite()
             SessionStore.save(previousSnapshots)
             TerminalHistoryStore.save(previousHistories)
         }
@@ -1607,8 +1609,8 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
         try "window A".write(to: aURL, atomically: true, encoding: .utf8)
         try "window B".write(to: bURL, atomically: true, encoding: .utf8)
 
-        let first = self.workspaceApplication.makeWindow()
-        let second = self.workspaceApplication.makeWindow()
+        let first = application.makeWindow()
+        let second = application.makeWindow()
         defer {
             first.windowClosed()
             second.windowClosed()
@@ -1655,6 +1657,8 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
         XCTAssertTrue(second.attachedWindow === secondWindow)
         XCTAssertTrue(editor(in: secondHost) === bEditor)
         XCTAssertEqual(bEditor.string, "window B")
+        let published = await application.finishPendingSnapshotWrite()
+        XCTAssertTrue(published, "The remaining window must really commit its snapshot")
         let savedProjects = SessionStore.load().flatMap(\.projects)
         XCTAssertTrue(savedProjects.contains { $0.customDirectory == bFolder.path })
         XCTAssertFalse(savedProjects.contains { $0.customDirectory == aFolder.path })
@@ -1763,7 +1767,7 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
         XCTAssertTrue(second.projects.contains { $0.name == extra.lastPathComponent })
     }
 
-    func testSpeculativeSceneConstructionDoesNotRegisterOrConsumeRestoredWindows() throws {
+    func testSpeculativeSceneConstructionDoesNotRegisterOrConsumeRestoredWindows() async throws {
         XCTAssertTrue(BaileyInstanceMode.isIsolated)
         let saved = SessionStore.load()
         let histories = TerminalHistoryStore.load()
@@ -1785,7 +1789,8 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
                                    layout: .group(DockGroup(items: [.files])))
         }
         SessionStore.save([snapshot(named: "one"), snapshot(named: "two")])
-        let application = WorkspaceApplication(loadSavedState: true)
+        let application = WorkspaceApplication(persistence: .restore)
+        await application.finishLoadingRestoration()
         let discarded = WorkspaceWindowModel(application: application)
         let redundant = WorkspaceWindowModel(application: application)
         XCTAssertEqual(application.windowCount, 0)
@@ -1794,10 +1799,6 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
 
         let first = application.makeWindow()
         let second = application.makeWindow()
-        defer {
-            first.windowClosed()
-            second.windowClosed()
-        }
         XCTAssertEqual(application.windowCount, 2)
         XCTAssertEqual(first.selectedProject?.name, "one")
         XCTAssertEqual(second.selectedProject?.name, "two")
@@ -1809,6 +1810,9 @@ final class WindowOwnershipIntegrationTests: XCTestCase {
         XCTAssertEqual(second.selectedProject?.name, "two")
         XCTAssertTrue(SessionStore.load().count == 2)
         withExtendedLifetime([discarded, redundant]) {}
+        first.windowClosed()
+        second.windowClosed()
+        await application.finishPendingSnapshotWrite()
     }
 
     func testLocalWorktreeUseProtectsMacFileInsideAnSSHProject() throws {

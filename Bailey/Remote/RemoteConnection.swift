@@ -42,13 +42,9 @@ final class RemoteConnection: Identifiable, RemoteCommandRunner {
     /// The interactive ssh itself. The helper `exec`s ssh over its own
     /// process, so the pid it reports stays valid for the session's life.
     nonisolated let sshPID: pid_t
+    private nonisolated let sshPath: String
 
     private(set) var state: State = .connecting
-    /// The monitor's short-deadline SSH probe, independent of the project's
-    /// file and Git backends.
-    var livenessBackend: SSHWorkspaceBackend {
-        SSHWorkspaceBackend(runner: self, timeout: 3)
-    }
     /// Remote working directory, filled in by the cwd probe.
     var workingDirectory: String?
     /// Unix socket paths are capped at 104 bytes by `sockaddr_un`, which rules
@@ -60,12 +56,14 @@ final class RemoteConnection: Identifiable, RemoteCommandRunner {
         user.isEmpty ? host : "\(user)@\(host)"
     }
 
-    init(user: String, host: String, port: Int, controlSocket: URL, sshPID: pid_t) {
+    init(user: String, host: String, port: Int, controlSocket: URL, sshPID: pid_t,
+         sshPath: String = "/usr/bin/ssh") {
         self.user = user
         self.host = host
         self.port = port
         self.controlSocket = controlSocket
         self.sshPID = sshPID
+        self.sshPath = sshPath
         NSLog(
             "bailey: remote connection %@ state connecting (socket %@, ssh pid %d)",
             destination, controlSocket.path, sshPID
@@ -136,12 +134,34 @@ final class RemoteConnection: Identifiable, RemoteCommandRunner {
 
     /// `ssh -S <socket> -O check <destination>`: does the master still answer?
     nonisolated func check(timeout: TimeInterval = 5) async -> Bool {
-        let result = await Self.runSSH(
+        let result = await runSSH(
             arguments: controlArguments + ["-O", "check", destination],
             stdin: nil,
             timeout: timeout
         )
         return result.status == 0
+    }
+
+    /// The interactive monitor needs a real remote reply, not another
+    /// process running a local check. An OpenSSH channel open already checks
+    /// its master; the dedicated socket and disabled proxy keep it on that
+    /// authenticated transport without consulting user forwards or settings.
+    nonisolated func probeWorkingDirectory(terminalTag: String) async throws -> String? {
+        try Task.checkCancellation()
+        guard controlSocketExists else { throw RemoteConnectionError.notConnected }
+        let command = RemoteCommands.shellDiscoveryCommand(terminalTag: terminalTag) + "; :"
+        let result = await runSSH(
+            arguments: ["-F", "/dev/null"] + channelArguments + [command],
+            stdin: nil, timeout: 3
+        )
+        try Task.checkCancellation()
+        if result.status == -2 { throw WorkspaceError.timedOut }
+        guard result.status == 0 else {
+            throw RemoteConnectionError.commandFailed(
+                status: result.status, message: String(decoding: result.stderr, as: UTF8.self)
+            )
+        }
+        return RemoteCommands.parseShellDiscovery(String(decoding: result.stdout, as: UTF8.self))?.directory
     }
 
     /// Runs one command on the remote over the shared channel.
@@ -201,8 +221,8 @@ final class RemoteConnection: Identifiable, RemoteCommandRunner {
         let remaining = timeout - (ProcessInfo.processInfo.systemUptime - started)
         try Task.checkCancellation()
         guard remaining > 0 else { throw WorkspaceError.timedOut }
-        let result = await Self.runSSH(
-            arguments: controlArguments + ["-o", "BatchMode=yes", destination, "--"] + argv,
+        let result = await runSSH(
+            arguments: channelArguments + argv,
             stdin: stdin, timeout: remaining,
             stdoutLimit: limits?.stdout, stderrLimit: limits?.stderr
         )
@@ -211,6 +231,10 @@ final class RemoteConnection: Identifiable, RemoteCommandRunner {
         return result
     }
 
+
+    nonisolated private var channelArguments: [String] {
+        controlArguments + ["-o", "BatchMode=yes", destination, "--"]
+    }
 
     /// Options naming the shared channel. `-S` is ssh's own "use this control
     /// socket" switch and overrides any ControlPath from a config file.
@@ -226,14 +250,15 @@ final class RemoteConnection: Identifiable, RemoteCommandRunner {
 
     /// Runs `/usr/bin/ssh` off the main actor. Bailey always uses the system
     /// client here, never the bundle's helper symlink, which would recurse.
-    nonisolated static func runSSH(
+    private nonisolated func runSSH(
         arguments: [String],
         stdin: Data?, timeout: TimeInterval,
         stdoutLimit: Int? = nil, stderrLimit: Int? = nil
     ) async -> (status: Int32, stdout: Data, stderr: Data) {
+        let sshPath = self.sshPath
         let command = Task.detached(priority: .userInitiated) {
             ProcessRemoteCommandRunner.run(
-                sshPath: "/usr/bin/ssh", arguments: arguments,
+                sshPath: sshPath, arguments: arguments,
                 stdin: stdin, timeout: timeout,
                 stdoutLimit: stdoutLimit, stderrLimit: stderrLimit
             )

@@ -246,8 +246,9 @@ final class WindowCloseIntegrationTests: XCTestCase {
     private func chromeSurface(for manager: WorkspaceWindowModel) -> some View {
         Color.clear.background(WindowChromeAccessor(
             onAttach: { manager.attach(to: $0) },
+            needsPreparation: { manager.needsPreparationBeforeNativeClose },
             hasUnsavedEdits: { manager.hasUnsavedEditorsInWindow },
-            saveBeforeClose: { await manager.saveBeforeWindowClose() }
+            saveBeforeClose: { await manager.prepareForNativeClose() }
         ))
     }
 

@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 @testable import Bailey
 
-actor CountingLiveSSHRunner: RemoteCommandRunner {
+actor CountingLiveSSHRunner {
     let base: SSHHostCommandRunner
     private let matching: @Sendable ([String]) -> Bool
     private(set) var calls = 0
@@ -28,6 +28,10 @@ actor CountingLiveSSHRunner: RemoteCommandRunner {
                                          stdoutLimit: stdoutLimit, stderrLimit: stderrLimit)
     }
 }
+
+// Swift 6.4 can infer invalid isolation for the actor when the other
+// consumer is the first primary file in the same compilation batch.
+extension CountingLiveSSHRunner: RemoteCommandRunner {}
 
 @MainActor
 final class SSHFileTreeLiveTests: XCTestCase {
