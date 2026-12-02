@@ -165,7 +165,9 @@ struct RecentCommitsView: View {
     let remoteURLs: [String: String]
     let knownRemotesByCommit: [String: Set<String>]
     let hostProviders: [String: GitHostedRemoteURL.Provider]
-    let openHosted: (String, String) -> Void
+    let hostedBranch: (Reference, String) -> GitStatusModel.RemoteBranchTarget?
+    let openHosted: (String, GitStatusModel.HostedObject, String) -> Void
+    let findHostedReview: (GitStatusModel.HostedObject, String, String, String?) -> Void
     let historicalFilesByOID: [String: GitStatusModel.HistoryFilesState]
     let stashFilesByOID: [String: GitStatusModel.HistoryFilesState]
     let repoRoot: String
@@ -209,7 +211,9 @@ struct RecentCommitsView: View {
         remoteURLs: [String: String],
         knownRemotesByCommit: [String: Set<String>],
         hostProviders: [String: GitHostedRemoteURL.Provider],
-        openHosted: @escaping (String, String) -> Void,
+        hostedBranch: @escaping (Reference, String) -> GitStatusModel.RemoteBranchTarget?,
+        openHosted: @escaping (String, GitStatusModel.HostedObject, String) -> Void,
+        findHostedReview: @escaping (GitStatusModel.HostedObject, String, String, String?) -> Void,
         historicalFilesByOID: [String: GitStatusModel.HistoryFilesState],
         stashFilesByOID: [String: GitStatusModel.HistoryFilesState],
         repoRoot: String,
@@ -258,7 +262,9 @@ struct RecentCommitsView: View {
         self.remoteURLs = remoteURLs
         self.knownRemotesByCommit = knownRemotesByCommit
         self.hostProviders = hostProviders
+        self.hostedBranch = hostedBranch
         self.openHosted = openHosted
+        self.findHostedReview = findHostedReview
         self.historicalFilesByOID = historicalFilesByOID
         self.stashFilesByOID = stashFilesByOID
         self.repoRoot = repoRoot
@@ -1398,31 +1404,79 @@ struct RecentCommitsView: View {
         }
     }
 
+    private struct HostedRemote: Identifiable {
+        let id: String
+        let rawURL: String
+        let link: GitHostedRemoteURL
+    }
+
+    private func hostedRemote(_ name: String) -> HostedRemote? {
+        guard let raw = remoteURLs[name],
+              let link = GitHostedRemoteURL(remoteURL: raw, hostProviders: hostProviders) else { return nil }
+        return .init(id: name, rawURL: raw, link: link)
+    }
+
     @ViewBuilder
-    private func hostedCommitMenu(_ commit: Commit) -> some View {
+    private func hostedCommitMenu(_ commit: Commit, includeReviews: Bool = true) -> some View {
         let containing = knownRemotesByCommit[commit.hash] ?? []
-        let available = remotes.compactMap { remote -> (String, String)? in
-            guard containing.contains(remote), let url = remoteURLs[remote],
-                  let link = GitHostedRemoteURL(
-                      remoteURL: url, hostProviders: hostProviders
-                  ), link.commitURL(commit.hash) != nil else { return nil }
-            return (remote, link.provider.title)
-        }
-        if available.count == 1, let (remote, provider) = available.first {
-            Button(String(localized: "Open on \(provider)", table: "Git")) {
-                openHosted(remote, commit.hash)
-            }
-            Divider()
-        } else if available.count > 1 {
-            Menu(String(localized: "Open in Browser", table: "Git")) {
-                ForEach(available.indices, id: \.self) { index in
-                    let (remote, provider) = available[index]
-                    Button("\(provider) · \(remote)") {
-                        openHosted(remote, commit.hash)
+        let available = remotes.filter { containing.contains($0) }.compactMap(hostedRemote)
+            .filter { $0.link.commitURL(commit.hash) != nil }
+        if let remote = available.first {
+            let object = GitStatusModel.HostedObject.commit(commit.hash)
+            if available.count == 1 {
+                Button(String(localized: "Open Commit on \(remote.link.provider.title)", table: "Git")) {
+                    openHosted(remote.id, object, remote.rawURL)
+                }
+            } else {
+                Menu(String(localized: "Open Commit in Browser", table: "Git")) {
+                    ForEach(available) { remote in
+                        Button("\(remote.link.provider.title) · \(remote.id)") {
+                            openHosted(remote.id, object, remote.rawURL)
+                        }
                     }
                 }
             }
+            if includeReviews { reviewMenu(object, remotes: available) }
             Divider()
+        }
+    }
+
+    @ViewBuilder
+    private func hostedBranchMenu(_ reference: Reference, commit: Commit) -> some View {
+        if let branch = hostedBranch(reference, commit.hash),
+           let source = hostedRemote(branch.remote), source.link.branchURL(branch.branch) != nil {
+            let object = GitStatusModel.HostedObject.branch(reference, oid: commit.hash)
+            Button(String(localized: "Open Branch on \(source.link.provider.title)", table: "Git")) {
+                openHosted(source.id, object, source.rawURL)
+            }
+            // Choosing a base is explicit when both the fork and upstream are
+            // configured; the forge response must prove the same source repo.
+            reviewMenu(object, remotes: remotes.compactMap(hostedRemote)
+                .filter { GitHostedReviews.sameForge(source.link, $0.link) }, sourceURL: source.rawURL)
+            Divider()
+        }
+    }
+
+    @ViewBuilder
+    private func reviewMenu(_ object: GitStatusModel.HostedObject, remotes: [HostedRemote],
+                            sourceURL: String? = nil) -> some View {
+        let available = remotes.filter { GitHostedReviews.supports($0.link) }
+        if let remote = available.first {
+            if available.count == 1 {
+                let provider = remote.link.provider.title
+                let title = remote.link.provider == .gitlab
+                    ? String(localized: "Find Merge Request on \(provider)", table: "Git")
+                    : String(localized: "Find Pull Request on \(provider)", table: "Git")
+                Button(title) { findHostedReview(object, remote.id, remote.rawURL, sourceURL) }
+            } else {
+                Menu(String(localized: "Find Related Request on Remote", table: "Git")) {
+                    ForEach(available) { remote in
+                        Button("\(remote.link.provider.title) · \(remote.id)") {
+                            findHostedReview(object, remote.id, remote.rawURL, sourceURL)
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1723,7 +1777,15 @@ struct RecentCommitsView: View {
 
     @ViewBuilder
     private func referenceActions(_ reference: Reference, commit: Commit) -> some View {
-        hostedCommitMenu(commit)
+        switch reference.kind {
+        case .currentBranch, .localBranch, .remoteBranch, .remoteAlias:
+            hostedBranchMenu(reference, commit: commit)
+        case .tag:
+            // A local tag does not prove the tag has been pushed.
+            hostedCommitMenu(commit, includeReviews: false)
+        case .detachedHead:
+            hostedCommitMenu(commit)
+        }
         let matches = worktrees(for: reference, in: commit)
         if !matches.isEmpty {
             let locations = commit.checkedOutWorktrees.count > 1

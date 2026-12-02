@@ -125,7 +125,7 @@ final class GitGraphUITests: XCTestCase {
         XCTAssertTrue(commit.waitForExistence(timeout: 25))
 
         commit.rightClick()
-        XCTAssertFalse(app.menuItems["Open on GitHub"].exists,
+        XCTAssertFalse(app.menuItems["Open Commit on GitHub"].exists,
                        "A configured Remote does not mean this local commit was pushed")
         XCTAssertFalse(app.menuItems["Open Repository in Browser"].exists,
                        "An unpushed commit must not fall back to an unrelated repository page")
@@ -172,15 +172,25 @@ final class GitGraphUITests: XCTestCase {
         XCTAssertTrue(pushedRow.waitForExistence(timeout: 25))
 
         localRow.rightClick()
-        XCTAssertFalse(app.menuItems["Open on GitHub"].exists)
+        XCTAssertFalse(app.menuItems["Open Commit on GitHub"].exists)
         XCTAssertFalse(app.menuItems["Open in Browser"].exists)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
         pushedRow.rightClick()
-        XCTAssertTrue(app.menuItems["Open on GitHub"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.menuItems["Open Commit on GitHub"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.menuItems["Open in Browser"].exists,
                        "Only the remote containing this commit should be offered")
-        XCTAssertFalse(app.menuItems["Open on GitLab"].exists)
+        XCTAssertFalse(app.menuItems["Open Commit on GitLab"].exists)
+        XCTAssertTrue(app.menuItems["Find Pull Request on GitHub"].exists)
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+
+        let branch = app.buttons.matching(NSPredicate(format: "label == %@", "main, Worktree")).firstMatch
+        XCTAssertTrue(branch.waitForExistence(timeout: 10))
+        branch.rightClick()
+        XCTAssertTrue(app.menuItems["Open Branch on GitHub"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.menuItems["Open Commit on GitHub"].exists,
+                       "A branch badge must not fall through to the current commit")
+        XCTAssertTrue(app.menuItems["Find Pull Request on GitHub"].exists)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
         XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), local)

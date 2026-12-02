@@ -81,11 +81,48 @@ nonisolated struct GitHostedRemoteURL: Sendable {
         provider = detected
     }
 
+    /// Encode each component so a Git ref's slash, literal percent, and
+    /// fragment characters cannot change the website destination.
+    static func segment(_ value: String) -> String {
+        let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        return value.addingPercentEncoding(withAllowedCharacters: unreserved) ?? ""
+    }
+
+    func branchURL(_ name: String) -> URL? {
+        let parts = name.split(separator: "/", omittingEmptySubsequences: false)
+        guard !parts.isEmpty, !name.hasPrefix("-"), !name.contains(".."), !name.contains("@{"),
+              !name.unicodeScalars.contains(where: { CharacterSet(charactersIn: " ~^:?*[\\").union(.controlCharacters).contains($0) }),
+              parts.allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") && !$0.hasSuffix(".lock") }),
+              !name.hasSuffix(".") else { return nil }
+        guard var url = URLComponents(url: repositoryURL, resolvingAgainstBaseURL: false) else { return nil }
+        let route: String
+        switch provider {
+        case .github, .gitee, .gitcode, .sourcehut: route = "/tree/"
+        case .gitlab: route = "/-/tree/"
+        case .gitea, .forgejo: route = "/src/branch/"
+        case .gogs: route = "/src/"
+        case .bitbucket where url.host == "bitbucket.org": route = "/src/"
+        case .azure:
+            url.percentEncodedQuery = "version=GB" + Self.segment(name)
+            return url.url
+        case .bitbucket, .codeup, .generic: return nil
+        }
+        url.percentEncodedPath += route + parts.map { Self.segment(String($0)) }.joined(separator: "/")
+        return url.url
+    }
+
+    func reviewURL(_ number: Int) -> URL? {
+        guard number > 0 else { return nil }
+        switch provider {
+        case .github: return repositoryURL.appendingPathComponent("pull").appendingPathComponent(String(number))
+        case .gitlab: return repositoryURL.appendingPathComponent("-").appendingPathComponent("merge_requests")
+            .appendingPathComponent(String(number))
+        default: return nil
+        }
+    }
+
     func commitURL(_ oid: String) -> URL? {
-        guard (oid.count == 40 || oid.count == 64),
-              oid.unicodeScalars.allSatisfy({
-                  CharacterSet(charactersIn: "0123456789abcdefABCDEF").contains($0)
-              }) else { return nil }
+        guard Self.validOID(oid) else { return nil }
         switch provider {
         case .github, .gitea, .forgejo, .gitee, .gitcode, .azure, .sourcehut, .gogs:
             return repositoryURL.appendingPathComponent("commit").appendingPathComponent(oid)
@@ -96,6 +133,12 @@ nonisolated struct GitHostedRemoteURL: Sendable {
             return repositoryURL.appendingPathComponent("commits").appendingPathComponent(oid)
         case .generic:
             return nil
+        }
+    }
+
+    static func validOID(_ oid: String) -> Bool {
+        (oid.utf8.count == 40 || oid.utf8.count == 64) && oid.utf8.allSatisfy {
+            (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
         }
     }
 

@@ -76,7 +76,13 @@ GitHub、GitLab、Bitbucket、Gitee、GitCode、Codeup、Azure DevOps、Gitea／
 从配置的 Git Remote 地址生成链接，移除认证信息和参数，不调用托管平台 API。
 SSH Remote 的网页地址一般使用 HTTPS；自部署实例的特殊域名可在 Git Manager 设置中映射平台类型。
 
-「⋯ → Open Remote in Browser」提供仓库主页入口；
+「⋯ → Open Remote in Browser」打开仓库主页。右键提交打开远端包含的那条提交；
+右键分支徽标打开实际远端分支，本地分支使用 Git 配置的上游，
+无可信远端引用时不显示分支链接。标签菜单仍明确写「打开提交」，不假定本地标签已经推送。
+GitHub／GitLab 的关联请求作为独立菜单：仅点击时查公开可读接口，不读取凭据或从提交标题猜编号；
+存在多个确认结果时选择编号。公开接口不可读时，提交菜单只接受 Git 远端明确公布且精确匹配的请求头引用。
+查 fork 分支时可显式选择目标远端，并核对源仓库、分支和已知提交。
+未找到、需要认证或其他平台不支持时，不以提交页冒充请求页。
 仓库的多个 Git Remotes 由 Git 原生配置管理，不在 Git Panel 增加管理 Sheet。
 设置仅保留自托管域名映射，见[设置与配置](settings.md#git-设置与托管平台)。
 

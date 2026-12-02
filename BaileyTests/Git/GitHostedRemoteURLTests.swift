@@ -106,6 +106,120 @@ final class GitHostedRemoteURLTests: XCTestCase {
         )
     }
 
+    func testBranchRoutesKeepRefSlashesAndEscapeLiteralURLCharacters() throws {
+        let name = "review/team#12+%2F/中文"
+        let suffix = "review/team%2312%2B%252F/%E4%B8%AD%E6%96%87"
+        let cases = [
+            ("git@github.com:team/repo.git", "https://github.com/team/repo/tree/"),
+            ("https://gitlab.com/group/sub/repo.git", "https://gitlab.com/group/sub/repo/-/tree/"),
+            ("https://codeberg.org/team/repo.git", "https://codeberg.org/team/repo/src/branch/"),
+            ("https://gitea.example.test/prefix/team/repo.git", "https://gitea.example.test/prefix/team/repo/src/branch/"),
+            ("https://gogs.example.test/prefix/team/repo.git", "https://gogs.example.test/prefix/team/repo/src/"),
+            ("https://gitcode.com/team/repo.git", "https://gitcode.com/team/repo/tree/"),
+            ("https://gitee.com/team/repo.git", "https://gitee.com/team/repo/tree/"),
+            ("https://bitbucket.org/team/repo.git", "https://bitbucket.org/team/repo/src/"),
+            ("https://git.sr.ht/~team/repo.git", "https://git.sr.ht/~team/repo/tree/"),
+        ]
+        for (raw, prefix) in cases {
+            let remote = try XCTUnwrap(GitHostedRemoteURL(remoteURL: raw))
+            let url = try XCTUnwrap(remote.branchURL(name))
+            XCTAssertEqual(url.absoluteString, prefix + suffix)
+            XCTAssertNil(url.fragment)
+            for invalid in ["/main", "a//b", "x/.hidden", "a/../b", "ref@{one", "branch with space"] {
+                XCTAssertNil(remote.branchURL(invalid))
+            }
+        }
+        let azure = try XCTUnwrap(GitHostedRemoteURL(remoteURL: "git@ssh.dev.azure.com:v3/org/project/repo"))
+        XCTAssertEqual(azure.branchURL(name)?.absoluteString,
+                       "https://dev.azure.com/org/project/_git/repo?version=GB" + suffix.replacingOccurrences(of: "/", with: "%2F"))
+        XCTAssertNil(GitHostedRemoteURL(remoteURL: "https://source.example.test/team/repo")?.branchURL(name))
+        XCTAssertNil(GitHostedRemoteURL(remoteURL: "https://bitbucket.example.test/scm/team/repo")?.branchURL(name))
+    }
+
+    func testAssociatedGitHubCommitUsesBaseRepoAndDoesNotTrustMessageOrReturnedURL() async throws {
+        let base = try XCTUnwrap(GitHostedRemoteURL(remoteURL: "git@github.com:org/project.git"))
+        let oid = String(repeating: "a", count: 40)
+        let numbers = try await GitHostedReviews.numbers(base: base, revision: .commit(oid)) { url in
+            XCTAssertEqual(url.absoluteString, "https://api.github.com/repos/org/project/commits/\(oid)/pulls?per_page=30")
+            return Data("""
+            [{"number":41,"base":{"repo":{"full_name":"org/project"}},"title":"Merge #999","html_url":"https://bad.test/"},
+             {"number":41,"base":{"repo":{"full_name":"ORG/PROJECT"}}},
+             {"number":92,"base":{"repo":{"full_name":"other/project"}}},
+             {"number":17,"base":{"repo":{"full_name":"org/project"}}}]
+            """.utf8)
+        }
+        XCTAssertEqual(numbers, [17, 41])
+        XCTAssertEqual(base.reviewURL(41)?.absoluteString, "https://github.com/org/project/pull/41")
+        XCTAssertNil(base.reviewURL(0))
+    }
+
+    func testForkBranchReviewRequiresSourceRepoRefTipAndSelectedBase() async throws {
+        let base = try XCTUnwrap(GitHostedRemoteURL(remoteURL: "https://github.com/team/project.git"))
+        let source = try XCTUnwrap(GitHostedRemoteURL(remoteURL: "git@github.com:contributor/fork.git"))
+        let oid = String(repeating: "b", count: 40)
+        let numbers = try await GitHostedReviews.numbers(
+            base: base, revision: .branch(name: "patch/fix#1", oid: oid, source: source)
+        ) { url in
+            XCTAssertEqual(url.absoluteString,
+                           "https://api.github.com/repos/team/project/pulls?per_page=30&state=all&head=contributor%3Apatch%2Ffix%231")
+            return Data("""
+            [{"number":24,"base":{"repo":{"full_name":"team/project"}},"head":{"repo":{"full_name":"contributor/fork"},"ref":"patch/fix#1","sha":"\(oid)"}},
+             {"number":27,"base":{"repo":{"full_name":"team/project"}},"head":{"repo":{"full_name":"other/fork"},"ref":"patch/fix#1","sha":"\(oid)"}},
+             {"number":28,"base":{"repo":{"full_name":"team/project"}},"head":{"repo":{"full_name":"contributor/fork"},"ref":"different","sha":"\(oid)"}},
+             {"number":29,"base":{"repo":{"full_name":"team/project"}},"head":{"repo":{"full_name":"contributor/fork"},"ref":"patch/fix#1","sha":"old"}}]
+            """.utf8)
+        }
+        XCTAssertEqual(numbers, [24])
+        XCTAssertEqual(base.reviewURL(24)?.absoluteString, "https://github.com/team/project/pull/24")
+    }
+
+    func testGitLabBranchAndCommitReviewsUseCanonicalBaseAndSourceProject() async throws {
+        let base = try XCTUnwrap(GitHostedRemoteURL(remoteURL: "https://gitlab.com/team/group/project.git"))
+        let source = try XCTUnwrap(GitHostedRemoteURL(remoteURL: "git@gitlab.com:contributor/fork.git"))
+        let oid = String(repeating: "c", count: 40)
+        let sample = """
+            [{"iid":7,"source_project_id":51,"source_branch":"branch/topic","sha":"\(oid)","web_url":"https://gitlab.com/team/group/project/-/merge_requests/7"},
+             {"iid":8,"source_project_id":123,"source_branch":"branch/topic","sha":"\(oid)","web_url":"https://gitlab.com/team/group/project/-/merge_requests/8"},
+             {"iid":9,"source_project_id":51,"source_branch":"branch/topic","sha":"\(oid)","web_url":"https://other.test/team/group/project/-/merge_requests/9"},
+             {"iid":10,"source_project_id":51,"source_branch":"branch/topic","sha":"\(oid)","web_url":"https://gitlab.com/other/project/-/merge_requests/10"}]
+        """
+        let branches = try await GitHostedReviews.numbers(
+            base: base, revision: .branch(name: "branch/topic", oid: oid, source: source)
+        ) { url in
+            if url.absoluteString == "https://gitlab.com/api/v4/projects/contributor%2Ffork" {
+                return Data(#"{"id":51,"path_with_namespace":"contributor/fork"}"#.utf8)
+            }
+            XCTAssertEqual(url.absoluteString,
+                           "https://gitlab.com/api/v4/projects/team%2Fgroup%2Fproject/merge_requests?per_page=30&scope=all&source_branch=branch%2Ftopic")
+            return Data(sample.utf8)
+        }
+        XCTAssertEqual(branches, [7])
+        let commits = try await GitHostedReviews.numbers(base: base, revision: .commit(oid)) { url in
+            XCTAssertTrue(url.absoluteString.contains("/repository/commits/\(oid)/merge_requests"))
+            return Data(sample.utf8)
+        }
+        XCTAssertEqual(commits, [7, 8])
+        XCTAssertEqual(base.reviewURL(7)?.absoluteString, "https://gitlab.com/team/group/project/-/merge_requests/7")
+        XCTAssertFalse(GitHostedReviews.supports(try XCTUnwrap(
+            GitHostedRemoteURL(remoteURL: "http://gitlab.com/group/project.git"))))
+    }
+
+    func testExactGitHeadFallbackCannotGuessRequestFromMergeOrMalformedRef() {
+        let oid = String(repeating: "a", count: 40)
+        let other = String(repeating: "b", count: 40)
+        let refs = """
+            \(oid)\trefs/pull/8/head
+            \(oid)\trefs/pull/11/head
+            \(oid)\trefs/pull/12/merge
+            \(oid)\trefs/pull/00/head
+            \(oid)\trefs/pull/+2/head
+            \(other)\trefs/pull/19/head
+            \(oid)\trefs/heads/123/head
+            """
+        XCTAssertEqual(GitHostedReviews.advertisedHeads(in: refs, prefix: "refs/pull/", oid: oid), [8, 11])
+        XCTAssertEqual(GitHostedReviews.advertisedHeads(in: refs, prefix: "refs/merge-requests/", oid: oid), [])
+    }
+
     func testHostOverrideValidationRejectsUnknownAndConflictingProviders() throws {
         let good = try GitHostedRemoteURL.validateHostProviders(["internal.example=gitlab"])
         XCTAssertEqual(good["internal.example"], .gitlab)
