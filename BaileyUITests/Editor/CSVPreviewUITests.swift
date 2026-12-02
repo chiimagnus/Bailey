@@ -78,8 +78,8 @@ final class CSVPreviewUITests: XCTestCase {
                 add(frame)
             }
         }
-        let marker = table.staticTexts["r0c5"]
-        let title = table.buttons["Column5"]
+        let marker = first
+        let title = table.buttons["Column1"]
         XCTAssertTrue(marker.isHittable)
         let body = marker.frame, heading = title.frame
         print("CSV_FRAME_GEOMETRY window=\(window.frame) body=\(body) heading=\(heading) viewport=\(surface.frame) document=\(table.frame)")

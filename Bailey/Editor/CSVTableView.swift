@@ -2108,9 +2108,12 @@ fileprivate enum DelimitedCellLayout {
     }
 
     nonisolated static func readableColumnWidth(font: NSFont, scale: CGFloat) -> CGFloat {
-        // Edit csv's explicit reading size leaves room for about twenty
-        // Latin glyphs at its default font. Keep the measure, not the pixels.
-        let measure = (String(repeating: "0", count: 20) as NSString).size(withAttributes: [.font: font]).width
+        // A reading character is not necessarily a narrow Latin glyph.
+        // Use the same native font's full-width measure so short CJK values
+        // need not wrap merely because their glyphs are wider.
+        let measure = max(
+            (String(repeating: "0", count: 20) as NSString).size(withAttributes: [.font: font]).width,
+            (String(repeating: "田", count: 20) as NSString).size(withAttributes: [.font: font]).width)
         return ceil(measure + 2 * horizontalPadding(scale: scale) + 1)
     }
 

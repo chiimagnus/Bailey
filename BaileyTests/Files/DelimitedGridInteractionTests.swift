@@ -65,7 +65,9 @@ final class DelimitedGridInteractionTests: XCTestCase {
         let reading = try fit(longColumn)
         let label = try XCTUnwrap(table.documentView(atColumn: 0, row: 0, makeIfNecessary: false) as? NSTextField)
         let font = try XCTUnwrap(label.font)
-        let measure = (String(repeating: "0", count: 20) as NSString).size(withAttributes: [.font: font]).width
+        let measure = max(
+            (String(repeating: "0", count: 20) as NSString).size(withAttributes: [.font: font]).width,
+            (String(repeating: "田", count: 20) as NSString).size(withAttributes: [.font: font]).width)
         let scale = font.pointSize / CGFloat(FontSizeRole.table.defaultSize)
         XCTAssertEqual(hardHeight, compact + 3 * (compact - ceil(4 * scale)), accuracy: 1)
         XCTAssertEqual(reading, ceil(measure + 8 * scale + 1), accuracy: 1)
@@ -295,9 +297,81 @@ final class DelimitedGridInteractionTests: XCTestCase {
         }
     }
 
+    func testNativeReadingFitAvoidsUnnecessaryCJKLinesAndHonorsManualWidths() async throws {
+        let short = String(repeating: "中文", count: 7)
+        let twoLines = String(repeating: "材料", count: 16)
+        let mixed = String(repeating: "alpha beta 中文材料 ", count: 8)
+        let original = "Description,ID,Latin\n\(short),1,brief\n\(twoLines),2,tiny\n\(mixed),3,small\n"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".csv")
+        try Data(original.utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        defer { file.retireContent() }
+        let window = NSWindow(contentRect: NSRect(x: -800, y: -800, width: 620, height: 560),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: FileViewerView(file: file, rendersOnlyPreview: true))
+        window.contentView = host
+        window.orderBack(nil)
+        let grid = try await self.grid(in: host, showing: short)
+        let table = grid.table
+        let label = try XCTUnwrap(table.documentView(atColumn: 0, row: 0, makeIfNecessary: true) as? NSTextField)
+        let font = try XCTUnwrap(label.font)
+        let scale = font.pointSize / CGFloat(FontSizeRole.table.defaultSize)
+        let compact = table.rowHeight
+        let lineHeight = compact - ceil(4 * scale)
+        let column = try XCTUnwrap(table.nativeColumn(for: 0))
+        let native = try XCTUnwrap(table.tableColumns.firstIndex { $0 === column })
+        let reading = grid.tableView(table, sizeToFitWidthOfColumn: native)
+        let narrow = ceil((String(repeating: "0", count: 20) as NSString).size(withAttributes: [.font: font]).width + 8 * scale + 1)
+        let initial = column.width
+        XCTAssertEqual(initial, reading, accuracy: 1, "Initial and divider fit share one native width budget")
+        XCTAssertGreaterThan(reading, narrow)
+        let latin = try XCTUnwrap(table.nativeColumn(for: 2))
+        XCTAssertLessThan(latin.width, narrow / 2, "Short Latin cells are not widened to the long-prose cap")
+        XCTAssertEqual(label.bounds.width, table.documentCellFrame(atColumn: 0, row: 0).width, accuracy: 0.5)
+        let content = try XCTUnwrap(label.cell).drawingRect(forBounds: label.bounds)
+        XCTAssertEqual(content.width, label.bounds.width - 8 * scale, accuracy: 0.5,
+                       "Native drawing and row metrics must have the same effective width")
+        func evidence(_ name: String) throws {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            let bitmap = try XCTUnwrap(grid.bitmapImageRepForCachingDisplay(in: grid.bounds))
+            grid.cacheDisplay(in: grid.bounds, to: bitmap)
+            let image = NSImage(size: grid.bounds.size)
+            image.addRepresentation(bitmap)
+            let attachment = XCTAttachment(image: image)
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        column.width = narrow
+        try await waitForLayout(in: host) {
+            table.rect(ofRow: 0).height == compact + lineHeight
+                && table.rect(ofRow: 1).height == compact + 2 * lineHeight
+        }
+        try evidence("Native narrow-Latin budget forces short CJK two lines and medium CJK three")
+        column.width = reading
+        try await waitForLayout(in: host) {
+            table.rect(ofRow: 0).height == compact && table.rect(ofRow: 1).height == compact + lineHeight
+        }
+        XCTAssertLessThanOrEqual(column.width, grid.scrollView.contentView.bounds.width)
+        XCTAssertGreaterThan(table.rect(ofRow: 2).height, compact, "Long mixed prose remains bounded and wrapped")
+        try evidence("Native readable fit uses one and two CJK lines without widening short Latin")
+        column.width = narrow
+        try await waitForLayout(in: host) {
+            table.rect(ofRow: 0).height == compact + lineHeight
+                && table.rect(ofRow: 1).height == compact + 2 * lineHeight
+        }
+        XCTAssertEqual(table.documentColumns[0].width, narrow, accuracy: 1, "A user-narrowed width is never auto-expanded")
+        XCTAssertEqual(try Data(contentsOf: url), Data(original.utf8))
+    }
+
     func testHiddenLastOf4096ColumnsContributesStableWrappedHeight() async throws {
         let count = 4096
-        let detail = String(repeating: "中文材料", count: 8)
+        let detail = String(repeating: "中文材料", count: 12)
         let header = (0..<count).map { "C\($0)" }.joined(separator: ",")
         let line = Array(repeating: "x", count: count - 1).joined(separator: ",") + "," + detail
         let original = header + "\n" + Array(repeating: line, count: 6).joined(separator: "\n")
@@ -332,8 +406,9 @@ final class DelimitedGridInteractionTests: XCTestCase {
             }
         }
         table.scrollDocumentColumnToVisible(count - 1)
+        let wider = table.documentColumns[count - 1].width * 1.5
         try XCTUnwrap(table.nativeColumn(for: count - 1)).width = 60
-        try XCTUnwrap(table.nativeColumn(for: count - 1)).width = 220
+        try XCTUnwrap(table.nativeColumn(for: count - 1)).width = wider
         table.scrollDocumentColumnToVisible(0)
         try await waitForLayout(in: host) {
             table.rect(ofRow: 0).height < height && table.rect(ofRow: 0).height > table.rowHeight
