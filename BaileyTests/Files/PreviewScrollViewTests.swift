@@ -401,7 +401,7 @@ final class PreviewScrollViewTests: XCTestCase {
 
     func testInlineGIFFollowsTheSystemAnimationPreferenceAndPausesWhenInactive() async throws {
         let picture = try MarkdownPicture.decode(makeLongGIF(count: 2))
-        XCTAssertEqual(picture.animation.count, 2)
+        XCTAssertNotNil(picture.animation)
         let bounds = NSRect(x: 0, y: 0, width: 96, height: 96)
         func view(active: Bool) -> some View {
             MarkdownNativeImage(picture: picture, alt: "Two frame GIF", url: nil, width: 96, height: 96)
@@ -604,12 +604,19 @@ final class PreviewScrollViewTests: XCTestCase {
             XCTAssertEqual(preview.poster.width, fixture.width)
             XCTAssertEqual(preview.poster.height, fixture.height)
             XCTAssertFalse(isGreen(NSBitmapImageRep(cgImage: preview.poster)))
-            XCTAssertEqual(preview.animation.count, fixture.animated ? fixture.frames : 0)
             if fixture.animated {
-                let pixels = preview.animation.reduce(0) { $0 + $1.image.width * $1.image.height }
+                let prepared = try await XCTUnwrap(preview.animation).prepare()
+                XCTAssertEqual(prepared.count, fixture.frames)
+                var pixels = 0
+                for index in 0..<prepared.count {
+                    let frame = try await prepared.read(index)
+                    pixels += frame.image.width * frame.image.height
+                }
                 XCTAssertEqual(pixels, fixture.pixels)
-                let last = try XCTUnwrap(preview.animation.last)
+                let last = try await prepared.read(prepared.count - 1)
                 XCTAssertTrue(isGreen(NSBitmapImageRep(cgImage: last.image)))
+            } else {
+                XCTAssertNil(preview.animation)
             }
 
             let url = folder.appending(path: "\(fixture.pixels).gif")

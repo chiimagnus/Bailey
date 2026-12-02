@@ -546,7 +546,11 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     private var source: NSString = ""
     private var wrappedColumns: Range<Int>?
     private var measuredRows = IndexSet()
-    private var wrappedRowHeights: [Int: CGFloat] = [:]
+    private struct WrappedHeight {
+        let height: CGFloat
+        let column: Int
+    }
+    private var wrappedRowHeights: [Int: WrappedHeight] = [:]
     private var wrappedHeaderHeight: CGFloat?
     private var updatingWrappedRows = false
     private var copyTask: Task<Void, Never>?
@@ -980,7 +984,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         let changed = table.documentColumns[column.index].width != column.width
         table.updateColumns { table.documentColumns[column.index].width = column.width }
         if changed, wrappedColumns?.contains(column.index) == true {
-            refreshWrappedRows(invalidate: true)
+            refreshWrappedRows(changedColumn: column.index)
         }
         if let edit = editing { styleEditor(edit) }
     }
@@ -1008,10 +1012,9 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     func numberOfRows(in tableView: NSTableView) -> Int { presentation?.rows.count ?? 0 }
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        guard let presentation, let snapshot, presentation.rows.indices.contains(row) else { return table.rowHeight }
-        if let height = wrappedRowHeights[row] { return height }
-        let lines = snapshot.index.records[presentation.rows[row]].displayLineCount
-        return lines == 1 ? table.rowHeight : table.height(lines: lines)
+        guard let presentation, presentation.rows.indices.contains(row) else { return table.rowHeight }
+        if let result = wrappedRowHeights[row] { return result.height }
+        return baseHeight(record: presentation.rows[row])
     }
 
     private func clearWrappedRows() {
@@ -1021,12 +1024,16 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         wrappedHeaderHeight = nil
     }
 
-    private func wrappedHeight(record: Int, columns: Range<Int>) -> CGFloat {
-        guard let snapshot, snapshot.index.records.indices.contains(record) else { return table.rowHeight }
+    private func wrappedHeight(
+        record: Int, columns: Range<Int>, measuredColumns: Range<Int>? = nil,
+        changedColumn: Int? = nil, previous: WrappedHeight? = nil
+    ) -> WrappedHeight? {
+        guard let snapshot, snapshot.index.records.indices.contains(record) else { return nil }
         let isHeader = record == 0
         let font = isHeader ? table.columnTitleFont : table.cellFont
-        var lines = snapshot.index.records[record].displayLineCount
-        for column in columns {
+        let base = baseHeight(record: record)
+        var result = previous
+        for column in columns where column == changedColumn || measuredColumns?.contains(column) != true {
             guard let field = snapshot.index.field(record: record, column: column),
                   field.contentRange(in: source).length > 0 else { continue }
             let width = table.documentColumns[column].width
@@ -1035,16 +1042,26 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
                 presentation?.configuration ?? .init(), column: column).count : 0
             let markerWidth = DelimitedCellLayout.headerMarkerWidth(
                 scale: fontScale, count: markers, availableWidth: innerWidth)
-            lines = max(lines, DelimitedCellLayout.wrappedLineCount(
+            let lines = DelimitedCellLayout.wrappedLineCount(
                 field.value(in: source, limit: DelimitedTableIndex.displayLimit), font: font,
-                width: innerWidth - CGFloat(markers) * markerWidth))
+                width: innerWidth - CGFloat(markers) * markerWidth)
+            let height = table.height(lines: lines)
+            if height > (result?.height ?? base) {
+                result = WrappedHeight(height: height, column: column)
+            }
         }
-        return table.height(lines: lines)
+        return result
+    }
+
+    private func baseHeight(record: Int) -> CGFloat {
+        guard let records = snapshot?.index.records, records.indices.contains(record) else { return table.rowHeight }
+        let lines = records[record].displayLineCount
+        return lines == 1 ? table.rowHeight : table.height(lines: lines)
     }
 
     // The delegate is queried for all rows by AppKit. Shape only exposed cells;
     // untouched rows keep the index's inexpensive physical-line estimate.
-    private func refreshWrappedRows(invalidate: Bool = false, editedRow: Int? = nil) {
+    private func refreshWrappedRows(changedColumn: Int? = nil, editedRow: Int? = nil) {
         guard !updatingWrappedRows, let presentation, !scrollView.isHidden,
               scrollView.contentView.bounds.height > 0 else { return }
         updatingWrappedRows = true
@@ -1054,22 +1071,34 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         let topRow = table.row(at: viewport.origin)
         let offset = topRow >= 0 ? viewport.minY - table.rect(ofRow: topRow).minY : 0
         let columns = table.documentColumns(in: viewport)
-        var changed = IndexSet()
-        if invalidate || wrappedColumns != columns {
-            changed = IndexSet(wrappedRowHeights.keys)
+        let previousColumns = wrappedColumns
+        let needsRemeasure = previousColumns != columns || changedColumn != nil
+        let previousHeights = needsRemeasure ? wrappedRowHeights : [:]
+        let previousMeasuredRows = needsRemeasure ? measuredRows : []
+        var changed = IndexSet(previousHeights.keys)
+        if needsRemeasure {
             clearWrappedRows()
             wrappedColumns = columns
         }
         updateHeaderHeight(columns: columns)
 
         func measure(_ row: Int) {
-            let prior = tableView(table, heightOfRow: row)
-            wrappedRowHeights.removeValue(forKey: row)
-            let estimate = tableView(table, heightOfRow: row)
-            let height = wrappedHeight(record: presentation.rows[row], columns: columns)
+            let record = presentation.rows[row]
+            let base = baseHeight(record: record)
+            let old = previousHeights[row]
+            let before = old?.height ?? tableView(table, heightOfRow: row)
+            // If its previous tallest column still contributes unchanged, the
+            // overlap cannot exceed it. An unwrapped row only needs its physical
+            // newline floor. Otherwise recompute this row from the full viewport.
+            let reuse = row != editedRow && previousMeasuredRows.contains(row)
+                && (old.map { columns.contains($0.column) && changedColumn != $0.column } ?? true)
+            let result = wrappedHeight(record: record, columns: columns,
+                measuredColumns: reuse ? previousColumns : nil,
+                changedColumn: changedColumn, previous: reuse ? old : nil)
+            wrappedRowHeights[row] = result
             measuredRows.insert(row)
-            if estimate != height { wrappedRowHeights[row] = height }
-            if height != prior { changed.insert(row) }
+            if (result?.height ?? base) != before { changed.insert(row) }
+            else { changed.remove(row) }
         }
         if let editedRow, presentation.rows.indices.contains(editedRow) {
             measure(editedRow)
@@ -1103,7 +1132,9 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
 
     private func updateHeaderHeight(columns: Range<Int>) {
         guard let header = table.headerView else { return }
-        if wrappedHeaderHeight == nil { wrappedHeaderHeight = wrappedHeight(record: 0, columns: columns) }
+        if wrappedHeaderHeight == nil {
+            wrappedHeaderHeight = wrappedHeight(record: 0, columns: columns)?.height ?? baseHeight(record: 0)
+        }
         // A large header must not consume the data viewport. The inline editor still opens its full value.
         let height = min(wrappedHeaderHeight ?? table.rowHeight, max(table.rowHeight, bounds.height / 3))
         if header.frame.height != height {
@@ -1114,8 +1145,8 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     }
 
     func tableView(_ tableView: NSTableView, didClick tableColumn: NSTableColumn) {
-        guard let column = Int(tableColumn.identifier.rawValue) else { return }
-        selectHeaderColumn(column, modifiers: NSApp.currentEvent?.modifierFlags ?? [])
+        guard let column = tableColumn as? DelimitedColumn else { return }
+        selectHeaderColumn(column.index, modifiers: NSApp.currentEvent?.modifierFlags ?? [])
     }
 
     private func selectHeaderColumn(_ column: Int, modifiers: NSEvent.ModifierFlags) {
@@ -1935,7 +1966,20 @@ private final class DelimitedHeader: NSTableHeaderView {
         guard let table = tableView as? DelimitedNativeTable else { return }
         table.palette.background.setFill()
         dirtyRect.fill()
-        super.draw(dirtyRect)
+        // AppKit paints a system filler after the last installed column,
+        // including a zero-width trailing spacer. Only actual document
+        // columns belong to the native header renderer.
+        let end = table.documentColumnRect(table.documentColumnCount - 1).maxX
+        if dirtyRect.maxX <= end {
+            super.draw(dirtyRect)
+        } else if dirtyRect.minX < end {
+            let columns = NSRect(x: dirtyRect.minX, y: dirtyRect.minY,
+                                 width: end - dirtyRect.minX, height: dirtyRect.height)
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(rect: columns).addClip()
+            super.draw(columns)
+            NSGraphicsContext.restoreGraphicsState()
+        }
         table.palette.grid.setFill()
         let pixel = 1 / (window?.backingScaleFactor ?? 1)
         NSRect(x: bounds.minX, y: bounds.maxY - pixel, width: bounds.width, height: pixel).fill()
@@ -2145,11 +2189,11 @@ fileprivate enum DelimitedCellLayout {
 }
 
 private final class DelimitedColumn: NSTableColumn {
-    let index: Int
+    var index: Int
 
     init(index: Int) {
         self.index = index
-        super.init(identifier: .init(String(index)))
+        super.init(identifier: .init("bailey.csv.column." + UUID().uuidString))
         headerCell = DelimitedColumnHeader(textCell: "")
     }
 
@@ -2431,7 +2475,7 @@ final class DelimitedNativeTable: NSTableView, NSMenuItemValidation {
 
     private func nativeColumnIndex(_ column: Int) -> Int? {
         guard attachedColumns.contains(column) else { return nil }
-        return column - attachedColumns.lowerBound + (attachedColumns.lowerBound > 0 ? 1 : 0)
+        return column - attachedColumns.lowerBound + 1
     }
 
     func nativeColumn(for column: Int) -> NSTableColumn? {
@@ -2461,18 +2505,27 @@ final class DelimitedNativeTable: NSTableView, NSMenuItemValidation {
         let current = tableColumns
         var next: [NSTableColumn] = []
         func attachSpace(_ spacer: NSTableColumn, width: CGFloat) {
-            guard width > 0 else { return }
-            spacer.maxWidth = max(spacer.maxWidth, width)
-            spacer.width = width
+            guard documentColumnCount > 0 else { return }
+            if spacer.maxWidth < width { spacer.maxWidth = width }
+            if spacer.width != width { spacer.width = width }
             next.append(spacer)
         }
+        // The spacers stay in native order even at an edge with zero width.
         attachSpace(leadingSpace, width: columnEdges[range.lowerBound])
-        let reusable = Dictionary(uniqueKeysWithValues: current.compactMap { item -> (Int, DelimitedColumn)? in
-            guard let column = item as? DelimitedColumn else { return nil }
-            return (column.index, column)
-        })
+        let resized = headerView?.resizedColumn ?? -1
+        let resizing = current.indices.contains(resized) ? current[resized] as? DelimitedColumn : nil
+        // Native slots normally retain their physical order. Only an actual
+        // divider drag binds a particular object to its logical index.
+        var available = current.compactMap { $0 as? DelimitedColumn }
+            .lazy.filter { $0 !== resizing }.makeIterator()
+        var rebound = IndexSet()
         for index in range {
-            let column = reusable[index] ?? DelimitedColumn(index: index)
+            let column = if let resizing, resizing.index == index { resizing }
+                else { available.next() ?? DelimitedColumn(index: index) }
+            if column.index != index {
+                column.index = index
+                rebound.insert(next.count)
+            }
             let geometry = documentColumns[index]
             if column.minWidth != minimumColumnWidth || column.maxWidth != maximumColumnWidth {
                 column.minWidth = 0
@@ -2489,20 +2542,45 @@ final class DelimitedNativeTable: NSTableView, NSMenuItemValidation {
         attachedColumns = range
         if current != next {
             let retained = Set(next.map(ObjectIdentifier.init))
+            let originals = Set(current.map(ObjectIdentifier.init))
             for column in current where !retained.contains(ObjectIdentifier(column)) { removeTableColumn(column) }
-            for (index, column) in next.enumerated() {
-                if let actual = tableColumns.firstIndex(where: { $0 === column }) {
-                    if actual != index { moveColumn(actual, toColumn: index) }
-                } else {
-                    addTableColumn(column)
-                    if index != numberOfColumns - 1 { moveColumn(numberOfColumns - 1, toColumn: index) }
-                }
+            for column in next where !originals.contains(ObjectIdentifier(column)) { addTableColumn(column) }
+
+            // Existing slots are already in native order. Position the end
+            // spacer once after appended slots, plus the actual resizing
+            // column if its allocated slot changed.
+            for index in next.indices.reversed() {
+                let column = next[index]
+                guard column === trailingSpace || column === resizing ||
+                        !originals.contains(ObjectIdentifier(column)) else { continue }
+                let installed = tableColumns
+                guard let from = installed.firstIndex(where: { $0 === column }) else { continue }
+                let successor = index + 1
+                let before = successor < next.count
+                    ? installed.firstIndex(where: { $0 === next[successor] }) ?? installed.count
+                    : installed.count
+                let to = before - (from < before ? 1 : 0)
+                if from != to { moveColumn(from, toColumn: to) }
             }
         }
         super.tile()
         if let clip, clip.bounds.origin != viewport.origin {
             clip.scroll(to: clip.constrainBoundsRect(viewport).origin)
             enclosingScrollView?.reflectScrolledClipView(clip)
+        }
+        if !rebound.isEmpty {
+            // Rebind live cells once after the whole native geometry is ready.
+            // AppKit will ask for current data normally for not-yet-realized rows.
+            let count = numberOfRows
+            var records = IndexSet()
+            enumerateAvailableRowViews { _, row in
+                if (0..<count).contains(row) { records.insert(row) }
+            }
+            let visibleRows = rows(in: visibleRect)
+            if visibleRows.location < count {
+                records.insert(integersIn: visibleRows.location..<min(count, NSMaxRange(visibleRows)))
+            }
+            if !records.isEmpty { reloadData(forRowIndexes: records, columnIndexes: rebound) }
         }
     }
 

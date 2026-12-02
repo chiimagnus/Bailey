@@ -82,7 +82,7 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
     func testFindMatchesMappedVisibleTextAcrossFormattingAndSoftBreaks() async throws {
         let source = """
             ---
-            title: hiddenneedle
+            title: metadataneedle
             ---
 
             Read **bold** [link](secretneedle.md)
@@ -115,6 +115,9 @@ final class SwiftMarkdownSelectionTests: XCTestCase {
             let result = await MarkdownSelectionText.find(query, in: document)
             XCTAssertEqual(result?.count, 0, query)
         }
+        let metadata = await MarkdownSelectionText.find("metadataneedle", in: document)
+        XCTAssertEqual(metadata?.count, 1)
+        XCTAssertEqual(metadata?.sourceRanges(at: 0), [original.range(of: "metadataneedle")])
         let code = await MarkdownSelectionText.find("codeneedle", in: document)
         XCTAssertEqual(code?.count, 1)
         XCTAssertEqual(code?.sourceRanges(at: 0), [original.range(of: "CODEneedle")])

@@ -5,17 +5,17 @@ nonisolated struct CommitGraphLayout: Sendable {
     /// An uncommitted checkout with no visible HEAD has no known branch color.
     static let unconnectedWorktreeColor = -1
 
-    struct Node: Equatable {
+    struct Node: Equatable, Sendable {
         let lane: Int
         let color: Int
     }
 
-    struct Rail: Hashable {
+    struct Rail: Hashable, Sendable {
         let lane: Int
         let color: Int
     }
 
-    enum Link: Hashable {
+    enum Link: Hashable, Sendable {
         case incoming(Rail)
         case outgoing(Rail)
         case through(Rail)
@@ -29,7 +29,92 @@ nonisolated struct CommitGraphLayout: Sendable {
         var bottomRails: [Rail] = []
     }
 
-    let rows: [Row]
+    /// Edge endpoints are stored once per commit. Passing rails are stored
+    /// against ranges, not materialized as a copy for every intervening row.
+    nonisolated final class Rows: RandomAccessCollection, Sendable {
+        fileprivate struct RankedLink: Sendable {
+            let ordinal: Int
+            let link: Link
+        }
+
+        fileprivate struct Entry: Sendable {
+            let node: Node
+            var endpoints: [RankedLink] = []
+        }
+
+        private let entries: [Entry]
+        private let transit: [Int: [RankedLink]]
+
+        fileprivate init(entries: [Entry], transit: [Int: [RankedLink]]) {
+            self.entries = entries
+            self.transit = transit
+        }
+
+        var startIndex: Int { 0 }
+        var endIndex: Int { entries.count }
+
+        func node(at index: Int) -> Node { entries[index].node }
+
+        fileprivate static func indexTransit(
+            _ rail: Rail, ordinal: Int, range: Range<Int>, rowCount: Int,
+            into transit: inout [Int: [RankedLink]]
+        ) {
+            // The usual iterative interval index: add each cover node once,
+            // then point lookup only visits that row's ancestors.
+            let link = RankedLink(ordinal: ordinal, link: .through(rail))
+            var lower = range.lowerBound + rowCount
+            var upper = range.upperBound + rowCount
+            while lower < upper {
+                if !lower.isMultiple(of: 2) {
+                    transit[lower, default: []].append(link)
+                    lower += 1
+                }
+                if !upper.isMultiple(of: 2) {
+                    upper -= 1
+                    transit[upper, default: []].append(link)
+                }
+                lower /= 2
+                upper /= 2
+            }
+        }
+
+        subscript(index: Int) -> Row {
+            let entry = entries[index]
+            var ordered = entry.endpoints
+            if !transit.isEmpty {
+                var key = entries.count + index
+                while key > 0 {
+                    if let span = transit[key] { ordered.append(contentsOf: span) }
+                    key /= 2
+                }
+                // Distinct edge roles keep their original visitation order.
+                if ordered.count != entry.endpoints.count {
+                    ordered.sort { $0.ordinal < $1.ordinal }
+                }
+            }
+            var seen = Set<Link>(minimumCapacity: ordered.count)
+            var rails = Set<Rail>(minimumCapacity: ordered.count)
+            var row = Row(node: entry.node)
+            row.links.reserveCapacity(ordered.count)
+            for ranked in ordered where seen.insert(ranked.link).inserted {
+                row.links.append(ranked.link)
+                switch ranked.link {
+                case .outgoing(let rail), .through(let rail):
+                    rails.insert(rail)
+                case .depart(_, let to, let color):
+                    rails.insert(Rail(lane: to, color: color))
+                case .incoming, .arrive:
+                    break
+                }
+            }
+            row.bottomRails = rails.sorted {
+                $0.lane == $1.lane ? $0.color < $1.color : $0.lane < $1.lane
+            }
+            return row
+        }
+    }
+
+    let rows: Rows
     let laneCount: Int
     private(set) var knownHeadHistory: Set<String>
 
@@ -84,6 +169,11 @@ nonisolated struct CommitGraphLayout: Sendable {
         var nodes = [Node?](repeating: nil, count: commits.count)
 
         var reservations: [(lane: Int, color: Int, first: Int, last: Int)] = []
+        let paletteSize = 12
+        var activeLanes = IndexSet()
+        var activeColorCounts = [Int](repeating: 0, count: paletteSize)
+        var endRows = IndexSet()
+        var ending: [Int: [Int]] = [:]
         // Allocate paths in history order, independent of the active checkout.
         // Stashes retain separate display lanes; dirty worktrees extend their HEAD.
         let order = commits.indices.filter { commits[$0].stash == nil && commits[$0].worktree == nil }
@@ -106,15 +196,39 @@ nonisolated struct CommitGraphLayout: Sendable {
                 if commits[cursor].stash != nil || nodes[next] != nil { break }
                 cursor = next
             }
-            let concurrent = reservations.filter {
-                $0.first <= end && start <= $0.last
+            let lane: Int
+            let color: Int
+            let nextColor = reservations.count % paletteSize
+            if commits[start].stash == nil {
+                // Real paths arrive in ascending row order. The only
+                // previous intervals that can overlap are still active.
+                while let last = endRows.first, last < start {
+                    endRows.remove(last)
+                    for old in ending.removeValue(forKey: last) ?? [] {
+                        let expired = reservations[old]
+                        activeLanes.remove(expired.lane)
+                        activeColorCounts[expired.color] -= 1
+                    }
+                }
+                lane = activeLanes.rangeView.first.flatMap {
+                    $0.lowerBound == 0 ? $0.upperBound : nil
+                } ?? 0
+                color = activeColorCounts.firstIndex(of: 0) ?? nextColor
+                activeLanes.insert(lane)
+                activeColorCounts[color] += 1
+                endRows.insert(end)
+                ending[end, default: []].append(reservations.count)
+            } else {
+                // Stashes are laid out after the Git DAG, not in its sweep
+                // order. A stash can overlap both earlier and later paths.
+                let concurrent = reservations.filter { $0.first <= end && start <= $0.last }
+                let occupiedLanes = Set(concurrent.map(\.lane))
+                var firstFree = 0
+                while occupiedLanes.contains(firstFree) { firstFree += 1 }
+                lane = firstFree
+                let occupiedColors = Set(concurrent.map(\.color))
+                color = (0..<paletteSize).first { !occupiedColors.contains($0) } ?? nextColor
             }
-            let occupiedLanes = Set(concurrent.map(\.lane))
-            var lane = 0
-            while occupiedLanes.contains(lane) { lane += 1 }
-            let occupiedColors = Set(concurrent.map(\.color))
-            let color = (0..<12).first { !occupiedColors.contains($0) }
-                ?? reservations.count % 12
             for index in path { nodes[index] = Node(lane: lane, color: color) }
             reservations.append((lane, color, start, end))
         }
@@ -133,17 +247,20 @@ nonisolated struct CommitGraphLayout: Sendable {
             }
         }
 
-        var graph = nodes.map { Row(node: $0!) }
+        let placed = nodes.map { $0! }
+        var entries = placed.map { Rows.Entry(node: $0) }
+        var transit: [Int: [Rows.RankedLink]] = [:]
         var occupied: [Int: IndexSet] = [:]
-        for (index, row) in graph.enumerated() {
-            occupied[row.node.lane, default: IndexSet()].insert(index)
+        for (index, node) in placed.enumerated() {
+            occupied[node.lane, default: IndexSet()].insert(index)
         }
-        var largestLane = nodes.compactMap(\.self).map(\.lane).max() ?? -1
+        var largestLane = placed.map(\.lane).max() ?? -1
+        var ordinal = 0
         for (index, commit) in commits.enumerated() {
-            let from = graph[index].node
+            let from = placed[index]
             for (parentOffset, hash) in commit.parentHashes.enumerated() {
                 guard let parentIndex = positions[hash], parentIndex > index else { continue }
-                let to = graph[parentIndex].node
+                let to = placed[parentIndex]
                 let color = parentOffset == 0 ? from.color : to.color
                 let between = (index + 1)..<parentIndex
 
@@ -166,43 +283,18 @@ nonisolated struct CommitGraphLayout: Sendable {
                     occupied[lane, default: IndexSet()].insert(integersIn: index..<(parentIndex + 1))
                 }
                 let rail = Rail(lane: lane, color: color)
-                if from.lane == lane {
-                    graph[index].links.append(.outgoing(rail))
-                } else {
-                    graph[index].links.append(.depart(from: from.lane, to: lane, color: color))
-                }
-                if to.lane == lane {
-                    graph[parentIndex].links.append(.incoming(rail))
-                } else {
-                    graph[parentIndex].links.append(.arrive(from: lane, to: to.lane, color: color))
-                }
-                for intermediate in between {
-                    graph[intermediate].links.append(.through(rail))
-                }
+                let outgoing: Link = from.lane == lane
+                    ? .outgoing(rail) : .depart(from: from.lane, to: lane, color: color)
+                let incoming: Link = to.lane == lane
+                    ? .incoming(rail) : .arrive(from: lane, to: to.lane, color: color)
+                entries[index].endpoints.append(.init(ordinal: ordinal, link: outgoing))
+                entries[parentIndex].endpoints.append(.init(ordinal: ordinal, link: incoming))
+                Rows.indexTransit(rail, ordinal: ordinal, range: between,
+                                  rowCount: placed.count, into: &transit)
+                ordinal += 1
             }
         }
-
-        for index in graph.indices {
-            let count = graph[index].links.count
-            var links = Set<Link>(minimumCapacity: count)
-            var rails = Set<Rail>(minimumCapacity: count)
-            graph[index].links = graph[index].links.filter { link in
-                guard links.insert(link).inserted else { return false }
-                switch link {
-                case .outgoing(let rail), .through(let rail):
-                    rails.insert(rail)
-                case .depart(_, let to, let color):
-                    rails.insert(Rail(lane: to, color: color))
-                case .incoming, .arrive:
-                    break
-                }
-                return true
-            }
-            graph[index].bottomRails = rails.sorted {
-                $0.lane == $1.lane ? $0.color < $1.color : $0.lane < $1.lane
-            }
-        }
-        rows = graph
+        rows = Rows(entries: entries, transit: transit)
         laneCount = largestLane + 1
     }
 }

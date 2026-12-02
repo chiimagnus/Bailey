@@ -136,13 +136,6 @@ final class Project: nonisolated Identifiable {
         return ordered
     }
 
-    /// Drops recorded recency, leaving strip order behind the selected tab.
-    /// Restoring a window selects each tab as it is rebuilt; without this the
-    /// order would just mirror the rebuild.
-    func resetRecency() {
-        recentTabIDs = selectedTabID.map { [$0] } ?? []
-    }
-
     var focusedTab: PaneTab? {
         guard let id = dock.activeGroup?.selected?.contentTabID else { return nil }
         return tabs.first { $0.id == id }
@@ -518,24 +511,11 @@ final class Project: nonisolated Identifiable {
         initialURL: String? = nil,
         initialFocus: BrowserTab.InitialFocus = .addressBar
     ) -> BrowserTab {
-        let browser = makeBrowser(
-            initialURL: initialURL,
-            initialFocus: initialFocus
-        )
+        let browser = BrowserTab(initialURL: initialURL, initialFocus: initialFocus)
         let tab = makeTab(content: .browser(browser))
         insertNextToSelected(tab)
         selectTab(tab.id)
         return browser
-    }
-
-    private func makeBrowser(
-        initialURL: String?,
-        initialFocus: BrowserTab.InitialFocus
-    ) -> BrowserTab {
-        BrowserTab(
-            initialURL: initialURL,
-            initialFocus: initialFocus
-        )
     }
 
     // MARK: - File paths
@@ -864,21 +844,25 @@ final class Project: nonisolated Identifiable {
         return tab
     }
 
-    /// Restores one independent tab and its saved content.
+    /// Restored models enter the project's Dock together. Transient selection
+    /// of each reconstructed tab would rebuild every earlier tab's layout.
     @discardableResult
-    func restoreTab(
-        from snap: SessionSnapshot.ProjectSnapshot.TabSnapshot,
+    func restoreTabs(
+        from snapshots: [SessionSnapshot.ProjectSnapshot.TabSnapshot],
         histories: [String: String] = [:]
-    ) -> PaneTab {
-        let tab = PaneTab(content: makeContent(
-            from: snap.content,
-            localFile: snap.localFile,
-            restoredHistory: snap.historyKey.flatMap { key in
-                histories[key].map { (key: key, content: $0) }
-            }
-        ))
-        append(tab)
-        return tab
+    ) -> [PaneTab] {
+        guard !snapshots.isEmpty else { return [] }
+        let restored = snapshots.map { snapshot in
+            makeTab(content: makeContent(
+                from: snapshot.content,
+                localFile: snapshot.localFile,
+                restoredHistory: snapshot.historyKey.flatMap { key in
+                    histories[key].map { (key: key, content: $0) }
+                }
+            ))
+        }
+        tabs.append(contentsOf: restored)
+        return restored
     }
 
     private func makeContent(
@@ -898,7 +882,7 @@ final class Project: nonisolated Identifiable {
             if let editorState { file.editorState = editorState }
             return .file(file)
         case .browser(let url):
-            return .browser(makeBrowser(initialURL: url, initialFocus: .none))
+            return .browser(BrowserTab(initialURL: url, initialFocus: .none, deferNativeCreation: true))
         case .diff(let repoRoot, let path, let source, let untracked, let origPath):
             return .diff(DiffTab(
                 repoRoot: repoRoot, path: path, source: source,
@@ -920,14 +904,6 @@ final class Project: nonisolated Identifiable {
         } else {
             tabs.append(tab)
         }
-    }
-
-    /// Appends a tab and selects it — used while restoring, which builds tabs
-    /// in saved order.
-    func append(_ tab: PaneTab) {
-        register(tab)
-        tabs.append(tab)
-        selectTab(tab.id)
     }
 
     private func removeTabWithContent(_ contentID: UUID) {

@@ -33,11 +33,12 @@ final class HighlightQueryCacheTests: XCTestCase {
 
         let project = Project(customDirectory: folder.path, layout: .init())
         defer { project.terminateAll() }
-        let parkedTab = project.restoreTab(from: .init(content: .file(path: restored.path, editorState: nil),
-                                                       historyKey: nil, localFile: true))
+        let reopened = project.restoreTabs(from: [restored, source].map {
+            .init(content: .file(path: $0.path, editorState: nil), localFile: true)
+        })
+        let parkedTab = try XCTUnwrap(reopened.first)
         guard case .file(let parked) = parkedTab.content else { return XCTFail("Missing restored file") }
-        let tab = project.restoreTab(from: .init(content: .file(path: source.path, editorState: nil),
-                                                historyKey: nil, localFile: true))
+        let tab = try XCTUnwrap(reopened.last)
         project.selectTab(tab.id)
         guard case .file(let origin) = tab.content else { return XCTFail("Missing restored reader") }
         try await origin.waitForText()

@@ -40,7 +40,7 @@ final class DiffGlyphWorkTests: XCTestCase {
         pane.setEditBufferText(text)
         let rows = DiffLineSplitter.lines(of: text).lines
         pane.decorations = .edit(state: .init(addedLines: [], addedEmphasis: [:], ghosts: []),
-                                 snapshotOffsets: rows.map(\.utf16Range.location), lineCount: rows.count,
+                                 lineCount: rows.count,
                                  ghostBlocks: [0, 2, rows.count].map {
             .init(anchorLine: $0, firstOldLine: $0 + 1, lines: [NSAttributedString(string: "deleted")])
         })
@@ -178,7 +178,7 @@ final class DiffGlyphWorkTests: XCTestCase {
         pane.setEditBufferText(text)
         let rows = DiffLineSplitter.lines(of: text).lines
         pane.decorations = .edit(state: .init(addedLines: [], addedEmphasis: [:], ghosts: []),
-                    snapshotOffsets: rows.map(\.utf16Range.location), lineCount: rows.count, ghostBlocks: [
+                    lineCount: rows.count, ghostBlocks: [
                         .init(anchorLine: 0, firstOldLine: 1, lines: [.init(string: "<main>before</main>")])
                     ])
         view.setFixedLayoutRowHeight(style.maximumLineHeight)
@@ -287,7 +287,7 @@ final class DiffGlyphWorkTests: XCTestCase {
         pane.setEditBufferText(original)
         let lines = DiffLineSplitter.lines(of: original).lines
         pane.decorations = .edit(state: .init(addedLines: [], addedEmphasis: [:], ghosts: []),
-                                 snapshotOffsets: lines.map(\.utf16Range.location), lineCount: lines.count, ghostBlocks: [])
+                                 lineCount: lines.count, ghostBlocks: [])
         v.setFixedLayoutRowHeight(style.maximumLineHeight)
         window.orderFront(nil)
         XCTAssertTrue(window.makeFirstResponder(v))
@@ -348,7 +348,7 @@ final class DiffGlyphWorkTests: XCTestCase {
         pane.setEditBufferText(original)
         let rows = DiffLineSplitter.lines(of: original).lines
         pane.decorations = .edit(state: .init(addedLines: [], addedEmphasis: [:], ghosts: []),
-                                 snapshotOffsets: rows.map(\.utf16Range.location), lineCount: rows.count, ghostBlocks: [])
+                                 lineCount: rows.count, ghostBlocks: [])
         v.setFixedLayoutRowHeight(style.maximumLineHeight)
         window.orderFront(nil)
         XCTAssertTrue(window.makeFirstResponder(v))
@@ -454,7 +454,7 @@ final class DiffGlyphWorkTests: XCTestCase {
         pane.setEditBufferText(text)
         let lines = DiffLineSplitter.lines(of: text).lines
         let decoration = DiffDecorations.edit(state: .init(addedLines: [], addedEmphasis: [:], ghosts: []),
-            snapshotOffsets: lines.map(\.utf16Range.location), lineCount: lines.count, ghostBlocks: [])
+            lineCount: lines.count, ghostBlocks: [])
         pane.decorations = decoration
         view.setFixedLayoutRowHeight(style.maximumLineHeight)
         pane.layoutSubtreeIfNeeded()

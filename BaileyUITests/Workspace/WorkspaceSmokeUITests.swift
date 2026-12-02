@@ -64,7 +64,8 @@ final class WorkspaceSmokeUITests: XCTestCase {
     }
 
     func testIsolatedLaunchAndPaletteKeyboardFocus() throws {
-        let app = try WorkspaceUITestSupport.launch(in: self)
+        let app = try WorkspaceUITestSupport.launch(in: self, clipboardIsReadOnly: true)
+        try WorkspaceUITestSupport.selectASCIIInputSource()
 
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 20))
         XCTAssertTrue(app.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 15))

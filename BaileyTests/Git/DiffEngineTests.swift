@@ -19,7 +19,7 @@ final class DiffEngineTests: XCTestCase {
                     operations: [.delete(oldStart: 0, count: lineCount),
                                  .insert(newStart: 0, count: lineCount)]))
                 let started = CFAbsoluteTimeGetCurrent()
-                let projection = DiffComputation.build(core: core, revealedLines: [])
+                let projection = DiffComputation.review(core: core, revealedLines: [])
                 let elapsed = (CFAbsoluteTimeGetCurrent() - started) * 1_000
                 let removed = projection.unified.rows.filter { $0.kind == .removed }
                 let added = projection.unified.rows.filter { $0.kind == .added }
@@ -49,7 +49,7 @@ final class DiffEngineTests: XCTestCase {
                     operations: [.delete(oldStart: 0, count: lineCount),
                                  .insert(newStart: 0, count: lineCount)]))
                 let started = CFAbsoluteTimeGetCurrent()
-                let result = DiffComputation.build(core: core, revealedLines: [])
+                let result = DiffComputation.review(core: core, revealedLines: [])
                 let elapsed = (CFAbsoluteTimeGetCurrent() - started) * 1_000
                 XCTAssertEqual(result.unified.rows.filter { $0.kind == .removed }.count, lineCount)
                 XCTAssertEqual(result.unified.rows.filter { $0.kind == .added }.count, lineCount)
@@ -76,7 +76,7 @@ final class DiffEngineTests: XCTestCase {
                          .insert(newStart: 0, count: count)]
         ))
         let compute = Task.detached(priority: .utility) {
-            DiffComputation.build(core: core, revealedLines: [])
+            DiffComputation.review(core: core, revealedLines: [])
         }
         try await Task.sleep(for: .milliseconds(40))
         let cancelledAt = Date()
@@ -430,6 +430,46 @@ final class DiffEngineTests: XCTestCase {
         print("AUDIT_DIFF_INTRA_BLOCK pairs=180 medianMs=\(elapsed[3]) worstMs=\(elapsed[6])")
     }
 
+    func testEditableProjectionKeepsExactFoldCoordinatesAndOnlyBuildsTheNativeSplitBaseline() throws {
+        func lines(_ prefix: String) -> String {
+            (0..<150).map { "\(prefix) \($0) 👩‍🚀\r\n" }.joined()
+        }
+        let old = "drop first\r\n" + lines("A") + "drop interior\r\n"
+            + lines("B") + "drop near end\r\n" + lines("C") + "old ending"
+        let new = lines("A") + "插入一\r\n插入二\r\n"
+            + lines("B") + lines("C") + "新 ending\r\n"
+        let pairs = [(old, new), (new, old), (old, ""), ("", new), (old, old)]
+        func signatures(_ document: DiffSideDocument) -> [String] {
+            zip(document.rows, document.lineStartOffsets).map { row, offset in
+                "\(row.kind)/\(row.oldLine ?? -1)/\(row.newLine ?? -1)/\(row.source)/"
+                    + "\(row.sourceRange)/\(row.emphasis)/\(row.missingNewline)/"
+                    + "\(String(describing: row.collapsed))/\(offset)"
+            }
+        }
+        for (before, after) in pairs {
+            let core = DiffCore.compute(oldText: before, newText: after)
+            for revealed: [Range<Int>]? in [nil, [], [25..<38, 160..<200, 305..<312]] {
+                let review = DiffComputation.review(core: core, revealedLines: revealed)
+                let unified = DiffComputation.editing(core: core, revealedLines: revealed, split: false)
+                let split = DiffComputation.editing(core: core, revealedLines: revealed, split: true)
+                let nativeBaseline = try XCTUnwrap(split.split).left
+                XCTAssertNil(unified.split)
+                XCTAssertEqual(unified.folds, DiffEditFold.sourceFolds(
+                    in: review.unified, lineCount: core.newLines.count))
+                XCTAssertEqual(unified.folds, split.folds)
+                XCTAssertEqual(unified.lineCount, core.newLines.count)
+                XCTAssertEqual(unified.state.addedLines, split.state.addedLines)
+                XCTAssertEqual(unified.state.addedEmphasis, split.state.addedEmphasis)
+                XCTAssertTrue(split.state.ghosts.isEmpty)
+                XCTAssertEqual(signatures(nativeBaseline), signatures(review.splitLeft))
+                XCTAssertEqual(Data(nativeBaseline.text.utf8), Data(review.splitLeft.text.utf8))
+                let ghostRanges = unified.state.ghosts.flatMap { $0.lines.map(\.sourceRange) }
+                let actualRemovalRanges = review.unified.rows.filter { $0.kind == .removed }.map(\.sourceRange)
+                XCTAssertEqual(ghostRanges, actualRemovalRanges)
+            }
+        }
+    }
+
     func testEditableSplitPaddingMatchesTheFullSplitAcrossLineChanges() {
         let long = (0..<900).map { "line \($0)\n" }.joined()
         let variants: [(String, String)] = [
@@ -452,7 +492,7 @@ final class DiffEngineTests: XCTestCase {
                 if row.kind == .filler { expected[offset, default: 0] += 1 }
                 else { offset += 1 }
             }
-            XCTAssertEqual(DiffComputation.editableSplitPadding(core: core), expected)
+            XCTAssertEqual(DiffComputation.editing(core: core, revealedLines: nil, split: true).split?.padding, expected)
             XCTAssertEqual(original.splitLeft.rows.count, original.splitRight.rows.count)
         }
     }
@@ -963,5 +1003,60 @@ final class DiffEngineTests: XCTestCase {
         XCTAssertEqual(result.oldRanges, [NSRange(location: 4, length: 4)])
         XCTAssertEqual(result.newRanges, [NSRange(location: 4, length: 5)])
         XCTAssertNil(DiffIntraline.diff(old: "中文👋", new: "中文👋"))
+    }
+}
+
+
+/// Fixtures occasionally need every representation to compare independent
+/// consumers. Production only prepares the editor or readonly documents.
+extension DiffComputation {
+    nonisolated struct Fixture {
+        let review: DiffComputation
+        let editState: DiffEditState
+        var unified: DiffSideDocument { review.unified }
+        var splitLeft: DiffSideDocument { review.splitLeft }
+        var splitRight: DiffSideDocument { review.splitRight }
+    }
+
+    nonisolated static func build(core: DiffCore, revealedLines: [Range<Int>]?) -> Fixture {
+        .init(review: review(core: core, revealedLines: revealedLines),
+              editState: editing(core: core, revealedLines: revealedLines, split: false).state)
+    }
+
+    nonisolated static func compute(oldText: String, newText: String) -> Fixture {
+        build(core: .compute(oldText: oldText, newText: newText), revealedLines: nil)
+    }
+}
+
+extension DiffEditFold {
+    nonisolated static func sourceFolds(in document: DiffSideDocument, lineCount: Int) -> [Self] {
+        let rows = document.rows
+        var following = Array(repeating: lineCount + 1, count: rows.count)
+        var next = lineCount + 1
+        for index in rows.indices.reversed() {
+            following[index] = next
+            if let line = rows[index].newLine { next = line }
+        }
+        var previous = 0
+        var result: [Self] = []
+        for (index, row) in rows.enumerated() {
+            if let separator = row.collapsed {
+                let end = min(lineCount, following[index] - 1)
+                if end > previous, end - previous == separator.hiddenLines {
+                    result.append(Self(range: previous..<end, separator: separator))
+                }
+            } else if let line = row.newLine {
+                previous = line
+            }
+        }
+        return result
+    }
+}
+
+extension DiffDisplay {
+    /// Assertions about source mapping may project the accepted core in the test.
+    /// A normal editable tab never constructs or retains these unused documents.
+    @MainActor var computation: DiffComputation {
+        review ?? .review(core: core, revealedLines: [])
     }
 }

@@ -376,7 +376,8 @@ final class GitChangesUITests: XCTestCase {
         try fixture.git(["add", "--", "same-path.txt"])
         try "WORKTREE\n".write(to: file, atomically: true, encoding: .utf8)
 
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            project: fixture.root, clipboardIsReadOnly: true)
         app.typeKey("g", modifierFlags: [.command, .shift])
         let window = app.windows.firstMatch
         let rows = window.descendants(matching: .any)
@@ -417,7 +418,8 @@ final class GitChangesUITests: XCTestCase {
         try fixture.initializeGit()
         try "after\n".write(to: file, atomically: true, encoding: .utf8)
         try fixture.git(["add", "--", "layout.txt"])
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            project: fixture.root, clipboardIsReadOnly: true)
         let window = app.windows.firstMatch
         let fileMenu = app.menuBars.menuBarItems["File"]
         XCTAssertTrue(fileMenu.waitForExistence(timeout: 10))

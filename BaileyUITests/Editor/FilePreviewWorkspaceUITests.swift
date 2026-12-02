@@ -28,8 +28,10 @@ final class FilePreviewWorkspaceUITests: XCTestCase {
         let original = try allFiles.map { try Data(contentsOf: $0) }
 
         let app = try WorkspaceUITestSupport.launch(
-            in: self, language: "en", configurationHome: fixture.root, project: primary
+            in: self, language: "en", configurationHome: fixture.root, project: primary,
+            clipboardIsReadOnly: true
         )
+        try WorkspaceUITestSupport.selectASCIIInputSource()
         let devID = "chiimagnus.bailey.dev"
 
         func wait(_ message: String, timeout: TimeInterval = 10, until condition: @escaping () -> Bool) {
@@ -168,7 +170,12 @@ final class FilePreviewWorkspaceUITests: XCTestCase {
         let other = app.windows.matching(NSPredicate(format: "identifier != %@", firstID)).firstMatch
         XCTAssertTrue(other.waitForExistence(timeout: 15))
         let second = app.windows.matching(identifier: other.identifier).firstMatch
-        try WorkspaceUITestSupport.addFolder(secondary, to: app, in: second)
+        XCTAssertEqual(app.windows.firstMatch.identifier, second.identifier)
+        // Keep setup on the same native delivery path as the file fixtures.
+        try await deliver([secondary])
+        let secondaryProject = second.buttons.matching(identifier: "bailey.project.row")
+            .matching(NSPredicate(format: "label CONTAINS %@", secondary.path)).firstMatch
+        XCTAssertTrue(secondaryProject.waitForExistence(timeout: 15))
         try await deliver([otherCSV, otherHTML])
         assertAllTabs(second, expected: [otherCSV, otherHTML], excluding: files)
         try await select(otherHTML, in: second)

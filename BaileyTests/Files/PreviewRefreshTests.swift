@@ -23,6 +23,53 @@ final class PreviewRefreshTests: XCTestCase {
         }
     }
 
+    func testConcurrentHardLinkedPreviewAssetsKeepTheirAuthorizedNames() async throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let scoped = root.appending(path: "project")
+        try FileManager.default.createDirectory(at: scoped, withIntermediateDirectories: true)
+        let links = (0..<16).map { scoped.appending(path: "asset-\($0).svg") }
+        let bytes = Data(repeating: 0x41, count: 2 << 20)
+        let first = try XCTUnwrap(links.first)
+        try bytes.write(to: first)
+        for alias in links.dropFirst() { try FileManager.default.linkItem(at: first, to: alias) }
+        let expected = links.map { LocalPathScope.physicalPath($0.path) }
+        let backend = LocalWorkspaceBackend.shared
+
+        for _ in 0..<2 {
+            try await withThrowingTaskGroup(of: Void.self) { jobs in
+                for (index, alias) in links.enumerated() {
+                    jobs.addTask {
+                        let initial = try await backend.revalidatePreviewFile(
+                            alias.path, maxBytes: bytes.count, confinedTo: scoped.path, previous: nil)
+                        XCTAssertEqual(initial.data, bytes)
+                        XCTAssertEqual(initial.file.path, expected[index])
+                        let unchanged = try await backend.revalidatePreviewFile(
+                            alias.path, maxBytes: bytes.count, confinedTo: scoped.path, previous: initial.file)
+                        XCTAssertNil(unchanged.data)
+                        XCTAssertEqual(unchanged.file.path, expected[index])
+                    }
+                }
+                try await jobs.waitForAll()
+            }
+        }
+
+        let initial = try await backend.revalidatePreviewFile(
+            first.path, maxBytes: bytes.count, confinedTo: scoped.path, previous: nil)
+        do {
+            _ = try await backend.revalidatePreviewFile(
+                first.path, maxBytes: bytes.count - 1, confinedTo: scoped.path, previous: initial.file)
+            XCTFail("A smaller allowance cannot reuse an oversized file's cached version")
+        } catch WorkspaceError.tooLarge {}
+        let replacement = Data(repeating: 0x42, count: bytes.count)
+        try replacement.write(to: first, options: .atomic)
+        let changed = try await backend.revalidatePreviewFile(
+            first.path, maxBytes: bytes.count, confinedTo: scoped.path, previous: initial.file)
+        XCTAssertEqual(changed.data, replacement)
+        XCTAssertFalse(changed.file.identity.refersToSameEntry(as: initial.file.identity))
+        XCTAssertEqual(try Data(contentsOf: links[1]), bytes)
+    }
+
     func testScopedPictureReusesExactBytesButRejectsChangedContentAndEscapingReplacement() async throws {
         let root = try directory()
         defer { try? FileManager.default.removeItem(at: root) }

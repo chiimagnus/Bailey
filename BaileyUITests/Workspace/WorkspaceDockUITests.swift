@@ -1006,7 +1006,9 @@ final class WorkspaceDockUITests: XCTestCase {
         let fixture = try WorkspaceUITestFixture(in: self)
         let first = try fixture.file("switch-a.swift", text: "original A\n")
         let second = try fixture.file("switch-b.swift", text: "original B\n")
-        let app = try WorkspaceUITestSupport.launch(in: self, project: fixture.root)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, project: fixture.root, clipboardIsReadOnly: true
+        )
         let window = app.windows.firstMatch
         let firstRow = WorkspaceUITestSupport.fileRow(first, in: window)
         let secondRow = WorkspaceUITestSupport.fileRow(second, in: window)

@@ -2,6 +2,11 @@ import AppKit
 import GhosttyTheme
 import SwiftUI
 
+private struct MarkdownRenderRow {
+    let start: Int
+    let end: Int
+}
+
 struct MarkdownPreview: View {
     let document: MarkdownDocument
     let revision: String
@@ -284,7 +289,7 @@ struct MarkdownPreview: View {
         }
     }
 
-    private func navigate(to fragment: String, rows: [RenderRow]) -> Bool {
+    private func navigate(to fragment: String, rows: [MarkdownRenderRow]) -> Bool {
         guard let target = document.navigationIndex.anchorTarget(fragment) else { return false }
         for disclosure in target.disclosures where !detailsState.isExpanded(
             disclosure.identity, initiallyOpen: disclosure.initiallyOpen
@@ -303,7 +308,7 @@ struct MarkdownPreview: View {
     }
 
     private func revealAndScroll(to index: Int, sourceOffset: Int? = nil,
-                                 rows: [RenderRow]) {
+                                 rows: [MarkdownRenderRow]) {
         var hidden = document.collapsedAncestors(of: index, collapsed: collapsedHeadings)
         if let heading = headingIdentity(at: index), collapsedHeadings.contains(heading) {
             hidden.append(heading)
@@ -336,7 +341,7 @@ struct MarkdownPreview: View {
 
     private func scroll(to block: Int, sourceOffset: Int? = nil,
                         presentation: MarkdownDisplaySpan? = nil, viewportY: CGFloat = 0,
-                        findTarget: MarkdownReaderCoordinates.FindTarget? = nil, rows: [RenderRow]) {
+                        findTarget: MarkdownReaderCoordinates.FindTarget? = nil, rows: [MarkdownRenderRow]) {
         guard let row = rows.first(where: { $0.start <= block && block < $0.end }) else { return }
         if let sourceOffset {
             // Keep the requested anchor through subsequent text and image re-layout.
@@ -355,16 +360,15 @@ struct MarkdownPreview: View {
         jumpPosition.scrollTo(id: row.start, anchor: .top)
     }
 
-    private struct RenderRow {
-        let start: Int
-        let end: Int
-    }
-
     // One SwiftUI Text owns consecutive prose, so text selection can cross paragraphs.
     // Keep groups bounded: a single giant Text would defeat long-document lazy layout.
-    private var renderRows: [RenderRow] {
+    private var renderRows: [MarkdownRenderRow] {
+        if let projection = sourceCoordinates.rowProjection, projection.document == document.projectionID,
+           projection.collapsed == collapsedHeadings {
+            return projection.rows
+        }
         let visible = document.visibleBlockIndices(collapsed: collapsedHeadings)
-        var result: [RenderRow] = []
+        var result: [MarkdownRenderRow] = []
         var cursor = 0
         while cursor < visible.count {
             let start = visible[cursor]
@@ -376,9 +380,10 @@ struct MarkdownPreview: View {
                     end += 1
                 }
             }
-            result.append(RenderRow(start: start, end: end))
+            result.append(MarkdownRenderRow(start: start, end: end))
             cursor += end - start
         }
+        sourceCoordinates.rowProjection = (document.projectionID, collapsedHeadings, result)
         return result
     }
 
@@ -498,6 +503,10 @@ private final class MarkdownReaderCoordinates {
     @ObservationIgnored var pendingSource: (offset: Int, viewportY: CGFloat, waitingForRow: Int?, presentation: MarkdownDisplaySpan?, fromFind: Bool, horizontalTarget: FindTarget?)?
     var visibleRows: Set<Int> { layout.visibleRows }
     @ObservationIgnored var document: MarkdownDocument?
+    // Row structure only follows the parsed document and folds; viewport,
+    // selection, theme and font still layout the actual SwiftUI content.
+    @ObservationIgnored var rowProjection: (document: UUID, collapsed: Set<MarkdownDocument.HeadingIdentity>,
+                                             rows: [MarkdownRenderRow])?
     private(set) var selection: MarkdownReadingSelection?
     @ObservationIgnored var findFrame = CGRect.zero
 

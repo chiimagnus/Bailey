@@ -1135,6 +1135,12 @@ final class DockGroupFocusView: NSView {
         if isActive && focusesEmptySpace { requestFocusAfterClick() }
     }
 
+    override func viewWillStartLiveResize() {
+        // AppKit owns this press through mouse-up; it was not a Dock click.
+        leftMousePressedHere = false
+        super.viewWillStartLiveResize()
+    }
+
     func stopMonitoring() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil

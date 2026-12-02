@@ -214,6 +214,7 @@ nonisolated struct TextFileEncoding: Hashable, Sendable {
         let text: String
         let encoding: TextFileEncoding
         let preservesOriginalBytes: Bool
+        var usesMachineCodePage = false
     }
 
     private func document(_ bytes: Data) -> Document? {
@@ -399,6 +400,7 @@ nonisolated struct TextFileEncoding: Hashable, Sendable {
             : bytes.starts(with: utf16LEBOM.signature) ? utf16LEBOM
             : bytes.starts(with: utf16BEBOM.signature) ? utf16BEBOM : nil
         let chosen: TextFileEncoding
+        var usesMachineCodePage = false
         if let override {
             chosen = override
         } else if let bom {
@@ -412,6 +414,7 @@ nonisolated struct TextFileEncoding: Hashable, Sendable {
                 return .failure(.unsupportedEncoding(cookie))
             }
             chosen = found
+            usesMachineCodePage = cookie == "mbcs"
         } else {
             if hasZeroByte {
                 return inferredUTF16(bytes).map(Result.success) ?? .failure(.binary)
@@ -421,7 +424,10 @@ nonisolated struct TextFileEncoding: Hashable, Sendable {
             return .failure(.unknownEncoding)
         }
         if !chosen.isUTF16 && hasZeroByte { return .failure(.binary) }
-        if let document = chosen.document(bytes) { return .success(document) }
+        if var document = chosen.document(bytes) {
+            document.usesMachineCodePage = usesMachineCodePage
+            return .success(document)
+        }
         return hasZeroByte ? .failure(.binary) : .failure(.invalidContents(chosen.name))
     }
 }

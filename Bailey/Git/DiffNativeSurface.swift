@@ -143,12 +143,13 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
             return
         }
         let display = diff.display
+        let documents = display?.review
         let baseline = diff.editableBaseline
-        let left = diff.isEditing ? baseline?.document : display?.computation.splitLeft
+        let left = diff.isEditing ? baseline?.document : documents?.splitLeft
         let actual: [(DiffCodePaneView?, UUID?, DiffSideDocument?)] = [
-            (unifiedPane, display?.id, display?.computation.unified),
+            (unifiedPane, display?.id, documents?.unified),
             (leftPane, diff.isEditing ? baseline?.id : display?.id, left),
-            (rightPane, display?.id, display?.computation.splitRight),
+            (rightPane, display?.id, documents?.splitRight),
         ]
         let review = actual.compactMap { pane, id, document -> (DiffCodePaneView, [DiffSyntaxSlice])? in
             guard let pane else { return nil }
@@ -266,14 +267,15 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
     }
 
     func rememberScrollAnchor() {
-        guard let diff, let display = diff.display else { return }
+        guard let diff else { return }
         if diff.isEditing {
             if let row = editPane?.firstVisibleRowIndex { pendingAnchor = (nil, row + 1) }
             return
         }
+        guard let review = diff.display?.review else { return }
         let split = diff.preferences.diffStyle == .split
         let pane = split ? rightPane : unifiedPane
-        let rows = split ? display.computation.splitRight.rows : display.computation.unified.rows
+        let rows = split ? review.splitRight.rows : review.unified.rows
         guard let index = pane?.firstVisibleRowIndex, index < rows.count else { return }
         for row in rows[index...] where row.oldLine != nil || row.newLine != nil {
             pendingAnchor = (row.oldLine, row.newLine)
@@ -315,14 +317,13 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
             pane.setEditingFolds(folds, baseDecorations: diff.editDecorations,
                                  revision: diff.editPresentationRevision)
             renderedGhostSourceID = diff.syntaxInput(.editOld)?.id
-            if let display = diff.display {
-                if diff.showsCanonicalComparison {
-                    let review = unifiedPane ?? makeUnifiedPane()
-                    apply(display.computation.unified,
-                          id: display.id, to: review, font: font, style: style, palette: palette,
-                          longLineDisplayWidth: longLineDisplayWidth)
-                    _ = ensureDivider()
-                }
+            if diff.showsCanonicalComparison, let display = diff.display,
+               let review = display.review {
+                let pane = unifiedPane ?? makeUnifiedPane()
+                apply(review.unified,
+                      id: display.id, to: pane, font: font, style: style, palette: palette,
+                      longLineDisplayWidth: longLineDisplayWidth)
+                _ = ensureDivider()
             }
             if split, !diff.showsCanonicalComparison, let baseline = diff.editableBaseline {
                 let left = leftPane ?? makeSplitPane(side: .oldOnly)
@@ -348,7 +349,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
                     pendingFirstChangeRow = max(0, row - 3)
                 }
             }
-        } else if let display = diff.display {
+        } else if let display = diff.display, let review = display.review {
             if split {
                 // Two panes must share fixed row heights; wrapping one side
                 // independently would move corresponding Git rows out of alignment.
@@ -356,27 +357,27 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
                     ? .expanded : longLineDisplayWidth
                 let left = leftPane ?? makeSplitPane(side: .oldOnly)
                 let right = rightPane ?? makeSplitPane(side: .newOnly)
-                apply(display.computation.splitLeft,
+                apply(review.splitLeft,
                       id: display.id, to: left, font: font, style: style, palette: palette,
                       longLineDisplayWidth: splitWidth)
-                apply(display.computation.splitRight,
+                apply(review.splitRight,
                       id: display.id, to: right, font: font, style: style, palette: palette,
                       longLineDisplayWidth: splitWidth)
                 left.onScroll = { [weak right] offset in right?.setScrollOffset(offset) }
                 right.onScroll = { [weak left] offset in left?.setScrollOffset(offset) }
-                restoreAnchor(to: right, rows: display.computation.splitRight.rows)
+                restoreAnchor(to: right, rows: review.splitRight.rows)
                 left.setScrollOffset(right.scrollOffset)
             } else {
                 let pane = unifiedPane ?? makeUnifiedPane()
-                apply(display.computation.unified,
+                apply(review.unified,
                       id: display.id, to: pane, font: font, style: style, palette: palette,
                       longLineDisplayWidth: longLineDisplayWidth)
-                restoreAnchor(to: pane, rows: display.computation.unified.rows)
+                restoreAnchor(to: pane, rows: review.unified.rows)
             }
         }
 
         let plain = diff.source.isPlainRevision
-        let canonical = editing && diff.showsCanonicalComparison && diff.display != nil
+        let canonical = editing && diff.showsCanonicalComparison && diff.display?.review != nil
         let editableSplit = editing && split && diff.editableBaseline != nil && !canonical
         unifiedPane?.isHidden = editing ? !canonical : split || plain
         leftPane?.isHidden = editing ? !editableSplit : !split || plain

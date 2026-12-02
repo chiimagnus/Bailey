@@ -1977,17 +1977,20 @@ final class HTMLFilePreviewTests: XCTestCase {
         let raw = Data(normal.replacingOccurrences(of: "\n  ", with: "\n  " + padding).utf8)
         XCTAssertEqual(raw.count, SVGArtwork.byteLimit)
         let source = root.appending(path: "plot-1.svg")
-        try raw.write(to: source)
-        for index in 2...17 { try FileManager.default.linkItem(at: source, to: root.appending(path: "plot-\(index).svg")) }
+        for index in 1...17 {
+            try raw.write(to: root.appending(path: "plot-\(index).svg"))
+        }
         let html = (1...17).map { "<img src='plot-\($0).svg'>" }.joined()
         let file = try await open(html, in: root)
         defer { file.retireContent() }
         let web = try await display(file, in: root)
-        let widths = try await web.evaluateJavaScript(
-            "Array.from(document.images, image => image.naturalWidth)", contentWorld: .defaultClient
-        ) as? [Int]
-        XCTAssertEqual(widths?.filter { $0 == 18 }.count, 16, "A 32 MiB page may not publish more than sixteen 2 MiB originals")
-        XCTAssertEqual(widths?.filter { $0 == 0 }.count, 1)
+        let results = try await web.callAsyncJavaScript("""
+            const images = Array.from(document.images);
+            const decisions = await Promise.allSettled(images.map(image => image.decode()));
+            return images.map((image, index) => decisions[index].status + ':' + image.naturalWidth);
+            """, arguments: [:], in: nil, contentWorld: .defaultClient) as? [String]
+        XCTAssertEqual(results?.sorted(), Array(repeating: "fulfilled:18", count: 16) + ["rejected:0"],
+                       "A 32 MiB page must decode sixteen 2 MiB originals and reject the excess image")
         XCTAssertEqual(try Data(contentsOf: source), raw)
     }
 

@@ -842,7 +842,9 @@ final class WorkspaceRetentionUITests: XCTestCase {
             let state = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in check() }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [state], timeout: 20), .completed, message)
         }
-        func send(_ script: URL, marker: URL, source: Bool = true, in window: XCUIElement) {
+        func send(_ script: URL, marker: URL, source: Bool = true, in window: XCUIElement) throws {
+            // A relaunched process may restore a different system input source.
+            try WorkspaceUITestSupport.selectASCIIInputSource()
             window.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.58)).click()
             app.typeText("\(source ? "." : "/bin/sh") '\(script.path)'")
             app.typeKey(.return, modifierFlags: [])
@@ -870,7 +872,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
 
         let window = app.windows.firstMatch
         app.typeKey("t", modifierFlags: .command)
-        send(first, marker: firstMarker, in: window)
+        try send(first, marker: firstMarker, in: window)
         let close = window.buttons["_XCUI:CloseWindow"]
         XCTAssertTrue(close.waitForExistence(timeout: 10))
         close.click()
@@ -887,7 +889,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
 
         try quit()
         let restored = reopen()
-        send(second, marker: secondMarker, in: restored)
+        try send(second, marker: secondMarker, in: restored)
         XCTAssertNotEqual(try String(contentsOf: firstMarker, encoding: .utf8),
                           try String(contentsOf: secondMarker, encoding: .utf8),
                           "History replay must not resurrect the original process")
@@ -900,7 +902,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
                       "One actual new capture must contain both replayed and fresh output")
 
         let withAlternate = reopen()
-        send(alternate, marker: alternateMarker, source: false, in: withAlternate)
+        try send(alternate, marker: alternateMarker, source: false, in: withAlternate)
         try quit()
         XCTAssertEqual(try readHistory(), afterReplay,
                        "Closing a foreground alternate screen must not replace primary history")
@@ -938,6 +940,120 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertEqual(address.value as? String, "second focus marker",
                        "Repeating Command-L after a palette handoff must select the whole address")
         XCTAssertEqual(try Data(contentsOf: file), Data("saved bytes\n".utf8))
+    }
+
+    func testNativeQuitRestoresBothBrowserPagesAndRetainsTheirLiveForm() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            configurationHome: fixture.root, project: fixture.root, clipboardIsReadOnly: true)
+        try WorkspaceUITestSupport.selectASCIIInputSource()
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 15))
+        func addPage(_ title: String) {
+            let newBrowser = app.menuItems["New Browser Tab"]
+            XCTAssertTrue(newBrowser.waitForExistence(timeout: 10))
+            newBrowser.click()
+            let address = window.textFields["Search or enter website name"]
+            XCTAssertTrue(address.waitForExistence(timeout: 8))
+            let html = "<!doctype html><title>\(title)</title><h1>\(title) document</h1>"
+                + "<input aria-label='Restored live draft' value='original'>"
+            let url = "data:text/html;base64," + Data(html.utf8).base64EncodedString()
+            address.click()
+            address.typeKey("a", modifierFlags: .command)
+            address.typeText(url)
+            address.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
+            XCTAssertTrue(window.webViews.firstMatch.staticTexts[title + " document"].waitForExistence(timeout: 20))
+        }
+        addPage("Alpha Restore")
+        addPage("Beta Restore")
+        let first = window.buttons["Alpha Restore"]
+        XCTAssertTrue(first.waitForExistence(timeout: 12))
+        first.click()
+        XCTAssertTrue(window.webViews.firstMatch.staticTexts["Alpha Restore document"].waitForExistence(timeout: 12))
+
+        app.typeKey("q", modifierFlags: .command)
+        let stopped = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in app.state == .notRunning },
+                                                object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [stopped], timeout: 18), .completed)
+        app.launch()
+        app.activate()
+        try WorkspaceUITestSupport.selectASCIIInputSource()
+        let restored = app.windows.firstMatch
+        XCTAssertTrue(restored.webViews.firstMatch.staticTexts["Alpha Restore document"].waitForExistence(timeout: 25),
+                      "The saved foreground page must really render after reopening")
+        let beta = restored.buttons["Beta Restore"]
+        XCTAssertTrue(beta.waitForExistence(timeout: 20), "The background page must load without a first click")
+        beta.click()
+        let draft = restored.webViews.firstMatch.textFields["Restored live draft"]
+        XCTAssertTrue(draft.waitForExistence(timeout: 15))
+        XCTAssertEqual(draft.value as? String, "original")
+        draft.click()
+        draft.typeKey("a", modifierFlags: .command)
+        draft.typeText("retained state after restoration")
+        XCTAssertEqual(draft.value as? String, "retained state after restoration")
+        restored.buttons["Alpha Restore"].click()
+        XCTAssertTrue(restored.webViews.firstMatch.staticTexts["Alpha Restore document"].waitForExistence(timeout: 10))
+        beta.click()
+        XCTAssertTrue(draft.waitForExistence(timeout: 10))
+        XCTAssertEqual(draft.value as? String, "retained state after restoration",
+                       "A page that already started must keep its actual WebKit view and form")
+    }
+
+    func testFailedRestoredBrowserKeepsAddressAcrossNormalRelaunch() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let original = "<title>Before logout</title><h1>Before logout</h1>"
+        let recovered = "<title>Recovered document</title><h1>Recovered document</h1>"
+        let file = try fixture.file("restore.html", text: original)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: fixture.root, project: fixture.root,
+            clipboardIsReadOnly: true
+        )
+
+        func quit() {
+            app.typeKey("q", modifierFlags: .command)
+            let stopped = XCTNSPredicateExpectation(
+                predicate: NSPredicate { _, _ in app.state == .notRunning }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [stopped], timeout: 18), .completed)
+        }
+
+        func relaunch() throws -> XCUIElement {
+            app.launch()
+            app.activate()
+            try WorkspaceUITestSupport.selectASCIIInputSource()
+            let window = app.windows.firstMatch
+            XCTAssertTrue(window.waitForExistence(timeout: 15))
+            return window
+        }
+
+        let first = app.windows.firstMatch
+        let newBrowser = app.menuItems["New Browser Tab"]
+        XCTAssertTrue(newBrowser.waitForExistence(timeout: 10))
+        newBrowser.click()
+        let address = first.textFields["Search or enter website name"]
+        XCTAssertTrue(address.waitForExistence(timeout: 10))
+        address.click()
+        try WorkspaceUITestSupport.selectASCIIInputSource()
+        address.typeText(file.absoluteString)
+        address.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
+        XCTAssertTrue(first.webViews.firstMatch.staticTexts["Before logout"].waitForExistence(timeout: 15))
+
+        quit()
+        guard app.state == .notRunning else { return }
+        try FileManager.default.removeItem(at: file)
+        let failed = try relaunch()
+        XCTAssertTrue(failed.buttons["Try Again"].waitForExistence(timeout: 20),
+                      "The saved destination must have genuinely failed after reopening")
+        XCTAssertEqual(failed.textFields["Search or enter website name"].value as? String,
+                       file.absoluteString, "WebKit failure must not erase the saved destination")
+
+        quit()
+        guard app.state == .notRunning else { return }
+        try Data(recovered.utf8).write(to: file, options: .atomic)
+        let restored = try relaunch()
+        XCTAssertTrue(restored.webViews.firstMatch.staticTexts["Recovered document"].waitForExistence(timeout: 20),
+                      "A second cold open must retry the preserved destination without reentering it")
+        XCTAssertEqual(try Data(contentsOf: file), Data(recovered.utf8))
     }
 
     func testRealBrowserKeepsWebContentAcrossFileTabSwitches() throws {
@@ -1096,18 +1212,87 @@ final class WorkspaceRetentionUITests: XCTestCase {
                        "Theme changes must keep the original Ghostty shell process")
     }
 
+    func testRealControlTabCancellationAndPreviewSelectionPreserveShell() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("switcher-neighbor.txt", text: "original switcher bytes\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                     clipboardIsReadOnly: true)
+        try WorkspaceUITestSupport.selectASCIIInputSource()
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 15))
+        func marker(_ filename: String) throws -> String {
+            let url = fixture.root.appendingPathComponent(filename)
+            app.typeText("printf '%s' $$ > '\(url.path)'")
+            app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
+            let file = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                FileManager.default.fileExists(atPath: url.path)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [file], timeout: 12), .completed)
+            return try String(contentsOf: url, encoding: .utf8)
+        }
+
+        app.typeKey("t", modifierFlags: .command)
+        let terminalCenter = window.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.58))
+        terminalCenter.click()
+        let original = try marker("switcher-shell-initial")
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 12))
+        row.doubleClick()
+        let tab = WorkspaceUITestSupport.fileTab(file, in: window)
+        XCTAssertTrue(tab.waitForExistence(timeout: 12))
+        XCTAssertTrue(tab.isSelected)
+        let card = window.descendants(matching: .any).matching(
+            NSPredicate(format: "label BEGINSWITH %@ AND value == %@", "Tab ", "Selected on release")
+        ).firstMatch
+
+        func presentSwitcher() {
+            app.menuBarItems["Panel"].click()
+            let action = app.menuItems["Switch Recent Panel"]
+            XCTAssertTrue(action.waitForExistence(timeout: 5))
+            action.click()
+            XCTAssertTrue(card.waitForExistence(timeout: 5), "The real Panel menu presents the switcher")
+        }
+
+        presentSwitcher()
+        XCTAssertTrue(tab.isSelected, "Highlighting a card must not select it yet")
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        XCTAssertTrue(card.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(tab.isSelected)
+
+        presentSwitcher()
+        let attachment = XCTAttachment(screenshot: window.screenshot())
+        attachment.name = "native-switcher-terminal-preview"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        card.click()
+        XCTAssertTrue(card.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(tab.isSelected, "The real preview card must select its terminal, not the previous file")
+        XCTAssertEqual(try marker("switcher-shell-restored"), original,
+                       "After Escape and a card click, the same Ghostty process owns actual input")
+        app.typeKey(XCUIKeyboardKey.tab, modifierFlags: .control)
+        let switched = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in tab.isSelected }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [switched], timeout: 8), .completed,
+                       "The physical Control-Tab shortcut commits the next recent panel on release")
+        XCTAssertEqual(try Data(contentsOf: file), Data("original switcher bytes\n".utf8))
+    }
+
     func testRealTerminalKeepsSameShellAcrossFileTabAndFind() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("workspace/neighbor.swift", text: "let terminalUntouched = true\n")
         let beforePID = fixture.root.appendingPathComponent("terminal-before.pid")
         let afterPID = fixture.root.appendingPathComponent("terminal-after.pid")
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: file.deletingLastPathComponent())
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", project: file.deletingLastPathComponent(),
+            clipboardIsReadOnly: true
+        )
         let window = app.windows.firstMatch
 
         app.typeKey("t", modifierFlags: .command)
         let terminalCenter = window.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.58))
         terminalCenter.click()
-        func send(_ command: String, marker: URL) {
+        func send(_ command: String, marker: URL) throws {
+            try WorkspaceUITestSupport.selectASCIIInputSource()
             app.typeText(command)
             app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
             let output = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -1116,7 +1301,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [output], timeout: 15), .completed,
                            "The real focused Ghostty PTY must execute the command")
         }
-        send("printf '%s' $$ > '\(beforePID.path)'", marker: beforePID)
+        try send("printf '%s' $$ > '\(beforePID.path)'", marker: beforePID)
         let originalShell = try String(contentsOf: beforePID, encoding: .utf8)
         XCTAssertFalse(originalShell.isEmpty)
 
@@ -1131,7 +1316,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
 
         app.typeKey("[", modifierFlags: [.command, .shift])
         terminalCenter.click()
-        send("printf '%s' $$ > '\(afterPID.path)'", marker: afterPID)
+        try send("printf '%s' $$ > '\(afterPID.path)'", marker: afterPID)
         XCTAssertEqual(try String(contentsOf: afterPID, encoding: .utf8), originalShell,
                        "Switching real App tabs must preserve the same shell process")
         app.typeKey("f", modifierFlags: .command)

@@ -47,6 +47,22 @@ final class CommitGraphLayoutTests: XCTestCase {
                       file: file, line: line)
     }
 
+    func testExpiredPathReleasesItsLaneButNotAColorStillInUse() {
+        // At the 13th parallel tip, palette wrap reuses color 0. The
+        // original path expires first; the wrapped path must still reserve it.
+        let tips = (0..<13).map { index in
+            commit("tip-\(index)", parents: [index == 0 ? "early-base" : "late-base"])
+        }
+        let commits = tips + [commit("early-base"), commit("later", parents: ["late-base"]),
+                              commit("late-base")]
+        let layout = CommitGraphLayout(commits: commits)
+        XCTAssertEqual(layout.rows[0].node, .init(lane: 0, color: 0))
+        XCTAssertEqual(layout.rows[12].node, .init(lane: 12, color: 0))
+        XCTAssertEqual(layout.rows[14].node, .init(lane: 0, color: 1))
+        assertConnected(layout, from: 12, to: 15, color: 0)
+        assertConnected(layout, from: 14, to: 15, color: 1)
+    }
+
     func testWorktreeNodesUseRealHeadsWithoutBecomingCommitsOrChangingHeadAncestors() {
         let head = String(repeating: "a", count: 40)
         let root = String(repeating: "b", count: 40)
@@ -587,8 +603,7 @@ final class CommitGraphLayoutTests: XCTestCase {
         ]
         let first = cache.layout(for: original)
         let reused = cache.layout(for: original)
-        XCTAssertEqual(first.rows.withUnsafeBufferPointer { $0.baseAddress },
-                       reused.rows.withUnsafeBufferPointer { $0.baseAddress })
+        XCTAssertTrue(first.rows === reused.rows)
         XCTAssertEqual(first.knownHeadHistory, Set(["head", "base"]))
 
         let updated = [
@@ -599,11 +614,9 @@ final class CommitGraphLayoutTests: XCTestCase {
         let refreshed = cache.layout(for: updated)
         XCTAssertEqual(refreshed.knownHeadHistory, Set(["side", "base"]))
         XCTAssertEqual(refreshed.rows.map(\.node), first.rows.map(\.node))
-        XCTAssertEqual(first.rows.withUnsafeBufferPointer { $0.baseAddress },
-                       refreshed.rows.withUnsafeBufferPointer { $0.baseAddress },
+        XCTAssertTrue(first.rows === refreshed.rows,
                        "Switching HEAD must reuse the existing rail geometry")
-        XCTAssertEqual(refreshed.rows.withUnsafeBufferPointer { $0.baseAddress },
-                       cache.layout(for: updated).rows.withUnsafeBufferPointer { $0.baseAddress })
+        XCTAssertTrue(refreshed.rows === cache.layout(for: updated).rows)
         let detached = GitStatusModel.RecentCommit(
             hash: "side", shortHash: "side", subject: "side", author: "Test",
             date: .distantPast, parentHashes: ["base"],
@@ -611,8 +624,7 @@ final class CommitGraphLayoutTests: XCTestCase {
         )
         let annotated = [updated[0], detached, updated[2]]
         let reusedAnnotations = cache.layout(for: annotated)
-        XCTAssertEqual(refreshed.rows.withUnsafeBufferPointer { $0.baseAddress },
-                       reusedAnnotations.rows.withUnsafeBufferPointer { $0.baseAddress })
+        XCTAssertTrue(refreshed.rows === reusedAnnotations.rows)
         XCTAssertEqual(reusedAnnotations.knownHeadHistory, Set(["side", "base"]))
 
         // Parent or order changes must invalidate the cached geometry.
@@ -621,13 +633,11 @@ final class CommitGraphLayoutTests: XCTestCase {
         let fresh = CommitGraphLayout(commits: changed)
         XCTAssertEqual(rewritten.rows.map(\.node), fresh.rows.map(\.node))
         XCTAssertEqual(rewritten.rows.map(\.links), fresh.rows.map(\.links))
-        XCTAssertNotEqual(reusedAnnotations.rows.withUnsafeBufferPointer { $0.baseAddress },
-                          rewritten.rows.withUnsafeBufferPointer { $0.baseAddress })
+        XCTAssertTrue(reusedAnnotations.rows !== rewritten.rows)
         let reordered = [detached, updated[0], updated[2]]
         let reorderedLayout = cache.layout(for: reordered)
         XCTAssertEqual(reorderedLayout.rows.map(\.node), CommitGraphLayout(commits: reordered).rows.map(\.node))
-        XCTAssertNotEqual(rewritten.rows.withUnsafeBufferPointer { $0.baseAddress },
-                          reorderedLayout.rows.withUnsafeBufferPointer { $0.baseAddress })
+        XCTAssertTrue(rewritten.rows !== reorderedLayout.rows)
     }
 
     func testThousandRowsWithThirtyParallelRefsDoNotCreatePhantomConnections() {
@@ -701,8 +711,7 @@ final class CommitGraphLayoutTests: XCTestCase {
             let start = ProcessInfo.processInfo.systemUptime
             let reused = cache.layout(for: history)
             reuseTimes.append(ProcessInfo.processInfo.systemUptime - start)
-            XCTAssertEqual(first.rows.withUnsafeBufferPointer { $0.baseAddress },
-                           reused.rows.withUnsafeBufferPointer { $0.baseAddress })
+            XCTAssertTrue(first.rows === reused.rows)
         }
         print(String(format: "5000 Git rows / 150 lanes warm cache: median %.6f s, p95 %.6f s",
                      reuseTimes.sorted()[15], reuseTimes.sorted()[28]))

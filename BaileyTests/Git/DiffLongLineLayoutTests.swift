@@ -84,7 +84,7 @@ final class DiffLongLineLayoutTests: XCTestCase {
         XCTAssertLessThan(count, (source as NSString).length)
         pane.decorations = .edit(
             state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
-            snapshotOffsets: [0], lineCount: 1, ghostBlocks: [])
+            lineCount: 1, ghostBlocks: [])
         pane.layoutSubtreeIfNeeded()
         XCTAssertEqual(pane.textView.liveGitSourceLineCount, 1)
         XCTAssertEqual(pane.textView.frame.width, CGFloat(LongLineDisplayWidth.compact.rawValue), accuracy: 1)
@@ -112,7 +112,7 @@ final class DiffLongLineLayoutTests: XCTestCase {
             pane.setEditBufferText(source)
             pane.decorations = .edit(
                 state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
-                snapshotOffsets: [0], lineCount: 1, ghostBlocks: [])
+                lineCount: 1, ghostBlocks: [])
             pane.layoutSubtreeIfNeeded()
             XCTAssertEqual(pane.textView.liveGitSourceLineCount, 1)
             let expected = try await findTail(in: pane.textView, source: source)
@@ -147,7 +147,7 @@ final class DiffLongLineLayoutTests: XCTestCase {
         pane.setEditBufferText(source)
         pane.decorations = .edit(
             state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
-            snapshotOffsets: [0], lineCount: 1,
+            lineCount: 1,
             ghostBlocks: [
                 .init(anchorLine: 1, firstOldLine: 2, lines: [NSAttributedString(string: "removed EOF row")])
             ])
@@ -171,7 +171,7 @@ final class DiffLongLineLayoutTests: XCTestCase {
         pane.setEditBufferText(payload)
         pane.decorations = .edit(
             state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
-            snapshotOffsets: [0], lineCount: 1, ghostBlocks: [])
+            lineCount: 1, ghostBlocks: [])
         pane.layoutSubtreeIfNeeded()
         let content = pane.textView.nativeContentManager
         func firstLength() throws -> Int {
@@ -214,7 +214,7 @@ final class DiffLongLineLayoutTests: XCTestCase {
         pane.setEditBufferText(source)
         pane.decorations = .edit(
             state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
-            snapshotOffsets: lines.map(\.utf16Range.location), lineCount: lines.count,
+            lineCount: lines.count,
             ghostBlocks: [])
         pane.layoutSubtreeIfNeeded()
         let textView = pane.textView
@@ -258,7 +258,6 @@ final class DiffLongLineLayoutTests: XCTestCase {
         let lines = DiffLineSplitter.lines(of: source).lines
         func decorations(_ ghosts: [DiffDecorations.GhostBlock] = []) -> DiffDecorations {
             .edit(state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
-                  snapshotOffsets: lines.map(\.utf16Range.location),
                   lineCount: lines.count, ghostBlocks: ghosts)
         }
         func applyFont(_ size: CGFloat) {
@@ -328,7 +327,7 @@ final class DiffLongLineLayoutTests: XCTestCase {
         pane.setEditBufferText(source)
         pane.decorations = .edit(
             state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
-            snapshotOffsets: lines.map(\.utf16Range.location), lineCount: lines.count,
+            lineCount: lines.count,
             ghostBlocks: [0, 3, 4, lines.count].map { anchor in
                 .init(anchorLine: anchor, firstOldLine: anchor + 1,
                       lines: [NSAttributedString(string: "deleted row \(anchor)")])
@@ -391,7 +390,7 @@ final class DiffLongLineLayoutTests: XCTestCase {
                 }
                 let decorations = DiffDecorations.edit(
                     state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
-                    snapshotOffsets: lines.map(\.utf16Range.location), lineCount: lines.count,
+                    lineCount: lines.count,
                     ghostBlocks: ghosts)
                 pane.setEditBufferText(source)
                 pane.setEditingFolds([], baseDecorations: decorations, revision: 1)
@@ -455,7 +454,7 @@ final class DiffLongLineLayoutTests: XCTestCase {
         let second = (line as NSString).length + 2
         pane.decorations = .edit(
             state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
-            snapshotOffsets: [0, second], lineCount: 2,
+            lineCount: 2,
             ghostBlocks: [
                 .init(anchorLine: 0, firstOldLine: 1, lines: [NSAttributedString(string: "old first")]),
                 .init(anchorLine: 1, firstOldLine: 3, lines: [NSAttributedString(string: "old middle")]),

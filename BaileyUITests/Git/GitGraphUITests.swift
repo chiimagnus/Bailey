@@ -274,26 +274,39 @@ final class GitGraphUITests: XCTestCase {
 
     func testSwitchingProjectsInsideSameRepositoryKeepsGraphDisclosureScoped() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
-        let nestedFile = try fixture.file("nested/shared.txt", text: "first\n")
+        let nestedPath = "nested-中文/shared.txt"
+        let nestedFile = try fixture.file(nestedPath, text: "first\n")
         try fixture.initializeGit()
         let original = try fixture.git(["rev-parse", "HEAD"])
         try "second\n".write(to: nestedFile, atomically: true, encoding: .utf8)
-        try fixture.git(["add", "--", "nested/shared.txt"])
+        try fixture.git(["add", "--", nestedPath])
         try fixture.git(["commit", "-qm", "second shared revision"])
         let head = try fixture.git(["rev-parse", "HEAD"])
         XCTAssertNotEqual(original, head)
-        let app = try launchGraph(fixture, language: "en")
+        let app = try launchGraph(fixture, language: "en", clipboardIsReadOnly: true)
         let first = app.buttons["E2E fixture history"]
         let second = app.buttons["second shared revision"]
         XCTAssertTrue(first.waitForExistence(timeout: 25))
         XCTAssertTrue(second.waitForExistence(timeout: 25))
         first.click()
         XCTAssertTrue(first.isSelected, "The original Project must own its Graph Selection")
-        let historical = historicalFile("nested/shared.txt", in: app)
+        let historical = historicalFile(nestedPath, in: app)
         XCTAssertTrue(historical.waitForExistence(timeout: 12))
 
-        app.typeKey("a", modifierFlags: [.command, .shift])
-        try WorkspaceUITestSupport.choose(nestedFile.deletingLastPathComponent(), in: app)
+        let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
+            withBundleIdentifier: "chiimagnus.bailey.dev").compactMap(\.bundleURL).first)
+        XCTAssertTrue(bundle.path.contains("DerivedData-Dev/Build/Products/Debug/"))
+        let opened = expectation(description: "Native folder-open event")
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        NSWorkspace.shared.open([nestedFile.deletingLastPathComponent()], withApplicationAt: bundle,
+                                configuration: configuration) { _, error in
+            XCTAssertNil(error)
+            opened.fulfill()
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: 15), .completed)
+        XCTAssertTrue(app.windows.matching(NSPredicate(format: "title CONTAINS %@", "nested-中文"))
+            .firstMatch.waitForExistence(timeout: 15))
         app.typeKey("g", modifierFlags: [.command, .shift])
         XCTAssertTrue(first.waitForExistence(timeout: 25))
         XCTAssertTrue(second.waitForExistence(timeout: 25))
@@ -2015,14 +2028,16 @@ final class GitGraphUITests: XCTestCase {
     }
 
     private func launchGraph(
-        _ fixture: WorkspaceUITestFixture, configurationHome: URL? = nil, language: String? = nil
+        _ fixture: WorkspaceUITestFixture, configurationHome: URL? = nil, language: String? = nil,
+        clipboardIsReadOnly: Bool = false
     ) throws -> XCUIApplication {
         let root = fixture.root.standardizedFileURL.path
         let temporary = FileManager.default.temporaryDirectory.standardizedFileURL.path
         precondition(root.hasPrefix(temporary + "/Bailey-UITest-"),
                      "Git Graph tests may only access an isolated fixture")
         let app = try WorkspaceUITestSupport.launch(
-            in: self, language: language, configurationHome: configurationHome, project: fixture.root)
+            in: self, language: language, configurationHome: configurationHome, project: fixture.root,
+            clipboardIsReadOnly: clipboardIsReadOnly)
         app.typeKey("g", modifierFlags: [.command, .shift])
         XCTAssertTrue(WorkspaceUITestSupport.element("bailey.dock.git", in: app)
             .waitForExistence(timeout: 20))

@@ -200,6 +200,53 @@ final class TextFindTests: XCTestCase {
         XCTAssertLessThan(index.storageBytes, expected.count * MemoryLayout<NSRange>.stride / 4)
     }
 
+    func testQueuedFindUsesTheNewestNativeTextAndDoesNotKeepUndoneMatches() async throws {
+        let source = String(repeating: "alpha beta\n", count: 40_002)
+        let appended = "临时结果👩‍🚀\n"
+        try await withEditor(source) { editor, find in
+            var options = TextFindOptions()
+            options.regex = true
+            find.options = options
+            find.query = "alpha|\\p{L}+beta"
+            try await Task.sleep(for: .milliseconds(3))
+            editor.insertText(appended, replacementRange: NSRange(location: source.utf16.count, length: 0))
+            editor.breakUndoCoalescing()
+            find.query = "临时结果👩‍🚀"
+            try await settle { find.total == 1 }
+            let range = NSRange(location: source.utf16.count,
+                                length: ("临时结果👩‍🚀" as NSString).length)
+            XCTAssertEqual(find.currentMatch, range)
+            XCTAssertEqual(Array(find.visibleMatches(in: range)), [range])
+            XCTAssertEqual(Data(editor.string.utf8), Data((source + appended).utf8))
+            let undo = try XCTUnwrap(editor.undoManager)
+            undo.undo()
+            try await settle { find.total == 0 }
+            XCTAssertNil(find.currentMatch)
+            XCTAssertEqual(Data(editor.string.utf8), Data(source.utf8))
+        }
+    }
+
+    func testHeavySupersededRegexYieldsToTheLatestQuery() async throws {
+        let source = String(repeating: "a", count: 40_000) + "\nfinal-marker\n"
+        try await withEditor(source) { editor, find in
+            var options = TextFindOptions()
+            options.regex = true
+            find.options = options
+            find.query = "(a+)+Z"
+            try await Task.sleep(for: .milliseconds(7))
+            let start = ContinuousClock.now
+            find.query = "final-marker"
+            try await settle { find.total == 1 }
+            XCTAssertLessThan(start.duration(to: .now), .seconds(3),
+                              "Cancellation must not make the latest query wait for an expensive old regex")
+            let marker = (source as NSString).range(of: "final-marker")
+            XCTAssertFalse(find.invalidPattern)
+            XCTAssertEqual(find.currentMatch, marker)
+            XCTAssertEqual(Array(find.visibleMatches(in: marker)), [marker])
+            XCTAssertEqual(Data(editor.string.utf8), Data(source.utf8))
+        }
+    }
+
     func testDenseIndexAtMaximumTextCapacity() {
         let capacity = FileTab.maxTextBytes
         var index = TextFindMatchIndex()

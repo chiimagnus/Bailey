@@ -14,6 +14,12 @@ func expectedCompactCSVRowHeight(_ size: CGFloat) -> CGFloat {
 
 @MainActor
 final class DelimitedGridInteractionTests: XCTestCase {
+    private func nativeHeaderRect(_ logicalColumn: Int, in table: DelimitedNativeTable) throws -> NSRect {
+        let column = try XCTUnwrap(table.nativeColumn(for: logicalColumn))
+        let index = try XCTUnwrap(table.tableColumns.firstIndex { $0 === column })
+        return try XCTUnwrap(table.headerView).headerRect(ofColumn: index)
+    }
+
     func testReadableColumnFitWrapsNaturalLinesWithoutBreakingLongTokens() async throws {
         let latin = String(repeating: "AbCd", count: 325)
         let cjk = String(repeating: "中文材料", count: 15)
@@ -174,8 +180,8 @@ final class DelimitedGridInteractionTests: XCTestCase {
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                 context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1))
         }
-        func point(_ column: Int, fraction: CGFloat = 0.5) -> CGPoint {
-            let rect = header.headerRect(ofColumn: column)
+        func point(_ column: Int, fraction: CGFloat = 0.5) throws -> CGPoint {
+            let rect = try nativeHeaderRect(column, in: table)
             return header.convert(CGPoint(x: rect.minX + rect.width * fraction, y: rect.midY), to: nil)
         }
         func assertStill() {
@@ -220,7 +226,8 @@ final class DelimitedGridInteractionTests: XCTestCase {
         }
         try gesture(from: point(0), to: point(3, fraction: 0.85), cancel: true)
         assertStill()
-        let outside = CGPoint(x: point(3).x, y: point(3).y - 50)
+        let third = try point(3)
+        let outside = CGPoint(x: third.x, y: third.y - 50)
         try gesture(from: point(0), to: outside, cancel: false)
         assertStill()
         try gesture(from: point(0), to: point(0), cancel: false)
@@ -305,8 +312,8 @@ final class DelimitedGridInteractionTests: XCTestCase {
         XCTAssertGreaterThan(table.visibleRect.height, 180)
         XCTAssertTrue(file.canEditDelimited(try XCTUnwrap(file.delimitedTable.parsed)))
         let header = try XCTUnwrap(table.headerView)
-        func point(_ column: Int, fraction: CGFloat) -> CGPoint {
-            let rect = header.headerRect(ofColumn: column)
+        func point(_ column: Int, fraction: CGFloat) throws -> CGPoint {
+            let rect = try nativeHeaderRect(column, in: table)
             return header.convert(CGPoint(x: rect.minX + rect.width * fraction, y: rect.midY), to: nil)
         }
         func event(_ type: NSEvent.EventType, at point: CGPoint) throws -> NSEvent {
@@ -314,7 +321,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                 context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1))
         }
-        let start = point(0, fraction: 0.5), target = point(1, fraction: 0.85)
+        let start = try point(0, fraction: 0.5), target = try point(1, fraction: 0.85)
         var ticks = 0
         let timer = Timer(timeInterval: 0.02, repeats: true) { timer in
             let done = MainActor.assumeIsolated {
@@ -1221,7 +1228,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
                 grid.table.selectColumn(column, modifiers: offset == 0 ? [] : .command)
             }
             let header = try XCTUnwrap(grid.table.headerView)
-            let rect = header.headerRect(ofColumn: scenario.clicked)
+            let rect = try nativeHeaderRect(scenario.clicked, in: grid.table)
             let click = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown,
                 location: header.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil),
                 modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
@@ -1357,7 +1364,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         func markers() throws -> [Data] {
             let bitmap = try XCTUnwrap(header.bitmapImageRepForCachingDisplay(in: header.bounds))
             header.cacheDisplay(in: header.bounds, to: bitmap)
-            let rect = header.headerRect(ofColumn: 1)
+            let rect = try nativeHeaderRect(1, in: table)
             let pixelScale = CGFloat(bitmap.pixelsWide) / header.bounds.width
             return try (0..<2).map { slot in
                 let right = rect.maxX - 4 * scale - CGFloat(slot) * 11 * scale
@@ -1423,7 +1430,8 @@ final class DelimitedGridInteractionTests: XCTestCase {
         XCTAssertLessThan(narrow, 60 * scale)
         try XCTUnwrap(table.nativeColumn(for: 1)).width = 137
         func begin() throws -> NSTextView {
-            let point = header.convert(NSPoint(x: header.headerRect(ofColumn: 0).midX, y: header.bounds.midY), to: nil)
+            let rect = try nativeHeaderRect(0, in: table)
+            let point = header.convert(NSPoint(x: rect.midX, y: header.bounds.midY), to: nil)
             let menuEvent = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
                                                             timestamp: 0, windowNumber: window.windowNumber,
                                                             context: nil, eventNumber: 0, clickCount: 1, pressure: 0))
@@ -1440,7 +1448,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
             let input = try XCTUnwrap(editor.enclosingScrollView)
             XCTAssertTrue(window.firstResponder === editor)
             XCTAssertTrue(file.hasPendingDelimitedEdit)
-            let cell = grid.convert(header.headerRect(ofColumn: 0), from: header)
+            let cell = grid.convert(rect, from: header)
             XCTAssertEqual(input.frame.minX, cell.minX, accuracy: 1)
             XCTAssertEqual(input.frame.maxY, cell.maxY, accuracy: 1)
             XCTAssertTrue(input.superview === grid)
@@ -1909,7 +1917,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
                                                     context: nil, eventNumber: 0, clickCount: 1, pressure: 0))
         XCTAssertNil(grid.table.menu(for: click), "A read-only body has no editing menu")
         let header = try XCTUnwrap(grid.table.headerView)
-        let rect = header.headerRect(ofColumn: 1)
+        let rect = try nativeHeaderRect(1, in: grid.table)
         let headerPoint = header.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
         let headerClick = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: headerPoint, modifierFlags: [],
                                                           timestamp: 0, windowNumber: window.windowNumber,

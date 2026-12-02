@@ -192,7 +192,13 @@ final class TextFind {
     var currentMatch: NSRange? { current.flatMap { ranges?.range(at: $0) } }
     private(set) var invalidPattern = false
     @ObservationIgnored private(set) weak var target: NativeCodeTextView?
+    private enum Operation {
+        case search(selection: NSRange, reveal: Bool)
+        case replace(text: String, range: NSRange?, preserveCase: Bool)
+    }
+
     @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var pendingOperation: Operation?
     @ObservationIgnored private var generation: UInt = 0
     private var ranges: TextFindMatchIndex?
     @ObservationIgnored private var lastRevealedRange: NSRange?
@@ -338,7 +344,7 @@ final class TextFind {
     private func invalidate() {
         generation &+= 1
         task?.cancel()
-        task = nil
+        pendingOperation = nil
         ranges = nil
         current = nil
         invalidPattern = false
@@ -349,23 +355,58 @@ final class TextFind {
         guard isPresented else { return }
         invalidate()
         guard !query.isEmpty, let target else { return }
+        pendingOperation = .search(selection: target.selectedRange(), reveal: reveal)
+        startPendingOperation()
+    }
+
+    /// Cancel stale scans before starting the newest one. While the active
+    /// regex unwinds, pending keystrokes replace one lightweight request;
+    /// they do not capture a new full document or start another worker.
+    private func startPendingOperation() {
+        guard task == nil, let operation = pendingOperation, let target else { return }
+        pendingOperation = nil
         let request = generation
         let text = target.string, query = query, options = options, scope = scope
-        let selection = target.selectedRange()
         task = Task { [weak self, weak target] in
-            let result = await Self.matches(in: text, query: query, options: options,
-                                            scope: scope)
-            guard let self, let target, self.target === target,
-                  isPresented, request == generation, !Task.isCancelled else { return }
-            task = nil
-            guard let result else { invalidPattern = true; return }
-            ranges = result
-            let position = result.lowerBound(selection.location)
-            let index = position == result.count ? 0 : position
-            if let range = result.range(at: index) {
-                select(range, index: index, reveal: reveal && target.selectedRange() == selection)
+            defer {
+                self?.task = nil
+                self?.startPendingOperation()
+            }
+            switch operation {
+            case let .search(selection, reveal):
+                let result = await Self.matches(in: text, query: query, options: options,
+                                                scope: scope)
+                guard let self, let target, self.accepts(request, for: target) else { return }
+                guard let result else { invalidPattern = true; return }
+                ranges = result
+                let position = result.lowerBound(selection.location)
+                let index = position == result.count ? 0 : position
+                if let range = result.range(at: index) {
+                    select(range, index: index, reveal: reveal && target.selectedRange() == selection)
+                }
+            case let .replace(replacement, range, preserveCase):
+                let edit = await Self.replacement(in: text, query: query, options: options,
+                                                  replacement: replacement, range: range,
+                                                  scope: scope, preserveCase: preserveCase)
+                guard let self, let target, self.accepts(request, for: target),
+                      showsReplace, target.window != nil, target.isEditable,
+                      self.replacement == replacement, self.preserveCase == preserveCase,
+                      !target.hasMarkedText(), range == nil || target.selectedRange() == range,
+                      let edit else { return }
+                target.breakUndoCoalescing()
+                let undo = target.undoManager
+                while let undo, undo.groupingLevel > 0 { undo.endUndoGrouping() }
+                undo?.beginUndoGrouping()
+                target.insertText(edit.text, replacementRange: edit.range)
+                target.breakUndoCoalescing()
+                undo?.endUndoGrouping()
+                if range != nil { refresh(reveal: true) }
             }
         }
+    }
+
+    private func accepts(_ request: UInt, for view: NativeCodeTextView) -> Bool {
+        target === view && isPresented && generation == request && !Task.isCancelled
     }
 
     func navigate(forward: Bool) {
@@ -413,8 +454,6 @@ final class TextFind {
     func replace(all: Bool) {
         guard isPresented, showsReplace, let target, target.window != nil, target.isEditable,
               let total, total > 0, !target.hasMarkedText() else { return }
-        let text = target.string, query = query, options = options, replacement = replacement
-        let scope = scope, preserveCase = preserveCase
         let range = all ? nil : currentMatch
         if !all, target.selectedRange() != range {
             navigate(forward: true)
@@ -422,30 +461,13 @@ final class TextFind {
         }
         task?.cancel()
         generation &+= 1
-        let request = generation
-        task = Task { [weak self, weak target] in
-            let edit = await Self.replacement(in: text, query: query, options: options,
-                                              replacement: replacement, range: range, scope: scope,
-                                              preserveCase: preserveCase)
-            guard let self, let target, self.target === target, isPresented, showsReplace,
-                  generation == request, !Task.isCancelled, target.window != nil, target.isEditable,
-                  self.replacement == replacement, self.preserveCase == preserveCase, !target.hasMarkedText(),
-                  all || target.selectedRange() == range, let edit else { return }
-            task = nil
-            target.breakUndoCoalescing()
-            let undo = target.undoManager
-            while let undo, undo.groupingLevel > 0 { undo.endUndoGrouping() }
-            undo?.beginUndoGrouping()
-            target.insertText(edit.text, replacementRange: edit.range)
-            target.breakUndoCoalescing()
-            undo?.endUndoGrouping()
-            if !all { refresh(reveal: true) }
-        }
+        pendingOperation = .replace(text: replacement, range: range, preserveCase: preserveCase)
+        startPendingOperation()
     }
 
     @concurrent private static func matches(in text: String, query: String, options: TextFindOptions,
                                             scope: NSRange?) async -> TextFindMatchIndex? {
-        guard let expression = try? options.expression(for: query) else { return nil }
+        guard !Task.isCancelled, let expression = try? options.expression(for: query) else { return nil }
         let source = text as NSString
         var cached = TextFindMatchIndex()
         let searchRange = scope ?? NSRange(location: 0, length: source.length)
@@ -467,7 +489,7 @@ final class TextFind {
     @concurrent private static func replacement(in text: String, query: String, options: TextFindOptions,
                                                 replacement: String, range: NSRange?, scope: NSRange?,
                                                 preserveCase: Bool) async -> Edit? {
-        guard let expression = try? options.expression(for: query) else { return nil }
+        guard !Task.isCancelled, let expression = try? options.expression(for: query) else { return nil }
         let source = text as NSString
         let full = scope ?? NSRange(location: 0, length: source.length)
         guard NSMaxRange(full) <= source.length else { return nil }

@@ -241,7 +241,10 @@ struct SourceTextEditor: NSViewRepresentable {
     /// document, and this runs on every SwiftUI render.
     private func apply(to textView: NativeCodeTextView, scrollView: NSScrollView) {
         textView.isEditable = file.readOnlyReason == nil && file.reloadError == nil && file.delimitedEditTask == nil
-        if textView.font != font {
+        let fontChanged = textView.font != font
+        let reconfigureWidth = fontChanged || textView.longLineDisplayWidth != longLineDisplayWidth
+            || textView.wrapsAtViewport != wrapLines
+        if fontChanged {
             textView.font = font
             textView.updateGutter()
         }
@@ -252,8 +255,10 @@ struct SourceTextEditor: NSViewRepresentable {
         }
         textView.insertionPointColor = palette.insertionPoint
         textView.selectedLineHighlightColor = palette.lineHighlight
-        textView.longLineDisplayWidth = longLineDisplayWidth
-        textView.configureWrapping(wrapLines, viewportWidth: scrollView.contentView.bounds.width)
+        if reconfigureWidth {
+            textView.longLineDisplayWidth = longLineDisplayWidth
+            textView.configureWrapping(wrapLines, viewportWidth: scrollView.contentView.bounds.width)
+        }
         if let gutter = textView.gutterView {
             gutter.backgroundColor = palette.background
             gutter.textColor = palette.gutterText
@@ -759,7 +764,12 @@ private final class RestorableScrollView: NSScrollView {
         }
     }
     private var allowsEarlyEmbeddedViewport = true
-    private var lastViewportSize: NSSize = .zero
+    private var appliedViewportSize: NSSize?
+    private var visibleViewportSize: NSSize? {
+        let size = contentView.bounds.size
+        guard window != nil, !isHiddenOrHasHiddenAncestor, size.width > 0, size.height > 0 else { return nil }
+        return size
+    }
     private var geometryUpdateScheduled = false
     private var reparentedOffset: NSPoint?
     override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -772,30 +782,28 @@ private final class RestorableScrollView: NSScrollView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window != nil, reparentedOffset != nil { scheduleEditorGeometryUpdate() }
+        if reparentedOffset != nil { scheduleEditorGeometryUpdate() }
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        scheduleEditorGeometryUpdate()
     }
 
     override func layout() {
         super.layout()
-        let viewportSize = contentView.bounds.size
-        if viewportSize.width > 0, viewportSize.height > 0, viewportSize != lastViewportSize {
-            let first = lastViewportSize == .zero
-            lastViewportSize = viewportSize
-            if first, let editor = documentView as? NativeCodeTextView {
-                // The first navigation must use final width, not a pixel
-                // offset calculated in the provisional TextKit container.
-                editor.configureWrapping(editor.wrapsAtViewport, viewportWidth: viewportSize.width)
-            } else {
-                scheduleEditorGeometryUpdate()
-            }
+        guard let size = visibleViewportSize, let editor = documentView as? NativeCodeTextView else { return }
+        if appliedViewportSize == nil {
+            // The first navigation needs measured geometry, not the provisional
+            // TextKit width from before AppKit mounted the scroll view.
+            appliedViewportSize = size
+            editor.configureWrapping(editor.wrapsAtViewport, viewportWidth: size.width)
+        } else {
+            scheduleEditorGeometryUpdate()
         }
         restoreInitialOffsetIfReady()
-        // An ordinary fresh mount already has positioned glyphs. Submit
-        // the first embedded query here, never from within scroll restoration.
-        // The document view's coalesced read still reconciles a later layout.
-        if allowsEarlyEmbeddedViewport, lastViewportSize != .zero, !geometryUpdateScheduled,
-           window != nil, let editor = documentView as? NativeCodeTextView,
-           !editor.isHiddenOrHasHiddenAncestor,
+        // Submit the first embedded query only after visible glyphs are positioned.
+        if allowsEarlyEmbeddedViewport, !geometryUpdateScheduled,
            let owner = editor.syntaxCoordinator, owner.needsInitialEmbeddedViewport {
             let ranges = editor.syntaxVisibleRanges()
             if !ranges.isEmpty { owner.updateViewport(ranges) }
@@ -803,14 +811,9 @@ private final class RestorableScrollView: NSScrollView {
     }
 
     private func restoreInitialOffsetIfReady() {
-        guard window != nil, bounds.width > 0, bounds.height > 0,
+        guard let size = visibleViewportSize, size == appliedViewportSize,
               let textView = documentView as? NativeCodeTextView,
               textView.frame.width > 0, let restore = restoreOnFirstLayout else { return }
-        // The initial 1000pt TextKit container may wrap long lines until the
-        // scroll view gets its actual width. Size it first, before mapping a
-        // persisted document Y position back to a paragraph.
-        textView.configureWrapping(textView.wrapsAtViewport,
-                                   viewportWidth: contentView.bounds.width)
         restoreOnFirstLayout = nil
         restore()
     }
@@ -825,29 +828,34 @@ private final class RestorableScrollView: NSScrollView {
     /// scroll-view layout, then clamp the old offset to the new scroll range
     /// and refresh the scroller thumb/proportion.
     private func scheduleEditorGeometryUpdate() {
-        guard !geometryUpdateScheduled else { return }
+        guard !geometryUpdateScheduled, let size = visibleViewportSize,
+              size != appliedViewportSize || reparentedOffset != nil else { return }
         geometryUpdateScheduled = true
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.geometryUpdateScheduled = false
-            guard let textView = self.documentView as? NativeCodeTextView else { return }
+            guard let size = self.visibleViewportSize,
+                  let textView = self.documentView as? NativeCodeTextView,
+                  size != self.appliedViewportSize || self.reparentedOffset != nil else { return }
+            let widthChanged = size.width != self.appliedViewportSize?.width
+            let reparented = self.reparentedOffset != nil
+            self.appliedViewportSize = size
             let clipView = self.contentView
             // TextKit 2 can revise the estimated document height during tile().
             // Save the reader's position before layout, not after AppKit has
             // already anchored the scroll view to a new document end.
             let previousOrigin = self.reparentedOffset ?? clipView.bounds.origin
 
-            textView.configureWrapping(textView.wrapsAtViewport,
-                                       viewportWidth: self.contentView.bounds.width)
-            textView.needsLayout = true
+            if widthChanged {
+                textView.configureWrapping(textView.wrapsAtViewport, viewportWidth: size.width)
+            } else if let width = textView.textContainer?.size.width {
+                textView.setCodeWidth(width)
+            }
             textView.layoutSubtreeIfNeeded()
 
-            // Re-place the scrollers against the new width. An overlay scroller
-            // that was faded out when the viewport changed keeps the frame it
-            // had, so it comes back at the editor's *old* trailing edge — most
-            // visibly after Dock group resizing, where it reappears
-            // mid-document with text running past it.
-            self.tile()
+            // Re-place faded overlay scrollers when the horizontal geometry
+            // changes; otherwise AppKit can fade them in at the old edge.
+            if widthChanged || reparented { self.tile() }
 
             // Reparenting can change the available scroll viewport width.
             // Restore the same clamped position after layout, without a second

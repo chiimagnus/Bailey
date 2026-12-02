@@ -1134,28 +1134,6 @@ nonisolated struct DiffEditFold: Equatable {
     let range: Range<Int> // 0-based source lines; first line hosts the expander
     let separator: DiffCollapsedRun
 
-    static func sourceFolds(in document: DiffSideDocument, lineCount: Int) -> [Self] {
-        let rows = document.rows
-        var following = Array(repeating: lineCount + 1, count: rows.count)
-        var next = lineCount + 1
-        for index in rows.indices.reversed() {
-            following[index] = next
-            if let line = rows[index].newLine { next = line }
-        }
-        var previous = 0
-        var result: [Self] = []
-        for (index, row) in rows.enumerated() {
-            if let separator = row.collapsed {
-                let end = min(lineCount, following[index] - 1)
-                if end > previous, end - previous == separator.hiddenLines {
-                    result.append(Self(range: previous..<end, separator: separator))
-                }
-            } else if let line = row.newLine {
-                previous = line
-            }
-        }
-        return result
-    }
 }
 
 /// A block of removed lines shown as read-only ghosts in edit mode, anchored
@@ -1347,15 +1325,23 @@ nonisolated struct DiffCore {
     }
 }
 
-/// Everything the viewer needs for one old/new content pair, precomputed off
-/// the main actor: the shared line diff plus unified and split documents.
+/// Read-only documents for the same compared source, produced off-main.
 nonisolated struct DiffComputation {
     let unified: DiffSideDocument
     let splitLeft: DiffSideDocument
     let splitRight: DiffSideDocument
-    /// Live decorations for the edit-mode buffer: added lines, word-level
-    /// emphasis, and read-only deletion ghost blocks.
-    let editState: DiffEditState
+
+    struct Editing {
+        struct Split {
+            let left: DiffSideDocument
+            let padding: [Int: Int]
+        }
+
+        let state: DiffEditState
+        let lineCount: Int
+        let folds: [DiffEditFold]
+        let split: Split?
+    }
 
     /// Read-only save conflict comparison uses the same rows and emphasis,
     /// without allocating the split and editable projections it never shows.
@@ -1368,7 +1354,7 @@ nonisolated struct DiffComputation {
 
     /// Revealed ranges are anchored to the immutable original file.
     /// Pass nil to disable folding entirely.
-    static func build(core: DiffCore, revealedLines: [Range<Int>]?) -> DiffComputation {
+    static func review(core: DiffCore, revealedLines: [Range<Int>]?) -> DiffComputation {
         let blocks = DiffBlocks(ops: core.ops, oldLines: core.oldLines, newLines: core.newLines)
         let unified = buildUnified(
             blocks: blocks, oldLines: core.oldLines, newLines: core.newLines,
@@ -1376,25 +1362,66 @@ nonisolated struct DiffComputation {
             newMissingNewline: core.newMissingNewline,
             revealedLines: revealedLines
         )
-        let (left, right) = buildSplit(
+        var right = DocumentBuilder()
+        let left = buildSplitLeft(
             blocks: blocks, oldLines: core.oldLines, newLines: core.newLines,
             oldMissingNewline: core.oldMissingNewline,
             newMissingNewline: core.newMissingNewline,
-            revealedLines: revealedLines
+            revealedLines: revealedLines,
+            appendRight: { right.append($0, text: $1) }
         )
-
-        return DiffComputation(
-            unified: unified,
-            splitLeft: left,
-            splitRight: right,
-            editState: editState(blocks: blocks, oldLines: core.oldLines)
-        )
+        return DiffComputation(unified: unified, splitLeft: left, splitRight: right.document())
     }
 
-    /// Extra blank rows on the editable side when old lines outnumber new
-    /// lines within a change block. No complete unfolded split document needed.
-    static func editableSplitPadding(core: DiffCore) -> [Int: Int] {
-        let blocks = DiffBlocks(ops: core.ops)
+    /// The editable native document already holds the entire new source.
+    /// Only Split needs the left review and a count of right-side filler rows.
+    static func editing(
+        core: DiffCore, revealedLines: [Range<Int>]?, split: Bool
+    ) -> Editing {
+        let blocks = DiffBlocks(ops: core.ops, oldLines: core.oldLines, newLines: core.newLines)
+        let state = editState(blocks: blocks, oldLines: core.oldLines, needsGhosts: !split)
+        let splitProjection: Editing.Split? = if split {
+            Editing.Split(
+                left: buildSplitLeft(
+                    blocks: blocks, oldLines: core.oldLines, newLines: core.newLines,
+                    oldMissingNewline: core.oldMissingNewline,
+                    newMissingNewline: core.newMissingNewline,
+                    revealedLines: revealedLines, appendRight: nil
+                ),
+                padding: editableSplitPadding(blocks: blocks)
+            )
+        } else {
+            nil
+        }
+        return Editing(state: state, lineCount: core.newLines.count,
+                       folds: sourceFolds(blocks: blocks, revealedLines: revealedLines),
+                       split: splitProjection)
+    }
+
+    private static func sourceFolds(
+        blocks: DiffBlocks, revealedLines: [Range<Int>]?
+    ) -> [DiffEditFold] {
+        guard let revealedLines else { return [] }
+        var folds: [DiffEditFold] = []
+        for (index, item) in blocks.items.enumerated() {
+            if Task.isCancelled { break }
+            guard case let .equal(old, new, count) = item else { continue }
+            let segments = equalSegments(
+                oldStart: old, count: count, hasChangeBefore: index > 0,
+                hasChangeAfter: index < blocks.items.count - 1, revealedLines: revealedLines
+            )
+            for case let .fold(hidden, direction) in segments {
+                let baseline = (old + hidden.lowerBound)..<(old + hidden.upperBound)
+                let source = (new + hidden.lowerBound)..<(new + hidden.upperBound)
+                folds.append(DiffEditFold(range: source,
+                    separator: DiffCollapsedRun(baselineRange: baseline, direction: direction)))
+            }
+        }
+        return folds
+    }
+
+    /// Extra blank rows when old lines outnumber new lines in a change block.
+    private static func editableSplitPadding(blocks: DiffBlocks) -> [Int: Int] {
         var padding: [Int: Int] = [:]
         var newLine = 0
         for item in blocks.items {
@@ -1408,11 +1435,6 @@ nonisolated struct DiffComputation {
             }
         }
         return padding
-    }
-
-    /// Full render with no folding — the shape the invariant tests verify.
-    static func compute(oldText: String, newText: String) -> DiffComputation {
-        build(core: .compute(oldText: oldText, newText: newText), revealedLines: nil)
     }
 
     // MARK: Collapse planning
@@ -1487,14 +1509,9 @@ nonisolated struct DiffComputation {
     /// blocks anchored to the new-file line they sit in front of
     /// (`anchorLine == line count` marks a deletion at end-of-file). Rebuilt
     /// live (debounced) as the user types.
-    static func editState(
-        ops: [DiffLineOp], oldLines: [DiffSourceLine], newLines: [DiffSourceLine]
+    private static func editState(
+        blocks: DiffBlocks, oldLines: [DiffSourceLine], needsGhosts: Bool
     ) -> DiffEditState {
-        editState(blocks: DiffBlocks(ops: ops, oldLines: oldLines, newLines: newLines),
-                  oldLines: oldLines)
-    }
-
-    private static func editState(blocks: DiffBlocks, oldLines: [DiffSourceLine]) -> DiffEditState {
         var added: [Int] = []
         var addedEmphasis: [Int: [NSRange]] = [:]
         var ghosts: [DiffEditGhostBlock] = []
@@ -1508,7 +1525,7 @@ nonisolated struct DiffComputation {
                 for index in block.inserts {
                     if let ranges = block.newEmphasis[index] { addedEmphasis[index] = ranges }
                 }
-                if let first = block.deletes.first {
+                if needsGhosts, let first = block.deletes.first {
                     ghosts.append(DiffEditGhostBlock(
                         anchorLine: block.inserts.first ?? newCursor,
                         firstOldLine: first + 1,
@@ -1542,18 +1559,15 @@ nonisolated struct DiffComputation {
         }
         var items: [Item] = []
 
-        init(ops: [DiffLineOp], oldLines: [DiffSourceLine]? = nil,
-             newLines: [DiffSourceLine]? = nil) {
+        init(ops: [DiffLineOp], oldLines: [DiffSourceLine], newLines: [DiffSourceLine]) {
             var pending = Block()
             func flush() {
                 if !pending.deletes.isEmpty || !pending.inserts.isEmpty {
-                    if let oldLines, let newLines {
-                        let ranges = DiffComputation.blockEmphasis(
-                            pending, oldLines: oldLines, newLines: newLines
-                        )
-                        pending.oldEmphasis = ranges.old
-                        pending.newEmphasis = ranges.new
-                    }
+                    let ranges = DiffComputation.blockEmphasis(
+                        pending, oldLines: oldLines, newLines: newLines
+                    )
+                    pending.oldEmphasis = ranges.old
+                    pending.newEmphasis = ranges.new
                     items.append(.block(pending))
                     pending = Block()
                 }
@@ -1695,13 +1709,12 @@ nonisolated struct DiffComputation {
         return builder.document()
     }
 
-    private static func buildSplit(
+    private static func buildSplitLeft(
         blocks: DiffBlocks, oldLines: [DiffSourceLine], newLines: [DiffSourceLine],
         oldMissingNewline: Bool, newMissingNewline: Bool,
-        revealedLines: [Range<Int>]?
-    ) -> (left: DiffSideDocument, right: DiffSideDocument) {
+        revealedLines: [Range<Int>]?, appendRight: ((DiffRow, Substring) -> Void)?
+    ) -> DiffSideDocument {
         var left = DocumentBuilder()
-        var right = DocumentBuilder()
 
         func filler() -> DiffRow {
             DiffRow(
@@ -1738,7 +1751,7 @@ nonisolated struct DiffComputation {
                                 ),
                                 text: oldLines[oldIndex].text
                             )
-                            right.append(
+                            appendRight?(
                                 DiffRow(
                                     kind: .context,
                                     oldLine: oldIndex + 1,
@@ -1748,7 +1761,7 @@ nonisolated struct DiffComputation {
                                     emphasis: [],
                                     missingNewline: false
                                 ),
-                                text: newLines[newIndex].text
+                                newLines[newIndex].text
                             )
                         }
                     case .fold(let hidden, let direction):
@@ -1758,7 +1771,7 @@ nonisolated struct DiffComputation {
                             direction: direction
                         )
                         left.append(separator, text: "")
-                        right.append(separator, text: "")
+                        appendRight?(separator, "")
                     }
                 }
             case .block(let block):
@@ -1783,7 +1796,7 @@ nonisolated struct DiffComputation {
                     }
                     if rowOffset < block.inserts.count {
                         let newIndex = block.inserts[rowOffset]
-                        right.append(
+                        appendRight?(
                             DiffRow(
                                 kind: .added,
                                 oldLine: nil,
@@ -1793,14 +1806,14 @@ nonisolated struct DiffComputation {
                                 emphasis: block.newEmphasis[newIndex] ?? [],
                                 missingNewline: newMissingNewline && newIndex == newLines.count - 1
                             ),
-                            text: newLines[newIndex].text
+                            newLines[newIndex].text
                         )
                     } else {
-                        right.append(filler(), text: "")
+                        appendRight?(filler(), "")
                     }
                 }
             }
         }
-        return (left.document(), right.document())
+        return left.document()
     }
 }
