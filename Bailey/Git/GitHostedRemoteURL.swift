@@ -83,7 +83,7 @@ nonisolated struct GitHostedRemoteURL: Sendable {
 
     /// Encode each component so a Git ref's slash, literal percent, and
     /// fragment characters cannot change the website destination.
-    static func segment(_ value: String) -> String {
+    private static func segment(_ value: String) -> String {
         let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
         return value.addingPercentEncoding(withAllowedCharacters: unreserved) ?? ""
     }
@@ -111,16 +111,6 @@ nonisolated struct GitHostedRemoteURL: Sendable {
         return url.url
     }
 
-    func reviewURL(_ number: Int) -> URL? {
-        guard number > 0 else { return nil }
-        switch provider {
-        case .github: return repositoryURL.appendingPathComponent("pull").appendingPathComponent(String(number))
-        case .gitlab: return repositoryURL.appendingPathComponent("-").appendingPathComponent("merge_requests")
-            .appendingPathComponent(String(number))
-        default: return nil
-        }
-    }
-
     func commitURL(_ oid: String) -> URL? {
         guard Self.validOID(oid) else { return nil }
         switch provider {
@@ -136,7 +126,7 @@ nonisolated struct GitHostedRemoteURL: Sendable {
         }
     }
 
-    static func validOID(_ oid: String) -> Bool {
+    private static func validOID(_ oid: String) -> Bool {
         (oid.utf8.count == 40 || oid.utf8.count == 64) && oid.utf8.allSatisfy {
             (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
         }
