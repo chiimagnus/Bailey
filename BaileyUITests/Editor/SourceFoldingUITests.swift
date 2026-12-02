@@ -85,6 +85,76 @@ final class SourceFoldingUITests: XCTestCase {
     }
 
 
+    func testSourceFindRailMatchesTheOverlayThumbTrailingEdge() throws {
+        try verifySourceFindRailMatchesTheNativeThumb(showScrollBars: "WhenScrolling")
+    }
+
+    func testSourceFindRailMatchesTheLegacyThumbTrailingEdge() throws {
+        try verifySourceFindRailMatchesTheNativeThumb(showScrollBars: "Always")
+    }
+
+    private func verifySourceFindRailMatchesTheNativeThumb(showScrollBars: String) throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let home = try WorkspaceUITestFixture(in: self)
+        _ = try home.file(".config/bailey-dev/config.toml", text: "theme = \"dark\"\n")
+        let text = (0..<800).map { [95, 400, 670].contains($0) ? "needle \($0)\n" : "line \($0)\n" }.joined()
+        let file = try fixture.file("Long scroll.txt", text: text)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            configurationHome: home.root, project: fixture.root, clipboardIsReadOnly: true,
+            showScrollBars: showScrollBars)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        let editor = window.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 15))
+        editor.click()
+        app.typeKey("f", modifierFlags: .command)
+        let query = window.textFields["bailey.find.query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 8))
+        query.typeText("needle")
+        let count = window.staticTexts["bailey.find.count"]
+        let found = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (count.value as? String ?? count.label).hasSuffix(" of 3")
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [found], timeout: 8), .completed)
+        let scroll = window.scrollViews.containing(.textView, identifier: nil).firstMatch
+        scroll.scroll(byDeltaX: 0, deltaY: -1850)
+        let bar = try XCTUnwrap(scroll.scrollBars.allElementsBoundByIndex.first { $0.frame.height > $0.frame.width * 3 })
+        bar.hover()
+        let shot = window.screenshot()
+        let image = XCTAttachment(screenshot: shot)
+        image.name = "原生垂直滑块与搜索标记 \(showScrollBars)"
+        image.lifetime = .keepAlways
+        add(image)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(shot.image.tiffRepresentation)))
+        let scale = CGFloat(bitmap.pixelsWide) / window.frame.width
+        let bounds = bar.frame.offsetBy(dx: -window.frame.minX, dy: -window.frame.minY)
+        let rows = Int((bounds.minY + 36) * scale)..<Int((bounds.maxY - 12) * scale)
+        let columns = Int(bounds.minX * scale)..<Int(bounds.maxX * scale)
+        var greyEdge: Int?
+        var marksEdge: Int?
+        for x in columns {
+            var grey = 0, marks = 0
+            for y in rows {
+                guard let rgb = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                let spread = max(rgb.redComponent, rgb.greenComponent, rgb.blueComponent)
+                    - min(rgb.redComponent, rgb.greenComponent, rgb.blueComponent)
+                if spread < 0.10 && rgb.redComponent > 0.30 { grey += 1 }
+                if rgb.redComponent > 0.75 && rgb.greenComponent > 0.20 && rgb.blueComponent < 0.35 { marks += 1 }
+            }
+            if grey > 10 { greyEdge = x }
+            if marks > 5 { marksEdge = x }
+        }
+        let thumb = try XCTUnwrap(greyEdge, "The original native scroller thumb must be visible")
+        let marker = try XCTUnwrap(marksEdge, "The Find marks must be visible on the scroller")
+        print("NATIVE_SCROLL_EDGE style=\(showScrollBars) scale=\(scale) thumb=\(thumb) marker=\(marker)")
+        XCTAssertEqual(Double(marker), Double(thumb), accuracy: 1,
+                       "Right edges of the actual native thumb and colored marks must share a pixel")
+        XCTAssertEqual(try Data(contentsOf: file), Data(text.utf8))
+    }
+
     func testOverviewDoesNotObscureNativeWorkspacePanels() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

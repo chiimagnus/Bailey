@@ -13,6 +13,7 @@ enum WorkspaceUITestSupport {
         let owner: ObjectIdentifier
         let project: URL?
         let clipboardIsReadOnly: Bool
+        let showScrollBars: String?
     }
 
     private static var session: Session?
@@ -22,7 +23,7 @@ enum WorkspaceUITestSupport {
     static func launch(
         in test: XCTestCase, language: String? = nil,
         configurationHome: URL? = nil, project: URL? = nil,
-        clipboardIsReadOnly: Bool = false
+        clipboardIsReadOnly: Bool = false, showScrollBars: String? = nil
     ) throws -> XCUIApplication {
         if !observing {
             XCTestObservationCenter.shared.addTestObserver(observer)
@@ -34,6 +35,7 @@ enum WorkspaceUITestSupport {
         if let current = session, current.owner == owner,
            current.language == language, current.project == project,
            current.clipboardIsReadOnly == clipboardIsReadOnly,
+           current.showScrollBars == showScrollBars,
            current.usesFixtureHome == (configurationHome != nil),
            (configurationHome == nil || current.home == configurationHome),
            current.app.state != .notRunning {
@@ -67,6 +69,7 @@ enum WorkspaceUITestSupport {
         ), "UI configuration must belong to an isolated fixture")
         app.launchArguments = ["--isolated-ui-test"]
         if let language { app.launchArguments += ["-AppleLanguages", "(\(language))"] }
+        if let showScrollBars { app.launchArguments += ["-AppleShowScrollBars", showScrollBars] }
         app.launchEnvironment["BAILEY_UI_TEST_RUN_ID"] = UUID().uuidString
         if let project {
             precondition(project.path.hasPrefix(
@@ -80,7 +83,7 @@ enum WorkspaceUITestSupport {
         session = Session(app: app, home: home, language: language,
                           usesFixtureHome: configurationHome != nil,
                           owner: owner, project: project,
-                          clipboardIsReadOnly: clipboardIsReadOnly)
+                          clipboardIsReadOnly: clipboardIsReadOnly, showScrollBars: showScrollBars)
         test.addTeardownBlock { @MainActor in
             if let active = session, active.app === app { finishSession() }
             let pasteboard = NSPasteboard.general

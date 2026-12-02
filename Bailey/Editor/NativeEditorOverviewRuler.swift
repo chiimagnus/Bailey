@@ -221,13 +221,21 @@ final class NativeEditorOverviewRuler: NSView {
     func align(with scroll: NSScrollView) {
         guard let superview else { return }
         let clip = scroll.contentView.frame.intersection(scroll.bounds)
-        let candidate = scroll.verticalScroller?.frame.intersection(scroll.bounds)
-        let track = candidate.flatMap { $0.isEmpty ? nil : $0 } ?? clip
-        var stripe = track
-        stripe.size.width = min(EditorOverviewGeometry.width, track.width)
-        stripe.origin.x = track.maxX - stripe.width
-        stripe = stripe.intersection(NSRect(x: stripe.minX, y: clip.minY,
-                                           width: stripe.width, height: clip.height))
+        var track = clip
+        var right = clip.maxX
+        if let bar = scroll.verticalScroller, bar.isDescendant(of: scroll) {
+            let nativeTrack = scroll.convert(bar.bounds, from: bar).intersection(scroll.bounds)
+            if !nativeTrack.isEmpty {
+                track = nativeTrack
+                // The native slot and thumb are inset from their interactive frame.
+                right = [NSScroller.Part.knob, .knobSlot].lazy.map {
+                    scroll.convert(bar.rect(for: $0), from: bar).intersection(nativeTrack)
+                }.first { !$0.isEmpty }?.maxX ?? nativeTrack.maxX
+            }
+        }
+        let width = min(EditorOverviewGeometry.width, right - track.minX)
+        let stripe = NSRect(x: right - width, y: clip.minY, width: width, height: clip.height)
+            .intersection(track)
         let next = stripe.isEmpty ? .zero : scroll.convert(stripe, to: superview)
         if frame != next { frame = next }
         needsDisplay = true

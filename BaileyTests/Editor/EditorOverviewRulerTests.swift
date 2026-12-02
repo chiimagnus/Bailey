@@ -124,6 +124,22 @@ final class EditorOverviewRulerTests: XCTestCase {
         XCTAssertEqual(trailing, [], "Line-ending-only changes have no separate dirty line stripe")
     }
 
+    private func assertOverviewMatchesNativeTrailingEdge(
+        _ ruler: NativeEditorOverviewRuler, in scroll: NSScrollView, file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        let bar = try XCTUnwrap(scroll.verticalScroller, file: file, line: line)
+        let outer = try XCTUnwrap(scroll.superview, file: file, line: line)
+        let knob = bar.rect(for: .knob)
+        let part = knob.isEmpty ? bar.rect(for: .knobSlot) : knob
+        XCTAssertFalse(part.isEmpty, file: file, line: line)
+        let edge = outer.convert(part, from: bar).maxX
+        XCTAssertEqual(ruler.frame.maxX, edge, accuracy: 0.1,
+                       "The native thumb, not the scroller frame, determines the edge",
+                       file: file, line: line)
+        XCTAssertEqual(ruler.frame.width, EditorOverviewGeometry.width, accuracy: 0.1,
+                       file: file, line: line)
+    }
+
     private func settle(_ condition: @MainActor () -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(15))
         while !condition() {
@@ -178,9 +194,13 @@ final class EditorOverviewRulerTests: XCTestCase {
             ruler.isHidden = false
             let point = CGPoint(x: ruler.frame.midX, y: ruler.frame.midY)
             XCTAssertNil(ruler.hitTest(point), "Scroll pointer input must pass through the rail")
-            let track = try XCTUnwrap(scroll.verticalScroller)
-            XCTAssertEqual(ruler.frame.maxX, scroll.convert(track.frame, to: outer).maxX, accuracy: 0.1)
-            XCTAssertEqual(scroll.contentView.bounds.width, width, accuracy: 0.1)
+            try assertOverviewMatchesNativeTrailingEdge(ruler, in: scroll)
+            window.setContentSize(NSSize(width: style == .overlay ? 520 : 600, height: 330))
+            host.layoutSubtreeIfNeeded()
+            scroll.tile()
+            ruler.align(with: scroll)
+            try assertOverviewMatchesNativeTrailingEdge(ruler, in: scroll)
+            XCTAssertEqual(scroll.frame.maxX, outer.bounds.maxX, accuracy: 0.1)
         }
         let clip = scroll.contentView
         let origin = clip.bounds.origin
@@ -393,6 +413,15 @@ final class EditorOverviewRulerTests: XCTestCase {
         XCTAssertTrue(marks.contains { $0.kind == .added })
         XCTAssertEqual(pane.textView.frame.height, height, "Painting overview cannot force document layout")
         XCTAssertEqual(pane.textView.string, "one\ntwo\nthree")
+
+        pane.setEditBufferText(String(repeating: "overflowing Diff line\n", count: 120))
+        pane.layoutSubtreeIfNeeded()
+        for style in [NSScroller.Style.overlay, .legacy] {
+            pane.scrollView.scrollerStyle = style
+            pane.scrollView.tile()
+            ruler.align(with: pane.scrollView)
+            try assertOverviewMatchesNativeTrailingEdge(ruler, in: pane.scrollView)
+        }
     }
 
 
