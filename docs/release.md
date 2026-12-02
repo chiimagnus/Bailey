@@ -32,16 +32,16 @@ Makefile 校验版本、凭据和输出路径，使用与 `make build:release` �
    将 App 的 Debug／Release `MARKETING_VERSION` 同步为待发布的 `X.Y.Z`。
 2. 在获准发布后创建并推送 `vX.Y.Z` 标签。
    标签必须指向 `main` 中的提交，不能借文档或本地提交任务擅自推送。
-3. [Release workflow](../.github/workflows/release.yml) 仅由 Tag 推送触发，使用 Xcode 27，
+3. [Release workflow](../.github/workflows/release.yml) 由 Tag 推送触发，使用 Xcode 27，
    核对标签提交、版本一致性及现有 Releases，拒绝重复或倒退版本，
    然后导入临时签名身份。
 4. 使用 `make package` 构建并复验 App ZIP 与 dSYM ZIP，作为两个独立附件创建 GitHub Release；
    构建号来自 workflow 运行编号，最后清理临时凭据。
 
 Tag、工程版本、App 版本、Release 标题和 ZIP 文件名保持一致。
-发布工作流不提供手动触发入口，也不自动重发已有版本。
-既有 Tag 的发布失败须先检查 Release 与附件状态，再单独决定恢复方案；
-不能通过重复推送相同 Tag 绕过重复发布检查。
+已推送的 Tag 未触发发布或构建失败时，先核对 Release 与附件状态。
+如尚未发布，可在 GitHub Actions 的 Release 工作流从 `main` 选择 Run workflow，填写原 Tag。
+重试仍按该 Tag 构建和验签，并拒绝重复、倒退版本或不在 `main` 上的提交；不要移动 Tag。
 
 ## 分发边界
 
