@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 import XCTest
 @testable import Bailey
@@ -18,6 +19,15 @@ final class DelimitedGridInteractionTests: XCTestCase {
         let column = try XCTUnwrap(table.nativeColumn(for: logicalColumn))
         let index = try XCTUnwrap(table.tableColumns.firstIndex { $0 === column })
         return try XCTUnwrap(table.headerView).headerRect(ofColumn: index)
+    }
+
+    private func waitForLayout(in host: NSView, until ready: () -> Bool) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while !ready(), ContinuousClock.now < deadline {
+            host.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(ready(), "Native CSV row layout did not settle")
     }
 
     func testReadableColumnFitWrapsNaturalLinesWithoutBreakingLongTokens() async throws {
@@ -46,6 +56,9 @@ final class DelimitedGridInteractionTests: XCTestCase {
         func fit(_ column: NSTableColumn) throws -> CGFloat {
             let index = try XCTUnwrap(table.tableColumns.firstIndex { $0 === column })
             return grid.tableView(table, sizeToFitWidthOfColumn: index)
+        }
+        try await waitForLayout(in: host) {
+            table.rect(ofRow: 1).height > table.rowHeight && table.rect(ofRow: 2).height > table.rowHeight
         }
         let compact = table.rect(ofRow: 0).height
         let hardHeight = table.rect(ofRow: 3).height
@@ -106,7 +119,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), Data(original.utf8))
     }
 
-    func testHorizontalRevealMeasuresWrappedCellsWithoutMovingTheTopRecord() async throws {
+    func testHorizontalRevealKeepsWrappedRowGeometryStable() async throws {
         let cjk = String(repeating: "中文材料", count: 20)
         let original = "Index,Details\n" + (0..<50).map { "row\($0),\(cjk)\n" }.joined()
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".csv")
@@ -124,6 +137,8 @@ final class DelimitedGridInteractionTests: XCTestCase {
         window.orderBack(nil)
         let grid = try await self.grid(in: host, showing: "row0")
         let table = grid.table
+        try await waitForLayout(in: host) { table.rect(ofRow: 0).height > table.rowHeight }
+        let initialHeight = table.rect(ofRow: 0).height
         try XCTUnwrap(table.nativeColumn(for: 0)).width = 680
         table.scrollDocumentColumnToVisible(1)
         host.layoutSubtreeIfNeeded()
@@ -132,7 +147,8 @@ final class DelimitedGridInteractionTests: XCTestCase {
         let row = 19
         clip.scroll(to: .zero)
         host.layoutSubtreeIfNeeded()
-        let compact = table.rect(ofRow: row).height
+        try await waitForLayout(in: host) { table.rect(ofRow: 0).height > initialHeight }
+        let wrapped = table.rect(ofRow: 0).height
         clip.scroll(to: CGPoint(x: 0, y: table.rect(ofRow: row).minY + 3))
         grid.scrollView.reflectScrolledClipView(clip)
         XCTAssertFalse(table.documentColumns(in: clip.bounds).contains(1))
@@ -140,16 +156,195 @@ final class DelimitedGridInteractionTests: XCTestCase {
             XCTAssertEqual(table.row(at: clip.bounds.origin), row)
             XCTAssertEqual(clip.bounds.minY - table.rect(ofRow: row).minY, 3, accuracy: 1)
         }
+        try await waitForLayout(in: host) { table.rect(ofRow: row).height == wrapped }
         assertTopRecord()
-        table.scrollDocumentColumnToVisible(1)
-        host.layoutSubtreeIfNeeded()
-        XCTAssertTrue(table.documentColumns(in: clip.bounds).contains(1))
-        XCTAssertGreaterThan(table.rect(ofRow: row).height, compact)
-        assertTopRecord()
-        table.scrollDocumentColumnToVisible(0)
-        host.layoutSubtreeIfNeeded()
+        let rowRect = table.rect(ofRow: row)
+        let headerHeight = try XCTUnwrap(table.headerView).frame.height
+        for _ in 0..<12 {
+            for column in [1, 0] {
+                table.scrollDocumentColumnToVisible(column)
+                host.layoutSubtreeIfNeeded()
+                await Task.yield()
+                XCTAssertEqual(table.rect(ofRow: row), rowRect, "Horizontal reveal cannot reflow a logical row")
+                XCTAssertEqual(table.headerView?.frame.height, headerHeight)
+                assertTopRecord()
+            }
+        }
         XCTAssertFalse(table.documentColumns(in: clip.bounds).contains(1))
-        assertTopRecord()
+        XCTAssertEqual(try Data(contentsOf: url), Data(original.utf8))
+    }
+
+    func testLocalCSVPreservesPreparedColumnsAndCoordinates() async throws {
+        guard let path = ProcessInfo.processInfo.environment["BAILEY_CSV_REAL_SOURCE"] else {
+            throw XCTSkip("Set BAILEY_CSV_REAL_SOURCE for read-only local CSV acceptance")
+        }
+        let original = try Data(contentsOf: URL(fileURLWithPath: path))
+        let copy = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".csv")
+        try original.write(to: copy)
+        defer { try? FileManager.default.removeItem(at: copy) }
+        let file = FileTab(path: copy.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        defer { file.retireContent() }
+        let parsed = try await file.delimitedSnapshot()
+        let snapshot = try XCTUnwrap(parsed)
+        let first = try XCTUnwrap(snapshot.index.field(record: 1, column: 0)).value(in: snapshot.source as NSString)
+        let window = NSWindow(contentRect: NSRect(x: -800, y: -800, width: 600, height: 400),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: FileViewerView(file: file, rendersOnlyPreview: true))
+        window.contentView = host
+        window.orderBack(nil)
+        let grid = try await self.grid(in: host, showing: first)
+        let table = grid.table
+        XCTAssertEqual(table.documentColumnCount, 15)
+        let gutter = try XCTUnwrap(grid.subviews.first { $0.accessibilityIdentifier() == "bailey.csv.records" })
+        let gutterFrame = gutter.frame
+        for _ in 0..<3 {
+            for column in [14, 0] {
+                table.scrollDocumentColumnToVisible(column)
+                host.layoutSubtreeIfNeeded()
+                XCTAssertEqual(gutter.frame, gutterFrame)
+                let cell = try XCTUnwrap(table.documentView(atColumn: column, row: 0, makeIfNecessary: false) as? NSTextField)
+                let expected = snapshot.index.field(record: 1, column: column)?.value(
+                    in: snapshot.source as NSString, limit: DelimitedTableIndex.displayLimit)
+                XCTAssertEqual(cell.stringValue, expected)
+                XCTAssertEqual(cell.superview?.convert(cell.frame, to: table).minX ?? -1,
+                               table.documentCellFrame(atColumn: column, row: 0).minX, accuracy: 1)
+            }
+        }
+        print("CSV_REAL_COLUMNS logical=\(table.documentColumnCount) cachedNative=\(table.tableColumns.count - 2) records=\(table.numberOfRows)")
+        XCTAssertEqual(try Data(contentsOf: copy), original)
+    }
+
+    func testNativePreparedAreaContainsRealCSVColumnsBeforeHorizontalScroll() async throws {
+        let columns = 256
+        let header = (0..<columns).map { "C\($0)" }.joined(separator: ",")
+        let row = (0..<columns).map { "value\($0)" }.joined(separator: ",")
+        let source = header + "\n" + Array(repeating: row, count: 8).joined(separator: "\n")
+        let index = try await DelimitedTableIndex.parse(source, preferred: .comma, selected: .comma)
+        let projection = try await DelimitedTablePresentation.evaluate(source: source, index: index, configuration: .init())
+        let window = NSWindow(contentRect: NSRect(x: -800, y: -800, width: 540, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let grid = DelimitedGrid()
+        grid.wantsLayer = true // Match the layer-backed SwiftUI App host.
+        window.contentView = grid
+        window.orderBack(nil)
+        defer { grid.detach() }
+        await grid.install(.init(index: index, source: source, requestID: "prepared", documentRevision: "prepared"),
+                           presentation: projection)?.value
+        grid.layoutSubtreeIfNeeded()
+        let table = grid.table
+        let viewport = grid.scrollView.contentView.bounds
+        func pixels() throws -> Data {
+            let rect = table.visibleRect
+            let bitmap = try XCTUnwrap(table.bitmapImageRepForCachingDisplay(in: rect))
+            table.cacheDisplay(in: rect, to: bitmap)
+            return try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        }
+        let before = try pixels()
+        let requested = viewport.union(viewport.offsetBy(dx: viewport.width * 0.8, dy: 0))
+        table.prepareContent(in: requested)
+        let prepared = table.preparedContentRect.intersection(requested)
+        XCTAssertGreaterThan(prepared.maxX, viewport.maxX + viewport.width / 2,
+                             "The native pre-render request must really prepare ahead, not just claim it")
+        for column in table.documentColumns(in: prepared) {
+            XCTAssertNotNil(table.nativeColumn(for: column), "Prepared content cannot contain blank spacer columns")
+            let view = try XCTUnwrap(table.documentView(atColumn: column, row: 0, makeIfNecessary: false) as? NSTextField)
+            XCTAssertEqual(view.stringValue, "value\(column)")
+            let cell = table.documentCellFrame(atColumn: column, row: 0)
+            XCTAssertEqual(view.superview?.convert(view.frame, to: table).minX ?? -1, cell.minX, accuracy: 1)
+            let native = try XCTUnwrap(table.nativeColumn(for: column))
+            let slot = try XCTUnwrap(table.tableColumns.firstIndex { $0 === native })
+            XCTAssertEqual(try XCTUnwrap(table.headerView).headerRect(ofColumn: slot).minX, cell.minX, accuracy: 1)
+        }
+        XCTAssertEqual(try pixels(), before, "Preparing adjacent columns cannot blank, shift or repaint different visible content")
+        let count = table.tableColumns.count
+        table.prepareContent(in: table.bounds)
+        XCTAssertLessThanOrEqual(table.tableColumns.count, count * 2,
+                                 "A whole-document preparation request must remain a bounded horizontal cache")
+        let future = table.documentColumnRect(columns - 1)
+        table.prepareContent(in: NSRect(x: future.minX, y: 0, width: viewport.width, height: viewport.height))
+        XCTAssertNil(table.nativeColumn(for: columns - 1), "Unrelated far preparations cannot create a dense bridge of views")
+        XCTAssertLessThanOrEqual(table.preparedContentRect.maxX, viewport.maxX + viewport.width)
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.current.duration = 1
+        NSAnimationContext.current.allowsImplicitAnimation = true
+        defer { NSAnimationContext.endGrouping() }
+        for x in [viewport.width * 4, viewport.width * 0.8, 0] {
+            let clip = grid.scrollView.contentView
+            clip.scroll(to: NSPoint(x: x, y: clip.bounds.minY))
+            grid.scrollView.reflectScrolledClipView(clip)
+            grid.layoutSubtreeIfNeeded()
+            let current = table.visibleRect
+            table.prepareContent(in: current.union(current.offsetBy(dx: current.width * 0.8, dy: 0)))
+            for column in table.documentColumns(in: table.preparedContentRect) {
+                let field = try XCTUnwrap(table.documentView(atColumn: column, row: 0, makeIfNecessary: false) as? NSTextField)
+                XCTAssertEqual(field.stringValue, "value\(column)", "Reused columns must not display stale-but-populated values")
+                XCTAssertEqual(field.superview?.convert(field.frame, to: table).minX ?? -1,
+                               table.documentCellFrame(atColumn: column, row: 0).minX, accuracy: 1)
+                let native = try XCTUnwrap(table.nativeColumn(for: column))
+                XCTAssertEqual(native.title, "C\(column)")
+                CATransaction.flush()
+                let layer = try XCTUnwrap(field.layer)
+                XCTAssertNil(layer.animation(forKey: "position"), "A remapped identity must not fly in from its previous slot")
+                XCTAssertNil(layer.animation(forKey: "bounds"))
+            }
+        }
+    }
+
+    func testHiddenLastOf4096ColumnsContributesStableWrappedHeight() async throws {
+        let count = 4096
+        let detail = String(repeating: "中文材料", count: 8)
+        let header = (0..<count).map { "C\($0)" }.joined(separator: ",")
+        let line = Array(repeating: "x", count: count - 1).joined(separator: ",") + "," + detail
+        let original = header + "\n" + Array(repeating: line, count: 6).joined(separator: "\n")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".csv")
+        try Data(original.utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        defer { file.retireContent() }
+        let window = NSWindow(contentRect: NSRect(x: -800, y: -800, width: 540, height: 300),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: FileViewerView(file: file, rendersOnlyPreview: true))
+        window.contentView = host
+        window.orderBack(nil)
+        let grid = try await self.grid(in: host, showing: "x", timeout: .seconds(20))
+        let table = grid.table
+        XCTAssertNil(table.nativeColumn(for: count - 1))
+        try await waitForLayout(in: host) { table.rect(ofRow: 0).height > table.rowHeight }
+        let height = table.rect(ofRow: 0).height
+        for _ in 0..<4 {
+            for column in [count - 1, 0] {
+                table.scrollDocumentColumnToVisible(column)
+                host.layoutSubtreeIfNeeded()
+                await Task.yield()
+                XCTAssertEqual(table.rect(ofRow: 0).height, height)
+                let viewport = table.visibleRect
+                let budget = table.documentColumns(in: viewport.insetBy(dx: -viewport.width, dy: 0)).count + 4
+                XCTAssertLessThanOrEqual(table.tableColumns.count, budget,
+                                        "Native overdraw stays within the neighboring viewport budget, never the whole file")
+            }
+        }
+        table.scrollDocumentColumnToVisible(count - 1)
+        try XCTUnwrap(table.nativeColumn(for: count - 1)).width = 60
+        try XCTUnwrap(table.nativeColumn(for: count - 1)).width = 220
+        table.scrollDocumentColumnToVisible(0)
+        try await waitForLayout(in: host) {
+            table.rect(ofRow: 0).height < height && table.rect(ofRow: 0).height > table.rowHeight
+        }
+        let resized = table.rect(ofRow: 0).height
+        table.scrollDocumentColumnToVisible(count - 1)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(table.rect(ofRow: 0).height, resized, "Canceled narrow-width work cannot overwrite the latest geometry")
+        grid.detach()
+        try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(table.numberOfRows, 0, "No completed background layout can republish a closed projection")
         XCTAssertEqual(try Data(contentsOf: url), Data(original.utf8))
     }
 
