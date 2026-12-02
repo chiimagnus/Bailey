@@ -320,71 +320,7 @@ nonisolated class DiffFixedRowFragment: NSTextLayoutFragment {
 /// every hidden paragraph, making initial layout proportional to source size.
 nonisolated private final class FoldedDiffContentStorage: SourceContentStorage {
     override var usesOnlyVerifiedTruncation: Bool { true }
-    var hiddenRanges: [Range<Int>] = []
 
-    override func enumerateTextElements(
-        from location: (any NSTextLocation)?,
-        options: NSTextContentManager.EnumerationOptions,
-        using block: (NSTextElement) -> Bool
-    ) -> (any NSTextLocation)? {
-        guard !hiddenRanges.isEmpty else {
-            return super.enumerateTextElements(from: location, options: options, using: block)
-        }
-        let reverse = options.contains(.reverse)
-        let base = documentRange.location
-        let endOffset = offset(from: base, to: documentRange.endLocation)
-        var cursor: any NSTextLocation = location ?? (reverse ? documentRange.endLocation : base)
-        while true {
-            let position = offset(from: base, to: cursor)
-            var low = 0
-            var high = hiddenRanges.count
-            while low < high {
-                let middle = (low + high) / 2
-                if reverse ? hiddenRanges[middle].lowerBound < position
-                    : hiddenRanges[middle].upperBound <= position {
-                    low = middle + 1
-                } else {
-                    high = middle
-                }
-            }
-            let next = reverse
-                ? (low > 0 ? hiddenRanges[low - 1] : nil)
-                : (low < hiddenRanges.count ? hiddenRanges[low] : nil)
-            if let next {
-                let within = reverse
-                    ? position > next.lowerBound && position <= next.upperBound
-                    : next.contains(position)
-                if within {
-                    let target = reverse ? next.lowerBound : min(next.upperBound, endOffset)
-                    if target == position { return cursor }
-                    guard let advanced = self.location(base, offsetBy: target) else { return cursor }
-                    cursor = advanced
-                    continue
-                }
-            }
-            var skippedTo: Int?
-            var stoppedByCaller = false
-            let edge = super.enumerateTextElements(from: cursor, options: options) { element in
-                guard let elementRange = element.elementRange else {
-                    let proceed = block(element)
-                    if !proceed { stoppedByCaller = true }
-                    return proceed
-                }
-                let start = offset(from: base, to: elementRange.location)
-                if let next, reverse ? next.contains(start) : start >= next.lowerBound {
-                    skippedTo = reverse ? next.lowerBound : min(next.upperBound, endOffset)
-                    return false
-                }
-                let proceed = block(element)
-                if !proceed { stoppedByCaller = true }
-                return proceed
-            }
-            if stoppedByCaller { return edge }
-            guard let skippedTo else { return edge }
-            guard let advanced = self.location(base, offsetBy: skippedTo) else { return edge }
-            cursor = advanced
-        }
-    }
 }
 
 /// The pane's text view expands collapsed-run separators on click instead

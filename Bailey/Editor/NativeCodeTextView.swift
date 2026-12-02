@@ -31,6 +31,7 @@ class NativeCodeTextView: NSTextView {
         return stops.count > 1 ? stops[1].location - stops[0].location : 28
     }()
     weak var findOwner: TextFind?
+    weak var overviewRuler: NSView?
     private var findMarks: NativeFindMarks?
     private let documentUndoManager: UndoManager
 
@@ -396,6 +397,8 @@ class NativeCodeTextView: NSTextView {
     var highlightSelectedLine = false
     private(set) var gutterView: NativeLineNumberGutter?
     private var lineIndex: NativeTextLineIndex?
+    private var sourceLineRevision: UInt = 0
+    private var sourceProjectionCache: (source: UInt, hidden: UInt, projection: SourceLineProjection)?
     private var hasFormFeed = false
     private var measuredLineWidths: NativeMeasuredLineWidths?
 
@@ -838,6 +841,7 @@ class NativeCodeTextView: NSTextView {
     }
 
     func refreshFindMarks() {
+        overviewRuler?.needsDisplay = true
         needsDisplay = true
         guard (findOwner?.total ?? 0) > 0, selectedRanges.contains(where: { $0.rangeValue.length > 0 }),
               let scroll = enclosingScrollView, scroll.documentView === self else {
@@ -1125,6 +1129,7 @@ class NativeCodeTextView: NSTextView {
     private func resetDocumentIndex(_ document: String) {
         let index = SourceContentStorage.InitialIndex(document as NSString)
         lineIndex = index.lines
+        sourceLineRevision &+= 1
         hasFormFeed = index.hasFormFeed
         measuredLineWidths = nil
         if let source = textContentStorage as? SourceContentStorage, source.usesOnlyVerifiedTruncation {
@@ -1182,6 +1187,37 @@ class NativeCodeTextView: NSTextView {
     }
 
     var hasNativeOnlySeparators: Bool { lineIndex?.hasNativeOnlySeparators ?? false }
+    var sourceNativeLineIndexSnapshot: NativeTextLineIndex? { lineIndex }
+
+    var sourceLineProjection: SourceLineProjection {
+        let content = nativeContentManager as? SourceContentStorage
+        let revision = content?.hiddenRangesRevision ?? 0
+        if let cached = sourceProjectionCache,
+           cached.source == sourceLineRevision, cached.hidden == revision { return cached.projection }
+        let hidden = (content?.hiddenRanges ?? []).compactMap { range -> Range<Int>? in
+            let first = lineNumber(atUTF16Offset: range.lowerBound) - 1
+            let last = lineNumber(atUTF16Offset: range.upperBound) - 1
+            return first < last ? first..<last : nil
+        }
+        let projection = SourceLineProjection(sourceLineCount: lineIndex?.lineCount ?? 1, hidden: hidden)
+        sourceProjectionCache = (sourceLineRevision, revision, projection)
+        return projection
+    }
+
+    var totalVisibleSourceRows: Int { sourceLineProjection.visibleLineCount }
+
+    func sourceDisplayRow(forUTF16 offset: Int) -> Int {
+        sourceLineProjection.displayRow(forSourceRow: lineNumber(atUTF16Offset: offset) - 1)
+    }
+
+    func sourceUTF16OffsetForLine(_ row: Int) -> Int {
+        lineIndex?.offset(atLine: row) ?? 0
+    }
+
+    func sourceUTF16Offset(forDisplayRow row: Int) -> Int {
+        lineIndex?.offset(atLine: sourceLineProjection.sourceRow(forDisplayRow: row)) ?? 0
+    }
+
 
     /// UTF-16 starts of logical lines wider than the native container.
     /// Several such lines can belong to one TextKit paragraph.
@@ -1388,6 +1424,7 @@ class NativeCodeTextView: NSTextView {
         } else {
             resetDocumentIndex(storage.string)
         }
+        sourceLineRevision &+= 1
         // The parser needs immutable bytes, not a reconstructed attributed
         // document on every edit. Storage already owns the current string.
         if let preparation = syntaxPreparation {
