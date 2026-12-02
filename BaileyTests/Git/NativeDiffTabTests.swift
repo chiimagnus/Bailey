@@ -1279,6 +1279,106 @@ final class NativeDiffTabTests: XCTestCase {
         }
     }
 
+    func testChangeMarkersShareHorizontalPixelsThroughReviewAndEdit() throws {
+        let old = "old value\nshared\n", current = "new value\nshared\n"
+        let core = DiffCore.compute(oldText: old, newText: current)
+        let comparison = DiffComputation.build(core: core, revealedLines: [])
+        let cases: [(DiffSideDocument?, DiffGutterLayout)] = [
+            (comparison.unified, .single), (comparison.splitLeft, .oldOnly),
+            (comparison.splitRight, .newOnly), (nil, .single),
+        ]
+        for dark in [false, true] {
+            let font = NSFont.monospacedSystemFont(ofSize: dark ? 17 : 13, weight: .regular)
+            for (document, layout) in cases {
+                let pane = DiffCodePaneView(mode: document == nil ? .edit : .review, gutterLayout: layout)
+                let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 400, height: 140),
+                                      styleMask: [.borderless], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                window.contentView = pane
+                defer { pane.retireNativeDocument(); window.close() }
+                pane.applyTypography(font: font, paragraphStyle: DiffTypography.paragraphStyle(for: font),
+                                     textColor: .textColor)
+                if let document {
+                    pane.setReviewDocument(NSAttributedString(string: document.text),
+                                           decorations: .review(document))
+                } else {
+                    pane.setEditBufferText(current)
+                    pane.setEditingFolds([], baseDecorations: .edit(
+                        state: comparison.editState, lineCount: core.newLines.count, ghostBlocks: [
+                            .init(anchorLine: 0, firstOldLine: 1, lines: [NSAttributedString(string: "old value")])
+                        ]), revision: 1)
+                }
+                pane.layoutSubtreeIfNeeded()
+                pane.scrollView.layoutSubtreeIfNeeded()
+                pane.textView.nativeLayoutManager.textViewportLayoutController.layoutViewport()
+                let gutter = try XCTUnwrap(pane.subviews.compactMap { $0 as? DiffGutterView }.first)
+                let clip = pane.scrollView.contentView
+                var rows = DiffRowGeometry.visibleRows(textView: pane.textView, decorations: pane.decorations)
+                    .compactMap { row -> (added: Bool, frame: CGRect)? in
+                        guard !row.isContinuation, pane.decorations.rows.indices.contains(row.index) else { return nil }
+                        let kind = pane.decorations.rows[row.index].kind
+                        guard kind == .added || kind == .removed else { return nil }
+                        return (kind == .added, row.frame.offsetBy(dx: 0, dy: -clip.bounds.minY))
+                    }
+                if document == nil {
+                    // The leading deletion occupies the row immediately before the first live row.
+                    let firstLive = try XCTUnwrap(rows.first?.frame)
+                    rows.append((false, firstLive.offsetBy(dx: 0, dy: -firstLive.height)))
+                }
+                XCTAssertEqual(rows.count, layout == .single ? 2 : 1)
+
+                for scale in [1, 2] {
+                    let b = gutter.bounds
+                    let bitmap = try XCTUnwrap(NSBitmapImageRep(
+                        bitmapDataPlanes: nil, pixelsWide: Int(b.width) * scale, pixelsHigh: Int(b.height) * scale,
+                        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+                    let graphic = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
+                    NSGraphicsContext.saveGraphicsState()
+                    graphic.cgContext.translateBy(x: 0, y: CGFloat(bitmap.pixelsHigh))
+                    graphic.cgContext.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
+                    NSGraphicsContext.current = NSGraphicsContext(cgContext: graphic.cgContext, flipped: true)
+                    gutter.draw(b)
+                    NSGraphicsContext.restoreGraphicsState()
+
+                    if layout == .single, document != nil, !dark, scale == 2 {
+                        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                        let witness = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+                        witness.name = "Native unified plus-minus gutter"
+                        witness.lifetime = .keepAlways
+                        add(witness)
+                    }
+                    for (added, frame) in rows {
+                        var columns: Set<Int> = [], lines: Set<Int> = []
+                        for y in max(0, Int(ceil(frame.minY * CGFloat(scale))))..<min(bitmap.pixelsHigh, Int(floor(frame.maxY * CGFloat(scale)))) {
+                            guard let canvas = bitmap.colorAt(x: bitmap.pixelsWide - 1, y: y) else { continue }
+                            for x in (bitmap.pixelsWide - 13 * scale)..<(bitmap.pixelsWide - scale) {
+                                guard let pixel = bitmap.colorAt(x: x, y: y) else { continue }
+                                if max(abs(pixel.redComponent - canvas.redComponent),
+                                       abs(pixel.greenComponent - canvas.greenComponent),
+                                       abs(pixel.blueComponent - canvas.blueComponent)) > 0.05 {
+                                    columns.insert(x)
+                                    lines.insert(y)
+                                }
+                            }
+                        }
+                        let context = "\(layout) \(document == nil ? "Edit" : "Review") \(scale)x "
+                            + "\(dark ? "dark" : "light") \(added ? "+" : "−")"
+                        let left = try XCTUnwrap(columns.min(), context), right = try XCTUnwrap(columns.max(), context)
+                        let top = try XCTUnwrap(lines.min(), context), bottom = try XCTUnwrap(lines.max(), context)
+                        XCTAssertEqual(right - left + 1, 7 * scale, context)
+                        XCTAssertEqual(bottom - top + 1, (added ? 7 : 1) * scale, context)
+                        XCTAssertEqual(CGFloat(left + right + 1) / 2,
+                                       (b.width - 7) * CGFloat(scale), accuracy: 0.5, context)
+                        XCTAssertEqual(CGFloat(top + bottom + 1) / 2,
+                                       frame.midY * CGFloat(scale), accuracy: 0.5, context)
+                    }
+                }
+            }
+        }
+    }
+
     func testLongLeadingDeletionRemainsVisibleAtTopOfEditableDiff() throws {
         let old = (0..<500).map { "removed line \($0)\n" }.joined() + "survivor\n"
             + (0..<500).map { "trailing removed line \($0)\n" }.joined()
