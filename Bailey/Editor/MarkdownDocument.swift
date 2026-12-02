@@ -18,6 +18,7 @@ nonisolated struct MarkdownDocument: Sendable {
         }
     }
 
+    let projectionID = UUID()
     let warning: String?
     let blocks: [Block]
     let sourceIndex: MarkdownBlockIndex

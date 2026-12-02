@@ -214,7 +214,6 @@ struct DiffDecorations {
 
     static func edit(
         state: DiffEditState,
-        snapshotOffsets: [Int],
         lineCount: Int,
         ghostBlocks: [GhostBlock]
     ) -> DiffDecorations {
@@ -224,8 +223,7 @@ struct DiffDecorations {
         var rows: [Row] = []
         rows.reserveCapacity(rowCount)
         for index in 0..<rowCount {
-            let emphasis = index < snapshotOffsets.count
-                ? (state.addedEmphasis[index] ?? []) : []
+            let emphasis = state.addedEmphasis[index] ?? []
             rows.append(Row(
                 kind: added.contains(index) ? .added : .context,
                 oldLine: nil,

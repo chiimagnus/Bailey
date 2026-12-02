@@ -45,17 +45,46 @@ nonisolated struct MarkdownPicture: Identifiable, Sendable {
         let version: PreviewResource.AssetVersion?
     }
 
+    struct Animation: Sendable {
+        fileprivate static let maximumDimension = 1024
+        fileprivate static let pixelBudget = 8_000_000
+
+        let first: RasterPreview.GIFFrame
+        fileprivate let count: Int
+        fileprivate let bytes: Data
+
+        /// Decode the accepted file version only while a reader plays the
+        /// animation. Retire the array with that playback task, not the picture.
+        @concurrent func prepare() async throws -> GIFPlayback.Frames {
+            try Task.checkCancellation()
+            guard let source = try RasterPreview.source(bytes) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            var decoded = [first]
+            decoded.reserveCapacity(count)
+            var pixels = first.image.width * first.image.height
+            for index in 1..<count {
+                let frame = try RasterPreview.gifFrame(source, at: index, maximumDimension: Self.maximumDimension)
+                pixels += frame.image.width * frame.image.height
+                guard pixels <= Self.pixelBudget else { throw WorkspaceError.tooLarge }
+                decoded.append(frame)
+            }
+            let frames = decoded
+            return GIFPlayback.Frames(count: frames.count) { frames[$0] }
+        }
+    }
+
     let raster: RasterPreview
     let pointSize: CGSize?
     private let original: Data?
-    let animation: [RasterPreview.GIFFrame]
+    let animation: Animation?
 
     var poster: CGImage { raster.poster }
     var id: ObjectIdentifier { ObjectIdentifier(poster) }
     var hasOriginalRaster: Bool { pointSize == nil && original != nil }
 
     private init(raster: RasterPreview, pointSize: CGSize? = nil, original: Data? = nil,
-                 animation: [RasterPreview.GIFFrame] = []) {
+                 animation: Animation? = nil) {
         self.raster = raster
         self.pointSize = pointSize
         self.original = original
@@ -133,20 +162,16 @@ nonisolated struct MarkdownPicture: Identifiable, Sendable {
         let still = Self(raster: raster, original: original)
         let count = RasterPreview.gifFrameCount(source)
         guard (2...32).contains(count), !RasterPreview.hasEmptyGIFFrame(data) else { return still }
-        var pixels = 0
-        var frames: [RasterPreview.GIFFrame] = []
-        for index in 0..<count {
-            let frame: RasterPreview.GIFFrame
-            do {
-                frame = try RasterPreview.gifFrame(source, at: index, maximumDimension: 1024)
-            } catch CocoaError.fileReadCorruptFile {
-                return still
-            }
-            pixels += frame.image.width * frame.image.height
-            guard pixels <= 8_000_000 else { return still }
-            frames.append(frame)
+        // ImageIO composes GIFs on the first frame's logical canvas.
+        // Check its real thumbnail dimensions before scheduling any more frames.
+        let first: RasterPreview.GIFFrame
+        do {
+            first = try RasterPreview.gifFrame(source, at: 0, maximumDimension: Animation.maximumDimension)
+        } catch CocoaError.fileReadCorruptFile {
+            return still
         }
-        return Self(raster: raster, original: original, animation: frames)
+        guard first.image.width * first.image.height <= Animation.pixelBudget / count else { return still }
+        return Self(raster: raster, original: original, animation: .init(first: first, count: count, bytes: data))
     }
 
 }
@@ -222,13 +247,13 @@ struct MarkdownNativeImage: View {
 
     @ViewBuilder
     private func frames(_ picture: MarkdownPicture) -> some View {
-        if picture.animation.isEmpty {
-            raster(picture.poster, pointSize: picture.pointSize)
-        } else {
-            MarkdownAnimatedImage(frames: picture.animation, poster: picture.poster) { image in
+        if let animation = picture.animation {
+            MarkdownAnimatedImage(animation: animation, poster: picture.poster) { image in
                 raster(image, pointSize: picture.pointSize)
             }
             .id(ObjectIdentifier(picture.poster))
+        } else {
+            raster(picture.poster, pointSize: picture.pointSize)
         }
     }
 
@@ -299,7 +324,7 @@ struct MarkdownPictureInspector: View {
 }
 
 private struct MarkdownAnimatedImage<Content: View>: View {
-    let frames: [RasterPreview.GIFFrame]
+    let animation: MarkdownPicture.Animation
     let poster: CGImage
     @ViewBuilder let content: (CGImage) -> Content
     @State private var playback = GIFPlayback()
@@ -308,11 +333,11 @@ private struct MarkdownAnimatedImage<Content: View>: View {
 
     var body: some View {
         let playing = active && !playback.isPaused(automaticallyPlays: automaticallyPlays)
-        content(playback.image ?? frames.first?.image ?? poster)
+        content(playback.failed ? poster : playback.image ?? animation.first.image)
             .task(id: playing) {
                 guard playing else { return }
                 await playback.play(automaticallyPlays: automaticallyPlays) {
-                    GIFPlayback.Frames(count: frames.count) { [frames] index in frames[index] }
+                    try await animation.prepare()
                 }
             }
     }

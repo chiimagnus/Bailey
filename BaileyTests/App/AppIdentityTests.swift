@@ -162,9 +162,10 @@ final class AppIdentityTests: XCTestCase {
     }
 
     @MainActor
-    func testNativeWindowMenuPresentsEveryProjectAndKeepsWindowActions() throws {
+    func testNativeWindowMenuPresentsEveryProjectAndKeepsWindowActions() async throws {
         let delegate = try XCTUnwrap(NSApp.servicesProvider as? BaileyApplicationDelegate)
         let application = delegate.workspace
+        await application.finishLoadingRestoration()
         let menu = try XCTUnwrap(NSApp.windowsMenu)
         let savedSnapshots = SessionStore.load()
         let savedHistories = TerminalHistoryStore.load()
@@ -190,14 +191,18 @@ final class AppIdentityTests: XCTestCase {
         }
         let a = window(first, title: "Window menu test A")
         let b = window(second, title: "Window menu test B")
-        defer {
+        addTeardownBlock { @MainActor in
             NSApp.removeWindowsItem(a)
             NSApp.removeWindowsItem(b)
             a.close(); b.close()
             first.windowClosed(); second.windowClosed()
+            let saved = await application.finishPendingSnapshotWrite()
+            XCTAssertTrue(saved)
             SessionStore.save(savedSnapshots)
             TerminalHistoryStore.save(savedHistories)
         }
+        XCTAssertTrue(application.owner(of: a) === first)
+        XCTAssertTrue(application.owner(of: b) === second)
         let font = try XCTUnwrap(NSFont(name: "AppleColorEmoji", size: 15))
         let glyph = try XCTUnwrap(first.windowMenuEmoji)
         let scalar = try XCTUnwrap(glyph.unicodeScalars.first)

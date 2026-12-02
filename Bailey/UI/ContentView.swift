@@ -68,12 +68,10 @@ struct ContentView: View {
             hasUnsavedEdits: { manager.hasUnsavedEditorsInWindow },
             saveBeforeClose: { await manager.prepareForNativeClose() }
         ))
-        .focusedSceneValue(\.baileyGitModel, git)
-        .onAppear {
-            git.setLocalFileEventsForeground(NSApp.isActive)
-            syncGit()
+        .background {
+            WorkspaceGitRefresh(manager: manager, git: git)
         }
-        .onChange(of: manager.selectedProject?.panelRefreshKey()) { syncGit() }
+        .focusedSceneValue(\.baileyGitModel, git)
         .onChange(of: colorScheme) {
             manager.refreshAppearance()
         }
@@ -98,10 +96,6 @@ struct ContentView: View {
             .filter { !visibleIDs.contains($0.id) }
     }
 
-    private func syncGit() {
-        manager.syncGitStatus(git)
-    }
-
     private var emptyState: some View {
         emptyStatePrompt(
             title: String(localized: "No open projects", table: "Interface"),
@@ -124,6 +118,26 @@ struct ContentView: View {
             Button(action: action) { Text(verbatim: buttonTitle) }
                 .accessibilityIdentifier("bailey.emptyState.addFolder")
         }
+    }
+}
+
+/// Command completion refreshes Git without re-evaluating the workspace
+/// or rebuilding the list of parked terminals.
+private struct WorkspaceGitRefresh: View {
+    let manager: WorkspaceWindowModel
+    let git: GitStatusModel
+
+    var body: some View {
+        Color.clear.frame(width: 0, height: 0)
+            .onAppear {
+                git.setLocalFileEventsForeground(NSApp.isActive)
+                syncGit()
+            }
+            .onChange(of: manager.selectedProject?.panelRefreshKey()) { syncGit() }
+    }
+
+    private func syncGit() {
+        manager.syncGitStatus(git)
     }
 }
 

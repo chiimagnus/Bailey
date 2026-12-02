@@ -348,7 +348,7 @@ final class SyntaxViewportQueryTests: XCTestCase {
                              textColor: .textColor)
         pane.setEditBufferText(changed)
         pane.textView.updateSyntaxHighlighting(for: "fixture.swift")
-        let decorations = DiffDecorations.edit(state: projection.editState, snapshotOffsets: offsets,
+        let decorations = DiffDecorations.edit(state: projection.editState,
                                                lineCount: offsets.count, ghostBlocks: [])
         pane.setEditingFolds(folds, baseDecorations: decorations, revision: 1)
         let view = pane.textView

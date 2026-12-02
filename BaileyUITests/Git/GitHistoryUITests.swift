@@ -54,7 +54,8 @@ final class GitHistoryUITests: XCTestCase {
         XCTAssertEqual(gitStatus, Data("MM ".utf8) + Data(path.utf8)
             + Data("\n".utf8), "The fixture needs both staged and unstaged LFS changes")
 
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            project: fixture.root, clipboardIsReadOnly: true)
         let window = app.windows.firstMatch
         try showHistoricalFile(file, commit: "LFS revised CSV", fixture: fixture, app: app)
         let history = historicalFileRow(file, fixture: fixture, window: window)
@@ -118,7 +119,8 @@ final class GitHistoryUITests: XCTestCase {
         XCTAssertNotEqual(rootHash, headHash)
         XCTAssertEqual(try fixture.git(["show", ":history.txt"]), Data(current.utf8))
 
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            project: fixture.root, clipboardIsReadOnly: true)
         let window = app.windows.firstMatch
         try showHistoricalFile(file, commit: "E2E fixture history", fixture: fixture, app: app)
         let historicalRow = historicalFileRow(file, fixture: fixture, window: window)

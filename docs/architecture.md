@@ -91,6 +91,7 @@ Bailey 复用 SwiftUI Observation、AppKit、现有 Dock/Tab 与后端，不机�
 **领域接入：** Project 的 Files 同步只接收调用者提供的当前目标许可，
 GitStatusModel 接收选中的 Project 和项目仍有效的检查；窗口在 `syncGitStatus` 接入点提供事实，
 异步请求仍由 Git 的代次和 `PanelContext.Identity` 校验。
+命令完成只通知独立 Git 观察节点，不重算工作区根或终端停车清单。
 Files／Git 不再持有完整窗口模型，也不复制项目选择。
 Files／Git 的原生树输入视图在挂载后向所属窗口登记；窗口只对当前项目与有效 Dock 组恢复焦点。
 

@@ -171,26 +171,38 @@ nonisolated final class LocalWorkspaceBackend: WorkspaceBackend {
         _ path: String, maxBytes: Int, confinedTo directory: String, previous: ReadableFile?
     ) async throws -> (data: Data?, file: ReadableFile) {
         try Task.checkCancellation()
-        let (candidate, root) = try Self.confinedCandidate(path, in: directory)
-        let handle = try Self.openForReading(candidate)
+        let scope = try Self.confinedCandidate(path, in: directory)
+        let handle = try Self.openForReading(scope.candidate)
         defer { try? handle.close() }
-        let resolved = try Self.pathOfOpenFile(handle)
-        guard LocalPathScope.contains(resolved, in: root) else { throw CocoaError(.fileReadNoPermission) }
-        let info = try Self.regularFileStat(handle)
-        guard maxBytes >= 0, maxBytes < .max, UInt64(info.st_size) <= UInt64(maxBytes) else {
+        let file = try Self.previewFileStamp(handle, requested: path, directory: directory, scope: scope)
+        let length = UInt64(file.identity.size)
+        guard maxBytes >= 0, maxBytes < .max, length <= UInt64(maxBytes) else {
             throw WorkspaceError.tooLarge
         }
-        let file = ReadableFile(path: resolved, identity: .init(info), dataGeneration: Self.dataGeneration(of: handle))
         if let previous, file.hasSameData(as: previous) { return (nil, file) }
 
-        let data = try Self.readBytes(from: handle, fileLength: UInt64(info.st_size),
-                                      maxBytes: maxBytes, prefixOnly: false)
-        let after = ReadableFile(path: try Self.pathOfOpenFile(handle), identity: .init(try Self.regularFileStat(handle)),
-                                 dataGeneration: Self.dataGeneration(of: handle))
-        guard LocalPathScope.contains(after.path, in: root) else { throw CocoaError(.fileReadNoPermission) }
+        let data = try Self.readBytes(from: handle, fileLength: length, maxBytes: maxBytes, prefixOnly: false)
+        let after = try Self.previewFileStamp(handle, requested: path, directory: directory, scope: scope)
         // The stamp and the bytes must describe the same authorized descriptor.
         guard file.hasSameData(as: after) else { throw WorkspaceError.changedExternally }
         return (data, after)
+    }
+
+    private static func previewFileStamp(
+        _ handle: FileHandle, requested path: String, directory: String, scope: (candidate: String, root: String)
+    ) throws -> ReadableFile {
+        let opened = try pathOfOpenFile(handle)
+        guard LocalPathScope.contains(opened, in: scope.root) else { throw CocoaError(.fileReadNoPermission) }
+        let identity = LocalFileIdentity(try regularFileStat(handle))
+        if opened != scope.candidate {
+            // Darwin may report a different hard-link name for the same descriptor.
+            // Accept its bytes only while the original name still identifies this file.
+            let current = try confinedCandidate(path, in: directory)
+            guard current == scope, LocalFileIdentity.read(scope.candidate) == identity else {
+                throw WorkspaceError.changedExternally
+            }
+        }
+        return ReadableFile(path: scope.candidate, identity: identity, dataGeneration: dataGeneration(of: handle))
     }
 
     @concurrent func confinedFilePath(_ path: String, in directory: String) async throws -> String {

@@ -119,8 +119,32 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         }
         XCTAssertEqual(diagramLines.count, 2)
         print("REPORT_PREVIEW line=\(document.blocks[index].line) utf16=\(expected) canvas=\(pixels.width)x\(pixels.height) mermaidLines=\(diagramLines)")
-        let find = await MarkdownSelectionText.find("AuditNeedle", in: document)
-        XCTAssertEqual(find?.count, 8)
+        func offset(in passage: String) -> Int {
+            let range = raw.range(of: passage)
+            XCTAssertNotEqual(range.location, NSNotFound, passage)
+            return range.location == NSNotFound ? NSNotFound
+                : range.location + (passage as NSString).range(of: "Audit").location
+        }
+        func offsets(_ matches: MarkdownSelectionText.FindResults) -> [Int] {
+            (0..<matches.count).map { matches.sourceRanges(at: $0).first?.location ?? NSNotFound }
+        }
+        // The visible YAML table contributes one additional match before the body.
+        let visible = [
+            "title: AuditNeedle", "**Audit**Needle", "**AuditNeedle**", "<b>AuditNeedle</b>",
+            "| AuditNeedle |", "# AuditNeedle", "最终 AuditNeedle", "初始可见的 AuditNeedle", "[^复核]: AuditNeedle",
+        ].map(offset(in:))
+        let findResult = await MarkdownSelectionText.find("AuditNeedle", in: document)
+        let find = try XCTUnwrap(findResult)
+        XCTAssertEqual(offsets(find), visible)
+
+        let closed = raw.range(of: "<details><summary>闭合的内部备注</summary>")
+        XCTAssertNotEqual(closed.location, NSNotFound)
+        let opening = NSRange(location: closed.location, length: "<details>".utf16.count)
+        let key = MarkdownHTML.DetailIdentity.source(opening)
+        XCTAssertTrue(document.detailIdentities.contains(key))
+        let expandedResult = await MarkdownSelectionText.find("AuditNeedle", in: document, details: [key: true])
+        let expanded = try XCTUnwrap(expandedResult)
+        XCTAssertEqual(offsets(expanded).sorted(), (visible + [offset(in: "<p>AuditNeedle 隐藏文本")]).sorted())
         for target in ["WideTableTarget", "WideCodeTarget", "WidePreTarget"] {
             let result = await MarkdownSelectionText.find(target, in: document)
             XCTAssertEqual(result?.count, 1, target)
@@ -2384,7 +2408,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             let picture = try MarkdownPicture.decode(bytes as Data)
             XCTAssertEqual(picture.poster.width, 16, codec.identifier)
             XCTAssertEqual(picture.poster.height, 16, codec.identifier)
-            XCTAssertTrue(picture.animation.isEmpty, codec.identifier)
+            XCTAssertNil(picture.animation, codec.identifier)
         }
         // macOS decodes WebP but has no WebP ImageIO encoder. This 16px
         // lossless image is a complete static fixture, not an external dependency.
@@ -2394,7 +2418,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         let picture = try MarkdownPicture.decode(webp)
         XCTAssertEqual(picture.poster.width, 16)
         XCTAssertEqual(picture.poster.height, 16)
-        XCTAssertTrue(picture.animation.isEmpty)
+        XCTAssertNil(picture.animation)
     }
 
     func testJPEGNeedsThePrimaryImageEndMarkerNotAnEmbeddedThumbnail() throws {
@@ -2439,7 +2463,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         }
     }
 
-    func testGIFFramesHonorTimingAndAnimationBudget() throws {
+    func testGIFFramesHonorTimingAndAnimationBudget() async throws {
         func frame(_ color: CGColor, width: Int = 16, height: Int = 16) throws -> CGImage {
             let context = try XCTUnwrap(CGContext(
                 data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
@@ -2477,18 +2501,22 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         }
 
         let picture = try MarkdownPicture.decode(animatedGIF(frameCount: 2, at: root.appending(path: "animated.gif")))
-        XCTAssertEqual(picture.animation.count, 2)
-        XCTAssertEqual(picture.animation[0].seconds, 0.2, accuracy: 0.01)
-        XCTAssertEqual(picture.animation[1].seconds, 0.6, accuracy: 0.01)
+        let frames = try await XCTUnwrap(picture.animation).prepare()
+        XCTAssertEqual(frames.count, 2)
+        let first = try await frames.read(0)
+        let second = try await frames.read(1)
+        XCTAssertEqual(first.seconds, 0.2, accuracy: 0.01)
+        XCTAssertEqual(second.seconds, 0.6, accuracy: 0.01)
         let single = try MarkdownPicture.decode(animatedGIF(frameCount: 1, at: root.appending(path: "single.gif")))
-        XCTAssertTrue(single.animation.isEmpty)
+        XCTAssertNil(single.animation)
         let capped = try MarkdownPicture.decode(animatedGIF(frameCount: 32, at: root.appending(path: "32.gif")))
-        XCTAssertEqual(capped.animation.count, 32)
+        let cappedFrames = try await XCTUnwrap(capped.animation).prepare()
+        XCTAssertEqual(cappedFrames.count, 32)
 
         let overBudget = try MarkdownPicture.decode(animatedGIF(
             frameCount: 33, at: root.appending(path: "oversized-animation.gif")
         ))
-        XCTAssertTrue(overBudget.animation.isEmpty,
+        XCTAssertNil(overBudget.animation,
                       "More than 32 GIF frames must degrade to a static poster")
         XCTAssertEqual(overBudget.poster.width, 16)
         for (count, width, height, pixels) in [(8, 999, 1001, 7_999_992), (8, 1000, 1000, 8_000_000),
@@ -2498,19 +2526,25 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             let boundary = try MarkdownPicture.decode(animatedGIF(
                 frameCount: count, at: root.appending(path: "\(pixels).gif"), images: (large, large)
             ))
-            XCTAssertEqual(boundary.animation.count, pixels > 8_000_000 ? 0 : count)
+            if pixels > 8_000_000 {
+                XCTAssertNil(boundary.animation)
+            } else {
+                let frames = try await XCTUnwrap(boundary.animation).prepare()
+                XCTAssertEqual(frames.count, count)
+            }
             XCTAssertEqual(boundary.poster.width, width)
             XCTAssertEqual(boundary.poster.height, height)
         }
         XCTAssertThrowsError(try MarkdownPicture.decode(Data("not an image".utf8)))
     }
 
-    func testGIFPartialFramesPreserveTransparencyAndHonorBothDisposalModes() throws {
+    func testGIFPartialFramesPreserveTransparencyAndHonorBothDisposalModes() async throws {
         let gif = try XCTUnwrap(Data(base64Encoded: """
             R0lGODlhBgAEAPAAAAAAAP8AACH/C05FVFNDQVBFMi4wAwEAAAAh+QQFDAAAACwAAAAABgAEAAACBYQfcctbACH5BAwWAAAALAMAAQABAAEAgAD/AAAAAAICRAEAIfkECCAAAAAsBAABAAEAAQCAAAD/AAAAAgJEAQAh+QQEKgAAACwFAAEAAQABAID//wAAAAACAkQBADs=
             """))
         let picture = try MarkdownPicture.decode(gif)
-        XCTAssertEqual(picture.animation.count, 4)
+        let inline = try await XCTUnwrap(picture.animation).prepare()
+        XCTAssertEqual(inline.count, 4)
         let source = try XCTUnwrap(RasterPreview.source(gif))
         let expectedPixels = [
             ["red", "clear", "clear", "clear"],
@@ -2523,7 +2557,11 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             XCTAssertEqual(frame.image.width, 6)
             XCTAssertEqual(frame.image.height, 4)
             XCTAssertEqual(frame.seconds, [0.12, 0.22, 0.32, 0.42][index], accuracy: 0.001)
-            let bitmap = NSBitmapImageRep(cgImage: frame.image)
+            let inlineFrame = try await inline.read(index)
+            XCTAssertEqual(inlineFrame.seconds, frame.seconds)
+            XCTAssertEqual(inlineFrame.image.width, frame.image.width)
+            XCTAssertEqual(inlineFrame.image.height, frame.image.height)
+            let bitmap = NSBitmapImageRep(cgImage: inlineFrame.image)
             let row = try [0, 3, 4, 5].map { column -> String in
                 let color = try XCTUnwrap(bitmap.colorAt(x: column, y: 1)?.usingColorSpace(.sRGB))
                 if color.alphaComponent < 0.01 { return "clear" }
@@ -2539,7 +2577,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         }
     }
 
-    func testGIFKeepsEncodedLongPauseAndRateLimitsZeroAndShortFrames() throws {
+    func testGIFKeepsEncodedLongPauseAndRateLimitsZeroAndShortFrames() async throws {
         let bytes = try gifDelayFixture()
         let source = try XCTUnwrap(RasterPreview.source(bytes))
         XCTAssertEqual(RasterPreview.gifFrameCount(source), 3)
@@ -2548,7 +2586,10 @@ final class SwiftMarkdownNativeTests: XCTestCase {
             XCTAssertEqual(frame.seconds, seconds, accuracy: 0.0001)
         }
         let inline = try MarkdownPicture.decode(bytes)
-        XCTAssertEqual(inline.animation.map(\.seconds), [12.5, 0.04, 0.04])
+        let frames = try await XCTUnwrap(inline.animation).prepare()
+        var timings: [TimeInterval] = []
+        for index in 0..<frames.count { timings.append(try await frames.read(index).seconds) }
+        XCTAssertEqual(timings, [12.5, 0.04, 0.04])
     }
 
     func testGIFTruncatedFrameNeverPublishesPartialPixels() throws {
@@ -2564,7 +2605,9 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         let descriptorInsideComment: [UInt8] = [0x2c, 0, 0, 0, 0, 4, 0, 4, 0, 0, 2, 0]
         withComment.insert(contentsOf: [0x21, 0xfe, UInt8(descriptorInsideComment.count)]
                            + descriptorInsideComment + [0], at: 19)
-        XCTAssertEqual(try MarkdownPicture.decode(withComment).animation.count, 3)
+        let withIgnoredComment = try MarkdownPicture.decode(withComment)
+        let validFrames = try await XCTUnwrap(withIgnoredComment.animation).prepare()
+        XCTAssertEqual(validFrames.count, 3)
 
         let middleData = 0x58..<0x5e
         XCTAssertEqual(Array(bytes[middleData]), [4, 0x84, 0x8f, 0x09, 0x05, 0])
@@ -2572,7 +2615,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         let source = try XCTUnwrap(RasterPreview.source(bytes))
         XCTAssertEqual(RasterPreview.gifFrameCount(source), 3, "The malformed frame must be followed by another frame")
         let inline = try MarkdownPicture.decode(bytes)
-        XCTAssertTrue(inline.animation.isEmpty)
+        XCTAssertNil(inline.animation)
         XCTAssertEqual(inline.poster.width, 4)
 
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -2639,6 +2682,31 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         XCTAssertNil(playback.image)
         XCTAssertFalse(playback.isPaused(automaticallyPlays: true))
         XCTAssertTrue(playback.isPaused(automaticallyPlays: false))
+    }
+
+    func testInlineGIFStartsFromTheAcceptedBytesAfterItsFileChanges() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appending(path: "picture.gif")
+        let bytes = try gifDelayFixture()
+        try bytes.write(to: file)
+        let resource = PreviewResource(path: root.appending(path: "README.md").path,
+                                       directory: root.path, backend: LocalWorkspaceBackend.shared)
+        let picture = try await resource.picture(XCTUnwrap(URL(string: "picture.gif")))
+        let animation = try XCTUnwrap(picture.animation)
+        var replacement = bytes
+        replacement.replaceSubrange(0x58..<0x5e, with: [0])
+        try replacement.write(to: file, options: .atomic)
+        let updated = try await resource.picture(XCTUnwrap(URL(string: "picture.gif")))
+        XCTAssertNil(updated.animation, "The changed malformed animation must not be accepted")
+        let accepted = try await animation.prepare()
+        XCTAssertEqual(accepted.count, 3)
+        let first = try await accepted.read(0)
+        XCTAssertEqual(first.seconds, 12.5)
+        let later = try await accepted.read(2)
+        XCTAssertEqual(later.image.width, 4)
+        XCTAssertEqual(try Data(contentsOf: file), replacement)
     }
 
     func testGIFResetCancelsLongHoldAndItsSuspendedPrefetch() async throws {
@@ -2718,7 +2786,7 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         let bytes = try Data(contentsOf: url)
         let source = try XCTUnwrap(RasterPreview.source(bytes))
         XCTAssertEqual(RasterPreview.gifFrameCount(source), 34)
-        XCTAssertTrue(try MarkdownPicture.decode(bytes).animation.isEmpty)
+        XCTAssertNil(try MarkdownPicture.decode(bytes).animation)
         for (index, inside, outside) in [(33, 200, 35), (0, 35, 200), (32, 170, 35)] {
             let frame = try RasterPreview.gifFrame(source, at: index, maximumDimension: 320)
             XCTAssertEqual(frame.seconds, 0.12, accuracy: 0.001)

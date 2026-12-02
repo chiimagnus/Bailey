@@ -1092,7 +1092,7 @@ struct RecentCommitsView: View {
         }
         let lane = commits.firstIndex {
             $0.stash == nil && $0.worktree == nil && $0.hash == current.hash
-        }.map { layout.rows[$0].node.lane }
+        }.map { layout.rows.node(at: $0).lane }
         // Preserve the existing history order within each group; only direct
         // children on the current path take priority over other children.
         var sameLane: [Commit] = []

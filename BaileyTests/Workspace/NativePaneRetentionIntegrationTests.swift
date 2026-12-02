@@ -38,6 +38,19 @@ private struct NativeSelectedFile: View {
     }
 }
 
+private struct NativeSwitcherFixture: View {
+    let project: Project
+    let controller: TabSwitcherController
+
+    var body: some View {
+        if controller.isPreviewing(project) {
+            TabSwitcherOverlay(project: project, controller: controller)
+        } else {
+            Color.clear
+        }
+    }
+}
+
 @MainActor
 final class NativePaneRetentionIntegrationTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
@@ -278,6 +291,82 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         XCTAssertEqual(firstManager.projects.count, initialProjectCount + 1)
     }
 
+    func testSwitcherRendersVisibleGhosttyOutputOnDemandAndStopsAfterCancellation() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(
+            path: "terminal-preview-" + UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: directory.path, layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectedProjectID = project.id
+
+        let viewport = NSRect(x: -2000, y: -2000, width: 620, height: 420)
+        let window = NSWindow(contentRect: viewport, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let container = NSView(frame: CGRect(origin: .zero, size: viewport.size))
+        let parking = TerminalParkingContainerView(frame: .zero)
+        container.addSubview(parking)
+        window.contentView = container
+        window.orderFront(nil)
+
+        let sessions = (0..<12).map { index in
+            let output = index == 0
+                ? "printf '\\033[?1049h\\033[2J\\033[3;1H\\033[32mPREVIEW_ALT\\033[0m'; IFS= read -r answer; printf '\\033[?1049l'; "
+                : "printf '\\033[31mPREVIEW_\(index)\\033[0m\\n'; "
+            return TerminalSession(initialDirectory: directory.path, launchCommand: output + "exec /bin/sh -i")
+        }
+        defer { sessions.forEach { $0.terminate() } }
+        parking.mount(sessions)
+        let tabs = sessions.map { PaneTab(content: .session($0)) }
+        tabs.forEach(project.append)
+        let browser = PaneTab(content: .browser(BrowserTab(initialFocus: .none)))
+        project.append(browser)
+        try await settle { sessions.allSatisfy { $0.shellPid != nil } }
+        let older = sessions[0], newer = sessions[11]
+        let olderPID = try XCTUnwrap(older.shellPid)
+        let newerPID = try XCTUnwrap(newer.shellPid)
+        let switcher = manager.tabSwitcher
+        let host = NSHostingView(rootView: NativeSwitcherFixture(project: project, controller: switcher))
+        host.frame = container.bounds
+        container.addSubview(host)
+        func load(_ token: String, in terminal: TerminalSession) async throws {
+            try await settle {
+                host.layoutSubtreeIfNeeded()
+                return switcher.terminalPreviews[terminal.id]?.contains(token) == true
+            }
+            XCTAssertFalse(switcher.terminalPreviews[terminal.id]?.contains("\u{1b}") ?? true)
+        }
+
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: false))
+        try await load("PREVIEW_11", in: newer)
+        try await Task.sleep(for: .milliseconds(220))
+        XCTAssertNil(switcher.terminalPreviews[older.id], "An out-of-viewport card must not export its terminal")
+        XCTAssertEqual(project.selectedTabID, browser.id)
+        for _ in 0..<tabs.count where switcher.highlightedTabID != tabs[0].id {
+            XCTAssertTrue(switcher.cycle(in: manager, reverse: false))
+        }
+        XCTAssertEqual(switcher.highlightedTabID, tabs[0].id)
+        try await load("PREVIEW_ALT", in: older)
+        XCTAssertEqual(project.selectedTabID, browser.id, "Scrolling the switcher is provisional")
+        switcher.cancel()
+        XCTAssertTrue(switcher.terminalPreviews.isEmpty, "Cancel releases the gesture's preview content")
+        XCTAssertEqual(project.selectedTabID, browser.id)
+        let marker = directory.appendingPathComponent("same-pty")
+        newer.sendCommand("printf '%s' $$ > '\(marker.path)'; printf '\\033[34mPREVIEW_FRESH\\033[0m\\n'\r")
+        try await settle { FileManager.default.fileExists(atPath: marker.path) }
+        XCTAssertEqual(try String(contentsOf: marker, encoding: .utf8), String(newerPID))
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: false))
+        try await load("PREVIEW_FRESH", in: newer)
+        XCTAssertNil(switcher.terminalPreviews[older.id])
+        XCTAssertEqual(older.shellPid, olderPID)
+        XCTAssertEqual(newer.shellPid, newerPID)
+        switcher.finish()
+        XCTAssertEqual(project.selectedTabID, tabs[11].id)
+    }
+
     func testTabSwitcherKeepsProvisionalSelectionAndCancelsWithoutSideEffects() async throws {
         let saved = SessionStore.load()
         let history = TerminalHistoryStore.load()
@@ -384,6 +473,126 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         XCTAssertEqual(first.selectedTabID, original,
                        "A stale overlay card cannot select another project's tab")
         XCTAssertEqual(manager.selectedProjectID, second.id)
+    }
+
+    func testDeferredBrowserKeepsSavedAddressAndNeverLoadsRetiredContent() async throws {
+        let dir = FileManager.default.temporaryDirectory.appending(
+            path: "browser-restore-" + UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func page(_ title: String) throws -> URL {
+            let file = dir.appending(path: title + ".html")
+            try Data("<title>\(title)</title><input value='original'>".utf8).write(to: file)
+            return file
+        }
+        let saved = try page("SavedDestination")
+        let chosen = try page("CurrentDestination")
+        let browser = BrowserTab(initialURL: saved.absoluteString, initialFocus: .none, deferNativeCreation: true)
+        defer { browser.retireContent() }
+        XCTAssertEqual(browser.snapshotURL, saved.absoluteString)
+        XCTAssertNil(browser.preparedWebView)
+
+        // An explicit action before queued preparation supersedes the saved
+        // route. A later background turn must not start that old route.
+        browser.navigate(to: chosen.absoluteString)
+        let webView = try XCTUnwrap(browser.preparedWebView)
+        browser.prepareRestoredPage()
+        try await settle { browser.title == "CurrentDestination" && !browser.isLoading }
+        XCTAssertTrue(browser.preparedWebView === webView)
+        XCTAssertEqual(browser.snapshotURL, chosen.absoluteString)
+        let value = try await webView.evaluateJavaScript("document.querySelector('input').value") as? String
+        XCTAssertEqual(value, "original")
+
+        let abandoned = BrowserTab(initialURL: saved.absoluteString, initialFocus: .none, deferNativeCreation: true)
+        abandoned.retireContent()
+        abandoned.prepareRestoredPage()
+        XCTAssertNil(abandoned.preparedWebView, "Closing before its turn must not start a WebKit view")
+        XCTAssertFalse(abandoned.isLoading)
+    }
+
+    func testDeferredBrowserKeepsItsNativeViewAfterFailedRestoreAndRedirect() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(
+            path: "browser-restore-error-" + UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let unavailable = directory.appending(path: "unavailable.html")
+        let redirect = directory.appending(path: "redirect.html")
+        let destination = directory.appending(path: "complete.html")
+        try Data("""
+            <!doctype html><meta http-equiv="refresh" content="0; url=complete.html">
+            """.utf8).write(to: redirect)
+        try Data("<title>Restored</title><h1>Actual destination</h1>".utf8).write(to: destination)
+
+        let browser = BrowserTab(initialURL: unavailable.absoluteString, initialFocus: .none,
+                                 deferNativeCreation: true)
+        defer { browser.retireContent() }
+        browser.prepareRestoredPage()
+        let originalView = try XCTUnwrap(browser.preparedWebView)
+        try await settle { browser.errorMessage != nil && !browser.isLoading }
+        XCTAssertEqual(browser.snapshotURL, unavailable.absoluteString)
+
+        try Data("<title>Available again</title>".utf8).write(to: unavailable)
+        browser.reload()
+        try await settle { browser.title == "Available again" && !browser.isLoading }
+        XCTAssertNil(browser.errorMessage)
+        XCTAssertEqual(browser.snapshotURL, unavailable.absoluteString)
+        XCTAssertTrue(browser.preparedWebView === originalView)
+
+        browser.navigate(to: redirect.absoluteString)
+        try await settle { browser.title == "Restored" && browser.snapshotURL == destination.absoluteString }
+        XCTAssertNil(browser.errorMessage)
+        XCTAssertTrue(browser.preparedWebView === originalView)
+        let heading = try await originalView.evaluateJavaScript("document.querySelector('h1').textContent")
+        XCTAssertEqual(heading as? String, "Actual destination")
+    }
+
+    func testWindowRestoresVisibleAndBackgroundBrowserPagesAutomatically() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(
+            path: "restored-web-workspace-" + UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        typealias Saved = SessionSnapshot.ProjectSnapshot
+        let tabs = try (0..<5).map { i -> Saved.TabSnapshot in
+            let url = directory.appending(path: "page-\(i).html")
+            try Data("<title>Restored \(i)</title><p>restored document</p>".utf8).write(to: url)
+            return .init(content: .browser(url: url.absoluteString))
+        }
+        let app = WorkspaceApplication()
+        let model = app.makeWindow()
+        defer { model.windowClosed() }
+        let layout = DockWindowLayout().root
+        let pane = try XCTUnwrap(layout.groups.first(where: { $0.items.isEmpty }))
+        let group = DockSavedGroup(id: pane.id, items: tabs.indices.map { .tab($0) }, selected: .tab(4))
+        let project = Saved(customDirectory: directory.path, tabs: tabs, selectedTabIndex: 4, groups: [group])
+        XCTAssertTrue(model.restore(from: .init(projects: [project], selectedProjectIndex: 0, layout: layout),
+                                    histories: [:]))
+        let target = try XCTUnwrap(model.selectedProject)
+        let browsers: [BrowserTab] = target.tabs.compactMap {
+            if case .browser(let browser) = $0.content { return browser }
+            return nil
+        }
+        XCTAssertEqual(browsers.count, 5)
+        XCTAssertTrue(browsers.allSatisfy { $0.preparedWebView == nil },
+                      "Window registration must not build the saved WebKit views")
+        XCTAssertEqual(model.makeWindowSnapshot().snapshot.projects.first?.tabs, tabs,
+                       "Saving before the first WebKit turn must preserve the original destinations")
+        XCTAssertEqual(target.selectedTabID, target.tabs[4].id)
+        let viewport = NSRect(x: -1900, y: -1900, width: 760, height: 500)
+        let window = NSWindow(contentRect: viewport, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: ContentView(manager: model))
+        window.contentView = host
+        window.orderFront(nil)
+        try await settle {
+            host.layoutSubtreeIfNeeded()
+            return browsers[4].preparedWebView?.window === window
+        }
+        let first = try XCTUnwrap(browsers[4].preparedWebView, "The visible pane mounts a real WebKit view")
+        try await settle { browsers.enumerated().allSatisfy { $0.element.title == "Restored \($0.offset)" } }
+        XCTAssertTrue(browsers[4].preparedWebView === first)
+        XCTAssertEqual(target.selectedTabID, target.tabs[4].id)
+        XCTAssertEqual(Set(browsers.compactMap(\.preparedWebView).map(ObjectIdentifier.init)).count, 5)
     }
 
     func testBrowserKVOUpdatesObservationHistoryFaviconAndRepeatedFocus() async throws {

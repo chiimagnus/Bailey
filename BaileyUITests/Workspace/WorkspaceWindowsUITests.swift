@@ -503,12 +503,15 @@ final class WorkspaceWindowsUITests: XCTestCase {
     }
 
     func testBrowserAddressCommandsFollowTheNativeKeyWindow() throws {
+        continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let fileA = try fixture.file("browser-a/unchanged.txt", text: "window A bytes\n")
         let fileB = try fixture.file("browser-b/unchanged.txt", text: "window B bytes\n")
         let app = try WorkspaceUITestSupport.launch(
-            in: self, language: "en", project: fileA.deletingLastPathComponent()
+            in: self, language: "en", project: fileA.deletingLastPathComponent(),
+            clipboardIsReadOnly: true
         )
+        try WorkspaceUITestSupport.selectASCIIInputSource()
         let firstWindow = app.windows.firstMatch
         let windowA = app.windows.matching(identifier: firstWindow.identifier).firstMatch
         let browserMenu = app.menuItems["New Browser Tab"]
@@ -523,10 +526,32 @@ final class WorkspaceWindowsUITests: XCTestCase {
             $0.buttons["bailey.emptyState.addFolder"].exists
         })
         let emptyWindow = app.windows.matching(identifier: empty.identifier).firstMatch
-        try WorkspaceUITestSupport.addFolder(
-            fileB.deletingLastPathComponent(), to: app, in: emptyWindow
+        XCTAssertEqual(app.windows.firstMatch.identifier, emptyWindow.identifier)
+
+        // Browser address focus does not depend on the folder picker. Deliver
+        // only the fixture folder to the already-running isolated Dev process.
+        let running = NSRunningApplication.runningApplications(
+            withBundleIdentifier: "chiimagnus.bailey.dev"
         )
+        XCTAssertEqual(running.count, 1)
+        let dev = try XCTUnwrap(running.first)
+        let bundle = try XCTUnwrap(dev.bundleURL)
+        let expectedPID = dev.processIdentifier
+        let opened = expectation(description: "Deliver project B to the isolated key window")
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.allowsRunningApplicationSubstitution = false
+        configuration.arguments = app.launchArguments
+        configuration.environment = app.launchEnvironment
+        NSWorkspace.shared.open([fileB.deletingLastPathComponent()], withApplicationAt: bundle,
+                                configuration: configuration) { delivered, error in
+            XCTAssertNil(error)
+            XCTAssertEqual(delivered?.processIdentifier, expectedPID)
+            opened.fulfill()
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: 15), .completed)
+        XCTAssertTrue(WorkspaceUITestSupport.fileRow(fileB, in: emptyWindow).waitForExistence(timeout: 15))
         let windowB = try XCTUnwrap(window(containing: fileB, in: app))
+        XCTAssertEqual(windowB.identifier, emptyWindow.identifier)
         XCTAssertNotEqual(windowA.identifier, windowB.identifier)
 
         browserMenu.click()

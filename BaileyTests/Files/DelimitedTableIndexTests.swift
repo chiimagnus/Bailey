@@ -189,7 +189,9 @@ final class DelimitedTableIndexTests: XCTestCase {
         let bytes = Data("Name,Value\na,2\n".utf8)
         try bytes.write(to: path)
         let project = Project(customDirectory: directory.path, layout: .init())
-        let tab = project.restoreTab(from: .init(content: .file(path: path.path, editorState: nil)))
+        let tab = try XCTUnwrap(project.restoreTabs(from: [
+            .init(content: .file(path: path.path, editorState: nil))
+        ]).first)
         guard case .file(let file) = tab.content else { return XCTFail("Expected restored file") }
         guard case .loading = file.content else { return XCTFail("Restore must keep file IO lazy") }
         try await file.waitForText()

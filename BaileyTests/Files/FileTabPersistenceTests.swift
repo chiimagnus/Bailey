@@ -33,6 +33,7 @@ private actor EditorWorkspaceFixture: WorkspaceBackend {
     private var writing: PendingWrite?
     private var reading: [CheckedContinuation<Data, Error>] = []
     private var nextReadPaused = false
+    private var windowsCodePage = 936
     private(set) var readCount = 0
     private(set) var lastReadLimit: Int?
     private(set) var writingPath: String?
@@ -47,6 +48,7 @@ private actor EditorWorkspaceFixture: WorkspaceBackend {
     }
 
     func pauseOneRead() { nextReadPaused = true }
+    func changeWindowsCodePage(to value: Int) { windowsCodePage = value }
     func finishRead(with data: Data? = nil) {
         guard !reading.isEmpty else { return }
         let continuation = reading.removeFirst()
@@ -120,7 +122,7 @@ private actor EditorWorkspaceFixture: WorkspaceBackend {
     func delete(paths: [String]) async throws { throw WorkspaceError.notFound }
     func run(argv: [String], cwd: String?, env: [String: String]?, stdin: Data?, timeout: TimeInterval?) async throws -> WorkspaceRunResult {
         if argv.first == "powershell.exe" {
-            return WorkspaceRunResult(status: 0, stdout: Data("936\n".utf8), stderr: Data())
+            return WorkspaceRunResult(status: 0, stdout: Data("\(windowsCodePage)\n".utf8), stderr: Data())
         }
         throw WorkspaceError.notFound
     }
@@ -3997,6 +3999,53 @@ final class FileTabPersistenceTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: path), identified)
         XCTAssertEqual(file.text, draft)
         XCTAssertTrue(file.isDirty)
+    }
+
+    func testCleanReloadResolvesNewMachineCodePageForIdenticalBytes() async throws {
+        let path = "/fixture/identical-mbcs.py"
+        let original = "# coding: mbcs\n# 中"
+        let bytes = try XCTUnwrap(TextFileEncoding.gbk.encoded(original))
+        let backend = EditorWorkspaceFixture(path: path, contents: bytes)
+        let file = FileTab(path: path, backend: backend, workspaceIdentity: "ssh:windows")
+        defer { file.retireContent() }
+        try await file.waitForText()
+        XCTAssertEqual(file.fileEncoding, .gbk)
+        XCTAssertEqual(file.text, original)
+        let prior = file.reloadRevision
+
+        await backend.changeWindowsCodePage(to: 1252)
+        file.reloadFromDiskIfClean()
+        try await waitForFileTabState { file.fileEncoding == .windows1252 }
+        XCTAssertNotEqual(file.reloadRevision, prior)
+        XCTAssertEqual(file.text, "# coding: mbcs\n# ÖÐ")
+        let unchanged = await backend.data(at: path)
+        XCTAssertEqual(unchanged, bytes)
+        XCTAssertFalse(file.isDirty)
+    }
+
+    func testCleanReloadStillReadsBytesAndExplicitReopenReinterpretsThem() async throws {
+        let path = "/fixture/identical.txt"
+        let bytes = Data("Café".utf8)
+        let backend = EditorWorkspaceFixture(path: path, contents: bytes)
+        let file = FileTab(path: path, backend: backend, workspaceIdentity: nil)
+        defer { file.retireContent() }
+        try await file.waitForText()
+        let prior = file.reloadRevision
+        await backend.pauseOneRead()
+        file.reloadFromDiskIfClean()
+        try await waitForFileTabState { await backend.pendingReadCount == 1 }
+        await backend.finishRead(with: bytes)
+        try await file.waitForText()
+        XCTAssertEqual(file.reloadRevision, prior)
+        XCTAssertEqual(file.text, "Café")
+        let reads = await backend.readCount
+        XCTAssertEqual(reads, 2, "A reused decode must never bypass the actual byte read")
+
+        file.reopen(using: .windows1252)
+        try await waitForFileTabState { file.fileEncoding == .windows1252 }
+        XCTAssertNotEqual(file.reloadRevision, prior)
+        XCTAssertEqual(file.text, "CafÃ©")
+        XCTAssertFalse(file.isDirty)
     }
 
     func testWindowsMBCSFileUsesActualCodePageAndSavesExactlyInOriginalEncoding() async throws {

@@ -19,6 +19,8 @@ final class TabSwitcherController {
     @ObservationIgnored private weak var activeManager: WorkspaceWindowModel?
     @ObservationIgnored private var originalTabID: UUID?
     @ObservationIgnored private var previewTask: Task<Void, Never>?
+    @ObservationIgnored private var previewDemand: [UUID] = []
+    @ObservationIgnored private var attemptedPreviews: Set<UUID> = []
     @ObservationIgnored private var isConsumingTabKey = false
     @ObservationIgnored private var isConsumingEscapeKey = false
     @ObservationIgnored private var acceptsPointerHighlight = false
@@ -87,8 +89,7 @@ final class TabSwitcherController {
            project.tabs.contains(where: { $0.id == highlightedTabID }) {
             project.selectTab(highlightedTabID)
         }
-        previewTask?.cancel()
-        previewTask = nil
+        resetTerminalPreviews()
         withAnimation(.easeOut(duration: 0.12)) {
             isPresented = false
         }
@@ -137,7 +138,7 @@ final class TabSwitcherController {
         isConsumingTabKey = true
 
         if !isPresented || activeProject !== project {
-            previewTask?.cancel()
+            resetTerminalPreviews()
             activeManager = manager
             activeProject = project
             originalTabID = selectedID
@@ -146,14 +147,9 @@ final class TabSwitcherController {
             // Ctrl-Tab toggles between the last two tabs like Cmd-Tab does.
             highlightedTabID = orderedTabIDs[reverse ? orderedTabIDs.count - 1 : 1]
             acceptsPointerHighlight = false
-            let validContentIDs = Set(project.tabs.map { $0.content.id })
-            terminalPreviews = terminalPreviews.filter {
-                validContentIDs.contains($0.key)
-            }
             withAnimation(.easeOut(duration: 0.12)) {
                 isPresented = true
             }
-            refreshTerminalPreviews(in: project)
             return true
         }
 
@@ -169,31 +165,43 @@ final class TabSwitcherController {
         return true
     }
 
-    /// Terminal surfaces are Metal-backed, so AppKit bitmap caching produces
-    /// black cards. Ask the backend for plain visible output instead,
-    /// recapturing every terminal once when the switcher opens. Non-terminal
-    /// cards are rendered directly from their models.
-    private func refreshTerminalPreviews(in project: Project) {
+    private func resetTerminalPreviews() {
         previewTask?.cancel()
-        let sessions = project.sessions
-        guard !sessions.isEmpty else { return }
+        previewTask = nil
+        previewDemand.removeAll()
+        attemptedPreviews.removeAll()
+        terminalPreviews.removeAll()
+    }
 
-        previewTask = Task { @MainActor [weak self] in
-            // Let SwiftUI present the switcher before doing synchronous surface
-            // exports. Terminals are captured one tab per run-loop turn.
+    /// Scroll visibility, not lazy-grid construction, owns preview demand.
+    /// Only one capture is in flight, and the next capture uses the latest
+    /// viewport. Keep the text for visited cards only until this gesture ends.
+    func updateTerminalPreviewDemand(_ visibleTabs: [UUID], in project: Project) {
+        guard isPreviewing(project) else { return }
+        previewDemand = visibleTabs
+        guard previewTask == nil, !visibleTabs.isEmpty else { return }
+        previewTask = Task { @MainActor [weak self, weak project] in
             await Task.yield()
-            for session in sessions {
-                guard !Task.isCancelled, let self, self.isPresented else { return }
-                if let preview = TerminalHistorySerializer.previewText(
-                    from: session.surface,
-                    maxLines: 28,
-                    maxColumns: 140
-                ), self.terminalPreviews[session.id] != preview {
-                    self.terminalPreviews[session.id] = preview
-                }
-                await Task.yield()
+            while !Task.isCancelled,
+                  let self, let project, self.isPreviewing(project),
+                  let session = self.nextTerminalPreview(in: project) {
+                let preview = await TerminalHistorySerializer.previewText(
+                    from: session.surface, maxLines: 28, maxColumns: 140
+                )
+                guard !Task.isCancelled, self.isPreviewing(project) else { return }
+                if let preview { self.terminalPreviews[session.id] = preview }
+            }
+            if !Task.isCancelled { self?.previewTask = nil }
+        }
+    }
+
+    private func nextTerminalPreview(in project: Project) -> TerminalSession? {
+        for id in previewDemand where attemptedPreviews.insert(id).inserted {
+            if case .session(let session)? = project.tabs.first(where: { $0.id == id })?.content {
+                return session
             }
         }
+        return nil
     }
 }
 
@@ -349,7 +357,7 @@ struct TabSwitcherOverlay: View {
                                     tab: tab,
                                     index: project.tabs.firstIndex { $0.id == tab.id } ?? 0,
                                     isHighlighted: tab.id == controller.highlightedTabID,
-                                    terminalPreviews: controller.terminalPreviews,
+                                    terminalPreview: controller.terminalPreviews[tab.content.id],
                                     highlight: {
                                         controller.highlight(tab.id, in: project)
                                     },
@@ -360,7 +368,11 @@ struct TabSwitcherOverlay: View {
                                 .id(tab.id)
                             }
                         }
+                        .scrollTargetLayout()
                         .padding(TabSwitcherLayout.gridInset)
+                    }
+                    .onScrollTargetVisibilityChange(idType: UUID.self, threshold: 0.2) { visibleTabs in
+                        controller.updateTerminalPreviewDemand(visibleTabs, in: project)
                     }
                     .frame(
                         width: overlayWidth(columns: columnCount),
@@ -472,7 +484,7 @@ private struct TabSwitcherCard: View {
     let tab: PaneTab
     let index: Int
     let isHighlighted: Bool
-    let terminalPreviews: [UUID: String]
+    let terminalPreview: String?
     let highlight: () -> Void
     let select: () -> Void
     @Environment(\.colorScheme) private var colorScheme
@@ -481,7 +493,7 @@ private struct TabSwitcherCard: View {
         VStack(alignment: .leading, spacing: TabSwitcherLayout.previewTitleSpacing) {
             TabContentThumbnail(
                 content: tab.content,
-                terminalPreview: terminalPreviews[tab.content.id]
+                terminalPreview: terminalPreview
             )
                 .frame(
                     width: TabSwitcherLayout.previewWidth,

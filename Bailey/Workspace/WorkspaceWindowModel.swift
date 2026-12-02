@@ -92,6 +92,8 @@ final class WorkspaceWindowModel {
         return !hasUnsavedEditorsInWindow
     }
 
+    @ObservationIgnored private var browserRestoration: Task<Void, Never>?
+
     let application: WorkspaceApplication
 
     /// Constructing a SwiftUI State value must not register or consume a saved window.
@@ -1499,7 +1501,7 @@ final class WorkspaceWindowModel {
             guard session.surface.superview is TerminalContainerView else { return false }
             root = session.surface
         case .file(let file): root = file.editorView
-        case .browser(let browser): root = browser.webView
+        case .browser(let browser): root = browser.preparedWebView
         case .diff(let diff): root = diff.nativeSurface
         }
         guard let root, root.window === window, !root.visibleRect.isEmpty,
@@ -1587,6 +1589,8 @@ final class WorkspaceWindowModel {
     func windowClosed() {
         guard !didCloseWindow else { return }
         didCloseWindow = true
+        browserRestoration?.cancel()
+        browserRestoration = nil
         tabSwitcher.cancel()
         windowCloseObservation = nil
         window = nil
@@ -1704,19 +1708,42 @@ final class WorkspaceWindowModel {
                   saved.sshHost != nil || saved.pinnedFile == nil else { continue }
             let project = Project(customDirectory: directory, sshHost: saved.sshHost,
                                   pinnedFile: saved.pinnedFile, layout: dockLayout)
-            for savedTab in saved.tabs {
-                project.restoreTab(from: savedTab, histories: histories)
-            }
-            if let index = saved.selectedTabIndex, project.tabs.indices.contains(index) {
-                project.selectTab(project.tabs[index].id)
-            }
-            project.dock.restore(saved.groups, tabIDs: project.tabs.map(\.id))
-            project.resetRecency()
+            let tabs = project.restoreTabs(from: saved.tabs, histories: histories)
+            let savedTab = saved.selectedTabIndex.flatMap { tabs.indices.contains($0) ? tabs[$0] : nil }
+            if let tab = savedTab ?? tabs.last { project.selectTab(tab.id) }
+            project.dock.restore(saved.groups, tabIDs: tabs.map(\.id))
             projects.append(project)
             if index == snapshot.selectedProjectIndex { restoredSelection = project.id }
         }
         guard !projects.isEmpty else { return false }
         selectedProjectID = restoredSelection ?? projects.first?.id
+        prepareRestoredBrowsers()
         return true
+    }
+
+    private func prepareRestoredBrowsers() {
+        browserRestoration?.cancel()
+        browserRestoration = nil
+        let visible = Set(selectedProject?.dock.root.groups.compactMap { $0.selected?.contentTabID } ?? [])
+        let tabs = projects.flatMap(\.tabs)
+        let ordered = tabs.filter { visible.contains($0.id) } + tabs.filter { !visible.contains($0.id) }
+        let browsers = ordered.compactMap { tab -> BrowserTab? in
+            guard case .browser(let browser) = tab.content,
+                  browser.preparedWebView == nil else { return nil }
+            return browser
+        }
+        guard !browsers.isEmpty else { return }
+
+        browserRestoration = Task(priority: .utility) { @MainActor [weak self] in
+            for browser in browsers {
+                // Do not build every hidden WebKit view during window
+                // registration. Yield between native constructions; all
+                // pages still start without a first tab click.
+                await Task.yield()
+                guard !Task.isCancelled, let self, !self.isClosed else { return }
+                browser.prepareRestoredPage()
+            }
+            if !Task.isCancelled { self?.browserRestoration = nil }
+        }
     }
 }

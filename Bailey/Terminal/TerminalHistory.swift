@@ -51,27 +51,23 @@ nonisolated enum TerminalHistorySerializer {
         return .captured(normalizedHistory(from: capturedVT, maxLines: maxLines))
     }
 
-    /// Plain visible rows for the Ctrl-Tab thumbnail. This uses the backend's
-    /// screen export instead of AppKit bitmap caching because a framebuffer-
-    /// only Metal layer cannot be captured reliably. Only the tail of a large
-    /// export is read, keeping interactive tab switching bounded even when a
-    /// session has megabytes of scrollback.
+    /// Plain visible rows for the Ctrl-Tab thumbnail. Ghostty exports the
+    /// Metal-backed screen on the main actor. Read its pinned descriptor and
+    /// normalize a bounded tail off the main actor; always retire the export.
     @MainActor
-    static func previewText(
-        from surface: BaileyTerminalView,
-        maxLines: Int,
-        maxColumns: Int
-    ) -> String? {
-        guard maxLines > 0, maxColumns > 0,
-              let captureFile = validatedCaptureFile(for: surface.exportScreenFile())
-        else { return nil }
-        defer { removeCaptureFile(captureFile) }
+    static func previewText(from surface: BaileyTerminalView, maxLines: Int, maxColumns: Int) async -> String? {
+        guard maxLines > 0, maxColumns > 0, !Task.isCancelled,
+              let capture = prepareCapture(from: surface) else { return nil }
+        return await readPreview(capture, maxLines: maxLines, maxColumns: maxColumns)
+    }
 
-        guard let handle = try? FileHandle(forReadingFrom: captureFile.fileURL) else {
-            return nil
+    @concurrent private static func readPreview(_ capture: PreparedCapture, maxLines: Int, maxColumns: Int) async -> String? {
+        let handle = capture.handle
+        defer {
+            try? handle.close()
+            removeCaptureFile(capture.file)
         }
-        defer { try? handle.close() }
-
+        guard !Task.isCancelled else { return nil }
         // Enough for many full terminal viewports, while staying cheap if the
         // exported file contains Bailey's full scrollback allowance.
         let byteLimit: UInt64 = 128 * 1024
@@ -86,17 +82,17 @@ nonisolated enum TerminalHistorySerializer {
               !data.isEmpty
         else { return nil }
 
-        var capture = String(decoding: data, as: UTF8.self)
+        var tail = String(decoding: data, as: UTF8.self)
         // A tail read can start halfway through a UTF-8 scalar or ANSI run.
         // Discard its first partial row so no fragment reaches the thumbnail.
-        if start > 0, let newline = capture.firstIndex(of: "\n") {
-            capture.removeSubrange(...newline)
+        if start > 0, let newline = tail.firstIndex(of: "\n") {
+            tail.removeSubrange(...newline)
         }
-        capture = capture
+        tail = tail
             .replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
 
-        var lines = capture
+        var lines = tail
             .split(separator: "\n", omittingEmptySubsequences: false)
             .map { visibleText(in: String($0)) }
 
@@ -104,7 +100,7 @@ nonisolated enum TerminalHistorySerializer {
               last.trimmingCharacters(in: .whitespaces).isEmpty {
             lines.removeLast()
         }
-        guard !lines.isEmpty else { return nil }
+        guard !lines.isEmpty, !Task.isCancelled else { return nil }
 
         return lines.suffix(maxLines).map { line in
             var cropped = String(line.prefix(maxColumns))

@@ -190,11 +190,13 @@ final class SessionStoreTests: XCTestCase {
                                               first: .group(left), second: .group(right)))
         func project(_ name: String, in group: DockGroup) -> SessionSnapshot.ProjectSnapshot {
             let placement = DockSavedGroup(id: group.id,
-                items: group.items.compactMap { DockSavedItem($0, tabIDs: []) } + [.tab(0)],
+                items: group.items.compactMap { DockSavedItem($0, tabIDs: []) } + [.tab(2), .tab(0), .tab(1)],
                 selected: .tab(0))
-            return .init(customDirectory: "/fixture/" + name, tabs: [
-                .init(content: .browser(url: "about:blank"))
-            ], selectedTabIndex: 0, groups: [placement])
+            let tabs = (0..<3).map { _ in
+                SessionSnapshot.ProjectSnapshot.TabSnapshot(content: .browser(url: "about:blank"))
+            }
+            return .init(customDirectory: "/fixture/" + name, tabs: tabs,
+                         selectedTabIndex: 0, groups: [placement])
         }
         let snapshot = SessionSnapshot(projects: [project("A", in: left), project("B", in: right)],
                                        selectedProjectIndex: 1, layout: layout)
@@ -205,8 +207,13 @@ final class SessionStoreTests: XCTestCase {
             XCTAssertEqual(window.selectedProject?.name, "B")
             XCTAssertEqual(window.projects.count, 2)
             for (project, group) in zip(window.projects, [left, right]) {
+                XCTAssertEqual(project.tabs.count, 3)
                 let tab = try XCTUnwrap(project.tabs.first)
-                XCTAssertEqual(project.dock.tabOrder, [tab.id])
+                XCTAssertEqual(project.selectedTabID, tab.id)
+                let savedOrder = [project.tabs[2].id, tab.id, project.tabs[1].id]
+                XCTAssertEqual(project.dock.tabOrder, savedOrder)
+                XCTAssertEqual(project.tabsByRecency.map(\.id), project.tabs.map(\.id),
+                               "Restore must not count transient construction as visits")
                 XCTAssertEqual(project.dock.root.groups.map(\.id), [left.id, right.id])
                 XCTAssertEqual(project.dock.group(containing: .tab(tab.id))?.id, group.id)
                 XCTAssertEqual(project.dock.root.group(id: group.id)?.selected, .tab(tab.id))
@@ -625,7 +632,7 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(decoded.localFile, true)
 
         let project = Project(customDirectory: "/fixture/SSH", sshHost: "invalid-p4-snapshot", layout: .init())
-        let tab = project.restoreTab(from: decoded)
+        let tab = try XCTUnwrap(project.restoreTabs(from: [decoded]).first)
         guard case .file(let restoredMac) = tab.content else {
             return XCTFail("Restored file must be a native FileTab")
         }
@@ -639,7 +646,7 @@ final class SessionStoreTests: XCTestCase {
             Snapshot.TabSnapshot.self, from: JSONEncoder().encode(remoteSnapshot)
         )
         XCTAssertFalse(restoredSnapshot.localFile)
-        let remoteTab = project.restoreTab(from: restoredSnapshot)
+        let remoteTab = try XCTUnwrap(project.restoreTabs(from: [restoredSnapshot]).first)
         guard case .file(let remote) = remoteTab.content else {
             return XCTFail("Remote file tab must be restored")
         }

@@ -392,17 +392,24 @@ final class GitPanelVisibilityTests: XCTestCase {
                 let match = (original as NSString).range(of: #"\S"#, options: .regularExpression,
                     range: NSRange(location: length / 2, length: length - length / 2))
                 let initial = editor.syntaxVisibleRanges()
+                func scrollNativeViewport(to range: NSRange) {
+                    editor.scrollRangeToVisible(range)
+                    layout()
+                    // The offscreen host does not draw newly scrolled lines.
+                    // Lay out the real viewport; highlighting still follows the native clip event.
+                    editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+                }
                 stage = "distant-color"
                 let target = try XCTUnwrap(match.location == NSNotFound ? nil : match,
                                             "The real Swift fixture needs a distant visible glyph")
-                editor.scrollRangeToVisible(target)
+                scrollNativeViewport(to: target)
                 try await waitFor("Distant native viewport did not complete: \(target)") {
                     let ranges = editor.syntaxVisibleRanges()
                     return ranges.contains(target.location) && ranges.intersection(initial).isEmpty
                         && editor.syntaxCoordinator?.valid.isSuperset(of: ranges) == true
                 }
                 stage = "return-to-start"
-                editor.scrollRangeToVisible(NSRange(location: 0, length: 1))
+                scrollNativeViewport(to: NSRange(location: 0, length: 1))
                 _ = try await requireVisibleSyntax(file, in: scroll)
 
                 let before = try XCTUnwrap(editor.syntaxCoordinator?.tsClient.currentRevision)

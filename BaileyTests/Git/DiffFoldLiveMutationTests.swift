@@ -47,7 +47,7 @@ final class DiffFoldLiveMutationTests: XCTestCase {
         pane.setEditingFolds(
             folds,
             baseDecorations: .edit(
-                state: projection.editState, snapshotOffsets: starts,
+                state: projection.editState,
                 lineCount: starts.count,
                 ghostBlocks: [
                     .init(anchorLine: ghost.anchorLine, firstOldLine: ghost.firstOldLine,
@@ -90,7 +90,7 @@ final class DiffFoldLiveMutationTests: XCTestCase {
         )
         let state = DiffEditState(addedLines: [0], addedEmphasis: [:], ghosts: [])
         pane.setEditingFolds([],
-                             baseDecorations: .edit(state: state, snapshotOffsets: initialOffsets,
+                             baseDecorations: .edit(state: state,
                                                     lineCount: 1, ghostBlocks: [ghost]),
                              revision: 1)
         pane.layoutSubtreeIfNeeded()
@@ -156,7 +156,7 @@ final class DiffFoldLiveMutationTests: XCTestCase {
                 baseDecorations: .edit(
                     state: DiffEditState(addedLines: [deletedRows == 0 ? 2 : 3],
                                          addedEmphasis: [:], ghosts: []),
-                    snapshotOffsets: starts, lineCount: starts.count, ghostBlocks: []
+                    lineCount: starts.count, ghostBlocks: []
                 ),
                 revision: 1
             )
@@ -187,7 +187,7 @@ final class DiffFoldLiveMutationTests: XCTestCase {
         pane.setEditingFolds(
             folds, baseDecorations: .edit(
                 state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
-                snapshotOffsets: starts, lineCount: starts.count, ghostBlocks: []),
+                lineCount: starts.count, ghostBlocks: []),
             revision: 1
         )
         let content = pane.textView.nativeContentManager
@@ -238,7 +238,7 @@ final class DiffFoldLiveMutationTests: XCTestCase {
                           separator: DiffCollapsedRun(baselineRange: range, direction: .both))],
             baseDecorations: .edit(
                 state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
-                snapshotOffsets: oldStarts, lineCount: oldStarts.count,
+                lineCount: oldStarts.count,
                 ghostBlocks: [.init(anchorLine: 175, firstOldLine: 175,
                                     lines: [NSAttributedString(string: "old deletion")])]),
             revision: 1
@@ -258,7 +258,7 @@ final class DiffFoldLiveMutationTests: XCTestCase {
         pane.setEditingFolds(
             [], baseDecorations: .edit(
                 state: DiffEditState(addedLines: [1], addedEmphasis: [:], ghosts: []),
-                snapshotOffsets: newStarts, lineCount: newStarts.count, ghostBlocks: []),
+                lineCount: newStarts.count, ghostBlocks: []),
             revision: 1
         )
         XCTAssertEqual(pane.decorations.rows.count, 2,
@@ -278,7 +278,7 @@ final class DiffFoldLiveMutationTests: XCTestCase {
         pane.setEditingFolds(
             [], baseDecorations: .edit(
                 state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
-                snapshotOffsets: [0, second], lineCount: 2,
+                lineCount: 2,
                 ghostBlocks: [.init(anchorLine: 1, firstOldLine: 1,
                                     lines: [NSAttributedString(string: "removed")])]),
             revision: 1
@@ -317,7 +317,7 @@ final class DiffFoldLiveMutationTests: XCTestCase {
                 state: DiffEditState(addedLines: [1],
                                      addedEmphasis: [1: [NSRange(location: 3, length: 1)]],
                                      ghosts: []),
-                snapshotOffsets: starts, lineCount: starts.count, ghostBlocks: []),
+                lineCount: starts.count, ghostBlocks: []),
             revision: 1
         )
         XCTAssertEqual(pane.decorations.rows[1].emphasis,
@@ -353,7 +353,7 @@ final class DiffFoldLiveMutationTests: XCTestCase {
             pane.setEditingFolds(
                 [], baseDecorations: .edit(
                     state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
-                    snapshotOffsets: starts, lineCount: starts.count, ghostBlocks: []),
+                    lineCount: starts.count, ghostBlocks: []),
                 revision: 1
             )
             let changed = (item.text as NSString).replacingCharacters(in: item.range,
@@ -377,7 +377,7 @@ final class DiffFoldLiveMutationTests: XCTestCase {
         let state = DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: [])
         pane.setEditingFolds(
             [],
-            baseDecorations: .edit(state: state, snapshotOffsets: starts,
+            baseDecorations: .edit(state: state,
                                    lineCount: starts.count, ghostBlocks: []),
             revision: 1
         )

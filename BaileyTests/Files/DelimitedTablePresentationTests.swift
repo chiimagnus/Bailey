@@ -1048,6 +1048,12 @@ final class DelimitedTablePresentationTests: XCTestCase {
             let headerSamples = Array(stride(from: 4, to: bitmap.pixelsWide - 4, by: 8))
             let matchingHeader = headerSamples.filter { matchesCanvas(x: $0, y: headerY) }.count
             XCTAssertGreaterThan(Double(matchingHeader) / Double(headerSamples.count), 0.8, "\(name): header background")
+            let lastColumn = grid.table.documentColumnRect(grid.table.documentColumnCount - 1)
+            let documentEnd = grid.convert(lastColumn, from: grid.table).maxX
+            XCTAssertLessThan(documentEnd, headerRect.maxX)
+            let unusedHeaderX = Int((documentEnd + headerRect.maxX) / 2
+                * CGFloat(bitmap.pixelsWide) / grid.bounds.width)
+            XCTAssertTrue(matchesCanvas(x: unusedHeaderX, y: headerY), "\(name): unused header background")
             let gutterX = Int(1.5 * CGFloat(bitmap.pixelsWide) / grid.bounds.width)
             let gutterSamples = Array(stride(from: 4, to: bitmap.pixelsHigh - 4, by: 4))
             let matchingGutter = gutterSamples.filter { matchesCanvas(x: gutterX, y: $0) }.count
@@ -1533,10 +1539,20 @@ final class DelimitedTablePresentationTests: XCTestCase {
             try check(row: 0, column: 0)
             let cold = memory()
             XCTAssertLessThan(cold.footprint - baseline.footprint, 150, "Viewport must not allocate a dense matrix of views")
+            let firstSlots = Set(grid.table.documentColumns(in: grid.table.visibleRect).compactMap {
+                grid.table.nativeColumn(for: $0).map(ObjectIdentifier.init)
+            })
             let jumps = [(rows - 1, count - 1), (0, count / 2), (rows / 2, 0), (0, 0)]
             for (row, column) in jumps {
                 grid.table.select(.init(row: row, column: column), reveal: true)
                 try check(row: row, column: column)
+                if count >= 512 && column == count - 1 {
+                    let lastSlots = Set(grid.table.documentColumns(in: grid.table.visibleRect).compactMap {
+                        grid.table.nativeColumn(for: $0).map(ObjectIdentifier.init)
+                    })
+                    XCTAssertFalse(firstSlots.isDisjoint(with: lastSlots),
+                                   "A disjoint visible range must reuse native column slots")
+                }
             }
             var durations: [Double] = []
             for repeatIndex in 0..<32 {
@@ -1647,7 +1663,8 @@ final class DelimitedTablePresentationTests: XCTestCase {
             })
             XCTAssertEqual(grid.table.headerView?.headerRect(ofColumn: nativeLast).maxX ?? -1, width, accuracy: 1)
             XCTAssertGreaterThanOrEqual(grid.table.bounds.maxX + 1, width)
-            let nativeDocumentColumns = grid.table.tableColumns.filter { Int($0.identifier.rawValue) != nil }
+            let nativeDocumentColumns = (0..<grid.table.documentColumnCount)
+                .compactMap { grid.table.nativeColumn(for: $0) }
             XCTAssertEqual(grid.table.accessibilityColumns()?.count, nativeDocumentColumns.count,
                            "Native spacer columns must not become accessibility targets")
             print("CSV_GRID rows=\(presentation.rows.count) columns=\(index.columnCount) last=\(column) elapsed=\(started.duration(to: .now))")

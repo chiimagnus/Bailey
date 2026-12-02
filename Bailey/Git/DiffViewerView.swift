@@ -41,10 +41,12 @@ enum DiffLayoutStyle: String {
 @MainActor
 final class DiffDisplay {
     let id = UUID()
-    let computation: DiffComputation
+    let core: DiffCore
+    let review: DiffComputation?
 
-    fileprivate init(computation: DiffComputation) {
-        self.computation = computation
+    fileprivate init(core: DiffCore, review: DiffComputation?) {
+        self.core = core
+        self.review = review
     }
 }
 
@@ -186,7 +188,6 @@ final class DiffTab: nonisolated Identifiable {
         textEditDelta = .init()
         reversibleEdit = nil
         display = nil
-        displayCore = nil
         editableBaseline = nil
         editDecorations = .empty
         editFolds = []
@@ -240,7 +241,6 @@ final class DiffTab: nonisolated Identifiable {
     @ObservationIgnored private var displayTask: Task<Void, Never>?
     @ObservationIgnored private var displayCoreTask: Task<DiffCore?, Never>?
     @ObservationIgnored private var hasAppeared = false
-    @ObservationIgnored private var displayCore: DiffCore?
     @ObservationIgnored private var revealedOldLines: [Range<Int>] = []
     @ObservationIgnored private var editGeneration: UInt = 0
     @ObservationIgnored private var editTask: Task<Void, Never>?
@@ -295,7 +295,7 @@ final class DiffTab: nonisolated Identifiable {
     /// Whether the file can be edited right now: a regular worktree file whose
     /// machine is still reachable.
     var isEditableNow: Bool {
-        isEditable && readOnlyReason == nil
+        isEditable && readOnlyReason == nil && error == nil
     }
 
     func reopen(using encoding: TextFileEncoding?) {
@@ -418,7 +418,7 @@ final class DiffTab: nonisolated Identifiable {
         invalidateReload()
         let generation = reloadGeneration
         isLoading = true
-        error = nil
+        if !hasLoadedContent { error = nil }
         let root = repoRoot
         let path = path
         let oldPath = origPath ?? path
@@ -651,13 +651,15 @@ final class DiffTab: nonisolated Identifiable {
             self.isLoading = false
             self.error = result.failure
             guard result.failure == nil else {
-                // A broken repository must not erase a previously loaded review.
-                self.isEditable = false
+                // Preserve the presentation of the last accepted snapshot,
+                // but don't accept new mutations from an unreadable checkout.
+                self.nativeSurface?.setWorktreeEditable(false)
                 return
             }
             self.hasLoadedContent = true
             self.isUnmerged = result.unmerged
-            self.isEditable = result.editable && result.failure == nil
+            self.isEditable = result.editable
+            self.nativeSurface?.setWorktreeEditable(self.isEditableNow)
             self.fileEncoding = result.encoding
             self.savedSourceVersion = result.sourceVersion
             self.resolvedWorktreePath = result.resolvedPath
@@ -682,7 +684,9 @@ final class DiffTab: nonisolated Identifiable {
                 || result.encodingOnlyChange != nil
             self.rawBaselineSyntax = rawBaseline.input
             self.newContent = result.new
-            if changed {
+            let needsReview = !self.isEditing || self.showsCanonicalComparison
+            let changedPresentation = self.display.map { ($0.review != nil) != needsReview } ?? false
+            if changed || changedPresentation {
                 if baselineChanged { self.revealedOldLines.removeAll() }
                 self.editFoldsReady = false
                 self.editFolds = []
@@ -691,7 +695,8 @@ final class DiffTab: nonisolated Identifiable {
                 self.editPresentationRevision &+= 1
                 self.display = nil  // Never pair an old review with a newly accepted worktree snapshot.
             }
-            if changed || (self.hasChanges && self.display == nil && self.displayTask == nil) {
+            if changed || changedPresentation
+                || (self.hasChanges && self.display == nil && self.displayTask == nil) {
                 self.recomputeDisplay(core: result.verifiedCore)
             } else if syntaxChanged {
                 // A byte-identical rename can still select another grammar.
@@ -769,11 +774,10 @@ final class DiffTab: nonisolated Identifiable {
 
     /// Produce geometry independently of syntax. Only the actual native pane
     /// can decide which parts of a source need tokens.
-    func recomputeDisplay(core verifiedCore: DiffCore? = nil, preservingCore: Bool = false) {
+    func recomputeDisplay(core verifiedCore: DiffCore? = nil) {
         guard !isRetired else { return }
         displayGeneration &+= 1
         let generation = displayGeneration
-        if !preservingCore { displayCore = nil }
         displayTask?.cancel()
         displayTask = nil
         displayCoreTask?.cancel()
@@ -785,6 +789,7 @@ final class DiffTab: nonisolated Identifiable {
         let before = comparisonOld
         let after = comparisonNew
         let revealed = revealedOldLines
+        let needsReview = !isEditing || showsCanonicalComparison
         let coreTask = Task.detached(priority: .userInitiated) { () -> DiffCore? in
             guard !Task.isCancelled else { return nil }
             return verifiedCore ?? DiffCore.computeIfActive(
@@ -799,16 +804,18 @@ final class DiffTab: nonisolated Identifiable {
                     self.displayTask = nil
                 }
             }
-            guard let core = await coreTask.value, !Task.isCancelled,
-                  let computation = await Self.runBackgroundDiffWork({
-                      DiffComputation.build(core: core, revealedLines: revealed)
-                  }),
-                  let self, !Task.isCancelled, self.displayGeneration == generation else { return }
-            self.displayCore = core
-            self.display = DiffDisplay(computation: computation)
-            if self.isEditing && self.preferences.diffStyle == .split {
-                self.refreshEditDecorations(immediate: true)
+            guard let core = await coreTask.value, !Task.isCancelled else { return }
+            let review: DiffComputation?
+            if needsReview {
+                guard let computation = await Self.runBackgroundDiffWork({
+                    DiffComputation.review(core: core, revealedLines: revealed)
+                }) else { return }
+                review = computation
+            } else {
+                review = nil
             }
+            guard let self, !Task.isCancelled, self.displayGeneration == generation else { return }
+            self.display = DiffDisplay(core: core, review: review)
         }
     }
 
@@ -828,7 +835,7 @@ final class DiffTab: nonisolated Identifiable {
     }
 
     func expandRun(_ fold: DiffCollapsedRun) {
-        guard !isRetired, hasChanges, let core = displayCore else { return }
+        guard !isRetired, hasChanges, let core = display?.core else { return }
         let next = fold.revealNext(excluding: revealedOldLines)
         guard !next.isEmpty else { return }
         revealedOldLines.append(contentsOf: next)
@@ -842,10 +849,8 @@ final class DiffTab: nonisolated Identifiable {
             }
         }
         revealedOldLines = merged
-        recomputeDisplay(core: core, preservingCore: true)
-        if isEditing && preferences.diffStyle != .split {
-            refreshEditDecorations(immediate: true)
-        }
+        recomputeDisplay(core: core)
+        if isEditing { refreshEditDecorations(immediate: true) }
     }
 
     func refreshEditDecorations(immediate: Bool = false) {
@@ -858,7 +863,7 @@ final class DiffTab: nonisolated Identifiable {
             && editComparisonOld == nil
         let matchingReviewSnapshot = !isDirty && editComparisonOld == nil
         let inFlightCore = matchingReviewSnapshot ? displayCoreTask : nil
-        let cachedCore = matchingReviewSnapshot ? displayCore : nil
+        let cachedCore = matchingReviewSnapshot ? display?.core : nil
         let font = TerminalFont.editor()
         let style = DiffTypography.paragraphStyle(for: font)
         let dark = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -876,7 +881,7 @@ final class DiffTab: nonisolated Identifiable {
             }
             // Pure edit-line diff remains in the background; AppKit ghost
             // attributed strings and view decorations remain on MainActor.
-            let prepared: (DiffEditState, [Int], Int, [Int: Int]?, DiffComputation)? =
+            let prepared: DiffComputation.Editing? =
                 await Self.runBackgroundDiffWork {
                     let core: DiffCore
                     if let cachedCore {
@@ -891,21 +896,19 @@ final class DiffTab: nonisolated Identifiable {
                         core = active
                     }
                     guard !Task.isCancelled else { return nil }
-                    let padding = prepareSplit ? DiffComputation.editableSplitPadding(core: core) : nil
-                    guard !Task.isCancelled else { return nil }
-                    let folded = DiffComputation.build(core: core, revealedLines: revealedLines)
-                    return (
-                        folded.editState,
-                        core.newLines.map(\.utf16Range.location), core.newLines.count, padding, folded
+                    return DiffComputation.editing(
+                        core: core, revealedLines: revealedLines, split: prepareSplit
                     )
                 }
-            guard let (state, offsets, lineCount, padding, folded) = prepared,
-                  let self, !Task.isCancelled, self.editGeneration == generation else { return }
+            guard let prepared, let self, !Task.isCancelled,
+                  self.editGeneration == generation else { return }
+            let lineCount = prepared.lineCount
             let base: [NSAttributedString.Key: Any] = [
                 .font: font, .foregroundColor: color, .paragraphStyle: style,
             ]
             let ghosts: [DiffDecorations.GhostBlock]
-            if var missing = padding {
+            if let split = prepared.split {
+                var missing = split.padding
                 if lineCount == 0, let count = missing.removeValue(forKey: 0), count > 1 {
                     // The empty TextKit buffer already supplies the first filler row.
                     missing[1] = count - 1
@@ -917,21 +920,21 @@ final class DiffTab: nonisolated Identifiable {
                         lines: Array(repeating: empty, count: count), kind: .filler
                     )
                 }
-                self.editableBaseline = DiffEditableBaseline(document: folded.splitLeft)
+                self.editableBaseline = DiffEditableBaseline(document: split.left)
             } else {
-                ghosts = state.ghosts.map { block in
+                let source = before as NSString
+                ghosts = prepared.state.ghosts.map { block in
                     DiffDecorations.GhostBlock.removed(
-                        block, source: before as NSString, base: base, emphasisColor: emphasis
+                        block, source: source, base: base, emphasisColor: emphasis
                     )
                 }
                 self.editableBaseline = nil
             }
-            self.editFolds = DiffEditFold.sourceFolds(in: folded.unified, lineCount: lineCount)
+            self.editFolds = prepared.folds
             self.editFoldsReady = true
             self.editPresentationRevision &+= 1
             self.editDecorations = DiffDecorations.edit(
-                state: state, snapshotOffsets: offsets,
-                lineCount: lineCount, ghostBlocks: ghosts
+                state: prepared.state, lineCount: lineCount, ghostBlocks: ghosts
             )
         }
     }

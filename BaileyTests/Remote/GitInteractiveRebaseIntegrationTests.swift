@@ -251,7 +251,7 @@ final class GitInteractiveRebaseIntegrationTests: XCTestCase {
                     catch WorkspaceError.notFound { return false }
                 }
             } catch {
-                let screen = TerminalHistorySerializer.previewText(from: terminal.surface, maxLines: 60, maxColumns: 160)
+                let screen = await TerminalHistorySerializer.previewText(from: terminal.surface, maxLines: 60, maxColumns: 160)
                 XCTFail("SSH sequence editor did not become ready: \(String(reflecting: error)); terminal: \(screen ?? "no screen export")")
                 throw error
             }

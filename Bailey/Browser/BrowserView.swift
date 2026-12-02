@@ -167,13 +167,23 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     /// used instead of a Bool so repeated ⌘L presses are never coalesced.
     private(set) var focusAddressRequest: UInt = 0
 
-    let webView: BrowserWebView
+    @ObservationIgnored private(set) var preparedWebView: BrowserWebView?
+    @ObservationIgnored private var restoredAddress: String?
     private(set) var isRetired = false
+
+    var webView: BrowserWebView {
+        if let preparedWebView { return preparedWebView }
+        let view = makeWebView()
+        if let restoredAddress, let url = URL(string: restoredAddress) {
+            load(url, in: view)
+        }
+        return view
+    }
 
     @ObservationIgnored private var pageTitle: String?
     @ObservationIgnored private var observations: Set<AnyCancellable> = []
     @ObservationIgnored private var initialFocus: InitialFocus?
-    private let contextMenuBridge: BrowserContextMenuBridge
+    private let contextMenuBridge = BrowserContextMenuBridge()
     @ObservationIgnored private var faviconTask: Task<Void, Never>?
     @ObservationIgnored private var faviconRevision: UInt = 0
 
@@ -211,13 +221,37 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
 
     init(
         initialURL: String? = nil,
-        initialFocus: InitialFocus = .addressBar
+        initialFocus: InitialFocus = .addressBar,
+        deferNativeCreation: Bool = false
     ) {
+        self.initialFocus = initialFocus
+        super.init()
+
+        if deferNativeCreation {
+            let address = Self.displayAddress(for: initialURL.flatMap(Self.destination(for:)))
+            if !address.isEmpty {
+                restoredAddress = address
+                urlString = address
+                refreshTitle()
+            }
+        } else {
+            _ = makeWebView()
+            if let initialURL { navigate(to: initialURL) }
+        }
+    }
+
+    /// A visible pane may ask for its view before the window's background
+    /// restore loop reaches this tab. Both paths prepare the same owner.
+    func prepareRestoredPage() {
+        guard !isRetired else { return }
+        _ = webView
+    }
+
+    private func makeWebView() -> BrowserWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.preferences.isElementFullscreenEnabled = true
-        let contextMenuBridge = BrowserContextMenuBridge()
         let contextWorld = WKContentWorld.defaultClient
         configuration.userContentController.addUserScript(WKUserScript(
             source: BrowserContextMenuSupport.script,
@@ -231,22 +265,16 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
             name: BrowserContextMenuSupport.messageName
         )
 
-        self.contextMenuBridge = contextMenuBridge
-        webView = BrowserWebView(frame: .zero, configuration: configuration)
-        self.initialFocus = initialFocus
-        super.init()
-
-        webView.customUserAgent = Self.userAgent
-        contextMenuBridge.webView = webView
-        webView.navigationDelegate = self
-        webView.uiDelegate = self
-        webView.allowsBackForwardNavigationGestures = true
-        webView.allowsMagnification = true
-        observeWebView()
-
-        if let initialURL, !initialURL.isEmpty {
-            navigate(to: initialURL)
-        }
+        let view = BrowserWebView(frame: .zero, configuration: configuration)
+        preparedWebView = view
+        view.customUserAgent = Self.userAgent
+        contextMenuBridge.webView = view
+        view.navigationDelegate = self
+        view.uiDelegate = self
+        view.allowsBackForwardNavigationGestures = true
+        view.allowsMagnification = true
+        observeWebView(view)
+        return view
     }
 
     deinit {
@@ -257,8 +285,10 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     func retireContent() {
         guard !isRetired else { return }
         isRetired = true
+        restoredAddress = nil
         observations.removeAll()
         prepareForFaviconNavigation()
+        guard let webView = preparedWebView else { return }
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
         webView.focusOwner = nil
@@ -303,7 +333,12 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
 
     func navigate(to address: String) {
         let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let url = Self.destination(for: trimmed) else { return }
+        guard !isRetired, !trimmed.isEmpty, let url = Self.destination(for: trimmed) else { return }
+        restoredAddress = nil
+        load(url, in: preparedWebView ?? makeWebView())
+    }
+
+    private func load(_ url: URL, in webView: BrowserWebView) {
         errorMessage = nil
         if url.isFileURL {
             guard url.host == nil || url.host == "" || url.host == "localhost" else {
@@ -329,22 +364,29 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     }
 
     func reloadOrStop() {
-        if webView.isLoading {
-            webView.stopLoading()
-        } else if !isBlank {
-            errorMessage = nil
-            webView.reload()
+        if preparedWebView?.isLoading == true {
+            stopLoading()
+        } else {
+            reload()
         }
     }
 
     func reload() {
         guard !isBlank else { return }
-        errorMessage = nil
-        webView.reload()
+        guard let view = preparedWebView else {
+            prepareRestoredPage()
+            return
+        }
+        if let restoredAddress, let url = URL(string: restoredAddress) {
+            load(url, in: view)
+        } else {
+            errorMessage = nil
+            view.reload()
+        }
     }
 
     func stopLoading() {
-        webView.stopLoading()
+        preparedWebView?.stopLoading()
     }
 
     func openInDefaultBrowser() {
@@ -352,7 +394,7 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
         NSWorkspace.shared.open(shareURL)
     }
 
-    private func observeWebView() {
+    private func observeWebView(_ webView: BrowserWebView) {
         webView.publisher(for: \.title, options: [.initial, .new])
             .sink { [weak self] title in
                 self?.pageTitle = title
@@ -362,9 +404,8 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
 
         webView.publisher(for: \.url, options: [.initial, .new])
             .sink { [weak self] url in
-                guard let self else { return }
-                self.urlString = Self.displayAddress(for: url)
-                self.refreshTitle()
+                guard let self, self.restoredAddress == nil else { return }
+                self.updateAddress(from: url)
             }
             .store(in: &observations)
 
@@ -394,11 +435,16 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
             .store(in: &observations)
     }
 
+    private func updateAddress(from url: URL?) {
+        urlString = Self.displayAddress(for: url)
+        refreshTitle()
+    }
+
     private func refreshTitle() {
         if let pageTitle = pageTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
            !pageTitle.isEmpty {
             title = pageTitle
-        } else if let host = webView.url?.host, !host.isEmpty {
+        } else if let host = (preparedWebView?.url ?? URL(string: urlString))?.host, !host.isEmpty {
             title = host
         } else {
             title = String(localized: "New Tab", table: "Browser")
@@ -492,6 +538,14 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
         faviconTask?.cancel()
         faviconTask = nil
         favicon = nil
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        // A provisional URL may be published and then withdrawn on failure.
+        // Only a committed document (including a redirect) replaces the saved address.
+        guard restoredAddress != nil, let url = webView.url else { return }
+        restoredAddress = nil
+        updateAddress(from: url)
     }
 
     func webView(
@@ -960,7 +1014,7 @@ struct BrowserView: View {
 
     private var addressIcon: String {
         if browser.isBlank { return "magnifyingglass" }
-        guard let url = browser.webView.url else { return "magnifyingglass" }
+        guard let url = browser.preparedWebView?.url else { return "magnifyingglass" }
         switch url.scheme?.lowercased() {
         case "https": return "lock.fill"
         case "http": return "globe"

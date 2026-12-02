@@ -1618,10 +1618,7 @@ final class NativeGitHistoryFileTests: XCTestCase {
             [SessionSnapshot.ProjectSnapshot.ContentSnapshot].self,
             from: JSONEncoder().encode(snapshots))
         let restored = Project(customDirectory: root.path, layout: .init())
-        for content in decoded {
-            _ = restored.restoreTab(from: .init(
-                content: content, historyKey: nil))
-        }
+        restored.restoreTabs(from: decoded.map { .init(content: $0) })
         XCTAssertEqual(restored.tabs.count, 3)
         for (tab, kind) in zip(restored.tabs, source) {
             guard case .diff(let diff) = tab.content else {

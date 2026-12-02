@@ -116,6 +116,12 @@ final class FileTab: nonisolated Identifiable {
     @ObservationIgnored private var savedText = ""
     /// Actual source bytes, not a re-encoding of decoded or normalized text.
     @ObservationIgnored private var savedSourceVersion: WorkspaceFileVersion?
+    // Rename and reconnection advance the target; neither may reuse a prior decode.
+    private struct TextReadOptions: Equatable {
+        let target: UInt
+        let override: TextFileEncoding?
+    }
+    @ObservationIgnored private var reusableTextReadOptions: TextReadOptions?
     /// Proof about the accepted disk baseline, not the derived table index.
     private(set) var savedTextPreservesOriginalBytes = false
     @ObservationIgnored private var pendingTextPublication: (
@@ -184,6 +190,7 @@ final class FileTab: nonisolated Identifiable {
         nativeTextStorage.setAttributedString(NSAttributedString(string: ""))
         savedText = ""
         savedSourceVersion = nil
+        reusableTextReadOptions = nil
         savedTextPreservesOriginalBytes = false
         pendingTextPublication = nil
         pendingStorageChange = false
@@ -1019,6 +1026,7 @@ final class FileTab: nonisolated Identifiable {
         let sourceVersion: WorkspaceFileVersion?
         var annotations: ImageAnnotationSidecar.Loaded? = nil
         var textPreservesOriginalBytes = false
+        var hasStableTextDecoder = false
     }
 
     func reopen(using encoding: TextFileEncoding?) {
@@ -1029,6 +1037,7 @@ final class FileTab: nonisolated Identifiable {
             return
         }
         preferredEncoding = encoding
+        reusableTextReadOptions = nil
         reloadFromDiskIfClean()
     }
 
@@ -1780,6 +1789,7 @@ final class FileTab: nonisolated Identifiable {
         if wasExplicit { preferredEncoding = encoding }
         savedText = written
         savedSourceVersion = version
+        reusableTextReadOptions = nil
         // The acknowledged bytes were produced by strict prepareSave.
         savedTextPreservesOriginalBytes = true
         textEditDelta.rebase(onto: deltaAtWrite)
@@ -1808,6 +1818,12 @@ final class FileTab: nonisolated Identifiable {
 
         let backend = self.backend
         let openingReadDirectory = self.openingReadDirectory
+        let textRead = TextReadOptions(target: targetGeneration, override: preferredEncoding)
+        let reusableSourceVersion = if textRead == reusableTextReadOptions, case .text = content {
+            savedSourceVersion
+        } else {
+            nil as WorkspaceFileVersion?
+        }
         reloadTask = Task { [weak self] in
             defer {
                 if let self, self.reloadGeneration == generation {
@@ -1829,10 +1845,11 @@ final class FileTab: nonisolated Identifiable {
                 self.reloadRevision &+= 1
                 reusableMedia = nil
             }
-            let loaded: LoadedContent
+            let loaded: LoadedContent?
             do {
                 loaded = try await Self.readContent(
-                    path: expectedPath, backend: backend, override: self?.preferredEncoding,
+                    path: expectedPath, backend: backend, override: textRead.override,
+                    reusingTextVersion: reusableSourceVersion,
                     isLocal: isLocal, currentMedia: reusableMedia, confinedTo: openingReadDirectory,
                     openNativeMedia: openNativeMedia
                 )
@@ -1873,7 +1890,7 @@ final class FileTab: nonisolated Identifiable {
                   self.readOnlyReason == nil
             else { return }
 
-            if loaded.decodingFailed, case .unavailable(let reason) = loaded.content {
+            if let loaded, loaded.decodingFailed, case .unavailable(let reason) = loaded.content {
                 switch self.content {
                 case .text, .image:
                     self.reloadError = reason
@@ -1884,9 +1901,11 @@ final class FileTab: nonisolated Identifiable {
             }
             if self.reloadError != nil { self.reloadError = nil }
             if self.saveError != nil { self.saveError = nil }
+            guard let loaded else { return }
             if self.matches(loaded) {
                 // Reload can accept changed bytes without changing decoded text.
                 self.savedSourceVersion = loaded.sourceVersion
+                self.reusableTextReadOptions = loaded.hasStableTextDecoder ? textRead : nil
                 self.savedTextPreservesOriginalBytes = loaded.textPreservesOriginalBytes
                 if case .image = loaded.content { self.installImageAnnotations(loaded) }
                 return
@@ -1966,6 +1985,7 @@ final class FileTab: nonisolated Identifiable {
             }
             self.savedText = loaded.text
             self.savedSourceVersion = loaded.sourceVersion
+            self.reusableTextReadOptions = loaded.hasStableTextDecoder ? textRead : nil
             self.savedTextPreservesOriginalBytes = loaded.textPreservesOriginalBytes
             self.installImageAnnotations(loaded)
             self.textEditDelta = .init()
@@ -2102,10 +2122,11 @@ final class FileTab: nonisolated Identifiable {
         return try await backend.read(path: path, maxBytes: info.size)
     }
 
+    /// Nil means the current stable text was checked against identical raw bytes.
     @concurrent private static func readContent(
-        path: String, backend: WorkspaceBackend, override: TextFileEncoding?,
+        path: String, backend: WorkspaceBackend, override: TextFileEncoding?, reusingTextVersion: WorkspaceFileVersion?,
         isLocal: Bool, currentMedia: NativeMedia?, confinedTo directory: String?, openNativeMedia: OpenNativeMedia
-    ) async throws -> LoadedContent {
+    ) async throws -> LoadedContent? {
         guard !path.utf8.contains(0) else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(EINVAL))
         }
@@ -2142,6 +2163,10 @@ final class FileTab: nonisolated Identifiable {
             }
         }
         try Task.checkCancellation()
+        // Still read and verify all bytes. A matching disk timestamp alone can
+        // neither prove the content nor justify reusing its decoded string.
+        let version = reusingTextVersion?.byteCount == data.count ? WorkspaceFileVersion(data: data) : nil
+        if let version, version == reusingTextVersion { return nil }
         if (suffix == "svg" || suffix == "svgz"), data.starts(with: [0x1f, 0x8b, 0x08]) {
             return LoadedContent(
                 content: .unavailable(String(localized: "Compressed SVG is not supported. Open an uncompressed SVG file.",
@@ -2155,7 +2180,7 @@ final class FileTab: nonisolated Identifiable {
                 guard let preview = RasterPreview.decode(source, maximumDimension: 4096) else {
                     throw CocoaError(.fileReadCorruptFile)
                 }
-                let version = WorkspaceFileVersion(data: data)
+                let version = version ?? WorkspaceFileVersion(data: data)
                 let annotations = preview.animationFrameCount <= 1
                     ? await ImageAnnotationSidecar.load(image: path, backend: backend, version: version, size: preview.pixelSize)
                     : nil
@@ -2177,8 +2202,9 @@ final class FileTab: nonisolated Identifiable {
             case .success(let document):
                 return LoadedContent(content: .text, text: document.text,
                                      encoding: document.encoding, decodingFailed: false,
-                                     sourceVersion: WorkspaceFileVersion(data: data),
-                                     textPreservesOriginalBytes: document.preservesOriginalBytes)
+                                     sourceVersion: version ?? WorkspaceFileVersion(data: data),
+                                     textPreservesOriginalBytes: document.preservesOriginalBytes,
+                                     hasStableTextDecoder: !document.usesMachineCodePage)
             case .failure(let failure) where !invalidRaster:
                 let unknownTextEncoding: Bool
                 if case .binary = failure { unknownTextEncoding = false }
