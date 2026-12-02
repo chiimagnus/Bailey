@@ -1,6 +1,7 @@
 import Foundation
 
-/// Commit rails use the loaded Git DAG; stash rails use their existing base-commit display link.
+/// Commit rails follow known parent IDs to their loaded node or the page boundary.
+/// Stash and worktree links still require their visible base/HEAD.
 nonisolated struct CommitGraphLayout: Sendable {
     /// An uncommitted checkout with no visible HEAD has no known branch color.
     static let unconnectedWorktreeColor = -1
@@ -259,12 +260,15 @@ nonisolated struct CommitGraphLayout: Sendable {
         for (index, commit) in commits.enumerated() {
             let from = placed[index]
             for (parentOffset, hash) in commit.parentHashes.enumerated() {
-                guard let parentIndex = positions[hash], parentIndex > index else { continue }
-                let to = placed[parentIndex]
-                let color = parentOffset == 0 ? from.color : to.color
+                let parentIndex = positions[hash] ?? commits.count
+                guard parentIndex > index,
+                      parentIndex < commits.count || (commit.stash == nil && commit.worktree == nil)
+                else { continue }
+                let to = parentIndex < commits.count ? placed[parentIndex] : nil
+                let color = parentOffset == 0 ? from.color : to?.color ?? from.color
                 let between = (index + 1)..<parentIndex
 
-                var lane = parentOffset == 0 ? from.lane : to.lane
+                var lane = parentOffset == 0 ? from.lane : to?.lane ?? from.lane
                 // Worktree rows already share their visible HEAD node's lane.
                 // Only ordinary Git/stash edges reserve transit lanes.
                 if commit.worktree == nil {
@@ -272,7 +276,7 @@ nonisolated struct CommitGraphLayout: Sendable {
                         occupied[lane]?.intersects(integersIn: between) != true
                     }
                     if !clear(lane) {
-                        let alternate = parentOffset == 0 ? to.lane : from.lane
+                        let alternate = parentOffset == 0 ? to?.lane ?? from.lane : from.lane
                         if clear(alternate) {
                             lane = alternate
                         } else {
@@ -280,15 +284,17 @@ nonisolated struct CommitGraphLayout: Sendable {
                         }
                     }
                     largestLane = max(largestLane, lane)
-                    occupied[lane, default: IndexSet()].insert(integersIn: index..<(parentIndex + 1))
+                    occupied[lane, default: IndexSet()].insert(integersIn: index..<min(parentIndex + 1, commits.count))
                 }
                 let rail = Rail(lane: lane, color: color)
                 let outgoing: Link = from.lane == lane
                     ? .outgoing(rail) : .depart(from: from.lane, to: lane, color: color)
-                let incoming: Link = to.lane == lane
-                    ? .incoming(rail) : .arrive(from: lane, to: to.lane, color: color)
                 entries[index].endpoints.append(.init(ordinal: ordinal, link: outgoing))
-                entries[parentIndex].endpoints.append(.init(ordinal: ordinal, link: incoming))
+                if let to {
+                    let incoming: Link = to.lane == lane
+                        ? .incoming(rail) : .arrive(from: lane, to: to.lane, color: color)
+                    entries[parentIndex].endpoints.append(.init(ordinal: ordinal, link: incoming))
+                }
                 Rows.indexTransit(rail, ordinal: ordinal, range: between,
                                   rowCount: placed.count, into: &transit)
                 ordinal += 1

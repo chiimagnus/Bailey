@@ -1607,6 +1607,9 @@ final class GitStatusModelTests: XCTestCase {
                 XCTAssertTrue(model.historicalFilesByOID.isEmpty)
                 XCTAssertEqual(model.recentCommits, Array(expected.prefix(limit)))
                 XCTAssertEqual(model.hasMoreRecentCommits, limit < expected.count)
+                let graph = CommitGraphLayout(commits: model.recentCommits)
+                XCTAssertEqual(graph.rows.last?.bottomRails.count, limit < expected.count ? 1 : 0,
+                               "Real Git parent edges continue to the page boundary, not a fabricated parent row")
                 if limit < expected.count {
                     XCTAssertTrue(model.loadMoreCommits())
                     try await wait { !model.isRefreshing && !model.isLoadingMoreCommits }
@@ -1652,6 +1655,8 @@ final class GitStatusModelTests: XCTestCase {
         let newBoundary = try XCTUnwrap(expected.last)
         XCTAssertEqual(newBoundary.hash, boundary.hash)
         XCTAssertTrue(newBoundary.parentHashes.isEmpty)
+        XCTAssertTrue(CommitGraphLayout(commits: model.recentCommits).rows.last?.bottomRails.isEmpty == true,
+                      "A true shallow boundary has no known outgoing parent edge")
         try await wait { model.historicalFiles(for: newBoundary) != nil }
         let raw = GitCommandExecution.runData(["show", "--format=", "--name-status", "-z",
             "--diff-merges=first-parent", newBoundary.hash, "--"], in: shallow.path)
