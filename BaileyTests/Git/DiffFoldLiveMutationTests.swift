@@ -70,6 +70,89 @@ final class DiffFoldLiveMutationTests: XCTestCase {
         XCTAssertEqual(pane.decorations.rows.count, starts.count + 1)
     }
 
+    func testUnifiedDeletedAndNativeGlyphsShareHorizontalOrigin() throws {
+        for (appearance, size, padding) in [
+            (NSAppearance.Name.aqua, CGFloat(13), CGFloat(5)),
+            (.darkAqua, 19, 11),
+        ] {
+            let pane = DiffCodePaneView(mode: .edit, gutterLayout: .single)
+            let window = NSWindow(contentRect: CGRect(x: -900, y: -900, width: 440, height: 240),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.appearance = NSAppearance(named: appearance)
+            window.contentView = pane
+            window.orderFront(nil)
+            let font = NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+            let style = DiffTypography.paragraphStyle(for: font)
+            let ink = NSColor(srgbRed: 1, green: 0, blue: 1, alpha: 1)
+            let source = "MMMM live\n    MMMM live\n" + String(repeating: "wide ", count: 70) + "\n"
+            pane.applyTypography(font: font, paragraphStyle: style, textColor: ink)
+            pane.setEditBufferText(source)
+            pane.textView.textContainer?.lineFragmentPadding = padding
+            let ghost = DiffDecorations.GhostBlock(anchorLine: 0, firstOldLine: 1, lines:
+                ["MMMM deleted", "    MMMM deleted"].map {
+                    NSAttributedString(string: $0, attributes: [
+                        .font: font, .paragraphStyle: style, .foregroundColor: ink,
+                    ])
+                })
+            pane.setEditingFolds([], baseDecorations: .edit(
+                state: .init(addedLines: [], addedEmphasis: [:], ghosts: []),
+                lineCount: 3, ghostBlocks: [ghost]
+            ), revision: 1)
+            pane.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            let height = DiffTypography.lineHeight(for: font)
+            let sourceRows = DiffRowGeometry.visibleRows(
+                textView: pane.textView, decorations: pane.decorations
+            )
+            let firstBody = try XCTUnwrap(sourceRows.first { $0.index == 0 && !$0.isContinuation })
+            let indentedBody = try XCTUnwrap(sourceRows.first { $0.index == 1 && !$0.isContinuation })
+
+            func compareInk(at scrollX: CGFloat, includeUnindented: Bool) throws -> Int {
+                pane.setScrollOffset(CGPoint(x: scrollX, y: 0))
+                pane.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                let bitmap = try XCTUnwrap(pane.bitmapImageRepForCachingDisplay(in: pane.bounds)?
+                    .retagging(with: .sRGB))
+                pane.cacheDisplay(in: pane.bounds, to: bitmap)
+                let scale = CGFloat(bitmap.pixelsWide) / pane.bounds.width
+                func leftInk(in rowY: CGFloat) throws -> Int {
+                    let x0 = Int(pane.scrollView.frame.minX * scale)
+                    let x1 = min(bitmap.pixelsWide, x0 + Int(130 * scale))
+                    let y0 = max(0, Int((rowY + 1) * scale))
+                    let y1 = min(bitmap.pixelsHigh, Int((rowY + height - 1) * scale))
+                    return try XCTUnwrap((x0..<x1).first { x in
+                        (y0..<y1).contains { y in
+                            guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)
+                            else { return false }
+                            return pixel.redComponent > 0.7 && pixel.blueComponent > 0.7
+                                && pixel.greenComponent < 0.4
+                        }
+                    }, "No actual glyph ink at y=\(rowY), scroll x=\(scrollX)")
+                }
+                if includeUnindented {
+                    XCTAssertEqual(Double(try leftInk(in: 0)), Double(try leftInk(in: firstBody.frame.minY)),
+                                   accuracy: 1, "Virtual and native ink must have the same x without indentation")
+                }
+                let deletedX = try leftInk(in: height)
+                XCTAssertEqual(Double(deletedX), Double(try leftInk(in: indentedBody.frame.minY)),
+                               accuracy: 1, "The same four leading spaces must keep the same x after scrolling")
+                if includeUnindented {
+                    let unindentedX = try leftInk(in: 0)
+                    XCTAssertGreaterThan(Double(deletedX - unindentedX), 20 * scale)
+                }
+                return deletedX
+            }
+
+            let before = try compareInk(at: 0, includeUnindented: true)
+            let after = try compareInk(at: 17, includeUnindented: false)
+            XCTAssertGreaterThan(pane.scrollView.contentView.bounds.minX, 10)
+            XCTAssertLessThan(after, before)
+            XCTAssertEqual(pane.textView.string, source)
+        }
+    }
+
     func testLeadingDeletionGhostNeverOverlapsEditableGlyphsAfterNewlineEdit() throws {
         let original = "let value = 2\n"
         let pane = DiffCodePaneView(mode: .edit, gutterLayout: .single)

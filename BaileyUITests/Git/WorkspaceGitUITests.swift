@@ -541,6 +541,83 @@ final class WorkspaceGitUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), Data(expected.utf8))
     }
 
+    func testUnifiedDeletedGlyphsAlignWithNativeSplitAndLiveText() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let removed = "MMMM deleted\n"
+        let current = "MMMM retained\n    MMMM indented\n"
+        let file = try fixture.file("glyph-origin.txt", text: removed + current)
+        try fixture.initializeGit()
+        let expected = Data(current.utf8)
+        try expected.write(to: file, options: .atomic)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true
+        )
+        let window = app.windows.firstMatch
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let change = WorkspaceUITestSupport.fileRow(file, in: window, relativeTo: fixture.root)
+        XCTAssertTrue(change.waitForExistence(timeout: 25))
+        change.click()
+        let layout = window.radioGroups["bailey.diff.layout"]
+        XCTAssertTrue(layout.waitForExistence(timeout: 15))
+        layout.radioButtons.element(boundBy: 0).click()
+        let live = window.textViews["bailey.diff.worktree"]
+        let baseline = window.textViews["bailey.diff.baseline"]
+        XCTAssertTrue(live.waitForExistence(timeout: 15))
+        XCTAssertFalse(baseline.exists)
+        XCTAssertEqual(live.value as? String, current, "Deleted text is visible but never part of the editor buffer")
+
+        func renderedStarts(_ editor: XCUIElement, named name: String) throws -> [CGFloat] {
+            let shot = editor.screenshot()
+            let attachment = XCTAttachment(screenshot: shot)
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: shot.pngRepresentation))
+            let scale = CGFloat(bitmap.pixelsWide) / editor.frame.width
+            let width = min(Int(120 * scale), bitmap.pixelsWide / 3)
+            let height = min(Int(110 * scale), bitmap.pixelsHigh)
+            var ranges: [(start: Int, height: Int)] = []
+            var inkStart: Int?
+            var inkRows = 0
+            for y in 0..<height {
+                let background = try XCTUnwrap(
+                    bitmap.colorAt(x: 2 * width, y: y)?.usingColorSpace(.sRGB)
+                )
+                func hasInk(_ x: Int) -> Bool {
+                    guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+                    return max(abs(pixel.redComponent - background.redComponent),
+                               abs(pixel.greenComponent - background.greenComponent),
+                               abs(pixel.blueComponent - background.blueComponent)) > 0.30
+                }
+                if let first = (0..<width).first(where: hasInk),
+                   let last = (0..<width).reversed().first(where: hasInk),
+                   CGFloat(last - first) > 8 * scale { // The native caret is not text ink.
+                    inkStart = min(inkStart ?? first, first)
+                    inkRows += 1
+                } else if let start = inkStart {
+                    ranges.append((start, inkRows))
+                    inkStart = nil
+                    inkRows = 0
+                }
+            }
+            return ranges.filter { CGFloat($0.height) >= 4 * scale }.map { CGFloat($0.start) / scale }
+        }
+
+        let unified = try renderedStarts(live, named: "Unified: native source and virtual deletion")
+        XCTAssertEqual(unified.count, 3, "Visible content must include the real deleted glyphs and both live lines")
+        XCTAssertEqual(unified[0], unified[1], accuracy: 1, "The deleted row must not start left of live ink")
+        XCTAssertGreaterThan(unified[2], unified[1] + 12, "Four actual leading spaces must still indent")
+
+        layout.radioButtons.element(boundBy: 1).click()
+        XCTAssertTrue(baseline.waitForExistence(timeout: 15))
+        let split = try renderedStarts(baseline, named: "Split: native Git baseline")
+        XCTAssertEqual(split.count, 3)
+        XCTAssertEqual(split[0], split[1], accuracy: 1, "Split uses the same native starting x as before")
+        XCTAssertEqual(unified[0], split[0], accuracy: 1)
+        XCTAssertEqual(try Data(contentsOf: file), expected)
+    }
+
     func testUnifiedShowAllDiffKeepsVisibleLongLineWhenWindowWidens() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
