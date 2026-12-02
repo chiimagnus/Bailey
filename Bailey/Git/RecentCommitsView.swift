@@ -167,7 +167,6 @@ struct RecentCommitsView: View {
     let hostProviders: [String: GitHostedRemoteURL.Provider]
     let hostedBranch: (Reference, String) -> GitStatusModel.RemoteBranchTarget?
     let openHosted: (String, GitStatusModel.HostedObject, String) -> Void
-    let findHostedReview: (GitStatusModel.HostedObject, String, String, String?) -> Void
     let historicalFilesByOID: [String: GitStatusModel.HistoryFilesState]
     let stashFilesByOID: [String: GitStatusModel.HistoryFilesState]
     let repoRoot: String
@@ -213,7 +212,6 @@ struct RecentCommitsView: View {
         hostProviders: [String: GitHostedRemoteURL.Provider],
         hostedBranch: @escaping (Reference, String) -> GitStatusModel.RemoteBranchTarget?,
         openHosted: @escaping (String, GitStatusModel.HostedObject, String) -> Void,
-        findHostedReview: @escaping (GitStatusModel.HostedObject, String, String, String?) -> Void,
         historicalFilesByOID: [String: GitStatusModel.HistoryFilesState],
         stashFilesByOID: [String: GitStatusModel.HistoryFilesState],
         repoRoot: String,
@@ -264,7 +262,6 @@ struct RecentCommitsView: View {
         self.hostProviders = hostProviders
         self.hostedBranch = hostedBranch
         self.openHosted = openHosted
-        self.findHostedReview = findHostedReview
         self.historicalFilesByOID = historicalFilesByOID
         self.stashFilesByOID = stashFilesByOID
         self.repoRoot = repoRoot
@@ -1417,7 +1414,7 @@ struct RecentCommitsView: View {
     }
 
     @ViewBuilder
-    private func hostedCommitMenu(_ commit: Commit, includeReviews: Bool = true) -> some View {
+    private func hostedCommitMenu(_ commit: Commit) -> some View {
         let containing = knownRemotesByCommit[commit.hash] ?? []
         let available = remotes.filter { containing.contains($0) }.compactMap(hostedRemote)
             .filter { $0.link.commitURL(commit.hash) != nil }
@@ -1436,7 +1433,6 @@ struct RecentCommitsView: View {
                     }
                 }
             }
-            if includeReviews { reviewMenu(object, remotes: available) }
             Divider()
         }
     }
@@ -1449,34 +1445,7 @@ struct RecentCommitsView: View {
             Button(String(localized: "Open Branch on \(source.link.provider.title)", table: "Git")) {
                 openHosted(source.id, object, source.rawURL)
             }
-            // Choosing a base is explicit when both the fork and upstream are
-            // configured; the forge response must prove the same source repo.
-            reviewMenu(object, remotes: remotes.compactMap(hostedRemote)
-                .filter { GitHostedReviews.sameForge(source.link, $0.link) }, sourceURL: source.rawURL)
             Divider()
-        }
-    }
-
-    @ViewBuilder
-    private func reviewMenu(_ object: GitStatusModel.HostedObject, remotes: [HostedRemote],
-                            sourceURL: String? = nil) -> some View {
-        let available = remotes.filter { GitHostedReviews.supports($0.link) }
-        if let remote = available.first {
-            if available.count == 1 {
-                let provider = remote.link.provider.title
-                let title = remote.link.provider == .gitlab
-                    ? String(localized: "Find Merge Request on \(provider)", table: "Git")
-                    : String(localized: "Find Pull Request on \(provider)", table: "Git")
-                Button(title) { findHostedReview(object, remote.id, remote.rawURL, sourceURL) }
-            } else {
-                Menu(String(localized: "Find Related Request on Remote", table: "Git")) {
-                    ForEach(available) { remote in
-                        Button("\(remote.link.provider.title) · \(remote.id)") {
-                            findHostedReview(object, remote.id, remote.rawURL, sourceURL)
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -1780,10 +1749,8 @@ struct RecentCommitsView: View {
         switch reference.kind {
         case .currentBranch, .localBranch, .remoteBranch, .remoteAlias:
             hostedBranchMenu(reference, commit: commit)
-        case .tag:
+        case .tag, .detachedHead:
             // A local tag does not prove the tag has been pushed.
-            hostedCommitMenu(commit, includeReviews: false)
-        case .detachedHead:
             hostedCommitMenu(commit)
         }
         let matches = worktrees(for: reference, in: commit)

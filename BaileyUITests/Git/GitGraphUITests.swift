@@ -181,7 +181,8 @@ final class GitGraphUITests: XCTestCase {
         XCTAssertFalse(app.menuItems["Open in Browser"].exists,
                        "Only the remote containing this commit should be offered")
         XCTAssertFalse(app.menuItems["Open Commit on GitLab"].exists)
-        XCTAssertTrue(app.menuItems["Find Pull Request on GitHub"].exists)
+        XCTAssertFalse(app.menuItems["Find Pull Request on GitHub"].exists)
+        XCTAssertFalse(app.menuItems["Open Pull Request on GitHub"].exists)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
         let branch = app.buttons.matching(NSPredicate(format: "label == %@", "main, Worktree")).firstMatch
@@ -190,7 +191,8 @@ final class GitGraphUITests: XCTestCase {
         XCTAssertTrue(app.menuItems["Open Branch on GitHub"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.menuItems["Open Commit on GitHub"].exists,
                        "A branch badge must not fall through to the current commit")
-        XCTAssertTrue(app.menuItems["Find Pull Request on GitHub"].exists)
+        XCTAssertFalse(app.menuItems["Find Pull Request on GitHub"].exists)
+        XCTAssertFalse(app.menuItems["Open Pull Request on GitHub"].exists)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
         XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), local)
