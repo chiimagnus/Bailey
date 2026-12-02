@@ -1070,9 +1070,15 @@ final class GitStatusModel {
         return display
     }
     nonisolated struct GitRef: Equatable, Sendable {
+        struct Upstream: Equatable, Sendable {
+            let trackingRef: String
+            let remote: String
+            let remoteRef: String
+        }
         let oid: String
         let symbolic: String?
         let objectType: String
+        var upstream: Upstream? = nil
     }
 
     nonisolated enum TagType: Sendable { case annotated, lightweight }
@@ -1249,10 +1255,11 @@ final class GitStatusModel {
     private(set) var historicalBinaryPaths: [String: Set<String>] = [:]
     @ObservationIgnored private var binaryDetailTasks: [String: Task<Void, Never>] = [:]
 
-    nonisolated struct RemoteBranchTarget: Sendable {
+    nonisolated struct RemoteBranchTarget: Equatable, Sendable {
         let remote: String
         let branch: String
         let oid: String
+        var browserTrackingRef: String? = nil
     }
 
     func remoteBranch(named displayName: String) -> RemoteBranchTarget? {
@@ -1296,38 +1303,230 @@ final class GitStatusModel {
         return Self.parseRemoteURLs(result.stdout)
     }
 
+    nonisolated enum HostedObject: Sendable {
+        case repository
+        case commit(String)
+        case branch(RecentCommit.Reference, oid: String)
+    }
+
+    /// Git's own upstream atoms handle differently named upstreams and custom
+    /// tracking refspecs. Missing/unborn/local-only branches have no web link.
+    func hostedBranch(_ reference: RecentCommit.Reference, oid: String) -> RemoteBranchTarget? {
+        guard canUseCurrentReferences else { return nil }
+        switch reference.kind {
+        case .currentBranch, .localBranch:
+            guard let ref = refsByName["refs/heads/" + reference.name], ref.oid == oid,
+                  let upstream = ref.upstream, upstream.remoteRef.hasPrefix("refs/heads/"),
+                  remotes.contains(upstream.remote),
+                  let tracking = refsByName[upstream.trackingRef], tracking.objectType == "commit"
+            else { return nil }
+            return .init(remote: upstream.remote,
+                         branch: String(upstream.remoteRef.dropFirst("refs/heads/".count)), oid: tracking.oid)
+        case .remoteBranch:
+            guard var branch = remoteBranch(named: reference.name), branch.oid == oid else { return nil }
+            branch.browserTrackingRef = "refs/remotes/" + reference.name
+            return branch
+        case .remoteAlias:
+            let prefix = "refs/remotes/"
+            guard let ref = refsByName[prefix + reference.name], ref.oid == oid,
+                  let symbolic = ref.symbolic, symbolic.hasPrefix(prefix),
+                  var branch = remoteBranch(named: String(symbolic.dropFirst(prefix.count))),
+                  branch.oid == oid else { return nil }
+            branch.browserTrackingRef = symbolic
+            return branch
+        case .tag, .detachedHead: return nil
+        }
+    }
+
+    nonisolated static func originalRemoteBranch(trackingRef: String, fetchSpecs: String) -> String? {
+        func wildcard(_ pattern: Substring, in value: String) -> String? {
+            guard let star = pattern.firstIndex(of: "*") else { return String(pattern) == value ? "" : nil }
+            let prefix = pattern[..<star]
+            let suffix = pattern[pattern.index(after: star)...]
+            guard !suffix.contains("*"), value.hasPrefix(prefix), value.hasSuffix(suffix),
+                  value.count >= prefix.count + suffix.count else { return nil }
+            return String(value.dropFirst(prefix.count).dropLast(suffix.count))
+        }
+        var candidates = Set<String>()
+        var excluded: [Substring] = []
+        for spec in fetchSpecs.split(separator: "\n") {
+            if spec.hasPrefix("^") { excluded.append(spec.dropFirst()); continue }
+            let entry = spec.hasPrefix("+") ? spec.dropFirst() : spec
+            let sides = entry.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+            guard sides.count == 2, sides[0].hasPrefix("refs/heads/"),
+                  let middle = wildcard(sides[1], in: trackingRef) else { continue }
+            candidates.insert(sides[0].replacingOccurrences(of: "*", with: middle))
+        }
+        let valid = candidates.filter { name in !excluded.contains { wildcard($0, in: name) != nil } }
+        guard valid.count == 1, let name = valid.first else { return nil }
+        return String(name.dropFirst("refs/heads/".count))
+    }
+
+    private func hostedBranchName(_ branch: RemoteBranchTarget, target: ActionTarget) async -> String? {
+        guard let tracking = branch.browserTrackingRef else { return branch.branch }
+        let config = await GitCommandExecution.run(
+            ["config", "--get-all", "remote.\(branch.remote).fetch"], in: target.repository, timeout: 5,
+            backend: backend
+        )
+        guard !Task.isCancelled, canBrowse(target), config.status == 0 else { return nil }
+        return Self.originalRemoteBranch(trackingRef: tracking, fetchSpecs: config.stdout)
+    }
+
+    private func resolvedHostedRemote(
+        _ remote: String, target: ActionTarget, expectedURL: String?,
+        hostProviders: [String: GitHostedRemoteURL.Provider]
+    ) async -> GitHostedRemoteURL? {
+        guard canBrowse(target), remotes.contains(remote) else { return nil }
+        let result = await GitCommandExecution.run(
+            ["remote", "get-url", "--", remote], in: target.repository, timeout: 5, backend: backend
+        )
+        guard !Task.isCancelled, canBrowse(target), remotes.contains(remote) else { return nil }
+        let raw = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard result.status == 0, expectedURL.map({ $0 == raw }) ?? true,
+              let link = GitHostedRemoteURL(remoteURL: raw, hostProviders: hostProviders)
+        else {
+            failImmediately(String(localized: "This Git remote has no supported web address.", table: "Git"))
+            return nil
+        }
+        return link
+    }
+
+    func resolveHostedObject(
+        _ object: HostedObject, on remote: String, expectedURL: String? = nil,
+        hostProviders: [String: GitHostedRemoteURL.Provider] = [:]
+    ) async -> URL? {
+        let target = actionTarget()
+        guard let link = await resolvedHostedRemote(remote, target: target,
+                                                    expectedURL: expectedURL, hostProviders: hostProviders)
+        else { return nil }
+        switch object {
+        case .repository: return link.repositoryURL
+        case .commit(let oid):
+            guard knownRemotesByCommit[oid]?.contains(remote) == true else { return nil }
+            return link.commitURL(oid)
+        case .branch(let reference, let oid):
+            guard let branch = hostedBranch(reference, oid: oid), branch.remote == remote,
+                  let name = await hostedBranchName(branch, target: target),
+                  hostedBranch(reference, oid: oid) == branch else { return nil }
+            return link.branchURL(name)
+        }
+    }
+
     func openInBrowser(
-        remote: String, commit: String? = nil,
+        remote: String, object: HostedObject = .repository, expectedURL: String? = nil,
         hostProviders: [String: GitHostedRemoteURL.Provider] = [:]
     ) {
-        let target = actionTarget()
-        guard canBrowse(target), remotes.contains(remote),
-              commit.map({ knownRemotesByCommit[$0]?.contains(remote) == true }) ?? true else { return }
         Task {
-            let result = await GitCommandExecution.run(
-                ["remote", "get-url", remote], in: target.repository, backend: backend
-            )
-            guard canBrowse(target), remotes.contains(remote),
-                  commit.map({ knownRemotesByCommit[$0]?.contains(remote) == true }) ?? true
-            else { return }
-            let raw = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard result.status == 0,
-                  let link = GitHostedRemoteURL(remoteURL: raw, hostProviders: hostProviders)
-            else {
-                failImmediately(String(localized: "This Git remote has no supported web address.", table: "Git"))
-                return
-            }
-            let url: URL
-            if let commit {
-                guard let commitURL = link.commitURL(commit) else { return }
-                url = commitURL
-            } else {
-                url = link.repositoryURL
-            }
-            if !NSWorkspace.shared.open(url) {
-                failImmediately(String(localized: "Could not open the Git repository in the browser.", table: "Git"))
+            if let url = await resolveHostedObject(object, on: remote, expectedURL: expectedURL,
+                                                   hostProviders: hostProviders) {
+                openHostedURL(url)
             }
         }
+    }
+
+    private func openHostedURL(_ url: URL) {
+        if !NSWorkspace.shared.open(url) {
+            failImmediately(String(localized: "Could not open the Git repository in the browser.", table: "Git"))
+        }
+    }
+
+    func findHostedReview(
+        object: HostedObject, baseRemote: String, baseURL: String, sourceURL: String?,
+        hostProviders: [String: GitHostedRemoteURL.Provider], window: NSWindow?,
+        isCurrent: @escaping @MainActor () -> Bool
+    ) {
+        let target = actionTarget()
+        Task {
+            guard isCurrent(), let base = await resolvedHostedRemote(baseRemote, target: target,
+                                   expectedURL: baseURL, hostProviders: hostProviders), isCurrent() else { return }
+            let revision: GitHostedReviews.Revision
+            let branch: RemoteBranchTarget?
+            switch object {
+            case .repository: return
+            case .commit(let oid):
+                guard knownRemotesByCommit[oid]?.contains(baseRemote) == true else { return }
+                revision = .commit(oid)
+                branch = nil
+            case .branch(let reference, let oid):
+                guard let tracked = hostedBranch(reference, oid: oid), let sourceURL else { return }
+                let source: GitHostedRemoteURL
+                if tracked.remote == baseRemote, sourceURL == baseURL {
+                    source = base
+                } else {
+                    guard let resolved = await resolvedHostedRemote(tracked.remote, target: target,
+                                           expectedURL: sourceURL, hostProviders: hostProviders),
+                          isCurrent() else { return }
+                    source = resolved
+                }
+                guard let name = await hostedBranchName(tracked, target: target), isCurrent(),
+                      hostedBranch(reference, oid: oid) == tracked else { return }
+                revision = .branch(name: name, oid: tracked.oid, source: source)
+                branch = tracked
+            }
+            @MainActor func current() -> Bool {
+                guard !Task.isCancelled, isCurrent(), canBrowse(target), remotes.contains(baseRemote) else { return false }
+                if case let .branch(reference, oid) = object {
+                    return hostedBranch(reference, oid: oid) == branch
+                }
+                if case .commit(let oid) = object { return knownRemotesByCommit[oid]?.contains(baseRemote) == true }
+                return false
+            }
+            let numbers: [Int]
+            do {
+                numbers = try await GitHostedReviews.numbers(base: base, revision: revision)
+            } catch {
+                guard current() else { return }
+                // Existing Git authentication can prove exact current heads,
+                // but cannot relate an arbitrary merge or fork branch to a request.
+                if case .commit(let oid) = object, let prefix = GitHostedReviews.headRefPrefix(base.provider),
+                   let proven = await advertisedHostedReviews(oid: oid, prefix: prefix, remote: baseRemote,
+                       expectedURL: baseURL, target: target, hostProviders: hostProviders), !proven.isEmpty {
+                    numbers = proven
+                } else {
+                    if current() {
+                        failImmediately(String(localized: "Could not verify related requests. This repository may require sign-in.", table: "Git"))
+                    }
+                    return
+                }
+            }
+            guard current() else { return }
+            if let number = numbers.first, numbers.count == 1, let url = base.reviewURL(number) {
+                openHostedURL(url)
+            } else if numbers.isEmpty {
+                failImmediately(String(localized: "No related request was found on this remote.", table: "Git"))
+            } else if let window, window.attachedSheet == nil {
+                let alert = NSAlert()
+                alert.messageText = String(localized: "Choose a Related Request", table: "Git")
+                let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 180, height: 26))
+                picker.addItems(withTitles: numbers.map { "#\($0)" })
+                alert.accessoryView = picker
+                alert.addButton(withTitle: String(localized: "Open", table: "Git"))
+                alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
+                alert.beginSheetModal(for: window) { answer in
+                    guard answer == .alertFirstButtonReturn, current(),
+                          numbers.indices.contains(picker.indexOfSelectedItem),
+                          let url = base.reviewURL(numbers[picker.indexOfSelectedItem]) else { return }
+                    self.openHostedURL(url)
+                }
+            }
+        }
+    }
+
+    private func advertisedHostedReviews(
+        oid: String, prefix: String, remote: String, expectedURL: String,
+        target: ActionTarget, hostProviders: [String: GitHostedRemoteURL.Provider]
+    ) async -> [Int]? {
+        guard canBrowse(target), remotes.contains(remote) else { return nil }
+        let limit = 512 * 1024
+        let refs = await GitCommandExecution.runData(
+            ["ls-remote", "--refs", "--", remote, prefix + "*/head"],
+            in: target.repository, timeout: 8, stdoutLimit: limit + 1, backend: backend
+        )
+        guard refs.status == 0, refs.stdout.count <= limit,
+              let output = String(data: refs.stdout, encoding: .utf8),
+              await resolvedHostedRemote(remote, target: target, expectedURL: expectedURL,
+                                         hostProviders: hostProviders) != nil else { return nil }
+        return GitHostedReviews.advertisedHeads(in: output, prefix: prefix, oid: oid)
     }
 
     private(set) var recentCommits: [RecentCommit] = []
@@ -5049,7 +5248,7 @@ final class GitStatusModel {
     }
 
     private nonisolated static let refSnapshotArguments = [
-        "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)%00%(objecttype)",
+        "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)%00%(objecttype)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)",
         "refs/heads", "refs/remotes", "refs/tags",
     ]
 
@@ -5057,12 +5256,15 @@ final class GitStatusModel {
         var refs: [String: GitRef] = [:]
         for line in output.split(separator: "\n") {
             let fields = line.split(separator: "\0", omittingEmptySubsequences: false)
-            guard fields.count == 4, fields[0].hasPrefix("refs/"), !fields[1].isEmpty else { continue }
+            guard fields.count == 7, fields[0].hasPrefix("refs/"), !fields[1].isEmpty else { continue }
             let name = String(fields[0])
+            let upstream: GitRef.Upstream? = fields[4...6].contains(where: \.isEmpty) ? nil
+                : .init(trackingRef: String(fields[4]), remote: String(fields[5]), remoteRef: String(fields[6]))
             refs[name] = GitRef(
                 oid: String(fields[1]),
                 symbolic: fields[2].isEmpty ? nil : String(fields[2]),
-                objectType: String(fields[3])
+                objectType: String(fields[3]),
+                upstream: upstream
             )
         }
         return refs

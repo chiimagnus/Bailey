@@ -150,6 +150,68 @@ final class GitStatusModelTests: XCTestCase {
         XCTAssertEqual(model.knownRemotesByCommit[originOnly], Set(["origin"]))
     }
 
+    func testHostedBranchUsesRealUpstreamAndReversesTrackingAliases() async throws {
+        let repo = FileManager.default.temporaryDirectory.appendingPathComponent("Bailey-HostedBranch-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: repo) }
+        func git(_ args: [String]) -> String {
+            let result = GitCommandExecution.run(args, in: repo.path)
+            XCTAssertEqual(result.status, 0, result.stderr)
+            return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        _ = git(["init", "-q", "-b", "main"])
+        _ = git(["config", "user.name", "Bailey Test"])
+        _ = git(["config", "user.email", "bailey@example.invalid"])
+        _ = git(["config", "commit.gpgsign", "false"])
+        _ = git(["commit", "-qm", "pushed tip", "--allow-empty"])
+        let pushed = git(["rev-parse", "HEAD"])
+        let endpoint = "https://github.com/fork/fixture.git"
+        let remoteRef = "refs/heads/topic/fix#12+%"
+        _ = git(["remote", "add", "origin", endpoint])
+        _ = git(["remote", "add", "upstream", "https://gitlab.com/team/base.git"])
+        _ = git(["config", "--replace-all", "remote.origin.fetch", "+\(remoteRef):refs/remotes/origin/alias"])
+        _ = git(["update-ref", "refs/remotes/origin/alias", pushed])
+        _ = git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/alias"])
+        _ = git(["config", "branch.main.remote", "origin"])
+        _ = git(["config", "branch.main.merge", remoteRef])
+        _ = git(["branch", "local-only"])
+        _ = git(["commit", "-qm", "one unpublished change", "--allow-empty"])
+        let local = git(["rev-parse", "HEAD"])
+        let model = GitStatusModel()
+        model.sync(root: repo.path)
+        try await wait { model.hasCurrentHistory && model.canUseCurrentReferences }
+        let current = GitStatusModel.RecentCommit.Reference(kind: .currentBranch, name: "main")
+        let mapped = try XCTUnwrap(model.hostedBranch(current, oid: local))
+        XCTAssertEqual(mapped.branch, "topic/fix#12+%")
+        XCTAssertEqual(mapped.oid, pushed, "Never send an unpublished local tip to the forge")
+        let remote = GitStatusModel.RecentCommit.Reference(kind: .remoteBranch, name: "origin/alias")
+        let alias = GitStatusModel.RecentCommit.Reference(kind: .remoteAlias, name: "origin/HEAD")
+        for (reference, oid) in [(current, local), (remote, pushed), (alias, pushed)] {
+            let target = await model.resolveHostedObject(.branch(reference, oid: oid), on: "origin", expectedURL: endpoint)
+            XCTAssertEqual(target?.absoluteString, "https://github.com/fork/fixture/tree/topic/fix%2312%2B%25")
+        }
+        let commitPage = await model.resolveHostedObject(.commit(pushed), on: "origin", expectedURL: endpoint)
+        XCTAssertEqual(commitPage?.absoluteString, "https://github.com/fork/fixture/commit/\(pushed)")
+        let wrongRemote = await model.resolveHostedObject(.branch(remote, oid: pushed), on: "upstream")
+        XCTAssertNil(wrongRemote)
+        let unpushed = GitStatusModel.RecentCommit.Reference(kind: .localBranch, name: "local-only")
+        XCTAssertNil(model.hostedBranch(unpushed, oid: pushed))
+        _ = git(["remote", "set-url", "origin", "https://github.com/different/fixture.git"])
+        let redirected = await model.resolveHostedObject(.branch(remote, oid: pushed), on: "origin", expectedURL: endpoint)
+        XCTAssertNil(redirected, "A stale menu never silently opens a newly configured repository")
+        XCTAssertEqual(git(["rev-parse", "HEAD"]), local)
+    }
+
+    func testHostedRemoteRefspecRejectsAmbiguousAndExcludedTargets() {
+        let ref = "refs/remotes/origin/dev/topic"
+        let source = "+refs/heads/releases/*:refs/remotes/origin/dev/*"
+        XCTAssertEqual(GitStatusModel.originalRemoteBranch(trackingRef: ref, fetchSpecs: source), "releases/topic")
+        XCTAssertNil(GitStatusModel.originalRemoteBranch(
+            trackingRef: ref, fetchSpecs: source + "\n^refs/heads/releases/topic"))
+        XCTAssertNil(GitStatusModel.originalRemoteBranch(
+            trackingRef: ref, fetchSpecs: source + "\nrefs/heads/other:refs/remotes/origin/dev/topic"))
+    }
+
     func testGitNavigationSurvivesPanelRemountButNotDifferentProjectOrRoot() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("Bailey-Git-Nav-" + UUID().uuidString)

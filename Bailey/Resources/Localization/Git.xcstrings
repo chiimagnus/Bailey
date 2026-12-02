@@ -3606,12 +3606,102 @@
         }
       }
     },
-    "Open on %@": {
+    "Open Commit on %@": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "在%@打开"
+            "value": "在 %@ 打开提交"
+          }
+        }
+      }
+    },
+    "Open Commit in Browser": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在浏览器中打开提交"
+          }
+        }
+      }
+    },
+    "Open Branch on %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 %@ 打开分支"
+          }
+        }
+      }
+    },
+    "Find Pull Request on %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 %@ 查找拉取请求"
+          }
+        }
+      }
+    },
+    "Find Merge Request on %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在 %@ 查找合并请求"
+          }
+        }
+      }
+    },
+    "Find Related Request on Remote": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在远端查找关联请求"
+          }
+        }
+      }
+    },
+    "Could not verify related requests. This repository may require sign-in.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法核实关联请求。该仓库可能需要登录。"
+          }
+        }
+      }
+    },
+    "No related request was found on this remote.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未在此远端找到关联请求。"
+          }
+        }
+      }
+    },
+    "Choose a Related Request": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择关联请求"
+          }
+        }
+      }
+    },
+    "Open": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开"
           }
         }
       }

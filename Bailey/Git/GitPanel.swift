@@ -402,7 +402,8 @@ struct GitPanel: View {
                                                hostProviders: settings.gitHostProviders)
                         }
                         Button(link.map { "\($0.provider.title) · \(remote)" } ?? remote) {
-                            model.openInBrowser(remote: remote, hostProviders: settings.gitHostProviders)
+                            model.openInBrowser(remote: remote, expectedURL: remoteURLs[remote],
+                                                hostProviders: settings.gitHostProviders)
                         }
                     }
                 }
@@ -1939,10 +1940,23 @@ struct GitPanel: View {
                             remoteURLs: remoteURLs,
                             knownRemotesByCommit: model.knownRemotesByCommit,
                             hostProviders: settings.gitHostProviders,
-                            openHosted: { remote, commit in
+                            hostedBranch: { reference, oid in
+                                guard hasCurrentPanelTarget, model.canBrowse(graphTarget) else { return nil }
+                                return model.hostedBranch(reference, oid: oid)
+                            },
+                            openHosted: { remote, object, url in
                                 guard hasCurrentPanelTarget, model.canBrowse(graphTarget) else { return }
-                                model.openInBrowser(remote: remote, commit: commit,
+                                model.openInBrowser(remote: remote, object: object, expectedURL: url,
                                                     hostProviders: settings.gitHostProviders)
+                            },
+                            findHostedReview: { object, remote, baseURL, sourceURL in
+                                guard hasCurrentPanelTarget, model.canBrowse(graphTarget),
+                                      let window = manager.attachedWindow else { return }
+                                model.findHostedReview(object: object, baseRemote: remote, baseURL: baseURL,
+                                    sourceURL: sourceURL, hostProviders: settings.gitHostProviders, window: window) {
+                                        hasCurrentPanelTarget && model.canBrowse(graphTarget)
+                                            && manager.attachedWindow === window
+                                    }
                             },
                             historicalFilesByOID: model.historicalFilesByOID,
                             stashFilesByOID: model.stashFilesByOID,
