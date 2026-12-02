@@ -162,7 +162,12 @@ struct ToolPanelView: View {
                         git: git,
                         sshHost: project.sshHost,
                         currentFilePath: openFilePath,
-                        openFile: { manager.openFile($0, activating: $1) },
+                        openFile: { path, intent in
+                            switch intent {
+                            case .browse: project.browseFile(path)
+                            case .keep: project.openFile(path)
+                            }
+                        },
                         isActive: project.dock.activeGroup?.selected == .files,
                         canFocusKeyboard: {
                             guard !manager.isCommandPaletteVisible,

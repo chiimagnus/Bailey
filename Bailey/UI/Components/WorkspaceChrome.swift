@@ -5,6 +5,7 @@ import SwiftUI
 struct PaneTabItem: View {
     let tab: PaneTab
     let isDisplayed: Bool
+    var isBrowsing = false
     var isSelected = false
     var isKeyboardFocused = false
     let isPaneFocused: Bool
@@ -27,7 +28,7 @@ struct PaneTabItem: View {
                 title: file.name,
                 isDisplayed: isDisplayed, isSelected: isSelected,
                 isKeyboardFocused: isKeyboardFocused, isPaneFocused: isPaneFocused,
-                isContextTarget: isContextTarget, isDirty: file.isDirty,
+                isContextTarget: isContextTarget, isDirty: file.isDirty, isBrowsing: isBrowsing,
                 select: select, close: close
             )
             .help(file.path)
@@ -72,6 +73,7 @@ struct TabItemChrome: View {
     let isPaneFocused: Bool
     let isContextTarget: Bool
     var isDirty = false
+    var isBrowsing = false
     let select: () -> Void
     let close: () -> Void
 
@@ -120,6 +122,7 @@ struct TabItemChrome: View {
                 .frame(width: Self.iconWidth, height: Self.iconWidth)
                 Text(verbatim: title)
                     .font(.system(size: 11.5))
+                    .italic(isBrowsing)
                     .foregroundStyle((isDisplayed || isSelected) && isPaneFocused ? .primary : .secondary)
                     .lineLimit(1)
                 if isDirty {

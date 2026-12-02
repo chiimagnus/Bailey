@@ -1718,7 +1718,7 @@ final class WorkspaceWindowModel {
             let tabs = project.restoreTabs(from: saved.tabs, histories: histories)
             let savedTab = saved.selectedTabIndex.flatMap { tabs.indices.contains($0) ? tabs[$0] : nil }
             if let tab = savedTab ?? tabs.last { project.selectTab(tab.id) }
-            project.dock.restore(saved.groups, tabIDs: tabs.map(\.id))
+            project.restoreDock(saved.groups)
             projects.append(project)
             if index == snapshot.selectedProjectIndex { restoredSelection = project.id }
         }

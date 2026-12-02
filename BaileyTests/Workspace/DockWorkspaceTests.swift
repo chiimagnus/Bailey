@@ -372,6 +372,123 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(project.focusedContent?.id, tab.content.id)
     }
 
+    func testBrowsingOnlyReplacesCleanSlotAndKeepsOtherTabsAndIdentity() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func file(_ name: String) throws -> String {
+            let path = root.appendingPathComponent(name).path
+            try name.write(toFile: path, atomically: true, encoding: .utf8)
+            return path
+        }
+        let kept = try file("kept.txt"), first = try file("first.txt"), second = try file("second.txt")
+        let project = Project(customDirectory: root.path, layout: .init())
+        defer { project.terminateAll() }
+        project.openFile(kept)
+        let keptTab = try XCTUnwrap(project.selectedTab)
+        project.dock.select(.files)
+        let files = try XCTUnwrap(project.dock.activeGroup)
+        project.browseFile(first)
+        let old = try XCTUnwrap(project.selectedTab)
+        guard case .file(let oldFile) = old.content else { return XCTFail("Expected a file") }
+        try await oldFile.waitForText()
+        let owner = try XCTUnwrap(project.dock.group(containing: .tab(old.id)))
+        XCTAssertEqual(owner.browsingTabID, old.id)
+        XCTAssertEqual(owner.items, [.tab(keptTab.id), .tab(old.id)])
+        project.browseFile(kept)
+        XCTAssertTrue(project.selectedTab === keptTab)
+        XCTAssertEqual(project.dock.root.group(id: owner.id)?.browsingTabID, old.id,
+                       "Browsing an existing tab does not evict the preview")
+        project.browseFile(second)
+        let next = try XCTUnwrap(project.selectedTab)
+        XCTAssertNotEqual(next.content.id, old.content.id)
+        XCTAssertEqual(oldFile.path, first, "Never retarget a live FileTab to another URL")
+        XCTAssertEqual(oldFile.nativeTextStorage.length, 0, "The old clean native document is retired")
+        let visible = try XCTUnwrap(project.dock.root.group(id: owner.id))
+        XCTAssertEqual(visible.items, [.tab(keptTab.id), .tab(next.id)])
+        XCTAssertEqual(visible.browsingTabID, next.id)
+        XCTAssertEqual(project.dock.activeGroupID, files.id)
+        XCTAssertEqual(project.dock.activeGroup?.selected, .files)
+        XCTAssertEqual(project.tabsByRecency.map(\.id), [next.id, keptTab.id])
+        project.openFile(second)
+        XCTAssertTrue(project.selectedTab === next)
+        XCTAssertNil(project.dock.root.group(id: owner.id)?.browsingTabID)
+    }
+
+    func testFirstDocumentEditKeepsBrowsingTabEvenWhenBytesBecomeCleanAgain() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let first = root.appendingPathComponent("editing.md")
+        let second = root.appendingPathComponent("other.csv")
+        try "# Original\n".write(to: first, atomically: true, encoding: .utf8)
+        try "Name,Value\nItem,old\n".write(to: second, atomically: true, encoding: .utf8)
+        let project = Project(customDirectory: root.path, layout: .init())
+        defer { project.terminateAll() }
+        project.browseFile(first.path)
+        let tab = try XCTUnwrap(project.selectedTab)
+        guard case .file(let file) = tab.content else { return XCTFail("Expected a file") }
+        try await file.waitForText()
+        XCTAssertEqual(project.filePreviewMode(for: tab), .source)
+        project.setFilePreviewMode(.preview, for: tab)
+        XCTAssertEqual(project.dock.group(containing: .tab(tab.id))?.browsingTabID, tab.id)
+        project.setFilePreviewMode(.source, for: tab)
+        file.nativeTextStorage.replaceCharacters(in: NSRange(location: 2, length: 8), with: "Modified")
+        XCTAssertTrue(file.isDirty)
+        XCTAssertNil(project.dock.group(containing: .tab(tab.id))?.browsingTabID)
+        file.nativeTextStorage.replaceCharacters(in: NSRange(location: 2, length: 8), with: "Original")
+        await Task.yield()
+        file.refreshDirtyState()
+        XCTAssertFalse(file.isDirty)
+        project.browseFile(second.path)
+        XCTAssertTrue(project.tabs.contains { $0 === tab })
+        XCTAssertEqual(try String(contentsOf: first, encoding: .utf8), "# Original\n")
+        let csvTab = try XCTUnwrap(project.selectedTab)
+        XCTAssertEqual(project.filePreviewMode(for: csvTab), .preview)
+        XCTAssertEqual(project.dock.group(containing: .tab(csvTab.id))?.browsingTabID, csvTab.id)
+    }
+
+    func testBrowsingSlotsArePerPaneAndMoveAndRestorationDoNotReuseWrongFile() throws {
+        let left = DockGroup(items: [])
+        let right = DockGroup(items: [.files])
+        let layout = DockWindowLayout()
+        layout.root = .split(DockSplit(axis: .horizontal, fraction: 0.5,
+                                      first: .group(left), second: .group(right)))
+        let project = Project(customDirectory: "/synthetic/slots", layout: layout)
+        defer { project.terminateAll() }
+        project.browseFile("/synthetic/slots/left.txt")
+        let leftTab = try XCTUnwrap(project.selectedTab)
+        XCTAssertEqual(project.dock.root.group(id: left.id)?.browsingTabID, leftTab.id)
+        project.openFile("/synthetic/slots/right-permanent.txt", inGroup: right.id)
+        let rightPermanent = try XCTUnwrap(project.selectedTab)
+        project.dock.select(.files)
+        project.browseFile("/synthetic/slots/right.txt")
+        let rightTab = try XCTUnwrap(project.selectedTab)
+        XCTAssertEqual(project.dock.root.group(id: right.id)?.browsingTabID, rightTab.id)
+        XCTAssertEqual(project.dock.activeGroup?.selected, .tab(rightTab.id),
+                       "A file displayed in the same group cannot leave a hidden Files view focused")
+        project.browseFile("/synthetic/slots/left.txt")
+        XCTAssertTrue(project.selectedTab === leftTab)
+        XCTAssertEqual(project.dock.root.group(id: right.id)?.browsingTabID, rightTab.id)
+        XCTAssertEqual(project.dock.activeGroupID, right.id, "Cross-group existing preview does not steal focus")
+
+        let saved = project.dock.snapshot(tabIDs: [rightPermanent.id, leftTab.id, rightTab.id])
+        let new = Project(customDirectory: project.customDirectory, layout: layout)
+        defer { new.terminateAll() }
+        let paths = ["/synthetic/slots/right-permanent.txt", "/synthetic/slots/left.txt", "/synthetic/slots/right.txt"]
+        let restored = new.restoreTabs(from: paths.map {
+            .init(content: .file(path: $0, editorState: nil), localFile: true)
+        })
+        new.restoreDock(try JSONDecoder().decode([DockSavedGroup].self, from: JSONEncoder().encode(saved)))
+        XCTAssertEqual(new.dock.root.group(id: left.id)?.browsingTabID, restored[1].id)
+        XCTAssertEqual(new.dock.root.group(id: right.id)?.browsingTabID, restored[2].id)
+        XCTAssertTrue(new.movePanels(.tab(restored[1].id), into: right.id))
+        XCTAssertEqual(new.dock.root.group(id: right.id)?.browsingTabID, restored[2].id)
+        new.browseFile("/synthetic/slots/right-next.txt")
+        XCTAssertTrue(new.tabs.contains { $0 === restored[1] }, "A moved browsing tab is permanent")
+        XCTAssertFalse(new.tabs.contains { $0 === restored[2] })
+    }
+
     func testDockSwitchesRevealOnlyTheActiveFileInFiles() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

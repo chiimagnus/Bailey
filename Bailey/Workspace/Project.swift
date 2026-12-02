@@ -27,11 +27,16 @@ final class Project: nonisolated Identifiable {
     let fileTree = FileTreeModel()
     @ObservationIgnored let remoteFileEvents = SSHWorkspaceFileEvents()
     let dock: DockWorkspaceModel
-    var tabs: [PaneTab] = [] {
-        didSet {
-            dock.syncTabs(tabs.map(\.id), near: selectedTabID)
-            onSnapshotChange?()
-        }
+    private var storedTabs: [PaneTab] = []
+    var tabs: [PaneTab] {
+        get { storedTabs }
+        set { setTabs(newValue) }
+    }
+
+    private func setTabs(_ updated: [PaneTab], browsing: DockWorkspaceModel.BrowsingPlacement? = nil) {
+        storedTabs = updated
+        dock.syncTabs(updated.map(\.id), near: selectedTabID, browsing: browsing)
+        onSnapshotChange?()
     }
     private(set) var selectedTabID: UUID? {
         didSet {
@@ -172,6 +177,7 @@ final class Project: nonisolated Identifiable {
     func setFilePreviewMode(_ mode: FilePreviewMode, for tab: PaneTab) {
         guard tabs.contains(where: { $0 === tab }), case .file(let file) = tab.content,
               file.setFilePreview(mode == .preview) else { return }
+        if mode == .sideBySide { keepBrowsingTab(tab.id) }
         dock.setFilePreview(of: tab.id, visible: mode == .sideBySide)
     }
 
@@ -337,6 +343,13 @@ final class Project: nonisolated Identifiable {
                  editorState: editorState, inGroup: groupID, activating: activating, directSourceOpen: true)
     }
 
+    /// A Files browsing action changes the displayed document without moving
+    /// the keyboard away from the tree when both panes remain visible.
+    func browseFile(_ path: String) {
+        openFile(path, backend: workspaceBackend, workspace: workspaceIdentity,
+                 activating: false, directSourceOpen: true, browsing: true)
+    }
+
     /// Finder opens a Mac document regardless of the project's terminal machine.
     func openLocalFile(_ path: String, inGroup groupID: UUID? = nil) {
         openFile(path, backend: LocalWorkspaceBackend.shared, workspace: nil, inGroup: groupID,
@@ -434,9 +447,11 @@ final class Project: nonisolated Identifiable {
     private func openFile(
         _ path: String, backend: WorkspaceBackend, workspace: String?,
         editorState: EditorState? = nil, inGroup groupID: UUID? = nil,
-        activating: Bool = true, openingReadDirectory: String? = nil, directSourceOpen: Bool = false
+        activating: Bool = true, openingReadDirectory: String? = nil, directSourceOpen: Bool = false,
+        browsing: Bool = false
     ) -> PaneTab {
         if let tab = findFileTab(path: path, workspace: workspace) {
+            if !browsing { keepBrowsingTab(tab.id) }
             if activating, selectedTabID == tab.id, let workspace {
                 SSHHostWorkspaces.retryConnection(for: workspace, path: path)
             }
@@ -456,9 +471,60 @@ final class Project: nonisolated Identifiable {
             file.editorState = editorState
         }
         let tab = makeTab(content: .file(file))
-        insertNextToSelected(tab, inGroup: groupID)
+        if browsing, let destination = dock.root.tabDestination(near: selectedTabID) {
+            installBrowsingTab(tab, file: file, in: destination)
+        } else {
+            insertNextToSelected(tab, inGroup: groupID)
+        }
         selectTab(tab.id, activating: activating)
         return tab
+    }
+
+    private func installBrowsingTab(_ tab: PaneTab, file: FileTab, in group: DockGroup) {
+        var updated = tabs
+        let previous = group.browsingTabID.flatMap { id in updated.firstIndex { $0.id == id } }
+        var replacing: UUID?
+        if let previous, case .file(let oldFile) = updated[previous].content {
+            oldFile.onBrowsingDocumentEdit = nil
+            let old = updated[previous]
+            // A pending save, marked text, or a grid edit makes the old tab
+            // permanent instead of asking the user to discard it.
+            if !isClosingPanels, oldFile.canReplaceBrowsingTab {
+                replacing = old.id
+                retire(old)
+                recentTabIDs.removeAll { $0 == old.id }
+                updated[previous] = tab
+            }
+        }
+        if replacing == nil {
+            let index = selectedTabID.flatMap { id in updated.firstIndex { $0.id == id } }
+            updated.insert(tab, at: index.map { $0 + 1 } ?? updated.endIndex)
+        }
+        trackBrowsingEdits(for: tab.id, file: file)
+        setTabs(updated, browsing: .init(id: tab.id, groupID: group.id, replacing: replacing))
+    }
+
+    func keepBrowsingTab(_ id: UUID) {
+        if case .file(let file)? = tabs.first(where: { $0.id == id })?.content {
+            file.onBrowsingDocumentEdit = nil
+        }
+        dock.keepBrowsingTab(id)
+    }
+
+    private func trackBrowsingEdits(for id: UUID, file: FileTab) {
+        file.onBrowsingDocumentEdit = { [weak self] in self?.keepBrowsingTab(id) }
+    }
+
+    func restoreDock(_ groups: [DockSavedGroup]) {
+        dock.restore(groups, tabIDs: tabs.map(\.id))
+        for group in dock.root.groups {
+            guard let id = group.browsingTabID else { continue }
+            if case .file(let file)? = tabs.first(where: { $0.id == id })?.content {
+                trackBrowsingEdits(for: id, file: file)
+            } else {
+                dock.keepBrowsingTab(id)
+            }
+        }
     }
 
     private func findFileTab(path: String, workspace: String?) -> PaneTab? {
@@ -957,6 +1023,7 @@ final class Project: nonisolated Identifiable {
             browser.retireContent()
         case .file(let file):
             file.onSnapshotChange = nil
+            file.onBrowsingDocumentEdit = nil
             file.retireContent()
         case .diff(let diff):
             diff.onSnapshotChange = nil
