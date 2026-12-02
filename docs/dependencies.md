@@ -115,6 +115,7 @@ bun scripts/generate-material-file-icons.ts /path/to/vscode-material-icon-theme
 
 | 组件 | 来源与许可证 |
 | --- | --- |
+| VS Code 折叠范围语义 | [MIT 与署名](../Bailey/Resources/Licenses/LICENSE-vscode-folding-source.txt) · [固定参考源码](https://github.com/microsoft/vscode/tree/9ae533a5ef3a6d11228aa7534e09f21b9373c917/src/vs/editor/contrib/folding/browser) |
 | STTextView 原生行号索引 | [原许可证与署名](../Bailey/Resources/Licenses/LICENSE-sttextview-source.txt) |
 | Tree-sitter C 运行库 | [来源与固定版本](../Vendor/tree-sitter/README.md) · [MIT](../Bailey/Resources/Licenses/LICENSE-tree-sitter.txt) · [Unicode](../Bailey/Resources/Licenses/LICENSE-tree-sitter-unicode.txt) |
 | Tree-sitter 语法资源 | [来源与固定版本](../Vendor/BaileyGrammars/README.md) · [MIT](../Vendor/BaileyGrammars/LICENSE) |

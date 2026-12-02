@@ -213,6 +213,7 @@ final class SyntaxHighlightCoordinator {
             // grammar after a fence label edit. Recheck declarations only
             // in the actual viewport; existing child trees are not cleared.
             if self.mayInject { self.valid.subtract(self.viewport) }
+            self.textView?.sourceFolding?.refresh()
             self.schedule()
         }
         prepareQueries(language)

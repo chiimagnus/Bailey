@@ -203,6 +203,58 @@ final class DiffLongLineLayoutTests: XCTestCase {
         XCTAssertTrue(pane.textView.string.utf8.elementsEqual(payload.utf8))
     }
 
+
+    func testShowAllOverviewLocatesSeparateHitsWithinOneWrappedDiffRow() async throws {
+        let firstNeedle = "BAILEY_LONG_FIRST"
+        let long = firstNeedle + htmlLine(upTo: 150_000)
+        let source = "opening\n" + long + "\nclosing"
+        let (pane, window) = makePane(width: .showAll)
+        defer { pane.retireNativeDocument(); window.close() }
+        pane.setEditBufferText(source)
+        pane.decorations = .edit(
+            state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
+            lineCount: DiffLineSplitter.lines(of: source).lines.count,
+            ghostBlocks: [])
+        let view = pane.textView, content = view.nativeContentManager, layout = view.nativeLayoutManager
+        let longStart = "opening\n".utf16.count
+        try await awaitNativeGlyphs(at: longStart, in: pane)
+        pane.layoutSubtreeIfNeeded()
+        let location = try XCTUnwrap(content.location(content.documentRange.location, offsetBy: longStart))
+        let fragment = try XCTUnwrap(layout.textLayoutFragment(for: location))
+        let first = (source as NSString).range(of: firstNeedle)
+        let last = (source as NSString).range(of: needle)
+        func nativeY(_ match: NSRange) throws -> CGFloat {
+            let line = try XCTUnwrap(fragment.textLineFragments.first {
+                NSLocationInRange(match.location - longStart, $0.characterRange)
+            })
+            return fragment.layoutFragmentFrame.minY + line.typographicBounds.minY + view.textContainerInset.height
+        }
+        let firstY = try nativeY(first), lastY = try nativeY(last)
+        XCTAssertGreaterThan(lastY - firstY, 35)
+        let find = TextFind()
+        find.attach(to: view)
+        defer { find.detach() }
+        find.present()
+        find.options.regex = true
+        find.query = "\(firstNeedle)|\(needle)"
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while find.total != 2 && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(find.currentMatch, first)
+        let ruler = try XCTUnwrap(view.overviewRuler)
+        let initial = ruler.marks(260)
+        XCTAssertEqual(try XCTUnwrap(initial.first { $0.kind == .current }).start, firstY, accuracy: 1)
+        find.navigate(forward: true)
+        XCTAssertEqual(find.currentMatch, last)
+        let marks = ruler.marks(260)
+        XCTAssertEqual(try XCTUnwrap(marks.first { $0.kind == .current }).start, lastY, accuracy: 1)
+        let midpoint = (firstY + lastY) / 2
+        XCTAssertFalse(marks.contains { $0.kind == .find && $0.start <= midpoint && midpoint <= $0.end },
+                       "The unmatching middle of a soft-wrapped source line must not be painted")
+        XCTAssertEqual(view.string, source)
+    }
+
     func testShowAllViewportResizeKeepsShapedNativeLinesAtTheSameContainerWidth() async throws {
         let top = (0..<80).map { "short preceding row \($0)\n" }.joined()
         let long = htmlLine(upTo: 150_000)

@@ -289,8 +289,8 @@ struct FindReplacementRow: View {
 /// Continuous Find fills shared by native editors and the Markdown reader.
 /// Opacity is bounded so the same colors remain legible over native selection.
 nonisolated struct FindMatchStyle {
-    private static let yellow = NSColor(srgbRed: 1, green: 0.80, blue: 0.02, alpha: 1)
-    private static let orange = NSColor(srgbRed: 1, green: 0.47, blue: 0.01, alpha: 1)
+    static let yellow = NSColor(srgbRed: 1, green: 0.80, blue: 0.02, alpha: 1)
+    static let orange = NSColor(srgbRed: 1, green: 0.47, blue: 0.01, alpha: 1)
     let ordinary: NSColor
     let current: NSColor
 

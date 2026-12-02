@@ -1220,6 +1220,35 @@ final class DiffTab: nonisolated Identifiable {
         if !isDirty { reload() }
     }
 
+    nonisolated enum SourceIndexBaseline: Sendable {
+        case unchanged
+        case content(oid: String, text: String, root: String)
+        case unavailable
+    }
+
+    /// Ordinary source changes use the index, like VS Code's primary Git provider.
+    nonisolated static func sourceIndexBaseline(
+        filePath: String, backend: WorkspaceBackend, reusingOID: String?
+    ) async -> SourceIndexBaseline {
+        guard let stat = try? await backend.stat(path: filePath),
+              stat.isRegular, !stat.isSymlink else { return .unavailable }
+        let directory = (filePath as NSString).deletingLastPathComponent
+        let rootResult = await GitCommandExecution.run(
+            ["rev-parse", "--show-toplevel"], in: directory, timeout: 15, backend: backend
+        )
+        guard rootResult.status == 0, rootResult.stdout.hasSuffix("\n") else { return .unavailable }
+        let root = String(rootResult.stdout.dropLast())
+        // Ask Git from the file's own directory. Its index paths are relative
+        // to that cwd, including /var aliases and remote symlinked ancestors.
+        let location = GitLocation.index(path: (filePath as NSString).lastPathComponent, stages: [0])
+        let object = await gitObject(location, in: directory, backend: backend)
+        guard object.error == nil, !object.isUnmerged, let oid = object.oid else { return .unavailable }
+        if oid == reusingOID { return .unchanged }
+        let result = await gitContent(location, in: directory, backend: backend, override: nil, object: object)
+        guard case let .content(document, loadedOID, _) = result.content else { return .unavailable }
+        return .content(oid: loadedOID, text: document.text, root: root)
+    }
+
     private nonisolated enum GitContent {
         case missing
         case content(TextFileEncoding.Document, oid: String, isLFS: Bool)
@@ -1366,9 +1395,10 @@ final class DiffTab: nonisolated Identifiable {
 
     private nonisolated static func gitContent(
         _ location: GitLocation, in root: String, backend: WorkspaceBackend,
-        override: TextFileEncoding?
+        override: TextFileEncoding?,
+        object: (oid: String?, isUnmerged: Bool, error: String?)? = nil
     ) async -> (content: GitContent, isUnmerged: Bool) {
-        let selection = await gitObject(location, in: root, backend: backend)
+        let selection = if let object { object } else { await gitObject(location, in: root, backend: backend) }
         if let error = selection.error { return (.failed(error), selection.isUnmerged) }
         guard let oid = selection.oid else { return (.missing, selection.isUnmerged) }
         // Read the immutable OID through the same Git environment as metadata.

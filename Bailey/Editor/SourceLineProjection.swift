@@ -13,6 +13,8 @@ nonisolated struct SourceLineProjection: Sendable {
         prefix = hidden.map { total += $0.count; return total }
     }
 
+    var hiddenSourceRows: [Range<Int>] { hidden }
+
     var visibleLineCount: Int { max(1, sourceLineCount - (prefix.last ?? 0)) }
 
     func displayRow(forSourceRow row: Int) -> Int {

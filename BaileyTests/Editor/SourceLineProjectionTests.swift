@@ -4,6 +4,18 @@ import XCTest
 
 @MainActor
 final class SourceLineProjectionTests: XCTestCase {
+    func testHiddenLastLineWithoutTerminatorStillCountsAsAHiddenRow() {
+        let storage = NSTextStorage(string: "header\n  tail")
+        let content = SourceContentStorage()
+        content.install(storage, paragraphs: [])
+        let editor = NativeCodeTextView(contentStorage: content)
+        defer { editor.retireNativeDocument() }
+        content.hiddenRanges = [7..<storage.length]
+        XCTAssertEqual(editor.totalVisibleSourceRows, 1)
+        XCTAssertEqual(editor.sourceDisplayRow(forUTF16: storage.length - 1), 0)
+        XCTAssertEqual(editor.sourceUTF16Offset(forDisplayRow: 0), 0)
+    }
+
     func testHiddenNativeParagraphsShareSourceBytesAndMapBothDirections() throws {
         let original = "first\r\n  hidden α\r\n  hidden β\r\nlast\r\n"
         let storage = NSTextStorage(string: original)

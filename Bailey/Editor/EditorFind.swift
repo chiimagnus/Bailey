@@ -160,14 +160,27 @@ nonisolated struct TextFindMatchIndex: Sendable {
         return count
     }
 
-    func intersecting(_ range: NSRange) -> Iterator {
-        var first = lowerBound(range.location)
+    private func firstIntersecting(_ range: NSRange) -> Int {
+        let first = lowerBound(range.location)
         // A match beginning before the viewport may continue into it.
         if first > 0, let previous = self.range(at: first - 1),
-           NSMaxRange(previous) > range.location { first -= 1 }
-        var cursor = iterator(from: first)
+           NSMaxRange(previous) > range.location { return first - 1 }
+        return first
+    }
+
+    func intersecting(_ range: NSRange) -> Iterator {
+        var cursor = iterator(from: firstIntersecting(range))
         cursor.before = NSMaxRange(range)
         return cursor
+    }
+
+    func overviewHitEndpoints(in range: NSRange, excluding active: Int?) -> ClosedRange<Int>? {
+        var first = firstIntersecting(range)
+        var last = lowerBound(NSMaxRange(range)) - 1
+        if first == active { first += 1 }
+        if last == active { last -= 1 }
+        guard first <= last, let start = self.range(at: first), let end = self.range(at: last) else { return nil }
+        return start.location...(end.location + max(0, end.length - 1))
     }
 }
 
@@ -440,6 +453,10 @@ final class TextFind {
 
     func visibleMatches(in range: NSRange) -> TextFindMatchIndex.Iterator {
         ranges?.intersecting(range) ?? .empty
+    }
+
+    func overviewHitEndpoints(in range: NSRange) -> ClosedRange<Int>? {
+        ranges?.overviewHitEndpoints(in: range, excluding: current)
     }
 
     func restoreFocus(canFocus: @escaping () -> Bool) {

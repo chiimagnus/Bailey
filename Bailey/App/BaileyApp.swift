@@ -222,6 +222,13 @@ private struct BaileyCommands: Commands {
               git.matchesPanelTarget(project.panelContext.identity) else { return nil }
         return git
     }
+    private var foldingEditor: NativeCodeTextView? {
+        _ = menuPresentation.trackingEpoch
+        guard let editor = manager?.attachedWindow?.firstResponder as? NativeCodeTextView,
+              editor.sourceFolding?.regions.isEmpty == false else { return nil }
+        return editor
+    }
+
     private var diffLayoutMenuTitle: String {
         guard let style = manager?.diffLayoutTarget?.preferences.diffStyle else {
             return String(localized: "Diff Layout", table: "Git")
@@ -259,6 +266,24 @@ private struct BaileyCommands: Commands {
             }
             .keyboardShortcut("f", modifiers: .command)
             .disabled(manager?.canFind != true)
+
+            Divider()
+            Menu(String(localized: "Folding", table: "Editor")) {
+                Button(String(localized: "Fold", table: "Editor")) {
+                    NSApp.sendAction(#selector(NativeCodeTextView.foldSource(_:)), to: nil, from: nil)
+                }
+                Button(String(localized: "Unfold", table: "Editor")) {
+                    NSApp.sendAction(#selector(NativeCodeTextView.unfoldSource(_:)), to: nil, from: nil)
+                }
+                Divider()
+                Button(String(localized: "Fold All", table: "Editor")) {
+                    NSApp.sendAction(#selector(NativeCodeTextView.foldAllSource(_:)), to: nil, from: nil)
+                }
+                Button(String(localized: "Unfold All", table: "Editor")) {
+                    NSApp.sendAction(#selector(NativeCodeTextView.unfoldAllSource(_:)), to: nil, from: nil)
+                }
+            }
+            .disabled(foldingEditor == nil)
         }
 
         // Frees ⌘P from the default Print item for the command palette.
