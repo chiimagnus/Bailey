@@ -3,6 +3,12 @@ name: Release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing release tag to retry, e.g. v0.5.0
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -13,19 +19,24 @@ concurrency:
 
 jobs:
   release:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: xcode-27
     timeout-minutes: 90
     permissions:
       contents: write
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.app/Contents/Developer
-      RELEASE_TAG: ${{ github.ref_name }}
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
       SIGNING_IDENTITY: ${{ secrets.APPLE_DEVELOPMENT_IDENTITY }}
       SIGNING_TEAM: ${{ secrets.APPLE_DEVELOPMENT_TEAM }}
     steps:
+      - name: Validate release tag
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
       - name: Checkout tagged source
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.release_tag) || github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Preflight release
@@ -33,7 +44,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
           commit=$(git rev-parse HEAD)
           test "$(git rev-list -n 1 "$RELEASE_TAG")" = "$commit"
           git fetch --no-tags origin main
