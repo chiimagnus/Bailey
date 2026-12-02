@@ -5,7 +5,7 @@ import XCTest
 
 @MainActor
 final class EditorOverviewRulerTests: XCTestCase {
-    func testOverviewScalesClampsAndMergesByLaneWithoutCoveringOtherKinds() {
+    func testOverviewScalesClampsAndMergesOnOneRightEdge() {
         let marks: [EditorOverviewMark] = [
             .init(start: 0, end: 1, kind: .added),
             .init(start: 10, end: 11, kind: .added),
@@ -20,7 +20,7 @@ final class EditorOverviewRulerTests: XCTestCase {
             XCTAssertTrue(bounds.contains(stripe.frame))
             XCTAssertGreaterThanOrEqual(stripe.frame.height, 6)
             XCTAssertEqual(stripe.frame.width, 3)
-            XCTAssertEqual(stripe.frame.minX, stripe.kind.isSearch ? 3 : 0)
+            XCTAssertEqual(stripe.frame.maxX, bounds.maxX, "Every annotation uses the same outer edge")
         }
         XCTAssertEqual(rectangles.first?.frame.minY, 0)
         XCTAssertEqual(rectangles.first(where: { $0.kind == .removed })?.frame.maxY, 300)
@@ -29,47 +29,69 @@ final class EditorOverviewRulerTests: XCTestCase {
     }
 
 
-    func testNarrowOverviewPaintsEachLaneInLightAndDark() throws {
+    func testSingleOverviewTrackPaintsSearchAboveGitInLightAndDarkAtBothScales() throws {
         let editor = NativeCodeTextView()
         editor.frame = CGRect(x: 0, y: 0, width: 200, height: 200)
+        // Deliberately unordered: the shared ruler owns painting precedence.
         let ruler = NativeEditorOverviewRuler(editor: editor) { _ in [
-            .init(start: 18, end: 30, kind: .added),
-            .init(start: 58, end: 70, kind: .removed),
-            .init(start: 98, end: 110, kind: .find),
-            .init(start: 138, end: 150, kind: .current),
-            .init(start: 140, end: 159, kind: .find)
+            .init(start: 110, end: 120, kind: .current),
+            .init(start: 30, end: 40, kind: .find),
+            .init(start: 70, end: 80, kind: .find),
+            .init(start: 105, end: 125, kind: .find),
+            .init(start: 18, end: 50, kind: .added),
+            .init(start: 58, end: 90, kind: .removed),
+            .init(start: 98, end: 130, kind: .modified)
         ] }
         ruler.frame = CGRect(x: 0, y: 0, width: EditorOverviewGeometry.width, height: 200)
-        let window = NSWindow(contentRect: CGRect(x: -900, y: -900, width: 6, height: 200),
+        let window = NSWindow(contentRect: CGRect(x: -900, y: -900, width: ruler.bounds.width, height: 200),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = ruler
         defer { window.contentView = nil; window.close(); editor.retireNativeDocument() }
         for dark in [false, true] {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            ruler.needsDisplay = true
-            let bitmap = try XCTUnwrap(ruler.bitmapImageRepForCachingDisplay(in: ruler.bounds)?.retagging(with: .sRGB))
-            ruler.cacheDisplay(in: ruler.bounds, to: bitmap)
-            func sample(_ x: Int, _ y: Int) throws -> NSColor {
-                let px = x * bitmap.pixelsWide / 6, py = y * bitmap.pixelsHigh / 200
-                return try XCTUnwrap(bitmap.colorAt(x: px, y: py)?.usingColorSpace(.sRGB))
+            for scale in [1, 2] {
+                let bitmap = try XCTUnwrap(NSBitmapImageRep(
+                    bitmapDataPlanes: nil, pixelsWide: Int(ruler.bounds.width) * scale, pixelsHigh: 200 * scale,
+                    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                    colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+                let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
+                NSGraphicsContext.saveGraphicsState()
+                context.cgContext.translateBy(x: 0, y: CGFloat(bitmap.pixelsHigh))
+                context.cgContext.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: context.cgContext, flipped: true)
+                ruler.draw(ruler.bounds)
+                NSGraphicsContext.restoreGraphicsState()
+                func sample(_ x: Int, _ y: Int) throws -> NSColor {
+                    try XCTUnwrap(bitmap.colorAt(x: x, y: y * scale)?.usingColorSpace(.sRGB))
+                }
+                let edge = bitmap.pixelsWide - 1
+                let add = try sample(edge, 24), remove = try sample(edge, 64)
+                let modified = try sample(edge, 101)
+                let hit = try sample(edge, 35), active = try sample(edge, 114)
+                XCTAssertGreaterThan(add.greenComponent - add.redComponent, 0.1)
+                XCTAssertGreaterThan(remove.redComponent - remove.greenComponent, 0.1)
+                XCTAssertGreaterThan(modified.blueComponent - modified.redComponent, 0.1)
+                XCTAssertGreaterThan(hit.redComponent - hit.blueComponent, 0.3)
+                XCTAssertGreaterThan(active.redComponent - active.blueComponent, 0.3)
+                XCTAssertGreaterThan(hit.greenComponent - active.greenComponent, 0.14)
+                for x in 0..<bitmap.pixelsWide {
+                    XCTAssertEqual(try sample(x, 24), add, "Git reaches the same outer edge as Find")
+                    XCTAssertEqual(try sample(x, 46), add)
+                    XCTAssertEqual(try sample(x, 64), remove)
+                    XCTAssertEqual(try sample(x, 86), remove)
+                    XCTAssertEqual(try sample(x, 101), modified)
+                    XCTAssertEqual(try sample(x, 128), modified)
+                    for y in [35, 75, 108, 123] {
+                        XCTAssertEqual(try sample(x, y), hit, "Yellow paints above every Git kind")
+                    }
+                    for y in 110..<120 {
+                        XCTAssertEqual(try sample(x, y), active, "Current orange replaces yellow, without slivers")
+                    }
+                }
+                XCTAssertEqual(bitmap.pixelsWide, 3 * scale)
+                XCTAssertNil(ruler.hitTest(CGPoint(x: 1, y: 24)))
             }
-            let add = try sample(1, 24), remove = try sample(1, 64)
-            let hit = try sample(4, 104), active = try sample(4, 144)
-            // A display profile can transform exact component values; the
-            // contrast and hue families are the visible user contract.
-            XCTAssertGreaterThan(add.greenComponent - add.redComponent, 0.1)
-            XCTAssertGreaterThan(remove.redComponent - remove.greenComponent, 0.1)
-            XCTAssertGreaterThan(hit.redComponent - hit.blueComponent, 0.3)
-            XCTAssertGreaterThan(active.redComponent - active.blueComponent, 0.3)
-            XCTAssertGreaterThan(hit.greenComponent - active.greenComponent, 0.14)
-            for y in 138..<150 {
-                XCTAssertEqual(try sample(4, y), active, "The full current marker is orange at row \(y)")
-            }
-            XCTAssertEqual(try sample(4, 150), hit)
-            XCTAssertEqual(try sample(4, 158), hit, "The neighboring match keeps its own extent")
-            XCTAssertNotEqual(try sample(4, 24), add, "Git ink must not cross to Find's lane")
-            XCTAssertNotEqual(try sample(1, 104), hit, "Find ink must not cross to Git's lane")
         }
     }
 
@@ -131,7 +153,7 @@ final class EditorOverviewRulerTests: XCTestCase {
         let scroll = try XCTUnwrap(editor.enclosingScrollView)
         let ruler = try XCTUnwrap(editor.overviewRuler)
         XCTAssertTrue(scroll.hasVerticalScroller)
-        XCTAssertEqual(ruler.frame.width, 6, accuracy: 0.01)
+        XCTAssertEqual(ruler.frame.width, 3, accuracy: 0.01)
         XCTAssertGreaterThan(ruler.frame.height, 0)
         file.textFind.present()
         file.textFind.query = "needle"
@@ -354,7 +376,7 @@ final class EditorOverviewRulerTests: XCTestCase {
             lineCount: 3, ghostBlocks: blocks), revision: 1)
         pane.layoutSubtreeIfNeeded()
         let ruler = try XCTUnwrap(pane.textView.overviewRuler)
-        XCTAssertEqual(ruler.frame.width, 6, accuracy: 0.01)
+        XCTAssertEqual(ruler.frame.width, 3, accuracy: 0.01)
         XCTAssertTrue(pane.scrollView.hasVerticalScroller)
         XCTAssertEqual(pane.scrollView.frame.maxX, pane.bounds.maxX, accuracy: 0.1)
         XCTAssertNil(ruler.hitTest(CGPoint(x: ruler.frame.midX, y: ruler.frame.midY)))
