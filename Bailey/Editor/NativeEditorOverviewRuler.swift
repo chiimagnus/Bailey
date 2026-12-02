@@ -12,20 +12,18 @@ nonisolated struct EditorOverviewMark: Equatable, Sendable {
 }
 
 nonisolated enum EditorOverviewGeometry {
-    static let width: CGFloat = 6
+    static let width: CGFloat = 3
     static let minimumMarkHeight: CGFloat = 6
 
     static func rectangles(_ marks: [EditorOverviewMark], documentHeight: CGFloat,
                            bounds: CGRect) -> [(kind: EditorOverviewMark.Kind, frame: CGRect)] {
         guard bounds.width > 0, bounds.height > 0, documentHeight.isFinite, documentHeight > 0 else { return [] }
         let ratio = bounds.height / documentHeight
-        let width = bounds.width / 2
         func stripe(for mark: EditorOverviewMark) -> CGRect {
             let height = min(bounds.height, max(minimumMarkHeight, (mark.end - mark.start) * ratio))
             let center = (mark.start + mark.end) * ratio / 2
             let y = min(max(0, center - height / 2), bounds.height - height)
-            return CGRect(x: mark.kind.isSearch ? bounds.midX : bounds.minX,
-                          y: bounds.minY + y, width: width, height: height)
+            return CGRect(x: bounds.minX, y: bounds.minY + y, width: bounds.width, height: height)
         }
 
         let valid = marks.filter { $0.start.isFinite && $0.end.isFinite }
