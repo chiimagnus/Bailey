@@ -591,6 +591,73 @@ final class FinderDeliveryIntegrationTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: tableURL), tableBytes)
     }
 
+    func testColdFinderDeliveryWaitsForTheRestoredWindowThatOwnsTheDocument() async throws {
+        guard BaileyInstanceMode.isIsolated else { throw XCTSkip("This test seeds the isolated startup store") }
+        let savedWindows = SessionStore.load()
+        let savedHistory = TerminalHistoryStore.load()
+        defer {
+            SessionStore.save(savedWindows)
+            TerminalHistoryStore.save(savedHistory)
+        }
+        let fixture = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bailey-cold-system-delivery-\(UUID())")
+        let earlierRoot = fixture.appendingPathComponent("earlier")
+        let intendedRoot = fixture.appendingPathComponent("existing")
+        for directory in [earlierRoot, intendedRoot] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let file = intendedRoot.appendingPathComponent("existing.md")
+        let bytes = Data("# exact restored document\n".utf8)
+        try bytes.write(to: file)
+        func snapshot(_ root: URL, document: URL?) -> SessionSnapshot {
+            let tabs: [SessionSnapshot.ProjectSnapshot.TabSnapshot] = document.map {
+                [.init(content: .file(path: $0.path, editorState: nil), localFile: true)]
+            } ?? []
+            return .init(projects: [.init(customDirectory: root.path,
+                                          tabs: tabs, selectedTabIndex: tabs.isEmpty ? nil : 0, groups: [])],
+                         selectedProjectIndex: 0, layout: .group(DockGroup(items: [.files])))
+        }
+        SessionStore.save([snapshot(earlierRoot, document: nil), snapshot(intendedRoot, document: file)])
+        TerminalHistoryStore.save([:])
+        let application = WorkspaceApplication(persistence: .restore)
+        var replies: [Bool] = []
+        application.openExternalFiles([file]) { replies.append($0) }
+        XCTAssertTrue(replies.isEmpty, "A cold Apple event must wait before restoration is registered")
+        await application.finishLoadingRestoration()
+
+        func nativeWindow() -> NSWindow {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 370),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            return window
+        }
+        let first = application.makeWindow()
+        let firstNative = nativeWindow()
+        defer { firstNative.close() }
+        first.attach(to: firstNative)
+        XCTAssertTrue(replies.isEmpty, "The first native window must not steal a later restored tab")
+        XCTAssertTrue(first.selectedProject?.tabs.isEmpty == true)
+
+        let second = application.makeWindow()
+        let secondNative = nativeWindow()
+        defer { secondNative.close() }
+        let project = try XCTUnwrap(second.selectedProject)
+        guard case .file(let restored) = try XCTUnwrap(project.tabs.first).content else {
+            return XCTFail("The delayed owner must restore the original file tab")
+        }
+        XCTAssertTrue(replies.isEmpty)
+        second.attach(to: secondNative)
+        XCTAssertEqual(replies, [true])
+        XCTAssertEqual(project.tabs.count, 1)
+        XCTAssertTrue(project.selectedTab?.content.id == restored.id)
+        try await restored.waitForText()
+        XCTAssertEqual(try Data(contentsOf: file), bytes)
+        first.windowClosed()
+        second.windowClosed()
+        await application.finishPendingSnapshotWrite()
+    }
+
     func testExternalOpenDefersUntilAllCreatedWindowsHaveAttached() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

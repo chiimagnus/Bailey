@@ -105,8 +105,36 @@ struct CommandPaletteView: View {
         let changeEvent: Int
     }
 
-    private struct ScoredProjectFile {
-        let file: ProjectFile
+    private struct IndexedFiles {
+        let key: FileIndexKey
+        let root: String
+        let files: [ProjectFile]
+    }
+
+    private struct FileQuery: Equatable {
+        let index: FileIndexKey
+        let pattern: String
+    }
+
+    private struct ResultScope: Equatable {
+        let pattern: String
+        let projectID: UUID?
+        let fileQuery: FileQuery?
+    }
+
+    private struct DisplayedResults: Equatable {
+        let scope: ResultScope
+        let filesPending: Bool
+        let highlightQuery: FuzzyQuery?
+        let items: [PaletteCommand]
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.scope == rhs.scope && lhs.items.elementsEqual(rhs.items, by: { $0.id == $1.id })
+        }
+    }
+
+    private nonisolated struct ScoredProjectFile {
+        let file: ProjectFileIndex.File
         let score: Double
     }
 
@@ -117,10 +145,10 @@ struct CommandPaletteView: View {
     @Environment(\.openSettings) private var openSettings
 
     @State private var query = ""
-    @State private var selection = 0
-    @State private var projectFiles: [ProjectFile] = []
-    @State private var indexedTarget: FileIndexKey?
-    @State private var indexedRoot: String?
+    @State private var selection: PaletteCommand.ID?
+    @State private var indexedFiles: IndexedFiles?
+    @State private var fileMatches: (query: FileQuery, files: [ProjectFile])?
+    @State private var presentedResults: DisplayedResults?
     @State private var indexIssue: String?
     @State private var indexLimited = false
     @State private var connectionChangeEvent = 0
@@ -130,10 +158,8 @@ struct CommandPaletteView: View {
     @State private var pointerSelectionController = PalettePointerSelectionController()
     @FocusState private var searchFocused: Bool
 
-    /// Smith-Waterman uses fzf/nucleo-style boundary and gap scoring while
-    /// remaining fast enough to scan a large project on every keystroke.
-    private static let fuzzyMatcher = FuzzyMatcher(config: .smithWaterman)
-    private static let maxFileResults = 50
+    private nonisolated static let fuzzyMatcher = FuzzyMatcher(config: .smithWaterman)
+    private nonisolated static let maxFileResults = 50
     private static let resultRowHeight: CGFloat = 30
 
     var body: some View {
@@ -182,9 +208,7 @@ struct CommandPaletteView: View {
             connectionChangeEvent &+= 1
         }
         .task(id: fileIndexKey) {
-            projectFiles = []
-            indexedTarget = nil
-            indexedRoot = nil
+            indexedFiles = nil
             indexIssue = nil
             indexLimited = false
             guard let context = fileIndexContext,
@@ -245,15 +269,22 @@ struct CommandPaletteView: View {
                 guard !Task.isCancelled, fileIndexKey == key,
                       manager.selectedProjectID == project.id,
                       project.matchesPanelTarget(context.identity) else { return }
-                indexedTarget = key
-                indexedRoot = root
-                projectFiles = files
+                indexedFiles = IndexedFiles(key: key, root: root, files: files)
                 indexLimited = limited
             } catch {
                 guard !(error is CancellationError), !Task.isCancelled,
                       fileIndexKey == key else { return }
                 indexIssue = error.localizedDescription
             }
+        }
+        .task(id: fileQuery) {
+            guard let request = fileQuery, let files = indexedFiles?.files else {
+                fileMatches = nil
+                return
+            }
+            let matches = await Self.rankFiles(in: files, pattern: request.pattern)
+            guard !Task.isCancelled, fileQuery == request else { return }
+            fileMatches = (request, matches)
         }
     }
 
@@ -385,10 +416,8 @@ struct CommandPaletteView: View {
     /// after the user types, so opening ⌘P for a command stays filesystem-free.
     /// Home is excluded because it is an account boundary, not a project root.
     private var fileIndexContext: PanelContext? {
-        guard !query.trimmingCharacters(in: .whitespaces).isEmpty,
-              let context = manager.selectedProject?.panelContext
-        else { return nil }
-        return context
+        guard !searchPattern.isEmpty else { return nil }
+        return manager.selectedProject?.panelContext
     }
 
     private func stopLocalIndexWatcher() {
@@ -416,15 +445,40 @@ struct CommandPaletteView: View {
         )
     }
 
-    private var filtered: [PaletteCommand] {
-        let pattern = query.trimmingCharacters(in: .whitespaces)
-        guard !pattern.isEmpty else { return commands + sessionCommands }
+    private var searchPattern: String {
+        query.trimmingCharacters(in: .whitespaces)
+    }
+
+    private var fileQuery: FileQuery? {
+        guard let indexedFiles, fileIndexKey == indexedFiles.key else { return nil }
+        return FileQuery(index: indexedFiles.key, pattern: searchPattern)
+    }
+
+    private var displayedResults: DisplayedResults {
+        let pattern = searchPattern
+        let projectID = manager.selectedProjectID
+        guard !pattern.isEmpty else {
+            return DisplayedResults(
+                scope: ResultScope(pattern: pattern, projectID: projectID, fileQuery: nil), filesPending: false,
+                highlightQuery: nil, items: commands + sessionCommands
+            )
+        }
+        let requestedFiles = fileQuery
+        let matches = fileMatches.flatMap { $0.query == requestedFiles ? $0 : nil }
         let fuzzyQuery = Self.fuzzyMatcher.prepare(pattern)
         var buffer = Self.fuzzyMatcher.makeBuffer()
         var items = matching(commands, fuzzyQuery, buffer: &buffer)
-        items.append(contentsOf: matchingFiles(fuzzyQuery, buffer: &buffer))
+        if let matches, let root = indexedFiles?.root {
+            items.append(contentsOf: matches.files.map {
+                fileCommand($0, index: matches.query.index, root: root)
+            })
+        }
         items.append(contentsOf: matching(sessionCommands, fuzzyQuery, buffer: &buffer))
-        return items
+        return DisplayedResults(
+            scope: ResultScope(pattern: pattern, projectID: projectID, fileQuery: matches?.query),
+            filesPending: requestedFiles != nil && matches == nil,
+            highlightQuery: fuzzyQuery, items: items
+        )
     }
 
     /// Rank matches within one section. Concatenating the independently ranked
@@ -437,7 +491,7 @@ struct CommandPaletteView: View {
         var matches: [(command: PaletteCommand, score: Double, order: Int)] = []
         matches.reserveCapacity(commands.count)
         for (order, command) in commands.enumerated() {
-            guard let score = fuzzyScore(
+            guard let score = Self.fuzzyScore(
                 command.searchText ?? command.title,
                 query,
                 buffer: &buffer
@@ -451,16 +505,16 @@ struct CommandPaletteView: View {
         return matches.map(\.command)
     }
 
-    /// Search every indexed file but materialize only the strongest rows. This
-    /// keeps a broad query responsive even in a large project.
-    private func matchingFiles(
-        _ query: FuzzyQuery,
-        buffer: inout ScoringBuffer
-    ) -> [PaletteCommand] {
-        guard let indexedTarget, let indexedRoot, fileIndexKey == indexedTarget else { return [] }
+    /// Score immutable file data off the main actor and keep only visible candidates.
+    @concurrent static func rankFiles(
+        in files: [ProjectFileIndex.File], pattern: String
+    ) async -> [ProjectFileIndex.File] {
+        let query = fuzzyMatcher.prepare(pattern)
+        var buffer = fuzzyMatcher.makeBuffer()
         var best: [ScoredProjectFile] = []
         best.reserveCapacity(Self.maxFileResults)
-        for file in projectFiles {
+        for file in files {
+            guard !Task.isCancelled else { return [] }
             guard let score = fileScore(file, query, buffer: &buffer) else {
                 continue
             }
@@ -476,42 +530,43 @@ struct CommandPaletteView: View {
                 best.removeLast()
             }
         }
-        return best.map { match in
-            let file = match.file
-            return PaletteCommand(
-                id: "file-\(file.absolutePath)",
-                verbatimTitle: file.name,
-                systemImage: "doc",
-                fileIconPath: file.absolutePath,
-                subtitle: file.parentPath,
-                section: .file,
-                searchText: file.relativePath
-            ) {
-                guard let project = manager.selectedProject,
-                      project.matchesPanelTarget(indexedTarget.identity),
-                      fileIndexKey == indexedTarget else { return }
-                let context = project.panelContext
-                if context.isRemote {
-                    guard let scope = indexedTarget.identity.workspace,
-                          scope.hasPrefix("ssh:") else { return }
-                    let host = String(scope.dropFirst(4))
-                    Task { @MainActor in
-                        guard context.cwd == indexedRoot,
-                              !manager.isClosed,
-                              manager.selectedProjectID == project.id,
-                              project.matchesPanelTarget(indexedTarget.identity),
-                              let stat = try? await context.backend.stat(path: file.absolutePath),
-                              stat.isRegular,
-                              !manager.isClosed,
-                              manager.selectedProjectID == project.id,
-                              project.matchesPanelTarget(indexedTarget.identity),
-                              SSHHostWorkspaces.connectionRevision(for: host) == indexedTarget.revision
-                        else { return }
-                        project.openFile(file.absolutePath)
-                    }
-                } else {
+        return best.map(\.file)
+    }
+
+    private func fileCommand(_ file: ProjectFile, index: FileIndexKey, root: String) -> PaletteCommand {
+        let manager = manager
+        return PaletteCommand(
+            id: "file-\(file.absolutePath)",
+            verbatimTitle: file.name,
+            systemImage: "doc",
+            fileIconPath: file.absolutePath,
+            subtitle: file.parentPath,
+            section: .file,
+            searchText: file.relativePath
+        ) {
+            guard let project = manager.selectedProject,
+                  project.matchesPanelTarget(index.identity) else { return }
+            let context = project.panelContext
+            if context.isRemote {
+                guard let scope = index.identity.workspace,
+                      scope.hasPrefix("ssh:") else { return }
+                let host = String(scope.dropFirst(4))
+                Task { @MainActor in
+                    guard context.cwd == root,
+                          !manager.isClosed,
+                          manager.selectedProjectID == project.id,
+                          project.matchesPanelTarget(index.identity),
+                          let stat = try? await context.backend.stat(path: file.absolutePath),
+                          stat.isRegular,
+                          !manager.isClosed,
+                          manager.selectedProjectID == project.id,
+                          project.matchesPanelTarget(index.identity),
+                          SSHHostWorkspaces.connectionRevision(for: host) == index.revision
+                    else { return }
                     project.openFile(file.absolutePath)
                 }
+            } else {
+                project.openFile(file.absolutePath)
             }
         }
     }
@@ -519,7 +574,7 @@ struct CommandPaletteView: View {
     /// Like editor file pickers, a basename match always outranks a match found
     /// only in the directory. Directory-qualified queries still fall back to
     /// scoring the complete project-relative path.
-    private func fileScore(
+    private nonisolated static func fileScore(
         _ file: ProjectFile,
         _ query: FuzzyQuery,
         buffer: inout ScoringBuffer
@@ -530,7 +585,7 @@ struct CommandPaletteView: View {
         return fuzzyScore(file.relativePath, query, buffer: &buffer)
     }
 
-    private func insertionIndex(
+    private nonisolated static func insertionIndex(
         for match: ScoredProjectFile,
         in matches: [ScoredProjectFile]
     ) -> Int {
@@ -547,7 +602,7 @@ struct CommandPaletteView: View {
         return lowerBound
     }
 
-    private func ranksBefore(_ lhs: ScoredProjectFile, _ rhs: ScoredProjectFile) -> Bool {
+    private nonisolated static func ranksBefore(_ lhs: ScoredProjectFile, _ rhs: ScoredProjectFile) -> Bool {
         if lhs.score != rhs.score { return lhs.score > rhs.score }
         return lhs.file.relativePath.localizedStandardCompare(rhs.file.relativePath)
             == .orderedAscending
@@ -556,7 +611,7 @@ struct CommandPaletteView: View {
     /// Score via the library's prepared-query, reusable-buffer UTF-8 API. This
     /// avoids per-candidate lowercasing and heap allocation in the hot path.
     @inline(__always)
-    private func fuzzyScore(
+    private nonisolated static func fuzzyScore(
         _ candidate: String,
         _ query: FuzzyQuery,
         buffer: inout ScoringBuffer
@@ -574,7 +629,8 @@ struct CommandPaletteView: View {
     // MARK: - Panel
 
     private var panel: some View {
-        VStack(spacing: 0) {
+        let rendered = displayedResults
+        return VStack(spacing: 0) {
             HStack {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 13, weight: .medium))
@@ -610,7 +666,7 @@ struct CommandPaletteView: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 14)
             }
-            results
+            results(rendered)
                 .pointerStyle(.default)
         }
         .frame(width: 560)
@@ -625,7 +681,7 @@ struct CommandPaletteView: View {
         .shadow(color: .black.opacity(0.3), radius: 28, y: 10)
         .onAppear {
             query = ""
-            selection = 0
+            selection = nil
             pointerSelectionController.reset()
             // Defer to the next runloop tick: assigning focus synchronously
             // inside the appearance pass can be dropped before the field
@@ -634,24 +690,28 @@ struct CommandPaletteView: View {
                 searchFocused = true
             }
         }
+        .onChange(of: rendered, initial: true) {
+            // The native field can retain its submit closure across SwiftUI updates.
+            presentedResults = rendered
+        }
         .onChange(of: query) {
             updateLocalIndexWatcher()
-            selection = 0
+            selection = nil
             // Filtering can rebuild a row under a stationary cursor and emit
             // mouseEntered even though the user never moved the pointer.
             pointerSelectionController.reset()
         }
     }
 
-    /// Result list, computing `filtered` once per render. Headers remain
-    /// present even when only one section matches, so the asynchronous file
-    /// index cannot shift the rows by adding section chrome later.
     @ViewBuilder
-    private var results: some View {
-        let items = filtered
-        let pattern = query.trimmingCharacters(in: .whitespaces)
-        let highlightQuery = pattern.isEmpty ? nil : Self.fuzzyMatcher.prepare(pattern)
-        if items.isEmpty {
+    private func results(_ rendered: DisplayedResults) -> some View {
+        let items = rendered.items
+        let selected = selectedIndex(in: items)
+        if items.isEmpty, rendered.filesPending {
+            ProgressView()
+                .controlSize(.small)
+                .padding(.vertical, 24)
+        } else if items.isEmpty {
             Text(String(localized: "No matches", table: "Interface"))
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
@@ -666,7 +726,8 @@ struct CommandPaletteView: View {
                                 sectionHeader(section, isFirst: first.offset == 0)
                                 LazyVStack(spacing: 1) {
                                     ForEach(entries, id: \.element.id) { index, command in
-                                        row(command, index: index, highlightQuery: highlightQuery)
+                                        row(command, isSelected: index == selected,
+                                            highlightQuery: rendered.highlightQuery, scope: rendered.scope)
                                             .id(command.id)
                                     }
                                 }
@@ -681,10 +742,8 @@ struct CommandPaletteView: View {
                 }
                 .frame(maxHeight: 322)
                 .fixedSize(horizontal: false, vertical: true)
-                .onChange(of: selection) {
-                    if items.indices.contains(selection) {
-                        proxy.scrollTo(items[selection].id)
-                    }
+                .onChange(of: selected) {
+                    proxy.scrollTo(items[selected].id)
                 }
             }
         }
@@ -703,12 +762,12 @@ struct CommandPaletteView: View {
 
     private func row(
         _ command: PaletteCommand,
-        index: Int,
-        highlightQuery: FuzzyQuery?
+        isSelected: Bool,
+        highlightQuery: FuzzyQuery?,
+        scope: ResultScope
     ) -> some View {
-        let isSelected = index == selection
-        return Button {
-            run(command)
+        Button {
+            run(command, in: scope)
         } label: {
             HStack(spacing: 9) {
                 if let fileIconPath = command.fileIconPath {
@@ -755,12 +814,12 @@ struct CommandPaletteView: View {
             PaletteRowPointerView(
                 onEntered: {
                     if pointerSelectionController.acceptsPointerSelection {
-                        selection = index
+                        selection = command.id
                     }
                 },
                 onMoved: {
                     if pointerSelectionController.acceptsPointerSelection {
-                        selection = index
+                        selection = command.id
                     }
                 }
             )
@@ -833,19 +892,33 @@ struct CommandPaletteView: View {
 
     // MARK: - Actions
 
+    private func selectedIndex(in items: [PaletteCommand]) -> Int {
+        items.firstIndex { $0.id == selection } ?? 0
+    }
+
     private func move(_ delta: Int) {
-        let count = filtered.count
-        guard count > 0 else { return }
-        selection = (selection + delta + count) % count
+        guard let rendered = presentedResults,
+              matchesCurrentContext(rendered.scope), !rendered.items.isEmpty else { return }
+        let items = rendered.items
+        let index = (selectedIndex(in: items) + delta + items.count) % items.count
+        selection = items[index].id
     }
 
     private func runSelected() {
-        let items = filtered
-        guard items.indices.contains(selection) else { return }
-        run(items[selection])
+        guard let rendered = presentedResults, !rendered.items.isEmpty else { return }
+        let items = rendered.items
+        run(items[selectedIndex(in: items)], in: rendered.scope)
     }
 
-    private func run(_ command: PaletteCommand) {
+    private func matchesCurrentContext(_ scope: ResultScope) -> Bool {
+        scope.pattern == searchPattern && scope.projectID == manager.selectedProjectID
+    }
+
+    private func run(_ command: PaletteCommand, in scope: ResultScope) {
+        guard matchesCurrentContext(scope) else { return }
+        if command.section == .file {
+            guard let presented = scope.fileQuery, fileQuery == presented else { return }
+        }
         manager.dismissCommandPalette()
         command.action()
     }

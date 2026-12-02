@@ -220,7 +220,7 @@ final class Project: nonisolated Identifiable {
     /// scrollback when reopening a saved session.
     private func makeSession(
         directory: String? = nil,
-        restoredHistory: String? = nil,
+        restoredHistory: (key: String, content: String)? = nil,
         launchCommand: String? = nil,
         initialInput: String? = nil
     ) -> TerminalSession {
@@ -873,7 +873,9 @@ final class Project: nonisolated Identifiable {
         let tab = PaneTab(content: makeContent(
             from: snap.content,
             localFile: snap.localFile,
-            restoredHistory: snap.historyKey.flatMap { histories[$0] }
+            restoredHistory: snap.historyKey.flatMap { key in
+                histories[key].map { (key: key, content: $0) }
+            }
         ))
         append(tab)
         return tab
@@ -882,7 +884,7 @@ final class Project: nonisolated Identifiable {
     private func makeContent(
         from snap: SessionSnapshot.ProjectSnapshot.ContentSnapshot,
         localFile: Bool,
-        restoredHistory: String?
+        restoredHistory: (key: String, content: String)?
     ) -> PaneContent {
         switch snap {
         case .session(let workingDirectory):

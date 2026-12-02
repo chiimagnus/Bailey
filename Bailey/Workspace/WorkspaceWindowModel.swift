@@ -1600,13 +1600,26 @@ final class WorkspaceWindowModel {
 
     // MARK: - Persistence
 
-    /// Builds this window's layout snapshot and, alongside it, the scrollback
-    /// to persist for its sessions. Each captured session gets a fresh
-    /// `historyKey` stored on both sides so restore can pair them; sessions
-    /// with no history (feature off, empty, or unserializable) get no key.
-    func makeWindowSnapshot(
-        captureTerminalHistory: Bool
-    ) -> (snapshot: SessionSnapshot, histories: [String: String]) {
+    var needsPreparationBeforeNativeClose: Bool {
+        hasUnsavedEditorsInWindow || shouldCaptureHistoryBeforeClosing
+    }
+
+    private var shouldCaptureHistoryBeforeClosing: Bool {
+        application.windowCount == 1 && AppSettings.shared.restoreTerminalHistory
+            && projects.contains { !$0.sessions.isEmpty }
+    }
+
+    func prepareForNativeClose() async -> Bool {
+        guard await saveBeforeWindowClose() else { return false }
+        if shouldCaptureHistoryBeforeClosing {
+            await TerminalSession.capturePersistedHistory(of: projects.flatMap(\.sessions))
+        }
+        return !hasUnsavedEditorsInWindow
+    }
+
+    /// A terminal retains its history key across snapshots and restoration.
+    /// A tab without persisted history has no reference in the saved layout.
+    func makeWindowSnapshot() -> (snapshot: SessionSnapshot, histories: [String: String]) {
         typealias ProjectSnapshot = SessionSnapshot.ProjectSnapshot
         var histories: [String: String] = [:]
         let snapshot = SessionSnapshot(
@@ -1619,9 +1632,9 @@ final class WorkspaceWindowModel {
                     ) else { return nil }
                     var historyKey: String?
                     if case .session(let session) = tab.content,
-                       let history = session.serializedHistory(captureLive: captureTerminalHistory),
+                       let history = session.persistedHistory,
                        !history.isEmpty {
-                        let key = UUID().uuidString
+                        let key = session.historyPersistenceKey
                         histories[key] = history
                         historyKey = key
                     }

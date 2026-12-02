@@ -369,19 +369,6 @@ nonisolated final class SSHWorkspaceBackend: WorkspaceBackend {
             status: result.status, stdout: result.stdout, stderr: result.stderr
         )
     }
-
-    // MARK: - Where the session is
-
-    /// The interactive shell on this connection and the directory it is in,
-    /// or nil when no shell can be identified — a session Bailey is not in front
-    /// of, or a remote without `/proc`.
-    func remoteWorkingDirectory(
-        terminalTag: String? = nil
-    ) async throws -> (pid: pid_t, directory: String)? {
-        let command = RemoteCommands.shellDiscoveryCommand(terminalTag: terminalTag)
-        let output = try await shell(command + "; :")
-        return RemoteCommands.parseShellDiscovery(text(output))
-    }
 }
 
 /// Shared subprocess execution for independent SSH workspace commands.

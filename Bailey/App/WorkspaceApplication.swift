@@ -66,22 +66,37 @@ final class WorkspaceApplication {
         let completion: (Bool) -> Void
     }
     private var pendingExternalFiles: [PendingExternalOpen] = []
-    private var pendingRestores: [SessionSnapshot]
-    private var pendingHistories: [String: String]
+    private var pendingRestores: [SessionSnapshot] = []
+    private var pendingHistories: [String: String] = [:]
+    private var loadingRestoration: Task<SessionStore.State, Never>?
     private var windowOpener: (() -> Void)?
     private var hasActivatedApp = false
     private var didAttachAnyWindow = false
     private var isOpeningWindow = false
     private var didReopenWindows = false
     private var pendingSave: Task<Void, Never>?
+    private let sessionStore: SessionStore?
+    private var saveSequence: UInt64 = 0
+    private var latestWrite: Task<Bool, Never>?
     private(set) var isQuitting = false
 
-    /// GUI launch restores the saved windows; test owners start empty unless
-    /// a test explicitly requests persisted state.
-    init(loadSavedState: Bool = false) {
-        let snapshots = loadSavedState ? SessionStore.load() : []
-        pendingRestores = snapshots
-        pendingHistories = snapshots.isEmpty ? [:] : TerminalHistoryStore.load()
+    enum Persistence {
+        case transient, new, restore
+    }
+
+    /// Only the real application (and tests that explicitly exercise its
+    /// store) may publish session snapshots. Short-lived owners are in-memory.
+    init(persistence: Persistence = .transient) {
+        switch persistence {
+        case .transient:
+            sessionStore = nil
+        case .new:
+            sessionStore = SessionStore()
+        case .restore:
+            let store = SessionStore()
+            sessionStore = store
+            loadingRestoration = Task(priority: .userInitiated) { await store.loadWorkspace() }
+        }
         if BaileyInstanceMode.isIsolated,
            let path = ProcessInfo.processInfo.environment["BAILEY_UI_TEST_PROJECT"],
            URL(fileURLWithPath: path).standardizedFileURL.pathComponents.contains(
@@ -89,6 +104,15 @@ final class WorkspaceApplication {
            ) {
             pendingDirectories = [path]
         }
+    }
+
+    func finishLoadingRestoration() async {
+        guard let task = loadingRestoration else { return }
+        let saved = await task.value
+        guard loadingRestoration != nil else { return }
+        pendingRestores = saved.windows
+        pendingHistories = saved.histories
+        loadingRestoration = nil
     }
 
     func connectServices() {
@@ -105,7 +129,7 @@ final class WorkspaceApplication {
     /// Register once when the real SwiftUI scene appears or an NSWindow
     /// actually attaches. View struct evaluation never consumes a snapshot.
     func register(_ manager: WorkspaceWindowModel) {
-        guard !isQuitting,
+        guard !isQuitting, loadingRestoration == nil,
               !windows.contains(where: { $0 === manager }),
               !manager.isClosed
         else { return }
@@ -148,7 +172,8 @@ final class WorkspaceApplication {
             catch { return }
             guard let self, !Task.isCancelled, !self.isQuitting,
                   self.containsWindow(manager) else { return }
-            self.saveAll(captureTerminalHistory: false)
+            self.pendingSave = nil
+            self.saveAll()
         }
     }
 
@@ -157,22 +182,35 @@ final class WorkspaceApplication {
     }
 
     func saveBeforeTermination() async -> Bool {
+        if isQuitting { return await finishPendingSnapshotWrite() }
         for window in windows {
             guard await window.saveBeforeWindowClose() else { return false }
         }
-        return !hasUnsavedEditors
-    }
-
-    func saveForRelaunch() {
-        saveAll(captureTerminalHistory: true)
-    }
-
-    /// AppKit delivers willTerminate only once, independent of scene count.
-    func willTerminate() {
-        guard !isQuitting else { return }
+        guard !hasUnsavedEditors else { return false }
         isQuitting = true
+        if await saveForRelaunch() { return true }
+        cancelPreparedTermination()
+        return false
+    }
+
+    func cancelPreparedTermination() { isQuitting = false }
+
+    @discardableResult
+    func saveForRelaunch() async -> Bool {
         pendingSave?.cancel()
-        saveAll(captureTerminalHistory: true)
+        pendingSave = nil
+        await TerminalSession.capturePersistedHistory(of: windows.flatMap(\.projects).flatMap(\.sessions))
+        saveAll()
+        return await finishPendingSnapshotWrite()
+    }
+
+    @discardableResult
+    func finishPendingSnapshotWrite() async -> Bool {
+        repeat {
+            let sequence = saveSequence
+            let saved = await latestWrite?.value ?? true
+            if sequence == saveSequence { return saved }
+        } while true
     }
 
     func windowClosed(_ manager: WorkspaceWindowModel) {
@@ -181,34 +219,39 @@ final class WorkspaceApplication {
         for request in abandoned { request.completion(false) }
         guard !isQuitting, containsWindow(manager) else { return }
         pendingSave?.cancel()
+        pendingSave = nil
         windows.removeAll { $0 === manager }
         if windows.isEmpty {
-            let snapshot = manager.makeWindowSnapshot(captureTerminalHistory: true)
+            let snapshot = manager.makeWindowSnapshot()
             pendingRestores.insert(snapshot.snapshot, at: 0)
             pendingHistories.merge(snapshot.histories) { _, new in new }
-            SessionStore.save(pendingRestores)
-            TerminalHistoryStore.save(pendingHistories)
+            enqueueSnapshotWrite(windows: pendingRestores, histories: pendingHistories)
         } else {
-            saveAll(captureTerminalHistory: false)
+            saveAll()
         }
         // A removed, not-yet-attached window may have held the only copy of
         // a file that a surviving Finder receiver is waiting to reuse.
         deliverPendingExternalFiles()
     }
 
-    private func saveAll(captureTerminalHistory: Bool) {
+    private func saveAll() {
         guard !windows.isEmpty else { return }
         var snapshots: [SessionSnapshot] = []
         var histories = pendingHistories
         for manager in windows {
-            let snapshot = manager.makeWindowSnapshot(
-                captureTerminalHistory: captureTerminalHistory
-            )
+            let snapshot = manager.makeWindowSnapshot()
             snapshots.append(snapshot.snapshot)
             histories.merge(snapshot.histories) { _, new in new }
         }
-        SessionStore.save(snapshots + pendingRestores)
-        TerminalHistoryStore.save(histories)
+        enqueueSnapshotWrite(windows: snapshots + pendingRestores, histories: histories)
+    }
+
+    private func enqueueSnapshotWrite(windows: [SessionSnapshot], histories: [String: String]) {
+        guard let sessionStore else { return }
+        saveSequence &+= 1
+        let transaction = SessionStore.State(windows: windows, histories: histories)
+        let sequence = saveSequence
+        latestWrite = Task(priority: .utility) { await sessionStore.write(transaction, sequence: sequence) }
     }
 
     private func fileLocation(_ content: PaneContent) -> (path: String, workspace: String?)? {

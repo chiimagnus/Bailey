@@ -5,16 +5,15 @@ import Carbon
 /// Info.plist; AppKit forwards matching service requests to this object.
 @MainActor
 final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate {
-    let workspace = WorkspaceApplication(loadSavedState: true)
+    let workspace = WorkspaceApplication(persistence: .restore)
     let menuPresentation = MainMenuPresentation()
     private weak var trackedPresentationMenu: NSMenu?
     private var windowMenuRestorations: [() -> Void] = []
     private var preparingToQuit = false
 
-    /// Let AppKit finish quitting only after all edited files were written.
+    /// Let AppKit finish quitting after edited files and the workspace snapshot settle.
     /// A failed SSH or local save cancels termination and retains the editor.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard workspace.hasUnsavedEditors else { return .terminateNow }
         guard !preparingToQuit else { return .terminateLater }
         preparingToQuit = true
         Task { @MainActor in
@@ -23,10 +22,6 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate {
             sender.reply(toApplicationShouldTerminate: saved)
         }
         return .terminateLater
-    }
-
-    func applicationWillTerminate(_ notification: Notification) {
-        workspace.willTerminate()
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {

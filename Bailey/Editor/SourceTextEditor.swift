@@ -4,7 +4,7 @@ import SwiftUI
 /// Scroll offset and cursor position of a file tab's editor, kept on the
 /// `FileTab` so it survives tab switches, and in the session snapshot so it
 /// survives relaunches. Optional fields represent state not yet captured.
-struct EditorState: Codable, Equatable {
+nonisolated struct EditorState: Codable, Equatable, Sendable {
     var selectionLocation: Int?
     var selectionLength: Int?
     var scrollX: Double?

@@ -7,6 +7,14 @@ import XCTest
 final class SessionStoreTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    private var isolatedHistoryFile: URL { TerminalHistoryStore.fileURL }
+
+    private func historyDiskEntry() throws -> (inode: UInt64, bytes: Int) {
+        let attributes = try FileManager.default.attributesOfItem(atPath: isolatedHistoryFile.path)
+        return (try XCTUnwrap(attributes[.systemFileNumber] as? NSNumber).uint64Value,
+                try XCTUnwrap(attributes[.size] as? NSNumber).intValue)
+    }
+
     func testSavingDuringPartialRestorePreservesUnclaimedWindowsAndHistory() async throws {
         XCTAssertTrue(BaileyInstanceMode.isIsolated)
         let previousWindows = SessionStore.load()
@@ -33,13 +41,17 @@ final class SessionStoreTests: XCTestCase {
                 })
                 SessionStore.save(snapshots)
                 TerminalHistoryStore.save(histories)
-                let application = WorkspaceApplication(loadSavedState: true)
+                let historyInode = histories.isEmpty ? nil : try historyDiskEntry().inode
+                let application = WorkspaceApplication(persistence: .restore)
+                await application.finishLoadingRestoration()
                 let window = application.makeWindow()
                 window.selectedProject?.customDirectory = "/fixture/updated"
                 switch action {
-                case "relaunch": application.saveForRelaunch()
-                case "terminate": application.willTerminate()
-                case "close": window.windowClosed()
+                case "relaunch": await application.saveForRelaunch()
+                case "terminate": _ = await application.saveBeforeTermination()
+                case "close":
+                    window.windowClosed()
+                    await application.finishPendingSnapshotWrite()
                 default:
                     let deadline = Date().addingTimeInterval(5)
                     while SessionStore.load().first?.projects.first?.customDirectory != "/fixture/updated",
@@ -53,12 +65,118 @@ final class SessionStoreTests: XCTestCase {
                 XCTAssertEqual(saved.dropFirst().compactMap { $0.projects.first?.customDirectory },
                                (1..<count).map { "/fixture/\($0)" }, action)
                 XCTAssertEqual(TerminalHistoryStore.load(), histories, action)
+                if let historyInode {
+                    XCTAssertEqual(try historyDiskEntry().inode, historyInode,
+                                   "Keeping unclaimed history while changing only layout must not rewrite it: \(action)")
+                }
                 window.windowClosed()
                 window.windowClosed()
-                application.willTerminate()
+                _ = await application.saveBeforeTermination()
                 XCTAssertEqual(SessionStore.load().count, count, "Repeated close/quit: \(action)")
                 XCTAssertEqual(TerminalHistoryStore.load(), histories, action)
             }
+        }
+    }
+
+    func testReleasePersistenceAtWorkspaceCapacity() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["BAILEY_SESSION_PERSISTENCE_BENCHMARK"] == "1" else {
+            throw XCTSkip("Set BAILEY_SESSION_PERSISTENCE_BENCHMARK=1 with an isolated history-enabled home")
+        }
+        let home = try XCTUnwrap(environment["CFFIXED_USER_HOME"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let actualConfig = AppSettings.configURL.resolvingSymlinksInPath().path
+        let expectedConfig = URL(fileURLWithPath: home).resolvingSymlinksInPath()
+            .appendingPathComponent(".config/bailey-dev/config.toml").path
+        _ = try XCTUnwrap(BaileyInstanceMode.isIsolated && !home.isEmpty
+                         && URL(fileURLWithPath: home).lastPathComponent.hasPrefix("bailey-persistence-bench-")
+                         && actualConfig == expectedConfig && AppSettings.shared.restoreTerminalHistory ? true : nil,
+                         "The benchmark must start with its own home and enabled terminal history")
+
+        let priorWindows = SessionStore.load()
+        let priorHistories = TerminalHistoryStore.load()
+        defer {
+            SessionStore.save(priorWindows)
+            TerminalHistoryStore.save(priorHistories)
+        }
+        func summary(_ values: [Double]) -> String {
+            let ordered = values.sorted()
+            return String(format: "%.3f/%.3f/%.3f",
+                          (ordered[14] + ordered[15]) / 2, ordered[28], ordered[29])
+        }
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: BaileyInstanceMode.snapshotSuiteName))
+        let emptyLine = String(repeating: "fixture 中文\u{1b}[0m ", count: 3)
+        let body = (0..<500).map { "\($0) \(emptyLine)" }.joined(separator: "\r\n")
+        for (windowCount, tabCount) in [(1, 1), (10, 24), (50, 200)] {
+            var histories: [String: String] = [:]
+            var tabIndex = 0
+            let windows: [SessionSnapshot] = (0..<windowCount).map { index in
+                let count = tabCount / windowCount + (index < tabCount % windowCount ? 1 : 0)
+                let tabs: [SessionSnapshot.ProjectSnapshot.TabSnapshot] = (0..<count).map { _ in
+                    tabIndex += 1
+                    let key = UUID().uuidString
+                    histories[key] = "terminal \(tabIndex)\r\n" + body
+                    return .init(content: .session(workingDirectory: home), historyKey: key)
+                }
+                return .init(projects: [.init(customDirectory: home,
+                    tabs: tabs, selectedTabIndex: 0, groups: [])],
+                    selectedProjectIndex: 0, layout: .group(DockGroup(items: [.files])))
+            }
+            SessionStore.save(windows)
+            TerminalHistoryStore.save(histories)
+            let started = ProcessInfo.processInfo.systemUptime
+            let application = WorkspaceApplication(persistence: .restore)
+            let returned = ProcessInfo.processInfo.systemUptime
+            await application.finishLoadingRestoration()
+            let decoded = ProcessInfo.processInfo.systemUptime
+            let managers = (0..<windowCount).map { _ in application.makeWindow() }
+            let attached = ProcessInfo.processInfo.systemUptime
+            XCTAssertEqual(managers.compactMap(\.selectedProject).flatMap(\.tabs).count, tabCount)
+
+            var timings: [Double] = []
+            var writeCount = 0
+            var writtenBytes = 0
+            var layoutChanges = 0
+            var prior = try historyDiskEntry()
+            var priorLayout = defaults.data(forKey: "workspaceSnapshot")
+            for sample in 0..<32 {
+                let begin = ProcessInfo.processInfo.systemUptime
+                await application.saveForRelaunch()
+                let elapsed = (ProcessInfo.processInfo.systemUptime - begin) * 1_000
+                let current = try historyDiskEntry()
+                let currentLayout = defaults.data(forKey: "workspaceSnapshot")
+                if sample >= 2 {
+                    timings.append(elapsed)
+                    if currentLayout != priorLayout { layoutChanges += 1 }
+                    if current.inode != prior.inode {
+                        writeCount += 1
+                        writtenBytes += current.bytes
+                    }
+                }
+                prior = current
+                priorLayout = currentLayout
+            }
+            let saved = SessionStore.load()
+            let loaded = TerminalHistoryStore.load()
+            let keys = saved.flatMap(\.projects).flatMap(\.tabs).compactMap(\.historyKey)
+            XCTAssertEqual(saved.count, windowCount)
+            XCTAssertEqual(Set(keys).count, tabCount)
+            XCTAssertEqual(Set(keys), Set(histories.keys), "Restoration must retain each terminal's own key")
+            XCTAssertEqual(Set(keys), Set(loaded.keys))
+            XCTAssertEqual(writeCount, 0, "Identical history bytes must not be written again")
+            XCTAssertEqual(writtenBytes, 0)
+            XCTAssertEqual(layoutChanges, 0, "No semantic change must preserve the exact layout bytes")
+            XCTAssertEqual(Set(loaded.values), Set(histories.values))
+            let layoutBytes = try XCTUnwrap(defaults.data(forKey: "workspaceSnapshot")).count
+            let quitStart = ProcessInfo.processInfo.systemUptime
+            let quitPrepared = await application.saveBeforeTermination()
+            XCTAssertTrue(quitPrepared)
+            let quitMilliseconds = (ProcessInfo.processInfo.systemUptime - quitStart) * 1_000
+            print("SESSION_PERSISTENCE_RELEASE windows=\(windowCount) tabs=\(tabCount)"
+                + " save_ms_p50_p95_max=\(summary(timings)) writes=\(writeCount) history_bytes=\(writtenBytes)"
+                + " layout_changes=\(layoutChanges) layout_json_bytes=\(layoutBytes) setup_main_ms=\((returned - started) * 1_000)"
+                + " decode_total_ms=\((decoded - started) * 1_000)"
+                + " restore_models_ms=\((attached - decoded) * 1_000) quit_flush_ms=\(quitMilliseconds)")
+            for manager in managers { manager.windowClosed() }
         }
     }
 
@@ -95,7 +213,7 @@ final class SessionStoreTests: XCTestCase {
             }
         }
         try check(window)
-        let saved = window.makeWindowSnapshot(captureTerminalHistory: false).snapshot
+        let saved = window.makeWindowSnapshot().snapshot
         XCTAssertEqual(saved.layout, layout)
         XCTAssertEqual(saved.projects.map { $0.groups.count }, [1, 1])
         let bytes = try JSONEncoder().encode(saved)
@@ -170,7 +288,7 @@ final class SessionStoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("retained.txt")
         try Data("saved text".utf8).write(to: url)
-        let application = WorkspaceApplication()
+        let application = WorkspaceApplication(persistence: .new)
         let manager = application.makeWindow()
         defer { manager.windowClosed() }
         manager.addLocalFolders([root])
@@ -188,6 +306,7 @@ final class SessionStoreTests: XCTestCase {
         // Retain the project as a dismissed native host can do. Closing the
         // final window must save its reopen snapshot before retiring content.
         manager.windowClosed()
+        await application.finishPendingSnapshotWrite()
         XCTAssertTrue(manager.projects.isEmpty)
         XCTAssertTrue(project.tabs.isEmpty)
         XCTAssertNil(project.selectedTabID)
@@ -202,7 +321,7 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertNil(owner)
     }
 
-    func testClosedOwnerCannotReRegisterOrReceiveNewWindowIdentity() {
+    func testClosedOwnerCannotReRegisterOrReceiveNewWindowIdentity() async {
         let savedWindows = SessionStore.load()
         let savedHistories = TerminalHistoryStore.load()
         defer {
@@ -213,6 +332,7 @@ final class SessionStoreTests: XCTestCase {
         let closed = application.makeWindow()
         XCTAssertTrue(application.containsWindow(closed))
         closed.windowClosed()
+        await application.finishPendingSnapshotWrite()
         XCTAssertTrue(closed.isClosed)
         XCTAssertNil(closed.attachedWindow)
         XCTAssertFalse(application.containsWindow(closed))
@@ -223,10 +343,11 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(application.windowCount, 0)
 
         let newOwner = application.makeWindow()
-        defer { newOwner.windowClosed() }
         XCTAssertTrue(application.containsWindow(newOwner))
         XCTAssertFalse(application.containsWindow(closed))
         XCTAssertEqual(application.windowCount, 1)
+        newOwner.windowClosed()
+        await application.finishPendingSnapshotWrite()
     }
 
     func testTwoWindowRestoreKeepsPreviewFilesLazyAndReusesTheirOwnTabs() async throws {
@@ -246,7 +367,7 @@ final class SessionStoreTests: XCTestCase {
             ("page.html", "<!doctype html><title>Fixture</title><p>HTML</p>", .source),
             ("notes.md", "# Fixture\n\nMarkdown\n", .source),
         ]
-        let application = WorkspaceApplication()
+        let application = WorkspaceApplication(persistence: .new)
         var directories: [URL] = []
         var originalIDs = Set<UUID>()
         var originals: [URL: Data] = [:]
@@ -275,17 +396,18 @@ final class SessionStoreTests: XCTestCase {
             }
             XCTAssertEqual(project.tabs.count, samples.count)
         }
-        application.saveForRelaunch()
+        await application.saveForRelaunch()
         let snapshots = SessionStore.load()
         XCTAssertEqual(snapshots.count, 2)
         oldWindows.forEach { $0.windowClosed() }
+        await application.finishPendingSnapshotWrite()
         oldWindows.removeAll()
         // Closing the first live window updates the store; restore the exact
         // two-window snapshot captured by the relaunch action above.
         SessionStore.save(snapshots)
-        let restoredApplication = WorkspaceApplication(loadSavedState: true)
+        let restoredApplication = WorkspaceApplication(persistence: .restore)
+        await restoredApplication.finishLoadingRestoration()
         var restoredWindows: [WorkspaceWindowModel] = []
-        defer { restoredWindows.forEach { $0.windowClosed() } }
         for directory in directories {
             let manager = restoredApplication.makeWindow()
             restoredWindows.append(manager)
@@ -313,6 +435,8 @@ final class SessionStoreTests: XCTestCase {
             }
         }
         XCTAssertEqual(restoredApplication.windowCount, 2)
+        restoredWindows.forEach { $0.windowClosed() }
+        await restoredApplication.finishPendingSnapshotWrite()
     }
 
     func testIndependentTabsDoNotPersistRetiredTerminalAssociations() throws {
@@ -336,7 +460,7 @@ final class SessionStoreTests: XCTestCase {
         let newTerminal = project.newSession()
         XCTAssertEqual(newTerminal.currentDirectoryPath, root.path)
 
-        let saved = window.makeWindowSnapshot(captureTerminalHistory: false).snapshot
+        let saved = window.makeWindowSnapshot().snapshot
         let data = try JSONEncoder().encode(saved)
         XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("contextSessionIndex"),
                        "Files, browser tabs and diffs must not persist any terminal ownership")
@@ -367,7 +491,7 @@ final class SessionStoreTests: XCTestCase {
         let remoteTerminal = remote.newSession()
         let explicitTerminal = remote.newSession(directory: "/remote/explicit")
         func savedDirectories() -> [String] {
-            window.makeWindowSnapshot(captureTerminalHistory: false).snapshot.projects.flatMap { project in
+            window.makeWindowSnapshot().snapshot.projects.flatMap { project in
                 project.tabs.compactMap { tab in
                     guard case .session(let directory) = tab.content else { return nil }
                     return directory
@@ -397,7 +521,7 @@ final class SessionStoreTests: XCTestCase {
         localTerminal.remoteConnection = nil
         XCTAssertEqual(localTerminal.currentDirectoryPath, root.path)
 
-        let snapshot = window.makeWindowSnapshot(captureTerminalHistory: false).snapshot
+        let snapshot = window.makeWindowSnapshot().snapshot
         let decoded = try JSONDecoder().decode(SessionSnapshot.self, from: JSONEncoder().encode(snapshot))
         let restored = application.makeWindow()
         defer { restored.windowClosed() }
@@ -470,7 +594,7 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(file.workspaceIdentity, "ssh:fixture-ssh")
         project.close(tab)
         XCTAssertTrue(project.tabs.isEmpty)
-        let saved = window.makeWindowSnapshot(captureTerminalHistory: false).snapshot
+        let saved = window.makeWindowSnapshot().snapshot
         XCTAssertEqual(saved.projects.first?.pinnedFile, path)
         XCTAssertTrue(saved.projects.first?.tabs.isEmpty == true)
         let decoded = try JSONDecoder().decode(SessionSnapshot.self, from: JSONEncoder().encode(saved))
@@ -537,7 +661,8 @@ final class SessionStoreTests: XCTestCase {
         let file = folder.appendingPathComponent("open-in-ssh.swift")
         try "disk bytes".write(to: file, atomically: true, encoding: .utf8)
 
-        let manager = self.workspaceApplication.makeWindow()
+        let application = WorkspaceApplication(persistence: .new)
+        let manager = application.makeWindow()
         defer { manager.windowClosed() }
         let ssh = Project(customDirectory: "/remote/project", sshHost: "invalid-p4-autosave", layout: manager.dockLayout)
         manager.projects.append(ssh)
@@ -553,6 +678,94 @@ final class SessionStoreTests: XCTestCase {
         }
         XCTAssertEqual(manager.projects.count, 1)
         XCTAssertEqual(manager.selectedProjectID, ssh.id)
+        manager.windowClosed()
+        await application.finishPendingSnapshotWrite()
+    }
+
+    func testSnapshotPublicationKeepsOldReferencesOnFailedWriteAndRepairsDamagedSidecar() async throws {
+        guard BaileyInstanceMode.isIsolated else {
+            throw XCTSkip("Failure injection must only address the isolated history file")
+        }
+        let oldWindows = SessionStore.load()
+        let oldHistories = TerminalHistoryStore.load()
+        defer {
+            SessionStore.save(oldWindows)
+            TerminalHistoryStore.save(oldHistories)
+        }
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bailey-session-publication-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = root.appendingPathComponent("original.json")
+        let destination = isolatedHistoryFile
+
+        func snapshot(path: String, key: String) -> SessionSnapshot {
+            .init(projects: [.init(customDirectory: path, tabs: [
+                .init(content: .session(workingDirectory: path), historyKey: key)
+            ], selectedTabIndex: 0, groups: [])], selectedProjectIndex: 0,
+                  layout: .group(DockGroup(items: [.files])))
+        }
+        let previous = SessionStore.State(windows: [snapshot(path: "/fixture/old", key: "prior")],
+                                          histories: ["prior": "prior user output\n"])
+        let next = SessionStore.State(windows: [snapshot(path: "/fixture/new", key: "next")],
+                                      histories: ["next": "new user output\n"])
+        let writer = SessionStore()
+        let initiallySaved = await writer.write(previous, sequence: 1)
+        XCTAssertTrue(initiallySaved)
+        try FileManager.default.moveItem(at: destination, to: original)
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        defer {
+            if FileManager.default.fileExists(atPath: original.path) {
+                try? FileManager.default.removeItem(at: destination)
+                try? FileManager.default.moveItem(at: original, to: destination)
+            }
+        }
+
+        let failed = await writer.write(next, sequence: 2)
+        XCTAssertFalse(failed)
+        XCTAssertEqual(SessionStore.load(), previous.windows,
+                       "Do not publish a layout which points at history that failed to save")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: destination.path),
+                      "A failed snapshot write must not remove an unexpected directory")
+        try FileManager.default.removeItem(at: destination)
+        try FileManager.default.moveItem(at: original, to: destination)
+        XCTAssertEqual(TerminalHistoryStore.load(), previous.histories)
+        let recovered = await writer.write(next, sequence: 3)
+        XCTAssertTrue(recovered)
+        XCTAssertEqual(SessionStore.load(), next.windows)
+        XCTAssertEqual(TerminalHistoryStore.load(), next.histories, "Only published references keep their bodies")
+
+        let stale = await writer.write(previous, sequence: 2)
+        XCTAssertFalse(stale)
+        XCTAssertEqual(SessionStore.load(), next.windows)
+        XCTAssertEqual(TerminalHistoryStore.load(), next.histories)
+
+        for damage in ["corrupt", "missing"] {
+            if damage == "corrupt" {
+                try Data(damage.utf8).write(to: destination, options: .atomic)
+            } else {
+                try FileManager.default.removeItem(at: destination)
+            }
+            let repaired = await writer.write(next, sequence: 4)
+            XCTAssertTrue(repaired, damage)
+            XCTAssertEqual(SessionStore.load(), next.windows)
+            XCTAssertEqual(TerminalHistoryStore.load(), next.histories, damage)
+        }
+
+        let absent = SessionStore.State(windows: next.windows, histories: [:])
+        let pruned = await writer.write(absent, sequence: 5)
+        XCTAssertTrue(pruned)
+        XCTAssertNil(SessionStore.load().first?.projects.first?.tabs.first?.historyKey)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+
+        // An unreferenced sidecar is cleanup, not a reason to veto a safe quit.
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: destination) }
+        let cleanupFailure = await writer.write(absent, sequence: 6)
+        XCTAssertTrue(cleanupFailure)
+        XCTAssertNil(SessionStore.load().first?.projects.first?.tabs.first?.historyKey)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: destination.path),
+                      "Never recursively erase an unexpected directory")
     }
 
     func testSavedHistoryKeysPairWithSidecarAndOrphansAreCleared() throws {
@@ -611,13 +824,14 @@ final class SessionStoreTests: XCTestCase {
         let page = directory.appendingPathComponent("page.html")
         try Data("<title>Fixture</title>".utf8).write(to: page)
 
-        let existingManagerCount = self.workspaceApplication.windowCount
+        let application = WorkspaceApplication(persistence: .new)
+        let existingManagerCount = application.windowCount
         func savedProject(_ windows: [SessionSnapshot]) -> SessionSnapshot.ProjectSnapshot? {
             windows.flatMap(\.projects).first {
                 $0.customDirectory == directory.path
             }
         }
-        let first = self.workspaceApplication.makeWindow()
+        let first = application.makeWindow()
         var firstClosed = false
         defer { if !firstClosed { first.windowClosed() } }
 
@@ -662,7 +876,7 @@ final class SessionStoreTests: XCTestCase {
         await fulfillment(of: [tabAdded], timeout: 1)
         let fileTab = try XCTUnwrap(project.selectedTab)
         try FileManager.default.moveItem(at: oldFile, to: newFile)
-        workspaceApplication.fileRenamed(from: oldFile.path, to: newFile.path, workspace: nil)
+        application.fileRenamed(from: oldFile.path, to: newFile.path, workspace: nil)
         try await waitForSnapshot { snapshots in
             guard let tabs = savedProject(snapshots)?.tabs else { return false }
             return tabs.contains {
@@ -736,12 +950,13 @@ final class SessionStoreTests: XCTestCase {
             } == true
         }
 
-        let second = self.workspaceApplication.makeWindow()
+        let second = application.makeWindow()
         var secondClosed = false
         defer { if !secondClosed { second.windowClosed() } }
         second.addLocalFolders([directory])
         try await waitForSnapshot { $0.count == existingManagerCount + 2 }
         first.windowClosed()
+        await application.finishPendingSnapshotWrite()
         firstClosed = true
         XCTAssertEqual(SessionStore.load().count, existingManagerCount + 1)
         XCTAssertTrue(SessionStore.load().contains { window in
@@ -749,14 +964,16 @@ final class SessionStoreTests: XCTestCase {
         })
 
         second.windowClosed()
+        await application.finishPendingSnapshotWrite()
         secondClosed = true
         XCTAssertEqual(SessionStore.load().count, max(1, existingManagerCount))
         if existingManagerCount == 0 {
             // The last window retains its snapshot for re-opening.
             XCTAssertEqual(SessionStore.load().first?.projects.first?.customDirectory, directory.path)
-            let restored = self.workspaceApplication.makeWindow()
+            let restored = application.makeWindow()
             for project in restored.projects { restored.close(project) }
             restored.windowClosed()
+            await application.finishPendingSnapshotWrite()
         } else {
             // The XCTest app's own window is still active; it must not be closed.
             XCTAssertFalse(SessionStore.load().contains { window in
@@ -805,7 +1022,7 @@ final class SessionStoreTests: XCTestCase {
         window.projects = [project]
         window.selectedProjectID = project.id
         project.newBrowserTab(initialFocus: .none)
-        let snapshot = window.makeWindowSnapshot(captureTerminalHistory: false).snapshot
+        let snapshot = window.makeWindowSnapshot().snapshot
         let data = try JSONEncoder().encode(snapshot)
         let current = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let decoder = JSONDecoder()

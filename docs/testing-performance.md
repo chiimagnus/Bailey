@@ -41,6 +41,36 @@ Debug 与优化构建分开，冷开和热操作分开；按实际改动选择�
 仅隔离宿主构建启用 `ENABLE_TESTABILITY=YES`；测试驱动保持普通编译，App 保持 Release 优化与整模块编译。
 正式 Release 不启用测试接口；宿主性能测量不能替代独立 App 的 GUI 内存验收。
 
+Git 完整刷新对照使用临时 1k／10k／100k 文件工作树，分别记录核心可用与详情发布。
+每组丢弃两次预热、记录 30 个样本，逐次核对变更、历史资格和忽略路径；这是状态模型测量，不是界面首帧。
+
+```sh
+BAILEY_GIT_REFRESH_BENCHMARK=1 TEST_RUNNER_BAILEY_GIT_REFRESH_BENCHMARK=1 make test CONFIGURATION=Release \
+  ONLY_TESTING=BaileyTests/GitStatusModelTests/testReleaseStatusRefreshPhasesOnLargeWorktrees
+```
+
+关联工作树对照在 1／4／20 个真实 checkout 上混合执行无变化刷新与当前文件改动后的完整刷新，
+核对实际 Graph 工作树行和核心资格；另用本地和上游各含 12,000 个独有提交的分歧历史覆盖可达性开销。
+该用例报告状态模型端到端时间和 Git 子进程 CPU，不等同于 GUI 帧或磁盘读取字节。
+
+```sh
+BAILEY_GIT_WORKTREES_BENCHMARK=1 TEST_RUNNER_BAILEY_GIT_WORKTREES_BENCHMARK=1 make test CONFIGURATION=Release \
+  ONLY_TESTING=BaileyTests/GitStatusModelTests/testReleaseLocalRefreshWithManyActualWorktrees
+```
+
+会话快照对照用 1／10／50 个窗口和共计 1／24／200 个终端，检查两份实际存储、稳定的历史键、
+写盘次数和字节，以及恢复准备与退出最后一次保存。不读取个人终端历史；使用专用临时 HOME 开启测试历史。
+
+```sh
+home="$(mktemp -d "$PWD/.build/bailey-persistence-bench-XXXXXXXX")"
+mkdir -p "$home/.config/bailey-dev"
+printf 'terminal.restore-history = true\n' > "$home/.config/bailey-dev/config.toml"
+BAILEY_SESSION_PERSISTENCE_BENCHMARK=1 TEST_RUNNER_BAILEY_SESSION_PERSISTENCE_BENCHMARK=1 \
+  TEST_RUNNER_HOME="$home" TEST_RUNNER_CFFIXED_USER_HOME="$home" TEST_RUNNER_ZDOTDIR="$home" \
+  make test CONFIGURATION=Release \
+  ONLY_TESTING=BaileyTests/SessionStoreTests/testReleasePersistenceAtWorkspaceCapacity
+```
+
 热操作至少重复 30 次，记录样本数、中位数、p95 与最差值；少量冷启动只报中位数和最差值。
 代码编辑性能要分别测裸原生视图与真实加载 Tree-sitter 着色的文件，
 不得拿前者的输入延迟代替后者；同步核对正文原字节及解析后的语法树。
@@ -60,6 +90,14 @@ Files 容量由 `FileTreeTests` 在真实 1k／10k／100k 本机文件目录中�
 核对末项滚动、固定视口、非选中焦点与无意外打开，并分别记录创建、同步、挂载、滚动及宿主峰值 RSS；
 原生高对比浅／深外观的行背景与 Focus 边框也在该宿主类以位图验证。
 这些是单次原生组件基线，不代替完整 App 的长期 Instruments 内存和帧间隔测量。
+本机事件压力样本另对比 1k／10k／100k 普通写入通知与 6,002 可见行的真实改名。
+每档采 30 次热样本，核对目录读取数、实际行和索引发布；合成批次不代表 FSEvents 的实测交付量。
+
+```sh
+BAILEY_FILES_EVENT_BENCHMARK=1 TEST_RUNNER_BAILEY_FILES_EVENT_BENCHMARK=1 make test CONFIGURATION=Release \
+  ONLY_TESTING=BaileyTests/FileTreeTests/testReleaseLocalFileEventBurstsAtScale
+```
+
 目录交互另覆盖 6,002 行 Files 热展开／折叠与重新同步、5,701 项 Git Changes 的折叠与缓存仓库切换、
 4,000 文件与多提交混合历史的原生视口、精确滚动高度、焦点移动时的偏移及滚动宿主身份，
 6,000 项远端目录选择器的连续导航。

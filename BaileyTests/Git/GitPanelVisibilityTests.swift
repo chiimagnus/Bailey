@@ -1690,10 +1690,13 @@ final class GitPanelVisibilityTests: XCTestCase {
         }
         _ = try git(["add", "-A"])
         model.refresh()
-        let manyLoaded = try await waitFor { model.stagedEntries.count == 1_025 && !model.isRefreshing }
-        XCTAssertTrue(manyLoaded)
+        // Native rows can publish after the status model settles.
+        let manyLoaded = try await waitFor {
+            model.stagedEntries.count == 1_025 && !model.isRefreshing
+                && (scroll.documentView?.frame.height ?? 0) > initialHeight + 500
+        }
+        XCTAssertTrue(manyLoaded, "Staging 1,025 changes must expand the native scroll document")
         let expandedHeight = scroll.documentView?.frame.height ?? 0
-        XCTAssertGreaterThan(expandedHeight, initialHeight + 500)
         scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, expandedHeight - 300)))
         scroll.reflectScrolledClipView(scroll.contentView)
 
@@ -1782,8 +1785,11 @@ final class GitPanelVisibilityTests: XCTestCase {
             XCTAssertTrue(completePage)
         }
         let topicScroll = try XCTUnwrap(visibleScroll())
+        let topicRendered = try await waitFor {
+            (topicScroll.documentView?.frame.height ?? 0) > finalHeight + 800
+        }
+        XCTAssertTrue(topicRendered, "The expanded branch history must occupy native scroll space")
         let largeHistoryHeight = topicScroll.documentView?.frame.height ?? 0
-        XCTAssertGreaterThan(largeHistoryHeight, finalHeight + 800)
         topicScroll.contentView.scroll(to: NSPoint(
             x: 0, y: max(0, largeHistoryHeight - topicScroll.contentView.bounds.height)
         ))
@@ -1793,20 +1799,13 @@ final class GitPanelVisibilityTests: XCTestCase {
         model.refresh()
         let topicRemoved = try await waitFor {
             model.recentCommits.count == 1 && !model.isRefreshing
-                && (topicScroll.documentView?.frame.height ?? .infinity) < 1_100
+                && (topicScroll.documentView?.frame.height ?? .infinity) <= finalHeight + 1
         }
-        XCTAssertTrue(topicRemoved)
-        for _ in 0..<10 {
-            try await Task.sleep(for: .milliseconds(100))
-            host.layoutSubtreeIfNeeded()
-            window.displayIfNeeded()
-        }
+        XCTAssertTrue(topicRemoved, "Removing the branch must restore the single-commit native height")
         XCTAssertEqual(try git(["rev-parse", "HEAD"]), unchangedHead)
         XCTAssertTrue(visibleScroll() === topicScroll,
                       "A branch ref update must not unnecessarily reset keyboard and scroll identity")
         let reducedHistoryHeight = topicScroll.documentView?.frame.height ?? 0
-        XCTAssertLessThan(reducedHistoryHeight, 1_100,
-                          "Removing a long-lived side branch must not leave a stale offscreen Graph")
         topicScroll.contentView.scroll(to: .zero)
         topicScroll.reflectScrolledClipView(topicScroll.contentView)
         let afterRefRemoval = try capture()
@@ -1820,22 +1819,22 @@ final class GitPanelVisibilityTests: XCTestCase {
         model.refresh()
         let stashLoaded = try await waitFor {
             !model.isRefreshing && model.graphCommits.contains { $0.stash != nil }
+                && (scroll.documentView?.frame.height ?? 0) > reducedHistoryHeight + 15
         }
-        XCTAssertTrue(stashLoaded)
+        XCTAssertTrue(stashLoaded, "Creating the stash must add a row to the native Graph")
         XCTAssertTrue(visibleScroll() === scroll)
         let stashHeight = scroll.documentView?.frame.height ?? 0
-        XCTAssertGreaterThan(stashHeight, reducedHistoryHeight + 15)
 
         _ = try git(["stash", "drop", "stash@{0}"])
         model.refresh()
         let stashRemoved = try await waitFor {
             !model.isRefreshing && model.graphCommits.count == 1
                 && !model.graphCommits.contains(where: { $0.stash != nil })
+                && (scroll.documentView?.frame.height ?? .infinity) < stashHeight
         }
-        XCTAssertTrue(stashRemoved)
+        XCTAssertTrue(stashRemoved, "Dropping the stash must remove its row from the native Graph")
         XCTAssertEqual(try git(["rev-parse", "HEAD"]), unchangedHead)
         XCTAssertTrue(visibleScroll() === scroll)
-        XCTAssertLessThan(scroll.documentView?.frame.height ?? 0, stashHeight)
         scroll.contentView.scroll(to: .zero)
         scroll.reflectScrolledClipView(scroll.contentView)
         let afterStashRemoval = try capture()
@@ -1889,6 +1888,33 @@ final class GitPanelVisibilityTests: XCTestCase {
         XCTAssertTrue(window.firstResponder === nativeResponder)
         scroll.contentView.scroll(to: .zero)
         scroll.reflectScrolledClipView(scroll.contentView)
+        let axStatus = await Task.detached {
+            var windows: CFTypeRef?
+            return AXUIElementCopyAttributeValue(
+                AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier),
+                kAXWindowsAttribute as CFString, &windows
+            ).rawValue
+        }.value
+        XCTAssertEqual(axStatus, AXError.success.rawValue)
+        func attribute(_ object: NSObject, _ key: String) -> Any? {
+            guard object.responds(to: NSSelectorFromString(key)) else { return nil }
+            return object.value(forKey: key)
+        }
+        func descendants(_ object: NSObject) -> [NSObject] {
+            let children = attribute(object, "accessibilityChildrenInNavigationOrder") as? [NSObject]
+                ?? attribute(object, "accessibilityChildren") as? [NSObject] ?? []
+            return [object] + children.flatMap(descendants)
+        }
+        func commitButton(_ subject: String) -> NSObject? {
+            let accessible = (host.accessibilityChildren() as? [NSObject] ?? [])
+                .flatMap(descendants)
+            return accessible.first {
+                attribute($0, "accessibilityRole") as? String == "AXButton"
+                    && attribute($0, "accessibilityLabel") as? String == subject
+            }
+        }
+        let newHeadRendered = try await waitFor { commitButton(updatedGraph[0].subject) != nil }
+        XCTAssertTrue(newHeadRendered, "The new HEAD button must be rendered before testing keyboard actions")
         let committedImage = try capture()
         XCTAssertGreaterThan(contrastingPixels(committedImage, x: 40..<310, y: 225..<330), 80,
                              "Both commit rows must repaint after Bailey commits")
@@ -1923,35 +1949,7 @@ final class GitPanelVisibilityTests: XCTestCase {
         XCTAssertTrue(model.expandedCommitIDs.contains(previousCommit.id),
                       "Toggling a new commit must not collapse another existing commit")
 
-        // The same SwiftUI controls must remain accessible and respond to native
-        // AXPress after the HEAD changes; model-only keyboard tests cannot prove this.
-        let axStatus = await Task.detached {
-            var windows: CFTypeRef?
-            return AXUIElementCopyAttributeValue(
-                AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier),
-                kAXWindowsAttribute as CFString, &windows
-            ).rawValue
-        }.value
-        XCTAssertEqual(axStatus, AXError.success.rawValue)
-        func attribute(_ object: NSObject, _ key: String) -> Any? {
-            guard object.responds(to: NSSelectorFromString(key)) else { return nil }
-            return object.value(forKey: key)
-        }
-        func descendants(_ object: NSObject) -> [NSObject] {
-            let children = attribute(object, "accessibilityChildrenInNavigationOrder") as? [NSObject]
-                ?? attribute(object, "accessibilityChildren") as? [NSObject] ?? []
-            return [object] + children.flatMap(descendants)
-        }
-        func commitButton(_ subject: String) -> NSObject? {
-            host.layoutSubtreeIfNeeded()
-            window.displayIfNeeded()
-            let accessible = (host.accessibilityChildren() as? [NSObject] ?? [])
-                .flatMap(descendants)
-            return accessible.first {
-                attribute($0, "accessibilityRole") as? String == "AXButton"
-                    && attribute($0, "accessibilityLabel") as? String == subject
-            }
-        }
+        // The same rendered controls must respond to native AXPress.
         func pressCommit(_ subject: String) async throws {
             let rendered = try await waitFor { commitButton(subject) != nil }
             XCTAssertTrue(rendered, "A real, pressable Graph commit button must exist for \(subject)")

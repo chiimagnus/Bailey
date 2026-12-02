@@ -94,6 +94,41 @@ final class ProjectFileIndexTests: XCTestCase {
         try Data(text.utf8).write(to: file)
     }
 
+    func testPaletteRankingPreservesBasenamePriorityAndNaturalTieOrder() async {
+        func file(_ path: String) -> ProjectFileIndex.File {
+            ProjectFileIndex.File(
+                name: (path as NSString).lastPathComponent,
+                relativePath: path,
+                absolutePath: "/fixture/" + path
+            )
+        }
+        let duplicates = (1...55).reversed().map { file("Layer\($0)/needle.swift") }
+        let mixed = [file("needle-directory/other.swift"), file("module-b/File.swift"),
+                     file("notes/Café.md"), file("备注/工作区.swift")] + duplicates
+        let basename = await CommandPaletteView.rankFiles(in: mixed, pattern: "needle")
+        XCTAssertEqual(basename.map(\.relativePath), (1...50).map { "Layer\($0)/needle.swift" })
+
+        let withFallback = [file("needle-directory/other.swift"), file("notes/needle.swift")]
+        let ranked = await CommandPaletteView.rankFiles(in: withFallback, pattern: "NEEDLE")
+        XCTAssertEqual(ranked.map(\.relativePath), ["notes/needle.swift", "needle-directory/other.swift"])
+        let path = await CommandPaletteView.rankFiles(in: mixed, pattern: "module-b/File.swift")
+        XCTAssertEqual(path.map(\.relativePath), ["module-b/File.swift"])
+        let unicode = await CommandPaletteView.rankFiles(in: mixed, pattern: "工作区")
+        XCTAssertEqual(unicode.map(\.relativePath), ["备注/工作区.swift"])
+        let latin = await CommandPaletteView.rankFiles(in: mixed, pattern: "Café")
+        XCTAssertEqual(latin.map(\.relativePath), ["notes/Café.md"])
+    }
+
+    @MainActor
+    func testCancelledPaletteRankingDoesNotPublishRows() async {
+        let files = [ProjectFileIndex.File(name: "needle.swift", relativePath: "needle.swift",
+                                           absolutePath: "/fixture/needle.swift")]
+        let task = Task { await CommandPaletteView.rankFiles(in: files, pattern: "needle") }
+        task.cancel()
+        let result = await task.value
+        XCTAssertTrue(result.isEmpty)
+    }
+
     func testGitIndexIncludesTrackedAndNonignoredUntrackedWithExactUTF8Paths() throws {
         let root = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }

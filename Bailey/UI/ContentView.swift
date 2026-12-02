@@ -64,8 +64,9 @@ struct ContentView: View {
         }
         .background(WindowChromeAccessor(
             onAttach: { manager.attach(to: $0) },
+            needsPreparation: { manager.needsPreparationBeforeNativeClose },
             hasUnsavedEdits: { manager.hasUnsavedEditorsInWindow },
-            saveBeforeClose: { await manager.saveBeforeWindowClose() }
+            saveBeforeClose: { await manager.prepareForNativeClose() }
         ))
         .focusedSceneValue(\.baileyGitModel, git)
         .onAppear {

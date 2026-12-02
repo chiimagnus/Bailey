@@ -4496,9 +4496,10 @@ final class GitStatusModel {
             backend is LocalWorkspaceBackend ? 10 : 24
         )
         let timeoutMessage = String(localized: "Git did not respond in time.", table: "Git")
-        let statusArguments = ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]
-        let coreArguments = [["rev-parse", "--show-toplevel"], statusArguments,
-                             ["rev-parse", "--absolute-git-dir"]]
+        let plainStatusArguments = ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]
+        let statusArguments = kind == .full ? plainStatusArguments + ["--ignored=matching"] : plainStatusArguments
+        let gitDirectoryArguments = ["rev-parse", "--absolute-git-dir"]
+        let coreArguments = [["rev-parse", "--show-toplevel"], statusArguments, gitDirectoryArguments]
         var prefetched = await prefetchedSnapshotCommands(
             in: root, argumentSets: coreArguments, discoverRoot: true,
             backend: backend, deadline: deadline
@@ -4542,7 +4543,17 @@ final class GitStatusModel {
         guard !resolvedRoot.isEmpty else {
             return .failed(String(localized: "Git returned an empty repository path.", table: "Git"))
         }
-        let status = await statusGit(statusArguments, in: resolvedRoot)
+        var status = await statusGit(statusArguments, in: resolvedRoot)
+        var ignoredStatusError: String?
+        // Only a completed Git failure can justify a separate core read.
+        if kind == .full, status.status > 0,
+           !Task.isCancelled,
+           !remote || prefetched[gitDirectoryArguments.joined(separator: " ")]?.status == 0 {
+            ignoredStatusError = gitFailureMessage(
+                status, fallback: String(localized: "Unable to read ignored files.", table: "Git")
+            )
+            status = await statusGit(plainStatusArguments, in: resolvedRoot, batched: false)
+        }
         guard status.status == 0 else {
             return .failed(
                 gitFailureMessage(
@@ -4553,8 +4564,11 @@ final class GitStatusModel {
         }
         var result = parseStatus(status.stdout)
         result.topLevel = resolvedRoot
+        // Keep ignored-file decoration updates in the detail publication.
+        let pendingIgnoredPaths = result.ignoredPaths
+        result.ignoredPaths = []
 
-        let gitDir = await statusGit(["rev-parse", "--absolute-git-dir"], in: resolvedRoot)
+        let gitDir = await statusGit(gitDirectoryArguments, in: resolvedRoot)
         guard gitDir.status == 0 else {
             return .failed(gitFailureMessage(
                 gitDir, fallback: String(localized: "Unable to read Git status.", table: "Git")
@@ -4631,11 +4645,7 @@ final class GitStatusModel {
 
         if kind == .full {
             result.detailsCompleted = true
-            var optionalArguments = [
-                Self.refSnapshotArguments, ["remote"],
-                stashListArguments,
-                ["status", "--porcelain=v2", "-z", "--untracked-files=normal", "--ignored=matching"],
-            ]
+            var optionalArguments = [Self.refSnapshotArguments, ["remote"], stashListArguments]
             if result.worktreeLocations != nil { optionalArguments.append(logArguments) }
             prefetched = await prefetchedSnapshotCommands(
                 in: resolvedRoot, argumentSets: optionalArguments,
@@ -4687,16 +4697,11 @@ final class GitStatusModel {
                 result.detailError = gitFailureMessage(stash,
                     fallback: String(localized: "Unable to read the stash list.", table: "Git"))
             }
-            let ignored = await statusGit(
-                ["status", "--porcelain=v2", "-z", "--untracked-files=normal", "--ignored=matching"],
-                in: resolvedRoot
-            )
-            if ignored.status == 0 {
-                result.ignoredPaths = parseStatus(ignored.stdout).ignoredPaths
+            if let ignoredStatusError {
+                if result.detailError == nil { result.detailError = ignoredStatusError }
+            } else {
+                result.ignoredPaths = pendingIgnoredPaths
                 result.ignoredLoaded = true
-            } else if result.detailError == nil {
-                result.detailError = gitFailureMessage(ignored,
-                    fallback: String(localized: "Unable to read ignored files.", table: "Git"))
             }
         }
 
@@ -4784,7 +4789,11 @@ final class GitStatusModel {
         let others = locations.filter {
             !($0.isPrunable) && ($0.path as NSString).standardizingPath != current
         }
-        let statusArguments = ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]
+        // Linked-worktree rows use branch identity and file changes, not the
+        // reachability counts that the current worktree displays.
+        let statusArguments = [
+            "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all", "--no-ahead-behind",
+        ]
         let commandSets = others.map { ["-C", $0.path] + statusArguments }
         let batched = await prefetchedSnapshotCommands(
             in: root, argumentSets: commandSets, discoverRoot: false,

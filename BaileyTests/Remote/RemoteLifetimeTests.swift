@@ -375,32 +375,124 @@ final class RemoteLifetimeTests: XCTestCase {
     }
 
     @MainActor
-    func testLivenessBackendRetainsConnectionAndDisconnectedState() {
-        var connection: RemoteConnection? = RemoteConnection(
-            user: "fixture", host: "invalid", port: 22,
-            controlSocket: URL(fileURLWithPath: "/tmp/bailey-no-such-control-socket"), sshPID: 0
-        )
-        XCTAssertEqual(connection?.workspaceIdentity, "fixture@invalid")
-        let second = RemoteConnection(
-            user: "fixture", host: "invalid", port: 2222,
-            controlSocket: URL(fileURLWithPath: "/tmp/bailey-another-socket"), sshPID: 0
-        )
-        XCTAssertEqual(second.workspaceIdentity, "fixture@invalid:2222")
-        XCTAssertNotEqual(connection?.workspaceIdentity, second.workspaceIdentity)
+    func testInteractiveMonitorUsesOneChannelPerProbeAndKeepsEachTerminalState() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bailey-ssh-watch-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
 
-        connection!.markConnected()
-        XCTAssertEqual(connection?.state, .connected)
-        connection!.markDisconnected(reason: "controlled disconnection")
-        XCTAssertEqual(connection?.state, .disconnected)
-        connection!.markConnected()
-        XCTAssertEqual(connection?.state, .connected)
+        let client = root.appendingPathComponent("ssh")
+        try #"""
+        #!/bin/sh
+        set -eu
+        socket=
+        mode=
+        command=
+        config=
+        proxy=
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                -S) socket=$2; shift ;;
+                -O) mode=$2; shift ;;
+                -F) config=$2; shift ;;
+                ProxyCommand=*) proxy=$1 ;;
+                --) shift; command=$1; break ;;
+            esac
+            shift
+        done
+        [ -f "$socket" ] || exit 255
+        if [ "$mode" = check ]; then
+            printf 'check\n' >> "$socket.calls"
+            exit 0
+        fi
+        [ "$config" = /dev/null ] && [ "$proxy" = ProxyCommand=/usr/bin/false ] || exit 88
+        tag=$(cat "$socket.tag")
+        case "$command" in *"$tag"*) ;; *) exit 87 ;; esac
+        reply=$(cat "$socket.reply")
+        case "$reply" in
+            empty) printf 'empty\n' >> "$socket.calls" ;;
+            offline) printf 'offline\n' >> "$socket.calls"; exit 255 ;;
+            *) printf 'cwd\n' >> "$socket.calls"; printf '4321 %s\n' "$reply" ;;
+        esac
+        """#.write(to: client, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: client.path)
 
-        weak let releasedConnection = connection
-        var liveness: SSHWorkspaceBackend? = connection!.livenessBackend
-        connection = nil
-        XCTAssertNotNil(releasedConnection)
-        liveness = nil
-        XCTAssertNil(releasedConnection)
+        let first = TerminalSession()
+        let second = TerminalSession()
+        defer {
+            first.endRemoteConnection(reason: "monitor fixture ended")
+            second.endRemoteConnection(reason: "monitor fixture ended")
+            first.terminate()
+            second.terminate()
+        }
+
+        func reply(_ value: String, to socket: URL) throws {
+            try value.write(to: socket.appendingPathExtension("reply"), atomically: true, encoding: .utf8)
+        }
+
+        func connection(_ terminal: TerminalSession, name: String, directory: String) throws -> RemoteConnection {
+            let socket = root.appendingPathComponent(name)
+            try Data().write(to: socket)
+            try terminal.id.uuidString.write(to: socket.appendingPathExtension("tag"),
+                                             atomically: true, encoding: .utf8)
+            try reply(directory, to: socket)
+            return RemoteConnection(user: "fixture", host: "fixture.invalid", port: 22,
+                                    controlSocket: socket, sshPID: getpid(), sshPath: client.path)
+        }
+
+        func calls(_ connection: RemoteConnection) -> [String] {
+            let file = connection.controlSocket.appendingPathExtension("calls")
+            return (try? String(contentsOf: file, encoding: .utf8))?.split(separator: "\n")
+                .map(String.init) ?? []
+        }
+
+        func verify(_ message: String, _ condition: () -> Bool) async throws {
+            let clock = ContinuousClock()
+            let deadline = clock.now.advanced(by: .seconds(7))
+            while !condition(), clock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            _ = try XCTUnwrap(condition() ? true : nil, message)
+        }
+
+        let a = try connection(first, name: "one", directory: "/work/alpha")
+        let b = try connection(second, name: "two", directory: "/work/beta with spaces")
+        XCTAssertEqual(a.workspaceIdentity, "fixture@fixture.invalid")
+        XCTAssertNotEqual(a.controlSocket, b.controlSocket)
+        XCTAssertTrue(first.beginRemoteConnection(a))
+        XCTAssertTrue(second.beginRemoteConnection(b))
+        try await verify("Initial handshakes must discover each terminal's own cwd") {
+            a.workingDirectory == "/work/alpha" && b.workingDirectory == "/work/beta with spaces"
+        }
+        XCTAssertEqual(calls(a), ["check", "cwd"], "The established probe must not fork a second local check")
+        XCTAssertEqual(calls(b), ["check", "cwd"])
+
+        try reply("empty", to: a.controlSocket)
+        try reply("/work/beta after cd", to: b.controlSocket)
+        try await verify("An empty successful channel and the other terminal's cd are distinct outcomes") {
+            calls(a).contains("empty") && b.workingDirectory == "/work/beta after cd"
+        }
+        XCTAssertEqual(a.state, .connected)
+        XCTAssertEqual(a.workingDirectory, "/work/alpha")
+
+        try reply("offline", to: a.controlSocket)
+        try await verify("Observe the first missed remote reply") { calls(a).contains("offline") }
+        XCTAssertEqual(a.state, .connected, "One missed remote reply must not flicker offline")
+        try await verify("Two missed remote replies confirm a drop") { a.state == .disconnected }
+        XCTAssertEqual(calls(a).filter { $0 == "offline" }.count, 2)
+        XCTAssertEqual(b.state, .connected)
+        XCTAssertEqual(a.workingDirectory, "/work/alpha", "A failed remote probe must not publish a local cwd")
+
+        try reply("/work/alpha after reconnect", to: a.controlSocket)
+        try await verify("The same authenticated channel can recover") {
+            a.state == .connected && a.workingDirectory == "/work/alpha after reconnect"
+        }
+        try FileManager.default.removeItem(at: a.controlSocket)
+        try await verify("A missing control socket fails independently of SSH output") { a.state == .disconnected }
+        XCTAssertEqual(b.state, .connected)
+        XCTAssertEqual(b.workingDirectory, "/work/beta after cd")
+        XCTAssertEqual(calls(a).filter { $0 == "check" }.count, 1)
+        XCTAssertEqual(calls(b).filter { $0 == "check" }.count, 1)
     }
 
     @MainActor

@@ -293,7 +293,7 @@ final class FileTreeModel {
     @ObservationIgnored private var localWatcherGitDirectory: String?
     @ObservationIgnored private var localWatcherGitDirectories: [String] = []
     @ObservationIgnored private var localWatcherToken: UInt64 = 0
-    @ObservationIgnored private var pendingLocalEvents: [GitFileEventWatcher.Event] = []
+    @ObservationIgnored private var pendingLocalEvents: [String: FSEventStreamEventFlags] = [:]
     @ObservationIgnored private var localEventRefreshTask: Task<Void, Never>?
 
     /// The hosting window presents native operation errors even when Files is hidden.
@@ -598,11 +598,12 @@ final class FileTreeModel {
         )
         let token = localWatcherToken
         localFileWatcher = GitFileEventWatcher(paths: watchPaths, onEvents: { [weak self] events in
+            let batch = Self.coalesceLocalEvents(events)
             Task { @MainActor [weak self] in
                 guard let self, self.localWatcherToken == token,
                       self.localFileEventsEnabled, self.rootPath == root,
                       self.workspaceScope == "local" else { return }
-                self.queueLocalFileEvents(events)
+                self.queueLocalFileEvents(batch)
             }
         })
         if localFileWatcher != nil {
@@ -630,129 +631,186 @@ final class FileTreeModel {
         if treeEpoch == epoch, contentRevision == revision { contentRevision &+= 1 }
     }
 
-    private func queueLocalFileEvents(_ events: [GitFileEventWatcher.Event]) {
-        pendingLocalEvents.append(contentsOf: events)
-        guard localEventRefreshTask == nil else { return }
+    private nonisolated static func coalesceLocalEvents(
+        _ events: [GitFileEventWatcher.Event]
+    ) -> [String: FSEventStreamEventFlags] {
+        var paths: [String: FSEventStreamEventFlags] = [:]
+        for event in events {
+            paths[event.path, default: 0] |= event.flags
+        }
+        return paths
+    }
+
+    private func queueLocalFileEvents(_ batch: [String: FSEventStreamEventFlags]) {
+        pendingLocalEvents.merge(batch) { $0 | $1 }
+        if localEventRefreshTask == nil {
+            scheduleLocalEventRefresh(after: .milliseconds(100))
+        }
+    }
+
+    private func scheduleLocalEventRefresh(after delay: Duration) {
         let token = localWatcherToken
         localEventRefreshTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(100)) }
+            do { try await Task.sleep(for: delay) }
             catch { return }
             guard let self, self.localWatcherToken == token else { return }
             let events = self.pendingLocalEvents
             self.pendingLocalEvents.removeAll()
+            await self.applyLocalEvents(events)
+            guard self.localWatcherToken == token else { return }
             self.localEventRefreshTask = nil
-            await self.refreshForLocalEvents(events)
+            if !self.pendingLocalEvents.isEmpty {
+                self.scheduleLocalEventRefresh(after: .zero)
+            }
         }
     }
 
-    /// Recheck disk state, never apply event paths as file-tree entries.
+    // Inject the same raw event shape without requiring a live FSEvents stream.
     func refreshForLocalEvents(_ events: [GitFileEventWatcher.Event]) async {
+        let epoch = treeEpoch
+        let token = localWatcherToken
+        let batch = await Self.prepareLocalEvents(events)
+        guard epoch == treeEpoch, token == localWatcherToken else { return }
+        await applyLocalEvents(batch)
+    }
+
+    @concurrent private static func prepareLocalEvents(
+        _ events: [GitFileEventWatcher.Event]
+    ) async -> [String: FSEventStreamEventFlags] {
+        coalesceLocalEvents(events)
+    }
+
+    private nonisolated struct LocalEventSnapshot: Equatable, Sendable {
+        let root: String
+        let mappings: [String: String]
+        let rootLink: String?
+        let gitDirectories: [String]
+        let loaded: Set<String>
+        let exclude: [String]
+        let showExcluded: Bool
+    }
+
+    private nonisolated enum LocalEventPlan: Sendable {
+        case reconcile
+        case refresh(directories: Set<String>, indexInvalidated: Bool)
+    }
+
+    private var localEventSnapshot: LocalEventSnapshot {
+        LocalEventSnapshot(
+            root: rootPath, mappings: localWatchMappings, rootLink: localWatchedRootSymlinkPath,
+            gitDirectories: localWatcherGitDirectories, loaded: Set(cachedDirectories.keys),
+            exclude: settings.filesExclude, showExcluded: showExcluded
+        )
+    }
+
+    /// The batch decides what to re-read; it must never apply event paths as rows.
+    private func applyLocalEvents(_ events: [String: FSEventStreamEventFlags]) async {
         guard workspaceScope == "local", !rootPath.isEmpty, !events.isEmpty else { return }
-        let rescanAll = kFSEventStreamEventFlagKernelDropped |
-            kFSEventStreamEventFlagUserDropped |
-            kFSEventStreamEventFlagRootChanged |
-            kFSEventStreamEventFlagEventIdsWrapped |
-            kFSEventStreamEventFlagMount |
-            kFSEventStreamEventFlagUnmount
-        let rootLinkChanged = events.contains { event in
-            guard let link = localWatchedRootSymlinkPath else { return false }
-            if event.path == link { return true }
-            guard event.path == (link as NSString).deletingLastPathComponent,
-                  event.flags & FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs) != 0
-            else { return false }
-            return LocalPathScope.physicalPath(rootPath) != localWatchMappings[rootPath]
-        }
-        if rootLinkChanged || events.contains(where: { $0.flags & FSEventStreamEventFlags(rescanAll) != 0 }) {
-            await reconcileLocalFileEvents()
+        let epoch = treeEpoch
+        let token = localWatcherToken
+        var snapshot = localEventSnapshot
+        while !Task.isCancelled {
+            guard let plan = await Self.planLocalEvents(events, snapshot: snapshot),
+                  epoch == treeEpoch, token == localWatcherToken, !Task.isCancelled else { return }
+            let current = localEventSnapshot
+            // A directory expanded while planning can enter the cache before the batch applies.
+            if current != snapshot {
+                snapshot = current
+                continue
+            }
+            switch plan {
+            case .reconcile:
+                await reconcileLocalFileEvents()
+            case .refresh(let directories, let indexInvalidated):
+                let revision = contentRevision
+                if !directories.isEmpty { await rebuild(changed: directories) }
+                if indexInvalidated, epoch == treeEpoch, token == localWatcherToken,
+                   contentRevision == revision, !Task.isCancelled {
+                    contentRevision &+= 1
+                }
+            }
             return
         }
+    }
 
-        let epoch = treeEpoch
-        let revision = contentRevision
-        var directories: Set<String> = []
-        // MustScanSubDirs may stand for unseen descendants, even when all
-        // already-loaded directory listings are unchanged.
-        var unseenStructuralChange = events.contains {
-            $0.flags & FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs) != 0
-        } || events.contains { event in
-            localWatcherGitDirectories.contains { directory in
-                Self.affectsFileIndex(event.path, root: rootPath, gitDirectories: [directory])
+    @concurrent private static func planLocalEvents(
+        _ events: [String: FSEventStreamEventFlags], snapshot: LocalEventSnapshot
+    ) async -> LocalEventPlan? {
+        let root = snapshot.root
+        let rescanAll = FSEventStreamEventFlags(
+            kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagUserDropped
+                | kFSEventStreamEventFlagRootChanged | kFSEventStreamEventFlagEventIdsWrapped
+                | kFSEventStreamEventFlagMount | kFSEventStreamEventFlagUnmount
+        )
+        if events.values.contains(where: { $0 & rescanAll != 0 }) { return .reconcile }
+        let subtree = FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs)
+        if let link = snapshot.rootLink {
+            let parent = (link as NSString).deletingLastPathComponent
+            if events[link] != nil
+                || ((events[parent, default: 0] & subtree) != 0
+                    && LocalPathScope.physicalPath(root) != snapshot.mappings[root]) {
+                return .reconcile
             }
         }
-        let structuralFlags = FSEventStreamEventFlags(
-            kFSEventStreamEventFlagItemCreated |
-            kFSEventStreamEventFlagItemRemoved |
-            kFSEventStreamEventFlagItemRenamed |
-            kFSEventStreamEventFlagMustScanSubDirs
+        let structural = FSEventStreamEventFlags(
+            kFSEventStreamEventFlagItemCreated | kFSEventStreamEventFlagItemRemoved
+                | kFSEventStreamEventFlagItemRenamed
+        ) | subtree
+        let directoryEntry = structural | FSEventStreamEventFlags(
+            kFSEventStreamEventFlagItemIsDir | kFSEventStreamEventFlagItemIsSymlink
         )
-        let directoryEntryFlags = structuralFlags |
-            FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsDir) |
-            FSEventStreamEventFlags(kFSEventStreamEventFlagItemIsSymlink)
-        let loaded = Set(cachedDirectories.keys)
-        // FSEvents reports physical paths; expanded directory symlinks can
-        // expose the same directory under several visible tree paths.
-        let mappings = localWatchMappings.isEmpty
-            ? [rootPath: LocalPathScope.physicalPath(rootPath)] : localWatchMappings
-        for event in events {
-            // Never standardize a missing event path: NSString changes /private/var
-            // to /var for existing entries but not reliably for deleted ones.
-            let reported = event.path
+        let loaded = snapshot.loaded
+        let mappings = snapshot.mappings.isEmpty ? [root: LocalPathScope.physicalPath(root)] : snapshot.mappings
+        let metadataRoots = [root + "/.git"] + snapshot.gitDirectories
+        var directories: Set<String> = []
+        var unseenStructuralChange = false
+        for (reported, flags) in events {
+            guard !Task.isCancelled else { return nil }
+            // Preserve the raw event spelling for deleted paths and physical aliases.
+            if flags & subtree != 0 || (!snapshot.gitDirectories.isEmpty
+                && affectsFileIndex(reported, root: root, gitDirectories: snapshot.gitDirectories)) {
+                unseenStructuralChange = true
+            }
             var aliases = mappings.compactMap { logical, physical -> String? in
                 guard LocalPathScope.contains(reported, in: physical) else { return nil }
                 let relative = String(reported.dropFirst(physical.count))
                 return logical == "/" ? reported : logical + relative
             }
-            if aliases.isEmpty, LocalPathScope.contains(reported, in: rootPath) {
-                aliases = [reported]
-            }
+            if aliases.isEmpty, LocalPathScope.contains(reported, in: root) { aliases = [reported] }
             for path in aliases {
-                if Self.affectsFileIndex(path, root: rootPath, gitDirectories: localWatcherGitDirectories) {
+                if affectsFileIndex(path, root: root, gitDirectories: snapshot.gitDirectories) {
                     unseenStructuralChange = true
                 }
-                // Git internal lock/object churn is not a change to the
-                // visible or searchable file set when .git is excluded.
-                let metadataRoots = [rootPath + "/.git"] + localWatcherGitDirectories
-                if !showExcluded && !Self.isVisible(
-                    path, in: rootPath, excluding: settings.filesExclude
-                ) && metadataRoots.contains(where: { LocalPathScope.contains(path, in: $0) }) {
+                // Content-only edits do not invalidate directory entries.
+                guard flags & directoryEntry != 0 else { continue }
+                if !snapshot.showExcluded,
+                   metadataRoots.contains(where: { LocalPathScope.contains(path, in: $0) }),
+                   !isVisible(path, in: root, excluding: snapshot.exclude) {
                     continue
                 }
-                // Pure file-content updates cannot change directory entries.
-                // Git index/ignore changes already invalidate Cmd+P above.
-                guard event.flags & directoryEntryFlags != 0 else { continue }
-                if path == rootPath {
+                if path == root {
                     directories.formUnion(loaded)
-                    directories.insert(rootPath)
+                    directories.insert(root)
                     continue
                 }
                 let parent = (path as NSString).deletingLastPathComponent
-                // MustScanSubDirs does not promise per-item rename flags. The
-                // directory itself may have moved, so its parent must also be
-                // re-read even when only a subtree-rescan event was delivered.
                 if loaded.contains(parent) { directories.insert(parent) }
                 if loaded.contains(path) { directories.insert(path) }
-                if event.flags & FSEventStreamEventFlags(kFSEventStreamEventFlagMustScanSubDirs) != 0 {
+                if flags & subtree != 0 {
                     directories.formUnion(loaded.filter { LocalPathScope.contains($0, in: path) })
                 }
-                // The Files tree doesn't scan collapsed descendants. Cmd+P
-                // still indexes those filenames, so structural events beyond
-                // the loaded frontier must invalidate its on-demand index.
-                let unread = !loaded.contains(parent) && !loaded.contains(path)
-                let hidden = !showExcluded && !Self.isVisible(
-                    parent, in: rootPath, excluding: settings.filesExclude
-                )
-                if (unread || hidden), event.flags & structuralFlags != 0 {
-                    unseenStructuralChange = true
+                if !unseenStructuralChange, flags & structural != 0 {
+                    // Cmd+P indexes directories beyond the loaded/visible frontier.
+                    let unread = !loaded.contains(parent) && !loaded.contains(path)
+                    unseenStructuralChange = unread
+                        || (!snapshot.showExcluded && !isVisible(parent, in: root, excluding: snapshot.exclude))
                 }
             }
         }
-        if !directories.isEmpty { await rebuild(changed: directories) }
-        if unseenStructuralChange, treeEpoch == epoch, contentRevision == revision {
-            contentRevision &+= 1
-        }
+        return .refresh(directories: directories, indexInvalidated: unseenStructuralChange)
     }
 
-    private static func affectsFileIndex(
+    private nonisolated static func affectsFileIndex(
         _ path: String, root: String, gitDirectories: [String]
     ) -> Bool {
         if path == root + "/.git" || (path.hasSuffix("/.gitignore") && LocalPathScope.contains(path, in: root)) {

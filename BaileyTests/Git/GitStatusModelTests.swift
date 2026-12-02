@@ -1,5 +1,7 @@
+import Darwin
 import Foundation
 import Observation
+import Synchronization
 import XCTest
 @testable import Bailey
 
@@ -1942,6 +1944,354 @@ final class GitStatusModelTests: XCTestCase {
         try await wait { !model.isRefreshing }
         XCTAssertEqual(model.fileDecoration(for: directory.appendingPathComponent("nested").path,
                                             isDirectory: true), .modified)
+    }
+
+    func testReleaseStatusRefreshPhasesOnLargeWorktrees() async throws {
+        guard ProcessInfo.processInfo.environment["BAILEY_GIT_REFRESH_BENCHMARK"] == "1" else {
+            throw XCTSkip("Set BAILEY_GIT_REFRESH_BENCHMARK=1 to measure full status refresh")
+        }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bailey-status-benchmark-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        func runGit(_ args: [String], in repository: URL) throws {
+            let result = GitCommandExecution.run(args, in: repository.path, timeout: 90)
+            _ = try XCTUnwrap(result.status == 0 ? true : nil, "Could not build Git benchmark fixture: \(result.stderr)")
+        }
+        let body = Data("line\n".utf8)
+        for fileCount in [1_000, 10_000, 100_000] {
+            let repository = directory.appendingPathComponent(String(fileCount))
+            try FileManager.default.createDirectory(at: repository, withIntermediateDirectories: true)
+            for args in [["init", "-q", "-b", "main"], ["config", "user.name", "Status benchmark"],
+                         ["config", "user.email", "bench@invalid"], ["config", "commit.gpgsign", "false"]] {
+                try runGit(args, in: repository)
+            }
+            try Data("*.cache\n".utf8).write(to: repository.appendingPathComponent(".gitignore"))
+            for i in 0..<(fileCount / 2) {
+                try body.write(to: repository.appendingPathComponent("tracked-\(i).txt"))
+            }
+            try runGit(["add", "-A"], in: repository)
+            try runGit(["commit", "-qm", "baseline"], in: repository)
+            for i in 0..<(fileCount / 2) {
+                try body.write(to: repository.appendingPathComponent("new-\(i).txt"))
+            }
+            let ignoredCount = min(fileCount / 10, 1_000)
+            for i in 0..<ignoredCount {
+                try body.write(to: repository.appendingPathComponent("ignored-\(i).cache"))
+            }
+            var core: [Double] = []
+            var full: [Double] = []
+            for sample in 0..<32 {
+                let model = GitStatusModel()
+                defer { model.sync(root: "") }
+                let times = Mutex((core: 0.0, full: 0.0))
+                let done = expectation(description: "Complete status published")
+                let start = ProcessInfo.processInfo.systemUptime
+                model.sync(root: repository.path)
+                withObservationTracking({ _ = model.hasResolvedStatus }) {
+                    times.withLock { $0.core = ProcessInfo.processInfo.systemUptime - start }
+                }
+                withObservationTracking({ _ = model.isRefreshing }) {
+                    Task { @MainActor in
+                        times.withLock { $0.full = ProcessInfo.processInfo.systemUptime - start }
+                        done.fulfill()
+                    }
+                }
+                await fulfillment(of: [done], timeout: 12)
+                XCTAssertTrue(model.canUseCurrentStatus)
+                XCTAssertTrue(model.canUseCurrentHistory)
+                XCTAssertEqual(model.changedEntries.count, fileCount / 2)
+                XCTAssertEqual(model.ignoredPaths.count, ignoredCount)
+                XCTAssertNil(model.detailError)
+                let elapsed = times.withLock { $0 }
+                XCTAssertGreaterThan(elapsed.core, 0)
+                XCTAssertGreaterThanOrEqual(elapsed.full, elapsed.core)
+                if sample >= 2 {
+                    core.append(elapsed.core * 1_000)
+                    full.append(elapsed.full * 1_000)
+                }
+            }
+            func summary(_ values: [Double]) -> String {
+                let sorted = values.sorted()
+                let p50 = (sorted[14] + sorted[15]) / 2
+                return String(format: "%.3f/%.3f/%.3f", p50, sorted[28], sorted[29])
+            }
+            print("GIT_REFRESH_RELEASE files=\(fileCount) samples=\(core.count) core_ms_p50_p95_max=\(summary(core))"
+                  + " full_ms_p50_p95_max=\(summary(full))")
+        }
+    }
+
+    func testReleaseLocalRefreshWithManyActualWorktrees() async throws {
+        guard ProcessInfo.processInfo.environment["BAILEY_GIT_WORKTREES_BENCHMARK"] == "1" else {
+            throw XCTSkip("Set BAILEY_GIT_WORKTREES_BENCHMARK=1 to measure linked worktree refreshes")
+        }
+        let fixture = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bailey-git-multi-worktree-" + UUID().uuidString)
+        let body = Data("worktree content\n".utf8)
+        try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+
+        func runGit(_ arguments: [String], in directory: URL) throws {
+            let run = GitCommandExecution.run(arguments, in: directory.path, timeout: 20)
+            _ = try XCTUnwrap(run.status == 0 ? true : nil, run.stderr)
+        }
+        func childCPU() -> Double {
+            var usage = rusage()
+            getrusage(RUSAGE_CHILDREN, &usage)
+            return Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1_000
+                + Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1_000
+        }
+        func summary(_ values: [Double]) -> String {
+            let sorted = values.sorted()
+            let p50 = (sorted[14] + sorted[15]) / 2
+            return String(format: "%.3f/%.3f/%.3f", p50, sorted[28], sorted[29])
+        }
+        for (count, divergent) in [(1, false), (4, true), (20, false), (20, true)] {
+            let group = fixture.appendingPathComponent("\(count)-\(divergent)")
+            let root = group.appendingPathComponent("main")
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            for arguments in [["init", "-q", "-b", "main"], ["config", "user.name", "Benchmark"],
+                              ["config", "user.email", "benchmark@invalid"],
+                              ["config", "commit.gpgsign", "false"]] {
+                try runGit(arguments, in: root)
+            }
+            let tracked = root.appendingPathComponent("tracked")
+            try FileManager.default.createDirectory(at: tracked, withIntermediateDirectories: true)
+            for file in 0..<1024 {
+                try body.write(to: tracked.appendingPathComponent("file-\(file).txt"))
+            }
+            try runGit(["add", "-A"], in: root)
+            try runGit(["commit", "-qm", "baseline"], in: root)
+            if divergent {
+                let base = GitCommandExecution.run(["rev-parse", "HEAD"], in: root.path).stdout
+                    .trimmingCharacters(in: .newlines)
+                var input = ""
+                for reference in ["refs/heads/line", "refs/remotes/origin/main"] {
+                    for index in 0..<12_000 {
+                        input += "commit \(reference)\n"
+                            + "committer Benchmark <benchmark@invalid> \(1_600_000_000 + index) +0000\n"
+                            + "data \(reference.utf8.count)\n\(reference)\n"
+                        if index == 0 { input += "from \(base)\n" }
+                        input += "\n"
+                    }
+                }
+                let imported = GitCommandExecution.runData(
+                    ["fast-import", "--quiet"], in: root.path, timeout: 30,
+                    stdin: Data(input.utf8)
+                )
+                _ = try XCTUnwrap(imported.status == 0 ? true : nil, imported.stderr)
+                try runGit(["config", "remote.origin.url", "."], in: root)
+                try runGit(["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], in: root)
+            }
+            for other in 1..<count {
+                let path = group.appendingPathComponent("checkout \(other)\n测试")
+                try runGit(["worktree", "add", "-q", "-b", "branch-\(other)", path.path,
+                            divergent ? "line" : "HEAD"], in: root)
+                if divergent { try runGit(["branch", "--set-upstream-to=origin/main"], in: path) }
+                if other.isMultiple(of: 2) {
+                    try body.write(to: path.appendingPathComponent("修改\nnot tracked.txt"))
+                }
+            }
+            let model = GitStatusModel()
+            model.setLocalFileEventsForeground(false)
+            defer { model.sync(root: "") }
+            var elapsed: [Double] = []
+            var cpu: [Double] = []
+            for sample in 0..<32 {
+                if sample % 3 == 1 {
+                    try Data("user edit \(sample)\n".utf8)
+                        .write(to: tracked.appendingPathComponent("file-2.txt"))
+                }
+                let start = ProcessInfo.processInfo.systemUptime
+                let cpuStart = childCPU()
+                if sample == 0 { model.sync(root: root.path) } else { model.refresh() }
+                let done = expectation(description: "Git worktree details published")
+                withObservationTracking({ _ = model.isRefreshing }) {
+                    Task { @MainActor in done.fulfill() }
+                }
+                await fulfillment(of: [done], timeout: 12)
+                let end = ProcessInfo.processInfo.systemUptime
+                let cpuEnd = childCPU()
+                XCTAssertTrue(model.hasResolvedStatus)
+                XCTAssertTrue(model.canUseCurrentStatus)
+                XCTAssertTrue(model.canUseCurrentHistory)
+                XCTAssertTrue(model.hasCurrentWorktrees)
+                XCTAssertEqual(model.worktreeLocations.count, count)
+                XCTAssertEqual(model.otherWorktrees.count, (count - 1) / 2)
+                XCTAssertTrue(model.otherWorktrees.allSatisfy {
+                    $0.entries.count == 1 && $0.entries.first?.path == "修改\nnot tracked.txt"
+                })
+                XCTAssertEqual(model.changedEntries.map(\.path), sample == 0 ? [] : ["tracked/file-2.txt"])
+                XCTAssertNil(model.detailError)
+                if sample >= 2 {
+                    elapsed.append((end - start) * 1_000)
+                    cpu.append(cpuEnd - cpuStart)
+                }
+            }
+            print("GIT_WORKTREES_RELEASE worktrees=\(count) divergent=\(divergent) samples=\(elapsed.count)"
+                    + " full_ms_p50_p95_max=\(summary(elapsed)) child_cpu_ms=\(summary(cpu))")
+        }
+    }
+
+    func testLinkedWorktreeStatusOmitsUnusedReachabilityButKeepsCurrentCountsAndRows() async throws {
+        let fixture = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bailey-linked-tracking-\(UUID())")
+        let main = fixture.appendingPathComponent("main")
+        let other = fixture.appendingPathComponent("worktree 空格\n二")
+        try FileManager.default.createDirectory(at: main, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+
+        func git(_ args: [String], in root: URL) throws -> String {
+            let result = GitCommandExecution.run(args, in: root.path, timeout: 10)
+            return try XCTUnwrap(result.status == 0 ? result.stdout : nil, result.stderr)
+                .trimmingCharacters(in: .newlines)
+        }
+        for args in [["init", "-q", "-b", "main"], ["config", "user.name", "Fixture"],
+                     ["config", "user.email", "fixture@invalid"],
+                     ["config", "commit.gpgsign", "false"],
+                     ["commit", "--allow-empty", "-qm", "baseline"]] {
+            _ = try git(args, in: main)
+        }
+        _ = try git(["config", "status.aheadBehind", "true"], in: main)
+        let upstream = try git(["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "upstream"], in: main)
+        _ = try git(["config", "remote.origin.url", "."], in: main)
+        _ = try git(["config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], in: main)
+        _ = try git(["update-ref", "refs/remotes/origin/main", upstream], in: main)
+        _ = try git(["branch", "--set-upstream-to=origin/main"], in: main)
+        _ = try git(["commit", "--allow-empty", "-qm", "local"], in: main)
+        let head = try git(["rev-parse", "HEAD"], in: main)
+        _ = try git(["worktree", "add", "-q", "-b", "topic", other.path], in: main)
+        _ = try git(["branch", "--set-upstream-to=origin/main"], in: other)
+        let path = "中文\nrenamed.txt"
+        try Data("linked".utf8).write(to: other.appendingPathComponent(path))
+        _ = try git(["add", "--", path], in: other)
+        try Data("both changed".utf8).write(to: other.appendingPathComponent(path))
+        XCTAssertTrue(try git(["status", "--porcelain=v2", "--branch", "-z"], in: other)
+            .contains("# branch.ab +1 -1\0"))
+
+        let backend = DiscardRemoteWorkspaceFixture()
+        for remote in [false, true] {
+            let model = GitStatusModel()
+            let scope = remote ? "ssh:linked-status" : "local"
+            model.setLocalFileEventsForeground(false)
+            model.sync(root: main.path, backend: remote ? backend : nil, scope: scope)
+            defer { model.sync(root: "", backend: remote ? backend : nil, scope: scope) }
+            try await wait { model.hasResolvedStatus && !model.isRefreshing }
+            XCTAssertEqual(model.ahead, 1)
+            XCTAssertEqual(model.behind, 1)
+            XCTAssertTrue(model.canUseCurrentStatus)
+            XCTAssertTrue(model.canUseCurrentReferences)
+            XCTAssertTrue(model.hasCurrentWorktrees)
+            XCTAssertNil(model.detailError)
+            let linked = try XCTUnwrap(model.otherWorktrees.first)
+            XCTAssertEqual(linked.branch, "topic")
+            XCTAssertEqual(linked.headOID, head)
+            XCTAssertEqual(linked.entries.map(\.path), [path])
+            XCTAssertEqual(linked.entries.first?.staged, "A")
+            XCTAssertEqual(linked.entries.first?.unstaged, "M")
+            XCTAssertTrue(model.graphCommits.contains { $0.worktree == linked })
+            XCTAssertTrue(model.graphCommits.contains { $0.hash == head && $0.worktree == nil })
+        }
+        let scripts = (await backend.commands).filter { $0.hasPrefix("sh -s ") }
+        XCTAssertEqual(scripts.filter { $0.contains("'--no-ahead-behind'") }.count, 1,
+                       "Only the batched linked-worktree read omits the unused traversal")
+        XCTAssertFalse(try XCTUnwrap(scripts.first).contains("'--no-ahead-behind'"),
+                       "The current worktree must not lose its upstream counts")
+    }
+
+    func testFullRefreshReadsChangesAndIgnoreDecorationsWithOneStatusScan() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bailey-shared-status-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func git(_ args: [String]) -> String {
+            let result = GitCommandExecution.run(args, in: directory.path, timeout: 10)
+            XCTAssertEqual(result.status, 0, result.stderr)
+            return result.stdout
+        }
+        for args in [["init", "-q", "-b", "main"], ["config", "user.name", "Shared Status"],
+                     ["config", "user.email", "fixture@invalid"], ["config", "commit.gpgsign", "false"]] {
+            _ = git(args)
+        }
+        let tracked = directory.appendingPathComponent("tracked.txt")
+        try Data("baseline\n".utf8).write(to: tracked)
+        try Data("ignored/\n*.tmp\n".utf8).write(to: directory.appendingPathComponent(".gitignore"))
+        _ = git(["add", "-A"])
+        _ = git(["commit", "-qm", "baseline"])
+        try Data("modified\n".utf8).write(to: tracked)
+        let untracked = "new\n中文.txt"
+        try Data("new\n".utf8).write(to: directory.appendingPathComponent(untracked))
+        let ignored = directory.appendingPathComponent("ignored")
+        try FileManager.default.createDirectory(at: ignored, withIntermediateDirectories: true)
+        try Data("not a change\n".utf8).write(to: ignored.appendingPathComponent("cache.txt"))
+
+        func statusScans(_ commands: [String]) -> Int {
+            commands.reduce(0) { count, command in
+                count + command.components(separatedBy: " LC_ALL=C git 'status' ").count - 1
+                    + (command.hasPrefix("git status ") ? 1 : 0)
+            }
+        }
+        let backend = DiscardRemoteWorkspaceFixture()
+        let model = GitStatusModel()
+        model.sync(root: directory.path, backend: backend, scope: "ssh:shared-status")
+        defer { model.sync(root: "", backend: backend, scope: "ssh:shared-status") }
+        try await wait { model.hasResolvedStatus && !model.isRefreshing }
+        let firstCommands = await backend.commands
+        XCTAssertEqual(statusScans(firstCommands), 1, "Full refresh must not scan the same worktree twice")
+        XCTAssertEqual(firstCommands.filter { $0.hasPrefix("sh -s ") }.count, 2,
+                       "Combined status must use the existing core and detail batches")
+        XCTAssertEqual(Set(model.changedEntries.map(\.path)), ["tracked.txt", untracked])
+        XCTAssertEqual(model.branch, "main")
+        XCTAssertTrue(model.canUseCurrentStatus)
+        XCTAssertTrue(model.canUseCurrentHistory)
+        XCTAssertTrue(model.ignoredPaths.contains("ignored/"))
+        XCTAssertEqual(model.fileDecoration(for: ignored.appendingPathComponent("cache.txt").path,
+                                            isDirectory: false), .ignored)
+
+        for kind: GitStatusModel.RefreshKind in [.indexOnly, .historyOnly] {
+            let start = await backend.commands.count
+            model.refresh(kind: kind)
+            try await wait { !model.isRefreshing }
+            let commands = Array((await backend.commands).dropFirst(start))
+            XCTAssertEqual(statusScans(commands), 1)
+            XCTAssertFalse(commands.joined(separator: "\n").contains("'--ignored=matching'"),
+                           "Partial refresh must keep its existing query range")
+            XCTAssertEqual(Set(model.changedEntries.map(\.path)), ["tracked.txt", untracked])
+            XCTAssertTrue(model.ignoredPaths.contains("ignored/"))
+        }
+
+        // Ignore failure must preserve current core actions, not repeat a failed decoration scan.
+        await backend.setIgnoredStatusUnavailable(true)
+        let start = await backend.commands.count
+        model.refresh()
+        try await wait { !model.isRefreshing }
+        let recoveryCommands = Array((await backend.commands).dropFirst(start))
+        XCTAssertEqual(statusScans(recoveryCommands), 2, "Only a failed combined read may retry the original core")
+        let fallback = try XCTUnwrap(recoveryCommands.firstIndex { $0.hasPrefix("git status ") })
+        let recoveryTimeouts = Array((await backend.requestTimeouts).dropFirst(start))
+        XCTAssertLessThan(try XCTUnwrap(recoveryTimeouts[fallback]), try XCTUnwrap(recoveryTimeouts[0]),
+                          "The fallback must consume only the remaining request budget")
+        XCTAssertNil(model.statusError)
+        XCTAssertNotNil(model.detailError)
+        XCTAssertTrue(model.canUseCurrentStatus)
+        XCTAssertTrue(model.canUseCurrentHistory)
+        XCTAssertTrue(model.canUseCurrentReferences)
+        XCTAssertTrue(model.ignoredPaths.contains("ignored/"))
+        model.stageAll()
+        try await wait { !model.isBusy && !model.isRefreshing }
+        XCTAssertNil(model.lastError)
+        XCTAssertEqual(Set(git(["diff", "--cached", "--name-only", "-z"]).split(separator: "\0").map(String.init)),
+                       ["tracked.txt", untracked])
+        XCTAssertEqual(Set(model.stagedEntries.map(\.path)), ["tracked.txt", untracked])
+
+        await backend.setIgnoredStatusUnavailable(false)
+        // An explicitly ignored directory still appears in Git status when empty.
+        try FileManager.default.removeItem(at: ignored)
+        model.refresh()
+        try await wait { !model.isRefreshing }
+        XCTAssertNil(model.detailError)
+        XCTAssertTrue(model.ignoredPaths.isEmpty, "A fresh empty ignore set must replace the previous snapshot")
     }
 
     func testCoreStatusIsUsableWhileHistoryIsSuspended() async throws {

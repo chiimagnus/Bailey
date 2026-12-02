@@ -99,7 +99,8 @@ final class AppIdentityTests: XCTestCase {
         )
         window.isMovable = true
         let chrome = WindowChromeAccessor.Coordinator(
-            onAttach: { _ in }, hasUnsavedEdits: { false }, saveBeforeClose: { true }
+            onAttach: { _ in }, needsPreparation: { false },
+            hasUnsavedEdits: { false }, saveBeforeClose: { true }
         )
         chrome.attach(window)
         XCTAssertTrue(window.isMovable,

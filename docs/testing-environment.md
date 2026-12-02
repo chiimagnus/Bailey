@@ -15,7 +15,8 @@
 
 宿主 `Bailey` Scheme 的 TestAction 向测试宿主传入 `--isolated-ui-test`。
 `BaileyInstanceMode` 识别该参数或合法 UUID 的 `BAILEY_UI_TEST_RUN_ID`；
-隔离快照使用专用 UserDefaults suite，终端历史使用临时路径。
+隔离快照使用专用 UserDefaults suite，终端历史使用测试临时目录；指定了专用 HOME 的用例从该 HOME 检查同一份历史文件，避免不同沙盒的临时目录不一致。
+宿主中临时创建的工作区默认只在内存运行，只有验证持久化的用例显式接入存储并等待最后的写入。
 Makefile 的测试构建使用独立 Bundle ID `chiimagnus.bailey.dev`；
 独立 UI Test 显式通过 `XCUIApplication(bundleIdentifier:)` 启动 Bailey Dev，
 并传入 `--isolated-ui-test` 与一次性 `BAILEY_UI_TEST_RUN_ID`。

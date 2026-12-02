@@ -660,6 +660,93 @@ final class FileTreeTests: XCTestCase {
         tree.setLocalFileEventsEnabled(false)
     }
 
+    func testReleaseLocalFileEventBurstsAtScale() async throws {
+        guard ProcessInfo.processInfo.environment["BAILEY_FILES_EVENT_BENCHMARK"] == "1" else {
+            throw XCTSkip("Set BAILEY_FILES_EVENT_BENCHMARK=1 to measure event bursts")
+        }
+        let manager = FileManager.default
+        let empty = Data()
+        func summary(_ measurements: [Double]) -> String {
+            let sorted = measurements.sorted()
+            return String(format: "%.3f/%.3f/%.3f", (sorted[14] + sorted[15]) / 2, sorted[28], sorted[29])
+        }
+        for capacity in [1_000, 10_000, 100_000] {
+            let root = fixture.appendingPathComponent("event-content-\(capacity)")
+            try manager.createDirectory(at: root, withIntermediateDirectories: true)
+            for index in 0..<capacity {
+                try empty.write(to: root.appendingPathComponent("entry-\(index).swift"))
+            }
+            let backend = CountingFileBackend()
+            let tree = FileTreeModel()
+            let loaded = await tree.sync(root: root.path, backend: backend)
+            XCTAssertTrue(loaded)
+            XCTAssertEqual(tree.items.count, capacity)
+            let edited = root.appendingPathComponent("entry-0.swift")
+            let flags = UInt32(kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsFile)
+            let events = Array(repeating: GitFileEventWatcher.Event(path: edited.path, flags: flags),
+                               count: capacity)
+            let requests = await backend.requests
+            let revision = tree.contentRevision
+            var elapsed: [Double] = []
+            for index in 0..<32 {
+                try Data("\(index)".utf8).write(to: edited)
+                let started = ProcessInfo.processInfo.systemUptime
+                await tree.refreshForLocalEvents(events)
+                if index >= 2 { elapsed.append((ProcessInfo.processInfo.systemUptime - started) * 1_000) }
+            }
+            let after = await backend.requests
+            XCTAssertEqual(after, requests, "Pure file edits must not list directories")
+            XCTAssertEqual(tree.contentRevision, revision, "Pure file edits must not publish a new file index")
+            XCTAssertEqual(try Data(contentsOf: edited), Data("31".utf8))
+            print("FILES_EVENTS content files=\(capacity) raw_events=\(events.count) read_delta=0 revision_delta=0"
+                  + " wall_p50_p95_max_ms=\(summary(elapsed))")
+        }
+
+        let root = fixture.appendingPathComponent("event-rename")
+        let folders = ["left", "right"].map { root.appendingPathComponent($0) }
+        for folder in folders {
+            try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+            for index in 0..<3_000 {
+                try empty.write(to: folder.appendingPathComponent("entry-\(index).swift"))
+            }
+        }
+        let backend = CountingFileBackend()
+        let tree = FileTreeModel()
+        let loaded = await tree.sync(root: root.path, backend: backend)
+        XCTAssertTrue(loaded)
+        for folder in folders {
+            await tree.toggle(try XCTUnwrap(tree.visibleItem(at: folder.path)))
+        }
+        XCTAssertEqual(tree.items.count, 6_002)
+        let a = folders[0].appendingPathComponent("entry-0.swift")
+        let b = folders[0].appendingPathComponent("实验\n改名.swift")
+        let rename = UInt32(kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemIsFile)
+        let modify = UInt32(kFSEventStreamEventFlagItemModified)
+        let events = (0..<6_000).flatMap { index in
+            [GitFileEventWatcher.Event(path: a.path, flags: index.isMultiple(of: 2) ? modify : rename),
+             GitFileEventWatcher.Event(path: b.path, flags: rename)]
+        }
+        let requests = await backend.requests
+        let revision = tree.contentRevision
+        var elapsed: [Double] = []
+        for index in 0..<32 {
+            let (old, new) = index.isMultiple(of: 2) ? (a, b) : (b, a)
+            try manager.moveItem(at: old, to: new)
+            let started = ProcessInfo.processInfo.systemUptime
+            await tree.refreshForLocalEvents(events)
+            if index >= 2 { elapsed.append((ProcessInfo.processInfo.systemUptime - started) * 1_000) }
+            XCTAssertNil(tree.visibleItem(at: old.path))
+            XCTAssertNotNil(tree.visibleItem(at: new.path))
+        }
+        let after = await backend.requests
+        XCTAssertEqual(after[folders[0].path, default: 0] - requests[folders[0].path, default: 0], 32)
+        XCTAssertEqual(after[folders[1].path], requests[folders[1].path])
+        XCTAssertEqual(after[root.path], requests[root.path])
+        XCTAssertEqual(tree.contentRevision - revision, 32)
+        print("FILES_EVENTS rename visible=\(tree.items.count) raw_events=\(events.count)"
+              + " read_delta=32 revision_delta=32 wall_p50_p95_max_ms=\(summary(elapsed))")
+    }
+
     func testNativeLocalEventsCoalesceBurstAndConvergeToDisk() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -778,7 +865,8 @@ final class FileTreeTests: XCTestCase {
         let missedFile = second.appendingPathComponent("missed.swift")
         try Data().write(to: missedFile)
         await tree.refreshForLocalEvents([
-            .init(path: first.path, flags: UInt32(kFSEventStreamEventFlagKernelDropped))
+            .init(path: first.path, flags: UInt32(kFSEventStreamEventFlagKernelDropped)),
+            .init(path: first.path, flags: UInt32(kFSEventStreamEventFlagItemModified))
         ])
         XCTAssertTrue(tree.items.contains { $0.path == missedFile.path },
                       "A dropped event must recheck every loaded directory")
