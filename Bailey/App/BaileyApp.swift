@@ -252,12 +252,18 @@ private struct BaileyCommands: Commands {
         CommandGroup(replacing: .saveItem) {}
 
         CommandGroup(after: .pasteboard) {
+            let tree = manager?.attachedWindow?.firstResponder as? TreeKeyboardView
             Button(String(localized: "Move Here", table: "Sidebar")) {
                 NSApp.sendAction(#selector(TreeKeyboardView.moveTo(_:)), to: nil, from: nil)
             }
             .keyboardShortcut("v", modifiers: [.command, .option])
-            .disabled(manager?.attachedWindow?.firstResponder
-                .flatMap { $0 as? TreeKeyboardView }?.canEditCommand?(.moveTo) != true)
+            .disabled(tree?.canEditCommand?(.moveTo) != true)
+
+            Button(String(localized: "Deselect", table: "Sidebar")) {
+                NSApp.sendAction(#selector(TreeKeyboardView.deselectAll(_:)), to: nil, from: nil)
+            }
+            .keyboardShortcut("a", modifiers: [.command, .option])
+            .disabled(tree?.canEditCommand?(.deselectAll) != true)
 
             Divider()
 

@@ -3,7 +3,7 @@ import GhosttyTheme
 import SwiftUI
 
 enum TreeEditAction {
-    case cut, copy, paste, moveTo, delete, selectAll
+    case cut, copy, paste, moveTo, delete, selectAll, deselectAll
 }
 
 enum PathMenuShortcut {
@@ -77,6 +77,7 @@ final class TreeKeyboardView: NSView, NSMenuItemValidation {
     @IBAction func moveTo(_ sender: Any?) { performEdit(.moveTo) }
     @IBAction func delete(_ sender: Any?) { performEdit(.delete) }
     @IBAction override func selectAll(_ sender: Any?) { performEdit(.selectAll) }
+    @IBAction func deselectAll(_ sender: Any?) { performEdit(.deselectAll) }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         let action: TreeEditAction?
@@ -87,6 +88,7 @@ final class TreeKeyboardView: NSView, NSMenuItemValidation {
         case #selector(moveTo(_:)): action = .moveTo
         case #selector(delete(_:)): action = .delete
         case #selector(selectAll(_:)): action = .selectAll
+        case #selector(deselectAll(_:)): action = .deselectAll
         default: return true
         }
         guard let action else { return false }

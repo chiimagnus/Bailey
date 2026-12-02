@@ -3259,6 +3259,7 @@ final class FileTreeTests: XCTestCase {
             (#selector(TreeKeyboardView.cut(_:)), .cut),
             (#selector(TreeKeyboardView.delete(_:)), .delete),
             (#selector(TreeKeyboardView.selectAll(_:)), .selectAll),
+            (#selector(TreeKeyboardView.deselectAll(_:)), .deselectAll),
         ] {
             let item = NSMenuItem(title: "Edit", action: selector, keyEquivalent: "")
             XCTAssertTrue(tree.validateMenuItem(item))
@@ -3272,7 +3273,7 @@ final class FileTreeTests: XCTestCase {
         )
         XCTAssertFalse(tree.validateMenuItem(paste))
         tree.paste(nil)
-        XCTAssertEqual(received.count, 4, "Unavailable commands must not run")
+        XCTAssertEqual(received.count, 5, "Unavailable commands must not run")
         tree.canEditCommand = { _ in true }
         XCTAssertTrue(tree.validateMenuItem(paste))
         tree.paste(nil)
@@ -3281,7 +3282,8 @@ final class FileTreeTests: XCTestCase {
         XCTAssertTrue(window.makeFirstResponder(field))
         XCTAssertFalse(tree.validateMenuItem(paste))
         tree.copy(nil)
-        XCTAssertEqual(received.count, 5, "A text field must not copy Files")
+        tree.deselectAll(nil)
+        XCTAssertEqual(received.count, 6, "A text field must not copy or deselect Files")
     }
 
     func testMoveHereNativeMenuActionNeedsFocusedFilesResponder() {
