@@ -5,6 +5,7 @@ import Darwin
 import Foundation
 import Observation
 import SwiftUI
+import Synchronization
 import XCTest
 @testable import Bailey
 
@@ -286,7 +287,6 @@ final class FileTreeTests: XCTestCase {
         defer { tree.setLocalFileEventsEnabled(false) }
         await tree.sync(root: alias.path, backend: backend)
         XCTAssertTrue(tree.items.contains { $0.path == alias.appendingPathComponent("old.swift").path })
-        try await Task.sleep(for: .seconds(1.2)) // Quiesce initial registration/scan events.
         XCTAssertFalse(tree.items.contains { $0.path == alias.appendingPathComponent("new.swift").path })
 
         // Changing only the link's inode cannot generate an event inside its
@@ -302,22 +302,78 @@ final class FileTreeTests: XCTestCase {
         }
         XCTAssertEqual(try String(contentsOf: alias.appendingPathComponent("new.swift"), encoding: .utf8),
                        "new")
-        try Data().write(to: second.appendingPathComponent("after-rebinding.swift"))
+        let oldOnly = first.appendingPathComponent("old-target.swift")
+        _ = try await nativeCreation(of: oldOnly, in: first)
+        XCTAssertFalse(tree.items.contains { $0.path == alias.appendingPathComponent(oldOnly.lastPathComponent).path })
+
+        let rebound = second.appendingPathComponent("after-rebinding.swift")
+        _ = try await nativeCreation(of: rebound, in: second)
         try await waitForCondition("After retargeting, the watcher must follow the new physical root") {
-            tree.items.contains { $0.path == alias.appendingPathComponent("after-rebinding.swift").path }
+            tree.items.contains { $0.path == alias.appendingPathComponent(rebound.lastPathComponent).path }
         }
-        try await Task.sleep(for: .milliseconds(700))
-        let beforeUnrelatedEvent = await backend.requests[alias.path, default: 0]
-        try Data().write(to: base.appendingPathComponent("unrelated-sibling.txt"))
-        try await Task.sleep(for: .milliseconds(900))
-        let afterUnrelatedEvent = await backend.requests[alias.path, default: 0]
-        XCTAssertEqual(afterUnrelatedEvent, beforeUnrelatedEvent,
-                       "Watching the link parent must not rescan Files for unrelated siblings")
+
         tree.setLocalFileEventsEnabled(false)
-        try Data().write(to: second.appendingPathComponent("while-hidden.swift"))
-        try await Task.sleep(for: .milliseconds(850))
-        XCTAssertFalse(tree.items.contains { $0.path == alias.appendingPathComponent("while-hidden.swift").path },
+        let hidden = second.appendingPathComponent("while-hidden.swift")
+        _ = try await nativeCreation(of: hidden, in: second)
+        XCTAssertFalse(tree.items.contains { $0.path == alias.appendingPathComponent(hidden.lastPathComponent).path },
                        "A hidden symlinked root must release its parent watcher")
+    }
+
+    func testNativeUnrelatedSiblingAndOldTargetEventsDoNotRescanSymlinkedFiles() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let parent = base.appendingPathComponent("links")
+        let old = base.appendingPathComponent("old")
+        let current = base.appendingPathComponent("current")
+        defer { try? FileManager.default.removeItem(at: base) }
+        for directory in [parent, old, current] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let alias = parent.appendingPathComponent("project-link")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: current)
+        try Data().write(to: current.appendingPathComponent("retained.swift"))
+        let roots = GitFileEventWatcher.paths(root: alias.path, gitDirectory: nil, worktrees: [parent.path])
+        XCTAssertEqual(Set(roots), Set([parent, current].map { LocalPathScope.physicalPath($0.path) }))
+
+        let backend = CountingFileBackend()
+        let tree = FileTreeModel()
+        await tree.sync(root: alias.path, backend: backend)
+        let rows = tree.items
+        XCTAssertEqual(rows.map(\.path), [alias.appendingPathComponent("retained.swift").path])
+        let revision = tree.contentRevision
+        let before = await backend.requests
+
+        // The real events belong to other scopes. Evaluate only their batch,
+        // without asynchronous prior retarget or catch-up work in this model.
+        for directory in [parent, old] {
+            let sibling = directory.appendingPathComponent("unrelated.swift")
+            let event = try await nativeCreation(of: sibling, in: directory)
+            await tree.refreshForLocalEvents([event])
+            let after = await backend.requests
+            XCTAssertEqual(after, before, event.path)
+            XCTAssertEqual(tree.items, rows)
+            XCTAssertEqual(tree.contentRevision, revision)
+        }
+    }
+
+    private func nativeCreation(of file: URL, in directory: URL) async throws -> GitFileEventWatcher.Event {
+        let root = LocalPathScope.physicalPath(directory.path)
+        let path = (root as NSString).appendingPathComponent(file.lastPathComponent)
+        let event = expectation(description: "Actual FSEvent for \(file.lastPathComponent)")
+        let captured = Mutex<GitFileEventWatcher.Event?>(nil)
+        let watcher = try XCTUnwrap(GitFileEventWatcher(paths: [root]) { events in
+            let created = FSEventStreamEventFlags(kFSEventStreamEventFlagItemCreated)
+            guard let candidate = events.first(where: { $0.path == path && $0.flags & created != 0 }) else { return }
+            let first = captured.withLock {
+                guard $0 == nil else { return false }
+                $0 = candidate
+                return true
+            }
+            if first { event.fulfill() }
+        })
+        defer { withExtendedLifetime(watcher) {} }
+        try Data().write(to: file)
+        await fulfillment(of: [event], timeout: 3)
+        return try XCTUnwrap(captured.withLock { $0 })
     }
 
     func testTopLevelRootSymlinksNeverWatchFilesystemRootRecursively() throws {
