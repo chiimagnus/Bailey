@@ -357,6 +357,131 @@ final class CommitGraphLayoutTests: XCTestCase {
         }
     }
 
+    func testDirtyCheckoutAtSharedParentCannotBendRealFirstParentRail() throws {
+        let commits = [
+            commit("detached", parents: ["main"]),
+            commit("topic", parents: ["main"]),
+            commit("main", parents: ["older"], current: true),
+            commit("older"),
+        ]
+        let worktrees = ["dirty-a", "dirty-b"].map { name in
+            GitStatusModel.WorktreeChanges(
+                path: "/tmp/" + name, branch: nil, headOID: "main",
+                entries: [.init(path: "README", staged: ".", unstaged: "M")],
+                isCurrent: false
+            )
+        }
+        let clean = CommitGraphLayout(commits: commits)
+        let rows = GitStatusModel.graphCommits(commits, stashes: [], worktrees: worktrees)
+        let graph = CommitGraphLayout(commits: rows)
+        let parent = try XCTUnwrap(rows.firstIndex { $0.hash == "main" })
+        let dirty = rows.indices.filter { rows[$0].worktree != nil }
+        XCTAssertEqual(dirty, [2, 3])
+        XCTAssertEqual(zip(rows, graph.rows).filter { $0.0.worktree == nil }.map { $0.1.node },
+                       clean.rows.map(\.node))
+        XCTAssertEqual(graph.laneCount, 3, "The sibling branches and grouped checkout state need only three rails")
+
+        let main = graph.rows[parent].node
+        let realRail = CommitGraphLayout.Rail(lane: main.lane, color: main.color)
+        XCTAssertTrue(graph.rows[0].links.contains(.outgoing(realRail)))
+        XCTAssertTrue(graph.rows[parent].links.contains(.incoming(realRail)))
+        for index in dirty {
+            XCTAssertTrue(graph.rows[index].links.contains(.through(realRail)))
+            XCTAssertNotEqual(graph.rows[index].node.lane, main.lane,
+                              "The state diamond cannot interrupt the ordinary first-parent line")
+            XCTAssertEqual(graph.rows[index].node.color, main.color)
+            assertConnected(graph, from: index, to: parent, color: main.color)
+        }
+        XCTAssertEqual(Set(dirty.map { graph.rows[$0].node.lane }).count, 1,
+                       "Multiple dirty checkouts of the same HEAD share a single accessory rail")
+        let side = graph.rows[1].node
+        XCTAssertTrue(graph.rows[parent].links.contains(.arrive(from: side.lane, to: main.lane, color: side.color)),
+                      "The legitimate second branch must still join its real parent")
+        assertConnected(graph, from: 0, to: parent, color: main.color)
+        assertConnected(graph, from: 1, to: parent, color: side.color)
+    }
+
+    func testDirtyCheckoutsCannotBendSecondAndThirdRailsBeforeTheirRealJoins() throws {
+        let commits = [
+            commit("a", parents: ["main"]),
+            commit("b", parents: ["b-parent"]),
+            commit("c", parents: ["c-parent"]),
+            commit("b-parent", parents: ["main"]),
+            commit("c-parent", parents: ["main"]),
+            commit("main", current: true),
+        ]
+        let worktrees = ["b-parent", "c-parent"].map { head in
+            GitStatusModel.WorktreeChanges(
+                path: "/tmp/" + head, branch: nil, headOID: head,
+                entries: [.init(path: "file", staged: ".", unstaged: "M")],
+                isCurrent: false
+            )
+        }
+        let rows = GitStatusModel.graphCommits(commits, stashes: [], worktrees: worktrees)
+        let graph = CommitGraphLayout(commits: rows)
+        let main = try XCTUnwrap(rows.firstIndex { $0.hash == "main" })
+        let clean = CommitGraphLayout(commits: commits)
+        XCTAssertEqual(zip(rows, graph.rows).filter { $0.0.worktree == nil }.map { $0.1.node },
+                       clean.rows.map(\.node))
+        XCTAssertEqual(graph.laneCount, 4, "Disjoint dirty groups can reuse the fourth rail")
+        assertConnected(graph, from: 0, to: main, color: graph.rows[0].node.color)
+        for (index, head) in [(1, "b-parent"), (2, "c-parent")] {
+            let target = try XCTUnwrap(rows.firstIndex { $0.hash == head })
+            XCTAssertEqual(graph.rows[index].node.lane, index)
+            let rail = CommitGraphLayout.Rail(lane: index, color: graph.rows[index].node.color)
+            XCTAssertTrue(graph.rows[index].links.contains(.outgoing(rail)))
+            XCTAssertTrue(graph.rows[target - 1].links.contains(.through(rail)))
+            XCTAssertTrue(graph.rows[target].links.contains(.incoming(rail)))
+            XCTAssertEqual(graph.rows[target - 1].node.lane, 3)
+            XCTAssertTrue(graph.rows[main].links.contains(.arrive(from: index, to: 0, color: rail.color)))
+            assertConnected(graph, from: index, to: target, color: rail.color)
+            assertConnected(graph, from: target, to: main, color: rail.color)
+        }
+
+        let sameCheckout = worktrees[0]
+        func relocate(to head: String) -> GitStatusModel.WorktreeChanges {
+            .init(path: sameCheckout.path, branch: nil, headOID: head,
+                  entries: sameCheckout.entries, isCurrent: false)
+        }
+        // Adding, removing, switching the same checkout's HEAD and displaying
+        // an unloaded HEAD are state changes, not changes to the real DAG.
+        for decoration in [[], [sameCheckout], [relocate(to: "c-parent")],
+                           [relocate(to: "not-loaded"), worktrees[1]], worktrees] {
+            let decorated = GitStatusModel.graphCommits(commits, stashes: [], worktrees: decoration)
+            let layout = CommitGraphLayout(commits: decorated)
+            let realRows = zip(decorated, layout.rows).filter { $0.0.worktree == nil }.map { $0.1 }
+            XCTAssertEqual(realRows.map(\.node), clean.rows.map(\.node))
+            XCTAssertEqual(realRows.map(\.bottomRails), clean.rows.map(\.bottomRails))
+            XCTAssertEqual(realRows.map(outgoingRails), clean.rows.map(outgoingRails))
+        }
+    }
+
+    func testDirtyRowCannotIntroduceADetourBetweenAdjacentRealMergeRows() throws {
+        let commits = [
+            commit("main-tip", parents: ["common"]),
+            commit("merge", parents: ["side", "common"]),
+            commit("common", parents: ["root"], current: true),
+            commit("side", parents: ["root"]),
+            commit("root"),
+        ]
+        let dirty = GitStatusModel.WorktreeChanges(
+            path: "/tmp/state", branch: nil, headOID: "common",
+            entries: [.init(path: "README", staged: ".", unstaged: "M")], isCurrent: false
+        )
+        let clean = CommitGraphLayout(commits: commits)
+        let rows = GitStatusModel.graphCommits(commits, stashes: [], worktrees: [dirty])
+        let graph = CommitGraphLayout(commits: rows)
+        let parent = try XCTUnwrap(rows.firstIndex { $0.hash == "common" })
+        XCTAssertEqual(parent, 3)
+        XCTAssertEqual(graph.rows[1].links, clean.rows[1].links,
+                       "Inserting state in an empty gap cannot re-route a real merge edge")
+        XCTAssertEqual(graph.rows[parent].node, clean.rows[2].node)
+        XCTAssertTrue(graph.rows[parent].links.contains(.incoming(.init(lane: 0, color: 0))))
+        XCTAssertEqual(graph.rows[parent - 1].node.lane, 2)
+        assertConnected(graph, from: 1, to: parent, color: graph.rows[parent].node.color)
+        assertConnected(graph, from: 1, to: parent + 1, color: graph.rows[1].node.color)
+    }
+
     func testLinearHistoryUsesOneLaneAndEndsAtRoot() {
         let graph = CommitGraphLayout(commits: [
             commit("C", parents: ["B"], current: true),

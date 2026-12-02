@@ -300,6 +300,192 @@ final class GitGraphGeometryUITests: XCTestCase {
         return colors
     }
 
+    func testDirtyLinkedCheckoutDoesNotBendTheRealParentRail() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        _ = try fixture.file("story.txt", text: "root\n")
+        try fixture.initializeGit()
+        _ = try fixture.file("story.txt", text: "common\n")
+        try fixture.git(["add", "--", "story.txt"])
+        try fixture.git(["commit", "-qm", "Common parent"])
+        func oid(_ args: [String]) throws -> String {
+            String(decoding: try fixture.git(args), as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let main = try oid(["rev-parse", "HEAD"])
+        let tree = try oid(["rev-parse", "HEAD^{tree}"])
+        let detached = try oid(["commit-tree", tree, "-p", main, "-m", "Detached continuation"])
+        let side = try oid(["commit-tree", tree, "-p", main, "-m", "Real topic join"])
+        try fixture.git(["update-ref", "refs/heads/topic/join", side])
+        let detachedCheckout = try WorkspaceUITestFixture(in: self)
+        let dirtyCheckout = try WorkspaceUITestFixture(in: self)
+        for (checkout, tip) in [(detachedCheckout, detached), (dirtyCheckout, main)] {
+            try fixture.git(["worktree", "add", "-q", "--detach", checkout.root.path, tip])
+            addTeardownBlock {
+                _ = try? fixture.git(["worktree", "remove", "--force", checkout.root.path])
+            }
+        }
+        let dirtyFile = try dirtyCheckout.file("story.txt", text: "unsaved in the linked checkout\n")
+        let home = try WorkspaceUITestFixture(in: self)
+        _ = try home.file(".config/bailey-dev/config.toml", text: "theme = \"dark\"\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            configurationHome: home.root, project: fixture.root)
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let window = app.windows.firstMatch
+        func node(_ value: String) -> XCUIElement {
+            window.buttons.matching(NSPredicate(format: "value == %@", value)).firstMatch
+        }
+        let a = node(detached), b = node(side), parent = node(main), dirty = node(dirtyCheckout.root.path)
+        for item in [a, b, parent, dirty] {
+            guard item.waitForExistence(timeout: 15) else {
+                XCTFail("Missing real Graph row: \(item)"); return
+            }
+        }
+        let (first, second) = a.frame.midY < b.frame.midY ? (a, b) : (b, a)
+        XCTAssertLessThan(second.frame.midY, dirty.frame.midY)
+        XCTAssertLessThan(dirty.frame.midY, parent.frame.midY)
+        XCTAssertEqual(first.frame.midX, parent.frame.midX, accuracy: 0.8)
+        XCTAssertNotEqual(dirty.frame.midX, parent.frame.midX,
+                          "The worktree must yield the ongoing real parent rail")
+        XCTAssertNotEqual(dirty.frame.midX, second.frame.midX,
+                          "The genuine sibling branch must still have its own path")
+
+        let screenshot = window.screenshot()
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = "真实 Git Graph：共享父节点、独立脏工作树与直线父边"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        try verifyGraphRailPixels([
+            (first, [-8, 0, 8].map { dirty.frame.midY + $0 } + [parent.frame.midY - 10],
+             "The real first-parent rail stays straight through the dirty row and into the parent"),
+            (second, [-8, 0, 8].map { dirty.frame.midY + $0 },
+             "The second real branch remains visible until its join"),
+        ], in: window, screenshot: screenshot)
+        XCTAssertEqual(try oid(["rev-parse", "HEAD"]), main)
+        XCTAssertEqual(try oid(["-C", dirtyCheckout.root.path, "rev-parse", "HEAD"]), main)
+        XCTAssertEqual(try Data(contentsOf: dirtyFile), Data("unsaved in the linked checkout\n".utf8))
+        XCTAssertTrue(try fixture.git(["status", "--porcelain=v1"]).isEmpty)
+
+        try fixture.git(["-C", dirtyCheckout.root.path, "restore", "--", "story.txt"])
+        XCTAssertTrue(dirty.waitForNonExistence(timeout: 15))
+        XCTAssertEqual(first.frame.midX, parent.frame.midX, accuracy: 0.8,
+                       "A worktree status refresh must not move real Git nodes")
+    }
+
+    func testSecondAndThirdGitRailsStayStraightAcrossDirtyCheckouts() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        _ = try fixture.file("shared.txt", text: "original\n")
+        try fixture.initializeGit()
+        func git(_ args: [String], date: String? = nil) throws -> String {
+            String(decoding: try fixture.git(args, date: date), as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let common = try git(["rev-parse", "HEAD"])
+        let tree = try git(["rev-parse", "HEAD^{tree}"])
+        func commit(_ title: String, parent: String, hour: Int) throws -> String {
+            try git(["commit-tree", tree, "-p", parent, "-m", title],
+                    date: String(format: "2026-01-02T%02d:00:00+0000", hour))
+        }
+        let secondParent = try commit("Second lane parent", parent: common, hour: 2)
+        let thirdParent = try commit("Third lane parent", parent: common, hour: 1)
+        let first = try commit("First lane control", parent: common, hour: 6)
+        let second = try commit("Second lane tip", parent: secondParent, hour: 5)
+        let third = try commit("Third lane tip", parent: thirdParent, hour: 4)
+        for (name, hash) in [("first", first), ("second", second), ("third", third)] {
+            try fixture.git(["update-ref", "refs/heads/" + name, hash])
+        }
+        XCTAssertEqual(try git(["rev-list", "--date-order", "--all"]).split(separator: "\n").map(String.init),
+                       [first, second, third, secondParent, thirdParent, common])
+        let dirtySecond = try WorkspaceUITestFixture(in: self)
+        let dirtyThird = try WorkspaceUITestFixture(in: self)
+        for (checkout, hash) in [(dirtySecond, secondParent), (dirtyThird, thirdParent)] {
+            try fixture.git(["worktree", "add", "-q", "--detach", checkout.root.path, hash])
+            addTeardownBlock { _ = try? fixture.git(["worktree", "remove", "--force", checkout.root.path]) }
+            _ = try checkout.file("shared.txt", text: "unsaved \(hash)\n")
+        }
+        let home = try WorkspaceUITestFixture(in: self)
+        _ = try home.file(".config/bailey-dev/config.toml", text: "theme = \"dark\"\npanel.font-size = 9\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            configurationHome: home.root, project: fixture.root)
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let window = app.windows.firstMatch
+        func node(_ value: String) throws -> XCUIElement {
+            let target = window.buttons.matching(NSPredicate(format: "value == %@", value)).firstMatch
+            guard target.waitForExistence(timeout: 15) else {
+                throw NSError(domain: "BaileyUITestGitGraphRowMissing", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "Actual Graph row is missing: " + value])
+            }
+            return target
+        }
+        let control = try node(first), base = try node(common)
+        let secondTip = try node(second), thirdTip = try node(third)
+        let secondHead = try node(secondParent), thirdHead = try node(thirdParent)
+        let b = try node(dirtySecond.root.path), c = try node(dirtyThird.root.path)
+        let distance = secondTip.frame.midX - control.frame.midX
+        XCTAssertGreaterThan(distance, 3)
+        XCTAssertEqual(thirdTip.frame.midX - secondTip.frame.midX, distance, accuracy: 0.8)
+        XCTAssertEqual(base.frame.midX, control.frame.midX, accuracy: 0.8)
+        XCTAssertEqual(secondTip.frame.midX, secondHead.frame.midX, accuracy: 0.8)
+        XCTAssertEqual(thirdTip.frame.midX, thirdHead.frame.midX, accuracy: 0.8)
+        XCTAssertEqual(b.frame.midX, c.frame.midX, accuracy: 0.8)
+        XCTAssertGreaterThan(b.frame.midX, thirdTip.frame.midX)
+        XCTAssertTrue(control.frame.midY < secondTip.frame.midY && secondTip.frame.midY < thirdTip.frame.midY)
+        XCTAssertTrue(thirdTip.frame.midY < b.frame.midY && b.frame.midY < secondHead.frame.midY)
+        XCTAssertTrue(secondHead.frame.midY < c.frame.midY && c.frame.midY < thirdHead.frame.midY)
+        XCTAssertLessThan(thirdHead.frame.midY, base.frame.midY)
+        let screenshot = window.screenshot()
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = "真实 Git Graph：第二与第三车道及合法汇合"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let finalJoinY = (thirdHead.frame.midY + base.frame.midY) / 2 - 2
+        try verifyGraphRailPixels([
+            (control, [b.frame.midY, c.frame.midY, base.frame.midY - 9],
+             "First lane control reaches the common parent"),
+            (secondTip, [b.frame.midY - 6, b.frame.midY, b.frame.midY + 6, secondHead.frame.midY - 8, finalJoinY],
+             "Second lane passes the dirty row and remains visible before its real join"),
+            (thirdTip, [c.frame.midY - 6, c.frame.midY, c.frame.midY + 6, thirdHead.frame.midY - 8, finalJoinY],
+             "Third lane passes the dirty row and remains visible before its real join"),
+        ], in: window, screenshot: screenshot)
+        XCTAssertEqual(try git(["rev-parse", "HEAD"]), common)
+        for (checkout, hash) in [(dirtySecond, secondParent), (dirtyThird, thirdParent)] {
+            XCTAssertEqual(try git(["-C", checkout.root.path, "rev-parse", "HEAD"]), hash)
+            XCTAssertEqual(try Data(contentsOf: checkout.root.appendingPathComponent("shared.txt")),
+                           Data("unsaved \(hash)\n".utf8))
+        }
+    }
+
+    private func verifyGraphRailPixels(
+        _ checks: [(node: XCUIElement, rows: [CGFloat], message: String)],
+        in window: XCUIElement, screenshot: XCUIScreenshot
+    ) throws {
+        let tiff = try XCTUnwrap(screenshot.image.tiffRepresentation)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: tiff))
+        let frame = window.frame
+        let scale = CGFloat(bitmap.pixelsWide) / frame.width
+        for (node, rows, message) in checks {
+            let colors = try coloredPixels(in: node, leftFraction: 1)
+            XCTAssertFalse(colors.isEmpty, message)
+            let px = Int(((node.frame.midX - frame.minX) * scale).rounded())
+            for y in rows {
+                let py = Int(((y - frame.minY) * scale).rounded())
+                guard py >= 0, py < bitmap.pixelsHigh, px > 0, px + 1 < bitmap.pixelsWide else {
+                    XCTFail("\(message): pixel outside the actual window at \(px), \(py)"); continue
+                }
+                let matches = ((px - 1)...(px + 1)).contains { column in
+                    guard let color = bitmap.colorAt(x: column, y: py)?.usingColorSpace(.sRGB),
+                          max(color.redComponent, color.greenComponent, color.blueComponent)
+                          - min(color.redComponent, color.greenComponent, color.blueComponent) > 0.12
+                    else { return false }
+                    return colors.contains { candidate in
+                        let distance = abs(candidate.hueComponent - color.hueComponent)
+                        return min(distance, 1 - distance) < 0.06
+                    }
+                }
+                XCTAssertTrue(matches, "\(message): no matching ink at \(px), \(py)")
+            }
+        }
+    }
+
     func testDirtyWorktreeDiamondsAlignWithHeadsAndShowExplicitSelection() throws {
         try verifyHeaderSelection(theme: "light", mode: "tree")
     }
