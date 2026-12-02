@@ -1324,8 +1324,6 @@ final class DiffGutterView: NSView {
         case .newOnly:
             numberRight = Self.leadingPad + columnWidth(maxLine: decorations.maxNewLine)
         }
-        let markerX = bounds.width - Self.markerWidth + 3
-
         for row in rows {
             guard row.index < decorations.rows.count else { continue }
             let lastVisualSegment = row.isLastSegment
@@ -1336,7 +1334,6 @@ final class DiffGutterView: NSView {
 
             var numberColor = scheme.gutterText
             var accentBar: NSColor?
-            var marker: String?
             switch metadata.kind {
             case .context:
                 break
@@ -1345,13 +1342,11 @@ final class DiffGutterView: NSView {
                 rowRect.fill()
                 numberColor = scheme.addedGutterText
                 accentBar = scheme.addedGutterText
-                marker = "+"
             case .removed:
                 scheme.removedGutterBackground.setFill()
                 rowRect.fill()
                 numberColor = scheme.removedGutterText
                 accentBar = scheme.removedGutterText
-                marker = "−"
             case .filler:
                 scheme.fillerRow.setFill()
                 rowRect.fill()
@@ -1370,6 +1365,9 @@ final class DiffGutterView: NSView {
             if let accentBar {
                 accentBar.setFill()
                 CGRect(x: 0, y: rowRect.minY, width: 3, height: rowRect.height).fill()
+                if !row.isContinuation {
+                    drawChangeMarker(added: metadata.kind == .added, in: rowRect, color: accentBar)
+                }
             }
 
             // EOF ghosts are drawn after the last physical segment, including
@@ -1382,7 +1380,6 @@ final class DiffGutterView: NSView {
                     rowHeight: row.frame.height,
                     numberFont: numberFont,
                     numberRight: numberRight,
-                    markerX: markerX,
                     scheme: scheme
                 )
             }
@@ -1415,11 +1412,6 @@ final class DiffGutterView: NSView {
                     y: rowRect.midY - size.height / 2
                 ))
             }
-            if let marker {
-                let string = NSAttributedString(string: marker, attributes: attributes)
-                let size = string.size()
-                string.draw(at: CGPoint(x: markerX, y: rowRect.midY - size.height / 2))
-            }
 
             if !virtualGhosts, let block = decorations.ghostsByAnchor[row.index] {
                 drawGhostGutterRows(
@@ -1428,7 +1420,6 @@ final class DiffGutterView: NSView {
                     rowHeight: rowRect.height,
                     numberFont: numberFont,
                     numberRight: numberRight,
-                    markerX: markerX,
                     scheme: scheme
                 )
             }
@@ -1440,11 +1431,28 @@ final class DiffGutterView: NSView {
             ) {
                 drawGhostGutterRows(
                     ghost.block, endingAt: ghost.bottomY, rowHeight: ghost.rowHeight,
-                    numberFont: numberFont, numberRight: numberRight, markerX: markerX,
-                    scheme: scheme
+                    numberFont: numberFont, numberRight: numberRight, scheme: scheme
                 )
             }
         }
+    }
+
+    /// Font glyphs can give + and − different side bearings and stroke lengths.
+    /// The plus is the same horizontal mark with a vertical stroke added.
+    private func drawChangeMarker(added: Bool, in row: CGRect, color: NSColor) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        let x = bounds.maxX - Self.markerWidth / 2
+        let y = row.midY
+        color.setFill()
+        func bar(width: CGFloat, height: CGFloat) {
+            let rect = CGRect(x: x - width / 2, y: y - height / 2, width: width, height: height)
+            let pixels = context.convertToDeviceSpace(rect)
+            let aligned = CGRect(x: pixels.minX.rounded(), y: pixels.minY.rounded(),
+                                 width: pixels.width.rounded(), height: pixels.height.rounded())
+            context.fill(context.convertToUserSpace(aligned))
+        }
+        bar(width: 7, height: 1)
+        if added { bar(width: 1, height: 7) }
     }
 
     /// Gutter side of a deletion ghost block: row tints, old-file numbers,
@@ -1455,7 +1463,6 @@ final class DiffGutterView: NSView {
         rowHeight: CGFloat,
         numberFont: NSFont,
         numberRight: CGFloat,
-        markerX: CGFloat,
         scheme: DiffColorScheme
     ) {
         let startY = bottomY - CGFloat(block.lines.count) * rowHeight
@@ -1482,9 +1489,7 @@ final class DiffGutterView: NSView {
                 x: numberRight - numberSize.width,
                 y: rect.midY - numberSize.height / 2
             ))
-            let marker = NSAttributedString(string: "−", attributes: attributes)
-            let markerSize = marker.size()
-            marker.draw(at: CGPoint(x: markerX, y: rect.midY - markerSize.height / 2))
+            drawChangeMarker(added: false, in: rect, color: scheme.removedGutterText)
         }
     }
 
