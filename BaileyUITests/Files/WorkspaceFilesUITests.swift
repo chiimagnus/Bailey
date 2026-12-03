@@ -1216,17 +1216,22 @@ final class WorkspaceFilesUITests: XCTestCase {
         WorkspaceUITestSupport.assertClipboard("first.txt",
                        "After the context menu closes, focus returns to the original Files row")
 
+        let editMenu = app.menuBars.menuBarItems["Edit"]
         let fileMenu = app.menuBars.menuBarItems["File"]
-        fileMenu.click()
+        editMenu.click()
         XCTAssertTrue(app.menuItems["Copy Path"].isEnabled)
         XCTAssertTrue(app.menuItems["Copy Relative Path"].isEnabled)
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        fileMenu.click()
         XCTAssertTrue(app.menuItems["Reveal in Finder"].isEnabled)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
         app.typeKey("t", modifierFlags: .command)
-        fileMenu.click()
+        editMenu.click()
         XCTAssertFalse(app.menuItems["Copy Path"].isEnabled)
         XCTAssertFalse(app.menuItems["Copy Relative Path"].isEnabled)
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        fileMenu.click()
         XCTAssertFalse(app.menuItems["Reveal in Finder"].isEnabled)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
@@ -1307,7 +1312,7 @@ final class WorkspaceFilesUITests: XCTestCase {
         XCTAssertTrue(menu.menuItems["Copy Relative Path"].exists)
         XCTAssertTrue(a.isSelected)
         XCTAssertFalse(b.isSelected)
-        menu.menuItems["Copy Path"].click()
+        XCUIElement.perform(withKeyModifiers: .option) { menu.menuItems["Copy Path"].click() }
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), second.path)
         XCTAssertEqual(try Data(contentsOf: first), Data("first bytes\n".utf8))
         XCTAssertEqual(try Data(contentsOf: second), Data("second bytes\n".utf8))
@@ -1467,7 +1472,7 @@ final class WorkspaceFilesUITests: XCTestCase {
         XCTAssertTrue(a.isSelected && b.isSelected && !c.isSelected)
 
         let otherMenu = try fileContextMenu(for: c, in: app)
-        otherMenu.menuItems["Copy Path"].click()
+        XCUIElement.perform(withKeyModifiers: .option) { otherMenu.menuItems["Copy Path"].click() }
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), gamma.path,
                        "Context-clicking an unselected row must act on that row only")
         XCTAssertTrue(a.isSelected && b.isSelected && !c.isSelected,
@@ -1489,11 +1494,13 @@ final class WorkspaceFilesUITests: XCTestCase {
                       "Copy transfers the selected files, not just their paths")
         XCTAssertTrue(selectedMenu.menuItems["Copy Paths"].exists)
         XCTAssertTrue(selectedMenu.menuItems["Copy Relative Paths"].exists)
-        selectedMenu.menuItems["Copy Relative Paths"].click()
+        XCUIElement.perform(withKeyModifiers: [.option, .shift]) {
+            selectedMenu.menuItems["Copy Relative Paths"].click()
+        }
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), "a.txt\nb.txt",
                        "Context-clicking a selected row must copy the selected relative paths")
         let pathMenu = try fileContextMenu(for: a, in: app)
-        pathMenu.menuItems["Copy Paths"].click()
+        XCUIElement.perform(withKeyModifiers: .option) { pathMenu.menuItems["Copy Paths"].click() }
         XCTAssertEqual(NSPasteboard.general.string(forType: .string),
                        alpha.path + "\n" + beta.path)
         XCTAssertTrue(a.isSelected && b.isSelected && !c.isSelected)
@@ -1793,7 +1800,8 @@ final class WorkspaceFilesUITests: XCTestCase {
         a.click()
         XCUIElement.perform(withKeyModifiers: .shift) { b.click() }
         XCTAssertTrue(a.isSelected && b.isSelected)
-        try fileContextMenu(for: a, in: app).menuItems["Copy Relative Paths"].click()
+        let relativeCopy = try fileContextMenu(for: a, in: app).menuItems["Copy Relative Paths"]
+        XCUIElement.perform(withKeyModifiers: [.option, .shift]) { relativeCopy.click() }
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), "a-remote.txt\nb-remote.txt")
 
         app.typeKey("n", modifierFlags: [.command, .shift])
@@ -1810,7 +1818,8 @@ final class WorkspaceFilesUITests: XCTestCase {
         let localRow = WorkspaceUITestSupport.fileRow(localTwin, in: newWindow)
         XCTAssertTrue(localRow.waitForExistence(timeout: 20))
         localRow.click()
-        try fileContextMenu(for: localRow, in: app).menuItems["Copy Path"].click()
+        let localCopy = try fileContextMenu(for: localRow, in: app).menuItems["Copy Path"]
+        XCUIElement.perform(withKeyModifiers: .option) { localCopy.click() }
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), localTwin.path)
         XCTAssertTrue(a.isSelected && b.isSelected,
                       "The background Windows Files selection belongs to its own window")
@@ -1841,7 +1850,8 @@ final class WorkspaceFilesUITests: XCTestCase {
         ).waitForExistence(timeout: 30), "Remote Files must recover the fresh Windows listing")
         XCTAssertTrue(a.isSelected && b.isSelected,
                       "Reconnect must not silently retarget the old remote selection")
-        try fileContextMenu(for: a, in: app).menuItems["Copy Relative Paths"].click()
+        let afterReconnectCopy = try fileContextMenu(for: a, in: app).menuItems["Copy Relative Paths"]
+        XCUIElement.perform(withKeyModifiers: [.option, .shift]) { afterReconnectCopy.click() }
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), "a-remote.txt\nb-remote.txt")
         XCTAssertEqual(try runSSH(host: host, command: "cat '\(remoteA)'"), "REMOTE_A\n")
         XCTAssertEqual(try runSSH(host: host, command: "cat '\(remoteB)'"), "REMOTE_B\n")
@@ -2008,7 +2018,9 @@ final class WorkspaceFilesUITests: XCTestCase {
                       "Paste", "Open to the Side", "cd Here", "Unfold Directory", "Fold Directory"] {
             XCTAssertFalse(fileActions.contains(title), "Redundant file action: \(title)")
         }
-        fileMenu.menuItems["Copy Relative Path"].click()
+        XCUIElement.perform(withKeyModifiers: [.option, .shift]) {
+            fileMenu.menuItems["Copy Relative Path"].click()
+        }
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), "folder/leaf.txt")
         XCTAssertEqual(try Data(contentsOf: nested), Data("menu bytes\n".utf8))
     }

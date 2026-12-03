@@ -43,10 +43,15 @@ final class SharedTreeUITests: XCTestCase {
         app.typeKey("a", modifierFlags: [.command, .option])
         XCTAssertTrue(menu.waitForNonExistence(timeout: 5))
         XCTAssertFalse(a.isSelected || b.isSelected)
+        app.typeKey(XCUIKeyboardKey.space, modifierFlags: [])
+        XCTAssertTrue(a.isSelected && !b.isSelected, "Right-click Deselect preserves the original Files cursor")
+        app.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: [])
         app.typeKey("a", modifierFlags: .command)
         XCTAssertTrue(a.isSelected && b.isSelected, "Files still owns keyboard focus after deselection")
         app.typeKey("a", modifierFlags: [.command, .option])
         XCTAssertFalse(a.isSelected || b.isSelected, "The Files-native Edit shortcut also works off-menu")
+        app.typeKey(XCUIKeyboardKey.space, modifierFlags: [])
+        XCTAssertTrue(!a.isSelected && b.isSelected, "Edit Deselect preserves the Files cursor")
 
         a.doubleClick()
         let editor = window.textViews.firstMatch

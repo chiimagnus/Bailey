@@ -508,16 +508,6 @@
         }
       }
     },
-    "Copy Changed Paths" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "复制已更改的路径"
-          }
-        }
-      }
-    },
     "Copy Path" : {
       "localizations" : {
         "zh-Hans" : {
@@ -534,16 +524,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "复制相对路径"
-          }
-        }
-      }
-    },
-    "Copy Repository Path" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "复制仓库路径"
           }
         }
       }

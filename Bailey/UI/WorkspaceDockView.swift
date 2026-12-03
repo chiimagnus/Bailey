@@ -998,25 +998,26 @@ struct DockTabGroupView: View {
                 }
                 .keyboardShortcut(PathMenuShortcut.reveal)
             }
+            let relativeRoot = project.customDirectory == "/" ? "/" : project.customDirectory + "/"
+            let canCopyRelative = file.workspaceIdentity == project.workspaceIdentity && file.path.hasPrefix(relativeRoot)
             Button(String(localized: "Copy Path", table: "Sidebar")) {
                 guard case .file(let current)? = currentMenuTab(tabID)?.content else { return }
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(current.path, forType: .string)
             }
             .keyboardShortcut(PathMenuShortcut.copyAbsolute)
-            let relativeRoot = project.customDirectory == "/" ? "/" : project.customDirectory + "/"
-            let relativePath = file.workspaceIdentity == project.workspaceIdentity && file.path.hasPrefix(relativeRoot)
-                ? String(file.path.dropFirst(relativeRoot.count)) : nil
-            Button(String(localized: "Copy Relative Path", table: "Sidebar")) {
-                guard case .file(let current)? = currentMenuTab(tabID)?.content,
-                      current.workspaceIdentity == project.workspaceIdentity else { return }
-                let root = project.customDirectory == "/" ? "/" : project.customDirectory + "/"
-                guard current.path.hasPrefix(root) else { return }
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(String(current.path.dropFirst(root.count)), forType: .string)
+            .modifierKeyAlternate([.option, .shift]) {
+                Button(String(localized: "Copy Relative Path", table: "Sidebar")) {
+                    guard case .file(let current)? = currentMenuTab(tabID)?.content,
+                          current.workspaceIdentity == project.workspaceIdentity else { return }
+                    let root = project.customDirectory == "/" ? "/" : project.customDirectory + "/"
+                    guard current.path.hasPrefix(root) else { return }
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(String(current.path.dropFirst(root.count)), forType: .string)
+                }
+                .keyboardShortcut(PathMenuShortcut.copyRelative)
+                .disabled(!canCopyRelative)
             }
-            .keyboardShortcut(PathMenuShortcut.copyRelative)
-            .disabled(relativePath == nil)
             Divider()
         }
         if case .browser(let browser) = tab.content, !browser.urlString.isEmpty {

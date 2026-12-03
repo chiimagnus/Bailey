@@ -148,6 +148,7 @@ struct RecentCommitsView: View {
 
     private let keyboardOwner: TreeKeyboardOwner
     private let isKeyboardActive: Bool
+    private let isCurrentTarget: () -> Bool
     private let onKeyboardFocused: () -> Void
     private let onKeyboardAttached: () -> Void
 
@@ -252,6 +253,7 @@ struct RecentCommitsView: View {
         createWorktree: @escaping (Reference, Commit) -> Void,
         keyboardOwner: TreeKeyboardOwner,
         isKeyboardActive: Bool,
+        isCurrentTarget: @escaping () -> Bool,
         onKeyboardFocused: @escaping () -> Void,
         onKeyboardAttached: @escaping () -> Void
     ) {
@@ -302,6 +304,7 @@ struct RecentCommitsView: View {
         self.createWorktree = createWorktree
         self.keyboardOwner = keyboardOwner
         self.isKeyboardActive = isKeyboardActive
+        self.isCurrentTarget = isCurrentTarget
         self.onKeyboardFocused = onKeyboardFocused
         self.onKeyboardAttached = onKeyboardAttached
     }
@@ -355,26 +358,9 @@ struct RecentCommitsView: View {
                         if focusedRowID == nil { focusedRowID = keyboardRows.first?.id }
                         onKeyboardFocused()
                     }
-                }, onAttachedToWindow: onKeyboardAttached, onEditCommand: { action in
-                    switch action {
-                    case .selectAll:
-                        selection.selectAll(visible: (presentation?.key.commits ?? []).filter {
-                            $0.stash == nil && $0.worktree == nil
-                        }.map(commitRowID))
-                    case .copy:
-                        let rows = selection.ids.isEmpty
-                            ? Set([focusedRowID].compactMap { $0 }) : selection.ids
-                        copy(selectedClipboardText(for: rows))
-                    default: break
-                    }
-                }, canEditCommand: { action in
-                    guard isKeyboardActive else { return false }
-                    switch action {
-                    case .selectAll: return presentation?.key.commits.contains { $0.stash == nil && $0.worktree == nil } == true
-                    case .copy: return !selection.ids.isEmpty || focusedRowID != nil
-                    default: return false
-                    }
-                })
+                }, onAttachedToWindow: onKeyboardAttached,
+                onEditCommand: performSelectionCommand,
+                canEditCommand: { isKeyboardActive && canPerformSelectionCommand($0) })
         }
         .task(id: key) {
             guard !displayCache.isPrepared(for: key) else { return }
@@ -1010,6 +996,42 @@ struct RecentCommitsView: View {
         }
     }
 
+    private func canPerformSelectionCommand(_ action: TreeEditAction) -> Bool {
+        guard isCurrentTarget() else { return false }
+        switch action {
+        case .selectAll:
+            return graphPresentation?.key.commits.contains { $0.stash == nil && $0.worktree == nil } == true
+        case .deselectAll:
+            return !selection.ids.isEmpty
+        default:
+            return false
+        }
+    }
+
+    private func performSelectionCommand(_ action: TreeEditAction) {
+        guard isCurrentTarget() else { return }
+        switch action {
+        case .selectAll:
+            guard let presentation = graphPresentation else { return }
+            selection.selectAll(visible: presentation.key.commits.filter {
+                $0.stash == nil && $0.worktree == nil
+            }.map(commitRowID))
+        case .deselectAll:
+            selection.clear()
+        default:
+            break
+        }
+    }
+
+    private var graphSelectionMenu: TreeSelectionMenu {
+        TreeSelectionMenu(
+            canSelectAll: { canPerformSelectionCommand(.selectAll) },
+            selectAll: { performSelectionCommand(.selectAll) },
+            canDeselect: { canPerformSelectionCommand(.deselectAll) },
+            deselect: { performSelectionCommand(.deselectAll) }
+        )
+    }
+
     private func handleGraphKey(_ event: NSEvent) -> Bool {
         guard isKeyboardActive, keyboardOwner.view?.window?.firstResponder === keyboardOwner.view,
               event.modifierFlags.intersection([.control, .option]).isEmpty,
@@ -1121,26 +1143,6 @@ struct RecentCommitsView: View {
 
     private func isMultipleSelection(for id: String) -> Bool {
         selection.ids.count > 1 && selection.ids.contains(id)
-    }
-
-    private func selectedClipboardText(for ids: Set<String>) -> String {
-        guard let presentation = graphPresentation else { return "" }
-        return presentation.display.navigation.compactMap { row -> String? in
-            guard ids.contains(row.id) else { return nil }
-            switch row.content {
-            case .commit:
-                let commit = presentation.key.commits[row.commitIndex]
-                return commit.worktree?.path ?? commit.stash?.selector ?? commit.hash
-            case .folder(let node, _):
-                return node.path
-            case .historicalFile(let file, _, _):
-                return file.path
-            case .worktreeFile(let worktree, let entry, _, _, _, _):
-                return worktree.path + "/" + entry.path
-            case .section, .placeholder:
-                return nil
-            }
-        }.joined(separator: "\n")
     }
 
     private func toggle(_ commit: Commit) {
@@ -1359,9 +1361,14 @@ struct RecentCommitsView: View {
                     .disabled(!canActOnCommit || (action == .drop && !canDropCommit(commit)))
             }
             Divider()
+            Button(String(localized: "Copy Commit Hash", table: "Git")) {
+                copy(commit.hash)
+            }
             Button(String(localized: "Copy Commit Subject", table: "Git")) {
                 copy(commit.subject)
             }
+            Divider()
+            graphSelectionMenu
         }
     }
 
@@ -1398,7 +1405,9 @@ struct RecentCommitsView: View {
                 squashAction(hashes)
             }
             .disabled(!canActOnCommit || !canSquash)
+            Divider()
         }
+        graphSelectionMenu
     }
 
     private struct HostedRemote: Identifiable {

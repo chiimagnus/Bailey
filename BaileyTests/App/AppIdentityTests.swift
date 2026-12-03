@@ -279,26 +279,48 @@ final class AppIdentityTests: XCTestCase {
     }
 
     @MainActor
-    func testFilePathShortcutsRemainUniqueWithinMainMenu() throws {
+    func testNativeEditAlternatesPreservePrimaryRowsAndUniqueShortcuts() throws {
         let main = try XCTUnwrap(NSApp.mainMenu)
+        let menus = main.items.compactMap(\.submenu)
+        let edit = try XCTUnwrap(menus.first { menu in
+            menu.items.contains { $0.action == #selector(TreeKeyboardView.copy(_:)) }
+                && menu.items.contains { $0.action == #selector(TreeKeyboardView.paste(_:)) }
+        })
+        let groups: [(Selector, String, [(String, NSEvent.ModifierFlags)])] = [
+            (#selector(TreeKeyboardView.copy(_:)), "c", [
+                ("Copy Path", [.command, .option]), ("Copy Relative Path", [.command, .option, .shift])
+            ]),
+            (#selector(TreeKeyboardView.paste(_:)), "v", [("Move Here", [.command, .option])]),
+            (#selector(TreeKeyboardView.selectAll(_:)), "a", [("Deselect", [.command, .option])])
+        ]
+        for (action, key, alternates) in groups {
+            let primary = try XCTUnwrap(edit.items.first { $0.action == action })
+            XCTAssertNil(primary.target, "Standard Edit items must resolve the active responder")
+            XCTAssertEqual(primary.keyEquivalent, key)
+            XCTAssertEqual(primary.keyEquivalentModifierMask, .command)
+            XCTAssertFalse(primary.isAlternate)
+            for (offset, (title, modifiers)) in alternates.enumerated() {
+                let item = try XCTUnwrap(edit.item(at: edit.index(of: primary) + offset + 1))
+                XCTAssertEqual(item.title, String(localized: String.LocalizationValue(title), table: "Sidebar"))
+                XCTAssertTrue(item.isAlternate)
+                XCTAssertEqual(item.keyEquivalent, key)
+                XCTAssertEqual(item.keyEquivalentModifierMask, modifiers)
+                XCTAssertEqual(menus.flatMap(\.items).filter {
+                    $0.keyEquivalent == key && $0.keyEquivalentModifierMask == modifiers
+                }.count, 1)
+            }
+        }
         let file = try XCTUnwrap(main.items.first {
             $0.title == String(localized: "File", table: "Interface")
         }?.submenu)
-        let commands: [(String, String, NSEvent.ModifierFlags)] = [
-            (String(localized: "Copy Path", table: "Sidebar"), "c", [.command, .option]),
-            (String(localized: "Copy Relative Path", table: "Sidebar"),
-             "c", [.command, .option, .shift]),
-            (String(localized: "Reveal in Finder", table: "Sidebar"), "r", [.command, .option]),
-        ]
-        let all = main.items.compactMap(\.submenu).flatMap(\.items)
-        for (title, key, flags) in commands {
-            let item = try XCTUnwrap(file.items.first { $0.title == title })
-            XCTAssertEqual(item.keyEquivalent, key)
-            XCTAssertEqual(item.keyEquivalentModifierMask, flags)
-            XCTAssertEqual(all.filter {
-                $0.keyEquivalent == key && $0.keyEquivalentModifierMask == flags
-            }.count, 1, "Only the File menu may register \(title)")
-        }
+        let reveal = try XCTUnwrap(file.items.first {
+            $0.title == String(localized: "Reveal in Finder", table: "Sidebar")
+        })
+        XCTAssertEqual(reveal.keyEquivalent, "r")
+        XCTAssertEqual(reveal.keyEquivalentModifierMask, [.command, .option])
+        XCTAssertEqual(menus.flatMap(\.items).filter {
+            $0.keyEquivalent == "r" && $0.keyEquivalentModifierMask == [.command, .option]
+        }.count, 1)
     }
 
     @MainActor

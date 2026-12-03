@@ -389,11 +389,7 @@ struct GitPanel: View {
                     presentStashDialog(latest, action: .pop)
                 }.disabled(model.isBusy || !model.canUseCurrentStashes)
             }
-            Divider()
-            Button(String(localized: "Copy Changed Paths", table: "Sidebar")) { copyChangedPaths() }
-                .disabled(model.totalChangeCount == 0)
-            Button(String(localized: "Copy Repository Path", table: "Sidebar")) { copyToPasteboard(model.repoRoot) }
-            Divider()
+            if !model.remotes.isEmpty || remoteName == nil { Divider() }
             if !model.remotes.isEmpty {
                 Menu(String(localized: "Open Remote in Browser", table: "Git")) {
                     ForEach(model.remotes, id: \.self) { remote in
@@ -2038,6 +2034,7 @@ struct GitPanel: View {
                             },
                             keyboardOwner: graphKeyboardOwner,
                             isKeyboardActive: isGitActive && hasCurrentPanelTarget,
+                            isCurrentTarget: { hasCurrentPanelTarget && model.canBrowse(graphTarget) },
                             onKeyboardFocused: {
                                 lastKeyboardRegion = .graph
                                 if let tree = graphKeyboardOwner.view, let project {
@@ -2086,11 +2083,8 @@ struct GitPanel: View {
                                      switch action {
                                      case .selectAll:
                                          model.selectAllChanges(visible: changes.selections)
-                                     case .copy:
-                                         if let target = model.selectedChanges.isEmpty
-                                             ? selectedChange : changes.selections.ordered(model.selectedChanges)?.first {
-                                             copyContextPaths(for: target, absolute: false)
-                                         }
+                                     case .deselectAll:
+                                         model.clearChangeSelection()
                                      default: break
                                      }
                                  },
@@ -2098,11 +2092,11 @@ struct GitPanel: View {
                                      guard isGitActive && hasCurrentPanelTarget else { return false }
                                      switch action {
                                      case .selectAll: return !changes.navigation.isEmpty
-                                     case .copy: return !model.selectedChanges.isEmpty || selectedChange != nil
+                                     case .deselectAll: return !model.selectedChanges.isEmpty
                                      default: return false
                                      }
                                  })
-                    .focusedValue(\.baileyPathActions, focusedChangePathActions)
+                    .focusedValue(\.baileyPathActions, focusedChangeRevealActions)
             }
             .onAppear {
                 focusGitChanges()
@@ -2278,32 +2272,35 @@ struct GitPanel: View {
         return !keys.isEmpty && keys.allSatisfy { $0.section == kind.rawValue }
     }
 
-    private func contextPaths(for target: ChangeSelection, absolute: Bool) -> [String] {
+    private func revealablePaths(for target: ChangeSelection) -> [String] {
         let root = model.repoRoot
         var seen: Set<String> = []
         return contextChanges(for: target).compactMap { key in
-            let path = absolute ? (root as NSString).appendingPathComponent(key.path) : key.path
+            let path = (root as NSString).appendingPathComponent(key.path)
             return seen.insert(path).inserted ? path : nil
         }
     }
 
-    private func copyContextPaths(for target: ChangeSelection, absolute: Bool) {
-        let paths = contextPaths(for: target, absolute: absolute)
-        guard !paths.isEmpty else { return }
-        copyToPasteboard(paths.joined(separator: "\n"))
-    }
-
-    private var focusedChangePathActions: FocusedPathActions {
-        let paths: (Bool) -> [String] = { absolute in
-            guard isGitActive, hasCurrentPanelTarget, keyboardFocused else { return [] }
+    private var focusedChangeRevealActions: FocusedPathActions {
+        FocusedPathActions(paths: { _ in [] }, revealablePaths: {
+            guard remoteName == nil, isGitActive, hasCurrentPanelTarget, keyboardFocused else { return [] }
             let visible = changesDisplay.selections
             guard let key = model.selectedChanges.isEmpty ? selectedChange
                 : visible.ordered(model.selectedChanges)?.first else { return [] }
-            return contextPaths(for: key, absolute: absolute)
-        }
-        return FocusedPathActions(paths: paths, revealablePaths: {
-            remoteName == nil ? paths(true) : []
+            return revealablePaths(for: key)
         })
+    }
+
+    private var changeSelectionMenu: TreeSelectionMenu {
+        TreeSelectionMenu(
+            canSelectAll: { hasCurrentPanelTarget && !changesDisplay.navigation.isEmpty },
+            selectAll: {
+                if hasCurrentPanelTarget { model.selectAllChanges(visible: changesDisplay.selections) }
+            },
+            canDeselect: { hasCurrentPanelTarget && !model.selectedChanges.isEmpty },
+            deselect: {
+                if hasCurrentPanelTarget { model.clearChangeSelection() }
+            })
     }
 
     /// A mixed STAGED / CHANGES / MERGE selection must never be partially mutated.
@@ -2474,7 +2471,7 @@ struct GitPanel: View {
             ContextMenuClickTarget(
                 onContextClick: { focusContextChange(key) },
                 onMenuClosed: { dismissContextChange(key) },
-                isExpectedMenu: { contextChange == key && PathMenuShortcut.hasPathActions($0) }
+                isExpectedMenu: { contextChange == key && TreeSelectionMenu.isContextMenu($0) }
             )
         }
         .contextMenu {
@@ -2505,7 +2502,7 @@ struct GitPanel: View {
                 contextChange = context
             },
             onMenuClosed: { dismissContextChange(context) },
-            isExpectedMenu: { contextChange == context && PathMenuShortcut.hasPathActions($0) }) {
+            isExpectedMenu: { contextChange == context && TreeSelectionMenu.isContextMenu($0) }) {
                 directoryMenu(path: component.path, target: context, kind: kind,
                     stageTrigger: .entry(path: component.path, operation: .stage),
                     unstageTrigger: .entry(path: component.path, operation: .unstage),
@@ -2553,15 +2550,14 @@ struct GitPanel: View {
             contextRing: contextChange == key,
             onContextClick: { focusContextChange(key) },
             onMenuClosed: { dismissContextChange(key) },
-            isExpectedMenu: { contextChange == key && PathMenuShortcut.hasPathActions($0) },
+            isExpectedMenu: { contextChange == key && TreeSelectionMenu.isContextMenu($0) },
             isRemote: remoteName != nil,
             multipleSelection: isGroupContext(key),
             canBatchOperate: allowsBatchMutation,
-            copyBatchPaths: { copyContextPaths(for: key, absolute: true) },
-            copyBatchRelativePaths: { copyContextPaths(for: key, absolute: false) },
+            selectionMenu: changeSelectionMenu,
             revealBatch: {
                 NSWorkspace.shared.activateFileViewerSelecting(
-                    contextPaths(for: key, absolute: true).map { URL(fileURLWithPath: $0) }
+                    revealablePaths(for: key).map { URL(fileURLWithPath: $0) }
                 )
             },
             disabled: model.isBusy || !model.canUseCurrentStatus,
@@ -2600,8 +2596,7 @@ struct GitPanel: View {
                     prepareRemoteDiscard(entries, all: false)
                 }
             },
-            absolutePath: model.absolutePath(for: entry),
-            copyRelativePath: { copyToPasteboard(entry.path) }
+            absolutePath: model.absolutePath(for: entry)
         )
     }
 
@@ -2739,20 +2734,11 @@ struct GitPanel: View {
             }
             Divider()
         }
-        Button(multiple ? String(localized: "Copy Paths", table: "Sidebar")
-               : String(localized: "Copy Path", table: "Sidebar")) {
-            copyContextPaths(for: target, absolute: true)
-        }
-        .keyboardShortcut(PathMenuShortcut.copyAbsolute)
-        Button(multiple ? String(localized: "Copy Relative Paths", table: "Sidebar")
-               : String(localized: "Copy Relative Path", table: "Sidebar")) {
-            copyContextPaths(for: target, absolute: false)
-        }
-        .keyboardShortcut(PathMenuShortcut.copyRelative)
+        changeSelectionMenu
         if remoteName == nil {
             Button(String(localized: "Reveal in Finder", table: "Sidebar")) {
                 NSWorkspace.shared.activateFileViewerSelecting(
-                    contextPaths(for: target, absolute: true).map { URL(fileURLWithPath: $0) }
+                    revealablePaths(for: target).map { URL(fileURLWithPath: $0) }
                 )
             }
             .keyboardShortcut(PathMenuShortcut.reveal)
@@ -3142,18 +3128,6 @@ struct GitPanel: View {
             .accessibilityLabel(label)
     }
 
-    private func copyChangedPaths() {
-        let paths = Set(
-            (model.mergeEntries + model.stagedEntries + model.changedEntries).map(\.path)
-        ).sorted()
-        copyToPasteboard(paths.joined(separator: "\n"))
-    }
-
-    private func copyToPasteboard(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
-
     private func resetRepositoryDrafts() {
         filterText = ""
         showFilter = false
@@ -3189,8 +3163,7 @@ private struct GitEntryRow: View {
     let isRemote: Bool
     let multipleSelection: Bool
     let canBatchOperate: Bool
-    let copyBatchPaths: () -> Void
-    let copyBatchRelativePaths: () -> Void
+    let selectionMenu: TreeSelectionMenu
     let revealBatch: () -> Void
     let disabled: Bool
     let isStageLoading: Bool
@@ -3205,7 +3178,6 @@ private struct GitEntryRow: View {
     let unstage: () -> Void
     let discard: () -> Void
     let absolutePath: String
-    let copyRelativePath: () -> Void
 
     @Environment(\.panelFontScale) private var fontScale
 
@@ -3284,20 +3256,7 @@ private struct GitEntryRow: View {
             }
             .keyboardShortcut(PathMenuShortcut.reveal)
         }
-        if multipleSelection {
-            Button(String(localized: "Copy Paths", table: "Sidebar"), action: copyBatchPaths)
-                .keyboardShortcut(PathMenuShortcut.copyAbsolute)
-            Button(String(localized: "Copy Relative Paths", table: "Sidebar"), action: copyBatchRelativePaths)
-                .keyboardShortcut(PathMenuShortcut.copyRelative)
-        } else {
-            Button(String(localized: "Copy Path", table: "Sidebar")) {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(absolutePath, forType: .string)
-            }
-            .keyboardShortcut(PathMenuShortcut.copyAbsolute)
-            Button(String(localized: "Copy Relative Path", table: "Sidebar")) { copyRelativePath() }
-                .keyboardShortcut(PathMenuShortcut.copyRelative)
-        }
+        selectionMenu
     }
 
     private var destructiveMenuTitle: String {

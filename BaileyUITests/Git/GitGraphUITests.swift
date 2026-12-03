@@ -607,9 +607,11 @@ final class GitGraphUITests: XCTestCase {
         }
         let head = try fixture.git(["rev-parse", "HEAD"])
         let expected = [
-            try fixture.git(["rev-parse", "HEAD"]),
+            head,
             try fixture.git(["rev-parse", "HEAD^"]),
         ].map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) }
+        let outsideHash = String(decoding: try fixture.git(["rev-parse", "HEAD~2"]), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         let app = try launchGraph(fixture, language: "en")
         let newest = app.buttons["batch third"]
         let middle = app.buttons["batch second"]
@@ -648,17 +650,21 @@ final class GitGraphUITests: XCTestCase {
         outside.rightClick()
         XCTAssertTrue(app.menuItems["Checkout Commit…"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.menuItems["Copy Hashes"].exists)
-        XCTAssertFalse(app.menuItems["Copy Commit Hash"].exists)
         XCTAssertTrue(app.menuItems["Copy Commit Subject"].exists)
-        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        let copyCommitHash = app.menuItems["Copy Commit Hash"]
+        XCTAssertTrue(copyCommitHash.exists && copyCommitHash.isEnabled)
+        let changeCount = NSPasteboard.general.changeCount
+        copyCommitHash.click()
+        XCTAssertGreaterThan(NSPasteboard.general.changeCount, changeCount)
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), outsideHash,
+                       "The menu copies the full SHA of the right-clicked commit, not the selected ones")
+
         let shortSHA = app.buttons.matching(identifier: "bailey.git.history.copyHash").firstMatch
         XCTAssertTrue(shortSHA.waitForExistence(timeout: 8))
+        let shortSHACopyChangeCount = NSPasteboard.general.changeCount
         shortSHA.click()
-        let fullHashes = expected + [
-            String(decoding: try fixture.git(["rev-parse", "HEAD~2"]), as: UTF8.self)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        ]
-        XCTAssertTrue(fullHashes.contains(NSPasteboard.general.string(forType: .string) ?? ""),
+        XCTAssertGreaterThan(NSPasteboard.general.changeCount, shortSHACopyChangeCount)
+        XCTAssertTrue((expected + [outsideHash]).contains(NSPasteboard.general.string(forType: .string) ?? ""),
                       "Clicking a short SHA still copies the full commit hash")
         XCTAssertTrue(newest.isSelected && middle.isSelected && !outside.isSelected)
         XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), head)
@@ -697,6 +703,7 @@ final class GitGraphUITests: XCTestCase {
         XCTAssertTrue(squash.waitForExistence(timeout: 8))
         XCTAssertFalse(squash.isEnabled,
                        "Multi-selection is valid across branches; squash is not.")
+        XCTAssertTrue(app.menuItems["Select All"].exists)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         XCTAssertTrue(main.isSelected)
         XCTAssertTrue(topic.isSelected)
@@ -718,10 +725,16 @@ final class GitGraphUITests: XCTestCase {
         XCTAssertTrue(main.isSelected)
         XCTAssertTrue(topic.isSelected)
         XCTAssertTrue(root.isSelected, "Cmd+A must select all loaded real commits.")
-        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
-        XCTAssertFalse(main.isSelected)
-        XCTAssertFalse(topic.isSelected)
-        XCTAssertFalse(root.isSelected)
+        app.typeKey("a", modifierFlags: [.command, .option])
+        XCTAssertFalse(main.isSelected || topic.isSelected || root.isSelected)
+        app.typeKey(XCUIKeyboardKey.space, modifierFlags: [])
+        XCTAssertTrue(topic.isSelected && !main.isSelected && !root.isSelected,
+                      "Deselect must leave the real keyboard cursor on the topic commit")
+
+        root.rightClick()
+        XCTAssertTrue(app.menuItems["Select All"].waitForExistence(timeout: 8))
+        app.typeKey("a", modifierFlags: [.command, .option])
+        XCTAssertFalse(main.isSelected || topic.isSelected || root.isSelected)
         XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), head)
         XCTAssertTrue(try fixture.git(["status", "--porcelain=v1"]).isEmpty)
     }
