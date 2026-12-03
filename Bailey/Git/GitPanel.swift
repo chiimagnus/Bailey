@@ -2436,6 +2436,26 @@ struct GitPanel: View {
                                   section: kind.rawValue, path: item.path)
         let focused = selectedChange == key && keyboardFocused && isGitActive
             && controlActiveState == .key
+        let disabled = model.isBusy || !model.canUseCurrentStatus
+            || (isGroupContext(key) && !allowsBatchMutation)
+        let actions = kind.inlineActions(
+            isStageLoading: operationIsLoading(stageTrigger),
+            isUnstageLoading: operationIsLoading(unstageTrigger),
+            isDiscardLoading: operationIsLoading(discardTrigger),
+            stage: {
+                performOperation(stageTrigger) {
+                    model.stageEntries(selectedEntries(for: key, kind: kind))
+                }
+            },
+            unstage: {
+                performOperation(unstageTrigger) {
+                    model.unstageEntries(selectedEntries(for: key, kind: kind))
+                }
+            },
+            discard: {
+                requestDiscard(selectedEntries(for: key, kind: kind), trigger: discardTrigger)
+            }
+        )
         return TreeFolderRow(
             row: item, scale: panelFontScale,
             focusRing: focused, contextRing: item.compactComponents.contains {
@@ -2455,27 +2475,10 @@ struct GitPanel: View {
                 if isGitActive { keyboardOwner.focus() }
             }
         ) { active in
-            GitChangeRowActions(
-                kind: kind, active: active,
-                disabled: model.isBusy || !model.canUseCurrentStatus
-                    || (isGroupContext(key) && !allowsBatchMutation),
-                isStageLoading: operationIsLoading(stageTrigger),
-                isUnstageLoading: operationIsLoading(unstageTrigger),
-                isDiscardLoading: operationIsLoading(discardTrigger),
-                stage: {
-                    performOperation(stageTrigger) {
-                        model.stageEntries(selectedEntries(for: key, kind: kind))
-                    }
-                },
-                unstage: {
-                    performOperation(unstageTrigger) {
-                        model.unstageEntries(selectedEntries(for: key, kind: kind))
-                    }
-                },
-                discard: {
-                    requestDiscard(selectedEntries(for: key, kind: kind), trigger: discardTrigger)
-                }
-            )
+            PanelInlineActions(actions: actions, revealed: active, disabled: disabled, placement: .treeRow)
+        }
+        .accessibilityActions {
+            PanelInlineActions.accessibilityButtons(actions, disabled: disabled)
         }
         .background {
             if hasDirectoryContextMenu(key, allowsBatchMutation: allowsBatchMutation) {
@@ -3207,6 +3210,11 @@ private struct GitEntryRow: View {
     @Environment(\.panelFontScale) private var fontScale
 
     var body: some View {
+        let actionsDisabled = disabled || (multipleSelection && !canBatchOperate)
+        let actions = kind.inlineActions(
+            isStageLoading: isStageLoading, isUnstageLoading: isUnstageLoading,
+            isDiscardLoading: isDiscardLoading, stage: stage, unstage: unstage, discard: discard
+        )
         TreeFileRow(
             row: displayRow,
             scale: fontScale, iconPath: absolutePath,
@@ -3219,13 +3227,10 @@ private struct GitEntryRow: View {
                 : String(localized: "Opens changes", table: "Sidebar"),
             open: openDiff
         ) { active in
-            GitChangeRowActions(
-                kind: kind, active: active,
-                disabled: disabled || (multipleSelection && !canBatchOperate),
-                isStageLoading: isStageLoading, isUnstageLoading: isUnstageLoading,
-                isDiscardLoading: isDiscardLoading,
-                stage: stage, unstage: unstage, discard: discard
-            )
+            PanelInlineActions(actions: actions, revealed: active, disabled: actionsDisabled, placement: .treeRow)
+        }
+        .accessibilityActions {
+            PanelInlineActions.accessibilityButtons(actions, disabled: actionsDisabled)
         }
         .overlay {
             if !isRemote || !multipleSelection || canBatchOperate {
@@ -3289,75 +3294,23 @@ private struct GitEntryRow: View {
     }
 }
 
-private struct GitChangeRowActions: View {
-    let kind: GitEntryRow.Kind
-    let active: Bool
-    let disabled: Bool
-    let isStageLoading: Bool
-    let isUnstageLoading: Bool
-    let isDiscardLoading: Bool
-    let stage: () -> Void
-    let unstage: () -> Void
-    let discard: () -> Void
-
-    @Environment(\.panelFontScale) private var fontScale
-
-    var body: some View {
-        if !disabled || isStageLoading || isUnstageLoading || isDiscardLoading {
-            HStack(spacing: 0) {
-                switch kind {
-                case .merge:
-                    rowButton(
-                        "plus", help: String(localized: "Mark Resolved (Stage)", table: "Sidebar"),
-                        isLoading: isStageLoading, action: stage
-                    )
-                case .staged:
-                    rowButton(
-                        "minus", help: String(localized: "Unstage Changes", table: "Sidebar"),
-                        isLoading: isUnstageLoading, action: unstage
-                    )
-                case .unstaged:
-                    rowButton(
-                        "arrow.uturn.backward",
-                        help: String(localized: "Discard Changes", table: "Sidebar"),
-                        isLoading: isDiscardLoading, action: discard
-                    )
-                    rowButton(
-                        "plus", help: String(localized: "Stage Changes", table: "Sidebar"),
-                        isLoading: isStageLoading, action: stage
-                    )
-                }
-            }
-            .opacity(isStageLoading || isUnstageLoading || isDiscardLoading
-                     ? 1 : (active ? 1 : 0.55))
+private extension GitEntryRow.Kind {
+    func inlineActions(
+        isStageLoading: Bool, isUnstageLoading: Bool, isDiscardLoading: Bool,
+        stage: @escaping () -> Void, unstage: @escaping () -> Void, discard: @escaping () -> Void
+    ) -> [PanelInlineActions.Action] {
+        switch self {
+        case .merge, .staged:
+            return [.init(systemImage: self == .staged ? "minus" : "plus", help: indexActionTitle,
+                          isLoading: self == .staged ? isUnstageLoading : isStageLoading,
+                          perform: self == .staged ? unstage : stage)]
+        case .unstaged:
+            return [
+                .init(systemImage: "arrow.uturn.backward",
+                      help: String(localized: "Discard Changes", table: "Sidebar"),
+                      isLoading: isDiscardLoading, perform: discard),
+                .init(systemImage: "plus", help: indexActionTitle, isLoading: isStageLoading, perform: stage),
+            ]
         }
-    }
-
-    private func rowButton(
-        _ systemImage: String, help: String,
-        isLoading: Bool, action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Group {
-                if isLoading {
-                    ProgressView()
-                        .controlSize(.mini)
-                        .scaleEffect(0.7)
-                } else {
-                    Image(systemName: systemImage)
-                        .panelFont(size: 9, weight: .semibold)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .frame(width: 16, height: TreeRowStyle.rowHeight(fontScale))
-            .padding(.horizontal, 3)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .help(help)
-        .accessibilityLabel(
-            isLoading ? String(localized: "\(help), in progress", table: "Sidebar") : help
-        )
     }
 }

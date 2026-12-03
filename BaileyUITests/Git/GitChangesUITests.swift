@@ -1435,13 +1435,46 @@ final class GitChangesUITests: XCTestCase {
             .firstMatch
         XCTAssertTrue(folder.waitForExistence(timeout: 25))
 
-        func inlineAction(_ titles: [String]) -> XCUIElement? {
-            let y = folder.frame.midY
-            return window.buttons.matching(NSPredicate(format: "label IN %@", titles))
-                .allElementsBoundByIndex.first { abs($0.frame.midY - y) < 5 }
+        func buttons(_ titles: [String]) -> XCUIElementQuery {
+            window.buttons.matching(NSPredicate(format: "label IN %@", titles))
         }
-        let stage = try XCTUnwrap(inlineAction(["Stage Changes", "暂存更改"]),
-                                  "The selected folder must expose its own inline Stage button")
+        func inlineAction(_ titles: [String], on row: XCUIElement) -> XCUIElement? {
+            let y = row.frame.midY
+            return buttons(titles).allElementsBoundByIndex.first { abs($0.frame.midY - y) < 5 }
+        }
+        let commit = WorkspaceUITestSupport.element("bailey.git.commit.message", in: app)
+        XCTAssertTrue(commit.waitForExistence(timeout: 10))
+        commit.click()
+        let stageTitles = ["Stage Changes", "暂存更改"]
+        let discardTitles = ["Discard Changes", "丢弃更改"]
+        let stageAll = buttons(["Stage All Changes", "暂存所有更改"]).firstMatch
+        let discardAll = buttons(["Discard All Changes", "丢弃所有更改"]).firstMatch
+        XCTAssertFalse(stageAll.exists || discardAll.exists)
+        XCTAssertFalse(buttons(stageTitles).firstMatch.exists || buttons(discardTitles).firstMatch.exists)
+
+        let header = buttons(["CHANGES", "更改"]).firstMatch
+        XCTAssertTrue(header.exists)
+        header.hover()
+        XCTAssertTrue(stageAll.waitForExistence(timeout: 5))
+        XCTAssertTrue(discardAll.exists)
+        XCTAssertFalse(buttons(stageTitles).firstMatch.exists)
+
+        let outsideRow = WorkspaceUITestSupport.fileRow(outside, in: window, relativeTo: fixture.root)
+        XCTAssertTrue(outsideRow.waitForExistence(timeout: 10))
+        outsideRow.click()
+        commit.hover() // Move the pointer without moving the native keyboard cursor.
+        XCTAssertNotNil(inlineAction(stageTitles, on: outsideRow))
+        XCTAssertNil(inlineAction(stageTitles, on: folder))
+        commit.click()
+        XCTAssertFalse(buttons(stageTitles).firstMatch.exists)
+
+        folder.hover()
+        XCTAssertTrue(buttons(stageTitles).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(stageAll.exists || discardAll.exists)
+        XCTAssertNil(inlineAction(stageTitles, on: outsideRow))
+        XCTAssertNotNil(inlineAction(discardTitles, on: folder))
+        let stage = try XCTUnwrap(inlineAction(stageTitles, on: folder),
+                                  "Only the hovered folder should expose its inline Stage button")
         XCTAssertTrue(stage.isHittable)
         stage.click()
         let staged = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -1452,8 +1485,11 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertEqual(try fixture.git(["show", ":outside/c.txt"]), Data("C old\n".utf8))
 
         XCTAssertTrue(folder.waitForExistence(timeout: 20))
-        let unstage = try XCTUnwrap(inlineAction(["Unstage Changes", "取消暂存更改"]),
-                                    "The same folder must offer inline Unstage after the index changes")
+        folder.hover()
+        let unstageTitles = ["Unstage Changes", "取消暂存更改"]
+        XCTAssertTrue(buttons(unstageTitles).firstMatch.waitForExistence(timeout: 5))
+        let unstage = try XCTUnwrap(inlineAction(unstageTitles, on: folder),
+                                    "The hovered staged folder must offer inline Unstage after the index changes")
         XCTAssertTrue(unstage.isHittable)
         unstage.click()
         let unstaged = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -1954,11 +1990,13 @@ final class GitChangesUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [indexStaged], timeout: 15), .completed)
 
+        XCTAssertTrue(row.waitForExistence(timeout: 20))
+        row.hover()
         let unstage = app.buttons.matching(NSPredicate(
             format: "label IN %@", ["Unstage Changes", "取消暂存更改"]
         )).firstMatch
         XCTAssertTrue(unstage.waitForExistence(timeout: 20),
-                      "The staged row must expose an inline Unstage button after Git refresh")
+                      "The hovered staged row must expose an inline Unstage button after Git refresh")
         unstage.click()
         let indexUnstaged = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             (try? fixture.git(["show", ":stage.txt"])) == Data("committed version\n".utf8)
