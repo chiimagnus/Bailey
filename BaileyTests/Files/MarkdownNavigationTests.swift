@@ -28,7 +28,7 @@ final class MarkdownNavigationTests: XCTestCase {
         guard case .file(let file) = tab.content else { return XCTFail("Missing Markdown file") }
         try await file.waitForText()
         let group = try XCTUnwrap(project.dock.group(containing: .tab(tab.id)))
-        let web = try XCTUnwrap(URL(string: "https://example.invalid/中文?q=1#section"))
+        let web = try XCTUnwrap(URL(string: "https://example.invalid/中文.md?q=1#section"))
         let loopback = try XCTUnwrap(URL(string: "http://127.0.0.1:9/browser-preference"))
         var handedOff: [URL] = []
         var acceptsHandoff = true
@@ -79,6 +79,7 @@ final class MarkdownNavigationTests: XCTestCase {
         XCTAssertTrue(local)
         guard case .file(let destination)? = project.focusedContent else { return XCTFail("Missing local target") }
         XCTAssertEqual(destination.path, detail.path)
+        XCTAssertTrue(destination.showsFilePreview, "An unanchored reader link must already display Markdown Preview")
         XCTAssertEqual(handedOff.count, handoffCount + 1)
         project.selectTab(tab.id)
         project.setFilePreviewMode(.source, for: tab)
@@ -88,6 +89,189 @@ final class MarkdownNavigationTests: XCTestCase {
         XCTAssertEqual(file.pendingMarkdownSource?.offset, 0)
         XCTAssertEqual(handedOff.count, handoffCount + 1)
         XCTAssertEqual(try String(contentsOf: index, encoding: .utf8), original)
+    }
+
+    func testReaderLinksOpenMarkdownBeforePresentationAndLeaveOtherFormatsAlone() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root.appending(path: "Docs"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let index = root.appending(path: "Index.md")
+        try Data("# Index".utf8).write(to: index)
+        let project = Project(customDirectory: root.path, layout: .init())
+        defer { project.terminateAll() }
+        project.openFile(index.path)
+        let origin = try XCTUnwrap(project.focusedTab)
+        guard case .file(let file) = origin.content else { return XCTFail("Missing origin") }
+        try await file.waitForText()
+        let group = try XCTUnwrap(project.dock.activeGroupID)
+
+        for (name, reference, contents, expected) in [
+            ("Guide.md", "./Docs/Guide.md", "# Guide", FilePreviewMode.preview),
+            ("章节 #100%.MARKDOWN", "Docs/章节%20%23100%25.MARKDOWN#",
+             "# Chapter", .preview),
+            ("Draft.mdx", "Docs/Draft.mdx?raw=true", "", .preview),
+            ("Source.md", "Docs/Source.md", "# Source", .source),
+            ("Guide.md:2", "./Docs/Guide.md:2", "A literal filename", .source),
+            ("Text.txt", "Docs/Text.txt", "Native text", .source),
+            ("Page.html", "Docs/Page.html", "<p>HTML obeys its own default.</p>", .source),
+            ("Sheet.csv", "Docs/Sheet.csv", "key,value\none,two", .preview),
+        ] {
+            let target = root.appending(path: "Docs").appending(path: name)
+            try Data(contents.utf8).write(to: target)
+            project.selectTab(origin.id)
+            let fromSource = name == "Source.md"
+            project.setFilePreviewMode(fromSource ? .source : .preview, for: origin)
+            let url = try XCTUnwrap(MarkdownNavigation.documentURL(reference))
+            var firstPresentedMode: FilePreviewMode?
+            project.onSnapshotChange = {
+                guard firstPresentedMode == nil, let tab = project.focusedTab,
+                      case .file(let destination) = tab.content, destination.path == target.path else { return }
+                firstPresentedMode = project.filePreviewMode(for: tab)
+            }
+            let opened = await project.openMarkdownLink(fromSource ? .sourceURL(url) : .reader(url),
+                from: file, origin: .tab(origin.id), in: group, isCurrent: { true })
+            project.onSnapshotChange = nil
+            XCTAssertTrue(opened, name)
+            let tab = try XCTUnwrap(project.focusedTab)
+            guard case .file(let destination) = tab.content else { return XCTFail("Missing destination for \(name)") }
+            XCTAssertEqual(destination.path, target.path, name)
+            XCTAssertEqual(firstPresentedMode, expected, "The first presentation must have the final mode for \(name)")
+            XCTAssertEqual(project.filePreviewMode(for: tab), expected, name)
+            XCTAssertEqual(project.dock.activeGroupID, group, name)
+            XCTAssertNil(destination.pendingMarkdownFragment, name)
+            try await destination.waitForText()
+            XCTAssertEqual(destination.text, contents, name)
+        }
+    }
+
+    func testReaderLinksSurviveAnExistingTargetsFailedOrStaleRead() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let index = root.appending(path: "Index.md")
+        let recovering = root.appending(path: "Recovered.md")
+        let changed = root.appending(path: "Changed.md")
+        try Data("# Index".utf8).write(to: index)
+        try Data("# Before".utf8).write(to: changed)
+        let project = Project(customDirectory: root.path, layout: .init())
+        defer { project.terminateAll() }
+        project.openFile(recovering.path)
+        let recoveredTab = try XCTUnwrap(project.focusedTab)
+        guard case .file(let recovered) = recoveredTab.content else { return XCTFail("Missing original failed tab") }
+        do {
+            try await recovered.waitForText()
+            XCTFail("The original read must fail before the target exists")
+        } catch {
+            guard case .unavailable = recovered.content else { return XCTFail("Expected the actual previous read error") }
+        }
+        project.openFile(changed.path)
+        let changedTab = try XCTUnwrap(project.focusedTab)
+        guard case .file(let reloaded) = changedTab.content else { return XCTFail("Missing original loaded tab") }
+        try await reloaded.waitForText()
+        project.openFile(index.path)
+        let origin = try XCTUnwrap(project.focusedTab)
+        guard case .file(let file) = origin.content else { return XCTFail("Missing reader") }
+        try await file.waitForText()
+        project.setFilePreviewMode(.preview, for: origin)
+        let group = try XCTUnwrap(project.dock.activeGroupID)
+
+        let nowAvailable = "# Found\n"
+        let newer = "# New heading\n"
+        try Data(nowAvailable.utf8).write(to: recovering)
+        try Data(newer.utf8).write(to: changed)
+
+        for (reference, tab, destination, text, expectedAnchor) in [
+            ("Recovered.md", recoveredTab, recovered, nowAvailable, nil),
+            ("Changed.md#new-heading", changedTab, reloaded, newer, "new-heading"),
+        ] as [(String, PaneTab, FileTab, String, String?)] {
+            project.selectTab(origin.id)
+            let url = try XCTUnwrap(MarkdownNavigation.documentURL(reference))
+            let opened = await project.openMarkdownLink(.reader(url), from: file, origin: .tab(origin.id),
+                                                        in: group, isCurrent: { true })
+            XCTAssertTrue(opened)
+            XCTAssertTrue(project.focusedTab === tab)
+            XCTAssertEqual(project.tabs.count, 3)
+            // Re-creating the View would start this same refresh via its onAppear.
+            destination.refreshWhenSelected()
+            XCTAssertNil(destination.readyMarkdownFragment, "A link cannot navigate obsolete text while the read is in flight")
+            try await destination.waitForText()
+            XCTAssertEqual(destination.text, text)
+            XCTAssertEqual(project.filePreviewMode(for: tab), .preview)
+            XCTAssertEqual(destination.readyMarkdownFragment, expectedAnchor)
+            guard let expectedAnchor else { continue }
+            let reader = UUID()
+            await destination.retainMarkdown(reader)?.value
+            XCTAssertNotNil(destination.currentMarkdownSnapshot?.document.navigationIndex.anchorTarget(expectedAnchor))
+            destination.releaseMarkdown(reader)
+        }
+    }
+
+    func testReaderLinkReusesDirtyMarkdownAndReplacesAnUnconsumedAnchor() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let index = root.appending(path: "Index.md")
+        let guide = root.appending(path: "Guide.md")
+        let original = "# Guide\n"
+        let draft = original + "\n## Draft section\n"
+        try Data("# Index".utf8).write(to: index)
+        try Data(original.utf8).write(to: guide)
+        let project = Project(customDirectory: root.path, layout: .init())
+        defer { project.terminateAll() }
+        project.openFile(guide.path)
+        let destination = try XCTUnwrap(project.focusedTab)
+        guard case .file(let target) = destination.content else { return XCTFail("Missing destination") }
+        try await target.waitForText()
+        target.autoSaveSuspendedForClose = true
+        let storage = target.nativeTextStorage
+        let undo = target.documentUndoManager
+        storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: draft)
+        project.openFile(index.path)
+        let origin = try XCTUnwrap(project.focusedTab)
+        guard case .file(let file) = origin.content else { return XCTFail("Missing origin") }
+        try await file.waitForText()
+        project.setFilePreviewMode(.preview, for: origin)
+        let group = try XCTUnwrap(project.dock.activeGroupID)
+
+        func follow(_ reference: String, fromSource: Bool = false) async throws {
+            project.selectTab(origin.id)
+            project.setFilePreviewMode(fromSource ? .source : .preview, for: origin)
+            let url = try XCTUnwrap(MarkdownNavigation.documentURL(reference))
+            let opened = await project.openMarkdownLink(fromSource ? .sourceURL(url) : .reader(url),
+                from: file, origin: .tab(origin.id), in: group, isCurrent: { true })
+            XCTAssertTrue(opened)
+            XCTAssertTrue(project.focusedTab === destination)
+            XCTAssertEqual(project.tabs.count, 2)
+        }
+
+        try await follow("Guide.md")
+        XCTAssertEqual(project.filePreviewMode(for: destination), .preview)
+        try await follow("Guide.md", fromSource: true)
+        XCTAssertEqual(project.filePreviewMode(for: destination), .preview,
+                       "An ordinary source link retains the display mode of an existing target")
+        let reader = UUID()
+        await target.retainMarkdown(reader)?.value
+        XCTAssertNotNil(target.currentMarkdownSnapshot?.document.navigationIndex.anchorTarget("draft-section"))
+        target.releaseMarkdown(reader)
+        // Same-document references with paths go through Project rather than
+        // the reader's short form "#draft-section" handler.
+        let pending = try XCTUnwrap(MarkdownNavigation.documentURL("Guide.md#draft-section"))
+        for action in [MarkdownNavigation.reader(pending), .reader(try XCTUnwrap(URL(string: "Guide.md")))] {
+            let opened = await project.openMarkdownLink(action, from: target, origin: .tab(destination.id),
+                                                        in: group, isCurrent: { true })
+            XCTAssertTrue(opened)
+            XCTAssertTrue(project.focusedTab === destination)
+            XCTAssertEqual(project.tabs.count, 2)
+            XCTAssertEqual(target.readyMarkdownFragment, action.url == pending ? "draft-section" : nil)
+        }
+        try await follow("Guide.md:3:4")
+        XCTAssertEqual(project.filePreviewMode(for: destination), .source)
+        XCTAssertEqual(target.pendingMarkdownSource?.offset, (draft as NSString).range(of: "Draft").location)
+        XCTAssertTrue(target.nativeTextStorage === storage)
+        XCTAssertTrue(target.documentUndoManager === undo)
+        XCTAssertEqual(target.text, draft)
+        XCTAssertTrue(target.isDirty)
+        XCTAssertEqual(try Data(contentsOf: guide), Data(original.utf8))
     }
 
     @MainActor

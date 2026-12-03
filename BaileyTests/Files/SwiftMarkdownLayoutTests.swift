@@ -290,7 +290,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
             reports.contains { $0.source == image && $0.revision == file.textPreviewRequestID && $0.text == "needle" }
         }
         XCTAssertFalse(find.isPresented)
-        file.pendingMarkdownFragment = "tail"
+        file.pendingMarkdownFragment = .snapshot("tail")
         try await wait { scroll.contentView.bounds.minY > 5_000 }
         find.present()
         try await wait { hasFindField(host) }
@@ -431,7 +431,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
             try await wait { file.currentMarkdownSnapshot != nil }
             for (anchor, range) in zip(anchors, ranges) {
                 XCTAssertNotEqual(range.location, NSNotFound)
-                file.pendingMarkdownFragment = anchor
+                file.pendingMarkdownFragment = .snapshot(anchor)
                 try await wait {
                     file.pendingMarkdownFragment == nil && reports.contains {
                         $0.revision == file.textPreviewRequestID && $0.source == range && $0.text == expected(range)
@@ -1048,7 +1048,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         weak var beforeRename = file.currentMarkdownSnapshot
         XCTAssertNotNil(beforeRename)
         let storage = file.nativeTextStorage
-        file.pendingMarkdownFragment = "before"
+        file.pendingMarkdownFragment = .snapshot("before")
         file.pendingMarkdownSource = (file.textPreviewRequestID, 2, true)
         try FileManager.default.moveItem(at: original, to: renamed)
         file.updatePath(renamed.path)
@@ -1063,7 +1063,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         let changed = Data("# After reload 中文\n".utf8)
         try changed.write(to: renamed)
         weak var beforeReload = file.currentMarkdownSnapshot
-        file.pendingMarkdownFragment = "before"
+        file.pendingMarkdownFragment = .snapshot("before")
         file.reloadFromDiskIfClean()
         try await file.waitForText()
         XCTAssertNil(file.markdownSnapshot)
@@ -2200,7 +2200,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
             }
             if let fallback {
                 // A resource that has never mounted is not a known failure.
-                file.pendingMarkdownFragment = "horizontal-content"
+                file.pendingMarkdownFragment = .snapshot("horizontal-content")
                 let resolved = try await settle {
                     reports.contains { $0.revision == file.textPreviewRequestID && $0.source == fallbackRange && $0.text == fallback }
                 }

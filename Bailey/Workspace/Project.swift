@@ -405,10 +405,10 @@ final class Project: nonisolated Identifiable {
             }
         }
         let components = url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
-        let fragment = components?.fragment
+        let fragment = components?.fragment.flatMap { $0.isEmpty ? nil : $0 }
         // A same-document source fragment has no filesystem dependency.
         if action.fromSource, url?.scheme == nil, components?.path.isEmpty == true,
-           let fragment, !fragment.isEmpty {
+           let fragment {
             let index = await file.sourceNavigation()
             guard originIsCurrent(), let offset = index?.anchorTarget(fragment)?.sourceOffset else { return false }
             return file.locateMarkdownSource(offset)
@@ -419,23 +419,21 @@ final class Project: nonisolated Identifiable {
         do {
             let resolved = try await resource.resolvedNavigation(action)
             guard originIsCurrent() else { return false }
-            let tab = openFile(resolved.path, backend: resource.backend, workspace: sourceWorkspace,
-                               inGroup: sourceGroup, openingReadDirectory: resource.directory)
-            guard case .file(let destination) = tab.content else { return false }
-            if let fragment, !fragment.isEmpty, MarkdownDocument.supports(resolved.path),
-               !action.fromSource, resolved.location == nil {
-                destination.pendingMarkdownFragment = fragment
-                if filePreviewMode(for: tab) == .sideBySide {
-                    dock.select(.filePreview(tab.id))
-                } else {
-                    setFilePreviewMode(.preview, for: tab)
-                }
-                return true
+            let isMarkdown = MarkdownDocument.supports(resolved.path)
+            let surface: FileOpenSurface
+            if resolved.location != nil {
+                surface = .source
+            } else if isMarkdown, !action.fromSource {
+                surface = .markdownPreview(fragment: fragment)
+            } else if isMarkdown, fragment != nil {
+                surface = .source
+            } else {
+                surface = .current
             }
-            guard resolved.location != nil || (fragment?.isEmpty == false && MarkdownDocument.supports(resolved.path))
-            else { return true }
-            if filePreviewMode(for: tab) == .preview { setFilePreviewMode(.source, for: tab) }
-            dock.select(.tab(tab.id))
+            let tab = openFile(resolved.path, backend: resource.backend, workspace: sourceWorkspace,
+                               inGroup: sourceGroup, openingReadDirectory: resource.directory, surface: surface)
+            guard case .file(let destination) = tab.content else { return false }
+            guard case .source = surface else { return true }
             // The intended new target may live in another existing group.
             // Verify the new actual selected surface, not the old active group.
             let destinationGroup = dock.activeGroupID
@@ -453,40 +451,62 @@ final class Project: nonisolated Identifiable {
         }
     }
 
+    private enum FileOpenSurface {
+        case current
+        case source
+        case markdownPreview(fragment: String?)
+    }
+
     @discardableResult
     private func openFile(
         _ path: String, backend: WorkspaceBackend, workspace: String?,
         editorState: EditorState? = nil, inGroup groupID: UUID? = nil,
         activating: Bool = true, openingReadDirectory: String? = nil, directSourceOpen: Bool = false,
-        intent: DocumentOpenIntent = .keep
+        intent: DocumentOpenIntent = .keep, surface: FileOpenSurface = .current
     ) -> PaneTab {
-        if let tab = findFileTab(path: path, workspace: workspace) {
+        let existing = findFileTab(path: path, workspace: workspace)
+        let tab: PaneTab
+        if let existing {
+            tab = existing
             if activating, selectedTabID == tab.id, let workspace {
                 SSHHostWorkspaces.retryConnection(for: workspace, path: path)
             }
-            presentDocument(tab, existing: true, intent: intent, activating: activating)
-            return tab
+        } else {
+            let file = FileTab(
+                path: path, backend: backend, workspaceIdentity: workspace, openingReadDirectory: openingReadDirectory
+            )
+            // Direct Files/Finder opens can prepare their editor before mount.
+            if directSourceOpen, let language = file.sourceLanguageForPresentation(previewOnly: false) {
+                HighlightQueryCache.shared.prepare(language)
+            }
+            if let editorState { file.editorState = editorState }
+            tab = makeTab(content: .file(file))
         }
-        let file = FileTab(
-            path: path, backend: backend, workspaceIdentity: workspace, openingReadDirectory: openingReadDirectory
-        )
-        // A direct Files/Finder open selects this new tab even when keyboard
-        // focus stays in the Files pane. Preview navigation and restoration do
-        // not go through this early source hook.
-        if directSourceOpen, let language = file.sourceLanguageForPresentation(previewOnly: false) {
-            HighlightQueryCache.shared.prepare(language)
+
+        let companion = DockItem.filePreview(tab.id)
+        var selectedCompanion: DockItem?
+        if case .file(let file) = tab.content {
+            switch surface {
+            case .current: break
+            case .source:
+                if file.showsFilePreview { file.setFilePreview(false) }
+            case .markdownPreview(let fragment):
+                // An existing split keeps both surfaces and its layout. A
+                // fresh tab is configured before the Dock can present it.
+                if dock.group(containing: companion) != nil { selectedCompanion = companion }
+                if selectedCompanion != nil || file.showsFilePreview || file.setFilePreview(true) {
+                    file.pendingMarkdownFragment = fragment.map(FileTab.MarkdownFragment.link)
+                }
+            }
         }
-        if let editorState {
-            file.editorState = editorState
-        }
-        let tab = makeTab(content: .file(file))
-        presentDocument(tab, inGroup: groupID, intent: intent, activating: activating)
+        presentDocument(tab, existing: existing != nil, inGroup: groupID, intent: intent, activating: activating,
+                        selectingCompanion: selectedCompanion)
         return tab
     }
 
     private func presentDocument(
         _ tab: PaneTab, existing: Bool = false, inGroup groupID: UUID? = nil,
-        intent: DocumentOpenIntent, activating: Bool
+        intent: DocumentOpenIntent, activating: Bool, selectingCompanion: DockItem? = nil
     ) {
         if existing {
             if intent == .keep { keepBrowsingTab(tab.id) }
@@ -495,7 +515,14 @@ final class Project: nonisolated Identifiable {
         } else {
             insertNextToSelected(tab, inGroup: groupID)
         }
-        selectTab(tab.id, activating: activating)
+        if let selectingCompanion {
+            dock.select(selectingCompanion, activating: activating)
+            if dock.group(containing: selectingCompanion)?.selected == selectingCompanion {
+                selectedTabID = tab.id
+            }
+        } else {
+            selectTab(tab.id, activating: activating)
+        }
     }
 
     private func installBrowsingTab(_ tab: PaneTab, in group: DockGroup) {

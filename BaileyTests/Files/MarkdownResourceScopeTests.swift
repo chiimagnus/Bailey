@@ -1022,16 +1022,31 @@ final class MarkdownResourceScopeTests: XCTestCase {
         project.openFile(index.path)
         guard case .file(let source)? = project.focusedContent else { return XCTFail("Missing source") }
         try await source.waitForText()
+        let sourceTab = try XCTUnwrap(project.focusedTab)
+        let sourceGroup = try XCTUnwrap(project.dock.activeGroupID)
         source.setFilePreview(true)
-        let opened = await openLink(try XCTUnwrap(URL(string: "Guide.md#guide")), from: source, in: project)
-        XCTAssertTrue(opened)
-        XCTAssertFalse(destination.showsFilePreview, "The source surface of a split file must remain a source editor")
-        XCTAssertEqual(project.filePreviewMode(for: destinationTab), .sideBySide)
-        XCTAssertEqual(project.dock.activeGroupID, group)
-        XCTAssertEqual(project.dock.activeGroup?.selected, companion)
-        XCTAssertEqual(destination.pendingMarkdownFragment, "guide")
-        XCTAssertEqual(project.tabs.count, 2)
-        XCTAssertFalse(destination.isDirty)
+        var selectedItems: [DockItem] = []
+        project.dock.onActiveItemChange = { _, item in
+            if let item { selectedItems.append(item) }
+        }
+        defer { project.dock.onActiveItemChange = nil }
+        for (reference, fragment) in [("Guide.md", nil), ("Guide.md#guide", "guide")] as [(String, String?)] {
+            project.selectTab(sourceTab.id)
+            selectedItems.removeAll()
+            let opened = await openLink(try XCTUnwrap(URL(string: reference)), from: source, in: project)
+            XCTAssertTrue(opened)
+            XCTAssertFalse(destination.showsFilePreview, "The source surface of a split file must remain a source editor")
+            XCTAssertEqual(project.filePreviewMode(for: destinationTab), .sideBySide)
+            XCTAssertEqual(project.dock.activeGroupID, group)
+            XCTAssertEqual(project.dock.activeGroup?.selected, companion)
+            XCTAssertEqual(project.dock.root.group(id: sourceGroup)?.selected, .tab(sourceTab.id),
+                           "Opening the companion must not replace what was displayed in the other pane")
+            XCTAssertEqual(selectedItems, [companion], "Selection must not detour through the source surface")
+            XCTAssertEqual(project.selectedTab?.id, destinationTab.id)
+            XCTAssertEqual(destination.readyMarkdownFragment, fragment)
+            XCTAssertEqual(project.tabs.count, 2)
+            XCTAssertFalse(destination.isDirty)
+        }
     }
 
     func testMarkdownLinkFromInactiveFileCannotOpenInAnotherGroup() async throws {
@@ -1087,7 +1102,7 @@ final class MarkdownResourceScopeTests: XCTestCase {
         guard case .file(let target)? = project.focusedContent else { return XCTFail("Missing linked file") }
         try await target.waitForText()
         XCTAssertEqual(target.path, link.path)
-        XCTAssertEqual(target.pendingMarkdownFragment, "guide")
+        XCTAssertEqual(target.readyMarkdownFragment, "guide")
         let narrow = file.previewResource(in: docs.path)
         do {
             _ = try await narrow.read(url, maxBytes: 128)

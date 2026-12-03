@@ -179,7 +179,7 @@ final class FileTab: nonisolated Identifiable {
 
     /// A true close or accepted replacement releases the old native document,
     /// independently of any cached SwiftUI/AppKit view lifetime.
-    func retireNativeEditor() {
+    func retireNativeEditor(keepingMarkdownLink: Bool = false) {
         delimitedEditingGrid?.cancelEditing()
         delimitedEditTask?.cancel()
         delimitedTable.retire()
@@ -188,7 +188,9 @@ final class FileTab: nonisolated Identifiable {
         invalidateMarkdown()
         pendingMarkdownSource = nil
         markdownNavigationFailed = false
-        if case .text = content { pendingMarkdownFragment = nil }
+        if !keepingMarkdownLink || pendingMarkdownFragment?.waitsForFileRead != true {
+            pendingMarkdownFragment = nil
+        }
         delimitedSeparator = nil
         invalidateSVGPreview()
         (graphicViewport as? RasterScrollView)?.retire()
@@ -371,7 +373,7 @@ final class FileTab: nonisolated Identifiable {
 
     @ObservationIgnored private var reloadGeneration: UInt = 0
     @ObservationIgnored private var isRetired = false
-    @ObservationIgnored private var reloadTask: Task<Void, Never>?
+    private var reloadTask: Task<Void, Never>?
     @ObservationIgnored private var originalImageTask: (id: UUID, cancel: () -> Void)?
     @ObservationIgnored private var refreshPending = false
     /// A previously requested read must resume after reconnect; restored tabs
@@ -448,7 +450,25 @@ final class FileTab: nonisolated Identifiable {
     @ObservationIgnored var markdownReadingViewportY: CGFloat = 0
     var markdownSourceOffset: Int?
     @ObservationIgnored var pendingMarkdownSource: (request: String, offset: Int, focus: Bool)?
-    var pendingMarkdownFragment: String?
+    enum MarkdownFragment: Equatable {
+        case snapshot(String)
+        case link(String)
+
+        var waitsForFileRead: Bool {
+            if case .link = self { return true }
+            return false
+        }
+    }
+
+    var pendingMarkdownFragment: MarkdownFragment?
+
+    var readyMarkdownFragment: String? {
+        switch pendingMarkdownFragment {
+        case .snapshot(let name): return name
+        case .link(let name): return reloadTask == nil ? name : nil
+        case nil: return nil
+        }
+    }
     var markdownNavigationFailed = false
     private var markdownLocationTask: Task<Bool, Never>?
     var isPreparingMarkdownLocation: Bool { markdownLocationTask != nil && editorView == nil }
@@ -888,10 +908,11 @@ final class FileTab: nonisolated Identifiable {
     func setFilePreview(_ enabled: Bool) -> Bool {
         guard previewKind != nil, finishDelimitedInput() else { return false }
         switch content {
-        case .text, .loading:
+        case .text, .loading, .unavailable:
+            // Requested presentation is independent of read/decode success.
             previewOverride = enabled
             return true
-        case .image, .media, .unavailable: return false
+        case .image, .media: return false
         }
     }
 
@@ -2009,7 +2030,11 @@ final class FileTab: nonisolated Identifiable {
             guard !Task.isCancelled, self.reloadGeneration == generation,
                   !self.isDirty, self.readOnlyReason == nil else { return }
             self.retireMedia()
-            self.retireNativeEditor()
+            if case .text = loaded.content {
+                self.retireNativeEditor(keepingMarkdownLink: true)
+            } else {
+                self.retireNativeEditor()
+            }
             self.graphicViewportPosition = nil
             self.content = loaded.content
             switch loaded.content {
