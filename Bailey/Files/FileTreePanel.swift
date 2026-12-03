@@ -661,11 +661,6 @@ private struct FileTreeRow: View {
             }
         }
         Divider()
-        TreeSelectionMenu(
-            selectAll: { if isCurrentTarget() { model.selectAllVisible() } },
-            canDeselect: { !model.selectedPaths.isEmpty },
-            deselect: { if isCurrentTarget() { model.clearExplicitSelection() } })
-        Divider()
         if !multiple {
             Button(String(localized: "Rename", table: "Sidebar")) {
                 guard isCurrentTarget() else { return }

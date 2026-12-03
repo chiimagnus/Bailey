@@ -1023,15 +1023,6 @@ struct RecentCommitsView: View {
         }
     }
 
-    private var graphSelectionMenu: TreeSelectionMenu {
-        TreeSelectionMenu(
-            canSelectAll: { canPerformSelectionCommand(.selectAll) },
-            selectAll: { performSelectionCommand(.selectAll) },
-            canDeselect: { canPerformSelectionCommand(.deselectAll) },
-            deselect: { performSelectionCommand(.deselectAll) }
-        )
-    }
-
     private func handleGraphKey(_ event: NSEvent) -> Bool {
         guard isKeyboardActive, keyboardOwner.view?.window?.firstResponder === keyboardOwner.view,
               event.modifierFlags.intersection([.control, .option]).isEmpty,
@@ -1367,8 +1358,6 @@ struct RecentCommitsView: View {
             Button(String(localized: "Copy Commit Subject", table: "Git")) {
                 copy(commit.subject)
             }
-            Divider()
-            graphSelectionMenu
         }
     }
 
@@ -1405,9 +1394,7 @@ struct RecentCommitsView: View {
                 squashAction(hashes)
             }
             .disabled(!canActOnCommit || !canSquash)
-            Divider()
         }
-        graphSelectionMenu
     }
 
     private struct HostedRemote: Identifiable {

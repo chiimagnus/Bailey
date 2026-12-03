@@ -156,7 +156,7 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertTrue(secondRow.waitForExistence(timeout: 25))
         firstRow.click()
         secondRow.rightClick()
-        XCTAssertTrue(app.menuItems["Select All"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.menuItems["Reveal in Finder"].waitForExistence(timeout: 8))
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
         let tab = window.buttons.matching(NSPredicate(
@@ -510,7 +510,7 @@ final class GitChangesUITests: XCTestCase {
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
         change.rightClick()
-        XCTAssertTrue(app.menuItems["Select All"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.menuItems["Reveal in Finder"].waitForExistence(timeout: 8))
         app.typeKey("u", modifierFlags: [.command, .option])
         expectLayout(split: true)
         fileMenu.click()
@@ -1609,13 +1609,11 @@ final class GitChangesUITests: XCTestCase {
             XCTAssertFalse(menu.menuItems[title].exists)
         }
         XCTAssertTrue(a.isSelected && !b.isSelected)
-        let selectAll = menu.menuItems["Select All"]
-        let deselect = menu.menuItems["Deselect"]
-        try WorkspaceUITestSupport.assertOptionAlternate(selectAll, deselect)
+        XCTAssertFalse(menu.menuItems["Select All"].exists)
+        XCTAssertFalse(menu.menuItems["Deselect"].exists)
+        app.typeKey(.escape, modifierFlags: [])
         app.typeKey("a", modifierFlags: .command)
         XCTAssertTrue(a.isSelected && b.isSelected)
-        b.rightClick()
-        XCTAssertTrue(deselect.waitForExistence(timeout: 5))
         app.typeKey("a", modifierFlags: [.command, .option])
         XCTAssertFalse(a.isSelected || b.isSelected)
     }
@@ -1673,7 +1671,7 @@ final class GitChangesUITests: XCTestCase {
         XCUIElement.perform(withKeyModifiers: .command) { two.click() }
         XCTAssertTrue(one.isSelected && two.isSelected)
         two.rightClick()
-        XCTAssertTrue(app.menuItems["Select All"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.menuItems["Reveal in Finder"].waitForExistence(timeout: 8))
         let forbiddenTitles = ["Stage Changes", "Unstage Changes", "Discard Changes…", "Open File"]
         let menuTitles = Set(app.menuItems.matching(NSPredicate(
             format: "title IN %@", forbiddenTitles
@@ -1847,7 +1845,7 @@ final class GitChangesUITests: XCTestCase {
                       "Same path in STAGED and CHANGES must remain two selectable resources")
 
         changes.rightClick()
-        XCTAssertTrue(app.menuItems["Select All"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.menuItems["Reveal in Finder"].waitForExistence(timeout: 8))
         let dangerous = ["Stage Changes", "Unstage Changes", "Discard Changes…"]
         let menuTitles = Set(app.menuItems.matching(NSPredicate(
             format: "title IN %@", dangerous

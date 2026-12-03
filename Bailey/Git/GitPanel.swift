@@ -2291,18 +2291,6 @@ struct GitPanel: View {
         })
     }
 
-    private var changeSelectionMenu: TreeSelectionMenu {
-        TreeSelectionMenu(
-            canSelectAll: { hasCurrentPanelTarget && !changesDisplay.navigation.isEmpty },
-            selectAll: {
-                if hasCurrentPanelTarget { model.selectAllChanges(visible: changesDisplay.selections) }
-            },
-            canDeselect: { hasCurrentPanelTarget && !model.selectedChanges.isEmpty },
-            deselect: {
-                if hasCurrentPanelTarget { model.clearChangeSelection() }
-            })
-    }
-
     /// A mixed STAGED / CHANGES / MERGE selection must never be partially mutated.
     private func selectedEntries(for target: ChangeSelection, kind: GitEntryRow.Kind) -> [GitStatusModel.Entry] {
         guard canOperateSelectedChanges(target, kind: kind) else { return [] }
@@ -2319,6 +2307,19 @@ struct GitPanel: View {
     private func focusContextChange(_ key: ChangeSelection) {
         guard hasCurrentPanelTarget else { return }
         contextChange = key
+    }
+
+    private func isChangeContextMenu(
+        _ menu: NSMenu, for key: ChangeSelection, kind: GitEntryRow.Kind
+    ) -> Bool {
+        guard contextChange == key, menu !== NSApp.mainMenu, menu.supermenu == nil else { return false }
+        if menu.items.contains(where: { $0.title == kind.indexActionTitle }) { return true }
+
+        // A mixed local selection offers only Finder; other Finder menus have different actions.
+        let items = menu.items.filter { !$0.isSeparatorItem }
+        guard remoteName == nil, items.count == 1, let item = items.first else { return false }
+        return item.title == String(localized: "Reveal in Finder", table: "Sidebar")
+            && item.keyEquivalent == "r" && item.keyEquivalentModifierMask == [.command, .option]
     }
 
     private func dismissContextChange(_ key: ChangeSelection) {
@@ -2468,11 +2469,13 @@ struct GitPanel: View {
             )
         }
         .background {
-            ContextMenuClickTarget(
-                onContextClick: { focusContextChange(key) },
-                onMenuClosed: { dismissContextChange(key) },
-                isExpectedMenu: { contextChange == key && TreeSelectionMenu.isContextMenu($0) }
-            )
+            if hasDirectoryContextMenu(key, allowsBatchMutation: allowsBatchMutation) {
+                ContextMenuClickTarget(
+                    onContextClick: { focusContextChange(key) },
+                    onMenuClosed: { dismissContextChange(key) },
+                    isExpectedMenu: { isChangeContextMenu($0, for: key, kind: kind) }
+                )
+            }
         }
         .contextMenu {
             directoryMenu(path: item.path, target: key, kind: kind,
@@ -2491,18 +2494,16 @@ struct GitPanel: View {
                                       section: kind.rawValue, path: component.path)
         return AnyView(TreeCompactSegment(component: component, index: index,
             isContextTarget: contextChange == context,
+            hasContextMenu: hasDirectoryContextMenu(context, allowsBatchMutation: allowsBatchMutation),
             onClick: {
                 guard hasCurrentPanelTarget else { return }
                 if selectGitChangeForPointer(cursor) { return }
                 model.toggleCollapsedFolder(kind.rawValue + ":" + row.path)
                 if isGitActive { keyboardOwner.focus() }
             },
-            onContextClick: {
-                guard hasCurrentPanelTarget else { return }
-                contextChange = context
-            },
+            onContextClick: { focusContextChange(context) },
             onMenuClosed: { dismissContextChange(context) },
-            isExpectedMenu: { contextChange == context && TreeSelectionMenu.isContextMenu($0) }) {
+            isExpectedMenu: { isChangeContextMenu($0, for: context, kind: kind) }) {
                 directoryMenu(path: component.path, target: context, kind: kind,
                     stageTrigger: .entry(path: component.path, operation: .stage),
                     unstageTrigger: .entry(path: component.path, operation: .unstage),
@@ -2550,11 +2551,10 @@ struct GitPanel: View {
             contextRing: contextChange == key,
             onContextClick: { focusContextChange(key) },
             onMenuClosed: { dismissContextChange(key) },
-            isExpectedMenu: { contextChange == key && TreeSelectionMenu.isContextMenu($0) },
+            isExpectedMenu: { isChangeContextMenu($0, for: key, kind: kind) },
             isRemote: remoteName != nil,
             multipleSelection: isGroupContext(key),
             canBatchOperate: allowsBatchMutation,
-            selectionMenu: changeSelectionMenu,
             revealBatch: {
                 NSWorkspace.shared.activateFileViewerSelecting(
                     revealablePaths(for: key).map { URL(fileURLWithPath: $0) }
@@ -2693,6 +2693,18 @@ struct GitPanel: View {
         }
     }
 
+    private func hasDirectoryContextMenu(_ target: ChangeSelection, allowsBatchMutation: Bool) -> Bool {
+        remoteName == nil || !isGroupContext(target)
+            || isDirectoryContextValid(target, allowsBatchMutation: allowsBatchMutation)
+    }
+
+    private func isDirectoryContextValid(_ target: ChangeSelection, allowsBatchMutation: Bool) -> Bool {
+        hasCurrentPanelTarget && model.canUseCurrentStatus
+            && target.scope == model.currentScope && target.repository == model.repoRoot
+            && (isGroupContext(target) ? allowsBatchMutation : (!model.selectedChanges.contains(target)
+                || changesDisplay.selections.uniquelyContains([target])))
+    }
+
     @ViewBuilder
     private func directoryMenu(
         path: String, target: ChangeSelection, kind: GitEntryRow.Kind,
@@ -2700,22 +2712,18 @@ struct GitPanel: View {
         allowsBatchMutation: Bool
     ) -> some View {
         let multiple = isGroupContext(target)
-        let valid = hasCurrentPanelTarget && model.canUseCurrentStatus
-            && target.scope == model.currentScope && target.repository == model.repoRoot
-            && (multiple ? allowsBatchMutation : (!model.selectedChanges.contains(target)
-                || changesDisplay.selections.uniquelyContains([target])))
+        let valid = isDirectoryContextValid(target, allowsBatchMutation: allowsBatchMutation)
         let flags = changesDisplay.pathFlags[kind] ?? [:]
         let available = valid && flags[target.path] != nil
         if !multiple || valid {
             if kind == .staged {
-                Button(String(localized: "Unstage Changes", table: "Sidebar")) {
+                Button(kind.indexActionTitle) {
                     performOperation(unstageTrigger) {
                         model.unstageEntries(selectedEntries(for: target, kind: kind))
                     }
                 }.disabled(model.isBusy || !model.canUseCurrentStatus || !available)
             } else {
-                Button(kind == .merge ? String(localized: "Mark Resolved (Stage)", table: "Sidebar")
-                       : String(localized: "Stage Changes", table: "Sidebar")) {
+                Button(kind.indexActionTitle) {
                     performOperation(stageTrigger) {
                         model.stageEntries(selectedEntries(for: target, kind: kind))
                     }
@@ -2732,9 +2740,8 @@ struct GitPanel: View {
                     }
                 }
             }
-            Divider()
+            if remoteName == nil { Divider() }
         }
-        changeSelectionMenu
         if remoteName == nil {
             Button(String(localized: "Reveal in Finder", table: "Sidebar")) {
                 NSWorkspace.shared.activateFileViewerSelecting(
@@ -3144,6 +3151,16 @@ struct GitPanel: View {
     }
 }
 
+private extension GitStatusModel.ChangeSection {
+    var indexActionTitle: String {
+        switch self {
+        case .merge: String(localized: "Mark Resolved (Stage)", table: "Sidebar")
+        case .staged: String(localized: "Unstage Changes", table: "Sidebar")
+        case .unstaged: String(localized: "Stage Changes", table: "Sidebar")
+        }
+    }
+}
+
 private struct GitEntryRow: View {
     typealias Kind = GitStatusModel.ChangeSection
 
@@ -3163,7 +3180,6 @@ private struct GitEntryRow: View {
     let isRemote: Bool
     let multipleSelection: Bool
     let canBatchOperate: Bool
-    let selectionMenu: TreeSelectionMenu
     let revealBatch: () -> Void
     let disabled: Bool
     let isStageLoading: Bool
@@ -3203,11 +3219,13 @@ private struct GitEntryRow: View {
             )
         }
         .overlay {
-            ContextMenuClickTarget(
-                onContextClick: onContextClick, onMenuClosed: onMenuClosed,
-                isExpectedMenu: isExpectedMenu
-            )
+            if !isRemote || !multipleSelection || canBatchOperate {
+                ContextMenuClickTarget(
+                    onContextClick: onContextClick, onMenuClosed: onMenuClosed,
+                    isExpectedMenu: isExpectedMenu
+                )
                 .contextMenu { menu }
+            }
         }
     }
 
@@ -3226,16 +3244,9 @@ private struct GitEntryRow: View {
             Divider()
         }
         if !multipleSelection || canBatchOperate {
-            switch kind {
-            case .merge:
-                Button(String(localized: "Mark Resolved (Stage)", table: "Sidebar")) { stage() }
-                    .disabled(disabled)
-            case .staged:
-                Button(String(localized: "Unstage Changes", table: "Sidebar")) { unstage() }
-                    .disabled(disabled)
-            case .unstaged:
-                Button(String(localized: "Stage Changes", table: "Sidebar")) { stage() }
-                    .disabled(disabled)
+            Button(kind.indexActionTitle, action: kind == .staged ? unstage : stage)
+                .disabled(disabled)
+            if kind == .unstaged {
                 Button(multipleSelection ? String(localized: "Discard Changes…", table: "Sidebar")
                        : destructiveMenuTitle) { discard() }
                     .disabled(disabled)
@@ -3244,7 +3255,7 @@ private struct GitEntryRow: View {
                         .disabled(disabled)
                 }
             }
-            Divider()
+            if !isRemote { Divider() }
         }
         if !isRemote {
             Button(String(localized: "Reveal in Finder", table: "Sidebar")) {
@@ -3256,7 +3267,6 @@ private struct GitEntryRow: View {
             }
             .keyboardShortcut(PathMenuShortcut.reveal)
         }
-        selectionMenu
     }
 
     private var destructiveMenuTitle: String {
