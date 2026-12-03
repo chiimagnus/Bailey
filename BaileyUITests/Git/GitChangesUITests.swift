@@ -1337,8 +1337,17 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertTrue(window.textViews.firstMatch.waitForExistence(timeout: 15),
                       "A real Git Changes click must open its native editable Diff")
 
+        let latest = "second external edit 中文\nwith additional lines\n"
+        try latest.write(to: file, atomically: true, encoding: .utf8)
+        let updatedDiff = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.textViews.allElementsBoundByIndex.contains {
+                ($0.value as? String)?.contains("with additional lines") == true
+            }
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [updatedDiff], timeout: 12), .completed,
+                       "The open Diff must refresh even when the Git Changes row stays the same")
         try fixture.git(["add", "--", "external.txt"])
-        XCTAssertEqual(try fixture.git(["show", ":external.txt"]), Data("external edit 中文\n".utf8))
+        XCTAssertEqual(try fixture.git(["show", ":external.txt"]), Data(latest.utf8))
         try fixture.git(["-c", "user.name=BaileyUITest", "-c",
                          "user.email=tests@example.invalid", "commit", "-qm", "E2E external commit"])
         XCTAssertTrue(app.buttons.matching(
@@ -1347,7 +1356,7 @@ final class GitChangesUITests: XCTestCase {
           "External commit must appear in Git Graph through real file events")
         XCTAssertNotEqual(try fixture.git(["rev-parse", "HEAD"]), headBefore)
         XCTAssertTrue(try fixture.git(["status", "--porcelain=v1"]).isEmpty)
-        XCTAssertEqual(try Data(contentsOf: file), Data("external edit 中文\n".utf8))
+        XCTAssertEqual(try Data(contentsOf: file), Data(latest.utf8))
     }
 
     func testIgnoreMenuRejectsTrackedChangesAndWritesLiteralUntrackedRule() throws {

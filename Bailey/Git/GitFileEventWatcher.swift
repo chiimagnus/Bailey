@@ -1,5 +1,6 @@
 import CoreServices
 import Foundation
+import os
 
 /// Native recursive change notifications for a local checkout and its Git metadata.
 /// Files also needs paths and loss flags; Git keeps its existing change-only callback.
@@ -84,6 +85,77 @@ nonisolated final class GitFileEventWatcher {
         FSEventStreamStop(stream)
         FSEventStreamInvalidate(stream)
         FSEventStreamRelease(stream)
+    }
+
+    /// Observe content inputs independently of the Files and Git panels.
+    @MainActor
+    static func watchContent(
+        files: [String], gitDirectories: [String] = [],
+        onChange: @MainActor () -> Void
+    ) async {
+        let metadata = gitDirectories.map(LocalPathScope.physicalPath)
+        func targets() -> Set<String> {
+            Set(files.flatMap { path in
+                [LocalPathScope.resolvedPath(path),
+                 LocalPathScope.physicalPath((path as NSString).deletingLastPathComponent)
+                    + "/" + (path as NSString).lastPathComponent]
+            })
+        }
+        var watched = targets()
+        while !Task.isCancelled {
+            let parents = watched.map { path -> String in
+                var parent = (path as NSString).deletingLastPathComponent
+                while !parent.isEmpty && parent != "/" && !FileManager.default.fileExists(atPath: parent) {
+                    parent = (parent as NSString).deletingLastPathComponent
+                }
+                return parent
+            }
+            let inputs = parents + metadata
+            guard let first = inputs.first else { return }
+            let paths = Self.paths(root: first, gitDirectory: nil, worktrees: Array(inputs.dropFirst()))
+            let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            let renew = OSAllocatedUnfairLock(initialState: false)
+            let files = watched
+            guard let watcher = Self(paths: paths, onEvents: { batch in
+                let rootChanged = batch.contains { $0.flags & UInt32(kFSEventStreamEventFlagRootChanged) != 0 }
+                if rootChanged { renew.withLock { $0 = true } }
+                if rootChanged || batch.contains(where: { affectsContent($0, files: files, metadata: metadata) }) {
+                    continuation.yield(())
+                }
+            }) else { return }
+            defer { continuation.finish(); withExtendedLifetime(watcher) {} }
+            guard !Task.isCancelled else { return }
+            // SinceNow cannot replay an external write between the snapshot and subscription.
+            onChange()
+            for await _ in events {
+                guard !Task.isCancelled else { return }
+                let next = targets()
+                if renew.withLock({ $0 }) || next != watched {
+                    watched = next
+                    break
+                }
+                onChange()
+            }
+        }
+    }
+
+    static func affectsContent(_ event: Event, files: Set<String>, metadata: [String]) -> Bool {
+        let lost = kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped
+            | kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagRootChanged
+        if event.flags & UInt32(lost) != 0 { return true }
+        if files.contains(event.path) { return true }
+        let topology = kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemRemoved
+            | kFSEventStreamEventFlagItemCreated
+        if event.flags & UInt32(topology) != 0,
+           files.contains(where: { LocalPathScope.contains($0, in: event.path) }) { return true }
+        return metadata.contains { directory in
+            let prefix = directory + "/"
+            guard event.path.hasPrefix(prefix) else { return false }
+            let path = event.path.dropFirst(prefix.count)
+            return path == "index" || path == "HEAD" || path == "packed-refs"
+                || path == "refs/heads" || path.hasPrefix("refs/heads/")
+                || path == "reftable" || path.hasPrefix("reftable/")
+        }
     }
 
     static func paths(
