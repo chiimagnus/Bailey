@@ -130,7 +130,16 @@ final class WorkspaceFilesUITests: XCTestCase {
         firstRow.click()
         XCTAssertTrue(firstTab.waitForExistence(timeout: 10))
         XCTAssertTrue(thirdTab.exists, "Return promotes the browsed document instead of duplicating it")
+        thirdTab.click()
+        let switchedBack = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.textViews.firstMatch.value as? String == "third file contents\n"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [switchedBack], timeout: 10), .completed)
+        XCTAssertTrue(firstTab.exists, "Selecting a permanent tab must not close the preview")
         firstRow.doubleClick()
+        let matchingFirst = window.buttons.matching(identifier: "bailey.tab.file")
+            .matching(NSPredicate(format: "value == %@", first.standardizedFileURL.path))
+        XCTAssertEqual(matchingFirst.count, 1, "A permanent open must reuse the exact existing preview")
         secondRow.click()
         XCTAssertTrue(secondTab.waitForExistence(timeout: 10))
         XCTAssertTrue(firstTab.exists, "Double-clicking a file keeps it")
