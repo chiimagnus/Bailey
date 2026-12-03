@@ -11,7 +11,6 @@ struct PaneTabItem: View {
     let isPaneFocused: Bool
     let isContextTarget: Bool
     let select: () -> Void
-    let close: () -> Void
     var body: some View {
         switch tab.content {
         case .session(let session):
@@ -19,7 +18,7 @@ struct PaneTabItem: View {
                 systemImage: "terminal", title: session.title,
                 isDisplayed: isDisplayed, isSelected: isSelected,
                 isKeyboardFocused: isKeyboardFocused, isPaneFocused: isPaneFocused,
-                isContextTarget: isContextTarget, select: select, close: close
+                isContextTarget: isContextTarget, select: select
             )
             .accessibilityIdentifier("bailey.tab.terminal")
         case .file(let file):
@@ -29,7 +28,7 @@ struct PaneTabItem: View {
                 isDisplayed: isDisplayed, isSelected: isSelected,
                 isKeyboardFocused: isKeyboardFocused, isPaneFocused: isPaneFocused,
                 isContextTarget: isContextTarget, isDirty: file.isDirty, isBrowsing: isBrowsing,
-                select: select, close: close
+                select: select
             )
             .help(file.path)
             .accessibilityIdentifier("bailey.tab.file")
@@ -40,7 +39,7 @@ struct PaneTabItem: View {
                 title: browser.title,
                 isDisplayed: isDisplayed, isSelected: isSelected,
                 isKeyboardFocused: isKeyboardFocused, isPaneFocused: isPaneFocused,
-                isContextTarget: isContextTarget, select: select, close: close
+                isContextTarget: isContextTarget, select: select
             )
             .help(browser.urlString)
         case .diff(let diff):
@@ -50,7 +49,7 @@ struct PaneTabItem: View {
                 isDisplayed: isDisplayed, isSelected: isSelected,
                 isKeyboardFocused: isKeyboardFocused, isPaneFocused: isPaneFocused,
                 isContextTarget: isContextTarget, isDirty: diff.isDirty, isBrowsing: isBrowsing,
-                select: select, close: close
+                select: select
             )
             .help(diff.path)
         }
@@ -75,7 +74,6 @@ struct TabItemChrome: View {
     var isDirty = false
     var isBrowsing = false
     let select: () -> Void
-    let close: () -> Void
 
     @State private var isHovering = false
 
@@ -83,18 +81,8 @@ struct TabItemChrome: View {
         let _ = themeChanges.revision
         Button(action: select) {
             HStack(spacing: 5) {
-                ZStack {
-                    if isHovering {
-                        Button(action: close) {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 8, weight: .bold))
-                                .foregroundStyle(.secondary)
-                                .frame(width: Self.iconWidth, height: Self.iconWidth)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(String(localized: "Close Tab", table: "Interface"))
-                    } else if let browserIcon {
+                Group {
+                    if let browserIcon {
                         BrowserFaviconView(browser: browserIcon, size: 11)
                             .font(.system(size: 9, weight: .medium))
                             .foregroundStyle(

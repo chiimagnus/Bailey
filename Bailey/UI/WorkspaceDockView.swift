@@ -681,8 +681,7 @@ struct DockTabGroupView: View {
                             project.keepBrowsingTab(paneTab.id)
                         }
                         select(item, extending: selectionChange(modifiers))
-                    },
-                    close: { close(item) }
+                    }
                 )
             } else {
                 TabItemChrome(
@@ -691,8 +690,7 @@ struct DockTabGroupView: View {
                     isSelected: isSelected,
                     isKeyboardFocused: tabKeyboardFocused && tabCursor == item, isPaneFocused: isFocused,
                     isContextTarget: project.dock.contextTarget == item,
-                    select: { select(item, extending: selectionChange(NSEvent.modifierFlags)) },
-                    close: { close(item) }
+                    select: { select(item, extending: selectionChange(NSEvent.modifierFlags)) }
                 )
                 .accessibilityIdentifier("bailey.dock.\(item.accessibilityName)")
             }
