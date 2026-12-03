@@ -380,12 +380,15 @@ struct DockTabGroupView: View {
     @Environment(\.controlActiveState) private var controlActiveState
 
     private var active: DockItem? { group.selected }
-    // Appearance follows reactive window and Dock state; permission to take
-    // native input is checked independently by canFocusGroup at execution.
-    private var isFocused: Bool {
+    // Appearance follows reactive window and Dock state; commands revalidate
+    // their current target, while canFocusGroup grants native input separately.
+    private var isProjectActive: Bool {
         controlActiveState == .key && manager.selectedProject === project
-            && project.dock.activeGroupID == group.id
             && !manager.isCommandPaletteVisible && !manager.isSSHFolderPickerVisible
+    }
+
+    private var isFocused: Bool {
+        isProjectActive && project.dock.activeGroupID == group.id
     }
 
     private var canFocusProject: () -> Bool {
@@ -822,8 +825,10 @@ struct DockTabGroupView: View {
     }
 
     private func focusedFileMenuTab(_ id: UUID) -> PaneTab? {
-        guard canFocusGroup(), project.dock.activeGroup?.selected == .tab(id) else { return nil }
-        return project.focusedTab
+        guard manager.selectedProject === project,
+              let tab = manager.focusedFileMenuTab, tab.id == id,
+              project.dock.group(containing: .tab(id))?.id == group.id else { return nil }
+        return tab
     }
 
     private func openHTML(_ tabID: UUID, saveFirst: Bool) {
@@ -938,21 +943,21 @@ struct DockTabGroupView: View {
         let tabID = tab.id
         if case .file(let file) = tab.content {
             let previewToggle = project.filePreviewToggle(for: tab)
-            let hasFocus = focusedFileMenuTab(tabID) != nil
+            let hasActiveDocument = isProjectActive && project.focusedTab?.id == tabID
             if let previewToggle {
                 Button(previewToggle.title) {
                     guard let current = focusedFileMenuTab(tabID) else { return }
                     project.toggleFilePreview(for: current)
                 }
                 .keyboardShortcut(FilePreviewMode.toggleShortcut)
-                .disabled(!hasFocus || !previewToggle.canToggle)
+                .disabled(!hasActiveDocument || !previewToggle.canToggle)
                 .modifierKeyAlternate(.option) {
                     Button(FilePreviewMode.sideBySide.title) {
                         guard let current = focusedFileMenuTab(tabID) else { return }
                         project.showFilePreviewSideBySide(for: current)
                     }
                     .keyboardShortcut(FilePreviewMode.sideBySideShortcut)
-                    .disabled(!hasFocus || !previewToggle.canShowSideBySide)
+                    .disabled(!hasActiveDocument || !previewToggle.canShowSideBySide)
                 }
             }
             if file.canPreviewFile, file.previewKind == .html {
@@ -978,7 +983,7 @@ struct DockTabGroupView: View {
                           current.canPreviewMarkdown else { return }
                     markdownOutlineTab = tabID
                 }
-                .disabled(!hasFocus || !file.canPreviewMarkdown)
+                .disabled(!hasActiveDocument || !file.canPreviewMarkdown)
                 Divider()
             } else if previewToggle != nil {
                 Divider()

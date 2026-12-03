@@ -946,11 +946,16 @@ final class WorkspaceWindowModel {
 
     var canSaveSelectedFile: Bool { selectedProject?.focusedContent?.isDirty == true }
 
-    private var activeFilePreviewTarget: (Project, PaneTab)? {
+    var focusedFileMenuTab: PaneTab? {
         guard !isClosed, !isCommandPaletteVisible, !isSSHFolderPickerVisible,
               attachedWindow?.isKeyWindow == true, attachedWindow?.attachedSheet == nil,
-              let project = selectedProject, project.dock.contextTarget == nil,
-              let tab = project.focusedTab else { return nil }
+              let tab = selectedProject?.focusedTab, case .file = tab.content else { return nil }
+        return tab
+    }
+
+    private var activeFilePreviewTarget: (Project, PaneTab)? {
+        guard let project = selectedProject, project.dock.contextTarget == nil,
+              let tab = focusedFileMenuTab else { return nil }
         return (project, tab)
     }
 

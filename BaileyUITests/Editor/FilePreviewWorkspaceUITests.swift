@@ -3,6 +3,116 @@ import XCTest
 
 @MainActor
 final class FilePreviewWorkspaceUITests: XCTestCase {
+    func testFocusedMarkdownContextMenusFollowWindowAndDockFocus() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let source = "# Security\n\nVisible security content.\n\n## Reporting\n\nReport details.\n"
+        let file = try fixture.file("SECURITY.md", text: source)
+        let other = try fixture.file("Other.md", text: "# Other\n\nOther document.\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            project: fixture.root, clipboardIsReadOnly: true)
+        let firstID = app.windows.firstMatch.identifier
+        let window = app.windows.matching(identifier: firstID).firstMatch
+        let editor = window.textViews.firstMatch
+        let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
+        let tab = WorkspaceUITestSupport.fileTab(file, in: window)
+        let menu = app.menus.containing(.menuItem, identifier: "Reveal in File Manager").firstMatch
+        let outline = WorkspaceUITestSupport.menuItem("Outline…", in: menu)
+        let split = WorkspaceUITestSupport.menuItem("Show Side by Side", in: menu)
+        let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        func open(_ url: URL) {
+            let row = WorkspaceUITestSupport.fileRow(url, in: window)
+            XCTAssertTrue(row.waitForExistence(timeout: 12))
+            row.doubleClick()
+            XCTAssertTrue(WorkspaceUITestSupport.fileTab(url, in: window).waitForExistence(timeout: 8))
+        }
+        func popup(_ title: String, enabled: Bool, canSplit: Bool? = nil) {
+            tab.rightClick()
+            let toggle = WorkspaceUITestSupport.menuItem(title, in: menu)
+            XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+            let screenshot = XCTAttachment(screenshot: window.screenshot())
+            screenshot.name = "SECURITY \(title) actualEnabled=\(toggle.isEnabled)"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+            XCTAssertEqual(toggle.isEnabled, enabled, "The context target must follow the actual active document")
+            XCTAssertTrue(outline.exists)
+            XCTAssertEqual(outline.isEnabled, enabled)
+            XCUIElement.perform(withKeyModifiers: .option) {
+                XCTAssertTrue(split.exists)
+                XCTAssertEqual(split.isEnabled, canSplit ?? enabled)
+            }
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(menu.waitForNonExistence(timeout: 5))
+        }
+        open(file)
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertEqual(editor.value as? String, source)
+        open(other)
+        popup("Show Preview", enabled: false)
+        tab.click()
+        editor.click()
+        popup("Show Preview", enabled: true)
+        app.typeKey("v", modifierFlags: [.command, .shift, .option])
+        let content = preview.staticTexts["Visible security content."]
+        XCTAssertTrue(content.waitForExistence(timeout: 12))
+        let companion = WorkspaceUITestSupport.element("bailey.dock.markdown-preview", in: app)
+        XCTAssertTrue(companion.waitForExistence(timeout: 8))
+        companion.click()
+        content.click()
+        let fileMenu = app.menuBars.menuBarItems["File"]
+        fileMenu.click()
+        XCTAssertTrue(WorkspaceUITestSupport.menuItem("Show Source", in: fileMenu).isEnabled,
+                      "The native File menu can operate on the active companion's document")
+        app.typeKey(.escape, modifierFlags: [])
+        popup("Show Source", enabled: true, canSplit: false)
+        tab.rightClick()
+        XCTAssertTrue(outline.waitForExistence(timeout: 8))
+        outline.click()
+        let reporting = app.buttons["bailey.markdown.outline.reporting"]
+        XCTAssertTrue(reporting.waitForExistence(timeout: 10))
+        reporting.click()
+        XCTAssertTrue(preview.exists, "Outline navigation preserves the active companion")
+        XCTAssertEqual(editor.value as? String, source)
+        tab.rightClick()
+        let collapse = WorkspaceUITestSupport.menuItem("Show Source", in: menu)
+        XCTAssertTrue(collapse.waitForExistence(timeout: 8))
+        collapse.click()
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(editor.value as? String, source)
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        XCTAssertTrue(preview.waitForExistence(timeout: 10), "Dismissing the popup restores the native File shortcut")
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        XCTAssertTrue(preview.waitForNonExistence(timeout: 10))
+
+        // The native input responder and window activation can change without
+        // selecting a different Dock item. The cached menu must not keep an old gate.
+        app.typeKey("n", modifierFlags: [.command, .shift])
+        let second = app.windows.matching(NSPredicate(format: "identifier != %@", firstID)).firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 10))
+        window.click()
+        editor.click()
+        popup("Show Preview", enabled: true)
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        XCTAssertTrue(preview.staticTexts["Visible security content."].waitForExistence(timeout: 12))
+        popup("Show Source", enabled: true)
+        files.click()
+        popup("Show Source", enabled: false)
+        preview.staticTexts["Visible security content."].click()
+        popup("Show Source", enabled: true)
+        tab.rightClick()
+        XCTAssertTrue(outline.waitForExistence(timeout: 8))
+        outline.click()
+        XCTAssertTrue(app.buttons["bailey.markdown.outline.reporting"].waitForExistence(timeout: 10))
+        app.typeKey(.escape, modifierFlags: [])
+        tab.rightClick()
+        let toggle = WorkspaceUITestSupport.menuItem("Show Source", in: menu)
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        toggle.click()
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertEqual(editor.value as? String, source)
+        XCTAssertEqual(try Data(contentsOf: file), Data(source.utf8))
+    }
+
     func testChineseTabMenusSwitchOnlyToTheOtherPresentation() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

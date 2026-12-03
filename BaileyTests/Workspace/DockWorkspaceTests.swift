@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Observation
 import XCTest
@@ -6,6 +7,65 @@ import XCTest
 @MainActor
 final class DockWorkspaceTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
+
+    func testFileMenuUsesTheFocusedDocumentAcrossItsSourceAndCompanion() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("SECURITY.md")
+        try "# Security\n\nBody.\n".write(to: path, atomically: true, encoding: .utf8)
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([root])
+        manager.openFile(path.path)
+        let project = try XCTUnwrap(manager.selectedProject)
+        let tab = try XCTUnwrap(project.selectedTab)
+        guard case .file(let file) = tab.content else { return XCTFail("Expected Markdown") }
+        try await file.waitForText()
+        let window = FileMenuTestWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        manager.attach(to: window)
+        window.permitsKey = true
+        XCTAssertNotNil(manager.filePreviewMenuTitle)
+        XCTAssertTrue(manager.focusedFileMenuTab === tab)
+        project.showFilePreviewSideBySide(for: tab)
+        project.dock.select(.filePreview(tab.id))
+        XCTAssertTrue(project.focusedTab === tab)
+        XCTAssertNotNil(manager.filePreviewMenuTitle,
+                        "The File menu already accepts the companion's underlying document")
+        XCTAssertTrue(manager.focusedFileMenuTab === tab,
+                      "Right-clicking the same document must not disagree merely because its preview owns input")
+        project.dock.selectForContextMenu(.tab(tab.id))
+        XCTAssertNil(manager.filePreviewMenuTitle, "A popup owns its native shortcut until dismissal")
+        XCTAssertTrue(manager.focusedFileMenuTab === tab)
+        project.dock.clearContextTarget()
+        project.dock.select(.files)
+        XCTAssertNil(manager.focusedFileMenuTab)
+        XCTAssertNil(manager.filePreviewMenuTitle)
+        project.selectTab(tab.id)
+        window.permitsKey = false
+        XCTAssertNil(manager.focusedFileMenuTab)
+        XCTAssertNil(manager.filePreviewMenuTitle)
+        window.permitsKey = true
+        manager.toggleCommandPalette()
+        XCTAssertNil(manager.focusedFileMenuTab)
+        XCTAssertNil(manager.filePreviewMenuTitle)
+        manager.dismissCommandPalette(restoringFocus: false)
+        manager.chooseSSHItems()
+        XCTAssertNil(manager.focusedFileMenuTab)
+        XCTAssertNil(manager.filePreviewMenuTitle)
+        manager.dismissSSHFolderPicker()
+        let other = Project(customDirectory: root.path + "/other", layout: manager.dockLayout)
+        manager.projects.append(other)
+        manager.selectedProjectID = other.id
+        XCTAssertNil(manager.focusedFileMenuTab)
+        manager.selectedProjectID = project.id
+        project.newBrowserTab(initialFocus: .none)
+        XCTAssertNotNil(project.focusedTab)
+        XCTAssertNil(manager.focusedFileMenuTab)
+        XCTAssertNil(manager.filePreviewMenuTitle)
+    }
 
     func testCloseOthersKeepsBackgroundGroupSelectionWithoutActivatingIt() throws {
         let project = Project(customDirectory: "/fixture/background menu", layout: .init())
@@ -1469,4 +1529,11 @@ final class DockWorkspaceTests: XCTestCase {
         dock.layout.resize(inner.id, to: 0.65)
         XCTAssertNotNil(dock.group(containing: .files))
     }
+}
+
+// Exercise window-owned command permission without taking the desktop's key focus.
+@MainActor
+private final class FileMenuTestWindow: NSWindow {
+    var permitsKey = false
+    override var isKeyWindow: Bool { permitsKey }
 }
