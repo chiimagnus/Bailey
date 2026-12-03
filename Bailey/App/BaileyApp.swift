@@ -266,6 +266,18 @@ private struct BaileyCommands: Commands {
             .keyboardShortcut("a", modifiers: [.command, .option])
             .disabled(tree?.canEditCommand?(.deselectAll) != true)
 
+            Button(String(localized: "Copy Path", table: "Sidebar")) {
+                pathActions?.copy(absolute: true)
+            }
+            .keyboardShortcut(PathMenuShortcut.copyAbsolute)
+            .disabled(pathActions?.paths(true).isEmpty != false)
+
+            Button(String(localized: "Copy Relative Path", table: "Sidebar")) {
+                pathActions?.copy(absolute: false)
+            }
+            .keyboardShortcut(PathMenuShortcut.copyRelative)
+            .disabled(pathActions?.paths(false).isEmpty != false)
+
             Divider()
 
             Button(String(localized: "Find…", table: "Interface")) {
@@ -453,18 +465,6 @@ private struct BaileyCommands: Commands {
             }
 
             Divider()
-
-            Button(String(localized: "Copy Path", table: "Sidebar")) {
-                pathActions?.copy(absolute: true)
-            }
-            .keyboardShortcut(PathMenuShortcut.copyAbsolute)
-            .disabled(pathActions?.paths(true).isEmpty != false)
-
-            Button(String(localized: "Copy Relative Path", table: "Sidebar")) {
-                pathActions?.copy(absolute: false)
-            }
-            .keyboardShortcut(PathMenuShortcut.copyRelative)
-            .disabled(pathActions?.paths(false).isEmpty != false)
 
             Button(String(localized: "Reveal in Finder", table: "Sidebar")) {
                 pathActions?.revealInFinder()

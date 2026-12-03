@@ -350,7 +350,7 @@ private struct FileTreeScrollView: View {
         case .moveTo: onCommand(.paste(into: model.selectedDirectoryPath ?? model.rootPath, move: true))
         case .delete: onCommand(.delete(model.selectedOperationPaths))
         case .selectAll: model.selectAllVisible()
-        case .deselectAll: model.clearSelection()
+        case .deselectAll: model.clearExplicitSelection()
         }
     }
 
@@ -616,6 +616,27 @@ private struct FileTreeRow: View {
             if isCurrentTarget() { onCommand(.copy(selection, cut: false)) }
         }
         .keyboardShortcut("c", modifiers: .command)
+        .modifierKeyAlternate(.option) {
+            Button(multiple ? String(localized: "Copy Paths", table: "Sidebar")
+                   : String(localized: "Copy Path", table: "Sidebar")) {
+                guard isCurrentTarget() else { return }
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(selection.joined(separator: "\n"), forType: .string)
+            }
+            .keyboardShortcut(PathMenuShortcut.copyAbsolute)
+        }
+        .modifierKeyAlternate([.option, .shift]) {
+            Button(multiple ? String(localized: "Copy Relative Paths", table: "Sidebar")
+                   : String(localized: "Copy Relative Path", table: "Sidebar")) {
+                guard isCurrentTarget() else { return }
+                let root = model.rootPath == "/" ? "/" : model.rootPath + "/"
+                let paths = selection.filter { $0.hasPrefix(root) }
+                    .map { String($0.dropFirst(root.count)) }
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string)
+            }
+            .keyboardShortcut(PathMenuShortcut.copyRelative)
+        }
 
         if !multiple && target.isDirectory {
             let pasteTitle = String(localized: "Paste", table: "Sidebar")
@@ -640,35 +661,10 @@ private struct FileTreeRow: View {
             }
         }
         Divider()
-        Button(String(localized: "Select All", table: "Sidebar")) {
-            if isCurrentTarget() { model.selectAllVisible() }
-        }
-        .keyboardShortcut("a", modifiers: .command)
-        .modifierKeyAlternate(.option) {
-            Button(String(localized: "Deselect", table: "Sidebar")) {
-                if isCurrentTarget() { model.clearSelection() }
-            }
-            .keyboardShortcut("a", modifiers: [.command, .option])
-            .disabled(model.selectedPaths.isEmpty)
-        }
-        Divider()
-        Button(multiple ? String(localized: "Copy Paths", table: "Sidebar")
-               : String(localized: "Copy Path", table: "Sidebar")) {
-            guard isCurrentTarget() else { return }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(selection.joined(separator: "\n"), forType: .string)
-        }
-        .keyboardShortcut(PathMenuShortcut.copyAbsolute)
-        Button(multiple ? String(localized: "Copy Relative Paths", table: "Sidebar")
-               : String(localized: "Copy Relative Path", table: "Sidebar")) {
-            guard isCurrentTarget() else { return }
-            let root = model.rootPath == "/" ? "/" : model.rootPath + "/"
-            let paths = selection.filter { $0.hasPrefix(root) }
-                .map { String($0.dropFirst(root.count)) }
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string)
-        }
-        .keyboardShortcut(PathMenuShortcut.copyRelative)
+        TreeSelectionMenu(
+            selectAll: { if isCurrentTarget() { model.selectAllVisible() } },
+            canDeselect: { !model.selectedPaths.isEmpty },
+            deselect: { if isCurrentTarget() { model.clearExplicitSelection() } })
         Divider()
         if !multiple {
             Button(String(localized: "Rename", table: "Sidebar")) {

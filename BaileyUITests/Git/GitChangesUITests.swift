@@ -156,7 +156,7 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertTrue(secondRow.waitForExistence(timeout: 25))
         firstRow.click()
         secondRow.rightClick()
-        XCTAssertTrue(app.menuItems["Copy Path"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.menuItems["Select All"].waitForExistence(timeout: 8))
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
         let tab = window.buttons.matching(NSPredicate(
@@ -510,7 +510,7 @@ final class GitChangesUITests: XCTestCase {
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
         change.rightClick()
-        XCTAssertTrue(app.menuItems["Copy Relative Path"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.menuItems["Select All"].waitForExistence(timeout: 8))
         app.typeKey("u", modifierFlags: [.command, .option])
         expectLayout(split: true)
         fileMenu.click()
@@ -1577,7 +1577,7 @@ final class GitChangesUITests: XCTestCase {
         }
     }
 
-    func testGitChangesPathShortcutsCopySelectedAndContextTargets() throws {
+    func testGitChangesMenusPreserveSelectionWithoutFileCopyCommands() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let first = try fixture.file("first.txt", text: "before\n")
         let second = try fixture.file("second.txt", text: "before\n")
@@ -1593,24 +1593,34 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertTrue(b.waitForExistence(timeout: 25))
         a.click()
 
-        app.typeKey("c", modifierFlags: [.command, .option])
-        WorkspaceUITestSupport.assertClipboard(first.path)
-        app.typeKey("c", modifierFlags: [.command, .option, .shift])
-        WorkspaceUITestSupport.assertClipboard("first.txt")
+        let edit = app.menuBars.menuBarItems["Edit"]
+        edit.click()
+        for title in ["Copy", "Copy Path", "Copy Relative Path"] {
+            XCTAssertFalse(WorkspaceUITestSupport.menuItem(title, in: edit).isEnabled)
+        }
+        app.typeKey(.escape, modifierFlags: [])
 
         b.rightClick()
-        XCTAssertTrue(app.menuItems["Copy Relative Path"].waitForExistence(timeout: 8))
-        XCTAssertTrue(app.menuItems["Open File"].exists)
-        XCTAssertFalse(app.menuItems["Open Changes"].exists)
-        app.typeKey("c", modifierFlags: [.command, .option, .shift])
-        WorkspaceUITestSupport.assertClipboard("second.txt")
+        let menu = app.menus.matching(identifier: "bailey.tree.file").firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 8))
+        XCTAssertTrue(menu.menuItems["Open File"].exists)
+        XCTAssertFalse(menu.menuItems["Open Changes"].exists)
+        for title in ["Copy", "Copy Path", "Copy Relative Path"] {
+            XCTAssertFalse(menu.menuItems[title].exists)
+        }
         XCTAssertTrue(a.isSelected && !b.isSelected)
-        app.typeKey("c", modifierFlags: [.command, .option])
-        WorkspaceUITestSupport.assertClipboard(first.path,
-                       "Dismissing the context menu must restore the prior keyboard target")
+        let selectAll = menu.menuItems["Select All"]
+        let deselect = menu.menuItems["Deselect"]
+        try WorkspaceUITestSupport.assertOptionAlternate(selectAll, deselect)
+        app.typeKey("a", modifierFlags: .command)
+        XCTAssertTrue(a.isSelected && b.isSelected)
+        b.rightClick()
+        XCTAssertTrue(deselect.waitForExistence(timeout: 5))
+        app.typeKey("a", modifierFlags: [.command, .option])
+        XCTAssertFalse(a.isSelected || b.isSelected)
     }
 
-    func testGitChangesBatchMenuCopiesEverySelectedPathAndHidesSingleFileActions() throws {
+    func testGitChangesBatchMenuHidesSingleFileAndCopyActions() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let first = try fixture.file("copy-first.txt", text: "first before\n")
         let second = try fixture.file("copy-second.txt", text: "second before\n")
@@ -1627,24 +1637,18 @@ final class GitChangesUITests: XCTestCase {
         one.click()
         XCUIElement.perform(withKeyModifiers: .command) { two.click() }
         one.rightClick()
-        let copyRelative = app.menuItems["Copy Relative Paths"]
-        XCTAssertTrue(copyRelative.waitForExistence(timeout: 8))
+        let menu = app.menus.matching(identifier: "bailey.tree.file").firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 8))
         let menuTitles = Set(app.menuItems.matching(NSPredicate(
             format: "title IN %@", ["Stage Changes", "Open File", "Open Changes"]
         )).allElementsBoundByIndex.map(\.title))
         XCTAssertTrue(menuTitles.contains("Stage Changes"))
-        for forbidden in ["Open File", "Open Changes"] {
-            XCTAssertFalse(menuTitles.contains(forbidden), "Batch menu unexpectedly includes \(forbidden)")
+        for forbidden in ["Open File", "Open Changes", "Copy", "Copy Paths", "Copy Relative Paths"] {
+            XCTAssertFalse(menu.menuItems[forbidden].exists, "Batch menu unexpectedly includes \(forbidden)")
         }
-        copyRelative.click()
-        XCTAssertEqual(NSPasteboard.general.string(forType: .string),
-                       "copy-first.txt\ncopy-second.txt")
+        XCTAssertTrue(menu.menuItems["Reveal in Finder"].exists)
+        app.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(one.isSelected && two.isSelected)
-
-        two.rightClick()
-        app.menuItems["Copy Paths"].click()
-        XCTAssertEqual(NSPasteboard.general.string(forType: .string),
-                       first.path + "\n" + second.path)
         XCTAssertEqual(try fixture.git(["show", ":copy-first.txt"]), Data("first before\n".utf8))
         XCTAssertEqual(try fixture.git(["show", ":copy-second.txt"]), Data("second before\n".utf8))
     }
@@ -1669,7 +1673,7 @@ final class GitChangesUITests: XCTestCase {
         XCUIElement.perform(withKeyModifiers: .command) { two.click() }
         XCTAssertTrue(one.isSelected && two.isSelected)
         two.rightClick()
-        XCTAssertTrue(app.menuItems["Copy Relative Paths"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.menuItems["Select All"].waitForExistence(timeout: 8))
         let forbiddenTitles = ["Stage Changes", "Unstage Changes", "Discard Changes…", "Open File"]
         let menuTitles = Set(app.menuItems.matching(NSPredicate(
             format: "title IN %@", forbiddenTitles
@@ -1843,7 +1847,7 @@ final class GitChangesUITests: XCTestCase {
                       "Same path in STAGED and CHANGES must remain two selectable resources")
 
         changes.rightClick()
-        XCTAssertTrue(app.menuItems["Copy Relative Paths"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.menuItems["Select All"].waitForExistence(timeout: 8))
         let dangerous = ["Stage Changes", "Unstage Changes", "Discard Changes…"]
         let menuTitles = Set(app.menuItems.matching(NSPredicate(
             format: "title IN %@", dangerous

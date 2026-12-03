@@ -66,7 +66,9 @@ final class FileTreeNativeDragView: NSView, NSDraggingSource {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         if let event = NSApp.currentEvent {
-            if event.type == .scrollWheel || event.type == .otherMouseDown { return nil }
+            // The underlying shared tree row owns passive hover, including compact segments.
+            if event.type == .mouseMoved || event.type == .mouseEntered || event.type == .mouseExited
+                || event.type == .scrollWheel || event.type == .otherMouseDown { return nil }
             if event.type == .rightMouseDown ||
                (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) {
                 return nil

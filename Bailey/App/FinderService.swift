@@ -53,12 +53,12 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate {
             name: NSMenu.didEndTrackingNotification, object: nil
         )
         removeUnusedViewMenu()
-        configureDeleteShortcut()
+        configureEditMenu()
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
         removeUnusedViewMenu()
-        configureDeleteShortcut()
+        configureEditMenu()
         workspace.applicationBecameActive()
     }
 
@@ -174,27 +174,53 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate {
         }
         if menu === NSApp.mainMenu {
             removeUnusedViewMenu()
-            configureDeleteShortcut()
+            configureEditMenu()
         } else if menu.supermenu === NSApp.mainMenu,
                   let index = notification.userInfo?["NSMenuItemIndex"] as? Int,
-                  let action = menu.item(at: index)?.action,
-                  action == #selector(TreeKeyboardView.copy(_:))
-                      || action == #selector(TreeKeyboardView.paste(_:))
-                      || action == #selector(TreeKeyboardView.delete(_:)) {
-            configureDeleteShortcut()
+                  let item = menu.item(at: index),
+                  item.action == #selector(TreeKeyboardView.delete(_:))
+                      || Self.editAlternates.contains(where: {
+                          item.action == $0.action || ($0.key == item.keyEquivalent
+                              && $0.modifiers.contains(item.keyEquivalentModifierMask))
+                      }) {
+            configureEditMenu()
         }
     }
 
-    private func configureDeleteShortcut() {
+    private static let editAlternates: [(action: Selector, key: String, modifiers: [NSEvent.ModifierFlags])] = [
+        (#selector(TreeKeyboardView.copy(_:)), "c", [[.command, .option], [.command, .option, .shift]]),
+        (#selector(TreeKeyboardView.paste(_:)), "v", [[.command, .option]]),
+        (#selector(TreeKeyboardView.selectAll(_:)), "a", [[.command, .option]])
+    ]
+
+    private func configureEditMenu() {
         guard let edit = NSApp.mainMenu?.items.compactMap(\.submenu).first(where: { menu in
             menu.items.contains { $0.action == #selector(TreeKeyboardView.copy(_:)) }
                 && menu.items.contains { $0.action == #selector(TreeKeyboardView.paste(_:)) }
-        }), let delete = edit.items.first(where: {
-            $0.action == #selector(TreeKeyboardView.delete(_:))
         }) else { return }
-        let shortcut = String(UnicodeScalar(NSBackspaceCharacter)!)
-        if delete.keyEquivalent != shortcut { delete.keyEquivalent = shortcut }
-        if !delete.keyEquivalentModifierMask.isEmpty { delete.keyEquivalentModifierMask = [] }
+
+        if let delete = edit.items.first(where: { $0.action == #selector(TreeKeyboardView.delete(_:)) }) {
+            let shortcut = String(UnicodeScalar(NSBackspaceCharacter)!)
+            if delete.keyEquivalent != shortcut { delete.keyEquivalent = shortcut }
+            if !delete.keyEquivalentModifierMask.isEmpty { delete.keyEquivalentModifierMask = [] }
+        }
+
+        // AppKit places alternates directly after their primary row. Keep SwiftUI's action
+        // items themselves so their focused values, shortcuts and enabled state stay intact.
+        for (action, key, modifiers) in Self.editAlternates {
+            guard var previous = edit.items.first(where: { $0.action == action }) else { continue }
+            for flags in modifiers {
+                guard let alternate = edit.items.first(where: {
+                    $0.keyEquivalent == key && $0.keyEquivalentModifierMask == flags
+                }) else { continue }
+                if !alternate.isAlternate { alternate.isAlternate = true }
+                if edit.index(of: alternate) != edit.index(of: previous) + 1 {
+                    edit.removeItem(alternate)
+                    edit.insertItem(alternate, at: edit.index(of: previous) + 1)
+                }
+                previous = alternate
+            }
+        }
     }
 
     private func removeUnusedViewMenu() {

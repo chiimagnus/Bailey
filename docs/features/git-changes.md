@@ -62,15 +62,12 @@ Stage All 需要有效仓库状态、未暂存更改且无进行中的 Git 操�
 Commit Staged 需要暂存更改、有效提交消息及当前操作许可。
 Stage All 暂存整个仓库的未暂存更改（包括未跟踪文件），不受选区、搜索过滤或目录展开状态限制；
 普通 Stage Changes 没有快捷键。Diff 布局切换见 [Diff](diff.md)。
-多个文件右键隐藏只打开一项 Diff／文件、HEAD 原文和单文件忽略规则，
-提供复制所选绝对／相对路径及 Finder 定位（本机）；
-绝对路径 ⌥⌘C、相对路径 ⌥⇧⌘C、本机 Finder 定位 ⌥⌘R 作用于有效的键盘目标，
-右键菜单展开时使用本次命中对象；这些路径快捷键属于 Git Changes，不由 Git Graph 接管。
-右键菜单直接执行自己的原生快捷键；菜单取消或执行完后临时目标失效，
-下一次普通命令按当前游标和选区处理。
-⌘C 复制当前 Git 选区的相对路径。单项菜单仍保留原能力。
+多个文件右键隐藏只打开一项 Diff／文件、HEAD 原文和单文件忽略规则，保留本机 Finder 定位。
+⌥⌘R 定位当前键盘选区；在右键菜单中则定位本次命中的项。复制文件和路径请用 Files。
+右键的「全选」⌘A 按住 ⌥ 原位变为「取消选中」⌥⌘A；清除选区不移动键盘游标。
+菜单取消或执行完后临时目标失效，下一次命令按当前游标和选区处理。
 STAGED／CHANGES 同一路径是两个独立选择对象；跨 STAGED、CHANGES、MERGE 的混合选区
-只能进行复制／定位，不显示只对其中一组生效的 Stage／Unstage／Discard，
+不显示只对其中一组生效的 Stage／Unstage／Discard，
 也不让行内批量按钮偷偷修改选区的一部分。MERGE 只能显式标记已解决，
 不能借混合选择暗中暂存冲突。批量 Git 操作执行时重新解析当前条目并核对真实 Section；
 Discard 仍逐文件指纹复核、原生确认，可取消且不修改未选择文件。
@@ -106,11 +103,8 @@ SSH 断连、切项目和过期状态不会退回本机路径执行。
 
 `GitUncommittedActionTests` 使用真实 Git 仓库验证储藏、复位、清理及异常结果。
 
-`WorkspaceFilesUITests` 与 `GitChangesUITests` 分别覆盖多选菜单与复制路径、
-混合分组不产生部分写入、右键不改游标或选区。
-
-Files 与 Git Changes 的路径快捷键须核对实际剪贴板结果，以及右键菜单关闭后
-原选区的命令归属；Git Graph 不注册路径复制菜单。按键注册成功不等于操作成功。
+`WorkspaceFilesUITests` 覆盖 Files 的路径命令及实际剪贴板结果；
+`GitChangesUITests` 覆盖混合分组不产生部分写入、右键不改游标或选区，以及 Git Changes 不接管文件复制。
 `GitChangesUITests` 通过真实 Dev App 验证外部工作区、index、HEAD 变化、跨项目隔离、文件夹按钮、
 命令面板取消后真实方向键／Space 导航，以及 Staged／Unstaged Diff 的不同基线。
 `GitBrowsingRecoveryTests` 验证核心查询失败时文件与两侧 Diff 的真实内容、缓存和目标隔离、

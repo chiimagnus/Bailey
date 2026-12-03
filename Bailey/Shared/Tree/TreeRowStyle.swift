@@ -22,6 +22,30 @@ enum PathMenuShortcut {
     }
 }
 
+struct TreeSelectionMenu: View {
+    var canSelectAll: () -> Bool = { true }
+    let selectAll: () -> Void
+    let canDeselect: () -> Bool
+    let deselect: () -> Void
+
+    var body: some View {
+        Button(String(localized: "Select All", table: "Sidebar"), action: selectAll)
+            .keyboardShortcut("a", modifiers: .command)
+            .disabled(!canSelectAll())
+            .modifierKeyAlternate(.option) {
+                Button(String(localized: "Deselect", table: "Sidebar"), action: deselect)
+                    .keyboardShortcut("a", modifiers: [.command, .option])
+                    .disabled(!canDeselect())
+            }
+    }
+
+    static func isContextMenu(_ menu: NSMenu) -> Bool {
+        menu !== NSApp.mainMenu && menu.supermenu == nil && menu.items.contains {
+            $0.keyEquivalent == "a" && $0.keyEquivalentModifierMask == [.command, .option]
+        }
+    }
+}
+
 /// Only pointer input in this tree's window may modify a click selection.
 /// AX presses and unrelated keyboard events must not inherit stale modifiers.
 @MainActor
