@@ -284,7 +284,7 @@ final class CSVPreviewUITests: XCTestCase {
         let window = app.windows.firstMatch
         let row = WorkspaceUITestSupport.fileRow(file, in: window)
         XCTAssertTrue(row.waitForExistence(timeout: 15))
-        row.doubleClick()
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleClick()
         let table = WorkspaceUITestSupport.element("bailey.csv.table", in: app)
         let cell = table.staticTexts["Alpha"]
         XCTAssertTrue(cell.waitForExistence(timeout: 12))
@@ -323,7 +323,7 @@ final class CSVPreviewUITests: XCTestCase {
         app.typeKey("+", modifierFlags: .command)
         expect("table.font-size", 12)
         app.typeKey("0", modifierFlags: .command)
-        expect("table.font-size", 11)
+        expect("table.font-size", 17)
 
         app.typeKey("v", modifierFlags: [.command, .shift])
         let source = window.textViews.firstMatch
@@ -331,7 +331,7 @@ final class CSVPreviewUITests: XCTestCase {
         source.click()
         app.typeKey("+", modifierFlags: .command)
         expect("editor.font-size", 14)
-        expect("table.font-size", 11)
+        expect("table.font-size", 17)
         expect("font-size", 15)
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "Name,Value\nAlpha,123\nBeta,456\n")
     }

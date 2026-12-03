@@ -334,6 +334,6 @@ private struct SidebarProjectRow: View {
     }
 
     private var panelFontScale: Double {
-        fontSize / AppSettings.defaultPanelFontSize
+        PanelTypography.scale(for: fontSize)
     }
 }

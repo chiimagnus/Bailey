@@ -37,7 +37,8 @@ struct MarkdownPreview: View {
     @State private var fallbackText: [NSRange: MarkdownFindFallback] = [:]
     @State private var pendingReveal: (index: Int, sourceOffset: Int?)?
     private let settings = AppSettings.shared
-    private var fontScale: CGFloat { CGFloat(settings.readerFontSize / FontSizeRole.reader.defaultSize) }
+    private static let layoutReferenceSize: Double = 16
+    private var fontScale: CGFloat { CGFloat(settings.readerFontSize / Self.layoutReferenceSize) }
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 

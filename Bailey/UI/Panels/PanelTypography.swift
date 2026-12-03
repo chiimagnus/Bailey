@@ -1,5 +1,11 @@
 import SwiftUI
 
+enum PanelTypography {
+    /// Base of the panel's relative type scale, independent of the user's default preference.
+    private static let layoutReferenceSize: Double = 14
+    static func scale(for size: Double) -> Double { size / layoutReferenceSize }
+}
+
 private struct PanelFontScaleKey: EnvironmentKey {
     static let defaultValue: CGFloat = 1
 }

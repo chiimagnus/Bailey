@@ -57,9 +57,11 @@ final class AppSettingsTests: XCTestCase {
     func testDefaultsAndRoundTrip() throws {
         let defaults = AppSettings(configURL: configURL)
         XCTAssertTrue(defaults.fontFamily.isEmpty)
-        XCTAssertEqual(defaults.fontSize, 13)
+        for role in FontSizeRole.allCases {
+            XCTAssertEqual(defaults.fontSize(for: role), 17, role.configKey)
+        }
         XCTAssertFalse(defaults.fontThicken)
-        XCTAssertEqual(TOML.parse(at: configURL)?["font-size"]?.double, 13)
+        XCTAssertEqual(TOML.parse(at: configURL)?["font-size"]?.double, 17)
 
         try """
         font-family = "Fixture\\\"Font"
@@ -91,15 +93,15 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(AppSettings(configURL: configURL).panelFontSize, 15)
     }
 
-    func testIndependentFontSizesUseTheirOwnDefaultsAndRoundTrip() throws {
+    func testIndependentFontSizesUseUnifiedDefaultAndRoundTrip() throws {
         let source = "font-size = 19\npanel.font-size = 15\n"
         try source.write(to: configURL, atomically: true, encoding: .utf8)
         let settings = AppSettings(configURL: configURL)
-        XCTAssertEqual(settings.editorFontSize, 13)
+        XCTAssertEqual(settings.editorFontSize, 17)
         XCTAssertEqual(settings.fontSize, 19)
         XCTAssertEqual(settings.panelFontSize, 15)
-        XCTAssertEqual(settings.tableFontSize, 11)
-        XCTAssertEqual(settings.readerFontSize, 16)
+        XCTAssertEqual(settings.tableFontSize, 17)
+        XCTAssertEqual(settings.readerFontSize, 17)
         XCTAssertEqual(try String(contentsOf: configURL, encoding: .utf8), source)
         for role in FontSizeRole.allCases {
             let previous = FontSizeRole.allCases.map { settings.fontSize(for: $0) }
@@ -124,7 +126,7 @@ final class AppSettingsTests: XCTestCase {
             XCTAssertEqual(settings.fontSize(for: role), role.defaultSize)
         }
         settings.setFontSize(21, for: .terminal)
-        XCTAssertEqual(AppSettings(configURL: configURL).editorFontSize, 13,
+        XCTAssertEqual(AppSettings(configURL: configURL).editorFontSize, 17,
                        "An explicit default editor size must not inherit a later terminal size")
         for role in FontSizeRole.allCases {
             settings.setFontSize(role.range.upperBound, for: role)
@@ -441,7 +443,7 @@ final class AppSettingsTests: XCTestCase {
         )
         let invalid = AppSettings(configURL: configURL)
         XCTAssertFalse(invalid.fontThicken)
-        XCTAssertEqual(invalid.fontSize, 13)
+        XCTAssertEqual(invalid.fontSize, 17)
 
         let blocked = directory.appendingPathComponent("not-a-directory")
         try Data("preserve".utf8).write(to: blocked)

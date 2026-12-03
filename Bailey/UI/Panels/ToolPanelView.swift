@@ -129,7 +129,7 @@ struct ToolPanelView: View {
     @State private var remoteHeaderState = RemotePaneHeaderState.local
 
     private var panelFontScale: CGFloat {
-        CGFloat(settings.panelFontSize / AppSettings.defaultPanelFontSize)
+        CGFloat(PanelTypography.scale(for: settings.panelFontSize))
     }
 
     private var openFilePath: String? {

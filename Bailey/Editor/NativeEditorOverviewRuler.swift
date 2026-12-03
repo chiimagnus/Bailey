@@ -111,7 +111,7 @@ struct SourceOverviewProjection {
         rows = max(1, editor.totalVisibleSourceRows)
         height = max(1, editor.frame.height)
         lines = editor.sourceNativeLineIndexSnapshot
-        let font = editor.font ?? .monospacedSystemFont(ofSize: 13, weight: .regular)
+        let font = editor.gutterNumberFont
         let rowHeight = max(1, ceil(NSLayoutManager().defaultLineHeight(for: font)))
         contentHeight = editor.wrapsLines
             ? min(height, max(rowHeight, editor.nativeLayoutManager.usageBoundsForTextContainer.maxY
@@ -289,7 +289,8 @@ extension SourceOverviewProjection {
         guard !changes.isEmpty || (find?.isPresented == true && (find?.total ?? 0) > 0) else { return [] }
         let projection = SourceOverviewProjection(editor: editor)
         let documentHeight = projection.height
-        let lineHeight = max(1, editor.font.map { ceil($0.ascender - $0.descender + $0.leading) } ?? 16)
+        let font = editor.gutterNumberFont
+        let lineHeight = max(1, ceil(font.ascender - font.descender + font.leading))
         let gitMarks: [EditorOverviewMark] = changes.map {
             let first = projection.lineY(atUTF16: $0.range.location, preceding: $0.kind == .removed)
             let last = projection.lineY(atUTF16: max($0.range.location, NSMaxRange($0.range) - 1),

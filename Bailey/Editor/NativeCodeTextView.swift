@@ -964,7 +964,7 @@ class NativeCodeTextView: NSTextView {
                     // document ranges, including bidirectional glyph runs. Expand
                     // the band slightly to retain partially visible edge glyphs.
                     if full.length > 4_096, visible.width < frame.width {
-                        let padding = (font?.pointSize ?? 13) * 2
+                        let padding = gutterNumberFont.pointSize * 2
                         let left = NSPoint(x: max(frame.minX, visible.minX - padding), y: frame.midY)
                         let right = NSPoint(x: min(frame.maxX, visible.maxX + padding), y: frame.midY)
                         let navigation = layout.textSelectionNavigation
@@ -1072,7 +1072,7 @@ class NativeCodeTextView: NSTextView {
         if manager.documentRange.isEmpty {
             // No TextKit fragment exists for an empty buffer's insertion line.
             let lineHeight = ceil(NSLayoutManager().defaultLineHeight(
-                for: font ?? NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+                for: gutterNumberFont
             ))
             let row = NSRect(x: rect.minX, y: 0, width: rect.width, height: lineHeight)
             if row.intersects(rect) {
@@ -1172,7 +1172,7 @@ class NativeCodeTextView: NSTextView {
     }
 
     var gutterNumberFont: NSFont {
-        font ?? NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        font ?? TerminalFont.editor()
     }
 
     private var gutterWidth: CGFloat {
@@ -1308,7 +1308,7 @@ class NativeCodeTextView: NSTextView {
             codeWidth = viewportWidth
             truncate = false
         } else if let index = lineIndex {
-            let currentFont = font ?? .monospacedSystemFont(ofSize: 13, weight: .regular)
+            let currentFont = gutterNumberFont
             // The raw full-width value is never rendered above this ceiling.
             // A genuinely wider viewport must remeasure, not reuse an old witness.
             let measurementLimit = source?.projectsLongParagraphs == true

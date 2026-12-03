@@ -80,14 +80,7 @@ nonisolated enum GitViewMode: String, CaseIterable, Identifiable, Sendable {
 enum FontSizeRole: CaseIterable {
     case panel, terminal, editor, table, reader
 
-    var defaultSize: Double {
-        switch self {
-        case .panel: AppSettings.defaultPanelFontSize
-        case .terminal, .editor: AppSettings.defaultFontSize
-        case .table: 11
-        case .reader: 16
-        }
-    }
+    var defaultSize: Double { 17 }
 
     var range: ClosedRange<Double> {
         self == .panel ? AppSettings.panelFontSizeRange : AppSettings.fontSizeRange
@@ -153,9 +146,7 @@ final class AppSettings {
     private let languageDefaults: UserDefaults
     private let controlsApplicationAppearance: Bool
 
-    static let defaultFontSize: Double = 13
     static let fontSizeRange: ClosedRange<Double> = 8...32
-    static let defaultPanelFontSize: Double = 14
     static let panelFontSizeRange: ClosedRange<Double> = 9...18
     static let defaultFilesExclude = FilesExcludeGlob.defaults.patterns
 

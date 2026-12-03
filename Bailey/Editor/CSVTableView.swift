@@ -1678,7 +1678,7 @@ private final class DelimitedRecordGutter: NSView {
         let digits = String(grid?.recordCount ?? 0).count
         let attributes: [NSAttributedString.Key: Any] = [.font: font]
         let numberWidth = ("0" as NSString).size(withAttributes: attributes).width * CGFloat(digits)
-        let padding = DelimitedCellLayout.horizontalPadding(scale: DelimitedCellLayout.scale(for: grid?.table.cellFont.pointSize ?? 11))
+        let padding = DelimitedCellLayout.horizontalPadding(scale: DelimitedCellLayout.scale(for: grid?.table.cellFont.pointSize ?? CGFloat(FontSizeRole.table.defaultSize)))
         return ceil(max(numberWidth, ("#" as NSString).size(withAttributes: attributes).width) + 2 * padding)
     }
 
@@ -2082,7 +2082,9 @@ private nonisolated struct DelimitedColumnMetrics: Sendable {
 }
 
 fileprivate enum DelimitedCellLayout {
-    static func scale(for size: CGFloat) -> CGFloat { size / CGFloat(FontSizeRole.table.defaultSize) }
+    private static let layoutReferenceSize: CGFloat = 11
+    static func scale(for size: CGFloat) -> CGFloat { size / layoutReferenceSize }
+    static func recordNumberSize(for size: CGFloat) -> CGFloat { 10 * scale(for: size) }
     nonisolated static func horizontalPadding(scale: CGFloat) -> CGFloat { 4 * scale }
     static func verticalPadding(scale: CGFloat) -> CGFloat { 2 * scale }
     nonisolated static func minimumColumnWidth(scale: CGFloat) -> CGFloat { 24 * scale }
@@ -2318,7 +2320,7 @@ fileprivate final class DelimitedCellField: NSTextField {
 
 private final class DelimitedCellText: NSTextFieldCell {
     override func drawingRect(forBounds rect: NSRect) -> NSRect {
-        DelimitedCellLayout.textRect(in: rect, scale: DelimitedCellLayout.scale(for: font?.pointSize ?? 11))
+        DelimitedCellLayout.textRect(in: rect, scale: DelimitedCellLayout.scale(for: font?.pointSize ?? CGFloat(FontSizeRole.table.defaultSize)))
     }
 
     override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
@@ -2382,15 +2384,16 @@ fileprivate struct DelimitedPalette {
 }
 
 final class DelimitedNativeTable: NSTableView, NSMenuItemValidation {
-    fileprivate var cellFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
-    fileprivate var columnTitleFont = NSFont.systemFont(ofSize: 11, weight: .medium)
-    fileprivate var recordFont = NSFont.monospacedSystemFont(ofSize: 10, weight: .regular)
+    fileprivate var cellFont = NSFont.monospacedSystemFont(ofSize: CGFloat(FontSizeRole.table.defaultSize), weight: .regular)
+    fileprivate var columnTitleFont = NSFont.systemFont(ofSize: CGFloat(FontSizeRole.table.defaultSize), weight: .medium)
+    fileprivate var recordFont = NSFont.monospacedSystemFont(
+        ofSize: DelimitedCellLayout.recordNumberSize(for: CGFloat(FontSizeRole.table.defaultSize)), weight: .regular)
     fileprivate lazy var textLineHeight = DelimitedCellLayout.lineHeight(font: cellFont, header: columnTitleFont, records: recordFont)
 
     fileprivate func updateFonts(size: CGFloat) {
         cellFont = .monospacedSystemFont(ofSize: size, weight: .regular)
         columnTitleFont = .systemFont(ofSize: size, weight: .medium)
-        recordFont = .monospacedSystemFont(ofSize: size * 10 / 11, weight: .regular)
+        recordFont = .monospacedSystemFont(ofSize: DelimitedCellLayout.recordNumberSize(for: size), weight: .regular)
         textLineHeight = DelimitedCellLayout.lineHeight(font: cellFont, header: columnTitleFont, records: recordFont)
     }
     fileprivate var compactRowHeight: CGFloat { height(lines: 1) }

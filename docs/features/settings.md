@@ -28,14 +28,14 @@ Text Editor 设置源码／Diff、CSV／TSV、Markdown 阅读字号及折行；T
 
 | 设置 | 作用范围 | 配置键 | 默认 |
 | --- | --- | --- | ---: |
-| 面板字号 | Projects、Files、Git Manager | `panel.font-size` | 14 pt |
-| 终端字号 | Terminal | `font-size` | 13 pt |
-| 编辑器字号 | 所有源码与 Git Diff | `editor.font-size` | 13 pt |
-| 表格字号 | CSV／TSV | `table.font-size` | 11 pt |
-| 阅读字号 | Markdown 预览 | `reader.font-size` | 16 pt |
+| 面板字号 | Projects、Files、Git Manager | `panel.font-size` | 17 pt |
+| 终端字号 | Terminal | `font-size` | 17 pt |
+| 编辑器字号 | 所有源码与 Git Diff | `editor.font-size` | 17 pt |
+| 表格字号 | CSV／TSV | `table.font-size` | 17 pt |
+| 阅读字号 | Markdown 预览 | `reader.font-size` | 17 pt |
 
 通用面板字号范围 9–18 pt，其余 8–32 pt。源码与终端继续共用等宽字体家族，字号独立。
-每组字号使用自己的配置键与默认值，调整任一组不影响其他组。
+首次使用和恢复默认时，五组的基准字号均为 17 pt。每组仍独立保存，调整一组不会改变其他组。
 Window 菜单 `⌘+`、`⌘-`、`⌘0` 按当前活动组的实际内容放大、缩小或恢复该组默认值，
 不因并排预览指向同一文件而误调源码。HTML／Browser 使用当前 WebView 的页面缩放；
 图片／SVG 使用现有图形视口缩放，恢复适应窗口；音视频保留系统控件，无字号命令。

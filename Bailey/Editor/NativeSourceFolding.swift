@@ -242,7 +242,7 @@ final class NativeSourceFolding {
             self.markerRects[offset] = rect
             if rect.intersects(dirty) {
                 NSAttributedString(string: "⋯", attributes: [
-                    .font: editor.font ?? .monospacedSystemFont(ofSize: 13, weight: .regular),
+                    .font: editor.gutterNumberFont,
                     .foregroundColor: NSColor.secondaryLabelColor
                 ]).draw(in: rect)
             }

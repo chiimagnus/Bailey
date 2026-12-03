@@ -505,7 +505,7 @@ final class GitPanelVisibilityTests: XCTestCase {
             // Exercise the same disclosure binding as the commit row. Keep the
             // native rendering/scroll assertions here; keyboard and pointer
             // activation are covered separately in the interaction tests.
-            let scale = CGFloat(AppSettings.shared.panelFontSize / AppSettings.defaultPanelFontSize)
+            let scale = CGFloat(PanelTypography.scale(for: AppSettings.shared.panelFontSize))
             let detailHeight = TreeRowStyle.rowHeight(scale)
             let directoryCount = AppSettings.shared.gitViewMode == .tree ? (hasStagedResources ? 3 : 2) : 0
             func graphView() -> TreeKeyboardView? {
@@ -1200,7 +1200,7 @@ final class GitPanelVisibilityTests: XCTestCase {
                 for dark in [true, false] {
                     window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                     host.rootView = panel(
-                        scale: CGFloat(fontSize / AppSettings.defaultPanelFontSize), dark: dark
+                        scale: CGFloat(PanelTypography.scale(for: fontSize)), dark: dark
                     )
                     var stableScroll: NSScrollView?
                     for size in [

@@ -77,7 +77,8 @@ enum TerminalFont {
             .filter { family in
                 guard !family.hasPrefix("Symbols Nerd Font"),
                       family != bundledFamily, !family.hasPrefix("."),
-                      let font = NSFontManager.shared.font(withFamily: family, traits: [], weight: 5, size: 13)
+                      let font = NSFontManager.shared.font(withFamily: family, traits: [], weight: 5,
+                                                                   size: CGFloat(FontSizeRole.terminal.defaultSize))
                 else { return false }
                 return isTerminalMonospaced(font)
             }
