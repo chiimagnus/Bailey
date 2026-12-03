@@ -122,7 +122,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         let tab = PaneTab(content: .file(file))
         let chrome = PaneTabItem(
             tab: tab, isDisplayed: true, isPaneFocused: true, isContextTarget: false,
-            select: {}, close: {}
+            select: {}
         )
         let dirty = expectation(description: "The real tab chrome observes the file's dirty state")
         withObservationTracking({ _ = chrome.body }) { dirty.fulfill() }
@@ -424,7 +424,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
     func testDisplayedTabExposesRealAccessibilitySelection() async throws {
         let host = NSHostingView(rootView: TabItemChrome(
             systemImage: "doc", title: "Selected document", isDisplayed: true,
-            isPaneFocused: false, isContextTarget: false, select: {}, close: {}
+            isPaneFocused: false, isContextTarget: false, select: {}
         ))
         let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 300, height: 80),
                               styleMask: [.borderless], backing: .buffered, defer: false)
@@ -469,7 +469,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
                     host.rootView = TabItemChrome(
                         systemImage: "doc", title: "Selected document", isDisplayed: displayed,
                         isSelected: selected, isPaneFocused: focused, isContextTarget: true,
-                        select: {}, close: {}
+                        select: {}
                     )
                     try await wait {
                         host.layoutSubtreeIfNeeded()

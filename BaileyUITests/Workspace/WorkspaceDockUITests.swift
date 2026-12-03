@@ -3,6 +3,64 @@ import XCTest
 
 @MainActor
 final class WorkspaceDockUITests: XCTestCase {
+    func testDockTabIconsStayVisibleAndSelectWithoutClosingWhenHovered() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let source = "let iconRemainsVisible = true\n"
+        let file = try fixture.file("Icon.swift", text: source)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        XCTAssertTrue(files.waitForExistence(timeout: 10))
+        files.click()
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.doubleClick()
+        let tab = WorkspaceUITestSupport.fileTab(file, in: window)
+        let editor = window.textViews.firstMatch
+        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertEqual(editor.value as? String, source)
+
+        func iconPixels(_ element: XCUIElement) throws -> [NSColor] {
+            let screenshot = try XCTUnwrap(element.screenshot().image.tiffRepresentation)
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: screenshot))
+            let scale = CGFloat(bitmap.pixelsWide) / element.frame.width
+            let halfHeight = Int(6 * scale), midY = bitmap.pixelsHigh / 2
+            return ((midY - halfHeight)..<(midY + halfHeight)).flatMap { y in
+                (Int(4 * scale)..<Int(18 * scale)).compactMap { x in
+                    bitmap.colorAt(x: x, y: y)
+                }
+            }
+        }
+        for item in [files, tab] {
+            editor.hover()
+            let initial = try iconPixels(item)
+            XCTAssertGreaterThan(Set(initial).count, 3, "The icon slot must contain a rendered glyph")
+            let leftIcon = item.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+                .withOffset(CGVector(dx: 11, dy: 0))
+            leftIcon.hover()
+            XCTAssertTrue(try iconPixels(item) == initial, "Hover must not replace the Dock tab's leading icon")
+            leftIcon.click()
+            XCTAssertTrue(item.exists, "Clicking the formerly close-only slot must leave the tab open")
+        }
+        XCTAssertEqual(editor.value as? String, source)
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(tab.waitForNonExistence(timeout: 10), "The icon selects the file for the native shortcut")
+        XCTAssertTrue(files.exists)
+        row.doubleClick()
+        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        tab.rightClick()
+        let menu = app.menus.containing(.menuItem, identifier: "Reveal in File Manager").firstMatch
+        let close = WorkspaceUITestSupport.menuItem("Close", in: menu)
+        XCTAssertTrue(close.waitForExistence(timeout: 8))
+        close.click()
+        XCTAssertTrue(tab.waitForNonExistence(timeout: 10), "The tab context menu still closes the file")
+        XCTAssertTrue(files.exists && window.exists)
+        XCTAssertEqual(try Data(contentsOf: file), Data(source.utf8))
+    }
+
     func testBlankWindowDragAndDividerDragHaveSeparateOwners() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)

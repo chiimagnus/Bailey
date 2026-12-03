@@ -178,16 +178,6 @@
         }
       }
     },
-    "Close Tab" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "关闭标签页"
-          }
-        }
-      }
-    },
     "Command Palette…" : {
       "localizations" : {
         "zh-Hans" : {
