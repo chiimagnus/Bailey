@@ -504,11 +504,6 @@ struct DockTabGroupView: View {
         return project.tabs.first { $0.id == id }
     }
 
-    private func currentHeaderTab(_ id: UUID) -> PaneTab? {
-        guard canFocusProject(), project.dock.root.group(id: group.id)?.selected == .tab(id) else { return nil }
-        return currentMenuTab(id)
-    }
-
     private var displayedComparison: (UUID, DiffTab)? {
         guard let tab = displayedHeaderTab, case .diff(let diff) = tab.content, diff.canChangeLayout else { return nil }
         return (tab.id, diff)
@@ -522,7 +517,12 @@ struct DockTabGroupView: View {
             font: .system(size: 10, weight: .semibold),
             iconSize: 14
         ) {
-            guard let tab = currentHeaderTab(tabID), case .diff(let diff) = tab.content, diff.canChangeLayout else { return }
+            guard let window = manager.attachedWindow, window.isVisible, window.attachedSheet == nil,
+                  manager.selectedProject === project, !manager.isCommandPaletteVisible,
+                  !manager.isSSHFolderPickerVisible,
+                  project.dock.root.group(id: group.id)?.selected == .tab(tabID),
+                  let tab = project.tabs.first(where: { $0.id == tabID }),
+                  case .diff(let current) = tab.content, current === diff, diff.canChangeLayout else { return }
             diff.setDiffStyle(diff.preferences.diffStyle.otherLayout)
         }
         .accessibilityLabel(style.switchTitle)
