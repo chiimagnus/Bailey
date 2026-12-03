@@ -895,6 +895,7 @@ struct RecentCommitsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, inset)
             .padding(.trailing, TreeRowStyle.contentInset)
+            .padding(.top, 6)
             .background { fileRails(layout.bottomRails, spacing: spacing) }
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
                 if height > 0 { messageRowHeights[commit.hash] = height }

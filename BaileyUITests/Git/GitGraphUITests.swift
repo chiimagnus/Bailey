@@ -7,9 +7,9 @@ final class GitGraphUITests: XCTestCase {
     func testCommitMessageAppearsInlineAboveFilesWithoutPopover() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
-        let file = try fixture.file("tooltip.txt", text: "before\n")
+        _ = try fixture.file("seed.txt", text: "initial commit\n")
         try fixture.initializeGit()
-        try Data("after\nextra\n".utf8).write(to: file)
+        _ = try fixture.file("tooltip.txt", text: "after\nextra\n")
         try fixture.git(["add", "--", "tooltip.txt"])
         try fixture.git(["commit", "-qm", "tooltip commit", "-m", "A real second paragraph"])
         let app = try launchGraph(fixture, language: "en")
@@ -17,6 +17,7 @@ final class GitGraphUITests: XCTestCase {
         XCTAssertTrue(commit.waitForExistence(timeout: 25))
         let card = WorkspaceUITestSupport.element("bailey.git.commitMessage.text", in: app)
         let fileRow = historicalFile("tooltip.txt", in: app)
+        if commit.value as? String == "Expanded" { commit.click() }
         XCTAssertTrue(card.waitForNonExistence(timeout: 5),
                       "A collapsed commit must have no inline details: \(card.debugDescription)")
         commit.hover()
@@ -30,7 +31,8 @@ final class GitGraphUITests: XCTestCase {
 
         XCTAssertTrue([card.label, card.value as? String ?? ""].contains("A real second paragraph"),
                       card.debugDescription)
-        XCTAssertLessThanOrEqual(abs(fileRow.frame.minY - card.frame.maxY), 3)
+        XCTAssertGreaterThanOrEqual(card.frame.minY - commit.frame.maxY, 25)
+        XCTAssertLessThanOrEqual(abs(fileRow.frame.minY - card.frame.maxY), 2)
         let before = try fixture.git(["rev-parse", "HEAD"])
         XCTAssertEqual(try fixture.git(["status", "--porcelain"]), Data())
         commit.click()
