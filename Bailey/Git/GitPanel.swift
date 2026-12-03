@@ -1605,14 +1605,14 @@ struct GitPanel: View {
                 .focused($isCommitFieldFocused)
                 .accessibilityIdentifier("bailey.git.commit.message")
 
-            if !showSyncButton || model.canCommit(includeAll: false) {
+            if !showSyncButton || model.canCommit {
                 HStack(spacing: 4) {
                     actionButton(
                         icon: "checkmark",
                         title: commitButtonTitle,
-                        enabled: model.canCommit(includeAll: false),
+                        enabled: model.canCommit,
                         isLoading: operationIsLoading(.primaryAction),
-                        help: String(localized: "Commit staged changes (⌘Return)", table: "Sidebar"),
+                        help: commitButtonHelp,
                         action: performPrimaryAction
                     )
                     commitMenu
@@ -1638,17 +1638,18 @@ struct GitPanel: View {
 
     private var commitMenu: some View {
         Menu {
-            let stagedTitle = String(localized: "Commit Staged", table: "Sidebar")
-            Button(stagedTitle) {
+            Button(model.defaultCommitTitle) {
                 performCommit(includeAll: false, trigger: .commitMenu)
             }
                 .keyboardShortcut(isCommitFieldFocused
                     ? KeyboardShortcut(.return, modifiers: .command) : nil)
-                .disabled(!model.canCommit(includeAll: false))
-            Button(String(localized: "Stage All & Commit", table: "Sidebar")) {
-                performCommit(includeAll: true, trigger: .commitMenu)
+                .disabled(!model.canCommit)
+            if !model.stagedEntries.isEmpty {
+                Button(String(localized: "Stage All & Commit", table: "Sidebar")) {
+                    performCommit(includeAll: true, trigger: .commitMenu)
+                }
+                .disabled(!model.canCommit)
             }
-                .disabled(!model.canCommit(includeAll: true))
             Divider()
             Button(String(localized: "Amend Last Commit", table: "Sidebar")) {
                 performCommit(includeAll: false, amend: true, trigger: .commitMenu)
@@ -1740,12 +1741,22 @@ struct GitPanel: View {
 
     private var commitButtonTitle: String {
         guard !model.stagedEntries.isEmpty else {
-            return String(localized: "Commit Staged", table: "Sidebar")
+            return model.defaultCommitTitle
         }
         return String(
             localized: "Commit \(model.stagedEntries.count) Staged Files", table: "Sidebar",
             comment: "Commit button title. The placeholder is the number of staged files."
         )
+    }
+
+    private var commitButtonHelp: String {
+        if model.willStageForCommit {
+            return String(localized: "Commit all changes (⌘Return)", table: "Sidebar")
+        }
+        if !model.stagedEntries.isEmpty {
+            return String(localized: "Commit staged changes (⌘Return)", table: "Sidebar")
+        }
+        return model.defaultCommitTitle
     }
 
     private func canAmend(includeAll: Bool) -> Bool {
@@ -1770,7 +1781,7 @@ struct GitPanel: View {
         amend: Bool = false,
         trigger: OperationTrigger
     ) {
-        guard amend ? canAmend(includeAll: includeAll) : model.canCommit(includeAll: includeAll)
+        guard amend ? canAmend(includeAll: includeAll) : model.canCommit
         else { return }
         let submittedMessage = commitMessage
         performOperation(trigger) {

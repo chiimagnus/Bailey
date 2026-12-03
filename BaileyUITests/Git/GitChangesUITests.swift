@@ -619,7 +619,7 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertTrue(fileMenu.waitForExistence(timeout: 10))
         fileMenu.click()
         let commit = app.menuItems["Commit Staged"]
-        XCTAssertTrue(commit.waitForExistence(timeout: 10), "Commit Staged must always appear in File")
+        XCTAssertTrue(commit.waitForExistence(timeout: 10), "File must offer Commit Staged when the index has changes")
         XCTAssertFalse(commit.isEnabled, "Commit requires staged files and a nonempty draft")
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
@@ -650,15 +650,49 @@ final class GitChangesUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [complete], timeout: 20), .completed,
                        "The File menu must execute the currently focused Git panel's live commit action")
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        XCTAssertTrue(window.buttons["Commit All Changes"].waitForExistence(timeout: 15))
         fileMenu.click()
-        XCTAssertTrue(commit.waitForExistence(timeout: 10))
-        XCTAssertFalse(commit.isEnabled, "The committed staged changes must no longer permit Commit Staged")
+        let commitAll = app.menuItems["Commit All Changes"]
+        XCTAssertTrue(commitAll.waitForExistence(timeout: 10))
+        XCTAssertFalse(commitAll.isEnabled, "The remaining working tree changes need a new draft")
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         XCTAssertNotEqual(try fixture.git(["rev-parse", "HEAD"]), before)
         XCTAssertEqual(try fixture.git(["show", "HEAD:staged.txt"]), Data("staged change\n".utf8))
         XCTAssertEqual(try fixture.git(["show", "HEAD:unstaged.txt"]), Data("stay\n".utf8))
         XCTAssertEqual(try Data(contentsOf: unstaged), Data("unstaged change\n".utf8))
         XCTAssertEqual(try fixture.git(["diff", "--cached", "--name-only"]), Data())
+    }
+
+    func testCommitButtonCommitsWorkingTreeAndNewFilesWithoutStagingThemFirst() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("modified.txt", text: "before\n")
+        try fixture.initializeGit()
+        try "after\n".write(to: file, atomically: true, encoding: .utf8)
+        _ = try fixture.file("new.txt", text: "new\n")
+        XCTAssertEqual(try fixture.git(["diff", "--cached", "--name-only"]), Data())
+
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en")
+        let window = app.windows.firstMatch
+        try WorkspaceUITestSupport.addFolder(fixture.root, to: app, in: window)
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let input = WorkspaceUITestSupport.element("bailey.git.commit.message", in: app)
+        let button = window.buttons["Commit All Changes"]
+        XCTAssertTrue(input.waitForExistence(timeout: 25))
+        XCTAssertTrue(button.waitForExistence(timeout: 25))
+        XCTAssertFalse(button.isEnabled)
+        input.click()
+        input.typeText("commit without staging")
+        XCTAssertTrue(button.isEnabled)
+        button.click()
+
+        let committed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (try? fixture.git(["log", "-1", "--format=%s"])) == Data("commit without staging\n".utf8)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [committed], timeout: 20), .completed)
+        XCTAssertEqual(try fixture.git(["show", "HEAD:modified.txt"]), Data("after\n".utf8))
+        XCTAssertEqual(try fixture.git(["show", "HEAD:new.txt"]), Data("new\n".utf8))
+        XCTAssertEqual(try fixture.git(["status", "--porcelain"]), Data())
     }
 
     func testRealBaileySourceHistoryDiffLoadsAcrossIndexWorktreeAndOtherSource() throws {

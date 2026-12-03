@@ -501,12 +501,12 @@ private struct BaileyCommands: Commands {
             .keyboardShortcut("y", modifiers: [.command, .shift])
             .disabled(gitForMenu?.canStageAllChanges != true)
 
-            Button(String(localized: "Commit Staged", table: "Sidebar")) {
-                guard let git = gitForMenu, git.canCommit(includeAll: false) else { return }
+            Button(gitForMenu?.defaultCommitTitle ?? String(localized: "Commit", table: "Sidebar")) {
+                guard let git = gitForMenu, git.canCommit else { return }
                 git.commit(message: git.commitMessage, includeAll: false)
             }
             .keyboardShortcut(.return, modifiers: .command)
-            .disabled(gitForMenu?.canCommit(includeAll: false) != true)
+            .disabled(gitForMenu?.canCommit != true)
 
             Divider()
 

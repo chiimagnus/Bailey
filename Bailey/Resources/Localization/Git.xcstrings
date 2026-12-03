@@ -631,6 +631,16 @@
         }
       }
     },
+    "Changes were staged, but Git did not report a successful commit. Review the changes before trying again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已暂存更改，但 Git 未确认提交成功。请检查后再重试。"
+          }
+        }
+      }
+    },
     "Changed files: %lld" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1534,16 +1544,6 @@
         }
       }
     },
-    "Commit staged changes" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "提交已暂存的更改"
-          }
-        }
-      }
-    },
     "Completed successfully." : {
       "localizations" : {
         "zh-Hans" : {
@@ -1891,6 +1891,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "确认丢弃所有更改"
+          }
+        }
+      }
+    },
+    "Git is already in the middle of an operation. Review the changes before committing." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Git 正在进行其他操作。请检查更改后再提交。"
           }
         }
       }
@@ -2404,12 +2414,12 @@
         }
       }
     },
-    "Stage changes before committing" : {
+    "Staged changes changed before committing. Review them and try again." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "提交前请先暂存更改"
+            "value" : "暂存状态已发生变化。检查后再提交。"
           }
         }
       }
@@ -2450,6 +2460,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "所选的 Git 远程仓库已不存在"
+          }
+        }
+      }
+    },
+    "There are no changes to commit." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有可提交的更改。"
           }
         }
       }
