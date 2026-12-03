@@ -576,6 +576,32 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertFalse(new.tabs.contains { $0 === restored[2] })
     }
 
+    func testDisplayedFilesTrackNonactiveSplitWithoutTreatingDiffAsAFile() throws {
+        let project = Project(customDirectory: "/fixture/files", layout: .init())
+        defer { project.terminateAll() }
+        let first = project.customDirectory + "/first.swift"
+        let second = project.customDirectory + "/second.swift"
+        let next = project.customDirectory + "/next.swift"
+        project.openFile(first)
+        let firstTab = try XCTUnwrap(project.selectedTab)
+        project.openFile(second)
+        let secondTab = try XCTUnwrap(project.selectedTab)
+        let content = try XCTUnwrap(project.dock.group(containing: .tab(firstTab.id)))
+        XCTAssertEqual(project.displayedFilePaths, [second])
+        XCTAssertTrue(project.movePanels(.tab(secondTab.id), into: content.id, edge: .bottom))
+        XCTAssertEqual(project.displayedFilePaths, [first, second])
+        project.dock.select(.files)
+        project.browseFile(next)
+        XCTAssertEqual(project.dock.activeGroup?.selected, .files)
+        XCTAssertEqual(project.displayedFilePaths, [first, next])
+        XCTAssertTrue(project.tabs.contains { $0 === secondTab })
+
+        project.openDiff(repoRoot: project.customDirectory, path: "next.swift", staged: true,
+                         untracked: false, origPath: nil, activating: false, intent: .browse)
+        XCTAssertEqual(project.dock.activeGroup?.selected, .files)
+        XCTAssertEqual(project.displayedFilePaths, [first], "A comparison is not the ordinary file document")
+    }
+
     func testDockSwitchesRevealOnlyTheActiveFileInFiles() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

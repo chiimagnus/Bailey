@@ -11,6 +11,8 @@ final class FileTreeModel {
 
     let settings: AppSettings
     private(set) var showExcluded = false
+    @ObservationIgnored private var displayedFiles: Set<String> = []
+    @ObservationIgnored private var manuallyRevealedFile: String?
     @ObservationIgnored private var interactionRevision: UInt64 = 0
 
     init(settings: AppSettings = .shared) {
@@ -21,7 +23,21 @@ final class FileTreeModel {
         guard visible != showExcluded else { return }
         interactionRevision &+= 1
         showExcluded = visible
+        if !visible { manuallyRevealedFile = nil }
         await rebuild()
+    }
+
+    private func replaceDisplayedFiles(_ paths: Set<String>) {
+        guard displayedFiles != paths else { return }
+        if !paths.subtracting(displayedFiles).isEmpty { manuallyRevealedFile = nil }
+        displayedFiles = paths
+    }
+
+    func updateDisplayedFiles(_ paths: Set<String>, in context: PanelContext) async {
+        guard syncedTarget(for: context) != nil, displayedFiles != paths else { return }
+        let previous = visibility
+        replaceDisplayedFiles(paths)
+        if previous != visibility { await rebuild() }
     }
 
     func refreshVisibility() async {
@@ -30,78 +46,71 @@ final class FileTreeModel {
     }
 
     /// Expand the current tree to an existing file without touching its editor.
-    /// A hidden ancestor is revealed only in this Files tree, not in Settings.
+    /// Automatic selection may use the displayed-editor exception, but never creates one.
     func revealFile(
         _ path: String, automatically: Bool = false,
+        displayed: (paths: Set<String>, context: PanelContext)? = nil,
         isCurrentTarget: () -> Bool = { true }
     ) async -> Bool {
         let root = rootPath
         let scope = workspaceScope
         let epoch = treeEpoch
         let backend = self.backend
-        let requestRevision = interactionRevision
-        let normalized = LocalPathScope.lexicalPath(path)
-        guard !root.isEmpty, path == normalized, path != root,
-              LocalPathScope.contains(path, in: root), isCurrentTarget()
-        else { return false }
-        let relative = String(path.dropFirst(root.count + (root.hasSuffix("/") ? 0 : 1)))
-        let parts = relative.split(separator: "/")
-        guard !parts.isEmpty, parts.count <= 32,
-              !automatically || showExcluded || !settings.fileExclusions.excludes(relative, ignoreCase: scope == "local")
-        else { return false }
+        guard let parts = Self.relativeFileComponents(path, in: root), isCurrentTarget() else { return false }
         if !automatically { interactionRevision &+= 1 }
-        do {
-            let physicalRoot = try await Self.physicalDirectory(
-                root, backend: backend, scope: scope
-            )
-            let physicalParent = try await Self.physicalDirectory(
-                (path as NSString).deletingLastPathComponent, backend: backend, scope: scope
-            )
-            guard LocalPathScope.contains(physicalParent, in: physicalRoot),
-                  let stat = try await backend.stat(path: path) else { return false }
-            if !stat.isRegular {
-                // Local stat describes a symlink itself. Its resolved file is
-                // still a valid Files row when it stays inside this root.
-                guard scope == "local", stat.isSymlink, !stat.isDirectory else { return false }
-                let resolvedPath = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
-                guard LocalPathScope.contains(resolvedPath, in: physicalRoot),
-                      let target = try await backend.stat(path: resolvedPath), target.isRegular
-                else { return false }
-            }
-        } catch { return false }
-        guard epoch == treeEpoch, root == rootPath, scope == workspaceScope,
-              isCurrentTarget() else { return false }
-        // A stale automatic reveal must not undo newer keyboard, pointer or menu actions.
-        guard !automatically || interactionRevision == requestRevision else { return false }
+        let requestRevision = interactionRevision
+        func stillCurrent() -> Bool {
+            epoch == treeEpoch && root == rootPath && scope == workspaceScope
+                && interactionRevision == requestRevision && isCurrentTarget()
+        }
+        if let displayed {
+            await updateDisplayedFiles(displayed.paths, in: displayed.context)
+        }
+        guard stillCurrent(),
+              !automatically || showExcluded || displayedFiles.contains(path)
+                  || Self.isVisible(path, in: root, excluding: settings.fileExclusions,
+                                    directory: false, ignoreCase: scope == "local")
+        else { return false }
+        guard let physicalRoot = try? await Self.physicalDirectory(root, backend: backend, local: scope == "local"),
+              await Self.isRevealableFile(path, in: physicalRoot, backend: backend, local: scope == "local"),
+              stillCurrent() else { return false }
 
         var ancestor = root
+        var expansionChanged = false
         for segment in parts.dropLast() {
             ancestor = (ancestor as NSString).appendingPathComponent(String(segment))
-            expanded.insert(ancestor)
+            if expanded.insert(ancestor).inserted { expansionChanged = true }
         }
-        if settings.fileExclusions.excludes(relative, ignoreCase: scope == "local") {
-            showExcluded = true
+        let oldVisibility = visibility
+        if !automatically {
+            manuallyRevealedFile = Self.isVisible(path, in: root, excluding: settings.fileExclusions,
+                                                  directory: false, ignoreCase: scope == "local") ? nil : path
         }
-        await rebuild()
-        await awaitPendingRebuild()
-        guard epoch == treeEpoch, root == rootPath, scope == workspaceScope,
-              isCurrentTarget() else { return false }
+        if expansionChanged || oldVisibility != visibility || visibleItem(at: path) == nil {
+            await rebuild(awaitQueuedResult: true)
+        } else {
+            await awaitPendingRebuild()
+        }
+        guard stillCurrent() else { return false }
         if visibleItem(at: path) == nil {
             // The last displayed parent may have been cached before this file
             // was created by another process. Refresh only that directory.
             cachedDirectories.removeValue(
                 forKey: (path as NSString).deletingLastPathComponent
             )
-            await rebuild()
-            await awaitPendingRebuild()
+            await rebuild(awaitQueuedResult: true)
         }
-        guard epoch == treeEpoch, root == rootPath, scope == workspaceScope,
-              isCurrentTarget(),
-              let item = visibleItem(at: path)
-        else { return false }
-        guard !automatically || interactionRevision == requestRevision else { return false }
+        guard stillCurrent(), let item = visibleItem(at: path), !item.isDirectory else { return false }
         select(item)
         return true
+    }
+
+    nonisolated private static func relativeFileComponents(_ path: String, in root: String) -> [Substring]? {
+        guard !root.isEmpty, path == LocalPathScope.lexicalPath(path), path != root,
+              LocalPathScope.contains(path, in: root) else { return nil }
+        let relative = path.dropFirst(root.count + (root.hasSuffix("/") ? 0 : 1))
+        let parts = relative.split(separator: "/")
+        return parts.isEmpty || parts.count > 32 ? nil : parts
     }
 
     /// A pending inline "new file/folder": an input row shown inside
@@ -154,10 +163,32 @@ final class FileTreeModel {
         let rules: FilesExcludeGlob
         let revealAll: Bool
         let ignoreCase: Bool
+        let revealedFiles: Set<String>
     }
 
     private var visibility: Visibility {
-        Visibility(rules: settings.fileExclusions, revealAll: showExcluded, ignoreCase: workspaceScope == "local")
+        let rules = settings.fileExclusions
+        let local = workspaceScope == "local"
+        var paths = displayedFiles
+        if let manuallyRevealedFile { paths.insert(manuallyRevealedFile) }
+        let revealedFiles: Set<String> = showExcluded ? [] : paths.filter {
+            Self.relativeFileComponents($0, in: rootPath) != nil
+                && !Self.isVisible($0, in: rootPath, excluding: rules, directory: false, ignoreCase: local)
+        }
+        return Visibility(rules: rules, revealAll: showExcluded, ignoreCase: local, revealedFiles: revealedFiles)
+    }
+
+    private nonisolated struct RevealedEntry: Hashable, Sendable {
+        let name: String
+        let isDirectory: Bool
+    }
+
+    private nonisolated struct DirectoryVisibility: Equatable, Sendable {
+        let rules: FilesExcludeGlob
+        let revealAll: Bool
+        let ignoreCase: Bool
+        // One directory's cache should not depend on editors in other branches.
+        let revealedChildren: Set<RevealedEntry>
     }
 
     private nonisolated struct DirectoryListing: Sendable {
@@ -165,11 +196,11 @@ final class FileTreeModel {
         // File contents are enumerated again when a cold directory is opened.
         var entries: [WorkspaceEntry]?
         var children: [Item]
-        let visibility: Visibility
+        let visibility: DirectoryVisibility
         var lastUsed: UInt64
 
         init(entries: [WorkspaceEntry], directory: String, root: String,
-             visibility: Visibility, lastUsed: UInt64) {
+             visibility: DirectoryVisibility, lastUsed: UInt64) {
             self.entries = entries
             self.visibility = visibility
             self.lastUsed = lastUsed
@@ -182,7 +213,8 @@ final class FileTreeModel {
                 // An otherwise hidden parent can be present only as a route to an exception.
                 guard visibility.revealAll || visibility.rules.isVisible(
                     relative + entry.name, directory: entry.isDirectory, ignoreCase: visibility.ignoreCase
-                ) else { continue }
+                ) || visibility.revealedChildren.contains(.init(name: entry.name, isDirectory: entry.isDirectory))
+                else { continue }
                 let path = prefix + entry.name
                 children.append(Item(name: entry.name, path: path, isDirectory: entry.isDirectory,
                                      isSymlink: entry.isSymlink))
@@ -621,6 +653,7 @@ final class FileTreeModel {
         let loaded: Set<String>
         let exclude: FilesExcludeGlob
         let showExcluded: Bool
+        let revealedFiles: Set<String>
     }
 
     private nonisolated enum LocalEventPlan: Sendable {
@@ -632,7 +665,7 @@ final class FileTreeModel {
         LocalEventSnapshot(
             root: rootPath, mappings: localWatchMappings, rootLink: localWatchedRootSymlinkPath,
             gitDirectories: localWatcherGitDirectories, loaded: Set(cachedDirectories.keys),
-            exclude: settings.fileExclusions, showExcluded: showExcluded
+            exclude: settings.fileExclusions, showExcluded: showExcluded, revealedFiles: visibility.revealedFiles
         )
     }
 
@@ -718,7 +751,8 @@ final class FileTreeModel {
                 guard flags & directoryEntry != 0 else { continue }
                 if !snapshot.showExcluded,
                    metadataRoots.contains(where: { LocalPathScope.contains(path, in: $0) }),
-                   !isVisible(path, in: root, excluding: snapshot.exclude, directory: false) {
+                   !isVisible(path, in: root, excluding: snapshot.exclude, directory: false),
+                   !snapshot.revealedFiles.contains(where: { LocalPathScope.contains($0, in: path) }) {
                     continue
                 }
                 if path == root {
@@ -780,7 +814,8 @@ final class FileTreeModel {
     @discardableResult
     func sync(
         root: String, backend: WorkspaceBackend, scope: String = "local",
-        panelIdentity: PanelContext.Identity? = nil, connectionRevision: UInt64 = 0
+        panelIdentity: PanelContext.Identity? = nil, connectionRevision: UInt64 = 0,
+        displayedFiles: Set<String>? = nil
     ) async -> Bool {
         guard !Task.isCancelled else { return false }
         let scopeChanged = root != rootPath || workspaceScope != scope
@@ -816,6 +851,8 @@ final class FileTreeModel {
         if scopeChanged || channelChanged {
             contextMenuTargetPath = nil
             activeDrag = nil
+            self.displayedFiles = []
+            manuallyRevealedFile = nil
             if !sameRemoteRootReconnected {
                 publish(VisibleRows([]))
                 visibleDirectorySymlinks = []
@@ -826,6 +863,7 @@ final class FileTreeModel {
             renamingPath = nil
             draft = nil
         }
+        if let displayedFiles { replaceDisplayedFiles(displayedFiles) }
         configureLocalFileWatcher() // Subscribe before reading the new root.
         return await rebuild(refresh: true, awaitQueuedResult: true)
     }
@@ -1172,19 +1210,73 @@ final class FileTreeModel {
     private static func physicalDirectory(
         _ path: String, backend: WorkspaceBackend, scope: String
     ) async throws -> String {
-        if scope == "local" {
+        try await physicalDirectory(path, backend: backend, local: scope == "local")
+    }
+
+    @concurrent private static func physicalDirectory(
+        _ path: String, backend: WorkspaceBackend, local: Bool
+    ) async throws -> String {
+        if local {
             return URL(fileURLWithPath: path).resolvingSymlinksInPath().path
         }
         let result = try await backend.run(
             argv: ["pwd", "-P"], cwd: path, env: nil, stdin: nil, timeout: 25
         )
-        guard result.status == 0, result.stdout.count <= 16_384,
-              result.stdout.last == 10,
-              let resolved = String(data: result.stdout.dropLast(), encoding: .utf8),
-              resolved.hasPrefix("/") else {
-            throw WorkspaceError.notFound
-        }
+        guard let resolved = parsedPhysicalPath(result) else { throw WorkspaceError.notFound }
         return resolved
+    }
+
+    nonisolated private static func parsedPhysicalPath(_ result: WorkspaceRunResult) -> String? {
+        guard result.status == 0, result.stdout.count <= 16_384, result.stdout.last == 10,
+              let resolved = String(data: result.stdout.dropLast(), encoding: .utf8),
+              resolved == LocalPathScope.lexicalPath(resolved) else { return nil }
+        return resolved
+    }
+
+    @concurrent private static func isRevealableFile(
+        _ path: String, in physicalRoot: String, backend: WorkspaceBackend, local: Bool
+    ) async -> Bool {
+        do {
+            let physicalParent = try await physicalDirectory(
+                (path as NSString).deletingLastPathComponent, backend: backend, local: local
+            )
+            guard LocalPathScope.contains(physicalParent, in: physicalRoot),
+                  let stat = try await backend.stat(path: path) else { return false }
+            guard stat.isSymlink else { return stat.isRegular }
+            // SSH stat follows leaf symlinks; still verify the target's actual root.
+            guard !stat.isDirectory else { return false }
+            if !local {
+                guard stat.isRegular else { return false }
+                let result = try await backend.run(argv: ["realpath", "--", path], cwd: nil,
+                                                   env: nil, stdin: nil, timeout: 25)
+                return parsedPhysicalPath(result).map { LocalPathScope.contains($0, in: physicalRoot) } == true
+            }
+            // The exception is for the link's own Files row, not a second row for its target.
+            let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+            guard LocalPathScope.contains(resolved, in: physicalRoot) else { return false }
+            return try await backend.stat(path: resolved)?.isRegular == true
+        } catch { return false }
+    }
+
+    @concurrent private static func revealedChildren(
+        for targets: Set<String>, root: String, backend: WorkspaceBackend, local: Bool
+    ) async -> [String: Set<RevealedEntry>] {
+        guard !targets.isEmpty,
+              let physicalRoot = try? await physicalDirectory(root, backend: backend, local: local)
+        else { return [:] }
+        var children: [String: Set<RevealedEntry>] = [:]
+        for path in targets {
+            guard !Task.isCancelled, let parts = relativeFileComponents(path, in: root),
+                  await isRevealableFile(path, in: physicalRoot, backend: backend, local: local)
+            else { continue }
+            var parent = root
+            for (index, component) in parts.enumerated() {
+                let name = String(component)
+                children[parent, default: []].insert(.init(name: name, isDirectory: index != parts.count - 1))
+                parent = (parent as NSString).appendingPathComponent(name)
+            }
+        }
+        return children
     }
 
     // MARK: - Rename
@@ -1650,6 +1742,14 @@ final class FileTreeModel {
         var queried: Set<String> = []
         var readFailed = false
         var contentChanged = false
+        let temporaryChildren = await revealedChildren(
+            for: visibility.revealedFiles, root: root, backend: backend, local: visibility.ignoreCase
+        )
+        guard !Task.isCancelled else { return nil }
+        func filter(in directory: String) -> DirectoryVisibility {
+            DirectoryVisibility(rules: visibility.rules, revealAll: visibility.revealAll,
+                                ignoreCase: visibility.ignoreCase, revealedChildren: temporaryChildren[directory] ?? [])
+        }
 
         if refresh || !changed.isEmpty {
             let warmPaths = directories.compactMap { $0.value.entries != nil ? $0.key : nil }
@@ -1657,8 +1757,8 @@ final class FileTreeModel {
                 ? Set(warmPaths).union(requiredDirectories(root: root, rows: previousRows))
                 : changed
             let paths = candidates.filter {
-                visibility.revealAll || isVisible($0, in: root, excluding: visibility.rules,
-                                                   ignoreCase: visibility.ignoreCase)
+                visibility.revealAll || temporaryChildren[$0] != nil
+                    || isVisible($0, in: root, excluding: visibility.rules, ignoreCase: visibility.ignoreCase)
             }.sorted()
             queried.formUnion(paths)
             let fresh = await backend.list(directories: paths)
@@ -1668,7 +1768,7 @@ final class FileTreeModel {
                 if directories[directory]?.entries != entries {
                     contentChanged = true
                     directories[directory] = DirectoryListing(
-                        entries: entries, directory: directory, root: root, visibility: visibility,
+                        entries: entries, directory: directory, root: root, visibility: filter(in: directory),
                         lastUsed: directories[directory]?.lastUsed ?? accessTick
                     )
                 }
@@ -1684,10 +1784,16 @@ final class FileTreeModel {
         func needsListing(_ path: String) -> Bool {
             guard !queried.contains(path) else { return false }
             guard let listing = directories[path] else { return true }
-            return listing.entries == nil && (
-                path == root || expanded.contains(path) || listing.visibility != visibility
-                    || draft?.parentDir == path || renaming == path
-            )
+            let current = filter(in: path)
+            if let entries = listing.entries {
+                // A newly visible, physically verified file can postdate a warm listing.
+                let added = current.revealedChildren.subtracting(listing.visibility.revealedChildren)
+                return added.contains { child in
+                    !entries.contains { $0.name == child.name && $0.isDirectory == child.isDirectory }
+                }
+            }
+            return path == root || expanded.contains(path) || listing.visibility != current
+                || draft?.parentDir == path || renaming == path
         }
         while let directory = traversal.nextDirectory() {
             guard !Task.isCancelled else { return nil }
@@ -1699,15 +1805,16 @@ final class FileTreeModel {
                 readFailed = readFailed || fresh.count != missing.count
                 for (path, entries) in fresh {
                     directories[path] = DirectoryListing(
-                        entries: entries, directory: path, root: root, visibility: visibility,
+                        entries: entries, directory: path, root: root, visibility: filter(in: path),
                         lastUsed: accessTick
                     )
                 }
             }
-            if let cached = directories[directory], cached.visibility != visibility,
+            let directoryVisibility = filter(in: directory)
+            if let cached = directories[directory], cached.visibility != directoryVisibility,
                let entries = cached.entries {
                 directories[directory] = DirectoryListing(
-                    entries: entries, directory: directory, root: root, visibility: visibility,
+                    entries: entries, directory: directory, root: root, visibility: directoryVisibility,
                     lastUsed: cached.lastUsed
                 )
             }

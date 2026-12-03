@@ -68,6 +68,7 @@ final class WorkspaceWindowModel {
     @ObservationIgnored private var sshPickerContentID: UUID?
     @ObservationIgnored private weak var filesTreeResponder: TreeKeyboardView?
     @ObservationIgnored private weak var gitTreeResponder: TreeKeyboardView?
+    @ObservationIgnored private var openingFilesAfterExplicitReveal = false
     /// Window hosting this manager, once SwiftUI has attached its content.
     /// Finder service requests use it to target the active Bailey window.
     @ObservationIgnored private weak var window: NSWindow?
@@ -465,7 +466,7 @@ final class WorkspaceWindowModel {
             alert.beginSheetModal(for: window, completionHandler: { _ in })
         }
         project.dock.onActiveItemChange = { [weak self, weak project] previous, _ in
-            guard let self, let project else { return }
+            guard let self, let project, !self.openingFilesAfterExplicitReveal else { return }
             self.autoRevealActiveFile(in: project, previous: previous)
         }
     }
@@ -494,8 +495,10 @@ final class WorkspaceWindowModel {
         let revision = context.connectionRevision
         Task { [weak self, weak project] in
             guard let self, let project else { return }
-            _ = await project.fileTree.revealFile(path, automatically: true) {
-                guard !self.isClosed, self.selectedProject === project else { return false }
+            _ = await project.fileTree.revealFile(
+                path, automatically: true, displayed: (project.displayedFilePaths, context)
+            ) {
+                guard !self.isClosed, self.selectedProject === project, file.path == path else { return false }
                 let current = project.panelContext
                 guard current.identity == context.identity,
                       current.connectionRevision == revision,
@@ -1545,27 +1548,26 @@ final class WorkspaceWindowModel {
         }
         let revision = context.connectionRevision
         Task {
-            let root = context.cwd
-            guard context.connectionRevision == revision,
-                  !isClosed, selectedProjectID == project.id,
-                  project.matchesPanelTarget(context.identity),
-                  project.tabs.contains(where: { $0.id == tabID }),
-                  file.path == path, file.workspaceIdentity == workspace else {
+            @MainActor func isCurrent() -> Bool {
+                let current = project.panelContext
+                return !isClosed && selectedProjectID == project.id
+                    && current.identity == context.identity && current.connectionRevision == revision
+                    && project.tabs.contains(where: { $0.id == tabID })
+                    && file.path == path && file.workspaceIdentity == workspace
+            }
+            guard isCurrent() else {
                 fileCommandError(String(localized:
                     "Could not locate this file in the current File Manager.",
                     table: "Interface"))
                 return
             }
-            await project.fileTree.sync(
-                root: root, backend: context.backend, scope: context.scope,
-                panelIdentity: context.identity, connectionRevision: revision
-            )
+            if project.fileTree.syncedTarget(for: context) == nil {
+                _ = await project.syncFiles(isCurrent: isCurrent)
+            } else {
+                await project.fileTree.updateDisplayedFiles(project.displayedFilePaths, in: context)
+            }
             let revealed = await project.fileTree.revealFile(path) {
-                context.connectionRevision == revision
-                    && !isClosed && selectedProjectID == project.id
-                    && project.matchesPanelTarget(context.identity)
-                    && project.tabs.contains(where: { $0.id == tabID })
-                    && file.path == path && file.workspaceIdentity == workspace
+                isCurrent() && project.fileTree.syncedTarget(for: context) != nil
             }
             guard revealed else {
                 if !isClosed && selectedProjectID == project.id
@@ -1576,6 +1578,9 @@ final class WorkspaceWindowModel {
                 }
                 return
             }
+            // The menu already selected the intended row; opening its panel is not an auto reveal.
+            openingFilesAfterExplicitReveal = true
+            defer { openingFilesAfterExplicitReveal = false }
             showPanel(.files)
         }
     }
