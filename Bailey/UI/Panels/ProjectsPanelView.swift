@@ -6,7 +6,7 @@ struct ProjectsPanelView: View {
     let manager: WorkspaceWindowModel
     private let settings = AppSettings.shared
     private let themeChanges = Theme.changes
-    @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
     @State private var showingProjectPicker = false
     @State private var draggedProjectID: UUID?
     @State private var contextProjectID: UUID?
@@ -138,7 +138,8 @@ struct ProjectsPanelView: View {
                     tooltip: String(localized: "Settings (⌘,)", table: "Sidebar"),
                     tooltipEdge: .above,
                     tooltipAlignment: .trailing
-                ) { openSettings() }
+                ) { openWindow(id: SettingsView.windowID) }
+                .accessibilityLabel(Text("Settings", tableName: "Settings"))
             }
             .padding(.horizontal, 8)
             .frame(height: 24)

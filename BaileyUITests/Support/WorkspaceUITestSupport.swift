@@ -20,6 +20,10 @@ enum WorkspaceUITestSupport {
     private static let observer = UITestSessionObserver()
     private static var observing = false
 
+    static func settingsWindow(in app: XCUIApplication) -> XCUIElement {
+        app.windows["settings"]
+    }
+
     static func launch(
         in test: XCTestCase, language: String? = nil,
         configurationHome: URL? = nil, project: URL? = nil,
@@ -112,7 +116,7 @@ enum WorkspaceUITestSupport {
         // a failed attachment by sending a second new-window shortcut.
         XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 15))
         XCTAssertEqual(app.windows.count, 1,
-                       "An isolated launch must not inherit windows from other UI tests")
+                       "An isolated launch must not inherit windows from other UI tests: \(app.windows.allElementsBoundByIndex.map(\.identifier))")
         if let project {
             let mountedProject = app.buttons.matching(identifier: "bailey.project.row")
                 .matching(NSPredicate(format: "label CONTAINS %@", project.path)).firstMatch

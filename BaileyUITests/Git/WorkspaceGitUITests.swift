@@ -385,7 +385,7 @@ final class WorkspaceGitUITests: XCTestCase {
         }
         let before = try capture("Native split diff, Ayu Light")
         app.typeKey(",", modifierFlags: .command)
-        let settings = app.windows.matching(identifier: "com_apple_SwiftUI_Settings_window").firstMatch
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
         let dark = settings.descendants(matching: .tab)["Dark"].firstMatch
         XCTAssertTrue(dark.waitForExistence(timeout: 12))

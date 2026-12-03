@@ -134,8 +134,8 @@ Dock 标签的右键目标仅在菜单期间优先作为 ⌘W 的关闭目标。
 
 ## 对话框、设置与原生桥接
 
-设置窗口采用 SwiftUI `Settings` 场景和 `NavigationSplitView`：左侧分类，右侧原生 `Form`，
-内容过长时滚动。具体设置见 [settings.md](features/settings.md)。
+设置窗口采用 SwiftUI 单实例 `Window` 和 `NavigationSplitView`。左侧为分类，
+右侧的原生工具栏显示前进、后退及当前分类，表单内容独立滚动。具体设置见 [settings.md](features/settings.md)。
 
 侧栏选中行使用 Ghostty 主题强调色，标题为白色、图标使用 `Color.primary`；
 未选中图标及两栏背景也随主题变化。普通文字、下拉菜单和按钮保持正文色，强调色只用于选中行、

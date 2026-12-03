@@ -183,7 +183,7 @@ final class WorkspaceFilesUITests: XCTestCase {
         XCTAssertTrue(tab.waitForExistence(timeout: 15))
 
         app.typeKey(",", modifierFlags: .command)
-        let settingsWindow = app.windows["com_apple_SwiftUI_Settings_window"]
+        let settingsWindow = WorkspaceUITestSupport.settingsWindow(in: app)
         XCTAssertTrue(settingsWindow.waitForExistence(timeout: 12))
         let fileManagerPage = settingsWindow.staticTexts.matching(
             NSPredicate(format: "value == %@", "File Manager")
@@ -322,7 +322,7 @@ final class WorkspaceFilesUITests: XCTestCase {
                        "Temporary visibility must not write configuration")
 
         app.typeKey(",", modifierFlags: .command)
-        let restoredSettings = app.windows["com_apple_SwiftUI_Settings_window"]
+        let restoredSettings = WorkspaceUITestSupport.settingsWindow(in: app)
         let restoredFileManager = restoredSettings.staticTexts.matching(
             NSPredicate(format: "value == %@", "File Manager")
         ).firstMatch
@@ -426,7 +426,7 @@ final class WorkspaceFilesUITests: XCTestCase {
         XCTAssertTrue(siblingRow.exists)
 
         app.typeKey(",", modifierFlags: .command)
-        let settings = app.windows["com_apple_SwiftUI_Settings_window"]
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
         let fileManager = settings.staticTexts.matching(NSPredicate(format: "value == %@", "File Manager")).firstMatch
         XCTAssertTrue(fileManager.waitForExistence(timeout: 12))
         fileManager.click()
@@ -533,7 +533,7 @@ final class WorkspaceFilesUITests: XCTestCase {
         XCTAssertLessThan(difference(light.files, light.editor), 0.035)
 
         app.typeKey(",", modifierFlags: .command)
-        let settings = app.windows.matching(identifier: "com_apple_SwiftUI_Settings_window").firstMatch
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
         let darkTab = settings.descendants(matching: .tab)["Dark"].firstMatch
         XCTAssertTrue(darkTab.waitForExistence(timeout: 12))

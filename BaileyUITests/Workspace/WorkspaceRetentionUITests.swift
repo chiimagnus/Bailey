@@ -17,7 +17,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let config = fixture.root.appendingPathComponent(".config/bailey-dev/config.toml")
         func openSettings() -> XCUIElement {
             app.typeKey(",", modifierFlags: .command)
-            let window = app.windows.matching(identifier: "com_apple_SwiftUI_Settings_window").firstMatch
+            let window = WorkspaceUITestSupport.settingsWindow(in: app)
             XCTAssertTrue(window.waitForExistence(timeout: 12))
             let page = window.staticTexts["Browser"].firstMatch
             XCTAssertTrue(page.waitForExistence(timeout: 8))
@@ -83,7 +83,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
             in: self, language: "en", configurationHome: fixture.root
         )
         app.typeKey(",", modifierFlags: .command)
-        let window = app.windows.matching(identifier: "com_apple_SwiftUI_Settings_window").firstMatch
+        let window = WorkspaceUITestSupport.settingsWindow(in: app)
         XCTAssertTrue(window.waitForExistence(timeout: 15))
         let editorPage = window.staticTexts["Text Editor"].firstMatch
         XCTAssertTrue(editorPage.waitForExistence(timeout: 10))
@@ -161,7 +161,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
             in: self, language: "en", configurationHome: fixture.root
         )
         app.typeKey(",", modifierFlags: .command)
-        let window = app.windows.matching(identifier: "com_apple_SwiftUI_Settings_window").firstMatch
+        let window = WorkspaceUITestSupport.settingsWindow(in: app)
         XCTAssertTrue(window.waitForExistence(timeout: 15))
         let gitPage = window.staticTexts["Git Manager"].firstMatch
         XCTAssertTrue(gitPage.waitForExistence(timeout: 10))
@@ -318,9 +318,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let before = try backgroundSamples()
         XCTAssertLessThan(difference(before.projects, before.editor), 0.012)
         app.typeKey(",", modifierFlags: .command)
-        let settings = app.windows.matching(
-            identifier: "com_apple_SwiftUI_Settings_window"
-        ).firstMatch
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
         // The native controls are PopUpButtons with values, not Buttons with labels.
         let palette = settings.popUpButtons.element(boundBy: 2)
@@ -426,7 +424,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         add(initial)
 
         app.typeKey(",", modifierFlags: .command)
-        let settings = app.windows.matching(identifier: "com_apple_SwiftUI_Settings_window").firstMatch
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
         let palette = settings.popUpButtons.element(boundBy: 2)
         XCTAssertTrue(palette.waitForExistence(timeout: 12))
@@ -551,7 +549,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let before = try capture("Empty Dock panel, Default Light")
 
         app.typeKey(",", modifierFlags: .command)
-        let settings = app.windows.matching(identifier: "com_apple_SwiftUI_Settings_window").firstMatch
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
         let palette = settings.popUpButtons.element(boundBy: 2)
         XCTAssertTrue(palette.waitForExistence(timeout: 12))
@@ -606,7 +604,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let initial = try sample("No-project window, Default Light")
 
         app.typeKey(",", modifierFlags: .command)
-        let settings = app.windows.matching(identifier: "com_apple_SwiftUI_Settings_window").firstMatch
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
         let lightPicker = settings.popUpButtons.element(boundBy: 2)
         XCTAssertTrue(lightPicker.waitForExistence(timeout: 12))
@@ -686,9 +684,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
 
         func selectInSettings(_ title: String, pickerIndex: Int? = nil) {
             app.typeKey(",", modifierFlags: .command)
-            let settings = app.windows.matching(
-                identifier: "com_apple_SwiftUI_Settings_window"
-            ).firstMatch
+            let settings = WorkspaceUITestSupport.settingsWindow(in: app)
             XCTAssertTrue(settings.waitForExistence(timeout: 12))
             if let pickerIndex {
                 let picker = settings.popUpButtons.element(boundBy: pickerIndex)
@@ -739,7 +735,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
 
         app.typeKey(",", modifierFlags: .command)
         XCTAssertTrue(app.windows.element(boundBy: 1).waitForExistence(timeout: 15))
-        let settingsWindow = app.windows.matching(identifier: "com_apple_SwiftUI_Settings_window").firstMatch
+        let settingsWindow = WorkspaceUITestSupport.settingsWindow(in: app)
         XCTAssertTrue(settingsWindow.waitForExistence(timeout: 12))
         let dark: XCUIElement
         if #available(macOS 27.0, *) {
@@ -765,6 +761,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let mainWindow = app.windows.matching(identifier: "main-AppWindow-1").firstMatch
         XCTAssertTrue(mainWindow.waitForExistence(timeout: 15),
                       "Relaunch must create the main window without test-side recovery")
+        XCTAssertFalse(WorkspaceUITestSupport.settingsWindow(in: app).exists)
         // Reopen Settings through the native menu to verify the saved appearance.
         let appMenu = app.menuBarItems["Bailey Dev"]
         XCTAssertTrue(appMenu.waitForExistence(timeout: 12))
@@ -773,7 +770,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(openSettings.waitForExistence(timeout: 12),
                       "Open Bailey Settings from the Bailey menu, not Apple's System Settings")
         openSettings.click()
-        let restoredWindow = app.windows.matching(identifier: "com_apple_SwiftUI_Settings_window").firstMatch
+        let restoredWindow = WorkspaceUITestSupport.settingsWindow(in: app)
         XCTAssertTrue(restoredWindow.waitForExistence(timeout: 12),
                       "The native Settings menu must reopen the saved appearance after relaunch")
         let restoredDark: XCUIElement
@@ -1291,7 +1288,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertLessThan(distance(light.projects, light.terminal), 0.045)
 
         app.typeKey(",", modifierFlags: .command)
-        let settings = app.windows.matching(identifier: "com_apple_SwiftUI_Settings_window").firstMatch
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
         let darkTab = settings.descendants(matching: .tab)["Dark"].firstMatch
         XCTAssertTrue(darkTab.waitForExistence(timeout: 12))

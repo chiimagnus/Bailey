@@ -15,8 +15,10 @@
 
 ## 设置界面
 
-`⌘,` 打开原生 SwiftUI 设置窗口。左侧按功能分为 Common、Text Editor、Terminal、Browser、
-File Manager、Git Manager、Projects，以及连接设置（端口转发、手机通知）；右侧使用系统 `Form`。
+`⌘,`、命令面板和 Projects 面板都打开同一个设置窗口。左侧按功能分为 Common、Text Editor、Terminal、Browser、
+File Manager、Git Manager、Projects，以及连接设置（端口转发、手机通知）。右侧使用系统 `Form`；
+拖动窗口边缘可调整大小。用标题栏箭头或 `⌘[`、`⌘]` 在本次 App 会话访问过的分类之间后退和前进；
+后退后改选其他分类会清除原本可前进的记录。
 
 Common 设置 System／Light／Dark 外观、明暗 Ghostty 主题和通用面板字号。
 Text Editor 设置源码／Diff、CSV／TSV、Markdown 阅读字号及折行；Terminal 设置终端字号、等宽字体家族、光标、Option 和历史。
