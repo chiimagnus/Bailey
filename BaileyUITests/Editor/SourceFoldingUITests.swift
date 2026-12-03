@@ -4,7 +4,7 @@ import XCTest
 
 @MainActor
 final class SourceFoldingUITests: XCTestCase {
-    func testJSONChevronsNestedStateFindAndMenuPreserveActualDocument() throws {
+    func testJSONChevronsNestedStateAndFindPreserveActualDocument() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let original = "{\r\n  \"acquisition\": {\r\n    \"bar\": {\r\n      \"shots\": [\r\n        \"hidden-needle\",\r\n        \"中文 👋\"\r\n      ]\r\n    },\r\n    \"speed\": 42\r\n  },\r\n  \"next\": {\r\n    \"value\": 1\r\n  }\r\n}\r\n"
@@ -67,17 +67,6 @@ final class SourceFoldingUITests: XCTestCase {
         XCTAssertTrue(fold(4).exists, "Find must reveal the actual hidden source, not a mirror buffer")
         query.typeKey(.escape, modifierFlags: [])
         editor.click()
-        app.menuBars.menuBarItems["Edit"].click()
-        app.menuItems["Folding"].hover()
-        let collapseAll = app.menuItems["Fold All"]
-        XCTAssertTrue(collapseAll.waitForExistence(timeout: 5))
-        XCTAssertTrue(collapseAll.isEnabled)
-        collapseAll.click()
-        expect(fold(1), label: "Unfold, 1")
-        app.menuBars.menuBarItems["Edit"].click()
-        app.menuItems["Folding"].hover()
-        app.menuItems["Unfold All"].click()
-        expect(fold(3), label: "Fold, 3")
         app.typeKey("s", modifierFlags: .command)
         XCTAssertEqual(editor.value as? String, original)
         XCTAssertEqual(try Data(contentsOf: file), Data(original.utf8))

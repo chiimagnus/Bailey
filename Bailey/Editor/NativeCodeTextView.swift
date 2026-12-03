@@ -776,17 +776,6 @@ class NativeCodeTextView: NSTextView {
         return NSTextRange(requested, in: manager)
     }
 
-    @objc func foldSource(_ sender: Any?) {
-        for value in selectedRanges { sourceFolding?.fold(at: value.rangeValue.location, collapse: true) }
-    }
-
-    @objc func unfoldSource(_ sender: Any?) {
-        for value in selectedRanges { sourceFolding?.fold(at: value.rangeValue.location, collapse: false) }
-    }
-
-    @objc func foldAllSource(_ sender: Any?) { sourceFolding?.setAllCollapsed(true) }
-    @objc func unfoldAllSource(_ sender: Any?) { sourceFolding?.setAllCollapsed(false) }
-
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity,
                                     stillSelecting: Bool) {
         for value in ranges { sourceFolding?.reveal(value.rangeValue) }

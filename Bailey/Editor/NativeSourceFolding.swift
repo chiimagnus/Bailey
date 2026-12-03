@@ -143,7 +143,6 @@ final class NativeSourceFolding {
         edits.reduce(Optional(region)) { value, edit in value.flatMap(edit.apply) }
     }
 
-    /// Only explicit whole-document commands need the complete current list.
     private func currentRegions() -> [SourceFoldRegion] {
         edits.isEmpty ? regions : regions.compactMap(relocated)
     }
@@ -176,21 +175,6 @@ final class NativeSourceFolding {
         apply(adjustSelection: true)
         editor?.scrollRangeToVisible(NSRange(location: header, length: 0))
         return true
-    }
-
-    func fold(at offset: Int, collapse: Bool) {
-        let candidates = collapse ? currentRegions() : closed.values.sorted { $0.header < $1.header }
-        let target = candidates.last {
-            $0.header <= offset && offset < $0.hidden.upperBound && (!collapse || !isCollapsed($0.header))
-        }
-        guard let target else { return }
-        closed[target.header] = collapse ? target : nil
-        apply(adjustSelection: collapse)
-    }
-
-    func setAllCollapsed(_ collapse: Bool) {
-        closed = collapse ? Dictionary(uniqueKeysWithValues: currentRegions().map { ($0.header, $0) }) : [:]
-        apply(adjustSelection: collapse)
     }
 
     private static func coversAnEndpoint(_ hidden: Range<Int>, of range: NSRange) -> Bool {
