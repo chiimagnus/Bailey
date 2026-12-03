@@ -143,7 +143,7 @@ struct CommandPaletteView: View {
 
     let manager: WorkspaceWindowModel
     private let themeChanges = Theme.changes
-    @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
 
     @State private var query = ""
     @State private var selection: PaletteCommand.ID?
@@ -387,7 +387,7 @@ struct CommandPaletteView: View {
 
         items.append(
             PaletteCommand(id: "settings", title: LocalizedStringResource("Settings…", table: "Interface"), systemImage: "gearshape", shortcut: "⌘,") {
-                openSettings()
+                openWindow(id: SettingsView.windowID)
             }
         )
         return items

@@ -964,9 +964,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertLessThan(difference(light.files, light.top), 0.035)
 
         app.typeKey(",", modifierFlags: .command)
-        let settings = app.windows.matching(
-            identifier: "com_apple_SwiftUI_Settings_window"
-        ).firstMatch
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
         let darkTab = settings.descendants(matching: .tab)["Dark"].firstMatch
         XCTAssertTrue(darkTab.waitForExistence(timeout: 12))
@@ -1859,7 +1857,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(app.windows.firstMatch.title, "Accent workspace")
         expect(csvTab, inactive: [files, projects], "Restored via native Window menu without clicking a tab")
         app.typeKey(",", modifierFlags: .command)
-        let settings = app.windows.matching(identifier: "com_apple_SwiftUI_Settings_window").firstMatch
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
         settings.buttons[XCUIIdentifierCloseWindow].click()
         XCTAssertTrue(settings.waitForNonExistence(timeout: 10))

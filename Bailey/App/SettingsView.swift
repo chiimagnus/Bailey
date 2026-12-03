@@ -2,7 +2,7 @@ import AppKit
 import GhosttyTheme
 import SwiftUI
 
-private enum SettingsPage: String, CaseIterable, Identifiable {
+private enum SettingsPage: Hashable, Identifiable {
     case common
     case textEditor
     case terminal
@@ -45,10 +45,23 @@ private enum SettingsPage: String, CaseIterable, Identifiable {
 }
 
 struct SettingsView: View {
+    static let windowID = "settings"
+
     let application: WorkspaceApplication
     @Bindable private var settings: AppSettings
     @Environment(\.colorScheme) private var colorScheme
-    @State private var selectedPage: SettingsPage? = .common
+    @State private var visits: [SettingsPage] = [.common]
+    @State private var visitIndex = 0
+
+    private var selectedPage: SettingsPage { visits[visitIndex] }
+
+    private var sidebarSelection: Binding<SettingsPage?> {
+        Binding(get: { selectedPage }, set: { page in
+            guard let page, page != selectedPage else { return }
+            visits.replaceSubrange((visitIndex + 1)..., with: [page])
+            visitIndex += 1
+        })
+    }
     @State private var terminalFontFamilies: [String]?
     @State private var relaunchError = ""
     @State private var isShowingRelaunchError = false
@@ -76,7 +89,7 @@ struct SettingsView: View {
         let theme = Theme.terminal(dark: colorScheme == .dark)
         let accent = Color(nsColor: theme.accentNSColor)
         NavigationSplitView {
-            List(selection: $selectedPage) {
+            List(selection: sidebarSelection) {
                 Section(String(localized: "Preferences", table: "Settings")) {
                     ForEach([SettingsPage.common, .textEditor, .terminal, .browser,
                              .fileManager, .gitManager, .projects]) { page in
@@ -99,7 +112,7 @@ struct SettingsView: View {
             .navigationSplitViewColumnWidth(min: 180, ideal: 195, max: 215)
         } detail: {
             Form {
-                switch selectedPage ?? .common {
+                switch selectedPage {
                 case .common: commonSettings
                 case .textEditor: textEditorSettings
                 case .terminal: terminalSettings
@@ -116,9 +129,33 @@ struct SettingsView: View {
             .background(theme.isBaileyDefault ? Color.clear : Color(nsColor: theme.backgroundNSColor))
             .foregroundStyle(Color(nsColor: theme.foregroundNSColor))
             .tint(Color(nsColor: theme.foregroundNSColor))
-            .navigationTitle((selectedPage ?? .common).title)
+            .navigationTitle(selectedPage.title)
+            .toolbar {
+                ToolbarItem(placement: .navigation) {
+                    ControlGroup {
+                        Button {
+                            visitIndex -= 1
+                        } label: {
+                            Label(String(localized: "Back", table: "Settings"), systemImage: "chevron.left")
+                        }
+                        .keyboardShortcut("[")
+                        .disabled(visitIndex == 0)
+                        .accessibilityIdentifier("bailey.settings.back")
+
+                        Button {
+                            visitIndex += 1
+                        } label: {
+                            Label(String(localized: "Forward", table: "Settings"), systemImage: "chevron.right")
+                        }
+                        .keyboardShortcut("]")
+                        .disabled(visitIndex == visits.count - 1)
+                        .accessibilityIdentifier("bailey.settings.forward")
+                    }
+                    .controlGroupStyle(.navigation)
+                }
+            }
         }
-        .frame(width: 840, height: 560)
+        .frame(minWidth: 640, maxWidth: .infinity, minHeight: 400, maxHeight: .infinity)
         .alert(
             String(localized: "Couldn’t Relaunch Bailey", table: "Settings"),
             isPresented: $isShowingRelaunchError

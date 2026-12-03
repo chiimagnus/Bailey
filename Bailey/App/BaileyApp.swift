@@ -33,9 +33,11 @@ struct BaileyApp: App {
             )
         }
 
-        Settings {
+        Window(Text("Settings", tableName: "Settings"), id: SettingsView.windowID) {
             SettingsView(application: applicationDelegate.workspace)
         }
+        .defaultSize(width: 840, height: 560)
+        .restorationBehavior(.disabled)
     }
 }
 
@@ -240,6 +242,12 @@ private struct BaileyCommands: Commands {
     var body: some Commands {
         let _ = application.registerWindowOpener {
             openWindow(id: "main")
+        }
+        CommandGroup(replacing: .appSettings) {
+            Button(String(localized: "Settings…", table: "Interface")) {
+                openWindow(id: SettingsView.windowID)
+            }
+            .keyboardShortcut(",", modifiers: .command)
         }
         CommandGroup(replacing: .newItem) {}
         CommandGroup(replacing: .saveItem) {}

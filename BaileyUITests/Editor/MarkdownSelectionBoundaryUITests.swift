@@ -67,7 +67,7 @@ final class MarkdownSelectionBoundaryUITests: XCTestCase {
             XCTAssertTrue(NSPasteboard.general.string(forType: .string)?.hasPrefix("FIRST selection") == true)
         }
         app.typeKey(",", modifierFlags: .command)
-        let settings = app.windows.matching(identifier: "com_apple_SwiftUI_Settings_window").firstMatch
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 12))
         let darkPicker = settings.popUpButtons.element(boundBy: 1)
         darkPicker.click()
