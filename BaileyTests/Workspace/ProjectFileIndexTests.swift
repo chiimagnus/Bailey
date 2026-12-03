@@ -78,6 +78,24 @@ private actor IndexAliasRunner: RemoteCommandRunner {
     }
 }
 
+private actor IndexShellRunner: RemoteCommandRunner {
+    let disconnected: Bool
+    private(set) var commands: [String] = []
+
+    init(disconnected: Bool = false) { self.disconnected = disconnected }
+
+    func run(_ argv: [String], stdin: Data?, timeout: TimeInterval) async throws
+        -> (status: Int32, stdout: Data, stderr: Data) {
+        commands.append(argv.joined(separator: " "))
+        if disconnected { throw WorkspaceError.timedOut }
+        guard argv.count == 1 else { throw CocoaError(.fileReadUnknown) }
+        let result = try await LocalWorkspaceBackend.shared.run(
+            argv: ["/bin/sh", "-c", argv[0]], cwd: nil, env: nil, stdin: stdin, timeout: timeout
+        )
+        return (result.status, result.stdout, result.stderr)
+    }
+}
+
 final class ProjectFileIndexTests: XCTestCase {
     private func fixture() throws -> URL {
         let root = FileManager.default.temporaryDirectory
@@ -194,6 +212,177 @@ final class ProjectFileIndexTests: XCTestCase {
             in: root.path, backend: LocalWorkspaceBackend.shared
         )
         XCTAssertFalse(after.files.contains { $0.relativePath == "nested/中文😀\nname.swift" })
+    }
+
+    func testExactRelativeLookupBypassesExcludedAndGitIgnoredFilesWithoutWideningIndex() async throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = ["generated/Café '中文😀.swift", "generated/trailing\n", ".DS_Store"]
+        for path in paths { try write(path, path, in: root) }
+        try write("generated/\n", ".gitignore", in: root)
+        XCTAssertEqual(GitCommandExecution.run(["init", "-q"], in: root.path).status, 0)
+        let rules = try FilesExcludeGlob(FilesExcludeGlob.defaults.patterns + ["generated"])
+        let index = ProjectFileIndex.load(in: root.path, excluding: rules)
+        XCTAssertFalse(index.contains { paths.contains($0.relativePath) })
+        for backend: WorkspaceBackend in [LocalWorkspaceBackend.shared,
+                                         SSHWorkspaceBackend(runner: IndexShellRunner())] {
+            for path in paths {
+                let found = try await ProjectFileIndex.relativePathFile(
+                    matching: "./" + path, in: root.path, backend: backend
+                )
+                let file = try XCTUnwrap(found, path)
+                XCTAssertEqual(file.relativePath, path)
+                let bytes = try await backend.read(path: file.absolutePath, maxBytes: 1024)
+                XCTAssertEqual(bytes, Data(path.utf8))
+            }
+            for query in ["generated/", "generated/missing.swift", "Café", "",
+                          "/absolute/file", "../outside/file", "generated/../../outside",
+                          "generated/unsafe\0file", "generated/$(touch injected)"] {
+                let found = try await ProjectFileIndex.relativePathFile(
+                    matching: query, in: root.path, backend: backend
+                )
+                XCTAssertNil(found, query)
+            }
+        }
+        XCTAssertEqual(ProjectFileIndex.load(in: root.path, excluding: rules).map(\.relativePath),
+                       index.map(\.relativePath), "Exact lookup cannot mutate the search index or Git")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("injected").path))
+    }
+
+    func testExactRelativeLookupCorrectsLocalCaseAndRejectsAccountRoots() async throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write("case bytes", "Nested/MixedCase.swift", in: root)
+        let backend = LocalWorkspaceBackend.shared
+        let file = try await ProjectFileIndex.relativePathFile(
+            matching: "Nested/MixedCase.swift", in: root.path, backend: backend
+        )
+        XCTAssertEqual(file?.relativePath, "Nested/MixedCase.swift")
+        let alternate = try await ProjectFileIndex.relativePathFile(
+            matching: "nested/mixedcase.swift", in: root.path, backend: backend
+        )
+        let volume = try root.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+        switch volume.volumeSupportsCaseSensitiveNames {
+        case true?: XCTAssertNil(alternate)
+        case false?: XCTAssertEqual(alternate?.relativePath, "Nested/MixedCase.swift")
+        case nil: if let alternate { XCTAssertEqual(alternate.relativePath, "Nested/MixedCase.swift") }
+        }
+        let alias = root.appendingPathComponent("filesystem-root")
+        try FileManager.default.createSymbolicLink(atPath: alias.path, withDestinationPath: "/")
+        for restricted in ["/", alias.path, FileManager.default.homeDirectoryForCurrentUser.path] {
+            let found = try await ProjectFileIndex.relativePathFile(
+                matching: "nested/file.swift", in: restricted, backend: LocalWorkspaceBackend.shared
+            )
+            XCTAssertNil(found)
+        }
+        let runner = IndexShellRunner()
+        let rejected = try await ProjectFileIndex.relativePathFile(
+            matching: "nested/file.swift", in: "/", backend: SSHWorkspaceBackend(runner: runner)
+        )
+        XCTAssertNil(rejected)
+        let commands = await runner.commands
+        XCTAssertTrue(commands.isEmpty, "A filesystem root query must not reach the backend")
+    }
+
+    func testExactRelativeLookupConfinesSymlinksAndKeepsBackendIdentity() async throws {
+        let directory = try fixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let root = directory.appendingPathComponent("workspace")
+        try write("inside", "nested/inside.swift", in: root)
+        try write("outside", "outside.swift", in: directory)
+        try FileManager.default.createSymbolicLink(
+            atPath: root.appendingPathComponent("escape").path, withDestinationPath: directory.path
+        )
+        try FileManager.default.createSymbolicLink(
+            atPath: root.appendingPathComponent("nested/outside.swift").path,
+            withDestinationPath: directory.appendingPathComponent("outside.swift").path
+        )
+        try FileManager.default.createSymbolicLink(
+            atPath: root.appendingPathComponent("alias").path,
+            withDestinationPath: root.appendingPathComponent("nested").path
+        )
+        for backend: WorkspaceBackend in [LocalWorkspaceBackend.shared,
+                                         SSHWorkspaceBackend(runner: IndexShellRunner())] {
+            let inside = try await ProjectFileIndex.relativePathFile(
+                matching: "alias/inside.swift", in: root.path, backend: backend
+            )
+            XCTAssertEqual(inside?.absolutePath, root.appendingPathComponent("nested/inside.swift").path)
+            for query in ["escape/outside.swift", "nested/outside.swift"] {
+                do {
+                    let escaped = try await ProjectFileIndex.relativePathFile(
+                        matching: query, in: root.path, backend: backend
+                    )
+                    XCTAssertNil(escaped, "An explicit query cannot authorize an outside symlink")
+                } catch {
+                    XCTAssertEqual((error as NSError).code, CocoaError.fileReadNoPermission.rawValue)
+                }
+            }
+        }
+        let disconnected = IndexShellRunner(disconnected: true)
+        do {
+            _ = try await ProjectFileIndex.relativePathFile(
+                matching: "nested/inside.swift", in: root.path,
+                backend: SSHWorkspaceBackend(runner: disconnected)
+            )
+            XCTFail("A remote failure cannot open the same existing path on the Mac")
+        } catch WorkspaceError.timedOut {}
+        let commands = await disconnected.commands
+        XCTAssertEqual(commands.count, 1)
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await ProjectFileIndex.relativePathFile(
+                matching: "nested/inside.swift", in: root.path, backend: LocalWorkspaceBackend.shared
+            )
+        }
+        do { _ = try await cancelled.value; XCTFail("Cancelled lookup must not publish a file") }
+        catch is CancellationError {}
+    }
+
+    func testConfiguredExcludesAndExceptionsApplyToBothLocalAndRemoteGitIndexes() async throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        XCTAssertEqual(GitCommandExecution.run(["init", "-q"], in: root.path).status, 0)
+        try write("ignored/**\n", ".gitignore", in: root)
+        try write("not searchable", ".DS_Store", in: root)
+        try write("tracked but hidden", "generated/deep/code.swift", in: root)
+        try write("restored exception", "ignored/published/code.swift", in: root)
+        try write("still ignored", "ignored/private/code.swift", in: root)
+        try write("normal", "src/code.swift", in: root)
+        try write("no implicit package exclusion", "node_modules/code.js", in: root)
+        XCTAssertEqual(GitCommandExecution.run(
+            ["add", "--", "generated/deep/code.swift"], in: root.path
+        ).status, 0)
+
+        let rules = try FilesExcludeGlob(FilesExcludeGlob.defaults.patterns
+                                        + ["generated", "!ignored/published"])
+        let remote = try await ProjectFileIndex.loadRemote(in: root.path, backend: LocalWorkspaceBackend.shared,
+                                                          excluding: rules)
+        let local = ProjectFileIndex.load(in: root.path, excluding: rules)
+        let expected = Set([".gitignore", "src/code.swift", "ignored/published/code.swift", "node_modules/code.js"])
+        XCTAssertEqual(Set(local.map(\.relativePath)), expected)
+        XCTAssertEqual(Set(remote.files.map(\.relativePath)), expected)
+        XCTAssertFalse(remote.limited)
+        XCTAssertTrue(GitCommandExecution.run(["ls-files", "--", "generated"], in: root.path)
+            .stdout.contains("generated/deep/code.swift"), "Exclude never alters Git tracking")
+    }
+
+    func testConfiguredExcludesPrunePlainIndexesButKeepEligibleDescendants() async throws {
+        let root = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write("hidden", "generated/removed.log", in: root)
+        try write("kept", "generated/keep/sample.log", in: root)
+        try write("root-only glob", "src/output.log", in: root)
+        try write("excluded at root", "output.log", in: root)
+        try write("default metadata", "src/.DS_Store", in: root)
+        let rules = try FilesExcludeGlob(FilesExcludeGlob.defaults.patterns
+                                        + ["generated/**", "!generated/keep", "*.log"])
+        let remote = try await ProjectFileIndex.loadRemote(in: root.path, backend: LocalWorkspaceBackend.shared,
+                                                          excluding: rules)
+        let local = ProjectFileIndex.load(in: root.path, excluding: rules)
+        let expected = Set(["generated/keep/sample.log", "src/output.log"])
+        XCTAssertEqual(Set(local.map(\.relativePath)), expected)
+        XCTAssertEqual(Set(remote.files.map(\.relativePath)), expected)
+        XCTAssertFalse(remote.limited)
     }
 
     func testRemotePlainDirectoryListingAvoidsGitObjectsAndDirectorySymlinkCycles() async throws {

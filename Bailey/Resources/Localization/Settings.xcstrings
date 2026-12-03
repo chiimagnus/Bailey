@@ -413,12 +413,12 @@
         }
       }
     },
-    "One glob per line. Hidden files remain on disk and searchable in Command Palette." : {
+    "One glob per line. Use ! to keep matching paths. Excluded files stay on disk but are hidden from Files and Quick Open." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "每行一条 Glob 规则。隐藏文件仍保留在磁盘上，也可通过命令面板搜索。"
+            "value" : "每行一条 Glob 规则。用 ! 保留匹配的路径。排除项仍在磁盘上，但不会出现在文件管理器或快速打开的结果中。"
           }
         }
       }
