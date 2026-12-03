@@ -1244,12 +1244,23 @@ final class FileTab: nonisolated Identifiable {
             SSHHostWorkspaces.retryConnection(for: workspaceIdentity, path: path)
             return
         }
-        if case .loading = content {
-            loadIfNeeded()
-        } else if reloadTask != nil {
+        requestContentRefresh()
+    }
+
+    private func requestContentRefresh() {
+        if reloadTask != nil {
             refreshPending = true
         } else {
             reloadFromDiskIfClean()
+        }
+    }
+
+    func watchLocalContent() async {
+        guard workspaceIdentity == nil else { return }
+        let expectedPath = path
+        await GitFileEventWatcher.watchContent(files: [expectedPath]) { [weak self] in
+            guard let self, self.path == expectedPath, self.canReplaceBrowsingTab else { return }
+            self.requestContentRefresh()
         }
     }
 
@@ -1898,7 +1909,7 @@ final class FileTab: nonisolated Identifiable {
         // replacing the content with "Could not read file" would throw away
         // what the user was looking at. The banner already says why.
         guard !isRetired, readOnlyReason == nil, !isDirty, !hasPendingDelimitedEdit,
-              pendingTextPublication == nil, saveFailure.conflict == nil,
+              pendingTextPublication == nil, saveFailure.conflict == nil, !hasMarkedSourceText,
               !isMediaFile || filePresentation != nil else { return }
         hasReadDemand = true
         cancelReload()
@@ -1976,7 +1987,7 @@ final class FileTab: nonisolated Identifiable {
             guard !Task.isCancelled,
                   let self,
                   self.reloadGeneration == generation,
-                  !self.isDirty,
+                  !self.isDirty, !self.hasMarkedSourceText, !self.hasPendingDelimitedEdit,
                   // The connection may have dropped while this read was in
                   // flight; its failure must not become the tab's content.
                   self.readOnlyReason == nil
@@ -2049,7 +2060,8 @@ final class FileTab: nonisolated Identifiable {
                 }
             }
             guard !Task.isCancelled, self.reloadGeneration == generation,
-                  !self.isDirty, self.readOnlyReason == nil else { return }
+                  !self.isDirty, !self.hasMarkedSourceText, !self.hasPendingDelimitedEdit,
+                  self.readOnlyReason == nil else { return }
             self.retireMedia()
             if case .text = loaded.content {
                 self.retireNativeEditor(keepingMarkdownLink: true)
@@ -2490,6 +2502,7 @@ struct FileViewerView: View {
             file.updateSourceSyntaxDemand(presentationIdentity, language: language)
         }
         .onDisappear { file.detachFilePresentation(presentationIdentity) }
+        .task(id: file.path) { await file.watchLocalContent() }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { notification in
             guard let window = presentationWindow(), notification.object as? NSWindow === window else { return }
             if rendersOnlyPreview || file.showsFilePreview { file.refreshPreviewAssets() }

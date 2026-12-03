@@ -298,6 +298,7 @@ final class DiffTab: nonisolated Identifiable {
     @ObservationIgnored private var editTask: Task<Void, Never>?
     @ObservationIgnored private var reloadGeneration: UInt = 0
     @ObservationIgnored private var reloadTask: Task<Void, Never>?
+    @ObservationIgnored private var externalRefreshPending = false
     @ObservationIgnored private var lastSaveTask: Task<Void, Never>?
     @ObservationIgnored private var fileMutationHeld = false
     @ObservationIgnored private var saveDeferredUntilMutation = false
@@ -477,6 +478,7 @@ final class DiffTab: nonisolated Identifiable {
         reloadGeneration &+= 1
         reloadTask?.cancel()
         reloadTask = nil
+        externalRefreshPending = false
         isLoading = false
     }
 
@@ -484,7 +486,8 @@ final class DiffTab: nonisolated Identifiable {
         // While the machine is unreachable both sides can only fail to load,
         // and an error would replace the diff the user was reading.
         guard !isRetired, readOnlyReason == nil, !isDirty, !hasQueuedNativeEdit,
-              pendingTextPublication == nil, saveFailure.conflict == nil else { return }
+              pendingTextPublication == nil, saveFailure.conflict == nil,
+              nativeSurface?.hasMarkedText != true else { return }
         // The last accepted snapshot can finish rendering while Git rereads.
         // Only a different accepted snapshot supersedes its projection.
         invalidateReload()
@@ -495,7 +498,6 @@ final class DiffTab: nonisolated Identifiable {
         let path = path
         let oldPath = origPath ?? path
         let source = source
-        let untracked = untracked
         let chosenEncoding = preferredEncoding
 
         let backend = self.backend
@@ -610,22 +612,20 @@ final class DiffTab: nonisolated Identifiable {
                         }
                     }
                 case .worktree:
-                    if !untracked {
-                        let earlier = await Self.firstGitContent(
-                            [.index(path: oldPath, stages: [0, 2, 1]),
-                             .tree(revision: "HEAD", path: oldPath)],
-                            in: root, backend: backend, override: chosenEncoding
-                        )
-                        unmerged = earlier.isUnmerged
-                        old = take((earlier.text, earlier.error))
-                        oldEncoding = earlier.encoding
-                        oldOID = earlier.oid
-                        oldFromIndex = earlier.fromIndex
-                        oldIsLFS = earlier.isLFS
-                        if oldPath == path, earlier.fromIndex, !earlier.isLFS {
-                            hunkIndexOID = earlier.oid
-                            hunkIndexMode = earlier.regularMode
-                        }
+                    let earlier = await Self.firstGitContent(
+                        [.index(path: oldPath, stages: [0, 2, 1]),
+                         .tree(revision: "HEAD", path: oldPath)],
+                        in: root, backend: backend, override: chosenEncoding
+                    )
+                    unmerged = earlier.isUnmerged
+                    old = take((earlier.text, earlier.error))
+                    oldEncoding = earlier.encoding
+                    oldOID = earlier.oid
+                    oldFromIndex = earlier.fromIndex
+                    oldIsLFS = earlier.isLFS
+                    if oldPath == path, earlier.fromIndex, !earlier.isLFS {
+                        hunkIndexOID = earlier.oid
+                        hunkIndexMode = earlier.regularMode
                     }
                 }
                 return (old: old, oldEncoding: oldEncoding,
@@ -742,9 +742,17 @@ final class DiffTab: nonisolated Identifiable {
                   self.readOnlyReason == nil, !Task.isCancelled
             else { return }
             defer {
-                if self.reloadGeneration == generation { self.reloadTask = nil }
+                if self.reloadGeneration == generation {
+                    self.reloadTask = nil
+                    self.isLoading = false
+                    if self.externalRefreshPending {
+                        self.externalRefreshPending = false
+                        self.refreshAfterExternalChange()
+                    }
+                }
             }
-            guard !self.isDirty else { return }
+            guard !self.isDirty, !self.hasQueuedNativeEdit,
+                  self.nativeSurface?.hasMarkedText != true else { return }
             if result.snapshotOutdated {
                 if snapshotAttempt < 3 {
                     try? await Task.sleep(for: .milliseconds(90))
@@ -830,6 +838,41 @@ final class DiffTab: nonisolated Identifiable {
     func refreshOnAppear() {
         guard hasAppeared else { hasAppeared = true; return }
         refreshWhenSelected(preservePendingDisplay: true)
+    }
+
+    var watchedWorktreePaths: [String] {
+        switch source {
+        case .worktree, .revisionWorktree:
+            return Array(Set([path, origPath, resolvedWorktreePath].compactMap { $0 })).sorted()
+                .map { repoRoot + "/" + $0 }
+        default: return []
+        }
+    }
+
+    func watchLocalContent() async {
+        guard workspaceIdentity == nil, source.isLive else { return }
+        let files = watchedWorktreePaths
+        let gitDirectories: [String]
+        if case .revisionWorktree = source {
+            gitDirectories = []
+        } else {
+            let result = await GitCommandExecution.run(
+                ["rev-parse", "--absolute-git-dir"], in: repoRoot, timeout: 5, backend: backend
+            )
+            let directory = String(result.stdout.dropLast(result.stdout.hasSuffix("\n") ? 1 : 0))
+            gitDirectories = result.status == 0 && directory.hasPrefix("/")
+                ? GitFileEventWatcher.gitMetadataDirectories(directory) : []
+        }
+        guard !Task.isCancelled else { return }
+        await GitFileEventWatcher.watchContent(files: files, gitDirectories: gitDirectories) { [weak self] in
+            self?.refreshAfterExternalChange()
+        }
+    }
+
+    private func refreshAfterExternalChange() {
+        guard canReplaceBrowsingTab else { return }
+        if reloadTask != nil { externalRefreshPending = true }
+        else { reload() }
     }
 
     /// Actual selection refreshes a live diff. Reopening the same Git Changes
@@ -2041,6 +2084,7 @@ struct DiffViewerView: View {
                 diff.refreshEditDecorations(immediate: true)
             }
         }
+        .task(id: diff.watchedWorktreePaths) { if isSelected { await diff.watchLocalContent() } }
         .onChange(of: settings.fontFamily) { _, _ in diff.refreshNativeAppearance() }
         .onChange(of: settings.editorFontSize) { _, _ in diff.refreshNativeAppearance() }
         .onChange(of: settings.longLineDisplayWidth) { _, _ in diff.nativeSurface?.render() }

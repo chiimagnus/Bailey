@@ -5795,6 +5795,54 @@ final class NativeDiffTabTests: XCTestCase {
                              "Unicode separators must use measured native content height")
     }
 
+    func testLinkedWorktreeExternalIndexRefreshKeepsUnsavedWorktreeDiff() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let relative = "external.txt"
+        func git(_ arguments: [String], in directory: URL) throws {
+            let result = GitCommandExecution.run(arguments, in: directory.path)
+            XCTAssertEqual(result.status, 0, result.stderr)
+            if result.status != 0 { throw WorkspaceError.notFound }
+        }
+        try Data("base\n".utf8).write(to: root.appendingPathComponent(relative))
+        try git(["add", "--", relative], in: root)
+        try git(["commit", "-qm", "base"], in: root)
+        let worktree = root.appendingPathComponent("linked")
+        try git(["worktree", "add", "-qb", "linked", worktree.path], in: root)
+        let target = worktree.appendingPathComponent(relative)
+        try Data("first index\n".utf8).write(to: target, options: .atomic)
+        try git(["add", "--", relative], in: worktree)
+        let preferences = try isolatedPreferences()
+        let staged = DiffTab(repoRoot: worktree.path, path: relative, source: .staged,
+                             untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared,
+                             workspaceIdentity: nil, preferences: preferences)
+        let editable = DiffTab(repoRoot: worktree.path, path: relative, source: .worktree,
+                               untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared,
+                               workspaceIdentity: nil, preferences: preferences)
+        try await wait { staged.newContent == "first index\n" && editable.canPresentNativeContent }
+        let editableWatch = Task { await editable.watchLocalContent() }
+        defer { editableWatch.cancel() }
+        try replaceNativeDiffText(editable, with: "unsaved Bailey draft\n")
+        XCTAssertTrue(editable.isDirty)
+
+        let external = Data("second index\n".utf8)
+        try external.write(to: target, options: .atomic)
+        try git(["add", "--", relative], in: worktree)
+        // The staged snapshot is already stale when the watcher subscribes.
+        let stagedWatch = Task { await staged.watchLocalContent() }
+        defer { stagedWatch.cancel() }
+        try await wait { staged.newContent == "second index\n" }
+        XCTAssertEqual(staged.oldContent, "base\n")
+        XCTAssertEqual(editable.editedNewContent, "unsaved Bailey draft\n")
+        XCTAssertTrue(editable.isDirty)
+        XCTAssertEqual(try Data(contentsOf: target), external)
+
+        try git(["commit", "-qm", "new head"], in: worktree)
+        try await wait { staged.oldContent == "second index\n" && !staged.hasChanges }
+        XCTAssertEqual(editable.editedNewContent, "unsaved Bailey draft\n")
+        XCTAssertEqual(try Data(contentsOf: target), external)
+    }
+
     func testStagedDeletionShowsDeletedLinesInsteadOfMissingRevision() async throws {
         let root = try repository()
         defer { try? FileManager.default.removeItem(at: root) }
