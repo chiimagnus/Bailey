@@ -94,6 +94,7 @@ final class AppSettingsTests: XCTestCase {
     }
 
     func testIndependentFontSizesUseUnifiedDefaultAndRoundTrip() throws {
+        XCTAssertEqual(FontSizeRole.panel.range, 8...32)
         let source = "font-size = 19\npanel.font-size = 15\n"
         try source.write(to: configURL, atomically: true, encoding: .utf8)
         let settings = AppSettings(configURL: configURL)

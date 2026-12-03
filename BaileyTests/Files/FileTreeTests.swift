@@ -2317,8 +2317,8 @@ final class FileTreeTests: XCTestCase {
             try Data("row \(index)".utf8).write(to: root.appendingPathComponent(String(format: "%03d.txt", index)))
         }
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
-        for fontSize in [AppSettings.panelFontSizeRange.lowerBound, FontSizeRole.panel.defaultSize,
-                         AppSettings.panelFontSizeRange.upperBound] {
+        for fontSize in [FontSizeRole.panel.range.lowerBound, FontSizeRole.panel.defaultSize,
+                         FontSizeRole.panel.range.upperBound] {
             let scale = CGFloat(PanelTypography.scale(for: fontSize))
             for height in [220.0, 440.0] {
                 let tree = FileTreeModel()

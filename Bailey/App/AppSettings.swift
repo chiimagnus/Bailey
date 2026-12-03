@@ -82,9 +82,7 @@ enum FontSizeRole: CaseIterable {
 
     var defaultSize: Double { 17 }
 
-    var range: ClosedRange<Double> {
-        self == .panel ? AppSettings.panelFontSizeRange : AppSettings.fontSizeRange
-    }
+    var range: ClosedRange<Double> { 8...32 }
 
     var configKey: String {
         switch self {
@@ -146,8 +144,6 @@ final class AppSettings {
     private let languageDefaults: UserDefaults
     private let controlsApplicationAppearance: Bool
 
-    static let fontSizeRange: ClosedRange<Double> = 8...32
-    static let panelFontSizeRange: ClosedRange<Double> = 9...18
     static let defaultFilesExclude = FilesExcludeGlob.defaults.patterns
 
     /// The language this process launched with, kept separate from the pending
