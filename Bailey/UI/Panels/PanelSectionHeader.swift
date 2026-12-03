@@ -7,38 +7,16 @@ struct PanelSectionHeader: View {
         var disabled = false
         let perform: () -> Void
     }
-    struct Action: Identifiable {
-        var id: String { systemImage }
-        let systemImage: String
-        let help: String
-        let shortcut: KeyboardShortcut?
-        let isLoading: Bool
-        let perform: () -> Void
-
-        init(
-            systemImage: String,
-            help: String,
-            shortcut: KeyboardShortcut? = nil,
-            isLoading: Bool = false,
-            perform: @escaping () -> Void
-        ) {
-            self.systemImage = systemImage
-            self.help = help
-            self.shortcut = shortcut
-            self.isLoading = isLoading
-            self.perform = perform
-        }
-    }
-
     let title: String
     let count: Int
     @Binding var isCollapsed: Bool
-    let actions: [Action]
+    let actions: [PanelInlineActions.Action]
     var actionsDisabled = false
     /// When set, a small "?" after the title opens this in a popover.
     var helpText: String?
     var menuActions: [MenuAction] = []
 
+    @FocusState private var isTitleFocused: Bool
     @State private var isHovering = false
     @State private var isShowingHelp = false
 
@@ -58,6 +36,7 @@ struct PanelSectionHeader: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .focused($isTitleFocused)
             .accessibilityLabel(title)
             .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
 
@@ -82,34 +61,11 @@ struct PanelSectionHeader: View {
                 }
             }
 
-            ForEach(actions) { action in
-                Button(action: action.perform) {
-                    Group {
-                        if action.isLoading {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .scaleEffect(0.7)
-                        } else {
-                            Image(systemName: action.systemImage)
-                                .panelFont(size: 9, weight: .medium)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .frame(width: 16, height: 16)
-                    .contentShape(RoundedRectangle(cornerRadius: 3))
-                }
-                .buttonStyle(.plain)
-                .disabled(actionsDisabled)
-                .opacity(action.isLoading ? 1 : (actionsDisabled ? 0.3 : (isHovering ? 1 : 0.55)))
-                .help(action.help)
-                .accessibilityLabel(
-                    action.isLoading
-                        ? String(localized: "\(action.help), in progress", table: "Sidebar")
-                        : action.help
-                )
-            }
-
             Spacer(minLength: 0)
+            PanelInlineActions(
+                actions: actions, revealed: isHovering || isTitleFocused,
+                disabled: actionsDisabled, placement: .header
+            )
 
             if count > 0 {
                 Text(String(localized: "\(count)", table: "Sidebar"))
@@ -125,6 +81,7 @@ struct PanelSectionHeader: View {
         .padding(.horizontal, 8)
         .padding(.top, 8)
         .padding(.bottom, 3)
+        .contentShape(Rectangle())
         .onHover { isHovering = $0 }
         .contextMenu {
             ForEach(actions) { action in
@@ -141,5 +98,75 @@ struct PanelSectionHeader: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(String(localized: "\(title), \(count) items", table: "Sidebar"))
         .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
+        .accessibilityActions {
+            PanelInlineActions.accessibilityButtons(actions, disabled: actionsDisabled)
+        }
+    }
+}
+
+struct PanelInlineActions: View {
+    struct Action: Identifiable {
+        var id: String { systemImage }
+        let systemImage: String
+        let help: String
+        var shortcut: KeyboardShortcut? = nil
+        let isLoading: Bool
+        let perform: () -> Void
+    }
+
+    enum Placement { case header, treeRow }
+
+    let actions: [Action]
+    let revealed: Bool
+    let disabled: Bool
+    let placement: Placement
+
+    @FocusState private var focusedAction: String?
+    @Environment(\.panelFontScale) private var fontScale
+
+    var body: some View {
+        // Focus may move from the row or header into one of its own controls.
+        let visible = revealed || focusedAction != nil
+        let shown = visible && (placement == .header || !disabled) ? actions : actions.filter(\.isLoading)
+        if !shown.isEmpty {
+            HStack(spacing: placement == .header ? 4 : 0) {
+                ForEach(shown) { action in
+                    Button(action: action.perform) {
+                        Group {
+                            if action.isLoading {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .scaleEffect(0.7)
+                            } else {
+                                Image(systemName: action.systemImage)
+                                    .panelFont(size: 9, weight: placement == .header ? .medium : .semibold)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .frame(width: 16, height: placement == .header ? 16 : TreeRowStyle.rowHeight(fontScale))
+                        .padding(.horizontal, placement == .header ? 0 : 3)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(disabled || action.isLoading)
+                    .focused($focusedAction, equals: action.id)
+                    .opacity(disabled && !action.isLoading ? 0.3 : 1)
+                    .help(action.help)
+                    .accessibilityLabel(action.isLoading
+                        ? String(localized: "\(action.help), in progress", table: "Sidebar") : action.help)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    static func accessibilityButtons(_ actions: [Action], disabled: Bool) -> some View {
+        if !disabled {
+            ForEach(actions) { action in
+                if !action.isLoading {
+                    Button(action.help, action: action.perform)
+                }
+            }
+        }
     }
 }
