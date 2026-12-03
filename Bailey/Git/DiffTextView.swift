@@ -735,6 +735,18 @@ final class DiffTextView: NativeCodeTextView, NSTextLayoutManagerDelegate {
             : (foldedGitLines?.lineCount ?? 0)
                 - (storage.mutableString.character(at: storage.length - 1) == 10 ? 1 : 0)
     }
+    var hunkMenuItems: ((NSEvent) -> [NSMenuItem])?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let items = hunkMenuItems?(event) ?? []
+        let native = super.menu(for: event)
+        guard !items.isEmpty else { return native }
+        let menu = native?.copy() as? NSMenu ?? NSMenu()
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        items.forEach { menu.addItem($0) }
+        return menu
+    }
+
     func liveGitLine(atUTF16 offset: Int) -> Int? { foldedGitLines?.row(at: offset) }
     func liveGitOffset(forLine line: Int) -> Int? {
         guard let foldedGitLines, line >= 0, line < foldedGitLines.lineCount else { return nil }
@@ -835,17 +847,25 @@ final class DiffTextView: NativeCodeTextView, NSTextLayoutManagerDelegate {
         return resigned
     }
 
+    fileprivate var hunkActionCursor: ((CGPoint) -> NSCursor?)?
     fileprivate var isOverFold: ((CGPoint) -> Bool)?
 
     override func cursorUpdate(with event: NSEvent) {
-        if isOverFold?(event.locationInWindow) == true { NSCursor.pointingHand.set() }
+        // The document's native cursor tracking overlaps the inline actions.
+        // Give the frontmost actionable control precedence only at its own bounds.
+        if let cursor = interactionCursor(at: event.locationInWindow) { cursor.set() }
         else { super.cursorUpdate(with: event) }
     }
 
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
-        if isOverFold?(event.locationInWindow) == true { NSCursor.pointingHand.set() }
+        interactionCursor(at: event.locationInWindow)?.set()
     }
+
+    private func interactionCursor(at point: NSPoint) -> NSCursor? {
+        hunkActionCursor?(point) ?? (isOverFold?(point) == true ? .pointingHand : nil)
+    }
+
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         if handleCollapsedClick?(point) == true { return }
@@ -1804,6 +1824,7 @@ final class DiffCodePaneView: NSView {
             underlay.decorations = decorations
             gutter.decorations = decorations
             foldOverlay.decorations = decorations
+            hunkGeometry = nil
             refreshOverviewChanges()
             guard scrollView.documentView === textView else { return }
             let thickness = gutter.thickness
@@ -2232,6 +2253,289 @@ final class DiffCodePaneView: NSView {
 
     }
 
+    private struct HunkActions {
+        let snapshotID: UUID
+        let displayID: UUID
+        let actions: [GitDiffHunk.Action]
+        let hunks: [GitDiffHunk]
+        let splitBaselineRows: [DiffRow]?
+        let perform: (GitDiffHunk.Action, GitDiffHunk) -> Void
+
+        func index(containing line: Int, old: Bool = false, filler: Bool = false) -> Int? {
+            var lower = 0, upper = hunks.count
+            while lower < upper {
+                let middle = (lower + upper) / 2
+                let range = old ? hunks[middle].old : hunks[middle].new
+                if range.upperBound < line || (range.upperBound == line && !filler) { lower = middle + 1 }
+                else { upper = middle }
+            }
+            guard hunks.indices.contains(lower) else { return nil }
+            let hunk = hunks[lower]
+            if filler {
+                return hunk.new.upperBound == line && hunk.old.count > hunk.new.count ? lower : nil
+            }
+            return (old ? hunk.old : hunk.new).contains(line) ? lower : nil
+        }
+    }
+
+    private struct HunkGeometry {
+        var rows: [(index: Int, frame: CGRect)] = []
+        var frames: [Int: CGRect] = [:]
+        var separators: [CGRect] = []
+        var sourceRows: Set<Int> = []
+
+        mutating func add(_ frame: CGRect, for index: Int) {
+            rows.append((index, frame))
+            frames[index] = frames[index]?.union(frame) ?? frame
+        }
+
+        func index(atY y: CGFloat) -> Int? {
+            rows.first { $0.frame.minY <= y && y < $0.frame.maxY }?.index
+        }
+    }
+
+    private struct HunkMenuCommand {
+        let snapshotID: UUID
+        let displayID: UUID
+        let hunk: GitDiffHunk
+        let action: GitDiffHunk.Action
+    }
+
+    private var hunkActions: HunkActions?
+    private var hunkTracking: NSTrackingArea?
+    private var hunkPointer: CGPoint?
+    private var hunkGeometry: HunkGeometry? {
+        didSet { hunkCaretFrame = nil }
+    }
+    private var hunkCaretFrame: (offset: Int, frame: CGRect)?
+    private var hunkStrips: [Int: DiffHunkControlsStrip] = [:]
+    private var isUpdatingHunkStrips = false
+
+    func setHunkActions(snapshotID: UUID, displayID: UUID, actions: [GitDiffHunk.Action], hunks: [GitDiffHunk],
+                        splitBaselineRows: [DiffRow]?, perform: @escaping (GitDiffHunk.Action, GitDiffHunk) -> Void) {
+        let changed = hunkActions?.snapshotID != snapshotID || hunkActions?.displayID != displayID
+        if changed {
+            hunkGeometry = nil
+            hideHunkControls()
+        }
+        hunkActions = .init(snapshotID: snapshotID, displayID: displayID, actions: actions, hunks: hunks,
+                            splitBaselineRows: splitBaselineRows, perform: perform)
+        if hunkTracking == nil {
+            let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow,
+                                                            .mouseEnteredAndExited, .mouseMoved],
+                                      owner: self, userInfo: nil)
+            addTrackingArea(area)
+            hunkTracking = area
+            textView.hunkMenuItems = { [weak self] event in self?.hunkCommandItems(for: event) ?? [] }
+            textView.hunkActionCursor = { [weak self] point in self?.hunkCursor(at: point) }
+            NotificationCenter.default.addObserver(self, selector: #selector(updateHunkForSelection),
+                                                   name: NSTextView.didChangeSelectionNotification, object: textView)
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+                NotificationCenter.default.addObserver(self, selector: #selector(hunkWindowKeyChanged(_:)),
+                                                       name: name, object: nil)
+            }
+        }
+        if changed { updateHunkControls() }
+    }
+
+    func clearHunkActions() {
+        guard let hunkTracking else { return }
+        removeTrackingArea(hunkTracking)
+        self.hunkTracking = nil
+        NotificationCenter.default.removeObserver(self, name: NSTextView.didChangeSelectionNotification,
+                                                  object: textView)
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            NotificationCenter.default.removeObserver(self, name: name, object: nil)
+        }
+        textView.hunkMenuItems = nil
+        textView.hunkActionCursor = nil
+        hunkActions = nil
+        hunkPointer = nil
+        hunkGeometry = nil
+        hideHunkControls()
+    }
+
+    override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard hunkActions != nil else { return }
+        hunkPointer = event.locationInWindow
+        updateHunkControls()
+        hunkCursor(at: event.locationInWindow)?.set()
+    }
+
+    private func hunkCursor(at point: CGPoint) -> NSCursor? {
+        hunkStrips.values.lazy.compactMap { $0.actionCursor(at: point) }.first
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hunkPointer = nil
+        updateHunkControls()
+    }
+
+    @objc private func updateHunkForSelection() { updateHunkControls() }
+
+    @objc private func hunkWindowKeyChanged(_ notification: Notification) {
+        guard let owner = notification.object as? NSWindow, owner === window else { return }
+        if !owner.isKeyWindow { hunkPointer = nil }
+        updateHunkControls()
+    }
+
+    private func hunkIndex(forRow row: Int, actions: HunkActions) -> Int? {
+        if mode == .edit { return actions.index(containing: row) }
+        guard decorations.rows.indices.contains(row) else { return nil }
+        let metadata = decorations.rows[row]
+        if metadata.kind == .added, let line = metadata.newLine { return actions.index(containing: line - 1) }
+        if metadata.kind == .removed, let line = metadata.oldLine { return actions.index(containing: line - 1, old: true) }
+        if metadata.kind == .filler, let left = actions.splitBaselineRows, left.indices.contains(row),
+           left[row].kind == .removed, let line = left[row].oldLine {
+            return actions.index(containing: line - 1, old: true)
+        }
+        return nil
+    }
+
+    private func visibleHunkGeometry(_ actions: HunkActions) -> HunkGeometry {
+        if let hunkGeometry { return hunkGeometry }
+        let clip = scrollView.contentView
+        let viewport = convert(clip.bounds, from: clip)
+        let nativeRows = DiffRowGeometry.visibleRows(textView: textView, decorations: decorations)
+        var geometry = HunkGeometry()
+        func fullWidth(_ frame: CGRect) -> CGRect {
+            CGRect(x: viewport.minX, y: frame.minY, width: viewport.width, height: frame.height)
+        }
+        for row in nativeRows {
+            let frame = fullWidth(convert(row.frame, from: textView))
+            guard frame.intersects(viewport) else { continue }
+            if decorations.rows.indices.contains(row.index), decorations.rows[row.index].kind == .collapsed {
+                geometry.separators.append(frame)
+                continue
+            }
+            geometry.sourceRows.insert(row.index)
+            if let index = hunkIndex(forRow: row.index, actions: actions) {
+                geometry.add(frame, for: index)
+            }
+        }
+        for ghost in DiffGhostGeometry.visibleBlocks(textView: textView, clipView: clip, decorations: decorations,
+                                                     knownRows: nativeRows) {
+            let block = ghost.block
+            let index = block.kind == .filler
+                ? actions.index(containing: block.anchorLine, filler: true)
+                : actions.index(containing: block.firstOldLine - 1, old: true)
+            guard let index else { continue }
+            let top = ghost.bottomY - CGFloat(block.lines.count) * ghost.rowHeight
+            for line in ghost.visibleLines(in: CGRect(origin: .zero, size: clip.bounds.size)) {
+                let frame = CGRect(x: clip.bounds.minX, y: clip.bounds.minY + top + CGFloat(line) * ghost.rowHeight,
+                                   width: clip.bounds.width, height: ghost.rowHeight)
+                geometry.add(fullWidth(convert(frame, from: clip)), for: index)
+            }
+        }
+        hunkGeometry = geometry
+        return geometry
+    }
+
+    func updateHunkControls(caretIsFocused: Bool? = nil) {
+        guard !isUpdatingHunkStrips else { return }
+        guard let actions = hunkActions, let window, window.isKeyWindow,
+              !isHiddenOrHasHiddenAncestor else { hideHunkControls(); return }
+        let ownsCaret = caretIsFocused ?? (window.firstResponder === textView)
+        guard ownsCaret || hunkPointer != nil else { hideHunkControls(); return }
+        isUpdatingHunkStrips = true
+        defer { isUpdatingHunkStrips = false }
+
+        let clip = scrollView.contentView
+        let viewport = convert(clip.bounds, from: clip)
+        let geometry = visibleHunkGeometry(actions)
+        var active: [Int] = []
+        if let pointer = hunkPointer {
+            let point = convert(pointer, from: nil)
+            let strip = hunkStrips.first { $0.value.frame.contains(point) }?.key
+            if viewport.contains(point) || gutter.frame.contains(point),
+               let index = strip ?? geometry.index(atY: point.y) {
+                active.append(index)
+            }
+        }
+
+        var caret: CGRect?
+        if ownsCaret {
+            let offset = textView.selectedRange().location
+            let row = mode == .edit ? textView.liveGitLine(atUTF16: offset)
+                : decorations.rowIndex(forUTF16Offset: offset)
+            if let row, geometry.sourceRows.contains(row) {
+                if let index = hunkIndex(forRow: row, actions: actions), !active.contains(index) {
+                    active.append(index)
+                }
+                if !active.isEmpty {
+                    if let cached = hunkCaretFrame, cached.offset == offset {
+                        caret = cached.frame
+                    } else {
+                        let screenRect = textView.firstRect(forCharacterRange: NSRange(location: offset, length: 0),
+                                                           actualRange: nil)
+                        if screenRect.height > 0 {
+                            let frame = convert(window.convertFromScreen(screenRect), from: nil).insetBy(dx: -2, dy: 0)
+                            hunkCaretFrame = (offset, frame)
+                            caret = frame
+                        }
+                    }
+                }
+            }
+        }
+
+        var displayed: [Int: DiffHunkControlsStrip] = [:]
+        let lineHeight = rowHeight > 0 ? rowHeight : DiffTypography.lineHeight(for: textView.font ?? TerminalFont.editor())
+        for index in active {
+            guard let hunkFrame = geometry.frames[index] else { continue }
+            let strip: DiffHunkControlsStrip
+            if let existing = hunkStrips[index], existing.rowHeight == lineHeight {
+                strip = existing
+            } else {
+                strip = DiffHunkControlsStrip(actions: actions.actions, lineHeight: lineHeight) { [weak self] action in
+                    guard let current = self?.hunkActions, current.snapshotID == actions.snapshotID,
+                          current.displayID == actions.displayID else { return }
+                    current.perform(action, actions.hunks[index])
+                }
+            }
+            let others = geometry.frames.compactMap { $0.key == index ? nil : $0.value }
+            let occupied = geometry.separators + others + displayed.values.map(\.frame)
+            guard let placement = DiffHunkControlsPlacement.resolve(
+                hunk: hunkFrame, viewport: viewport, size: CGSize(width: strip.contentWidth, height: lineHeight),
+                occupied: occupied, caret: caret
+            ) else { continue }
+            if strip.superview == nil {
+                addSubview(strip, positioned: .above, relativeTo: overview)
+                strip.applyPalette()
+            }
+            strip.attachment = placement.attachment
+            if strip.frame != placement.frame { strip.frame = placement.frame }
+            displayed[index] = strip
+        }
+        for (index, strip) in hunkStrips where displayed[index] !== strip { strip.removeFromSuperview() }
+        hunkStrips = displayed
+    }
+
+    private func hideHunkControls() {
+        for strip in hunkStrips.values { strip.removeFromSuperview() }
+        hunkStrips.removeAll()
+    }
+
+    private func hunkCommandItems(for event: NSEvent) -> [NSMenuItem] {
+        guard let actions = hunkActions else { return [] }
+        let y = convert(event.locationInWindow, from: nil).y
+        guard let index = visibleHunkGeometry(actions).index(atY: y) else { return [] }
+        return actions.actions.map { action in
+            let item = NSMenuItem(title: action.title, action: #selector(selectHunkCommand(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = HunkMenuCommand(snapshotID: actions.snapshotID, displayID: actions.displayID,
+                                                     hunk: actions.hunks[index], action: action)
+            return item
+        }
+    }
+
+    @objc private func selectHunkCommand(_ sender: NSMenuItem) {
+        guard let actions = hunkActions, let command = sender.representedObject as? HunkMenuCommand,
+              actions.snapshotID == command.snapshotID, actions.displayID == command.displayID else { return }
+        actions.perform(command.action, command.hunk)
+    }
+
     private var typesettingStatus: NSTextField?
     private func updateTypesettingStatus() {
         if textView.glyphWork.pending {
@@ -2267,7 +2571,9 @@ final class DiffCodePaneView: NSView {
                 textView.nativeLayoutManager.textViewportLayoutController.layoutViewport()
             }
             lastViewportBounds = scrollView.contentView.bounds
+            hunkGeometry = nil
             isRefreshingViewport = false
+            updateHunkControls()
         }
         if foldOverlay.frame != viewport { foldOverlay.frame = viewport }
         underlay.needsDisplay = true
@@ -2364,6 +2670,8 @@ final class DiffCodePaneView: NSView {
         underlay.needsDisplay = true
         gutter.needsDisplay = true
         foldOverlay.needsDisplay = true
+        hunkGeometry = nil
+        updateHunkControls()
         onSyntaxViewportChange?()
     }
 
@@ -2374,6 +2682,7 @@ final class DiffCodePaneView: NSView {
 
     /// The palette can change without a different NSAppearance or row projection.
     func invalidatePaletteDrawing() {
+        for strip in hunkStrips.values { strip.applyPalette() }
         underlay.needsDisplay = true
         gutter.needsDisplay = true
         foldOverlay.needsDisplay = true

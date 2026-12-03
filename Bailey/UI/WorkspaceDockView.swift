@@ -369,6 +369,9 @@ struct DockTabGroupView: View {
     let dragging: DockTabDragCoordinator
     var isTopLeft = false
     @State private var showingPanelPicker = false
+    @FocusState private var panelPickerFocus: Bool
+    @State private var isHeaderHovered = false
+    @FocusState private var focusedHeaderAction: HeaderAction?
     @State private var tabKeyboard = TreeKeyboardOwner()
     @State private var tabCursor: DockItem?
     @State private var tabKeyboardFocused = false
@@ -379,7 +382,14 @@ struct DockTabGroupView: View {
     @GestureState private var isTabDragging = false
     @Environment(\.controlActiveState) private var controlActiveState
 
+    private enum HeaderAction: Hashable { case addPanel, diffLayout }
+
     private var active: DockItem? { group.selected }
+
+    private var showsHeaderActions: Bool {
+        group.items.isEmpty || showingPanelPicker
+            || (isProjectActive && (isFocused || isHeaderHovered || tabKeyboardFocused || focusedHeaderAction != nil))
+    }
     // Appearance follows reactive window and Dock state; commands revalidate
     // their current target, while canFocusGroup grants native input separately.
     private var isProjectActive: Bool {
@@ -460,17 +470,64 @@ struct DockTabGroupView: View {
 
     private var header: some View {
         GeometryReader { geometry in
-            let dragWidth = isTopLeft ? min(76, max(0, geometry.size.width - 124)) : 0
+            let comparison = displayedComparison
+            let layoutButtonWidth: CGFloat = comparison == nil ? 0 : 26
+            let dragWidth = isTopLeft ? min(76, max(0, geometry.size.width - 124 - layoutButtonWidth)) : 0
             HStack(spacing: 4) {
                 if dragWidth > 0 { WindowDragArea().frame(width: dragWidth) }
-                tabStrip(maxWidth: max(0, geometry.size.width - dragWidth - 44))
-                panelAddButton
-                    .onHover { manager.attachedWindow?.isMovable = !$0 }
+                tabStrip(maxWidth: max(0, geometry.size.width - dragWidth - 44 - layoutButtonWidth))
+                if let (tabID, diff) = comparison {
+                    headerAction(.diffLayout) { diffLayoutButton(diff, tabID: tabID) }
+                }
+                headerAction(.addPanel) { panelAddButton }
                 WindowDragArea().frame(minWidth: 0, maxWidth: .infinity)
             }
             .padding(.trailing, 8)
             .frame(height: geometry.size.height)
+            .contentShape(Rectangle())
+            .onHover { isHeaderHovered = $0 }
         }
+    }
+
+    private func headerAction<Content: View>(_ action: HeaderAction, @ViewBuilder content: () -> Content) -> some View {
+        let visible = showsHeaderActions
+        return content()
+            .focused($focusedHeaderAction, equals: action)
+            .onHover { manager.attachedWindow?.isMovable = !$0 }
+            .opacity(visible ? 1 : 0)
+            .allowsHitTesting(visible)
+            .accessibilityHidden(!visible)
+    }
+
+    private var displayedHeaderTab: PaneTab? {
+        guard case .tab(let id)? = active else { return nil }
+        return project.tabs.first { $0.id == id }
+    }
+
+    private func currentHeaderTab(_ id: UUID) -> PaneTab? {
+        guard canFocusProject(), project.dock.root.group(id: group.id)?.selected == .tab(id) else { return nil }
+        return currentMenuTab(id)
+    }
+
+    private var displayedComparison: (UUID, DiffTab)? {
+        guard let tab = displayedHeaderTab, case .diff(let diff) = tab.content, diff.canChangeLayout else { return nil }
+        return (tab.id, diff)
+    }
+
+    private func diffLayoutButton(_ diff: DiffTab, tabID: UUID) -> some View {
+        let style = diff.preferences.diffStyle
+        return ChromeIconButton(
+            systemImage: style.otherLayout.icon,
+            tooltip: style.switchTitle + " (⌥⌘U)",
+            font: .system(size: 10, weight: .semibold),
+            iconSize: 14
+        ) {
+            guard let tab = currentHeaderTab(tabID), case .diff(let diff) = tab.content, diff.canChangeLayout else { return }
+            diff.setDiffStyle(diff.preferences.diffStyle.otherLayout)
+        }
+        .accessibilityLabel(style.switchTitle)
+        .accessibilityValue(style.title)
+        .accessibilityIdentifier("bailey.diff.layout")
     }
 
     private var panelAddButton: some View {
@@ -480,10 +537,13 @@ struct DockTabGroupView: View {
             font: .system(size: 10, weight: .semibold),
             iconSize: 14
         ) { showingPanelPicker.toggle() }
+        .accessibilityLabel(String(localized: "Add Panel", table: "Interface"))
         .accessibilityIdentifier("bailey.dock.addPanel")
         .popover(isPresented: $showingPanelPicker, arrowEdge: .bottom) {
             VStack(spacing: 2) {
                 openFileButton
+                    .focusable()
+                    .focused($panelPickerFocus)
                 newItemButton(isDirectory: false)
                 newItemButton(isDirectory: true)
                 Button {
@@ -522,6 +582,8 @@ struct DockTabGroupView: View {
             }
             .padding(6)
             .frame(width: 170)
+            .defaultFocus($panelPickerFocus, true)
+            .onExitCommand { showingPanelPicker = false }
         }
     }
 
@@ -904,6 +966,7 @@ struct DockTabGroupView: View {
                               project.tabs.contains(where: { $0 === tab }) else { return }
                         project.dock.select(.tab(id))
                     },
+                    onDiffHunk: hunkAction(for: tab),
                     onExternalFilesDropped: { FinderWindowDrop.receive(
                         $0, preferred: manager,
                         destination: (projectID: project.id, groupID: group.id)
@@ -914,6 +977,60 @@ struct DockTabGroupView: View {
             }
         case nil:
             emptyGroup
+        }
+    }
+
+    private func hunkAction(for tab: PaneTab) -> ((GitDiffHunk.Request) -> Void)? {
+        guard case .diff(let diff) = tab.content, !git.isBusy,
+              matchesHunkTarget(git.actionTarget(), diff: diff, panel: project.panelContext.identity)
+        else { return nil }
+        return { requestDiffHunk($0, tab: tab) }
+    }
+
+    private func matchesHunkTarget(_ target: GitStatusModel.ActionTarget, diff: DiffTab,
+                                   panel: PanelContext.Identity) -> Bool {
+        project.matchesPanelTarget(panel) && git.matchesPanelTarget(panel) && git.isCurrent(target)
+            && target.repository == diff.repoRoot && target.scope == (diff.workspaceIdentity ?? "local")
+    }
+
+    private func requestDiffHunk(_ request: GitDiffHunk.Request, tab: PaneTab) {
+        guard case .diff(let diff) = tab.content, let window = manager.attachedWindow,
+              window.isKeyWindow, window.attachedSheet == nil else { return }
+        let target = git.actionTarget()
+        let panelIdentity = project.panelContext.identity
+        let visible: @MainActor () -> Bool = {
+            manager.attachedWindow === window && manager.selectedProject === project
+                && project.dock.root.group(id: group.id)?.selected == .tab(tab.id)
+        }
+        let current: @MainActor () -> Bool = {
+            visible() && matchesHunkTarget(target, diff: diff, panel: panelIdentity)
+                && diff.matchesHunkRequest(request)
+        }
+        guard !git.isBusy, current() else { return }
+        let absolute = (diff.repoRoot as NSString).appendingPathComponent(request.path)
+        Task { @MainActor in
+            let success: Bool
+            if request.action == .restore {
+                success = await diff.restoreHunk(request, isCurrent: {
+                    current() && canFocusProject() && !git.isBusy
+                })
+                if !success, visible() { diff.reload() }
+            } else {
+                success = await withCheckedContinuation { continuation in
+                    git.performHunk(request, target: target, isCurrentTarget: current,
+                                    completion: { continuation.resume(returning: $0) })
+                }
+                manager.application.reloadAfterGitAction(
+                    repository: diff.repoRoot, scope: target.scope, affectedPaths: [absolute], indexOnly: true
+                )
+            }
+            guard !success, visible(), window.attachedSheet == nil else { return }
+            let alert = NSAlert()
+            alert.messageText = request.action.title
+            alert.informativeText = (request.action == .restore ? nil : git.lastError) ?? String(localized:
+                "These changes no longer match the file. Review the refreshed diff and try again.", table: "Git")
+            alert.addButton(withTitle: String(localized: "Close", table: "Sidebar"))
+            alert.beginSheetModal(for: window) { _ in }
         }
     }
 

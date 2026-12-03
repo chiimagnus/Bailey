@@ -14,6 +14,7 @@ struct PanelContentView: View {
     var rendersOnlyPreview = false
     var onMarkdownLink: (FileTab, MarkdownNavigation) async -> Bool = { _, _ in false }
     var onRevealFileSource: () -> Void = {}
+    var onDiffHunk: ((GitDiffHunk.Request) -> Void)?
     var onExternalFilesDropped: ([NSItemProvider]) -> Bool = { _ in false }
 
     var body: some View {
@@ -55,7 +56,7 @@ struct PanelContentView: View {
                 )
             case .diff(let diff):
                 DiffViewerView(diff: diff, isSelected: true, isFocused: isFocused,
-                               canFocus: canFocus, onFocused: onFocused)
+                               canFocus: canFocus, onFocused: onFocused, onHunk: onDiffHunk)
                     .onDrop(of: [UTType.fileURL.identifier], isTargeted: nil, perform: onExternalFilesDropped)
             }
         }

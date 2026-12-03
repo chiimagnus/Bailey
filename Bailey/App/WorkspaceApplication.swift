@@ -349,15 +349,16 @@ final class WorkspaceApplication {
     }
 
     func reloadAfterGitAction(
-        repository: String, scope: String, affectedPaths: [String]? = nil
+        repository: String, scope: String, affectedPaths: [String]? = nil, indexOnly: Bool = false
     ) {
         for content in gitContents(repository: repository, scope: scope, affectedPaths: affectedPaths) {
             switch content {
-            case .file(let file): file.reloadFromDiskIfClean()
-            case .diff(let diff): diff.reload()
-            case .session, .browser: break
+            case .file(let file) where !indexOnly: file.reloadFromDiskIfClean()
+            case .diff(let diff) where !indexOnly || diff.source == .staged || diff.source == .worktree: diff.reload()
+            default: break
             }
         }
+        guard !indexOnly else { return }
         // An open document can refer to an asset changed by the Git operation
         // even when the document itself is not one of its affected paths.
         let workspace = scope == "local" ? nil : scope

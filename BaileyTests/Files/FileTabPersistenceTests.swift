@@ -4275,11 +4275,14 @@ final class FileTabPersistenceTests: XCTestCase {
         let source = try XCTUnwrap(TextFileEncoding.gbk.encoded(original))
         let backend = EditorWorkspaceFixture(path: path, contents: source)
         let file = FileTab(path: path, backend: backend, workspaceIdentity: "ssh:windows")
+        XCTAssertFalse(file.canReopenWithEncoding, "Do not offer encoding while the initial read is pending")
         file.loadIfNeeded()
         try await waitForFileTabState { if case .loading = file.content { return false }; return true }
         guard case .unavailable(let message) = file.content else {
             return XCTFail("Unmarked non-UTF8 bytes must require an explicit encoding")
         }
+        XCTAssertTrue(file.canReopenWithEncoding)
+        XCTAssertFalse(file.canSaveWithEncoding, "A decoding error must not authorize writing")
         XCTAssertEqual(message, String(
             localized: "Unknown text encoding. Choose an encoding to reopen.", table: "Workspace"
         ))
@@ -4290,9 +4293,13 @@ final class FileTabPersistenceTests: XCTestCase {
         XCTAssertEqual(file.fileEncoding, .gbk)
         let originalBytes = await backend.data(at: path)
         XCTAssertEqual(originalBytes, source)
+        XCTAssertTrue(file.canReopenWithEncoding)
+        XCTAssertTrue(file.canSaveWithEncoding)
 
         let converting = Task { await file.save(as: .utf8) }
         try await waitForFileTabState { await backend.writingPath == path }
+        XCTAssertFalse(file.canReopenWithEncoding, "Reopening must not replace an in-flight conversion")
+        XCTAssertTrue(file.canSaveWithEncoding, "The writer owns queued save requests")
         await backend.finishWrite()
         await converting.value
         let convertedBytes = await backend.data(at: path)

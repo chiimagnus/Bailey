@@ -2545,7 +2545,7 @@ final class MarkdownPreviewUITests: XCTestCase {
         XCTAssertTrue(preview.staticTexts["PREVIEW_READABLE"].waitForExistence(timeout: 10))
 
         let invalidTab = open(undecodable)
-        let encoding = window.descendants(matching: .any).matching(identifier: "Choose Encoding").firstMatch
+        let encoding = window.staticTexts["Use File → Reopen with Encoding to try another encoding."].firstMatch
         XCTAssertTrue(encoding.waitForExistence(timeout: 10))
         XCTAssertFalse(preview.exists, "The unreadable tab must own the displayed editor before testing File")
         invalidTab.rightClick()
@@ -2570,6 +2570,72 @@ final class MarkdownPreviewUITests: XCTestCase {
         XCTAssertFalse(contextualOutline.exists, "Plain text does not gain a Markdown outline")
         XCUIElement.perform(withKeyModifiers: .option) { XCTAssertFalse(contextualSplit.exists) }
         app.typeKey(.escape, modifierFlags: [])
+    }
+
+    func testSystemFileMenuRecoversAndConvertsRealLegacyMarkdown() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let legacy = try fixture.file("Legacy.md", text: "")
+        let bytes = Data([0xD6, 0xD0, 0xCE, 0xC4, 0xC4, 0xDA, 0xC8, 0xDD, 0x0A])
+        try bytes.write(to: legacy)
+        let neighboring = try fixture.file("Neighbor.txt", text: "Leave these bytes alone.\n")
+        let neighborBytes = try Data(contentsOf: neighboring)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(legacy, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        let tab = WorkspaceUITestSupport.fileTab(legacy, in: window)
+        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        let cue = window.staticTexts["Use File → Reopen with Encoding to try another encoding."]
+        XCTAssertTrue(cue.waitForExistence(timeout: 10), "The actual failed decode must point to its only recovery menu")
+        XCTAssertFalse(window.textViews.firstMatch.exists)
+
+        let fileMenu = app.menuBars.menuBarItems["File"]
+        let reopen = WorkspaceUITestSupport.menuItem("Reopen with Encoding", in: fileMenu)
+        let save = WorkspaceUITestSupport.menuItem("Save with Encoding", in: fileMenu)
+        func openFileMenu() {
+            fileMenu.click()
+            XCTAssertTrue(reopen.waitForExistence(timeout: 8))
+            XCTAssertTrue(save.exists)
+        }
+        func choose(_ name: String, in submenu: XCUIElement) {
+            submenu.hover()
+            let encoding = app.menuItems[name].firstMatch
+            XCTAssertTrue(encoding.waitForExistence(timeout: 8))
+            encoding.click()
+        }
+
+        openFileMenu()
+        XCTAssertTrue(reopen.isEnabled)
+        XCTAssertFalse(save.isEnabled, "Unreadable bytes cannot be written as a new encoding")
+        choose("GBK (CP936)", in: reopen)
+        let editor = window.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertEqual(editor.value as? String, "中文内容\n")
+        XCTAssertLessThan(editor.frame.minY - tab.frame.maxY, 14,
+                          "The source editor must start at the Dock, without another controls row")
+        XCTAssertEqual(try Data(contentsOf: legacy), bytes, "Reopening is not a disk write")
+
+        openFileMenu()
+        XCTAssertTrue(save.isEnabled)
+        choose("UTF-8 BOM", in: save)
+        let converted = Data([0xEF, 0xBB, 0xBF]) + Data("中文内容\n".utf8)
+        let written = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (try? Data(contentsOf: legacy)) == converted
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [written], timeout: 10), .completed)
+        XCTAssertEqual(editor.value as? String, "中文内容\n")
+        XCTAssertEqual(try Data(contentsOf: neighboring), neighborBytes)
+
+        let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        files.click()
+        openFileMenu()
+        XCTAssertFalse(reopen.isEnabled, "Files must not borrow the encoding target of another visible pane")
+        XCTAssertFalse(save.isEnabled)
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertEqual(try Data(contentsOf: legacy), converted)
     }
 
     func testChineseOutlineMenuUsesLocalizedLabel() throws {

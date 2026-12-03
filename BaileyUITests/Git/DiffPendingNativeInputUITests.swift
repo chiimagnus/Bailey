@@ -50,11 +50,8 @@ final class DiffPendingNativeInputUITests: XCTestCase {
         // Split keeps both columns aligned without wrapping: it has no Show All
         // typesetting to await. Select the real control instead of relying on
         // which layout the last user or test left selected.
-        let unified = window.radioGroups["bailey.diff.layout"].radioButtons["Unified"]
-        XCTAssertTrue(unified.waitForExistence(timeout: 15))
-        unified.click()
-        let selected = try XCTUnwrap(unified.value)
-        XCTAssertEqual(String(describing: selected), "1", "The physical worktree must be showing Unified")
+        let layout = window.buttons["bailey.diff.layout"]
+        WorkspaceUITestSupport.selectDiffLayout(.unified, using: layout, in: window)
         let editor = window.textViews["bailey.diff.worktree"]
         let diffTab = window.buttons[file.lastPathComponent]
         XCTAssertTrue(editor.waitForExistence(timeout: 15))

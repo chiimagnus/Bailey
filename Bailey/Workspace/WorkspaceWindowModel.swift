@@ -659,8 +659,7 @@ final class WorkspaceWindowModel {
         for content in contents {
             guard case .diff(let diff) = content,
                   diff.workspaceIdentity == project.workspaceIdentity,
-                  diff.hasLoadedContent, !diff.source.isPlainRevision,
-                  diff.hasChanges || diff.isEditing else { continue }
+                  diff.canChangeLayout else { continue }
             return diff
         }
         return nil
@@ -668,7 +667,7 @@ final class WorkspaceWindowModel {
 
     func toggleDiffLayout() {
         guard let diff = diffLayoutTarget else { return }
-        diff.setDiffStyle(diff.preferences.diffStyle == .unified ? .split : .unified)
+        diff.setDiffStyle(diff.preferences.diffStyle.otherLayout)
     }
 
     /// Find follows the active Dock item even while its widget owns keyboard focus.
@@ -946,11 +945,55 @@ final class WorkspaceWindowModel {
 
     var canSaveSelectedFile: Bool { selectedProject?.focusedContent?.isDirty == true }
 
-    var focusedFileMenuTab: PaneTab? {
+    private var focusedDocumentMenuTab: PaneTab? {
         guard !isClosed, !isCommandPaletteVisible, !isSSHFolderPickerVisible,
-              attachedWindow?.isKeyWindow == true, attachedWindow?.attachedSheet == nil,
-              let tab = selectedProject?.focusedTab, case .file = tab.content else { return nil }
+              attachedWindow?.isKeyWindow == true, attachedWindow?.attachedSheet == nil else { return nil }
+        return selectedProject?.focusedTab
+    }
+
+    var focusedFileMenuTab: PaneTab? {
+        guard let tab = focusedDocumentMenuTab, case .file = tab.content else { return nil }
         return tab
+    }
+
+    struct FileEncodingMenu {
+        var current: TextFileEncoding?
+        var canReopen: Bool
+        var canSave: Bool
+    }
+
+    var fileEncodingMenu: FileEncodingMenu? {
+        guard let content = focusedDocumentMenuTab?.content else { return nil }
+        switch content {
+        case .file(let file) where file.offersTextEncoding:
+            let current: TextFileEncoding? = if case .text = file.content { file.fileEncoding } else { nil }
+            return .init(current: current, canReopen: file.canReopenWithEncoding, canSave: file.canSaveWithEncoding)
+        case .diff(let diff) where diff.offersTextEncoding:
+            return .init(current: diff.hasLoadedContent ? diff.fileEncoding : nil,
+                         canReopen: diff.canReopenWithEncoding, canSave: diff.canSaveWithEncoding)
+        default: return nil
+        }
+    }
+
+    func reopenSelectedFile(using encoding: TextFileEncoding?) {
+        guard fileEncodingMenu?.canReopen == true else { return }
+        switch focusedDocumentMenuTab?.content {
+        case .file(let file): file.reopen(using: encoding)
+        case .diff(let diff): diff.reopen(using: encoding)
+        default: break
+        }
+    }
+
+    func saveSelectedFile(using encoding: TextFileEncoding) {
+        guard let target = focusedDocumentMenuTab, fileEncodingMenu?.canSave == true else { return }
+        Task { [weak self] in
+            guard self?.focusedDocumentMenuTab === target, self?.fileEncodingMenu?.canSave == true else { return }
+            switch target.content {
+            case .file(let file): await file.save(as: encoding)
+            case .diff(let diff): await diff.save(as: encoding)
+            case .session, .browser: break
+            }
+        }
     }
 
     private var activeFilePreviewTarget: (Project, PaneTab)? {

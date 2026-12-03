@@ -74,10 +74,10 @@ final class GitChangesUITests: XCTestCase {
                                "Worktree must expose its exact editable contents without a mode switch")
                 return
             }
-            let layout = window.radioGroups["bailey.diff.layout"]
-            XCTAssertTrue(layout.waitForExistence(timeout: 15))
+            let layout = window.buttons["bailey.diff.layout"]
+            XCTAssertTrue(WorkspaceUITestSupport.revealDiffLayout(layout, in: window, timeout: 15))
             guard layout.exists else { return }
-            layout.radioButtons.element(boundBy: 1).click()
+            WorkspaceUITestSupport.selectDiffLayout(.split, using: layout, in: window)
             let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 let values = Set(window.textViews.allElementsBoundByIndex.compactMap { $0.value as? String })
                 return values.contains(old) && values.contains(new)
@@ -488,10 +488,18 @@ final class GitChangesUITests: XCTestCase {
         let change = WorkspaceUITestSupport.fileRow(file, in: window, relativeTo: fixture.root)
         XCTAssertTrue(change.waitForExistence(timeout: 25))
         change.click()
-        let layout = window.radioGroups["bailey.diff.layout"]
-        XCTAssertTrue(layout.waitForExistence(timeout: 25),
-                      "A selected Git change must open a real native Diff")
-        layout.radioButtons.element(boundBy: 0).click()
+        let diff = window.textViews.matching(NSPredicate(
+            format: "identifier IN %@", ["bailey.diff.canonical", "bailey.diff.readonly-new"]
+        )).firstMatch
+        XCTAssertTrue(diff.waitForExistence(timeout: 25), "Git browsing must display a real Diff")
+        let layout = window.buttons["bailey.diff.layout"]
+        XCTAssertFalse(layout.exists, "Browsing leaves the Diff group dormant while Git owns the focus")
+        XCTAssertTrue(WorkspaceUITestSupport.revealDiffLayout(layout, in: window, timeout: 25))
+        WorkspaceUITestSupport.selectDiffLayout(.unified, using: layout, in: window)
+        change.hover()
+        XCTAssertTrue(layout.waitForNonExistence(timeout: 8),
+                      "Leaving the Diff header hides the icon without closing its comparison")
+        XCTAssertTrue(diff.exists)
         func expectLayout(split: Bool) {
             let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 let values = window.textViews.allElementsBoundByIndex.compactMap { $0.value as? String }
@@ -766,9 +774,9 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertTrue(other.waitForExistence(timeout: 20))
 
         staged.click()
-        let layout = window.radioGroups["bailey.diff.layout"]
-        XCTAssertTrue(layout.waitForExistence(timeout: 25))
-        layout.radioButtons.element(boundBy: 1).click()
+        let layout = window.buttons["bailey.diff.layout"]
+        XCTAssertTrue(WorkspaceUITestSupport.revealDiffLayout(layout, in: window, timeout: 25))
+        WorkspaceUITestSupport.selectDiffLayout(.split, using: layout, in: window)
         let stageReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             window.textViews.allElementsBoundByIndex.contains {
                 ($0.value as? String)?.contains(stagedMarker) == true
@@ -783,8 +791,8 @@ final class GitChangesUITests: XCTestCase {
         }
         func verifyEditableSource(after clicking: XCUIElement, text: Data) {
             clicking.click()
-            XCTAssertTrue(layout.waitForExistence(timeout: 25))
-            layout.radioButtons.element(boundBy: 0).click()
+            XCTAssertTrue(WorkspaceUITestSupport.revealDiffLayout(layout, in: window, timeout: 25))
+            WorkspaceUITestSupport.selectDiffLayout(.unified, using: layout, in: window)
             let loaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 showsSourceBytes(text)
             }, object: nil)
@@ -825,7 +833,7 @@ final class GitChangesUITests: XCTestCase {
         verifyEditableSource(after: other, text: previousTree)
 
         staged.click()
-        XCTAssertTrue(layout.waitForExistence(timeout: 25))
+        XCTAssertTrue(WorkspaceUITestSupport.revealDiffLayout(layout, in: window, timeout: 25))
         worktree.click()
         let returned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             showsSourceBytes(currentDiff)
@@ -881,9 +889,9 @@ final class GitChangesUITests: XCTestCase {
         for target in [staged, independent, unstaged, independent, staged, unstaged] {
             target.click()
         }
-        let layout = window.radioGroups["bailey.diff.layout"]
-        XCTAssertTrue(layout.waitForExistence(timeout: 25))
-        layout.radioButtons.element(boundBy: 0).click()
+        let layout = window.buttons["bailey.diff.layout"]
+        XCTAssertTrue(WorkspaceUITestSupport.revealDiffLayout(layout, in: window, timeout: 25))
+        WorkspaceUITestSupport.selectDiffLayout(.unified, using: layout, in: window)
         func expect(_ marker: String, not previous: String, staged: Bool = false) {
             let pane = staged ? window.textViews["bailey.diff.canonical"]
                               : window.textViews["bailey.diff.worktree"]
@@ -968,15 +976,15 @@ final class GitChangesUITests: XCTestCase {
         let worktreeRow = denseRows.element(boundBy: 1)
         XCTAssertTrue(worktreeRow.waitForExistence(timeout: 30),
                       "A partially staged file must have independent staged and unstaged rows")
-        let layout = window.radioGroups["bailey.diff.layout"]
+        let layout = window.buttons["bailey.diff.layout"]
         let review = window.textViews["bailey.diff.canonical"]
         let editor = window.textViews["bailey.diff.worktree"]
 
         func expectStaged(after clicking: XCUIElement, contains marker: String,
                           excludes other: String) {
             clicking.click()
-            XCTAssertTrue(layout.waitForExistence(timeout: 25))
-            layout.radioButtons.element(boundBy: 0).click()
+            XCTAssertTrue(WorkspaceUITestSupport.revealDiffLayout(layout, in: window, timeout: 25))
+            WorkspaceUITestSupport.selectDiffLayout(.unified, using: layout, in: window)
             let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 guard let visible = review.value as? String else { return false }
                 return review.exists && visible.contains(marker) && !visible.contains(other)
@@ -1093,9 +1101,9 @@ final class GitChangesUITests: XCTestCase {
         rows.element(boundBy: 0).click()
         // Staged revisions are intentionally read-only and have no Edit/Review
         // control. They do expose the native Split/Unified layout selector.
-        let layout = window.radioGroups["bailey.diff.layout"]
-        XCTAssertTrue(layout.waitForExistence(timeout: 15))
-        layout.radioButtons.element(boundBy: 1).click()
+        let layout = window.buttons["bailey.diff.layout"]
+        XCTAssertTrue(WorkspaceUITestSupport.revealDiffLayout(layout, in: window, timeout: 15))
+        WorkspaceUITestSupport.selectDiffLayout(.split, using: layout, in: window)
         expectSplit(old: "HEAD contents\n", new: "INDEX contents\n")
 
         rows.element(boundBy: 1).click()
