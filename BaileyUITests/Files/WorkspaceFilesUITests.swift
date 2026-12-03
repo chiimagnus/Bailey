@@ -385,13 +385,21 @@ final class WorkspaceFilesUITests: XCTestCase {
         let safeScreen = screen.insetBy(dx: 16, dy: 48)
         let beforeDrag = window.frame
         if !safeScreen.contains(beforeDrag) {
-            let addButtons = window.buttons.matching(identifier: "bailey.dock.addPanel")
-                .allElementsBoundByIndex.map(\.frame).sorted { $0.midX < $1.midX }
-            let paneEnds = dividers.allElementsBoundByIndex.map(\.frame.midX).sorted() + [beforeDrag.maxX]
-            XCTAssertEqual(addButtons.count, paneEnds.count)
-            let blank = try XCTUnwrap(zip(addButtons, paneEnds)
-                .map { (start: $0.0.maxX, length: $0.1 - $0.0.maxX) }
-                .max { $0.length < $1.length })
+            let paneBoundaries = [beforeDrag.minX]
+                + dividers.allElementsBoundByIndex.map(\.frame.midX).sorted() + [beforeDrag.maxX]
+            let titleY = beforeDrag.minY + 19
+            var blanks: [(start: CGFloat, length: CGFloat)] = []
+            for (left, right) in zip(paneBoundaries, paneBoundaries.dropFirst()) {
+                let safeLeft = max(left + 2, safeScreen.minX)
+                let safeRight = min(right - 2, safeScreen.maxX)
+                guard safeLeft < safeRight, (safeScreen.minY...safeScreen.maxY).contains(titleY) else { continue }
+                window.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: (safeLeft + safeRight) / 2 - beforeDrag.minX, dy: 19)).hover()
+                guard let add = WorkspaceUITestSupport.dockAddButton(in: window, within: left..<right) else { continue }
+                let start = max(add.frame.maxX, safeLeft)
+                blanks.append((start, safeRight - start))
+            }
+            let blank = try XCTUnwrap(blanks.max { $0.length < $1.length })
             XCTAssertGreaterThan(blank.length, 8)
             let titleBar = window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
                 dx: blank.start + blank.length / 2 - beforeDrag.minX, dy: 19

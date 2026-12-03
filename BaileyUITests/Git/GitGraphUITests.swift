@@ -86,9 +86,9 @@ final class GitGraphUITests: XCTestCase {
         folder.click()
         XCTAssertTrue(addedFirst.waitForExistence(timeout: 12))
         deleted.click()
-        let layout = app.windows.firstMatch.radioGroups["bailey.diff.layout"]
-        XCTAssertTrue(layout.waitForExistence(timeout: 15))
-        layout.radioButtons.element(boundBy: 1).click()
+        let layout = app.windows.firstMatch.buttons["bailey.diff.layout"]
+        XCTAssertTrue(WorkspaceUITestSupport.revealDiffLayout(layout, in: app.windows.firstMatch, timeout: 15))
+        WorkspaceUITestSupport.selectDiffLayout(.split, using: layout, in: app.windows.firstMatch)
         let deletedContent = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             app.windows.firstMatch.textViews.allElementsBoundByIndex.contains {
                 ($0.value as? String) == "previous file body\n"
@@ -97,7 +97,7 @@ final class GitGraphUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [deletedContent], timeout: 15), .completed,
                        "Deleted file must show its old body even when a directory reuses its path")
         addedFirst.click()
-        XCTAssertTrue(layout.waitForExistence(timeout: 15),
+        XCTAssertTrue(WorkspaceUITestSupport.revealDiffLayout(layout, in: app.windows.firstMatch, timeout: 15),
                       "New file must open its actual Git history Diff")
         XCTAssertEqual(try Data(contentsOf: first), Data("new first body\n".utf8))
         XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), head)
@@ -1879,10 +1879,12 @@ final class GitGraphUITests: XCTestCase {
         }
         let plain = try bitmap()
         row.click()
-        let layout = app.windows.firstMatch.radioGroups["bailey.diff.layout"]
-        XCTAssertTrue(layout.waitForExistence(timeout: 15),
+        let displayedDiff = app.windows.firstMatch.textViews.matching(NSPredicate(
+            format: "identifier IN %@", ["bailey.diff.canonical", "bailey.diff.readonly-new"]
+        )).firstMatch
+        XCTAssertTrue(displayedDiff.waitForExistence(timeout: 15),
                       "The historical click must open a real native Git Diff")
-        layout.radioButtons.firstMatch.click()  // Move focus away from the Git Graph.
+        displayedDiff.click()  // Move focus away from the Git Graph without changing the comparison.
         let selected = try bitmap()
         XCTAssertEqual(plain.pixelsWide, selected.pixelsWide)
         XCTAssertEqual(plain.pixelsHigh, selected.pixelsHigh)
@@ -2007,9 +2009,9 @@ final class GitGraphUITests: XCTestCase {
         rows.element(boundBy: 0).click()
         XCTAssertTrue(rows.element(boundBy: 0).isSelected,
                       "The staged Worktree file must use Git Graph Selection styling")
-        let layout = window.radioGroups["bailey.diff.layout"]
-        XCTAssertTrue(layout.waitForExistence(timeout: 15))
-        layout.radioButtons.element(boundBy: 1).click()
+        let layout = window.buttons["bailey.diff.layout"]
+        XCTAssertTrue(WorkspaceUITestSupport.revealDiffLayout(layout, in: window, timeout: 15))
+        WorkspaceUITestSupport.selectDiffLayout(.split, using: layout, in: window)
         requireDiff("committed\n", "index version\n")
         let stagedTab = window.buttons.matching(NSPredicate(
             format: "label BEGINSWITH %@ AND label != %@ AND identifier != %@",

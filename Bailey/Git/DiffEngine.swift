@@ -68,6 +68,8 @@ nonisolated enum GitWorktreeComparison {
         /// When a clean filter changes line structure, live editing compares
         /// against the raw buffer captured at load rather than Git's blob.
         let editBaseline: String?
+        /// Actual Git comparison, before mapping normalized lines to displayed source.
+        let canonicalNew: (text: String, oid: String)?
         /// Verified Git line coordinates for this exact snapshot.
         let operations: [DiffLineOp]?
         private let oldRows: DiffLineSplitter.Result?
@@ -75,16 +77,18 @@ nonisolated enum GitWorktreeComparison {
 
         init(old: String, new: String, editBaseline: String?) {
             self.init(old: old, new: new, editBaseline: editBaseline,
-                      operations: nil, oldRows: nil, newRows: nil)
+                      canonicalNew: nil, operations: nil, oldRows: nil, newRows: nil)
         }
 
         fileprivate init(
-            old: String, new: String, editBaseline: String?, operations: [DiffLineOp]?,
+            old: String, new: String, editBaseline: String?, canonicalNew: (text: String, oid: String)?,
+            operations: [DiffLineOp]?,
             oldRows: DiffLineSplitter.Result?, newRows: DiffLineSplitter.Result?
         ) {
             self.old = old
             self.new = new
             self.editBaseline = editBaseline
+            self.canonicalNew = canonicalNew
             self.operations = operations
             self.oldRows = oldRows
             self.newRows = newRows
@@ -232,10 +236,19 @@ nonisolated enum GitWorktreeComparison {
         let emptyTail = !newTrailing && canonical.last?.isEmpty == true
         let cleanedTrailing = !canonical.isEmpty && (newTrailing || (emptyTail && canonical.count > 1))
         let cleanedCount = canonical.count - (emptyTail ? 1 : 0)
+        var normalizesCRLF = false
         let rawMatchesGit = rawTrailing == cleanedTrailing && rawLines.count == cleanedCount
             && zip(rawLines, canonical).allSatisfy { raw, cleaned in
-                raw.text == cleaned || (raw.text.last == "\r" && raw.text.dropLast() == cleaned)
+                if DiffEngine.haveSameUTF8(raw.text, cleaned) { return true }
+                if raw.text.last == "\r", DiffEngine.haveSameUTF8(raw.text.dropLast(), cleaned) {
+                    normalizesCRLF = true
+                    return true
+                }
+                return false
             }
+        func canonicalText() -> String {
+            canonical.joined(separator: "\n") + (!canonical.isEmpty && newTrailing ? "\n" : "")
+        }
         if rawMatchesGit {
             let projectedTrailing = lastChangedOldEnd < oldLines.count ? rawTrailing : oldTrailing
             let projectedOld = projected.joined(separator: "\n") + (projectedTrailing ? "\n" : "")
@@ -243,6 +256,7 @@ nonisolated enum GitWorktreeComparison {
                 let reuseOriginal = DiffEngine.haveSameUTF8(projectedOld, old)
                 return Content(
                     old: reuseOriginal ? old : projectedOld, new: worktree, editBaseline: nil,
+                    canonicalNew: (normalizesCRLF ? canonicalText() : worktree, newOID),
                     operations: operations.finish(),
                     oldRows: reuseOriginal ? (oldLines, oldTrailing) : nil,
                     newRows: (rawLines, rawTrailing)
@@ -251,10 +265,9 @@ nonisolated enum GitWorktreeComparison {
         }
         // Clean filters are not generally invertible (they can erase lines).
         // Render the two canonical sides Git compared; edit the raw file.
-        let canonicalNew = canonical.joined(separator: "\n")
-            + (!canonical.isEmpty && newTrailing ? "\n" : "")
+        let canonicalNew = canonicalText()
         return Content(
-            old: old, new: canonicalNew, editBaseline: worktree,
+            old: old, new: canonicalNew, editBaseline: worktree, canonicalNew: (canonicalNew, newOID),
             operations: operations.finish(), oldRows: (oldLines, oldTrailing),
             newRows: nil
         )

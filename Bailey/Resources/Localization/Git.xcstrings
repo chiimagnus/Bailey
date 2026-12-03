@@ -1,6 +1,46 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Stage" : {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂存"
+          }
+        }
+      }
+    },
+    "Restore" : {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "还原"
+          }
+        }
+      }
+    },
+    "Unstage" : {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取消暂存"
+          }
+        }
+      }
+    },
+    "These changes no longer match the file. Review the refreshed diff and try again." : {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件已变化。请查看刷新后的差异，再试一次。"
+          }
+        }
+      }
+    },
     "Repository %@: %@" : {
       "localizations": {
         "zh-Hans": {
@@ -127,46 +167,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法从当前 HEAD 删除全部所选提交。"
-          }
-        }
-      }
-    },
-    "Automatic" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "自动识别"
-          }
-        }
-      }
-    },
-    "Choose Encoding" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "选择编码"
-          }
-        }
-      }
-    },
-    "Reopen with Encoding" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用指定编码重新打开"
-          }
-        }
-      }
-    },
-    "Save with Encoding" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "使用指定编码保存"
           }
         }
       }

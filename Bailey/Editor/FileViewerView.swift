@@ -666,6 +666,27 @@ final class FileTab: nonisolated Identifiable {
 
     var canPreviewMarkdown: Bool { canPreviewFile && previewKind == .markdown }
 
+    var offersTextEncoding: Bool {
+        switch content {
+        case .text: true
+        case .unavailable: !isMediaFile
+        case .loading, .image, .media: false
+        }
+    }
+
+    var canReopenWithEncoding: Bool {
+        offersTextEncoding && !isRetired && readOnlyReason == nil && !hasSaveConflict && canReplaceEncoding
+    }
+
+    private var canReplaceEncoding: Bool {
+        !isDirty && !isSaving && !hasPendingDelimitedEdit && !fileMutationHeld && pendingTextPublication == nil
+    }
+
+    var canSaveWithEncoding: Bool {
+        guard case .text = content else { return false }
+        return !isRetired && readOnlyReason == nil && reloadError == nil && !hasSaveConflict && !fileMutationHeld
+    }
+
     var showsFilePreview: Bool {
         guard let previewKind else { return false }
         if let previewOverride { return previewOverride }
@@ -1099,7 +1120,7 @@ final class FileTab: nonisolated Identifiable {
     func reopen(using encoding: TextFileEncoding?) {
         guard !hasSaveConflict else { return }
         guard !isMediaFile else { return }
-        guard !isDirty, !isSaving, !hasPendingDelimitedEdit, !fileMutationHeld, pendingTextPublication == nil else {
+        guard canReplaceEncoding else {
             saveError = String(localized: "Save or discard edits before changing encoding.", table: "Editor")
             return
         }
@@ -2370,12 +2391,6 @@ struct FileViewerView: View {
                         if file.markdownNavigationFailed {
                             errorBar(String(localized: "Could not open this link.", table: "Editor"))
                         }
-                        HStack {
-                            Spacer()
-                            encodingMenu
-                        }
-                        .padding(.horizontal, 12)
-                        .frame(height: 23)
                         SourceTextEditor(
                             file: file,
                             font: TerminalFont.editor(),
@@ -2453,7 +2468,11 @@ struct FileViewerView: View {
                     Text(reason)
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
-                    if !file.isMediaFile { encodingMenu }
+                    if file.offersTextEncoding, file.readOnlyReason == nil {
+                        Text(String(localized: "Use File → Reopen with Encoding to try another encoding.", table: "Editor"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -2481,36 +2500,6 @@ struct FileViewerView: View {
     private func revealSource() {
         if rendersOnlyPreview { onRevealFileSource() }
         else { file.setFilePreview(false) }
-    }
-
-    private var encodingMenu: some View {
-        Menu {
-            Menu(String(localized: "Reopen with Encoding", table: "Editor")) {
-                Button(String(localized: "Automatic", table: "Editor")) {
-                    file.reopen(using: nil)
-                }
-                ForEach(TextFileEncoding.choices, id: \.self) { encoding in
-                    Button(encoding.name) { file.reopen(using: encoding) }
-                }
-            }
-            .disabled(file.isDirty || file.hasPendingDelimitedEdit || file.hasSaveConflict)
-            if case .text = file.content {
-                Menu(String(localized: "Save with Encoding", table: "Editor")) {
-                    ForEach(TextFileEncoding.choices, id: \.self) { encoding in
-                        Button(encoding.name) { Task { await file.save(as: encoding) } }
-                    }
-                }
-            }
-        } label: {
-            if case .text = file.content {
-                Text(file.fileEncoding.name).font(.system(size: 11))
-            } else {
-                Text(String(localized: "Choose Encoding", table: "Editor"))
-                    .font(.system(size: 11))
-            }
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
     }
 
     private func saveErrorBar(_ message: String) -> some View {

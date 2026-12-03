@@ -1591,12 +1591,23 @@
         }
       }
     },
-    "Choose Encoding" : {
+    "Encoding: %@" : {
+      "comment" : "Shows the current text encoding in the File menu.",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "选择编码"
+            "value" : "当前编码：%@"
+          }
+        }
+      }
+    },
+    "Use File → Reopen with Encoding to try another encoding." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可在菜单栏「文件」中使用指定编码重新打开。"
           }
         }
       }

@@ -563,6 +563,73 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         }
     }
 
+    func testDockHeaderActionsPreserveNativeTabViewportAndExposeOnlyAvailableButtons() async throws {
+        let (root, url) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([root])
+        let project = try XCTUnwrap(manager.selectedProject)
+        let empty = try XCTUnwrap(project.dock.root.groups.first(where: { $0.items.isEmpty }))
+        let git = GitStatusModel()
+        let dragging = DockTabDragCoordinator()
+        func groupView(_ group: DockGroup, state: ControlActiveState) -> some View {
+            DockTabGroupView(group: group, project: project, manager: manager, git: git, dragging: dragging)
+                .environment(\.controlActiveState, state)
+        }
+        let host = NSHostingView(rootView: groupView(empty, state: .inactive))
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 480, height: 280),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderBack(nil)
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let access = await Task.detached {
+            var windows: CFTypeRef?
+            return AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid),
+                kAXWindowsAttribute as CFString, &windows).rawValue
+        }.value
+        XCTAssertEqual(access, AXError.success.rawValue)
+        XCTAssertFalse(window.isKeyWindow)
+
+        func containsAddButton(_ element: NSObject) -> Bool {
+            let identifier = NSSelectorFromString("accessibilityIdentifier")
+            if element.responds(to: identifier),
+               element.value(forKey: "accessibilityIdentifier") as? String == "bailey.dock.addPanel" { return true }
+            let children = NSSelectorFromString("accessibilityChildren")
+            guard element.responds(to: children) else { return false }
+            return (element.value(forKey: "accessibilityChildren") as? [NSObject] ?? []).contains(where: containsAddButton)
+        }
+        func viewport(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView, abs(scroll.bounds.height - 38) < 0.5 { return scroll }
+            return view.subviews.lazy.compactMap(viewport(in:)).first
+        }
+        func layout() { host.layoutSubtreeIfNeeded(); host.displayIfNeeded() }
+
+        try await wait { layout(); return containsAddButton(host) }
+        manager.openFile(url.path)
+        let tab = try XCTUnwrap(project.selectedTab)
+        let populated = try XCTUnwrap(project.dock.group(containing: .tab(tab.id)))
+        XCTAssertEqual(project.dock.activeGroupID, populated.id)
+        host.rootView = groupView(populated, state: .key)
+        try await wait { layout(); return containsAddButton(host) && viewport(in: host) != nil }
+        let activeWidth = try XCTUnwrap(viewport(in: host)).bounds.width
+        host.rootView = groupView(populated, state: .inactive)
+        try await wait { layout(); return !containsAddButton(host) }
+        XCTAssertEqual(try XCTUnwrap(viewport(in: host)).bounds.width, activeWidth, accuracy: 0.1)
+
+        host.rootView = groupView(populated, state: .key)
+        try await wait { layout(); return containsAddButton(host) }
+        project.dock.select(.files)
+        try await wait { layout(); return !containsAddButton(host) }
+        XCTAssertEqual(try XCTUnwrap(viewport(in: host)).bounds.width, activeWidth, accuracy: 0.1)
+        project.selectTab(tab.id)
+        try await wait { layout(); return containsAddButton(host) }
+        XCTAssertEqual(try XCTUnwrap(viewport(in: host)).bounds.width, activeWidth, accuracy: 0.1)
+    }
+
     // Native scroll elasticity requires observing the actual Dock component,
     // not a hand-built replacement or a full ContentView host.
     func testDockTabStripOnlyBouncesWhenTabsOverflowAfterResizing() async throws {

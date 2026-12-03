@@ -34,6 +34,21 @@ final class DiffViewPreferences {
 enum DiffLayoutStyle: String {
     case unified
     case split
+
+    var otherLayout: Self { self == .unified ? .split : .unified }
+
+    var title: String {
+        switch self {
+        case .unified: String(localized: "Unified", table: "Git", comment: "A single-column diff layout.")
+        case .split: String(localized: "Split", table: "Git", comment: "A side-by-side diff layout.")
+        }
+    }
+
+    var switchTitle: String {
+        String(format: String(localized: "Switch to %@", table: "Git"), otherLayout.title)
+    }
+
+    var icon: String { self == .unified ? "rectangle" : "rectangle.split.2x1" }
 }
 
 /// Diff structure owns only text and row mapping. Syntax publication cannot
@@ -43,10 +58,12 @@ final class DiffDisplay {
     let id = UUID()
     let core: DiffCore
     let review: DiffComputation?
+    let hunks: [GitDiffHunk]
 
-    fileprivate init(core: DiffCore, review: DiffComputation?) {
+    fileprivate init(core: DiffCore, review: DiffComputation?, hunks: [GitDiffHunk]) {
         self.core = core
         self.review = review
+        self.hunks = hunks
     }
 }
 
@@ -144,6 +161,34 @@ final class DiffTab: nonisolated Identifiable {
     }
     private(set) var newContent = ""
     private(set) var display: DiffDisplay?
+    private(set) var hunkSnapshot: GitDiffHunk.Snapshot?
+    private var hasCurrentHunkSnapshot: Bool {
+        hunkSnapshot != nil && !isRetired && !isUnmerged
+            && readOnlyReason == nil && error == nil && saveError == nil
+            && !isLoading && !isDirty && !isSaving && !hasQueuedNativeEdit
+    }
+
+    var canOperateOnHunks: Bool { hasCurrentHunkSnapshot && !fileMutationHeld }
+
+    func hunkRequest(_ action: GitDiffHunk.Action, hunk: GitDiffHunk) -> GitDiffHunk.Request? {
+        guard canOperateOnHunks, nativeSurface?.hasMarkedText != true,
+              let snapshot = hunkSnapshot, snapshot.actions.contains(action),
+              display?.hunks.contains(hunk) == true else { return nil }
+        return .init(action: action, hunk: hunk, path: path, snapshot: snapshot)
+    }
+
+    func matchesHunkRequest(_ request: GitDiffHunk.Request) -> Bool {
+        canOperateOnHunks && hunkSnapshot?.id == request.snapshot.id
+            && nativeSurface?.hasMarkedText != true
+    }
+
+    func restoreHunk(_ request: GitDiffHunk.Request, isCurrent: @MainActor () -> Bool) async -> Bool {
+        guard request.action == .restore, request.path == path, isEditing, matchesHunkRequest(request) else { return false }
+        guard let text = await Self.prepareHunkRestore(request, root: repoRoot, backend: backend),
+              isCurrent(), matchesHunkRequest(request), !Task.isCancelled else { return false }
+        return nativeSurface?.restoreWorktreeText(text) == true
+    }
+
     private(set) var editDecorations = DiffDecorations.empty
     private(set) var editFolds: [DiffEditFold] = []
     private(set) var editFoldsReady = false
@@ -305,9 +350,29 @@ final class DiffTab: nonisolated Identifiable {
         isEditable && readOnlyReason == nil && error == nil
     }
 
+    var canChangeLayout: Bool {
+        hasLoadedContent && !source.isPlainRevision && (hasChanges || isEditing)
+    }
+
+    var offersTextEncoding: Bool {
+        canChangeLayout || (!hasLoadedContent && error != nil)
+    }
+
+    var canReopenWithEncoding: Bool {
+        offersTextEncoding && !isRetired && readOnlyReason == nil && !hasSaveConflict && canReplaceEncoding
+    }
+
+    var canSaveWithEncoding: Bool {
+        isEditing && isEditableNow && !isRetired && !fileMutationHeld && !hasSaveConflict
+    }
+
+    private var canReplaceEncoding: Bool {
+        !isDirty && !hasQueuedNativeEdit && !isSaving && !fileMutationHeld && pendingTextPublication == nil
+    }
+
     func reopen(using encoding: TextFileEncoding?) {
         guard !isRetired, !hasSaveConflict else { return }
-        guard !isDirty, !hasQueuedNativeEdit, !isSaving, !fileMutationHeld, pendingTextPublication == nil else {
+        guard canReplaceEncoding else {
             saveError = String(localized: "Save or discard edits before changing encoding.", table: "Git")
             return
         }
@@ -450,6 +515,9 @@ final class DiffTab: nonisolated Identifiable {
                 var oldFromIndex = false
                 var oldIsLFS = false
                 var stagedOutdated = false
+                var hunkIndexOID: String?
+                var hunkIndexMode: String?
+                var hunkHeadBlobOID: String?
                 func take(_ result: (text: String, error: String?)) -> String {
                     if let error = result.error { failure = error }
                     return result.text
@@ -533,6 +601,12 @@ final class DiffTab: nonisolated Identifiable {
                             stagedOutdated = headNow.oid != earlier.oid
                                 || indexNow.oid != staged.oid
                                 || indexNow.isUnmerged != staged.isUnmerged
+                            if headNow.regularMode != nil, oldPath == path,
+                               !earlier.isLFS, !staged.isLFS {
+                                hunkIndexOID = staged.oid
+                                hunkIndexMode = indexNow.regularMode
+                                hunkHeadBlobOID = earlier.oid
+                            }
                         }
                     }
                 case .worktree:
@@ -548,13 +622,18 @@ final class DiffTab: nonisolated Identifiable {
                         oldOID = earlier.oid
                         oldFromIndex = earlier.fromIndex
                         oldIsLFS = earlier.isLFS
+                        if oldPath == path, earlier.fromIndex, !earlier.isLFS {
+                            hunkIndexOID = earlier.oid
+                            hunkIndexMode = earlier.regularMode
+                        }
                     }
                 }
                 return (old: old, oldEncoding: oldEncoding,
                         newFromGit: newFromGit, newEncoding: newFromGitEncoding,
                         worktreePath: worktreePath, failure: failure, unmerged: unmerged,
                         stagedOutdated: stagedOutdated, oldOID: oldOID,
-                        oldFromIndex: oldFromIndex, oldIsLFS: oldIsLFS)
+                        oldFromIndex: oldFromIndex, oldIsLFS: oldIsLFS,
+                        hunkIndexOID: hunkIndexOID, hunkIndexMode: hunkIndexMode, hunkHeadBlobOID: hunkHeadBlobOID)
             }), !Task.isCancelled else { return }
 
             var failure = git.failure
@@ -597,6 +676,7 @@ final class DiffTab: nonisolated Identifiable {
             var reviewNew = new
             var editBaseline: String?
             var verifiedCore: DiffCore?
+            var canonicalWorktree: (text: String, oid: String)?
             var snapshotOutdated = git.stagedOutdated
             if failure == nil, !snapshotOutdated, let oldOID = git.oldOID, !git.unmerged {
                 let projected = await Self.gitComparisonBaseline(
@@ -612,6 +692,9 @@ final class DiffTab: nonisolated Identifiable {
                     reviewNew = content.new
                     editBaseline = content.editBaseline
                     verifiedCore = projected.core
+                    if content.editBaseline == nil, projected.core != nil {
+                        canonicalWorktree = content.canonicalNew
+                    }
                 }
                 if let error = projected.error { failure = error }
                 snapshotOutdated = projected.outdated
@@ -624,6 +707,24 @@ final class DiffTab: nonisolated Identifiable {
                 encodingOnlyChange = "\(previousEncoding.name) → \(newEncoding.name)"
             } else {
                 encodingOnlyChange = nil
+            }
+            var hunkSnapshot: GitDiffHunk.Snapshot?
+            if failure == nil, !snapshotOutdated, !git.unmerged,
+               let indexOID = git.hunkIndexOID, let indexMode = git.hunkIndexMode, git.oldEncoding == newEncoding,
+               newEncoding.supportsGitTextPatch {
+                if source == .worktree, editable, let sourceVersion, let canonicalWorktree {
+                    // Keep the existing local-only Restore eligibility.
+                    let ending = if backend is LocalWorkspaceBackend {
+                        await GitDiffHunk.restoreEnding(raw: new, canonical: canonicalWorktree.text)
+                    } else { nil as String? }
+                    hunkSnapshot = .init(indexOID: indexOID, indexMode: indexMode, headBlobOID: nil, comparisonOID: canonicalWorktree.oid,
+                                         encoding: newEncoding, before: git.old, after: canonicalWorktree.text,
+                                         worktreeVersion: sourceVersion, restoreEnding: ending)
+                } else if source == .staged, let headBlob = git.hunkHeadBlobOID {
+                    hunkSnapshot = .init(indexOID: indexOID, indexMode: indexMode, headBlobOID: headBlob, comparisonOID: indexOID,
+                                         encoding: newEncoding, before: git.old, after: new,
+                                         worktreeVersion: nil, restoreEnding: nil)
+                }
             }
             let result = (
                 old: git.old, baseline: baseline, reviewNew: reviewNew,
@@ -657,6 +758,10 @@ final class DiffTab: nonisolated Identifiable {
             }
             self.isLoading = false
             self.error = result.failure
+            let hadHunkSnapshot = self.hunkSnapshot != nil
+            if self.hunkSnapshot?.matches(hunkSnapshot) != true {
+                self.hunkSnapshot = hunkSnapshot
+            }
             guard result.failure == nil else {
                 // Preserve the presentation of the last accepted snapshot,
                 // but don't accept new mutations from an unreadable checkout.
@@ -702,7 +807,7 @@ final class DiffTab: nonisolated Identifiable {
                 self.editPresentationRevision &+= 1
                 self.display = nil  // Never pair an old review with a newly accepted worktree snapshot.
             }
-            if changed || changedPresentation
+            if changed || changedPresentation || hadHunkSnapshot != (hunkSnapshot != nil)
                 || (self.hasChanges && self.display == nil && self.displayTask == nil) {
                 self.recomputeDisplay(core: result.verifiedCore)
             } else if syntaxChanged {
@@ -798,6 +903,7 @@ final class DiffTab: nonisolated Identifiable {
         let after = comparisonNew
         let revealed = revealedOldLines
         let needsReview = !isEditing || showsCanonicalComparison
+        let supportsHunks = hunkSnapshot != nil
         let coreTask = Task.detached(priority: .userInitiated) { () -> DiffCore? in
             guard !Task.isCancelled else { return nil }
             return verifiedCore ?? DiffCore.computeIfActive(
@@ -822,8 +928,15 @@ final class DiffTab: nonisolated Identifiable {
             } else {
                 review = nil
             }
+            var hunks: [GitDiffHunk] = []
+            if supportsHunks {
+                guard let changes = await Self.runBackgroundDiffWork({
+                    GitDiffHunk.changes(in: core.ops)
+                }) else { return }
+                hunks = changes
+            }
             guard let self, !Task.isCancelled, self.displayGeneration == generation else { return }
-            self.display = DiffDisplay(core: core, review: review)
+            self.display = DiffDisplay(core: core, review: review, hunks: hunks)
         }
     }
 
@@ -1369,23 +1482,24 @@ final class DiffTab: nonisolated Identifiable {
         _ locations: [GitLocation], in root: String, backend: WorkspaceBackend,
         override: TextFileEncoding?
     ) async -> (text: String, error: String?, isUnmerged: Bool,
-                 oid: String?, fromIndex: Bool, encoding: TextFileEncoding?, isLFS: Bool) {
+                 oid: String?, fromIndex: Bool, encoding: TextFileEncoding?, isLFS: Bool, regularMode: String?) {
         var isUnmerged = false
         for location in locations {
-            let result = await gitContent(location, in: root, backend: backend, override: override)
+            let object = await gitObject(location, in: root, backend: backend)
+            let result = await gitContent(location, in: root, backend: backend, override: override, object: object)
             isUnmerged = isUnmerged || result.isUnmerged
             switch result.content {
             case .missing: continue
             case .content(let document, let oid, let isLFS):
                 let fromIndex: Bool
                 if case .index = location { fromIndex = true } else { fromIndex = false }
-                return (document.text, nil, isUnmerged, oid, fromIndex, document.encoding, isLFS)
-            case .binary: return ("", String(localized: "Binary file", table: "Git"), isUnmerged, nil, false, nil, false)
-            case .tooLarge: return ("", String(localized: "File is too large to diff", table: "Git"), isUnmerged, nil, false, nil, false)
-            case .failed(let message): return ("", message, isUnmerged, nil, false, nil, false)
+                return (document.text, nil, isUnmerged, oid, fromIndex, document.encoding, isLFS, object.regularMode)
+            case .binary: return ("", String(localized: "Binary file", table: "Git"), isUnmerged, nil, false, nil, false, nil)
+            case .tooLarge: return ("", String(localized: "File is too large to diff", table: "Git"), isUnmerged, nil, false, nil, false, nil)
+            case .failed(let message): return ("", message, isUnmerged, nil, false, nil, false, nil)
             }
         }
-        return ("", nil, isUnmerged, nil, false, nil, false)
+        return ("", nil, isUnmerged, nil, false, nil, false, nil)
     }
 
     private nonisolated static func requiredGitContent(
@@ -1405,10 +1519,12 @@ final class DiffTab: nonisolated Identifiable {
         }
     }
 
+    private typealias GitObject = (oid: String?, isUnmerged: Bool, error: String?, regularMode: String?)
+
     private nonisolated static func gitContent(
         _ location: GitLocation, in root: String, backend: WorkspaceBackend,
         override: TextFileEncoding?,
-        object: (oid: String?, isUnmerged: Bool, error: String?)? = nil
+        object: GitObject? = nil
     ) async -> (content: GitContent, isUnmerged: Bool) {
         let selection = if let object { object } else { await gitObject(location, in: root, backend: backend) }
         if let error = selection.error { return (.failed(error), selection.isUnmerged) }
@@ -1468,7 +1584,7 @@ final class DiffTab: nonisolated Identifiable {
 
     private nonisolated static func gitObject(
         _ location: GitLocation, in root: String, backend: WorkspaceBackend
-    ) async -> (oid: String?, isUnmerged: Bool, error: String?) {
+    ) async -> GitObject {
         let path = location.path
         let args: [String]
         switch location {
@@ -1504,24 +1620,24 @@ final class DiffTab: nonisolated Identifiable {
                             ["show-ref", "--verify", "--quiet", branch],
                             in: root, timeout: 60, backend: backend
                         )
-                        if ref.status == 1 { return (nil, false, nil) }
+                        if ref.status == 1 { return (nil, false, nil, nil) }
                     }
                 }
             }
             return (nil, false, metadata.stderr.isEmpty
-                ? String(localized: "Unable to read Git content", table: "Git") : metadata.stderr)
+                ? String(localized: "Unable to read Git content", table: "Git") : metadata.stderr, nil)
         }
         guard metadata.stdout.count <= limit,
               metadata.stdout.isEmpty || metadata.stdout.last == 0 else {
-            return (nil, false, String(localized: "Unable to read Git content", table: "Git"))
+            return (nil, false, String(localized: "Unable to read Git content", table: "Git"), nil)
         }
-        var found: [(stage: Int, oid: String)] = []
+        var found: [(stage: Int, oid: String, regularMode: String?)] = []
         for record in metadata.stdout.split(separator: 0, omittingEmptySubsequences: true) {
             guard let tab = record.firstIndex(of: 9),
                   Data(record[record.index(after: tab)...]) == Data(path.utf8),
                   let header = String(bytes: record[..<tab], encoding: .utf8)
             else {
-                return (nil, false, String(localized: "Unable to read Git content", table: "Git"))
+                return (nil, false, String(localized: "Unable to read Git content", table: "Git"), nil)
             }
             let fields = header.split(separator: " ")
             let oid: String
@@ -1530,40 +1646,94 @@ final class DiffTab: nonisolated Identifiable {
             case .index:
                 guard fields.count == 3, let parsedStage = Int(fields[2]),
                       (0...3).contains(parsedStage) else {
-                    return (nil, false, String(localized: "Unable to read Git content", table: "Git"))
+                    return (nil, false, String(localized: "Unable to read Git content", table: "Git"), nil)
                 }
                 oid = String(fields[1])
                 stage = parsedStage
             case .tree:
                 guard fields.count == 3 else {
-                    return (nil, false, String(localized: "Unable to read Git content", table: "Git"))
+                    return (nil, false, String(localized: "Unable to read Git content", table: "Git"), nil)
                 }
                 // A directory replacing this file is an absent file, not a Git blob.
                 if fields[1] == "tree" { continue }
                 guard fields[1] == "blob" else {
-                    return (nil, false, String(localized: "Unable to read Git content", table: "Git"))
+                    return (nil, false, String(localized: "Unable to read Git content", table: "Git"), nil)
                 }
                 oid = String(fields[2])
                 stage = 0
             }
             guard (oid.count == 40 || oid.count == 64),
                   oid.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
-                return (nil, false, String(localized: "Unable to read Git content", table: "Git"))
+                return (nil, false, String(localized: "Unable to read Git content", table: "Git"), nil)
             }
-            found.append((stage, oid))
+            let regularMode = fields[0] == "100644" || fields[0] == "100755" ? String(fields[0]) : nil
+            found.append((stage, oid, regularMode))
         }
         switch location {
         case .index(_, let stages):
             let unmerged = found.contains { $0.stage != 0 }
             for stage in stages {
                 if let entry = found.first(where: { $0.stage == stage }) {
-                    return (entry.oid, unmerged, nil)
+                    return (entry.oid, unmerged, nil, entry.regularMode)
                 }
             }
-            return (nil, unmerged, nil)
+            return (nil, unmerged, nil, nil)
         case .tree:
-            return (found.first?.oid, false, nil)
+            return (found.first?.oid, false, nil, found.first?.regularMode)
         }
+    }
+
+    @concurrent private static func prepareHunkRestore(
+        _ request: GitDiffHunk.Request, root: String, backend: WorkspaceBackend
+    ) async -> String? {
+        let path = request.path
+        let snapshot = request.snapshot
+        let absolute = (root as NSString).appendingPathComponent(path)
+        guard let version = snapshot.worktreeVersion,
+              await isEditableWorktreeFile(root: root, path: path, backend: backend),
+              let live = try? await backend.read(path: absolute, maxBytes: maxBytes),
+              version.matches(live), await matchesHunkObjects(snapshot, path: path, root: root, backend: backend),
+              let bytes = snapshot.prepare(.restore, hunk: request.hunk, path: path, worktree: live),
+              bytes.count <= maxBytes else { return nil }
+        return snapshot.encoding.decoded(bytes)
+    }
+
+    @concurrent static func performHunkMutation(
+        _ request: GitDiffHunk.Request, root: String, backend: WorkspaceBackend,
+        isCurrent: @MainActor () -> Bool
+    ) async -> (status: Int32, stdout: String, stderr: String) {
+        let stale = String(localized: "These changes no longer match the file. Review the refreshed diff and try again.", table: "Git")
+        guard request.action != .restore else { return (-1, "", stale) }
+        let path = request.path
+        let snapshot = request.snapshot
+        let absolute = (root as NSString).appendingPathComponent(path)
+        let worktree: Data?
+        if let version = snapshot.worktreeVersion {
+            guard await isEditableWorktreeFile(root: root, path: path, backend: backend),
+                  let live = try? await backend.read(path: absolute, maxBytes: maxBytes),
+                  version.matches(live) else { return (-1, "", stale) }
+            worktree = live
+        } else {
+            worktree = nil
+        }
+        guard let bytes = snapshot.prepare(request.action, hunk: request.hunk, path: path, worktree: worktree),
+              await matchesHunkObjects(snapshot, path: path, root: root, backend: backend),
+              await isCurrent() else { return (-1, "", stale) }
+        let args = ["-c", "apply.ignoreWhitespace=no", "apply", "--cached", "--whitespace=nowarn", "-"]
+        let result = await GitCommandExecution.runData(
+            args, in: root, timeout: 60, stdoutLimit: 4096, stdin: bytes, backend: backend)
+        return (result.status, String(decoding: result.stdout, as: UTF8.self), result.stderr)
+    }
+
+    private nonisolated static func matchesHunkObjects(
+        _ snapshot: GitDiffHunk.Snapshot, path: String, root: String, backend: WorkspaceBackend
+    ) async -> Bool {
+        let index = await gitObject(.index(path: path, stages: [0]), in: root, backend: backend)
+        guard index.error == nil, index.regularMode != nil, !index.isUnmerged, index.oid == snapshot.indexOID
+        else { return false }
+        guard let expected = snapshot.headBlobOID else { return true }
+        let head = await gitObject(.tree(revision: "HEAD", path: path), in: root, backend: backend)
+        return head.error == nil && head.regularMode != nil && head.oid == expected
     }
 
     /// Editing is limited to regular worktree files. In particular, writing a
@@ -1775,15 +1945,18 @@ struct DiffViewerView: View {
     let isFocused: Bool
     let canFocus: () -> Bool
     let onFocused: () -> Void
+    let onHunk: ((GitDiffHunk.Request) -> Void)?
 
     init(diff: DiffTab, isSelected: Bool = true, isFocused: Bool = false,
-         canFocus: @escaping () -> Bool = { true }, onFocused: @escaping () -> Void = {}) {
+         canFocus: @escaping () -> Bool = { true }, onFocused: @escaping () -> Void = {},
+         onHunk: ((GitDiffHunk.Request) -> Void)? = nil) {
         self.diff = diff
         preferences = diff.preferences
         self.isSelected = isSelected
         self.isFocused = isFocused
         self.canFocus = canFocus
         self.onFocused = onFocused
+        self.onHunk = onHunk
     }
 
     var body: some View {
@@ -1812,7 +1985,7 @@ struct DiffViewerView: View {
                     placeholder(icon: "exclamationmark.triangle", text: error)
                 } else if !diff.hasChanges && !diff.source.isPlainRevision && !diff.isEditing {
                     if diff.isLoading {
-                        initialLoadingSkeleton
+                        DiffSkeletonView()
                     } else if diff.isUnmerged {
                         placeholder(
                             icon: "arrow.triangle.merge",
@@ -1823,7 +1996,6 @@ struct DiffViewerView: View {
                     }
                 } else {
                     VStack(spacing: 0) {
-                        if !diff.source.isPlainRevision { controlBar }
                         if let encodingChange = diff.encodingOnlyChange {
                             HStack(spacing: 5) {
                                 Text(String(localized: "Text encoding changed:", table: "Git"))
@@ -1838,7 +2010,8 @@ struct DiffViewerView: View {
                         if diff.canPresentNativeContent {
                             // Each tab retains its own TextKit document; never reuse another tab's NSView.
                             DiffNativeRoot(diff: diff, isFocused: isFocused,
-                                           canFocus: canFocus, onFocused: onFocused)
+                                           canFocus: canFocus, onFocused: onFocused,
+                                           onHunk: diff.canOperateOnHunks && !diff.textFind.isPresented ? onHunk : nil)
                                 .id(diff.id)
                                 .overlay(alignment: .topTrailing) {
                                     TextFindWidget(find: diff.textFind, canReplace: diff.isEditing && diff.isEditableNow,
@@ -1896,58 +2069,6 @@ struct DiffViewerView: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var controlBar: some View {
-        HStack(spacing: 8) {
-            DiffControlsBar(
-                diffStyle: Binding(
-                    get: { preferences.diffStyle },
-                    set: { diff.setDiffStyle($0) }
-                )
-            )
-            .frame(maxWidth: .infinity)
-            encodingMenu
-                .padding(.trailing, 12)
-        }
-        .frame(height: DiffViewerLayout.controlsHeight)
-    }
-
-    private var encodingMenu: some View {
-        Menu {
-            Menu(String(localized: "Reopen with Encoding", table: "Git")) {
-                Button(String(localized: "Automatic", table: "Git")) {
-                    diff.reopen(using: nil)
-                }
-                ForEach(TextFileEncoding.choices, id: \.self) { encoding in
-                    Button(encoding.name) { diff.reopen(using: encoding) }
-                }
-            }
-            .disabled(diff.isDirty || diff.hasQueuedNativeEdit || diff.hasSaveConflict)
-            if diff.isEditing {
-                Menu(String(localized: "Save with Encoding", table: "Git")) {
-                    ForEach(TextFileEncoding.choices, id: \.self) { encoding in
-                        Button(encoding.name) { Task { await diff.save(as: encoding) } }
-                    }
-                }
-            }
-        } label: {
-            Text(diff.hasLoadedContent ? diff.fileEncoding.name
-                 : String(localized: "Choose Encoding", table: "Git"))
-                .font(.system(size: 11))
-        }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
-    }
-
-    /// Reserve the toolbar row while the native diff is computing so its
-    /// layout never jumps when the text panes become available.
-    private var initialLoadingSkeleton: some View {
-        VStack(spacing: 0) {
-            DiffControlsSkeletonBar()
-                .frame(height: DiffViewerLayout.controlsHeight)
-            DiffSkeletonView()
-        }
-    }
-
     private func placeholder(icon: String, text: String) -> some View {
         VStack(spacing: 8) {
             Image(systemName: icon)
@@ -1958,7 +2079,11 @@ struct DiffViewerView: View {
                 .foregroundStyle(.tertiary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 24)
-            if diff.error != nil { encodingMenu }
+            if diff.offersTextEncoding && diff.readOnlyReason == nil {
+                Text(String(localized: "Use File → Reopen with Encoding to try another encoding.", table: "Editor"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -1971,164 +2096,6 @@ struct DiffViewerView: View {
 
     private func readErrorBar(_ message: String) -> some View {
         WorkspaceErrorBanner(message: message)
-    }
-}
-
-private enum DiffViewerLayout {
-    static let controlsHeight: CGFloat = 37
-}
-
-/// AppKit diff controls mounted in the SwiftUI diff toolbar.
-private struct DiffControlsBar: NSViewRepresentable {
-    @Binding var diffStyle: DiffLayoutStyle
-
-    func makeNSView(context: Context) -> DiffControlsNSView {
-        DiffControlsNSView()
-    }
-
-    func updateNSView(_ view: DiffControlsNSView, context: Context) {
-        view.update(diffStyle: diffStyle, onDiffStyleChange: { diffStyle = $0 })
-    }
-}
-
-/// Matches the native controls row while the diff metadata is still loading.
-/// Keeping this in AppKit gives the placeholder the same sizing and divider
-/// behavior as the toolbar that replaces it.
-private struct DiffControlsSkeletonBar: NSViewRepresentable {
-    func makeNSView(context: Context) -> DiffControlsSkeletonNSView {
-        DiffControlsSkeletonNSView()
-    }
-
-    func updateNSView(_ view: DiffControlsSkeletonNSView, context: Context) {
-        view.updateAppearanceColors()
-    }
-}
-
-private final class DiffControlsSkeletonNSView: NSView {
-    private let layoutPlaceholder = NSView()
-    private let divider = NSView()
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        setAccessibilityElement(false)
-
-        layoutPlaceholder.wantsLayer = true
-        layoutPlaceholder.layer?.cornerRadius = 5
-        layoutPlaceholder.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(layoutPlaceholder)
-
-        divider.wantsLayer = true
-        divider.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(divider)
-
-        NSLayoutConstraint.activate([
-            layoutPlaceholder.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            layoutPlaceholder.centerYAnchor.constraint(equalTo: centerYAnchor),
-            layoutPlaceholder.widthAnchor.constraint(equalToConstant: 111),
-            layoutPlaceholder.heightAnchor.constraint(equalToConstant: 20),
-            divider.leadingAnchor.constraint(equalTo: leadingAnchor),
-            divider.trailingAnchor.constraint(equalTo: trailingAnchor),
-            divider.bottomAnchor.constraint(equalTo: bottomAnchor),
-            divider.heightAnchor.constraint(equalToConstant: 1),
-        ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        updateAppearanceColors()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateAppearanceColors()
-    }
-
-    func updateAppearanceColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = Theme.background.cgColor
-            divider.layer?.backgroundColor = Theme.divider.cgColor
-            layoutPlaceholder.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.05).cgColor
-        }
-    }
-}
-
-private final class DiffControlsNSView: NSView {
-    private let layoutControl = NSSegmentedControl(
-        labels: [
-            String(localized: "Unified", table: "Git", comment: "A single-column diff layout."),
-            String(localized: "Split", table: "Git", comment: "A side-by-side diff layout."),
-        ],
-        trackingMode: .selectOne,
-        target: nil,
-        action: nil
-    )
-    private let divider = NSView()
-    private var onDiffStyleChange: ((DiffLayoutStyle) -> Void)?
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-
-        layoutControl.controlSize = .small
-        layoutControl.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(layoutControl)
-        layoutControl.target = self
-        layoutControl.action = #selector(layoutChanged)
-        layoutControl.setAccessibilityLabel(String(localized: "Diff Layout", table: "Git"))
-        layoutControl.setAccessibilityIdentifier("bailey.diff.layout")
-        layoutControl.toolTip = String(localized: "Diff Layout", table: "Git") + " (⌥⌘U)"
-
-        divider.wantsLayer = true
-        divider.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(divider)
-
-        NSLayoutConstraint.activate([
-            layoutControl.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            layoutControl.centerYAnchor.constraint(equalTo: centerYAnchor),
-            divider.leadingAnchor.constraint(equalTo: leadingAnchor),
-            divider.trailingAnchor.constraint(equalTo: trailingAnchor),
-            divider.bottomAnchor.constraint(equalTo: bottomAnchor),
-            divider.heightAnchor.constraint(equalToConstant: 1),
-        ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    func update(diffStyle: DiffLayoutStyle, onDiffStyleChange: @escaping (DiffLayoutStyle) -> Void) {
-        self.onDiffStyleChange = onDiffStyleChange
-        updateAppearanceColors()
-        layoutControl.selectedSegment = diffStyle == .split ? 1 : 0
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        updateAppearanceColors()
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateAppearanceColors()
-        layoutControl.needsDisplay = true
-    }
-
-    private func updateAppearanceColors() {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = Theme.background.cgColor
-            divider.layer?.backgroundColor = Theme.divider.cgColor
-        }
-    }
-
-    @objc private func layoutChanged() {
-        onDiffStyleChange?(layoutControl.selectedSegment == 1 ? .split : .unified)
     }
 }
 

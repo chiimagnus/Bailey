@@ -2412,6 +2412,20 @@ final class GitStatusModel {
                 requiredStatus: .core, refreshKind: .indexOnly, isCurrentTarget: valid)
     }
 
+    func performHunk(
+        _ request: GitDiffHunk.Request, target: ActionTarget,
+        isCurrentTarget: @escaping @MainActor () -> Bool,
+        completion: @escaping @MainActor (Bool) -> Void
+    ) {
+        guard request.action != .restore, isCurrent(target), isCurrentTarget() else {
+            completion(false)
+            return
+        }
+        perform(label: request.action.title, commands: [], requiredStatus: .core,
+                refreshKind: .indexOnly,
+                hunkMutation: request, isCurrentTarget: isCurrentTarget, completion: completion)
+    }
+
     var canStageAllChanges: Bool {
         isRepo && canUseCurrentStatus && !isBusy && !changedEntries.isEmpty
     }
@@ -3557,6 +3571,7 @@ final class GitStatusModel {
         expectedFileState: (path: String, state: FileState)? = nil,
         expectedStashes: [Stash]? = nil,
         continueAfterFirstSuccess: Bool = false,
+        hunkMutation: GitDiffHunk.Request? = nil,
         prepare: (@MainActor () async -> Bool)? = nil,
         isCurrentTarget: (@MainActor () -> Bool)? = nil,
         completion: (@MainActor (Bool) -> Void)? = nil
@@ -3579,7 +3594,7 @@ final class GitStatusModel {
         let expectedBranch = operationWorktree.map { $0.branch ?? "detached HEAD" } ?? branch
         let expectedUpstream = upstream
         guard !dir.isEmpty, !isBusy,
-              (!commands.isEmpty || terminalAction != nil || squashHistory != nil) else {
+              (!commands.isEmpty || terminalAction != nil || squashHistory != nil || hunkMutation != nil) else {
             completion?(false)
             return
         }
@@ -3811,6 +3826,12 @@ final class GitStatusModel {
                         return CommandBatchResult(output: fileChangedMessage, failureCode: -1,
                                                   failureMessage: fileChangedMessage)
                     }
+                }
+                if let hunkMutation {
+                    let result = await DiffTab.performHunkMutation(hunkMutation, root: dir, backend: backend, isCurrent: isCurrent)
+                    let output = [result.stdout, result.stderr].filter { !$0.isEmpty }.joined(separator: "\n")
+                    return CommandBatchResult(output: output, failureCode: result.status == 0 ? nil : result.status,
+                                              failureMessage: result.status == 0 ? nil : output, gitError: result.stderr)
                 }
                 if let squashHistory {
                     return await Self.runSquashHistory(

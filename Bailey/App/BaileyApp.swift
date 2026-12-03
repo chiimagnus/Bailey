@@ -225,13 +225,8 @@ private struct BaileyCommands: Commands {
         return git
     }
     private var diffLayoutMenuTitle: String {
-        guard let style = manager?.diffLayoutTarget?.preferences.diffStyle else {
-            return String(localized: "Diff Layout", table: "Git")
-        }
-        let next = style == .unified
-            ? String(localized: "Split", table: "Git")
-            : String(localized: "Unified", table: "Git")
-        return String(format: String(localized: "Switch to %@", table: "Git"), next)
+        manager?.diffLayoutTarget?.preferences.diffStyle.switchTitle
+            ?? String(localized: "Diff Layout", table: "Git")
     }
     private var manager: WorkspaceWindowModel? {
         guard let focusedManager, NSApp.isActive,
@@ -476,6 +471,29 @@ private struct BaileyCommands: Commands {
                 .keyboardShortcut(FilePreviewMode.sideBySideShortcut)
                 .disabled(manager?.canShowFilePreviewSideBySide != true)
             }
+
+            Divider()
+
+            let encodingMenu = manager?.fileEncodingMenu
+            Menu(String(localized: "Reopen with Encoding", table: "Editor")) {
+                if let name = encodingMenu?.current?.name {
+                    Text(String(localized: "Encoding: \(name)", table: "Editor",
+                                comment: "Shows the current text encoding in the File menu."))
+                }
+                Button(String(localized: "Automatic", table: "Editor")) {
+                    manager?.reopenSelectedFile(using: nil)
+                }
+                ForEach(TextFileEncoding.choices, id: \.self) { encoding in
+                    Button(encoding.name) { manager?.reopenSelectedFile(using: encoding) }
+                }
+            }
+            .disabled(encodingMenu?.canReopen != true)
+            Menu(String(localized: "Save with Encoding", table: "Editor")) {
+                ForEach(TextFileEncoding.choices, id: \.self) { encoding in
+                    Button(encoding.name) { manager?.saveSelectedFile(using: encoding) }
+                }
+            }
+            .disabled(encodingMenu?.canSave != true)
 
             Divider()
 

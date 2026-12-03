@@ -60,9 +60,9 @@ final class GitHistoryUITests: XCTestCase {
         try showHistoricalFile(file, commit: "LFS revised CSV", fixture: fixture, app: app)
         let history = historicalFileRow(file, fixture: fixture, window: window)
         history.click()
-        let layout = window.radioGroups["bailey.diff.layout"]
-        XCTAssertTrue(layout.waitForExistence(timeout: 15))
-        layout.radioButtons.element(boundBy: 1).click()
+        let layout = window.buttons["bailey.diff.layout"]
+        XCTAssertTrue(WorkspaceUITestSupport.revealDiffLayout(layout, in: window, timeout: 15))
+        WorkspaceUITestSupport.selectDiffLayout(.split, using: layout, in: window)
         func expectReadonlyDiff(_ old: String, _ new: String) {
             let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 let values = Set(window.textViews.allElementsBoundByIndex
@@ -89,8 +89,8 @@ final class GitHistoryUITests: XCTestCase {
         XCTAssertTrue(changes.element(boundBy: 1).waitForExistence(timeout: 25),
                       "Git Graph must keep distinct Staged and Worktree LFS file rows")
         changes.element(boundBy: 0).click()
-        XCTAssertTrue(layout.waitForExistence(timeout: 15))
-        layout.radioButtons.element(boundBy: 1).click()
+        XCTAssertTrue(WorkspaceUITestSupport.revealDiffLayout(layout, in: window, timeout: 15))
+        WorkspaceUITestSupport.selectDiffLayout(.split, using: layout, in: window)
         expectReadonlyDiff(revised, staged)
         changes.element(boundBy: 1).click()
         let editor = window.textViews["bailey.diff.worktree"]

@@ -24,7 +24,8 @@ LFS 的 5 MiB 上限针对真实媒体正文而非 pointer；本地未缓存、�
 明确报错，不展示 pointer 冒充内容，也不在浏览 Diff 时隐式联网下载。
 历史 Blob 是否为 LFS 由其不可变内容决定，不能受当前 `.gitattributes` 改动影响。
 Diff 和 Files 使用同一套[严格编码及自动识别规则](editor.md#读取与编码)，
-未能判定的非 UTF-8 文本显示编码选择入口。带 BOM 或以 UTF-16 保存的文件比较已解码正文，
+未能判定的非 UTF-8 文本可从「文件」菜单使用指定编码重新打开。
+带 BOM 或以 UTF-16 保存的文件比较已解码正文，
 不把 Git 的实际字节补丁按正文编码解释；等价性仍按 Git 规范化对象核验。
 不能先丢掉 NUL、无效字节或进行有损解码再比较；**非 LFS** 路径的
 `hash-object --path` 必须接收工作区原始字节，再由 Git 按 `.gitattributes`／clean filter

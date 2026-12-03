@@ -52,6 +52,7 @@ struct PaneTabItem: View {
                 select: select
             )
             .help(diff.path)
+            .accessibilityIdentifier("bailey.tab.diff")
         }
     }
 }

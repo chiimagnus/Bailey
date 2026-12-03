@@ -61,6 +61,77 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), Data(source.utf8))
     }
 
+    func testDockHeaderActionsAppearOnlyInTheHoveredOrFocusedPaneAndKeepTheirPositions() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("Controls.swift", text: "let answer = 42\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 15))
+        let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        let projects = WorkspaceUITestSupport.element("bailey.dock.projects", in: app)
+        XCTAssertTrue(files.waitForExistence(timeout: 10))
+        XCTAssertTrue(projects.waitForExistence(timeout: 10))
+        let dividers = window.otherElements.matching(identifier: "bailey.dock.divider")
+            .allElementsBoundByIndex.map(\.frame.midX).sorted()
+        XCTAssertEqual(dividers.count, 2)
+        let ranges = zip([window.frame.minX] + dividers, dividers + [window.frame.maxX])
+            .map { $0.0..<$0.1 }
+
+        func action(in column: Int) -> XCUIElement? {
+            WorkspaceUITestSupport.dockAddButton(in: window, within: ranges[column])
+        }
+        func expectAction(in column: Int, visible: Bool) throws -> XCUIElement? {
+            let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                (action(in: column) != nil) == visible
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 6), .completed,
+                           "Incorrect Add Panel visibility in column \(column)")
+            return action(in: column)
+        }
+
+        let empty = try XCTUnwrap(try expectAction(in: 1, visible: true),
+                                  "A real empty split must keep its Add Panel entry")
+        let emptyControlY = empty.frame.midY
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 12))
+        row.doubleClick()
+        let editor = window.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 12))
+        editor.click()
+        let tab = WorkspaceUITestSupport.fileTab(file, in: window)
+        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        let tabFrame = tab.frame
+        let editorFrame = editor.frame
+        _ = try expectAction(in: 0, visible: false)
+        _ = try expectAction(in: 2, visible: false)
+        let middle = try XCTUnwrap(try expectAction(in: 1, visible: true))
+        XCTAssertEqual(middle.frame.midY, emptyControlY, accuracy: 0.5)
+
+        files.hover()
+        let right = try XCTUnwrap(try expectAction(in: 2, visible: true))
+        let rightFrame = right.frame
+        _ = try expectAction(in: 0, visible: false)
+        right.click()
+        let terminal = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "New Terminal")).firstMatch
+        XCTAssertTrue(terminal.waitForExistence(timeout: 8))
+        terminal.hover()
+        XCTAssertTrue(terminal.isHittable, "Moving into the popover must keep it usable")
+        _ = try expectAction(in: 2, visible: true)
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(terminal.waitForNonExistence(timeout: 8))
+        editor.click()
+        _ = try expectAction(in: 2, visible: false)
+
+        app.typeKey("e", modifierFlags: [.command, .shift])
+        let focused = try XCTUnwrap(try expectAction(in: 2, visible: true))
+        XCTAssertEqual(focused.frame, rightFrame, "Keyboard focus reveals the same native control in place")
+        _ = try expectAction(in: 0, visible: false)
+        XCTAssertEqual(tab.frame, tabFrame, "Showing another pane's actions must not move the tab")
+        XCTAssertEqual(editor.frame, editorFrame, "The body does not reflow when the header actions appear")
+        XCTAssertEqual(try Data(contentsOf: file), Data("let answer = 42\n".utf8))
+    }
+
     func testBlankWindowDragAndDividerDragHaveSeparateOwners() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
@@ -204,14 +275,16 @@ final class WorkspaceDockUITests: XCTestCase {
         expectResize(from: initial, label: "Middle")
         let expanded = window.frame
 
-        // Locate actual empty space between the final tab and Add Panel.
-        let plusButtons = window.buttons.matching(identifier: "bailey.dock.addPanel")
-            .allElementsBoundByIndex.sorted { $0.frame.midX < $1.frame.midX }
-        XCTAssertEqual(plusButtons.count, 3)
+        // Hover the pane before reading the stable Add Panel slot.
         let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
         let git = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
+        files.hover()
+        let rightBoundary = try XCTUnwrap(try dividers().last).frame.midX
+        let rightPlus = try XCTUnwrap(WorkspaceUITestSupport.dockAddButton(
+            in: window, within: rightBoundary..<expanded.maxX
+        ))
         let rightTabEnd = max(files.frame.maxX, git.frame.maxX)
-        let rightGap = plusButtons[2].frame.minX - rightTabEnd
+        let rightGap = rightPlus.frame.minX - rightTabEnd
         XCTAssertGreaterThan(rightGap, 0, "The right group must retain a hittable blank header")
         doubleClickBlank(at: rightTabEnd + rightGap / 2)
         expectResize(from: expanded, label: "Right")
@@ -222,8 +295,11 @@ final class WorkspaceDockUITests: XCTestCase {
         expectResize(from: restored, label: "Middle")
         let expandedAgain = window.frame
         let projects = WorkspaceUITestSupport.element("bailey.dock.projects", in: app)
-        let leftPlus = try XCTUnwrap(window.buttons.matching(identifier: "bailey.dock.addPanel")
-            .allElementsBoundByIndex.min { $0.frame.midX < $1.frame.midX })
+        projects.hover()
+        let leftBoundary = try XCTUnwrap(try dividers().first).frame.midX
+        let leftPlus = try XCTUnwrap(WorkspaceUITestSupport.dockAddButton(
+            in: window, within: expandedAgain.minX..<leftBoundary
+        ))
         let leftGap = leftPlus.frame.minX - projects.frame.maxX
         XCTAssertGreaterThan(leftGap, 0, "The left group must retain a hittable blank header")
         doubleClickBlank(at: projects.frame.maxX + leftGap / 2)
@@ -1732,12 +1808,13 @@ final class WorkspaceDockUITests: XCTestCase {
         let window = app.windows.firstMatch
         let dividers = window.otherElements.matching(identifier: "bailey.dock.divider")
         XCTAssertTrue(window.waitForExistence(timeout: 15))
-        let plus = window.buttons.matching(identifier: "bailey.dock.addPanel")
-        XCTAssertTrue(plus.firstMatch.waitForExistence(timeout: 15))
         XCTAssertEqual(dividers.count, 2)
-        XCTAssertEqual(plus.count, 3)
         func middlePlus() throws -> XCUIElement {
-            try XCTUnwrap(plus.allElementsBoundByIndex.sorted { $0.frame.midX < $1.frame.midX }.dropFirst().first)
+            let boundaries = dividers.allElementsBoundByIndex.map(\.frame.midX).sorted()
+            XCTAssertEqual(boundaries.count, 2)
+            return try XCTUnwrap(WorkspaceUITestSupport.dockAddButton(
+                in: window, within: boundaries[0]..<boundaries[1]
+            ))
         }
         try middlePlus().click()
         let terminalAction = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "New Terminal")).firstMatch
@@ -1753,6 +1830,7 @@ final class WorkspaceDockUITests: XCTestCase {
         git.click()
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(git.waitForNonExistence(timeout: 10))
+        terminal.hover()
         try middlePlus().click()
         let addGit = app.buttons["Git Manager"]
         XCTAssertTrue(addGit.waitForExistence(timeout: 10))

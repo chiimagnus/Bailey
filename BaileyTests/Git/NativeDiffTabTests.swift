@@ -6463,6 +6463,8 @@ final class NativeDiffTabTests: XCTestCase {
         fixture.enqueueNavigation()
         fixture.insert("x")
         XCTAssertTrue(fixture.diff.hasQueuedNativeEdit)
+        XCTAssertFalse(fixture.diff.canReopenWithEncoding)
+        XCTAssertTrue(fixture.diff.canSaveWithEncoding, "Saving already waits for an accepted edit")
         fixture.diff.reopen(using: .latin1)
         XCTAssertNotNil(fixture.diff.saveError, "Reopen must reject before changing the decoding intent")
         XCTAssertEqual(fixture.diff.fileEncoding, .utf8)
@@ -7173,6 +7175,9 @@ final class NativeDiffTabTests: XCTestCase {
         )
         try await wait { !diff.isLoading }
         XCTAssertNotNil(diff.error)
+        XCTAssertTrue(diff.canReopenWithEncoding)
+        XCTAssertFalse(diff.canSaveWithEncoding)
+        XCTAssertFalse(diff.canChangeLayout, "No text comparison is available until recovery")
         diff.reopen(using: .gbk)
         try await wait { !diff.isLoading }
         XCTAssertNil(diff.error)
@@ -7180,6 +7185,9 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertEqual(diff.oldContent, "baseline\n")
         XCTAssertEqual(diff.fileEncoding, .gbk)
         XCTAssertTrue(diff.hasChanges)
+        XCTAssertTrue(diff.canChangeLayout)
+        XCTAssertTrue(diff.canReopenWithEncoding)
+        XCTAssertFalse(diff.canSaveWithEncoding, "Staged bytes are read-only")
     }
 
     func testTextContainingGitBinaryPatchWordsOpensAndSavesInWorktreeDiff() async throws {

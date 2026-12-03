@@ -376,13 +376,18 @@ final class WorkspaceGitUITests: XCTestCase {
         let change = WorkspaceUITestSupport.fileRow(file, in: window, relativeTo: fixture.root)
         XCTAssertTrue(change.waitForExistence(timeout: 25))
         change.click()
-        let layout = window.radioGroups["bailey.diff.layout"]
+        let layout = window.buttons["bailey.diff.layout"]
         XCTAssertFalse(window.radioGroups["bailey.diff.mode"].exists)
-        XCTAssertTrue(layout.waitForExistence(timeout: 15))
-        layout.radioButtons.element(boundBy: 1).click()
+        XCTAssertTrue(WorkspaceUITestSupport.revealDiffLayout(layout, in: window, timeout: 15))
+        WorkspaceUITestSupport.selectDiffLayout(.split, using: layout, in: window)
         XCTAssertGreaterThanOrEqual(window.textViews.count, 2)
 
-        func capture(_ title: String) throws -> (header: NSColor, body: NSColor, splitDivider: NSColor) {
+        let nativeCanvas = window.scrollViews.containing(.textView, identifier: nil).firstMatch
+        XCTAssertTrue(nativeCanvas.waitForExistence(timeout: 10))
+        XCTAssertLessThan(nativeCanvas.frame.minY - layout.frame.midY, 30,
+                          "The native Diff starts directly beneath its Dock icon, without another controls row")
+
+        func capture(_ title: String) throws -> (body: NSColor, splitDivider: NSColor) {
             let shot = window.screenshot()
             let attachment = XCTAttachment(screenshot: shot)
             attachment.name = title
@@ -398,7 +403,7 @@ final class WorkspaceGitUITests: XCTestCase {
                 ))
                 return try XCTUnwrap(pixel.usingColorSpace(.deviceRGB))
             }
-            return try (color(350, 56), color(350, 350), color(419, 350))
+            return try (color(350, 350), color(419, 350))
         }
         func difference(_ a: NSColor, _ b: NSColor) -> CGFloat {
             max(abs(a.redComponent - b.redComponent),
@@ -418,8 +423,6 @@ final class WorkspaceGitUITests: XCTestCase {
         let after = try capture("Native split diff, Adwaita Dark")
         XCTAssertGreaterThan(difference(before.body, after.body), 0.25,
                              "Retained native diff text background must change with appearance")
-        XCTAssertLessThan(difference(after.header, after.body), 0.04,
-                          "Diff native controls row must not remain in the previous theme")
         XCTAssertGreaterThan(difference(before.splitDivider, after.splitDivider), 0.25,
                              "Diff divider must change color with the selected appearance")
         XCTAssertLessThan(difference(after.splitDivider, after.body), 0.2,
@@ -446,8 +449,6 @@ final class WorkspaceGitUITests: XCTestCase {
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(settings.waitForNonExistence(timeout: 12))
         let changedDark = try capture("Native split diff, Ayu Dark without appearance change")
-        XCTAssertLessThan(difference(changedDark.header, changedDark.body), 0.04,
-                          "The existing Diff canvas and header must repaint to the same palette")
         XCTAssertGreaterThan(difference(changedDark.body, after.body), 0.03,
                              "Native diff must apply a new dark palette without changing appearance")
         XCTAssertLessThan(difference(changedDark.splitDivider, changedDark.body), 0.2,
@@ -528,9 +529,9 @@ final class WorkspaceGitUITests: XCTestCase {
         row.click()
         let editor = window.textViews["bailey.diff.worktree"]
         XCTAssertTrue(editor.waitForExistence(timeout: 20))
-        let layout = window.radioGroups["bailey.diff.layout"]
-        XCTAssertTrue(layout.waitForExistence(timeout: 15))
-        layout.radioButtons.element(boundBy: 1).click()
+        let layout = window.buttons["bailey.diff.layout"]
+        XCTAssertTrue(WorkspaceUITestSupport.revealDiffLayout(layout, in: window, timeout: 15))
+        WorkspaceUITestSupport.selectDiffLayout(.split, using: layout, in: window)
         XCTAssertTrue(window.textViews["bailey.diff.baseline"].waitForExistence(timeout: 15))
         XCTAssertTrue(editor.isHittable)
         editor.click()
@@ -557,7 +558,7 @@ final class WorkspaceGitUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 25), .completed,
                        "Replace and save must change only the original tail bytes, even when clipped")
-        layout.radioButtons.element(boundBy: 0).click()
+        WorkspaceUITestSupport.selectDiffLayout(.unified, using: layout, in: window)
         XCTAssertTrue(editor.waitForExistence(timeout: 15))
         XCTAssertFalse(window.textViews["bailey.diff.baseline"].exists)
         XCTAssertEqual(try Data(contentsOf: file), Data(expected.utf8))
@@ -580,9 +581,9 @@ final class WorkspaceGitUITests: XCTestCase {
         let change = WorkspaceUITestSupport.fileRow(file, in: window, relativeTo: fixture.root)
         XCTAssertTrue(change.waitForExistence(timeout: 25))
         change.click()
-        let layout = window.radioGroups["bailey.diff.layout"]
-        XCTAssertTrue(layout.waitForExistence(timeout: 15))
-        layout.radioButtons.element(boundBy: 0).click()
+        let layout = window.buttons["bailey.diff.layout"]
+        XCTAssertTrue(WorkspaceUITestSupport.revealDiffLayout(layout, in: window, timeout: 15))
+        WorkspaceUITestSupport.selectDiffLayout(.unified, using: layout, in: window)
         let live = window.textViews["bailey.diff.worktree"]
         let baseline = window.textViews["bailey.diff.baseline"]
         XCTAssertTrue(live.waitForExistence(timeout: 15))
@@ -631,7 +632,7 @@ final class WorkspaceGitUITests: XCTestCase {
         XCTAssertEqual(unified[0], unified[1], accuracy: 1, "The deleted row must not start left of live ink")
         XCTAssertGreaterThan(unified[2], unified[1] + 12, "Four actual leading spaces must still indent")
 
-        layout.radioButtons.element(boundBy: 1).click()
+        WorkspaceUITestSupport.selectDiffLayout(.split, using: layout, in: window)
         XCTAssertTrue(baseline.waitForExistence(timeout: 15))
         let split = try renderedStarts(baseline, named: "Split: native Git baseline")
         XCTAssertEqual(split.count, 3)
@@ -664,9 +665,9 @@ final class WorkspaceGitUITests: XCTestCase {
         let change = WorkspaceUITestSupport.fileRow(file, in: window, relativeTo: fixture.root)
         XCTAssertTrue(change.waitForExistence(timeout: 25))
         change.click()
-        let layout = window.radioGroups["bailey.diff.layout"]
-        XCTAssertTrue(layout.waitForExistence(timeout: 20))
-        layout.radioButtons.element(boundBy: 0).click()
+        let layout = window.buttons["bailey.diff.layout"]
+        XCTAssertTrue(WorkspaceUITestSupport.revealDiffLayout(layout, in: window, timeout: 20))
+        WorkspaceUITestSupport.selectDiffLayout(.unified, using: layout, in: window)
         let editor = window.textViews["bailey.diff.worktree"]
         XCTAssertTrue(editor.waitForExistence(timeout: 20))
         XCTAssertFalse(window.textViews["bailey.diff.baseline"].exists)
@@ -828,15 +829,12 @@ final class WorkspaceGitUITests: XCTestCase {
         let tab = window.buttons[file.lastPathComponent]
         let preparing = WorkspaceUITestSupport.element("bailey.diff.preparing", in: app)
         let edit = window.textViews["bailey.diff.worktree"]
-        let layout = window.radioGroups["bailey.diff.layout"]
-        let unified = layout.radioButtons["Unified"]
+        let layout = window.buttons["bailey.diff.layout"]
         func openPendingUnifiedDiff() {
             row.click()
-            XCTAssertTrue(unified.exists || unified.waitForExistence(timeout: 15))
             // A previous test (or session) can leave Split selected. Its native
             // rows must stay aligned, so Show All does not defer glyph work there.
-            if String(describing: unified.value ?? "") != "1" { unified.click() }
-            XCTAssertEqual(String(describing: unified.value ?? ""), "1")
+            WorkspaceUITestSupport.selectDiffLayout(.unified, using: layout, in: window)
             XCTAssertTrue(preparing.exists || preparing.waitForExistence(timeout: 10),
                           "Exercise an actual pending native layout")
         }
@@ -873,8 +871,7 @@ final class WorkspaceGitUITests: XCTestCase {
         // Reopen and supersede the new native graph with the split layout.
         // Its stale completion must not replace the live, user-edited split pane.
         openPendingUnifiedDiff()
-        layout.radioButtons["Split"].click()
-        XCTAssertEqual(String(describing: layout.radioButtons["Split"].value ?? ""), "1")
+        WorkspaceUITestSupport.selectDiffLayout(.split, using: layout, in: window)
         XCTAssertTrue(window.textViews["bailey.diff.baseline"].waitForExistence(timeout: 22))
         XCTAssertTrue(edit.waitForExistence(timeout: 10))
         XCTAssertTrue((edit.value as? String)?.utf8.elementsEqual(bytes) == true)
@@ -883,7 +880,7 @@ final class WorkspaceGitUITests: XCTestCase {
         edit.typeText("DRAFT")
         let changed = try XCTUnwrap(edit.value as? String)
         XCTAssertNotEqual(Data(changed.utf8), bytes)
-        layout.radioButtons.element(boundBy: 0).click()
+        WorkspaceUITestSupport.selectDiffLayout(.unified, using: layout, in: window)
         XCTAssertTrue(window.textViews["bailey.diff.baseline"].waitForNonExistence(timeout: 24))
         XCTAssertEqual(edit.value as? String, changed, "A layout change must preserve the dirty real document")
         edit.click()
@@ -1085,10 +1082,10 @@ final class WorkspaceGitUITests: XCTestCase {
 
         XCTAssertFalse(window.radioGroups["bailey.diff.mode"].exists,
                        "Worktree Diff must open directly into its editable native surface")
-        let layout = window.radioGroups["bailey.diff.layout"]
-        XCTAssertTrue(layout.waitForExistence(timeout: 15))
+        let layout = window.buttons["bailey.diff.layout"]
+        XCTAssertTrue(WorkspaceUITestSupport.revealDiffLayout(layout, in: window, timeout: 15))
         let editor = window.textViews["bailey.diff.worktree"]
-        layout.radioButtons.element(boundBy: 1).click()
+        WorkspaceUITestSupport.selectDiffLayout(.split, using: layout, in: window)
         let baseline = window.textViews["bailey.diff.baseline"]
         XCTAssertTrue(baseline.waitForExistence(timeout: 15))
         XCTAssertTrue((baseline.value as? String ?? "").contains("let value = 1"))
@@ -1107,7 +1104,7 @@ final class WorkspaceGitUITests: XCTestCase {
         XCTAssertEqual(editor.value as? String, original)
         XCTAssertEqual(try Data(contentsOf: file), Data(original.utf8),
                        "Typing and Undo in the focused editor must not save")
-        layout.radioButtons.element(boundBy: 0).click()
+        WorkspaceUITestSupport.selectDiffLayout(.unified, using: layout, in: window)
         XCTAssertTrue(editor.waitForExistence(timeout: 15))
         XCTAssertEqual(editor.value as? String, original,
                        "Worktree Diff must expose the live worktree content, not the old Git revision")
@@ -1149,7 +1146,7 @@ final class WorkspaceGitUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 15), .completed,
                        "Diff Command-S must persist exact native bytes in the selected Git worktree")
 
-        layout.radioButtons.element(boundBy: 1).click()
+        WorkspaceUITestSupport.selectDiffLayout(.split, using: layout, in: window)
         XCTAssertTrue(baseline.waitForExistence(timeout: 15))
         baseline.click()
         app.typeKey("z", modifierFlags: .command)

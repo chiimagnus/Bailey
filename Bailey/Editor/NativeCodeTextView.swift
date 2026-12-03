@@ -91,16 +91,20 @@ class NativeCodeTextView: NSTextView {
     /// chain to record undo. Treat direct NSTextStorage edits as the same
     /// document transaction as interactive typing.
     func appendDocumentText(_ suffix: String) -> Bool {
-        guard isEditable, let storage = textStorage else { return false }
-        guard !suffix.isEmpty else { return true }
-        // AppKit leaves the current keystroke's automatic event group open.
-        // Close it before the independent programmatic document transaction.
+        guard let length = textStorage?.length else { return false }
+        return replaceDocumentText(in: NSRange(location: length, length: 0), with: suffix)
+    }
+
+    func replaceDocumentText(in range: NSRange, with replacement: String, undoName: String? = nil) -> Bool {
+        guard isEditable, !hasMarkedText(), let storage = textStorage, NSMaxRange(range) <= storage.length else { return false }
+        let original = storage.mutableString.substring(with: range)
+        guard !original.utf16.elementsEqual(replacement.utf16) else { return true }
+        // This command is an independent undo step, not a continuation of typing.
         breakUndoCoalescing()
-        while documentUndoManager.groupingLevel > 0 {
-            documentUndoManager.endUndoGrouping()
-        }
+        while documentUndoManager.groupingLevel > 0 { documentUndoManager.endUndoGrouping() }
         documentUndoManager.beginUndoGrouping()
-        replaceDocumentText(in: storage, at: storage.length, expecting: "", with: suffix)
+        replaceDocumentText(in: storage, at: range.location, expecting: original, with: replacement)
+        if let undoName { documentUndoManager.setActionName(undoName) }
         documentUndoManager.endUndoGrouping()
         return true
     }

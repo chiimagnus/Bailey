@@ -384,6 +384,39 @@ enum WorkspaceUITestSupport {
         XCTAssertTrue(dismiss.waitForNonExistence(timeout: 40))
     }
 
+    enum DiffLayout: String {
+        case unified = "Unified"
+        case split = "Split"
+    }
+
+    static func revealDiffLayout(_ button: XCUIElement, in window: XCUIElement,
+                                 timeout: TimeInterval = 15) -> Bool {
+        if button.exists { return true }
+        let tab = window.buttons.matching(identifier: "bailey.tab.diff")
+            .matching(NSPredicate(format: "selected == true")).firstMatch
+        guard tab.waitForExistence(timeout: timeout) else { return false }
+        tab.hover()
+        return button.waitForExistence(timeout: timeout)
+    }
+
+    static func selectDiffLayout(_ desired: DiffLayout, using button: XCUIElement, in window: XCUIElement,
+                                 file: StaticString = #filePath, line: UInt = #line) {
+        guard revealDiffLayout(button, in: window) else {
+            return XCTFail("The displayed comparison has no Dock layout button", file: file, line: line)
+        }
+        if button.value as? String != desired.rawValue {
+            XCTAssertEqual(button.label, "Switch to " + desired.rawValue, file: file, line: line)
+            button.click()
+        }
+        if button.value as? String != desired.rawValue {
+            let value = XCTNSPredicateExpectation(
+                predicate: NSPredicate { _, _ in button.value as? String == desired.rawValue }, object: nil
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [value], timeout: 5), .completed, file: file, line: line)
+        }
+        XCTAssertEqual(button.value as? String, desired.rawValue, file: file, line: line)
+    }
+
     static func element(_ id: String, in app: XCUIApplication) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
@@ -424,6 +457,11 @@ enum WorkspaceUITestSupport {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 3), .completed,
                        "Releasing Option restores the original row's glyphs")
+    }
+
+    static func dockAddButton(in window: XCUIElement, within pane: Range<CGFloat>) -> XCUIElement? {
+        window.buttons.matching(identifier: "bailey.dock.addPanel")
+            .allElementsBoundByIndex.first { pane.contains($0.frame.midX) }
     }
 
     static func menuItem(_ title: String, in scope: XCUIElement) -> XCUIElement {

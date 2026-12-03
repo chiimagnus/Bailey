@@ -21,6 +21,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
         if window.makeFirstResponder(pane.textView) { pendingFocus = false }
     }
     var onFocused: (() -> Void)?
+    var onHunk: ((GitDiffHunk.Request) -> Void)?
 
     private var unifiedPane: DiffCodePaneView?
     private var leftPane: DiffCodePaneView?
@@ -48,11 +49,24 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
         return editPane?.textView.string
     }
 
+    func restoreWorktreeText(_ text: String) -> Bool {
+        guard let editor = editPane?.textView, let current = editedText,
+              let ranges = NativeCodeTextView.changedTextRanges(from: current as NSString, to: text as NSString)
+        else { return false }
+        let replacement = (text as NSString).substring(with: ranges.new)
+        let applied = editor.replaceDocumentText(in: ranges.old, with: replacement,
+                                                 undoName: GitDiffHunk.Action.restore.title)
+        if applied, window?.isKeyWindow == true { window?.makeFirstResponder(editor) }
+        return applied
+    }
+
     /// True tab/project closure, never a temporary SwiftUI dismantle.
     func retireNativeDocument() {
         suspendVisibleSyntax()
         visibleSyntax.onChange = nil
         onFocused = nil
+        onHunk = nil
+        clearHunkActions()
         canFocus = { false }
         pendingFocus = false
         pendingViewportOffsets = []
@@ -386,6 +400,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
         rightPane?.isHidden = editing || !split || plain
         divider?.isHidden = editing ? !(canonical || editableSplit) : !split || plain
         editPane?.isHidden = !(editing || plain)
+        updateHunkActions(editing: editing, split: split)
         if let divider {
             effectiveAppearance.performAsCurrentDrawingAppearance {
                 divider.layer?.backgroundColor = Theme.divider.cgColor
@@ -412,6 +427,32 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
         }
         needsLayout = true
         scheduleVisibleSyntax()
+    }
+
+    func clearHunkActions() {
+        for pane in [editPane, unifiedPane, leftPane, rightPane].compactMap({ $0 }) {
+            pane.clearHunkActions()
+        }
+    }
+
+    private func updateHunkActions(editing: Bool, split: Bool) {
+        let preferred = editing ? editPane : (split ? rightPane : unifiedPane)
+        for pane in [editPane, unifiedPane, leftPane, rightPane].compactMap({ $0 }) {
+            if let onHunk, let diff, let snapshot = diff.hunkSnapshot, let display = diff.display,
+               !display.hunks.isEmpty, pane === preferred, !pane.isHidden {
+                let id = snapshot.id
+                let displayID = display.id
+                pane.setHunkActions(snapshotID: id, displayID: displayID, actions: snapshot.actions,
+                                    hunks: display.hunks, splitBaselineRows: split ? display.review?.splitLeft.rows : nil) { [weak diff] action, hunk in
+                    guard let diff, diff.display?.id == displayID,
+                          let request = diff.hunkRequest(action, hunk: hunk),
+                          request.snapshot.id == id else { return }
+                    onHunk(request)
+                }
+            } else {
+                pane.clearHunkActions()
+            }
+        }
     }
 
     /// Both a historical source and a live worktree use the same native
@@ -459,6 +500,15 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
             }
             if pane === self.editPane { self.diff?.setEditorActive(true) }
             self.onFocused?()
+            pane.updateHunkControls(caretIsFocused: true)
+        }
+        pane.textView.onResignFirstResponder = { [weak self, weak pane] in
+            guard let self, let pane else { return }
+            pane.updateHunkControls(caretIsFocused: false)
+            if pane === self.editPane {
+                self.diff?.autoSaveOnFocusLoss()
+                self.diff?.setEditorActive(false)
+            }
         }
         pane.onExpandCollapsedRun = { [weak self] run in self?.diff?.expandRun(run) }
         pane.onSyntaxViewportChange = { [weak self] in self?.scheduleVisibleSyntax() }
@@ -473,11 +523,6 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
             self?.editTextDidChange(previousRange: range, replacement: replacement, precise: precise)
         }
         pane.textView.onPendingEditingChanged = { [weak self] active in self?.diff?.setHasQueuedNativeEdit(active) }
-        pane.textView.onResignFirstResponder = { [weak self] in
-            guard let self else { return }
-            self.diff?.autoSaveOnFocusLoss()
-            self.diff?.setEditorActive(false)
-        }
         editPane = pane
         pane.textView.delegate = self
         return pane
@@ -565,6 +610,7 @@ struct DiffNativeRoot: NSViewRepresentable {
     var isFocused = false
     var canFocus: () -> Bool = { true }
     var onFocused: () -> Void = {}
+    var onHunk: ((GitDiffHunk.Request) -> Void)?
 
     final class Coordinator {
         var wasFocused = false
@@ -579,6 +625,7 @@ struct DiffNativeRoot: NSViewRepresentable {
     func updateNSView(_ view: DiffNativeSurface, context: Context) {
         view.canFocus = canFocus
         view.onFocused = onFocused
+        view.onHunk = onHunk
         view.render()
         if isFocused != context.coordinator.wasFocused { view.requestFocus(isFocused && !diff.textFind.isPresented) }
         context.coordinator.wasFocused = isFocused
@@ -586,6 +633,8 @@ struct DiffNativeRoot: NSViewRepresentable {
 
     static func dismantleNSView(_ view: DiffNativeSurface, coordinator: Coordinator) {
         view.onFocused = nil
+        view.onHunk = nil
+        view.clearHunkActions()
         view.canFocus = { false }
         view.requestFocus(false)
         view.suspendVisibleSyntax()
