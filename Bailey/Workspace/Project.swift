@@ -27,11 +27,16 @@ final class Project: nonisolated Identifiable {
     let fileTree = FileTreeModel()
     @ObservationIgnored let remoteFileEvents = SSHWorkspaceFileEvents()
     let dock: DockWorkspaceModel
-    var tabs: [PaneTab] = [] {
-        didSet {
-            dock.syncTabs(tabs.map(\.id), near: selectedTabID)
-            onSnapshotChange?()
-        }
+    private var storedTabs: [PaneTab] = []
+    var tabs: [PaneTab] {
+        get { storedTabs }
+        set { setTabs(newValue) }
+    }
+
+    private func setTabs(_ updated: [PaneTab], browsing: DockWorkspaceModel.BrowsingPlacement? = nil) {
+        storedTabs = updated
+        dock.syncTabs(updated.map(\.id), near: selectedTabID, browsing: browsing)
+        onSnapshotChange?()
     }
     private(set) var selectedTabID: UUID? {
         didSet {
@@ -172,6 +177,7 @@ final class Project: nonisolated Identifiable {
     func setFilePreviewMode(_ mode: FilePreviewMode, for tab: PaneTab) {
         guard tabs.contains(where: { $0 === tab }), case .file(let file) = tab.content,
               file.setFilePreview(mode == .preview) else { return }
+        if mode == .sideBySide { keepBrowsingTab(tab.id) }
         dock.setFilePreview(of: tab.id, visible: mode == .sideBySide)
     }
 
@@ -337,6 +343,13 @@ final class Project: nonisolated Identifiable {
                  editorState: editorState, inGroup: groupID, activating: activating, directSourceOpen: true)
     }
 
+    /// A Files browsing action changes the displayed document without moving
+    /// the keyboard away from the tree when both panes remain visible.
+    func browseFile(_ path: String) {
+        openFile(path, backend: workspaceBackend, workspace: workspaceIdentity,
+                 activating: false, directSourceOpen: true, intent: .browse)
+    }
+
     /// Finder opens a Mac document regardless of the project's terminal machine.
     func openLocalFile(_ path: String, inGroup groupID: UUID? = nil) {
         openFile(path, backend: LocalWorkspaceBackend.shared, workspace: nil, inGroup: groupID,
@@ -434,13 +447,14 @@ final class Project: nonisolated Identifiable {
     private func openFile(
         _ path: String, backend: WorkspaceBackend, workspace: String?,
         editorState: EditorState? = nil, inGroup groupID: UUID? = nil,
-        activating: Bool = true, openingReadDirectory: String? = nil, directSourceOpen: Bool = false
+        activating: Bool = true, openingReadDirectory: String? = nil, directSourceOpen: Bool = false,
+        intent: DocumentOpenIntent = .keep
     ) -> PaneTab {
         if let tab = findFileTab(path: path, workspace: workspace) {
             if activating, selectedTabID == tab.id, let workspace {
                 SSHHostWorkspaces.retryConnection(for: workspace, path: path)
             }
-            selectTab(tab.id, activating: activating)
+            presentDocument(tab, existing: true, intent: intent, activating: activating)
             return tab
         }
         let file = FileTab(
@@ -456,9 +470,67 @@ final class Project: nonisolated Identifiable {
             file.editorState = editorState
         }
         let tab = makeTab(content: .file(file))
-        insertNextToSelected(tab, inGroup: groupID)
-        selectTab(tab.id, activating: activating)
+        presentDocument(tab, inGroup: groupID, intent: intent, activating: activating)
         return tab
+    }
+
+    private func presentDocument(
+        _ tab: PaneTab, existing: Bool = false, inGroup groupID: UUID? = nil,
+        intent: DocumentOpenIntent, activating: Bool
+    ) {
+        if existing {
+            if intent == .keep { keepBrowsingTab(tab.id) }
+        } else if intent == .browse, let destination = dock.root.tabDestination(near: selectedTabID) {
+            installBrowsingTab(tab, in: destination)
+        } else {
+            insertNextToSelected(tab, inGroup: groupID)
+        }
+        selectTab(tab.id, activating: activating)
+    }
+
+    private func installBrowsingTab(_ tab: PaneTab, in group: DockGroup) {
+        var updated = tabs
+        let previous = group.browsingTabID.flatMap { id in updated.firstIndex { $0.id == id } }
+        var replacing: UUID?
+        if let previous {
+            let old = updated[previous]
+            // A pending save or native input keeps the old document instead
+            // of retiring it through a browse action.
+            if !isClosingPanels, old.content.canReplaceBrowsingTab {
+                replacing = old.id
+                retire(old)
+                recentTabIDs.removeAll { $0 == old.id }
+                updated[previous] = tab
+            } else {
+                old.content.setBrowsingEditHandler(nil)
+            }
+        }
+        if replacing == nil {
+            let index = selectedTabID.flatMap { id in updated.firstIndex { $0.id == id } }
+            updated.insert(tab, at: index.map { $0 + 1 } ?? updated.endIndex)
+        }
+        trackBrowsingEdits(for: tab)
+        setTabs(updated, browsing: .init(id: tab.id, groupID: group.id, replacing: replacing))
+    }
+
+    func keepBrowsingTab(_ id: UUID) {
+        tabs.first { $0.id == id }?.content.setBrowsingEditHandler(nil)
+        dock.keepBrowsingTab(id)
+    }
+
+    @discardableResult
+    private func trackBrowsingEdits(for tab: PaneTab) -> Bool {
+        let id = tab.id
+        return tab.content.setBrowsingEditHandler { [weak self] in self?.keepBrowsingTab(id) }
+    }
+
+    func restoreDock(_ groups: [DockSavedGroup]) {
+        dock.restore(groups, tabIDs: tabs.map(\.id))
+        for group in dock.root.groups {
+            guard let id = group.browsingTabID else { continue }
+            if let tab = tabs.first(where: { $0.id == id }), trackBrowsingEdits(for: tab) { continue }
+            dock.keepBrowsingTab(id)
+        }
     }
 
     private func findFileTab(path: String, workspace: String?) -> PaneTab? {
@@ -583,7 +655,7 @@ final class Project: nonisolated Identifiable {
     /// for the same file and stage side.
     func openDiff(
         repoRoot: String, path: String, staged: Bool, untracked: Bool, origPath: String?,
-        activating: Bool = true
+        activating: Bool = true, intent: DocumentOpenIntent = .keep
     ) {
         if let tab = findDiffTab(
             repoRoot: repoRoot, path: path, source: staged ? .staged : .worktree,
@@ -598,7 +670,7 @@ final class Project: nonisolated Identifiable {
             } else {
                 diff.refreshWhenSelected(preservePendingDisplay: true)
             }
-            selectTab(tab.id, activating: activating)
+            presentDocument(tab, existing: true, intent: intent, activating: activating)
             return
         }
         let diff = DiffTab(
@@ -606,9 +678,7 @@ final class Project: nonisolated Identifiable {
             untracked: untracked, origPath: origPath,
             backend: workspaceBackend, workspaceIdentity: workspaceIdentity
         )
-        let tab = makeTab(content: .diff(diff))
-        insertNextToSelected(tab)
-        selectTab(tab.id, activating: activating)
+        presentDocument(makeTab(content: .diff(diff)), intent: intent, activating: activating)
     }
 
     /// Opens one file as it changed in a historical commit, comparing the
@@ -620,16 +690,16 @@ final class Project: nonisolated Identifiable {
         parentHash: String?,
         status: Character,
         origPath: String?,
-        activating: Bool = true
+        activating: Bool = true, intent: DocumentOpenIntent = .keep
     ) {
         openHistoricalDiff(repoRoot: repoRoot, path: path,
             source: .commit(hash: commitHash, parent: parentHash, status: String(status)),
-            origPath: origPath, activating: activating)
+            origPath: origPath, activating: activating, intent: intent)
     }
 
     func openHistoricalDiff(
         repoRoot: String, path: String, source: DiffTab.Source, origPath: String?,
-        activating: Bool = true
+        activating: Bool = true, intent: DocumentOpenIntent = .keep
     ) {
         if let tab = findDiffTab(repoRoot: repoRoot, path: path,
                                  source: source, workspace: workspaceIdentity),
@@ -639,15 +709,13 @@ final class Project: nonisolated Identifiable {
             if changed || (!diff.isLoading && (source.isLive || diff.error != nil || !diff.hasLoadedContent)) {
                 diff.reload()
             }
-            selectTab(tab.id, activating: activating)
+            presentDocument(tab, existing: true, intent: intent, activating: activating)
             return
         }
         let diff = DiffTab(repoRoot: repoRoot, path: path, source: source,
                            untracked: false, origPath: origPath,
                            backend: workspaceBackend, workspaceIdentity: workspaceIdentity)
-        let tab = makeTab(content: .diff(diff))
-        insertNextToSelected(tab)
-        selectTab(tab.id, activating: activating)
+        presentDocument(makeTab(content: .diff(diff)), intent: intent, activating: activating)
     }
 
     private func findDiffTab(
@@ -948,6 +1016,7 @@ final class Project: nonisolated Identifiable {
     }
 
     private func retire(_ tab: PaneTab) {
+        tab.content.setBrowsingEditHandler(nil)
         switch tab.content {
         case .session(let session):
             session.onSnapshotChange = nil

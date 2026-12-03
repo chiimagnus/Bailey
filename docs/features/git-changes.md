@@ -40,7 +40,8 @@ Git Changes 普通单击、Space／Return 明确浏览对应的 Staged／Unstage
 已删除的本机文件仍可通过「Open HEAD File」读取 HEAD 原文，不提供无效的文件打开入口。
 其他 Worktree 文件的默认 Diff 同样由点击／Space／Return 打开，
 不再重复提供「Open Working Changes／Open Staged Diff」右键项。
-上述 Diff 浏览不激活另一个仍可见的内容组；⌘点击切换资源多选，鼠标 Shift 按锚点范围增减，
+上述 Diff 浏览与 Files 共用[当前内容组的临时槽](dock.md#布局与标签)，不激活另一个仍可见的内容组。
+双击 Diff 标签即可保留；⌘点击切换资源多选，鼠标 Shift 按锚点范围增减，
 键盘 Shift+↑／↓ 按相邻行逐步增减，⌘A 选择当前可见资源，Escape 仅清除资源集合。
 普通 ↑／↓ 只移动键盘游标，←／→ 操作目录，不打开 Diff 或改变 Selection；
 目录节点可参与多选，执行操作时仅展开当前分组和过滤范围内的后代路径。

@@ -94,6 +94,7 @@ final class DiffTab: nonisolated Identifiable {
         didSet { if untracked != oldValue { onSnapshotChange?() } }
     }
     @ObservationIgnored var onSnapshotChange: (() -> Void)?
+    @ObservationIgnored var onBrowsingDocumentEdit: (() -> Void)?
     /// Resolved current file path for Revision ↔ Worktree after an actual rename.
     /// Nil if the worktree side is absent (a deletion).
     private(set) var resolvedWorktreePath: String?
@@ -153,6 +154,12 @@ final class DiffTab: nonisolated Identifiable {
     let textFind = TextFind()
 
     private(set) var isRetired = false
+
+    var canReplaceBrowsingTab: Bool {
+        !isRetired && !isDirty && !hasQueuedNativeEdit && !isSaving && saveError == nil
+            && !autoSaveSuspendedForClose && !fileMutationHeld && pendingTextPublication == nil
+            && nativeSurface?.hasMarkedText != true
+    }
 
     func mountNativeSurface() -> DiffNativeSurface {
         if let nativeSurface { return nativeSurface }
@@ -736,6 +743,7 @@ final class DiffTab: nonisolated Identifiable {
     /// a small difference tally instead of rereading the entire document.
     func nativeTextDidChange(previousRange: NSRange, removed: String?, replacement: String, acceptedReplay: Bool) {
         guard isEditing, isEditableNow || acceptedReplay else { return }
+        onBrowsingDocumentEdit?()
         let previouslyClean = !isDirty
         let reverted = reversibleEdit.map { previous in
             previous.wasClean && previous.range.location == previousRange.location

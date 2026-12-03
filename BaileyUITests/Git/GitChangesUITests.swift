@@ -168,6 +168,60 @@ final class GitChangesUITests: XCTestCase {
                        Data(" M alpha.txt\n M beta.txt\n".utf8))
     }
 
+    func testClicksAndSpaceReuseTheSameGitAndFilesBrowsingSlot() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let permanent = try fixture.file("keep-original.txt", text: "ordinary kept bytes\n")
+        let first = try fixture.file("one-browse.txt", text: "first baseline\n")
+        let second = try fixture.file("two-browse.txt", text: "second baseline\n")
+        try fixture.initializeGit()
+        let originalIndex = try fixture.git(["ls-files", "--stage", "-z"])
+        try Data("first working bytes\n".utf8).write(to: first)
+        try Data("second working bytes\n".utf8).write(to: second)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        let window = app.windows.firstMatch
+        let keptRow = WorkspaceUITestSupport.fileRow(permanent, in: window)
+        XCTAssertTrue(keptRow.waitForExistence(timeout: 15))
+        keptRow.doubleClick()
+        let keptTab = WorkspaceUITestSupport.fileTab(permanent, in: window)
+        XCTAssertTrue(keptTab.waitForExistence(timeout: 15))
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let firstRow = WorkspaceUITestSupport.fileRow(first, in: window, relativeTo: fixture.root)
+        let secondRow = WorkspaceUITestSupport.fileRow(second, in: window, relativeTo: fixture.root)
+        XCTAssertTrue(firstRow.waitForExistence(timeout: 25))
+        XCTAssertTrue(secondRow.waitForExistence(timeout: 15))
+        func diffTab(_ file: URL) -> XCUIElement {
+            window.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@",
+                                                  file.lastPathComponent, "bailey.tree.file")).firstMatch
+        }
+
+        firstRow.click()
+        let firstTab = diffTab(first)
+        XCTAssertTrue(firstTab.waitForExistence(timeout: 10))
+        app.typeKey(.downArrow, modifierFlags: [])
+        XCTAssertFalse(diffTab(second).exists, "Arrow navigation must not open the focused change")
+        app.typeKey(.space, modifierFlags: [])
+        let secondTab = diffTab(second)
+        XCTAssertTrue(secondTab.waitForExistence(timeout: 12))
+        XCTAssertTrue(firstTab.waitForNonExistence(timeout: 6),
+                      "A new Git preview must replace the first clean preview in the same pane")
+        XCTAssertTrue(secondRow.isSelected, "Space must still belong to the actual Git tree")
+        let workingText = window.textViews.matching(NSPredicate(format: "value == %@", "second working bytes\n"))
+            .firstMatch
+        XCTAssertTrue(workingText.waitForExistence(timeout: 12))
+
+        WorkspaceUITestSupport.element("bailey.dock.files", in: app).click()
+        let ordinary = WorkspaceUITestSupport.fileRow(first, in: window)
+        XCTAssertTrue(ordinary.waitForExistence(timeout: 12))
+        ordinary.click()
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(first, in: window).waitForExistence(timeout: 12))
+        XCTAssertTrue(secondTab.waitForNonExistence(timeout: 6), "Files and Git share one temporary slot")
+        XCTAssertTrue(keptTab.exists)
+        XCTAssertEqual(try fixture.git(["ls-files", "--stage", "-z"]), originalIndex)
+        XCTAssertEqual(try Data(contentsOf: first), Data("first working bytes\n".utf8))
+        XCTAssertEqual(try Data(contentsOf: second), Data("second working bytes\n".utf8))
+    }
+
     func testSwitchingActiveDiffTabsRevealsOnlyMatchingGitChange() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let first = try fixture.file("reveal-one.txt", text: "one before\n")
@@ -185,15 +239,11 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertTrue(firstRow.waitForExistence(timeout: 25))
         XCTAssertTrue(secondRow.waitForExistence(timeout: 25))
         firstRow.click()
-        secondRow.click()
-
-        let firstTab = window.buttons.matching(NSPredicate(
-            format: "label CONTAINS %@", "reveal-one.txt"
-        )).firstMatch
-        let secondTab = window.buttons.matching(NSPredicate(
-            format: "label CONTAINS %@", "reveal-two.txt"
-        )).firstMatch
+        let firstTab = window.buttons["reveal-one.txt"]
         XCTAssertTrue(firstTab.waitForExistence(timeout: 15))
+        firstTab.doubleClick()
+        secondRow.click()
+        let secondTab = window.buttons["reveal-two.txt"]
         XCTAssertTrue(secondTab.waitForExistence(timeout: 15))
 
         for (tab, selected, other) in [
@@ -254,15 +304,21 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertTrue(gitFirst.isSelected && !gitLast.isSelected,
                       "The selected Git resource must follow the active Diff")
 
-        let commit = app.buttons["E2E fixture history"]
-        XCTAssertTrue(commit.waitForExistence(timeout: 20))
-        commit.click()
+        let gitPanel = window.buttons["bailey.dock.git"]
+        XCTAssertTrue(gitPanel.isSelected)
+        let headBadge = window.buttons["main, Worktree"]
+        XCTAssertTrue(headBadge.waitForExistence(timeout: 20))
+        headBadge.click()
         let historyFirst = window.descendants(matching: .any)
             .matching(identifier: "bailey.git.history.file")
             .matching(NSPredicate(format: "label ENDSWITH %@", ", chain-first.txt"))
             .firstMatch
-        XCTAssertTrue(historyFirst.waitForExistence(timeout: 15))
+        guard historyFirst.waitForExistence(timeout: 15) else {
+            return XCTFail("Expanding the checked-out commit should display its historical file row")
+        }
         historyFirst.click()
+        let shortHead = String(String(decoding: head, as: UTF8.self).prefix(7))
+        XCTAssertTrue(window.buttons["chain-first.txt (\(shortHead))"].waitForExistence(timeout: 15))
         let historicalContent = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             window.textViews.allElementsBoundByIndex.contains {
                 ($0.value as? String)?.contains("first committed\n") == true
@@ -385,15 +441,14 @@ final class GitChangesUITests: XCTestCase {
             .matching(NSPredicate(format: "label ENDSWITH %@", ", same-path.txt"))
         XCTAssertTrue(rows.element(boundBy: 1).waitForExistence(timeout: 25))
         rows.element(boundBy: 0).click()
-        rows.element(boundBy: 1).click()
 
         let stagedTab = window.buttons.matching(NSPredicate(
             format: "label CONTAINS %@ AND label CONTAINS %@", "same-path.txt", "Staged"
         )).firstMatch
-        let workingTab = window.buttons.matching(NSPredicate(
-            format: "label CONTAINS %@ AND NOT label CONTAINS %@", "same-path.txt", "Staged"
-        )).firstMatch
         XCTAssertTrue(stagedTab.waitForExistence(timeout: 15))
+        stagedTab.doubleClick()
+        rows.element(boundBy: 1).click()
+        let workingTab = window.buttons["same-path.txt"]
         XCTAssertTrue(workingTab.waitForExistence(timeout: 15))
 
         for (tab, selected, other) in [

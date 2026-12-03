@@ -666,11 +666,19 @@ struct DockTabGroupView: View {
         Group {
             if let paneTab {
                 PaneTabItem(
-                    tab: paneTab, isDisplayed: active == item,
+                    tab: paneTab, isDisplayed: active == item, isBrowsing: group.browsingTabID == paneTab.id,
                     isSelected: isSelected,
                     isKeyboardFocused: tabKeyboardFocused && tabCursor == item, isPaneFocused: isFocused,
                     isContextTarget: project.dock.contextTarget == item,
-                    select: { select(item, extending: selectionChange(NSEvent.modifierFlags)) },
+                    select: {
+                        let modifiers = NSEvent.modifierFlags
+                        if group.browsingTabID == paneTab.id,
+                           modifiers.intersection([.command, .shift, .control, .option]).isEmpty,
+                           let event = NSApp.currentEvent, event.type == .leftMouseUp, event.clickCount == 2 {
+                            project.keepBrowsingTab(paneTab.id)
+                        }
+                        select(item, extending: selectionChange(modifiers))
+                    },
                     close: { close(item) }
                 )
             } else {

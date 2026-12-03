@@ -47,18 +47,14 @@ final class WorkspaceDockUITests: XCTestCase {
         let fixture = try WorkspaceUITestFixture(in: self)
         let first = try fixture.file("tab-a.swift", text: "let a = 1\n")
         let second = try fixture.file("tab-b.swift", text: "let b = 2\n")
+        let next = try fixture.file("tab-c.swift", text: "let c = 3\n")
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
-        let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
-            withBundleIdentifier: "chiimagnus.bailey.dev"
-        ).compactMap(\.bundleURL).first)
-        let opened = expectation(description: "Open two real file tabs")
-        NSWorkspace.shared.open([first, second], withApplicationAt: bundle,
-                                configuration: NSWorkspace.OpenConfiguration()) { _, error in
-            XCTAssertNil(error)
-            opened.fulfill()
-        }
-        XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: 20), .completed)
         let window = app.windows.firstMatch
+        WorkspaceUITestSupport.element("bailey.dock.files", in: app).click()
+        let firstRow = WorkspaceUITestSupport.fileRow(first, in: window)
+        XCTAssertTrue(firstRow.waitForExistence(timeout: 15))
+        firstRow.doubleClick()
+        WorkspaceUITestSupport.fileRow(second, in: window).click()
         let tab = WorkspaceUITestSupport.fileTab(second, in: window)
         XCTAssertTrue(tab.waitForExistence(timeout: 15))
         let original = window.frame.origin
@@ -69,13 +65,17 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(window.frame.origin.x, original.x, accuracy: 2)
         XCTAssertEqual(window.frame.origin.y, original.y, accuracy: 2)
         XCTAssertEqual(window.otherElements.matching(identifier: "bailey.dock.divider").count, 3)
-        app.menuBarItems["Window"].click()
-        let windowMenu = try XCTUnwrap(app.menus.allElementsBoundByIndex.first {
-            $0.menuItems["Move & Resize"].exists
-        })
-        XCTAssertTrue(windowMenu.menuItems["Move & Resize"].isEnabled,
-                      "Dock gestures must not leave the native Window menu disabled")
+        let menu = app.menuBarItems["Window"]
+        XCTAssertTrue(menu.isEnabled, "Dock gestures must not disable the native Window menu")
+        menu.click()
+        let minimize = menu.menuItems["performMiniaturize:"]
+        XCTAssertTrue(minimize.waitForExistence(timeout: 8))
+        XCTAssertTrue(minimize.isEnabled, "Dock gestures must not disable native window actions")
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        WorkspaceUITestSupport.fileRow(next, in: window).click()
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(next, in: window).waitForExistence(timeout: 15))
+        XCTAssertTrue(tab.exists, "Dragging a temporary tab to another pane must keep it")
+        XCTAssertEqual(try Data(contentsOf: second), Data("let b = 2\n".utf8))
     }
 
     func testBlankDockTitlebarDoubleClickUsesNativeZoom() throws {
@@ -979,8 +979,8 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(firstRow.waitForExistence(timeout: 15))
         XCTAssertTrue(secondRow.waitForExistence(timeout: 15))
 
-        firstRow.click()
-        secondRow.click()
+        firstRow.doubleClick()
+        secondRow.doubleClick()
         let firstTab = WorkspaceUITestSupport.fileTab(first, in: window)
         let secondTab = WorkspaceUITestSupport.fileTab(second, in: window)
         XCTAssertTrue(firstTab.waitForExistence(timeout: 10))
@@ -1014,8 +1014,8 @@ final class WorkspaceDockUITests: XCTestCase {
         let secondRow = WorkspaceUITestSupport.fileRow(second, in: window)
         XCTAssertTrue(firstRow.waitForExistence(timeout: 15))
         XCTAssertTrue(secondRow.waitForExistence(timeout: 15))
-        firstRow.click()
-        secondRow.click()
+        firstRow.doubleClick()
+        secondRow.doubleClick()
         let tabs = [WorkspaceUITestSupport.fileTab(first, in: window),
                     WorkspaceUITestSupport.fileTab(second, in: window)]
         for tab in tabs { XCTAssertTrue(tab.waitForExistence(timeout: 15)) }
