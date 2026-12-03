@@ -1136,6 +1136,10 @@ final class DiffTab: nonisolated Identifiable {
                                table: "Git")
             return
         }
+        // Marked characters already live in TextKit storage, but are not
+        // committed input. Inspect them at the actual save snapshot, after
+        // any pending publication has been resolved.
+        guard nativeSurface?.hasMarkedText != true else { return }
         invalidateReload()
         let chosen = encoding ?? fileEncoding
         let written = editedNewContent
