@@ -85,7 +85,7 @@ Projects、Files、Git 只保留固定入口，不参与动态列表与前后切
 复制路径按当前 Files 树或文件编辑器／标签栏的真实键盘目标判定，无有效路径时置灰。
 「文件」提供新建、打开文件及本机 Finder 定位 ⌥⌘R；Finder 定位不支持 SSH 路径，
 但支持在 SSH 项目中打开的本机文件。右键菜单使用原生快捷键直接操作本次命中对象，不经系统菜单转发。
-「文件」菜单提供 Stage All Changes（⇧⌘Y）、Diff 布局（⌥⌘U）与 Commit Staged（⌘Return）；
+「文件」菜单提供 Stage All Changes（⇧⌘Y）、Diff 布局（⌥⌘U）与提交（⌘Return）；
 启用与执行目标分别遵循 [Git Changes](git-changes.md)和 [Diff](diff.md)，不另写业务规则。
 菜单中的工作面板显示文件类型图标和浏览器 favicon（`README.md` 等 `.md` 文件统一显示 Markdown 图标）；
 项目图标区分本机与 SSH；菜单显式使用标题＋图标样式，避免 macOS 27 默认隐藏。

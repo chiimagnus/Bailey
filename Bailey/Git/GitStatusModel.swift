@@ -66,6 +66,7 @@ final class GitStatusModel {
         /// handling treats it like an untracked file and uses the Trash.
         var isIntentToAdd: Bool { staged == "." && unstaged == "A" }
         var isUntracked: Bool { staged == "?" || isIntentToAdd }
+        var isStaged: Bool { staged != "." && staged != "?" }
         var isWorktreeRename: Bool { unstaged == "R" && origPath != nil }
         var isWorktreeCopy: Bool { unstaged == "C" && origPath != nil }
 
@@ -912,7 +913,7 @@ final class GitStatusModel {
                 if entry.isConflict {
                     groups[.merge, default: []].append(entry)
                 } else {
-                    if entry.staged != "." && entry.staged != "?" {
+                    if entry.isStaged {
                         groups[.staged, default: []].append(entry)
                     }
                     if entry.unstaged != "." {
@@ -2568,16 +2569,22 @@ final class GitStatusModel {
         return true
     }
 
-    func canCommit(includeAll: Bool) -> Bool {
-        let hasEligibleChanges = includeAll
-            ? (!changedEntries.isEmpty || !stagedEntries.isEmpty)
-            : !stagedEntries.isEmpty
-        return isRepo && canUseCurrentStatus && !isBusy && mergeEntries.isEmpty
-            && hasEligibleChanges
+    var canCommit: Bool {
+        isRepo && canUseCurrentStatus && !isBusy && mergeEntries.isEmpty
+            && (!stagedEntries.isEmpty || willStageForCommit)
             && !commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    /// Commits only the index unless `includeAll` explicitly requests `git add -A`.
+    var willStageForCommit: Bool {
+        stagedEntries.isEmpty && !changedEntries.isEmpty && repositoryOperation == nil
+    }
+
+    var defaultCommitTitle: String {
+        if !stagedEntries.isEmpty { return String(localized: "Commit Staged", table: "Sidebar") }
+        if willStageForCommit { return String(localized: "Commit All Changes", table: "Sidebar") }
+        return String(localized: "Commit", table: "Sidebar")
+    }
+
     func commit(
         message: String,
         includeAll: Bool,
@@ -2592,29 +2599,48 @@ final class GitStatusModel {
             failImmediately(String(localized: "Enter a commit message", table: "Git"))
             return
         }
-        guard includeAll || !stagedEntries.isEmpty || amend else {
-            failImmediately(String(localized: "Stage changes before committing", table: "Git"))
+        guard amend || !changedEntries.isEmpty || !stagedEntries.isEmpty else {
+            failImmediately(String(localized: "There are no changes to commit.", table: "Git"))
             return
         }
 
-        var commands: [[String]] = []
-        if includeAll { commands.append(["add", "-A"]) }
+        let expectedStaging = amend || includeAll ? nil : !stagedEntries.isEmpty
+        let idleGitDirectory: String?
+        if expectedStaging == false {
+            guard willStageForCommit,
+                  case .repository(let status, _) = cachedStatusByRoot[scopedRoot],
+                  let gitDirectory = status.gitDirectory else {
+                failImmediately(Self.smartCommitChangedMessage)
+                return
+            }
+            idleGitDirectory = gitDirectory
+        } else {
+            idleGitDirectory = nil
+        }
+        let stagesWorktree = includeAll || idleGitDirectory != nil
         var commitArgs = ["commit"]
         if amend { commitArgs.append("--amend") }
         commitArgs += ["-m", trimmed]
-        commands.append(commitArgs)
-        let label = amend
-            ? String(localized: "Amend commit", table: "Git")
-            : (includeAll
-                ? String(localized: "Stage all and commit", table: "Git")
-                : String(localized: "Commit staged changes", table: "Git"))
+        let commands = stagesWorktree ? [["add", "-A"], commitArgs] : [commitArgs]
+        let label: String = if amend {
+            String(localized: "Amend commit", table: "Git")
+        } else if includeAll {
+            String(localized: "Stage all and commit", table: "Git")
+        } else {
+            defaultCommitTitle
+        }
         let draftKey = commitDraftKey
-        perform(label: label, commands: commands, requiredStatus: .core, completion: { [weak self] success in
+        perform(label: label, commands: commands, requiredStatus: .core,
+                commitPreflight: (expectedStaging, stagesWorktree, idleGitDirectory), completion: { [weak self] success in
             if success, let self, let draftKey,
                self.commitMessagesByRepository[draftKey] == message {
                 self.commitMessagesByRepository[draftKey] = ""
             }
         })
+    }
+
+    private nonisolated static var smartCommitChangedMessage: String {
+        String(localized: "Git is already in the middle of an operation. Review the changes before committing.", table: "Git")
     }
 
     func fetch() {
@@ -3522,7 +3548,9 @@ final class GitStatusModel {
         dropCommit: String? = nil,
         squashHistory: SquashRequest? = nil,
         terminalAction: (@MainActor () throws -> Void)? = nil,
-        preflight: [[String]] = [], expectedRef: (name: String, oid: String)? = nil,
+        preflight: [[String]] = [],
+        commitPreflight: (expectedStaging: Bool?, stagesWorktree: Bool, idleGitDirectory: String?)? = nil,
+        expectedRef: (name: String, oid: String)? = nil,
         expectedWorktree: WorktreeLocation? = nil, expectedVacantWorktreeBranch: String? = nil,
         operationWorktree: WorktreeLocation? = nil,
         requiresCleanWorktree: Bool = false,
@@ -3627,6 +3655,17 @@ final class GitStatusModel {
                             output: message, failureCode: -1, failureMessage: message
                         )
                     }
+                    if let gitDirectory = commitPreflight?.idleGitDirectory {
+                        do {
+                            if try await Self.detectRepositoryOperation(gitDirectory: gitDirectory, backend: backend) != nil {
+                                let message = Self.smartCommitChangedMessage
+                                return CommandBatchResult(output: message, failureCode: -1, failureMessage: message)
+                            }
+                        } catch {
+                            let message = error.localizedDescription
+                            return CommandBatchResult(output: message, failureCode: -1, failureMessage: message)
+                        }
+                    }
                     if requiresStableHead {
                         let liveStatus = await GitCommandExecution.run(
                             ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=no"],
@@ -3646,6 +3685,20 @@ final class GitStatusModel {
                             return CommandBatchResult(
                                 output: message, failureCode: -1, failureMessage: message
                             )
+                        }
+                        if let commitPreflight {
+                            let hasStaged = live.entries.contains(where: \.isStaged)
+                            let message: String?
+                            if live.entries.contains(where: \.isConflict) {
+                                message = String(localized: "Resolve before committing", table: "Git")
+                            } else if let expected = commitPreflight.expectedStaging, expected != hasStaged {
+                                message = String(localized: "Staged changes changed before committing. Review them and try again.", table: "Git")
+                            } else {
+                                message = nil
+                            }
+                            if let message {
+                                return CommandBatchResult(output: message, failureCode: -1, failureMessage: message)
+                            }
                         }
                     }
                 }
@@ -3802,7 +3855,16 @@ final class GitStatusModel {
                         let fallback = String(localized: "Git command failed", table: "Git")
                         if failureCode == nil {
                             failureCode = run.status
-                            failureMessage = text.isEmpty ? fallback : text
+                            let detail = text.isEmpty ? fallback : text
+                            if commitPreflight?.stagesWorktree == true, index == 1 {
+                                let staged = String(localized:
+                                    "Changes were staged, but Git did not report a successful commit. Review the changes before trying again.",
+                                    table: "Git")
+                                transcript.append(staged)
+                                failureMessage = staged + "\n" + detail
+                            } else {
+                                failureMessage = detail
+                            }
                             failedCommand = args
                             gitError = run.stderr
                         }
