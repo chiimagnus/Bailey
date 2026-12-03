@@ -264,6 +264,8 @@ final class SourceFoldingUITests: XCTestCase {
         let second = window.buttons["bailey.editor.fold.6"]
         XCTAssertTrue(first.waitForExistence(timeout: 15))
         XCTAssertTrue(second.exists)
+        first.hover()
+        WorkspaceUITestSupport.assertPointingHand()
         let before = second.frame.minY
         first.click()
         let projected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in

@@ -835,6 +835,17 @@ final class DiffTextView: NativeCodeTextView, NSTextLayoutManagerDelegate {
         return resigned
     }
 
+    fileprivate var isOverFold: ((CGPoint) -> Bool)?
+
+    override func cursorUpdate(with event: NSEvent) {
+        if isOverFold?(event.locationInWindow) == true { NSCursor.pointingHand.set() }
+        else { super.cursorUpdate(with: event) }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        if isOverFold?(event.locationInWindow) == true { NSCursor.pointingHand.set() }
+    }
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         if handleCollapsedClick?(point) == true { return }
@@ -1293,7 +1304,31 @@ final class DiffGutterView: NSView {
         thickness = ceil(width)
     }
 
+    private var visibleFoldRows: [Range<CGFloat>] = []
+
+    func isOverFold(windowPoint: NSPoint) -> Bool {
+        let y = convert(windowPoint, from: nil).y
+        return onExpandRun != nil && visibleFoldRows.contains { $0.contains(y) }
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        guard onExpandRun != nil else { return }
+        for row in visibleFoldRows {
+            let rect = NSRect(x: 0, y: row.lowerBound, width: bounds.width,
+                              height: row.upperBound - row.lowerBound).intersection(visibleRect)
+            if !rect.isEmpty { addCursorRect(rect, cursor: .pointingHand) }
+        }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
+        var foldRows: [Range<CGFloat>] = []
+        defer {
+            if visibleFoldRows != foldRows {
+                visibleFoldRows = foldRows
+                window?.invalidateCursorRects(for: self)
+            }
+        }
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let scheme = DiffColorScheme.current(dark: dark)
 
@@ -1329,6 +1364,9 @@ final class DiffGutterView: NSView {
             let metadata = decorations.rows[row.index]
             let y = row.frame.origin.y - clipView.bounds.origin.y
             let rowRect = CGRect(x: 0, y: y, width: bounds.width, height: row.frame.height)
+            if metadata.collapsed != nil, rowRect.intersects(bounds) {
+                foldRows.append(rowRect.minY..<rowRect.maxY)
+            }
             guard rowRect.intersects(dirtyRect) else { continue }
 
             var numberColor = scheme.gutterText
@@ -1995,6 +2033,7 @@ final class DiffCodePaneView: NSView {
         foldOverlay.textView = nil
         foldOverlay.clipView = nil
         textView.handleCollapsedClick = nil
+        textView.isOverFold = nil
         textView.ghostStartY = nil
         textView.layoutRowForUTF16 = nil
         textView.ghostRowsAfterGitLine = nil
@@ -2173,6 +2212,9 @@ final class DiffCodePaneView: NSView {
 
         textView.handleCollapsedClick = { [weak self] point in
             self?.expandCollapsedRow(atDocumentY: point.y) ?? false
+        }
+        textView.isOverFold = { [weak gutter] point in
+            gutter?.isOverFold(windowPoint: point) == true
         }
         gutter.onExpandRun = { [weak self] fold in
             self?.activateFold(fold)

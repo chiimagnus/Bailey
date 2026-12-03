@@ -343,6 +343,7 @@ struct GitPanel: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .pointerStyle(model.canUseCurrentReferences ? .link : .default)
         .help(String(localized: "Switch or Create Branch", table: "Sidebar"))
         .disabled(!model.canUseCurrentReferences)
         .accessibilityLabel(
@@ -425,6 +426,7 @@ struct GitPanel: View {
             .contentShape(RoundedRectangle(cornerRadius: 4))
         }
         .buttonStyle(.plain)
+        .pointerStyle(model.canUseCurrentStatus ? .link : .default)
         .help(String(localized: "More Actions…", table: "Sidebar"))
         .disabled(!model.canUseCurrentStatus)
         .accessibilityLabel(String(localized: "More Git Actions", table: "Sidebar"))
@@ -443,6 +445,7 @@ struct GitPanel: View {
         }
         .buttonStyle(.plain)
         .disabled(disabled)
+        .pointerStyle(disabled ? .default : .link)
         .opacity(disabled ? 0.4 : 1)
         .help(help)
         .accessibilityLabel(help)
@@ -541,6 +544,7 @@ struct GitPanel: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .pointerStyle(.link)
                         .help(
                             operationExpanded
                                 ? String(localized: "Hide Git Output", table: "Sidebar")
@@ -562,6 +566,7 @@ struct GitPanel: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .pointerStyle(.link)
                     .help(String(localized: "Dismiss", table: "Sidebar"))
                     .accessibilityLabel(String(localized: "Dismiss Git Error", table: "Sidebar"))
                 }
@@ -1677,6 +1682,7 @@ struct GitPanel: View {
                 .contentShape(RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
+        .pointerStyle(.link)
         .help(String(localized: "Commit Options", table: "Sidebar"))
         .accessibilityLabel(String(localized: "Commit Options", table: "Sidebar"))
     }
@@ -1707,6 +1713,7 @@ struct GitPanel: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
+        .pointerStyle(enabled ? .link : .default)
         .help(help)
         .accessibilityLabel(
             isLoading ? String(localized: "\(title), in progress", table: "Sidebar") : title
@@ -1810,6 +1817,7 @@ struct GitPanel: View {
                             .foregroundStyle(.tertiary)
                     }
                     .buttonStyle(.plain)
+                    .pointerStyle(.link)
                     .help(String(localized: "Clear Filter", table: "Sidebar"))
                     .accessibilityLabel(String(localized: "Clear Git Filter", table: "Sidebar"))
                 }

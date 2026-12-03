@@ -313,6 +313,18 @@ enum WorkspaceUITestSupport {
         confirmation.click()
     }
 
+    static func assertPointingHand(
+        _ expected: Bool = true, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        let hand = NSCursor.pointingHand
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let cursor = NSCursor.currentSystem else { return false }
+            return (cursor.hotSpot == hand.hotSpot && cursor.image.size == hand.image.size) == expected
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 3), .completed,
+                       "Pointing hand expected: \(expected)", file: file, line: line)
+    }
+
     static func assertClipboard(
         _ expected: String, _ message: String = "",
         timeout: TimeInterval = 4, file: StaticString = #filePath, line: UInt = #line

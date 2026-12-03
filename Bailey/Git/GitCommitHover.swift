@@ -161,6 +161,7 @@ struct GitCommitHoverCard<RemoteActions: View>: View {
                         .monospaced()
                 }
                 .buttonStyle(.plain)
+                .pointerStyle(.link)
                 .help(commit.hash)
                 .accessibilityLabel(Text("Copy Commit Hash", tableName: "Git"))
                 .accessibilityIdentifier("bailey.git.commitHover.copy")

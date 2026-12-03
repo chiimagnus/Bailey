@@ -663,7 +663,9 @@ final class FocusReportingTextView: NativeCodeTextView {
             guard navigationHover != oldValue else { return }
             needsDisplay = true
             if let window, visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) {
-                (navigationHover == nil ? NSCursor.iBeam : NSCursor.pointingHand).set()
+                (navigationHover == nil
+                    ? sourceFolding?.markerCursor(at: convert(window.mouseLocationOutsideOfEventStream, from: nil)) ?? .iBeam
+                    : .pointingHand).set()
             }
         }
     }

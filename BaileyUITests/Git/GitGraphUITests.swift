@@ -33,6 +33,7 @@ final class GitGraphUITests: XCTestCase {
         let copy = card.buttons["bailey.git.commitHover.copy"]
         copy.hover()
         XCTAssertTrue(copy.isHittable, "The user can move off the row and onto the tooltip")
+        WorkspaceUITestSupport.assertPointingHand()
         copy.click()
         WorkspaceUITestSupport.assertClipboard(fullSHA)
         XCTAssertFalse(commit.isSelected)

@@ -4,6 +4,53 @@ import XCTest
 
 @MainActor
 final class FindWidgetUITests: XCTestCase {
+    func testFindResizeHandleAndEnabledActionsUseDistinctPointers() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("Cursor.swift", text: "let value = 1\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.doubleClick()
+        let editor = window.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        editor.click()
+        app.typeKey("f", modifierFlags: .command)
+        let query = window.textFields["bailey.find.query"]
+        let toggle = window.buttons["bailey.find.replace-toggle"]
+        XCTAssertTrue(query.waitForExistence(timeout: 6))
+        XCTAssertTrue(toggle.exists)
+
+        let windowFrame = window.frame
+        let startX = toggle.frame.minX
+        let origin = window.coordinate(withNormalizedOffset: .zero)
+        let grip = origin.withOffset(CGVector(dx: startX - windowFrame.minX + 2,
+                                              dy: query.frame.midY - windowFrame.minY))
+        func expect(_ cursor: NSCursor, at point: XCUICoordinate) {
+            point.hover()
+            let pointer = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard let actual = NSCursor.currentSystem else { return false }
+                return actual.hotSpot == cursor.hotSpot && actual.image.size == cursor.image.size
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [pointer], timeout: 4), .completed,
+                           "Expected cursor at \(point), actual hotspot \(String(describing: NSCursor.currentSystem?.hotSpot))")
+        }
+        expect(.columnResize, at: grip)
+        grip.click(forDuration: 0.2, thenDragTo: grip.withOffset(CGVector(dx: -24, dy: 0)))
+        XCTAssertLessThan(toggle.frame.minX, startX - 12)
+
+        let center = CGVector(dx: 0.5, dy: 0.5)
+        expect(.pointingHand, at: window.buttons["bailey.find.close"].coordinate(withNormalizedOffset: center))
+        XCTAssertEqual(query.value as? String, "")
+        let next = window.buttons["bailey.find.next"]
+        XCTAssertFalse(next.isEnabled)
+        next.coordinate(withNormalizedOffset: center).hover()
+        XCTAssertNotEqual(NSCursor.currentSystem?.hotSpot, NSCursor.pointingHand.hotSpot)
+        XCTAssertEqual(editor.value as? String, "let value = 1\n")
+    }
+
     func testComprehensiveMarkdownFindFollowsDisclosureAndActualLink() throws {
         guard let samplePath = ProcessInfo.processInfo.environment["BAILEY_PREVIEW_ACCEPTANCE_ROOT"] else {
             throw XCTSkip("Set BAILEY_PREVIEW_ACCEPTANCE_ROOT to the comprehensive sample directory")
