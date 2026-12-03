@@ -370,7 +370,7 @@ struct DockTabGroupView: View {
     var isTopLeft = false
     @State private var showingPanelPicker = false
     @FocusState private var panelPickerFocus: Bool
-    @State private var isHeaderHovered = false
+    @State private var isGroupHovered = false
     @FocusState private var focusedHeaderAction: HeaderAction?
     @State private var tabKeyboard = TreeKeyboardOwner()
     @State private var tabCursor: DockItem?
@@ -387,8 +387,8 @@ struct DockTabGroupView: View {
     private var active: DockItem? { group.selected }
 
     private var showsHeaderActions: Bool {
-        group.items.isEmpty || showingPanelPicker
-            || (isProjectActive && (isFocused || isHeaderHovered || tabKeyboardFocused || focusedHeaderAction != nil))
+        showingPanelPicker
+            || (isProjectActive && (isFocused || isGroupHovered || tabKeyboardFocused || focusedHeaderAction != nil))
     }
     // Appearance follows reactive window and Dock state; commands revalidate
     // their current target, while canFocusGroup grants native input separately.
@@ -466,6 +466,8 @@ struct DockTabGroupView: View {
             onFocused: { if dragging.position == nil && !tabKeyboardFocused { focusGroup() } },
             onPrimaryClick: { project.dock.clearContextTarget() }
         ).id(group.id))
+        .contentShape(Rectangle())
+        .onHover { isGroupHovered = $0 }
     }
 
     private var header: some View {
@@ -484,8 +486,6 @@ struct DockTabGroupView: View {
             }
             .padding(.trailing, 8)
             .frame(height: geometry.size.height)
-            .contentShape(Rectangle())
-            .onHover { isHeaderHovered = $0 }
         }
     }
 
@@ -542,8 +542,6 @@ struct DockTabGroupView: View {
         .popover(isPresented: $showingPanelPicker, arrowEdge: .bottom) {
             VStack(spacing: 2) {
                 openFileButton
-                    .focusable()
-                    .focused($panelPickerFocus)
                 newItemButton(isDirectory: false)
                 newItemButton(isDirectory: true)
                 Button {
@@ -553,9 +551,7 @@ struct DockTabGroupView: View {
                     HStack {
                         Label(String(localized: "New Terminal", table: "Interface"), systemImage: "terminal")
                         Spacer(minLength: 0)
-                        if isFocused {
-                            Text(verbatim: "⌘T").foregroundStyle(.secondary)
-                        }
+                        Text(verbatim: "⌘T").foregroundStyle(.secondary)
                     }
                     .padding(7)
                     .contentShape(Rectangle())
@@ -582,6 +578,12 @@ struct DockTabGroupView: View {
             }
             .padding(6)
             .frame(width: 170)
+            .background {
+                Color.clear
+                    .focusable()
+                    .focusEffectDisabled()
+                    .focused($panelPickerFocus)
+            }
             .defaultFocus($panelPickerFocus, true)
             .onExitCommand { showingPanelPicker = false }
         }
@@ -595,7 +597,7 @@ struct DockTabGroupView: View {
             HStack {
                 Label(String(localized: "Open File…", table: "Interface"), systemImage: "doc")
                 Spacer(minLength: 0)
-                if isFocused { Text(verbatim: "⌘O").foregroundStyle(.secondary) }
+                Text(verbatim: "⌘O").foregroundStyle(.secondary)
             }
             .padding(7)
             .contentShape(Rectangle())
@@ -620,10 +622,8 @@ struct DockTabGroupView: View {
                     systemImage: isDirectory ? "folder.badge.plus" : "doc.badge.plus"
                 )
                 Spacer(minLength: 0)
-                if isFocused {
-                    Text(verbatim: isDirectory ? "⌥⌘N" : "⌘N")
-                        .foregroundStyle(.secondary)
-                }
+                Text(verbatim: isDirectory ? "⌥⌘N" : "⌘N")
+                    .foregroundStyle(.secondary)
             }
             .padding(7)
             .contentShape(Rectangle())

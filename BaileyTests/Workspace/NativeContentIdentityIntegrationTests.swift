@@ -663,7 +663,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         }
         func layout() { host.layoutSubtreeIfNeeded(); host.displayIfNeeded() }
 
-        try await wait { layout(); return containsAddButton(host) }
+        try await wait { layout(); return !containsAddButton(host) }
         manager.openFile(url.path)
         let tab = try XCTUnwrap(project.selectedTab)
         let populated = try XCTUnwrap(project.dock.group(containing: .tab(tab.id)))

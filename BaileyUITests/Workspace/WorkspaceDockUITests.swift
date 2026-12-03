@@ -61,6 +61,111 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), Data(source.utf8))
     }
 
+    func testHoveringPaneContentRevealsHeaderActionsWithoutTakingEditorFocus() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("hover.swift", text: "let initial = 1\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        XCTAssertTrue(files.waitForExistence(timeout: 15))
+        files.click()
+        let dividers = window.otherElements.matching(identifier: "bailey.dock.divider")
+            .allElementsBoundByIndex.map(\.frame.midX).sorted()
+        XCTAssertEqual(dividers.count, 2)
+        let emptyRange = dividers[0]..<dividers[1]
+        let emptyBody = window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+            dx: (dividers[0] + dividers[1]) / 2 - window.frame.minX, dy: window.frame.height * 0.65
+        ))
+        func expectEmptyAction(_ visible: Bool) {
+            let state = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                (WorkspaceUITestSupport.dockAddButton(in: window, within: emptyRange) != nil) == visible
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [state], timeout: 5), .completed)
+        }
+        files.hover()
+        expectEmptyAction(false)
+        emptyBody.hover()
+        expectEmptyAction(true)
+        emptyBody.click()
+        files.hover()
+        expectEmptyAction(true)
+        files.click()
+        expectEmptyAction(false)
+
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        let editor = window.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 12))
+        editor.click()
+        let rightRange = files.frame.minX..<window.frame.maxX
+        XCTAssertNil(WorkspaceUITestSupport.dockAddButton(in: window, within: rightRange))
+        let rightEdge = window.otherElements.matching(identifier: "bailey.dock.divider")
+            .allElementsBoundByIndex.map(\.frame.midX).max()
+        let edge = try XCTUnwrap(rightEdge)
+        window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+            dx: (edge + window.frame.maxX) / 2 - window.frame.minX,
+            dy: window.frame.height * 0.65
+        )).hover()
+        let shown = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            WorkspaceUITestSupport.dockAddButton(in: window, within: rightRange) != nil
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 5), .completed,
+                       "Hovering the pane body, not just its header, must reveal Add Panel")
+        app.typeKey("a", modifierFlags: .command)
+        app.typeText("editor kept focus\n")
+        XCTAssertEqual(editor.value as? String, "editor kept focus\n",
+                       "Hover must leave real keyboard input in the editor")
+        editor.hover()
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            WorkspaceUITestSupport.dockAddButton(in: window, within: rightRange) == nil
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 5), .completed)
+        XCTAssertEqual(try Data(contentsOf: file), Data("let initial = 1\n".utf8))
+    }
+
+    func testAddPanelHintsDoNotDependOnTheClickedGroupsContentFocus() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("popover.swift", text: "let value = 1\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        XCTAssertTrue(files.waitForExistence(timeout: 15))
+        files.click()
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        let editor = window.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 12))
+        editor.click()
+        files.hover()
+        let addControl = try XCTUnwrap(WorkspaceUITestSupport.dockAddButton(
+            in: window, within: files.frame.minX..<window.frame.maxX
+        ))
+        addControl.click()
+        let popup = app.popovers.firstMatch
+        XCTAssertTrue(popup.waitForExistence(timeout: 8))
+        let labels = popup.buttons.allElementsBoundByIndex.map(\.label)
+        for (title, shortcut) in [("Open File", "⌘O"), ("New File", "⌘N"),
+                                  ("New Folder", "⌥⌘N"), ("New Terminal", "⌘T")] {
+            XCTAssertTrue(labels.contains { $0.hasPrefix(title) && $0.contains(shortcut) },
+                          "Missing hint for \(title): \(labels)")
+        }
+        let pointerOpened = XCTAttachment(screenshot: popup.screenshot())
+        pointerOpened.name = "Add Panel opened by pointer, without artificial first-row focus"
+        pointerOpened.lifetime = .keepAlways
+        add(pointerOpened)
+        app.typeKey(.tab, modifierFlags: [])
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(popup.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(editor.value as? String, "let value = 1\n")
+        XCTAssertEqual(try Data(contentsOf: file), Data("let value = 1\n".utf8))
+    }
+
     func testDockHeaderActionsAppearOnlyInTheHoveredOrFocusedPaneAndKeepTheirPositions() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
@@ -90,8 +195,14 @@ final class WorkspaceDockUITests: XCTestCase {
             return action(in: column)
         }
 
+        files.hover()
+        _ = try expectAction(in: 1, visible: false)
+        window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+            dx: (ranges[1].lowerBound + ranges[1].upperBound) / 2 - window.frame.minX,
+            dy: window.frame.height * 0.6
+        )).hover()
         let empty = try XCTUnwrap(try expectAction(in: 1, visible: true),
-                                  "A real empty split must keep its Add Panel entry")
+                                  "An unfocused empty split reveals Add Panel only while hovered")
         let emptyControlY = empty.frame.midY
         let row = WorkspaceUITestSupport.fileRow(file, in: window)
         XCTAssertTrue(row.waitForExistence(timeout: 12))
