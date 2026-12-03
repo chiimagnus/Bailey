@@ -1110,6 +1110,19 @@ final class FileTreeTests: XCTestCase {
         ])
         XCTAssertGreaterThan(tree.contentRevision, revision,
                              "Coalesced external Git metadata must invalidate the file index")
+        let afterExactDirectory = tree.contentRevision
+        await tree.refreshForLocalEvents([
+            .init(path: gitDirectory + "-other", flags: UInt32(
+                kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsDir))
+        ])
+        XCTAssertEqual(tree.contentRevision, afterExactDirectory,
+                       "A different worktree must not invalidate this index")
+        await tree.refreshForLocalEvents([
+            .init(path: (gitDirectory as NSString).deletingLastPathComponent, flags: UInt32(
+                kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsDir))
+        ])
+        XCTAssertGreaterThan(tree.contentRevision, afterExactDirectory,
+                             "A coalesced ancestor of the real index must invalidate Quick Open")
     }
 
     func testNativeLinkedWorktreeGitIndexOutsideProjectInvalidatesQuickOpen() async throws {

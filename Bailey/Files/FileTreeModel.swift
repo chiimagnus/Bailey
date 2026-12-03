@@ -750,10 +750,9 @@ final class FileTreeModel {
             return true
         }
         let directories = gitDirectories.isEmpty ? [root + "/.git"] : gitDirectories
+        // FSEvents can report an ancestor of a linked worktree's external index.
+        if directories.contains(where: { LocalPathScope.contains($0, in: path) }) { return true }
         for directory in directories where LocalPathScope.contains(path, in: directory) {
-            // FSEvents may coalesce a replaced index into its parent directory,
-            // including a linked worktree's Git metadata outside this project.
-            if path == directory { return true }
             let relative = String(path.dropFirst(directory.count + 1))
             if ["index", "HEAD", "packed-refs", "config", "commondir", "info/exclude"].contains(relative)
                 || relative.hasPrefix("refs/") && !relative.hasSuffix(".lock") {
