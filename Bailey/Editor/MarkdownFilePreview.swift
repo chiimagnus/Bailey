@@ -172,6 +172,7 @@ struct MarkdownOutlineView: View {
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .pointerStyle(.link)
                                 .onHover { inside in
                                     if inside { hovered = heading.id }
                                     else if hovered == heading.id { hovered = nil }

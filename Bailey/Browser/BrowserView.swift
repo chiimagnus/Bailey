@@ -938,6 +938,7 @@ struct BrowserView: View {
                         toolbarIcon("square.and.arrow.up", opticalYOffset: -1)
                     }
                     .buttonStyle(.plain)
+                    .pointerStyle(.link)
                     .simultaneousGesture(TapGesture().onEnded(onFocused))
                     .help(String(localized: "Share", table: "Browser"))
                     .accessibilityLabel(String(localized: "Share", table: "Browser"))
@@ -1053,6 +1054,7 @@ struct BrowserView: View {
         }
         .buttonStyle(.plain)
         .disabled(disabled)
+        .pointerStyle(disabled ? .default : .link)
         .help(help)
         .accessibilityLabel(help)
     }

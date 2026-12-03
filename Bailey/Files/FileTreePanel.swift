@@ -119,6 +119,7 @@ struct FileTreePanel: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
+                    .pointerStyle(.link)
                     .help(String(localized: "Reveal in Finder", table: "Sidebar"))
                 }
                 Menu {

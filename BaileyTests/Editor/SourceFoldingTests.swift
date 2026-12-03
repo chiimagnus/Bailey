@@ -305,6 +305,75 @@ final class SourceFoldingTests: XCTestCase {
         XCTAssertEqual(editor.string, original)
     }
 
+    func testFoldMarkerPointerUsesOnlyItsCurrentHitRectAndPreservesTextInput() async throws {
+        let previousCursor = NSCursor.current
+        defer { previousCursor.set() }
+        let original = "root\n  body\nend\n"
+        for size: CGFloat in [9, 24] {
+            for wrap in [false, true] {
+                let content = SourceContentStorage()
+                content.install(NSTextStorage(string: original), paragraphs: [])
+                let editor = FocusReportingTextView(contentStorage: content)
+                editor.font = .monospacedSystemFont(ofSize: size, weight: .regular)
+                let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: 220))
+                scroll.documentView = editor
+                let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 420, height: 220),
+                                      styleMask: [.borderless], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = scroll
+                defer { editor.retireNativeDocument(); window.contentView = nil; window.close() }
+                editor.updateSyntaxHighlighting(for: "plain.txt")
+                let folding = try XCTUnwrap(editor.sourceFolding)
+                await waitUntil { folding.regions.count == 1 }
+                editor.configureWrapping(wrap, viewportWidth: 420)
+                XCTAssertTrue(folding.toggle(header: 0))
+                editor.nativeLayoutManager.ensureLayout(for: content.documentRange)
+                editor.layoutSubtreeIfNeeded()
+                editor.nativeLayoutManager.textViewportLayoutController.layoutViewport()
+                let bitmap = try XCTUnwrap(editor.bitmapImageRepForCachingDisplay(in: editor.visibleRect))
+                editor.cacheDisplay(in: editor.visibleRect, to: bitmap)
+                let fragment = try XCTUnwrap(editor.nativeLayoutManager.textLayoutFragment(
+                    for: content.documentRange.location))
+                let line = try XCTUnwrap(fragment.textLineFragments.last { $0.characterRange.length > 0 })
+                let rect = line.typographicBounds.offsetBy(
+                    dx: fragment.layoutFragmentFrame.minX + editor.textContainerOrigin.x,
+                    dy: fragment.layoutFragmentFrame.minY + editor.textContainerOrigin.y)
+                let marker = CGPoint(x: rect.maxX + 13, y: rect.midY)
+                let text = CGPoint(x: rect.minX + 1, y: rect.midY)
+                func event(at point: CGPoint, type: NSEvent.EventType = .mouseMoved,
+                           flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+                    try XCTUnwrap(NSEvent.mouseEvent(with: type,
+                        location: editor.convert(point, to: nil), modifierFlags: flags, timestamp: 0,
+                        windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+                }
+                for flags: NSEvent.ModifierFlags in [[], .command, .option, .shift] {
+                    NSCursor.iBeam.set()
+                    editor.cursorUpdate(with: try event(at: marker, flags: flags))
+                    XCTAssertEqual(NSCursor.current, .pointingHand)
+                    NSCursor.iBeam.set()
+                    editor.mouseMoved(with: try event(at: marker, flags: flags))
+                    XCTAssertEqual(NSCursor.current, .pointingHand)
+                }
+                XCTAssertNil(folding.markerCursor(at: text))
+                XCTAssertNil(folding.markerCursor(at: CGPoint(x: rect.maxX + 24, y: rect.midY)))
+                let selection = editor.selectedRange()
+                editor.mouseDown(with: try event(at: marker, type: .leftMouseDown))
+                XCTAssertFalse(folding.hasCollapsed)
+                XCTAssertTrue(content.hiddenRanges.isEmpty)
+                XCTAssertNil(folding.markerCursor(at: marker), "Unfolding invalidates the old hit before redraw")
+                XCTAssertEqual(editor.selectedRange(), selection)
+                XCTAssertEqual(editor.string, original)
+                XCTAssertFalse(editor.undoManager?.canUndo ?? true)
+                editor.setSelectedRange(NSRange(location: original.utf16.count, length: 0))
+                editor.setMarkedText("拼", selectedRange: NSRange(location: 1, length: 0),
+                                     replacementRange: NSRange(location: NSNotFound, length: 0))
+                XCTAssertTrue(editor.hasMarkedText())
+                editor.insertText("拼音", replacementRange: editor.markedRange())
+                XCTAssertEqual(editor.string, original + "拼音")
+            }
+        }
+    }
+
     private func waitUntil(_ condition: @escaping @MainActor () -> Bool) async {
         let deadline = ContinuousClock.now + .seconds(5)
         while !condition() && ContinuousClock.now < deadline { await Task.yield() }

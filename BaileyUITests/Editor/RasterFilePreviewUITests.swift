@@ -52,12 +52,24 @@ final class RasterFilePreviewUITests: XCTestCase {
         XCTAssertTrue(viewer.waitForExistence(timeout: 10))
         XCTAssertEqual(viewer.label, "Image preview, Fit")
         XCTAssertEqual(viewer.value as? String, "Fit")
+        let center = viewer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        func expectOpenHand(_ expected: Bool) {
+            center.hover()
+            let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard let cursor = NSCursor.currentSystem else { return false }
+                let hand = NSCursor.openHand
+                return (cursor.hotSpot == hand.hotSpot && cursor.image.size == hand.image.size) == expected
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 4), .completed)
+        }
+        expectOpenHand(false)
         viewer.rightClick()
         let actual = WorkspaceUITestSupport.menuItem("100%", in: app)
         XCTAssertTrue(actual.waitForExistence(timeout: 5))
         actual.click()
         XCTAssertEqual(viewer.value as? String, "100%")
         XCTAssertEqual(viewer.label, "Image preview, 100%")
+        expectOpenHand(true)
         let left = viewer.coordinate(withNormalizedOffset: CGVector(dx: 0.16, dy: 0.5))
         let right = viewer.coordinate(withNormalizedOffset: CGVector(dx: 0.84, dy: 0.5))
 
@@ -85,6 +97,7 @@ final class RasterFilePreviewUITests: XCTestCase {
         }
 
         right.click(forDuration: 0.2, thenDragTo: left)
+        expectOpenHand(true)
         expectPixels(blue: true)
         left.click(forDuration: 0.2, thenDragTo: right)
         left.click(forDuration: 0.2, thenDragTo: right)

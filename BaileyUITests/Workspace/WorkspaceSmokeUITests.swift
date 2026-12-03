@@ -19,6 +19,13 @@ final class WorkspaceSmokeUITests: XCTestCase {
         let add = WorkspaceUITestSupport.element("bailey.projects.addPicker", in: app)
         XCTAssertTrue(add.waitForExistence(timeout: 15))
         XCTAssertFalse(app.windows.firstMatch.buttons["Settings"].exists)
+        add.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).hover()
+        let pointing = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let cursor = NSCursor.currentSystem else { return false }
+            return cursor.hotSpot == NSCursor.pointingHand.hotSpot
+                && cursor.image.size == NSCursor.pointingHand.image.size
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [pointing], timeout: 4), .completed)
         add.click()
         let local = app.buttons["Add Projects…"]
         let remote = app.buttons["Add SSH Files or Projects…"]
@@ -29,6 +36,10 @@ final class WorkspaceSmokeUITests: XCTestCase {
         XCTAssertEqual(local.frame.maxX, remote.frame.maxX, accuracy: 2,
                        "Popover actions must share the same right edge")
         XCTAssertLessThan(local.frame.width, 500, "Popover should size to its contents")
+        local.hover()
+        WorkspaceUITestSupport.assertPointingHand()
+        remote.hover()
+        WorkspaceUITestSupport.assertPointingHand()
         local.click()
         XCTAssertTrue(app.sheets.firstMatch.waitForExistence(timeout: 15))
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])

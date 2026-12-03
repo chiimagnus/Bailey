@@ -501,6 +501,7 @@ struct DockTabGroupView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .pointerStyle(.link)
                 let tools = manager.dockLayout.availableTools
                 if !tools.isEmpty { Divider() }
                 ForEach(tools, id: \.self) { item in
@@ -516,6 +517,7 @@ struct DockTabGroupView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .pointerStyle(.link)
                 }
             }
             .padding(6)
@@ -537,6 +539,7 @@ struct DockTabGroupView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .pointerStyle(.link)
     }
 
     private func newItemButton(isDirectory: Bool) -> some View {
@@ -564,6 +567,7 @@ struct DockTabGroupView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .pointerStyle(.link)
     }
 
     private func tabStrip(maxWidth: CGFloat) -> some View {

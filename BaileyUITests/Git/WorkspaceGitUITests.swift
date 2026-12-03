@@ -280,6 +280,7 @@ final class WorkspaceGitUITests: XCTestCase {
     }
 
     func testLargeSwiftEditableDiffRendersAllSourceLinesAround595() throws {
+        continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let old = (0..<900).map { "    let line\($0) = \($0)" }
         var changed = old
@@ -296,9 +297,6 @@ final class WorkspaceGitUITests: XCTestCase {
         XCTAssertTrue(change.waitForExistence(timeout: 25))
         change.click()
         XCTAssertFalse(window.radioGroups["bailey.diff.mode"].exists)
-        let layout = window.radioGroups["bailey.diff.layout"]
-        XCTAssertTrue(layout.waitForExistence(timeout: 15))
-        layout.radioButtons.element(boundBy: 0).click()
         let editor = window.textViews["bailey.diff.worktree"]
         XCTAssertTrue(editor.waitForExistence(timeout: 15))
         let displayed = try XCTUnwrap(editor.value as? String)
@@ -312,8 +310,32 @@ final class WorkspaceGitUITests: XCTestCase {
         )
         XCTAssertTrue(foldButtons.firstMatch.waitForExistence(timeout: 15),
                       "Visible unchanged code must be collapsed inside the actual editable surface")
-        let initialFold = foldButtons.firstMatch.label
-        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        let fold = foldButtons.firstMatch
+        let body = editor.frame.intersection(window.frame)
+        let origin = window.coordinate(withNormalizedOffset: .zero)
+        let textX = body.minX - window.frame.minX + 24
+        let foldBody = origin.withOffset(CGVector(dx: textX, dy: fold.frame.midY - window.frame.minY))
+        let initialFold = fold.label
+        let foldFrames = foldButtons.allElementsBoundByIndex.map(\.frame)
+        // Target real text near the gutter, not the AX center of the full document
+        // (which can be off-screen or on another folded separator).
+        let ordinaryY = try XCTUnwrap((1...8).map {
+            fold.frame.maxY + CGFloat($0) * max(2, fold.frame.height / 2)
+        }.first { y in
+            y < body.maxY && !foldFrames.contains { $0.minY <= y && y < $0.maxY }
+        })
+        let code = origin.withOffset(CGVector(dx: textX, dy: ordinaryY - window.frame.minY))
+        code.hover()
+        WorkspaceUITestSupport.assertPointingHand(false)
+        fold.hover()
+        WorkspaceUITestSupport.assertPointingHand()
+        code.hover()
+        WorkspaceUITestSupport.assertPointingHand(false)
+        foldBody.hover()
+        WorkspaceUITestSupport.assertPointingHand()
+        code.hover()
+        WorkspaceUITestSupport.assertPointingHand(false)
+        code.click()
         XCTAssertEqual(foldButtons.firstMatch.label, initialFold,
                        "Clicking editable code must not unfold the hidden source lines")
         XCTAssertTrue(foldButtons.firstMatch.isHittable)

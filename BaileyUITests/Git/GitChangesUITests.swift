@@ -665,6 +665,7 @@ final class GitChangesUITests: XCTestCase {
     }
 
     func testCommitButtonCommitsWorkingTreeAndNewFilesWithoutStagingThemFirst() throws {
+        continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("modified.txt", text: "before\n")
         try fixture.initializeGit()
@@ -672,18 +673,22 @@ final class GitChangesUITests: XCTestCase {
         _ = try fixture.file("new.txt", text: "new\n")
         XCTAssertEqual(try fixture.git(["diff", "--cached", "--name-only"]), Data())
 
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                     clipboardIsReadOnly: true)
         let window = app.windows.firstMatch
-        try WorkspaceUITestSupport.addFolder(fixture.root, to: app, in: window)
         app.typeKey("g", modifierFlags: [.command, .shift])
         let input = WorkspaceUITestSupport.element("bailey.git.commit.message", in: app)
         let button = window.buttons["Commit All Changes"]
         XCTAssertTrue(input.waitForExistence(timeout: 25))
         XCTAssertTrue(button.waitForExistence(timeout: 25))
         XCTAssertFalse(button.isEnabled)
+        button.hover()
+        WorkspaceUITestSupport.assertPointingHand(false)
         input.click()
         input.typeText("commit without staging")
         XCTAssertTrue(button.isEnabled)
+        button.hover()
+        WorkspaceUITestSupport.assertPointingHand()
         button.click()
 
         let committed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in

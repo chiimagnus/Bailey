@@ -167,6 +167,7 @@ struct ChromeIconButton: View {
     let action: () -> Void
 
     @State private var isHovering = false
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         Button(action: action) {
@@ -182,6 +183,7 @@ struct ChromeIconButton: View {
                 .contentShape(RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
+        .pointerStyle(isEnabled ? .link : .default)
         .onHover { isHovering = $0 }
         .tooltip(tooltip, edge: tooltipEdge, alignment: tooltipAlignment)
     }

@@ -2467,6 +2467,76 @@ final class PreviewScrollViewTests: XCTestCase {
         }
     }
 
+    func testCanvasPointerTracksPanAvailabilityWithoutChangingZoomOrDrag() throws {
+        let previousCursor = NSCursor.current
+        defer { previousCursor.set() }
+        for vector in [false, true] {
+            let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 480, height: 360),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            let scroll: PreviewScrollView = vector ? SVGPreviewScrollView() : PreviewScrollView(frame: .zero)
+            if !vector { scroll.documentView = PreviewCanvasView() }
+            let canvas = try XCTUnwrap(scroll.documentView)
+            canvas.setFrameSize(CGSize(width: 1200, height: 900))
+            window.contentView = scroll
+            scroll.layoutSubtreeIfNeeded()
+            func event(_ type: NSEvent.EventType) throws -> NSEvent {
+                let clip = scroll.contentView.bounds
+                return try XCTUnwrap(NSEvent.mouseEvent(with: type,
+                    location: scroll.contentView.convert(CGPoint(x: clip.midX, y: clip.midY), to: nil),
+                    modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            }
+            func assertPointer(_ expected: NSCursor) throws {
+                NSCursor.crosshair.set()
+                canvas.cursorUpdate(with: try event(.mouseMoved))
+                XCTAssertEqual(NSCursor.current, expected,
+                    "vector=\(vector), document=\(canvas.frame.size), visible=\(scroll.contentView.bounds.size), scale=\(scroll.pixelScale)")
+            }
+            scroll.fit()
+            try assertPointer(.arrow)
+            scroll.setZoom(scroll.pixelScale, at: CGPoint(x: 600, y: 450))
+            try assertPointer(.arrow)
+            scroll.setZoom(2, at: CGPoint(x: 600, y: 450))
+            try assertPointer(.openHand)
+            let origin = scroll.contentView.bounds.origin
+            let down = try event(.leftMouseDown)
+            canvas.mouseDown(with: down)
+            try assertPointer(.closedHand)
+            let drag = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDragged,
+                location: CGPoint(x: down.locationInWindow.x + 24, y: down.locationInWindow.y + 18),
+                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 2, clickCount: 1, pressure: 1))
+            canvas.mouseDragged(with: drag)
+            XCTAssertLessThan(scroll.contentView.bounds.minX, origin.x)
+            XCTAssertLessThan(scroll.contentView.bounds.minY, origin.y)
+            XCTAssertEqual(scroll.pixelScale, 2, accuracy: 0.001)
+            let outside = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDragged,
+                location: CGPoint(x: down.locationInWindow.x + 2000, y: down.locationInWindow.y + 2000),
+                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 3, clickCount: 1, pressure: 1))
+            NSCursor.arrow.set()
+            canvas.mouseDragged(with: outside)
+            XCTAssertEqual(NSCursor.current, .closedHand, "An active pan owns the cursor outside the canvas")
+            canvas.mouseUp(with: outside)
+            try assertPointer(.openHand)
+            scroll.fit()
+            try assertPointer(.arrow)
+            for size in [CGSize(width: 1200, height: 50), CGSize(width: 50, height: 1200)] {
+                canvas.setFrameSize(size)
+                scroll.setZoom(2, at: CGPoint(x: size.width / 2, y: size.height / 2))
+                try assertPointer(.openHand)
+                scroll.fit()
+                try assertPointer(.arrow)
+            }
+            canvas.updateTrackingAreas()
+            let tracking = try XCTUnwrap(canvas.trackingAreas.first { $0.options.contains(.cursorUpdate) })
+            XCTAssertTrue(tracking.options.contains(.inVisibleRect), "Cursor never covers letterbox or native scrollers")
+            window.contentView = nil
+        }
+    }
+
     func testMouseWheelZoomsAtThePointerWithoutTakingAwayPreciseScrolling() throws {
         let viewport = CGRect(x: 0, y: 0, width: 480, height: 360)
         let window = NSWindow(contentRect: viewport, styleMask: [.titled], backing: .buffered, defer: false)

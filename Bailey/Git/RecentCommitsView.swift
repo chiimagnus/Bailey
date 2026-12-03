@@ -1275,6 +1275,7 @@ struct RecentCommitsView: View {
                                 .fixedSize(horizontal: true, vertical: false)
                         }
                         .buttonStyle(.plain)
+                        .pointerStyle(.link)
                         .help(isOrdinaryCommit ? "" : commit.hash)
                         .accessibilityLabel(String(localized: "Copy Commit Hash", table: "Git"))
                         .accessibilityIdentifier("bailey.git.history.copyHash")
@@ -1365,6 +1366,7 @@ struct RecentCommitsView: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .pointerStyle(.link)
         .offset(
             x: (8 + CGFloat(lane) * spacing - 7) * fontScale,
             y: Self.commitRowHeight(fontScale) / 2 - 7 * fontScale
@@ -1485,6 +1487,7 @@ struct RecentCommitsView: View {
                     .fixedSize(horizontal: true, vertical: false)
             }
             .buttonStyle(.plain)
+            .pointerStyle(.link)
         }
     }
 
@@ -1607,6 +1610,7 @@ struct RecentCommitsView: View {
             .overlay(outline.stroke(graphTextColor.opacity(0.35), lineWidth: 1 * fontScale))
         }
         .buttonStyle(.plain)
+        .pointerStyle(.link)
         .help(label + "\n" + paths.joined(separator: "\n"))
         .accessibilityLabel(label + ", " + String(localized: "Worktree", table: "Git")
                             + ": " + paths.joined(separator: ", "))
@@ -1677,6 +1681,7 @@ struct RecentCommitsView: View {
                                     lineWidth: 1 * fontScale))
         }
         .buttonStyle(.plain)
+        .pointerStyle(.link)
         .help(stash.selector + ": " + stash.message)
         .accessibilityLabel(stash.selector)
         .accessibilityAddTraits(
@@ -1796,6 +1801,7 @@ struct RecentCommitsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .pointerStyle(.link)
         .background(graphTextColor.opacity(0.04))
         .clipShape(outline)
         .overlay(outline.stroke(current ? palette.color(colorIndex)

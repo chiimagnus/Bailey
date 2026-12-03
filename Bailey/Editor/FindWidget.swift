@@ -137,6 +137,7 @@ struct FindWidget<Options: View, Replacement: View>: View {
             .overlay(alignment: .leading) {
                 Color.clear.frame(width: 4)
                     .contentShape(Rectangle())
+                    .pointerStyle(.columnResize)
                     .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
                         .updating($resize) { value, state, _ in state = value.translation.width }
                         .onEnded { value in
@@ -233,6 +234,7 @@ struct FindIconButton: View {
                 .opacity(enabled ? 1 : 0.4)
         }
         .buttonStyle(.plain)
+        .pointerStyle(enabled ? .link : .default)
         .onHover { hovered = $0 }
         .help(title)
         .accessibilityLabel(title)

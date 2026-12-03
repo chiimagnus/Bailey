@@ -117,6 +117,7 @@ final class NativeSourceFolding {
         closed = [:]
         edits = []
         markerRects = [:]
+        if let editor { editor.window?.invalidateCursorRects(for: editor) }
         (editor?.nativeContentManager as? SourceContentStorage)?.hiddenRanges = []
     }
 
@@ -222,6 +223,10 @@ final class NativeSourceFolding {
     }
 
     func drawMarkers(in dirty: NSRect) {
+        let previous = markerRects
+        defer {
+            if markerRects != previous, let editor { editor.window?.invalidateCursorRects(for: editor) }
+        }
         markerRects.removeAll(keepingCapacity: true)
         guard let editor, hasCollapsed,
               let viewport = editor.nativeLayoutManager.textViewportLayoutController.viewportRange else { return }
@@ -245,8 +250,24 @@ final class NativeSourceFolding {
         }
     }
 
+    private func markerHeader(at point: NSPoint) -> Int? {
+        markerRects.first { isCollapsed($0.key) && $0.value.contains(point) }?.key
+    }
+
+    func markerCursor(at point: NSPoint) -> NSCursor? {
+        markerHeader(at: point) == nil ? nil : .pointingHand
+    }
+
+    func addMarkerCursorRects() {
+        guard let editor else { return }
+        for (header, rect) in markerRects where isCollapsed(header) {
+            let visible = rect.intersection(editor.visibleRect)
+            if !visible.isEmpty { editor.addCursorRect(visible, cursor: .pointingHand) }
+        }
+    }
+
     func unfoldMarker(at point: NSPoint) -> Bool {
-        guard let header = markerRects.first(where: { $0.value.contains(point) })?.key else { return false }
+        guard let header = markerHeader(at: point) else { return false }
         return toggle(header: header)
     }
 
@@ -260,6 +281,8 @@ final class NativeSourceFolding {
             if adjustSelection { headers[region.hidden.lowerBound] = region.header }
         }
         if content.hiddenRanges != hidden {
+            markerRects.removeAll(keepingCapacity: true)
+            editor.window?.invalidateCursorRects(for: editor)
             let selections = adjustSelection ? editor.selectedRanges : []
             content.hiddenRanges = hidden
             if adjustSelection, let text = editor.textStorage?.mutableString {

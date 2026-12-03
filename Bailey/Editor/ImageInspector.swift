@@ -88,6 +88,7 @@ private final class AnnotationCanvasTarget {
     func focus() {
         guard let scroll else { return }
         scroll.window?.makeFirstResponder(scroll)
+        scroll.invalidateCanvasCursor()
     }
 }
 
@@ -214,6 +215,37 @@ class PreviewScrollView: NSScrollView {
     var pixelScale: CGFloat { magnification * backingScale }
     fileprivate var hasViewportLayout: Bool { viewportSize != .zero }
     private var minimumManualMagnification: CGFloat { 0.1 / backingScale }
+
+    fileprivate var isPanning: Bool { dragPoint != nil }
+
+    func canvasCursor(modifiers: NSEvent.ModifierFlags) -> NSCursor {
+        guard !fitting, let document = documentView else { return .arrow }
+        let overflow = max(document.frame.width - contentView.bounds.width,
+                           document.frame.height - contentView.bounds.height)
+        // Fit and manual magnification can differ by a floating-point fraction of a backing pixel.
+        guard overflow * pixelScale > 0.5 else { return .arrow }
+        return isPanning ? .closedHand : .openHand
+    }
+
+    fileprivate func invalidateCanvasCursor() {
+        if let documentView { window?.invalidateCursorRects(for: documentView) }
+    }
+
+    fileprivate func updateCanvasCursor(with event: NSEvent) {
+        let cursor = canvasCursor(modifiers: event.modifierFlags)
+        if isPanning, cursor == .closedHand {
+            cursor.set()
+            return
+        }
+        guard let document = documentView,
+              document.visibleRect.contains(document.convert(event.locationInWindow, from: nil)) else { return }
+        cursor.set()
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        super.flagsChanged(with: event)
+        invalidateCanvasCursor()
+    }
 
     override var acceptsFirstResponder: Bool { true }
     override func becomeFirstResponder() -> Bool { true }
@@ -353,6 +385,8 @@ class PreviewScrollView: NSScrollView {
         }
         dragPoint = event.locationInWindow
         dragOrigin = contentView.bounds.origin
+        invalidateCanvasCursor()
+        updateCanvasCursor(with: event)
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -361,11 +395,22 @@ class PreviewScrollView: NSScrollView {
             x: dragOrigin.x - (event.locationInWindow.x - dragPoint.x) / magnification,
             y: dragOrigin.y - (event.locationInWindow.y - dragPoint.y) / magnification
         ))
+        updateCanvasCursor(with: event)
     }
 
     override func mouseUp(with event: NSEvent) {
         dragPoint = nil
         dragOrigin = nil
+        invalidateCanvasCursor()
+        updateCanvasCursor(with: event)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            dragPoint = nil
+            dragOrigin = nil
+        }
     }
 
     private func scroll(to origin: CGPoint) {
@@ -434,6 +479,19 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
     }
     private var annotationDemand: AnnotationDemand?
     private var annotationFailure = false
+
+    override func canvasCursor(modifiers: NSEvent.ModifierFlags) -> NSCursor {
+        guard !retired, annotationDocument?.textEdit == nil else { return .arrow }
+        guard !isPanning, canAnnotate, let document = annotationDocument,
+              document.canMutate, document.isEditing, !modifiers.contains(.option) else {
+            return super.canvasCursor(modifiers: modifiers)
+        }
+        switch document.tool {
+        case .select: return .arrow
+        case .text: return .iBeam
+        default: return .crosshair
+        }
+    }
 
     override var undoManager: UndoManager? {
         annotationDocument?.canMutate == true ? annotationDocument?.undoManager : super.undoManager
@@ -559,6 +617,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         }
         updateDetailDemand()
         updateAnnotationDemand()
+        invalidateCanvasCursor()
     }
 
     private func cancelOutput() {
@@ -673,6 +732,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
             invalidateAnnotationRendering()
         }
         updateAnnotationDemand()
+        invalidateCanvasCursor()
     }
 
     private func cancelAnnotationDrag() {
@@ -868,6 +928,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         onAnnotationFailure = nil
         resetDetail()
         canvas.image = nil
+        invalidateCanvasCursor()
     }
 
     private func resetDetail() {
@@ -964,6 +1025,30 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
 }
 
 class PreviewCanvasView: NSView {
+    private var pointerTracking: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard pointerTracking == nil else { return }
+        let area = NSTrackingArea(rect: .zero, options: [
+            .activeInKeyWindow, .inVisibleRect, .mouseMoved, .cursorUpdate
+        ], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        pointerTracking = area
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        guard let scroll = enclosingScrollView as? PreviewScrollView else { return }
+        addCursorRect(visibleRect, cursor: scroll.canvasCursor(modifiers: NSEvent.modifierFlags))
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        (enclosingScrollView as? PreviewScrollView)?.updateCanvasCursor(with: event)
+    }
+
+    override func mouseMoved(with event: NSEvent) { cursorUpdate(with: event) }
+
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
 
     override func mouseDown(with event: NSEvent) { enclosingScrollView?.mouseDown(with: event) }

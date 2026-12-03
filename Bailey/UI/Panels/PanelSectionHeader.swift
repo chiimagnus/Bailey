@@ -36,6 +36,7 @@ struct PanelSectionHeader: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .pointerStyle(.link)
             .focused($isTitleFocused)
             .accessibilityLabel(title)
             .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
@@ -51,6 +52,7 @@ struct PanelSectionHeader: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .pointerStyle(.link)
                 .accessibilityLabel(String(localized: "About \(title)", table: "Sidebar"))
                 .popover(isPresented: $isShowingHelp, arrowEdge: .bottom) {
                     Text(helpText)
@@ -123,6 +125,7 @@ struct PanelInlineActions: View {
 
     @FocusState private var focusedAction: String?
     @Environment(\.panelFontScale) private var fontScale
+    @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         // Focus may move from the row or header into one of its own controls.
@@ -149,6 +152,7 @@ struct PanelInlineActions: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(disabled || action.isLoading)
+                    .pointerStyle(isEnabled && !disabled && !action.isLoading ? .link : .default)
                     .focused($focusedAction, equals: action.id)
                     .opacity(disabled && !action.isLoading ? 0.3 : 1)
                     .help(action.help)

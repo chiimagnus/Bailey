@@ -3038,6 +3038,7 @@ final class MarkdownPreviewUITests: XCTestCase {
         }
         let ordinaryFill = try XCTUnwrap(rowFill())
         destination.hover()
+        WorkspaceUITestSupport.assertPointingHand()
         let hoverFill = try XCTUnwrap(rowFill())
         XCTAssertGreaterThan(abs(hoverFill - ordinaryFill), 0.025,
                              "Pointer hover changes the actual outline row surface")

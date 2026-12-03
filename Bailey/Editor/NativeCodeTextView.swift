@@ -1032,6 +1032,24 @@ class NativeCodeTextView: NSTextView {
         } else { super.cancelOperation(sender) }
     }
 
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        sourceFolding?.addMarkerCursorRects()
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        if let cursor = sourceFolding?.markerCursor(at: convert(event.locationInWindow, from: nil)) {
+            cursor.set()
+        } else {
+            super.cursorUpdate(with: event)
+        }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        sourceFolding?.markerCursor(at: convert(event.locationInWindow, from: nil))?.set()
+    }
+
     override func mouseDown(with event: NSEvent) {
         if sourceFolding?.unfoldMarker(at: convert(event.locationInWindow, from: nil)) == true { return }
         super.mouseDown(with: event)
@@ -1926,7 +1944,14 @@ final class NativeLineNumberGutter: NSView {
     weak var editor: NativeCodeTextView?
     static let horizontalPadding: CGFloat = 6
     static let foldWidth: CGFloat = 16
-    private var foldButtons: [Int: NSButton] = [:]
+    private final class FoldButton: NSButton {
+        override func resetCursorRects() {
+            super.resetCursorRects()
+            addCursorRect(visibleRect, cursor: .pointingHand)
+        }
+    }
+
+    private var foldButtons: [Int: FoldButton] = [:]
     var preferredWidth: CGFloat = 0
     var backgroundColor: NSColor = .textBackgroundColor {
         didSet { if backgroundColor != oldValue { needsDisplay = true } }
@@ -1999,7 +2024,7 @@ final class NativeLineNumberGutter: NSView {
                 }
                 if let source = editor.sourceFolding, source.region(atHeader: header) != nil {
                     visibleFolds.insert(header)
-                    let button = foldButtons[header] ?? NSButton()
+                    let button = foldButtons[header] ?? FoldButton()
                     if button.superview == nil {
                         button.isBordered = false
                         button.refusesFirstResponder = true

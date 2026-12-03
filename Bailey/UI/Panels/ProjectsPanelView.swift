@@ -107,6 +107,7 @@ struct ProjectsPanelView: View {
                         .contentShape(Rectangle())
                     }
                     .accessibilityLabel(addTitle)
+                    .pointerStyle(.link)
                     Button {
                         showingProjectPicker = false
                         manager.chooseSSHItems()
@@ -116,6 +117,7 @@ struct ProjectsPanelView: View {
                             .padding(7)
                             .contentShape(Rectangle())
                     }
+                    .pointerStyle(.link)
                 }
                 .buttonStyle(.plain)
                 .padding(6)
@@ -291,6 +293,7 @@ private struct SidebarProjectRow: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .pointerStyle(.link)
                 } else if index < 9 {
                     Text(verbatim: "⌘\(index + 1)")
                         .font(.system(size: supportingFontSize))

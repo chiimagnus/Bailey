@@ -1850,6 +1850,80 @@ final class ImageAnnotationTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: path), original)
     }
 
+    func testCanvasPointerMatchesEnabledAnnotationToolsAndOptionPan() async throws {
+        let previousCursor = NSCursor.current
+        defer { previousCursor.set() }
+        let path = try makeRoot().appendingPathComponent("pointer.png")
+        let original = try png(width: 1200, height: 900)
+        try original.write(to: path)
+        let file = try await open(path)
+        defer { file.retireContent() }
+        let document = try XCTUnwrap(file.imageAnnotations)
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 480, height: 360),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: FileViewerView(file: file))
+        host.sizingOptions = []
+        window.contentView = host
+        func find(_ view: NSView) -> RasterScrollView? {
+            if let scroll = view as? RasterScrollView { return scroll }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        try await waitFor("Mount actual annotation pointer surface") {
+            host.layoutSubtreeIfNeeded()
+            return find(host)?.documentView?.bounds.size == document.size
+        }
+        let scroll = try XCTUnwrap(find(host))
+        let canvas = try XCTUnwrap(scroll.documentView)
+        func event(_ type: NSEvent.EventType, modifiers: NSEvent.ModifierFlags = [],
+                   offset: CGFloat = 0) throws -> NSEvent {
+            let clip = scroll.contentView.bounds
+            let point = scroll.contentView.convert(CGPoint(x: clip.midX, y: clip.midY), to: nil)
+            return try XCTUnwrap(NSEvent.mouseEvent(with: type,
+                location: CGPoint(x: point.x + offset, y: point.y + offset),
+                modifierFlags: modifiers, timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        func assertPointer(_ expected: NSCursor, modifiers: NSEvent.ModifierFlags = []) throws {
+            NSCursor.operationNotAllowed.set()
+            canvas.cursorUpdate(with: try event(.mouseMoved, modifiers: modifiers))
+            XCTAssertEqual(NSCursor.current, expected, document.tool.rawValue)
+        }
+        document.begin()
+        let permitsMutation = document.permitsMutation
+        for zoom in [false, true] {
+            if zoom { scroll.setZoom(2, at: CGPoint(x: 600, y: 450)) }
+            else { scroll.fit() }
+            for tool in ImageAnnotationTool.allCases {
+                document.tool = tool
+                try assertPointer(tool == .select ? .arrow : tool == .text ? .iBeam : .crosshair)
+                try assertPointer(zoom ? .openHand : .arrow, modifiers: .option)
+            }
+            document.permitsMutation = { false }
+            try assertPointer(zoom ? .openHand : .arrow)
+            document.permitsMutation = permitsMutation
+        }
+        document.tool = .rectangle
+        let count = document.state.layers.count
+        let origin = scroll.contentView.bounds.origin
+        canvas.mouseDown(with: try event(.leftMouseDown, modifiers: .option))
+        try assertPointer(.closedHand)
+        canvas.mouseDragged(with: try event(.leftMouseDragged, modifiers: .option, offset: 24))
+        XCTAssertNotEqual(scroll.contentView.bounds.origin, origin)
+        canvas.mouseUp(with: try event(.leftMouseUp))
+        try assertPointer(.crosshair)
+        XCTAssertEqual(document.state.layers.count, count)
+        document.textEdit = .init(id: nil, point: .zero, text: "未提交")
+        try assertPointer(.arrow)
+        try assertPointer(.arrow, modifiers: .option)
+        document.cancelText()
+        document.finish()
+        try assertPointer(.openHand)
+        XCTAssertEqual(try Data(contentsOf: path), original)
+        XCTAssertFalse(file.isDirty)
+    }
+
     func testMountedCanvasUsesImageCoordinatesAtDifferentZoomAndNativeUndo() async throws {
         let root = try makeRoot()
         let path = root.appendingPathComponent("canvas.png")
