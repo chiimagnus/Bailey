@@ -64,6 +64,44 @@ final class GitGraphPresentationTests: XCTestCase {
         XCTAssertNil(third.presentation(for: key(commits, repository: "/other")))
     }
 
+    func testCommitTooltipCancelsFastSweepsAndKeepsItsInteractiveCard() async throws {
+        let hover = GitCommitHover()
+        let clock = ContinuousClock()
+        func waitFor(_ expected: String?) async throws {
+            let limit = clock.now + .seconds(3)
+            while hover.visibleID != expected && clock.now < limit {
+                try await clock.sleep(for: .milliseconds(10))
+            }
+            XCTAssertEqual(hover.visibleID, expected)
+        }
+
+        hover.row("swept", isInside: true)
+        XCTAssertNil(hover.visibleID, "Entering a row is not enough to show the tooltip")
+        hover.row("swept", isInside: false)
+        hover.row("resting", isInside: true)
+        try await waitFor("resting")
+
+        hover.row("resting", isInside: false)
+        hover.card("resting", isInside: true)
+        try await clock.sleep(for: .milliseconds(260))
+        XCTAssertEqual(hover.visibleID, "resting", "Moving into the card cancels its pending dismissal")
+        hover.card("resting", isInside: false)
+        try await waitFor(nil)
+
+        hover.row("scroll", isInside: true)
+        try await waitFor("scroll")
+        hover.setScrolling(true)
+        XCTAssertNil(hover.visibleID)
+        hover.row("wrong-scroll-target", isInside: true)
+        hover.setScrolling(false)
+        hover.row("new-repository", isInside: true)
+        try await waitFor("new-repository")
+        hover.dismiss("scroll")
+        XCTAssertEqual(hover.visibleID, "new-repository", "An old binding must not dismiss a new tooltip")
+        hover.dismiss()
+        XCTAssertNil(hover.visibleID)
+    }
+
     func testGraphRetainsExistingRunWhenPrependingOrAppendingHistory() async throws {
         let initial = key([commit("head", parents: ["base"]), commit("base")])
         let first = try await prepare(initial)

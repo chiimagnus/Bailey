@@ -631,6 +631,46 @@
         }
       }
     },
+    "Changed files: %lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已更改 %lld 个文件"
+          }
+        }
+      }
+    },
+    "%lld insertions" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新增 %lld 行"
+          }
+        }
+      }
+    },
+    "%lld deletions" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除 %lld 行"
+          }
+        }
+      }
+    },
+    "Unable to read commit details" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取提交详情"
+          }
+        }
+      }
+    },
     "Unable to read commit changes" : {
       "localizations" : {
         "zh-Hans" : {

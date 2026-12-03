@@ -147,6 +147,8 @@ struct RecentCommitsView: View {
     @Environment(\.controlActiveState) private var controlActiveState
 
     private let keyboardOwner: TreeKeyboardOwner
+    private let hover: GitCommitHover
+    private let loadHoverDetails: (Commit) async -> GitStatusModel.CommitHoverDetails?
     private let isKeyboardActive: Bool
     private let isCurrentTarget: () -> Bool
     private let onKeyboardFocused: () -> Void
@@ -252,6 +254,8 @@ struct RecentCommitsView: View {
         canCreateWorktree: @escaping (Reference) -> Bool,
         createWorktree: @escaping (Reference, Commit) -> Void,
         keyboardOwner: TreeKeyboardOwner,
+        hover: GitCommitHover,
+        loadHoverDetails: @escaping (Commit) async -> GitStatusModel.CommitHoverDetails?,
         isKeyboardActive: Bool,
         isCurrentTarget: @escaping () -> Bool,
         onKeyboardFocused: @escaping () -> Void,
@@ -303,6 +307,8 @@ struct RecentCommitsView: View {
         self.canCreateWorktree = canCreateWorktree
         self.createWorktree = createWorktree
         self.keyboardOwner = keyboardOwner
+        self.hover = hover
+        self.loadHoverDetails = loadHoverDetails
         self.isKeyboardActive = isKeyboardActive
         self.isCurrentTarget = isCurrentTarget
         self.onKeyboardFocused = onKeyboardFocused
@@ -372,12 +378,18 @@ struct RecentCommitsView: View {
         .onChange(of: commits.last(where: { $0.stash == nil })?.id) {
             requestedLastCommit = nil
         }
+        .onDisappear { hover.dismiss() }
+        .onChange(of: controlActiveState) { _, state in
+            if state == .inactive { hover.dismiss() }
+        }
         .onChange(of: repoRoot) { _, _ in
+            hover.dismiss()
             focusedRowID = nil
             selection.clear()
             contextRowID = nil
         }
         .onChange(of: selectionScope) { _, _ in
+            hover.dismiss()
             focusedRowID = nil
             selection.clear()
             contextRowID = nil
@@ -934,6 +946,7 @@ struct RecentCommitsView: View {
             if pair.height <= visible.height { target = pair }
         }
         guard target.minY < visible.minY || target.maxY > visible.maxY else { return }
+        hover.dismiss()
         document.scrollToVisible(target)
     }
 
@@ -951,6 +964,7 @@ struct RecentCommitsView: View {
     }
 
     private func selectContextRow(_ id: String) {
+        hover.dismiss()
         contextRowID = id
     }
 
@@ -1171,9 +1185,11 @@ struct RecentCommitsView: View {
         _ commit: Commit, graph: CommitGraphLayout.Row, gutter: CGFloat,
         spacing: CGFloat, expanded: Bool, inHeadHistory: Bool
     ) -> some View {
+        let id = commitRowID(commit)
+        let isOrdinaryCommit = commit.stash == nil && commit.worktree == nil
         let content = TreeRowSurface(
             depth: 0, scale: fontScale,
-            isSelected: selection.ids.contains(commitRowID(commit)),
+            isSelected: selection.ids.contains(id),
             listActive: listFocused,
             focusRing: isFocusedRow(commitRowID(commit)),
             contextRing: contextRowID == commitRowID(commit),
@@ -1221,7 +1237,7 @@ struct RecentCommitsView: View {
                         }
                         .buttonStyle(.plain)
                         .layoutPriority(1)
-                        .help(commit.subject)
+                        .help(isOrdinaryCommit ? "" : commit.subject)
                         .overlay {
                             if commit.worktree == nil {
                                 contextTarget(for: commitRowID(commit))
@@ -1259,7 +1275,7 @@ struct RecentCommitsView: View {
                                 .fixedSize(horizontal: true, vertical: false)
                         }
                         .buttonStyle(.plain)
-                        .help(commit.hash)
+                        .help(isOrdinaryCommit ? "" : commit.hash)
                         .accessibilityLabel(String(localized: "Copy Commit Hash", table: "Git"))
                         .accessibilityIdentifier("bailey.git.history.copyHash")
 
@@ -1304,30 +1320,71 @@ struct RecentCommitsView: View {
             )
         }
         .overlay(alignment: .topLeading) {
-            Button { selectAndToggle(commit) } label: {
-                Circle()
-                    .fill(Color.clear)
-                    .frame(width: 14 * fontScale, height: 14 * fontScale)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .offset(
-                x: (8 + CGFloat(graph.node.lane) * spacing - 7) * fontScale,
-                y: Self.commitRowHeight(fontScale) / 2 - 7 * fontScale
-            )
-            .help(Self.nodeHelp(commit, inHeadHistory: inHeadHistory))
-            .accessibilityLabel(commit.worktree.map { $0.branch ?? $0.path } ?? commit.shortHash + ": " + commit.subject)
-            .accessibilityValue(commit.worktree?.path ?? commit.hash)
+            graphNodeButton(commit, lane: graph.node.lane, spacing: spacing,
+                            showsNodeHelp: !isOrdinaryCommit, inHeadHistory: inHeadHistory)
         }
         .contentShape(Rectangle())
         .onTapGesture { selectAndToggle(commit) }
-        if commit.worktree == nil {
+        if isOrdinaryCommit {
             content
-                .background { contextTarget(for: commitRowID(commit)) }
+                .background { contextTarget(for: id) }
+                .contextMenu { commitContextMenu(commit) }
+                .onHover { inside in
+                    if !inside || (controlActiveState == .key && isCurrentTarget()) {
+                        hover.row(id, isInside: inside)
+                    }
+                }
+                .onDisappear {
+                    hover.row(id, isInside: false)
+                    hover.dismiss(id)
+                }
+                .popover(isPresented: Binding(
+                    get: { hover.visibleID == id && isCurrentTarget() },
+                    set: { if !$0 { hover.dismiss(id) } }
+                ), attachmentAnchor: .rect(.bounds), arrowEdge: .trailing) {
+                    commitHoverCard(commit, id: id, colorIndex: graph.node.color)
+                }
+        } else if commit.worktree == nil {
+            content
+                .background { contextTarget(for: id) }
                 .contextMenu { commitContextMenu(commit) }
         } else {
             content
         }
+    }
+
+    private func graphNodeButton(
+        _ commit: Commit, lane: Int, spacing: CGFloat, showsNodeHelp: Bool, inHeadHistory: Bool
+    ) -> some View {
+        let label = commit.worktree.map { $0.branch ?? $0.path } ?? "\(commit.shortHash): \(commit.subject)"
+        let title = showsNodeHelp ? Self.nodeHelp(commit, inHeadHistory: inHeadHistory) : ""
+        return Button { selectAndToggle(commit) } label: {
+            Circle()
+                .fill(Color.clear)
+                .frame(width: 14 * fontScale, height: 14 * fontScale)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .offset(
+            x: (8 + CGFloat(lane) * spacing - 7) * fontScale,
+            y: Self.commitRowHeight(fontScale) / 2 - 7 * fontScale
+        )
+        .help(title)
+        .accessibilityLabel(label)
+        .accessibilityValue(commit.worktree?.path ?? commit.hash)
+    }
+
+    private func commitHoverCard(_ commit: Commit, id: String, colorIndex: Int) -> some View {
+        let theme = currentTheme
+        return GitCommitHoverCard(
+            commit: commit,
+            referenceColor: graphPalette.color(colorIndex),
+            addedColor: Color(nsColor: theme.paletteNSColor(2) ?? theme.foregroundNSColor),
+            deletedColor: Color(nsColor: theme.paletteNSColor(1) ?? theme.foregroundNSColor),
+            load: { await loadHoverDetails(commit) },
+            copyHash: { if isCurrentTarget() { copy(commit.hash) } }
+        ) { commitHoverRemoteActions(commit) }
+        .onHover { hover.card(id, isInside: $0) }
     }
 
     @ViewBuilder
@@ -1409,11 +1466,31 @@ struct RecentCommitsView: View {
         return .init(id: name, rawURL: raw, link: link)
     }
 
+    private func hostedCommitRemotes(_ commit: Commit) -> [HostedRemote] {
+        let containing = knownRemotesByCommit[commit.hash] ?? []
+        return remotes.filter { containing.contains($0) }.compactMap(hostedRemote)
+            .filter { $0.link.commitURL(commit.hash) != nil }
+    }
+
+    private func commitHoverRemoteActions(_ commit: Commit) -> some View {
+        let available = hostedCommitRemotes(commit)
+        return ForEach(available) { remote in
+            let provider = remote.link.provider.title
+            let name = available.count > 1 ? "\(provider) · \(remote.id)" : provider
+            Button {
+                openHosted(remote.id, .commit(commit.hash), remote.rawURL)
+            } label: {
+                Label(String(localized: "Open Commit on \(name)", table: "Git"),
+                      systemImage: "arrow.up.right.square")
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
     @ViewBuilder
     private func hostedCommitMenu(_ commit: Commit) -> some View {
-        let containing = knownRemotesByCommit[commit.hash] ?? []
-        let available = remotes.filter { containing.contains($0) }.compactMap(hostedRemote)
-            .filter { $0.link.commitURL(commit.hash) != nil }
+        let available = hostedCommitRemotes(commit)
         if let remote = available.first {
             let object = GitStatusModel.HostedObject.commit(commit.hash)
             if available.count == 1 {

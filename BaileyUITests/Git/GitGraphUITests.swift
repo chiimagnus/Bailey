@@ -4,6 +4,43 @@ import XCTest
 
 @MainActor
 final class GitGraphUITests: XCTestCase {
+    func testCommitTooltipShowsTrueDetailsAndCopiesFullSHAWithoutSelectingTheRow() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("tooltip.txt", text: "before\n")
+        try fixture.initializeGit()
+        try Data("after\nextra\n".utf8).write(to: file)
+        try fixture.git(["add", "--", "tooltip.txt"])
+        try fixture.git(["commit", "-qm", "tooltip commit", "-m", "A real second paragraph"])
+        try fixture.git(["remote", "add", "origin", "https://github.com/example/tooltip-fixture.git"])
+        try fixture.git(["update-ref", "refs/remotes/origin/main", "HEAD"])
+        let fullSHA = String(decoding: try fixture.git(["rev-parse", "HEAD"]), as: UTF8.self)
+            .trimmingCharacters(in: .newlines)
+        let app = try launchGraph(fixture, language: "en")
+        let commit = app.buttons["tooltip commit"]
+        XCTAssertTrue(commit.waitForExistence(timeout: 25))
+        let card = WorkspaceUITestSupport.element("bailey.git.commitHover", in: app)
+        XCTAssertFalse(card.exists)
+
+        commit.hover()
+        XCTAssertTrue(card.waitForExistence(timeout: 8))
+        XCTAssertTrue(card.frame.intersection(commit.frame).isEmpty,
+                      "The tooltip leaves its commit row visible on both screen edges")
+        XCTAssertTrue(card.staticTexts["A real second paragraph"].waitForExistence(timeout: 10))
+        XCTAssertTrue(card.staticTexts["Changed files: 1"].exists)
+        XCTAssertTrue(card.buttons["Open Commit on GitHub"].exists)
+        XCTAssertFalse(commit.isSelected)
+
+        let copy = card.buttons["bailey.git.commitHover.copy"]
+        copy.hover()
+        XCTAssertTrue(copy.isHittable, "The user can move off the row and onto the tooltip")
+        copy.click()
+        WorkspaceUITestSupport.assertClipboard(fullSHA)
+        XCTAssertFalse(commit.isSelected)
+
+        WorkspaceUITestSupport.element("bailey.git.more-actions", in: app).hover()
+        XCTAssertTrue(card.waitForNonExistence(timeout: 5), "Leaving both the anchor and card dismisses it")
+    }
+
     func testHistoricalTreeKeepsDeletedFileBesideDirectoryReusingItsPath() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let oldFile = try fixture.file("reused", text: "previous file body\n")
