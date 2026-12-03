@@ -191,7 +191,7 @@
         }
       }
     },
-    "Common" : {
+    "General" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -499,16 +499,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "偏好设置"
-          }
-        }
-      }
-    },
-    "Preview" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "预览"
           }
         }
       }

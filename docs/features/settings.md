@@ -15,12 +15,12 @@
 
 ## 设置界面
 
-`⌘,` 和命令面板都打开同一个设置窗口。左侧按功能分为 Common、Text Editor、Terminal、Browser、
-File Manager、Git Manager、Projects，以及连接设置（端口转发、手机通知）。右侧使用系统 `Form`；
-拖动窗口边缘可调整大小。用标题栏箭头或 `⌘[`、`⌘]` 在本次 App 会话访问过的分类之间后退和前进；
+`⌘,` 和命令面板都打开同一个设置窗口。左侧按功能分为 General、Text Editor、Terminal、Browser、
+File Manager、Git Manager、Projects，以及连接设置（端口转发、手机通知）。侧栏使用 SwiftUI `List`，右侧使用系统 `Form`；设置的选中态、背景与控件使用 macOS 样式和强调色，不随 Ghostty 主题改变。
+设置窗口固定为 640 pt 宽，可拖动边缘调整高度。用标题栏箭头或 `⌘[`、`⌘]` 在本次 App 会话访问过的分类之间后退和前进；
 后退后改选其他分类会清除原本可前进的记录。
 
-Common 设置 System／Light／Dark 外观、明暗 Ghostty 主题和通用面板字号。
+General 设置 System／Light／Dark 外观、明暗 Ghostty 主题和通用面板字号。
 Text Editor 设置源码／Diff、CSV／TSV、Markdown 阅读字号及折行；Terminal 设置终端字号、等宽字体家族、光标、Option 和历史。
 系统字体家族仅在首次展示 Terminal 字体选择器时枚举，其他页面和 App 启动不预载该列表。
 

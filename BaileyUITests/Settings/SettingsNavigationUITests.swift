@@ -19,7 +19,7 @@ final class SettingsNavigationUITests: XCTestCase {
         let forward = window.buttons["bailey.settings.forward"]
         XCTAssertTrue(back.waitForExistence(timeout: 5), window.debugDescription)
         XCTAssertTrue(forward.exists)
-        XCTAssertEqual(window.title, "Common")
+        XCTAssertEqual(window.title, "General")
         XCTAssertFalse(back.isEnabled)
         XCTAssertFalse(forward.isEnabled)
         XCTAssertEqual(back.frame.midY, forward.frame.midY, accuracy: 1)
@@ -27,17 +27,18 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertLessThan(back.frame.midY - window.frame.minY, 36)
 
         let initialFrame = window.frame
+        XCTAssertEqual(initialFrame.width, 640, accuracy: 1)
         func resize(dx: CGFloat, dy: CGFloat) {
             let corner = window.coordinate(withNormalizedOffset: CGVector(dx: 0.995, dy: 0.995))
             corner.click(forDuration: 0.3, thenDragTo: corner.withOffset(CGVector(dx: dx, dy: dy)))
         }
         resize(dx: -170, dy: -100)
         let reduced = window.frame
-        XCTAssertLessThan(reduced.width, initialFrame.width - 90)
+        XCTAssertEqual(reduced.width, initialFrame.width, accuracy: 1)
         XCTAssertLessThan(reduced.height, initialFrame.height - 55)
         resize(dx: 220, dy: 135)
         let enlarged = window.frame
-        XCTAssertGreaterThan(enlarged.width, initialFrame.width + 25)
+        XCTAssertEqual(enlarged.width, initialFrame.width, accuracy: 1)
         XCTAssertGreaterThan(enlarged.height, initialFrame.height + 15)
         XCTAssertEqual(back.frame.midY - enlarged.minY, 26, accuracy: 6)
 
@@ -77,12 +78,13 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(main.exists)
         app.typeKey("[", modifierFlags: .command)
 
-        app.menuBarItems["Bailey Dev"].click()
-        app.menuBarItems["Bailey Dev"].menuItems["Settings…"].click()
+        // The same native Settings command can be invoked by its key equivalent
+        // without relying on XCTest's AppKit menu-bar hit testing.
+        app.typeKey(",", modifierFlags: .command)
         XCTAssertTrue(window.waitForExistence(timeout: 5))
         XCTAssertEqual(window.title, "Git Manager", "The workspace shortcut does not navigate Settings")
         XCTAssertTrue(back.isEnabled, "Reopening the same settings window preserves its history")
-        choose("Common")
+        choose("General")
         let dark = if #available(macOS 27.0, *) {
             window.descendants(matching: .tab)["Dark"].firstMatch
         } else {
@@ -96,6 +98,46 @@ final class SettingsNavigationUITests: XCTestCase {
         darkShot.name = "Settings native toolbar in dark mode"
         darkShot.lifetime = .keepAlways
         add(darkShot)
+    }
+
+    func testPortForwardingSwiftUIEditorValidatesAndSavesADisabledRule() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: fixture.root, clipboardIsReadOnly: true
+        )
+        app.typeKey(",", modifierFlags: .command)
+        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        XCTAssertTrue(window.waitForExistence(timeout: 10))
+        let portForwarding = window.outlines.staticTexts.matching(
+            NSPredicate(format: "value == %@", "Port Forwarding")).firstMatch
+        XCTAssertTrue(portForwarding.waitForExistence(timeout: 5), window.debugDescription)
+        portForwarding.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        let addForward = window.buttons["bailey.settings.tunnels.add"]
+        XCTAssertTrue(addForward.waitForExistence(timeout: 5), window.debugDescription)
+        addForward.click()
+
+        let sheet = window.sheets.firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+        sheet.buttons["Save"].click()
+        XCTAssertTrue(sheet.staticTexts["Enter the remote port as a number."].waitForExistence(timeout: 5))
+        let host = sheet.textFields["bailey.settings.tunnels.host"]
+        host.click()
+        host.typeText("127.0.0.1")
+        let port = sheet.textFields["bailey.settings.tunnels.remotePort"]
+        port.click()
+        port.typeText("3389")
+        let enabled = sheet.descendants(matching: .any)["bailey.settings.tunnels.enabled"].firstMatch
+        enabled.click()
+        XCTAssertEqual((enabled.value as? NSNumber)?.intValue ?? (enabled.value as? String).flatMap(Int.init), 0)
+        sheet.buttons["Save"].click()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(window.staticTexts["127.0.0.1:3389"].waitForExistence(timeout: 5))
+        XCTAssertTrue(window.staticTexts["Off"].exists)
+        let config = fixture.root.appendingPathComponent(".config/bailey-dev/tunnels.toml")
+        let text = try String(contentsOf: config, encoding: .utf8)
+        XCTAssertTrue(text.contains("local-port = 3389"))
+        XCTAssertTrue(text.contains("enabled = false"))
     }
 
     func testPaletteOpensSettingsWindow() throws {

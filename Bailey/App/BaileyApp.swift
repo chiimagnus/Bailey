@@ -36,7 +36,9 @@ struct BaileyApp: App {
         Window(Text("Settings", tableName: "Settings"), id: SettingsView.windowID) {
             SettingsView(application: applicationDelegate.workspace)
         }
-        .defaultSize(width: 840, height: 560)
+        .defaultSize(width: SettingsView.windowWidth, height: 560)
+        .windowResizability(.contentSize)
+        .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
     }
 }

@@ -17,6 +17,11 @@ final class WorkspaceApplication {
     }
     private var fileClipboardIntents: [NSPasteboard.Name: FileClipboardIntent] = [:]
 
+    func copyText(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+
     func rememberFileClipboard(
         _ record: FileTreeClipboard.Record, local: Bool, pasteboard: NSPasteboard
     ) {
@@ -191,6 +196,20 @@ final class WorkspaceApplication {
         if await saveForRelaunch() { return true }
         cancelPreparedTermination()
         return false
+    }
+
+    func relaunch() async throws {
+        guard await saveBeforeTermination() else { return }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        configuration.activates = true
+        do {
+            _ = try await NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration)
+            NSApp.terminate(nil)
+        } catch {
+            cancelPreparedTermination()
+            throw error
+        }
     }
 
     func cancelPreparedTermination() { isQuitting = false }

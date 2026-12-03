@@ -1,9 +1,8 @@
-import AppKit
 import GhosttyTheme
 import SwiftUI
 
 private enum SettingsPage: Hashable, Identifiable {
-    case common
+    case general
     case textEditor
     case terminal
     case browser
@@ -17,7 +16,7 @@ private enum SettingsPage: Hashable, Identifiable {
 
     var title: String {
         switch self {
-        case .common: String(localized: "Common", table: "Settings")
+        case .general: String(localized: "General", table: "Settings")
         case .textEditor: String(localized: "Text Editor", table: "Settings")
         case .terminal: String(localized: "Terminal", table: "Settings")
         case .browser: String(localized: "Browser", table: "Settings")
@@ -31,12 +30,12 @@ private enum SettingsPage: Hashable, Identifiable {
 
     var icon: String {
         switch self {
-        case .common: "gearshape"
+        case .general: "gearshape"
         case .textEditor: "curlybraces"
         case .terminal: "terminal"
         case .browser: "globe"
         case .fileManager: "folder"
-        case .gitManager: "point.3.connected.trianglepath.dotted"
+        case .gitManager: DockItem.git.symbol
         case .projects: "square.split.2x2"
         case .notifications: "bell"
         case .portForwarding: "network"
@@ -46,11 +45,11 @@ private enum SettingsPage: Hashable, Identifiable {
 
 struct SettingsView: View {
     static let windowID = "settings"
+    static let windowWidth: CGFloat = 640
 
     let application: WorkspaceApplication
     @Bindable private var settings: AppSettings
-    @Environment(\.colorScheme) private var colorScheme
-    @State private var visits: [SettingsPage] = [.common]
+    @State private var visits: [SettingsPage] = [.general]
     @State private var visitIndex = 0
 
     private var selectedPage: SettingsPage { visits[visitIndex] }
@@ -80,40 +79,30 @@ struct SettingsView: View {
         self.settings = settings
     }
 
-    private var themeAccent: Color {
-        Color(nsColor: Theme.terminal(dark: colorScheme == .dark).accentNSColor)
-    }
-
     var body: some View {
-        let _ = Theme.changes.revision
-        let theme = Theme.terminal(dark: colorScheme == .dark)
-        let accent = Color(nsColor: theme.accentNSColor)
         NavigationSplitView {
             List(selection: sidebarSelection) {
                 Section(String(localized: "Preferences", table: "Settings")) {
-                    ForEach([SettingsPage.common, .textEditor, .terminal, .browser,
+                    ForEach([SettingsPage.general, .textEditor, .terminal, .browser,
                              .fileManager, .gitManager, .projects]) { page in
-                        sidebarRow(page, accent: accent)
+                        sidebarRow(page)
                     }
                 }
                 Section(String(localized: "Connections", table: "Settings")) {
                     ForEach([SettingsPage.portForwarding, .notifications]) { page in
                         if !BaileyInstanceMode.isIsolated || page != .notifications {
-                            sidebarRow(page, accent: accent)
+                            sidebarRow(page)
                         }
                     }
                 }
             }
             .listStyle(.sidebar)
-            .scrollContentBackground(.hidden)
-            .background(theme.isBaileyDefault ? Color.clear : Color(nsColor: theme.sidebarNSColor))
-            .foregroundStyle(Color(nsColor: theme.foregroundNSColor))
             .toolbar(removing: .sidebarToggle)
             .navigationSplitViewColumnWidth(min: 180, ideal: 195, max: 215)
         } detail: {
             Form {
                 switch selectedPage {
-                case .common: commonSettings
+                case .general: generalSettings
                 case .textEditor: textEditorSettings
                 case .terminal: terminalSettings
                 case .browser: browserSettings
@@ -125,10 +114,6 @@ struct SettingsView: View {
                 }
             }
             .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
-            .background(theme.isBaileyDefault ? Color.clear : Color(nsColor: theme.backgroundNSColor))
-            .foregroundStyle(Color(nsColor: theme.foregroundNSColor))
-            .tint(Color(nsColor: theme.foregroundNSColor))
             .navigationTitle(selectedPage.title)
             .toolbar {
                 ToolbarItem(placement: .navigation) {
@@ -155,7 +140,8 @@ struct SettingsView: View {
                 }
             }
         }
-        .frame(minWidth: 640, maxWidth: .infinity, minHeight: 400, maxHeight: .infinity)
+        .frame(width: Self.windowWidth)
+        .frame(minHeight: 400, maxHeight: .infinity)
         .alert(
             String(localized: "Couldn’t Relaunch Bailey", table: "Settings"),
             isPresented: $isShowingRelaunchError
@@ -166,21 +152,9 @@ struct SettingsView: View {
         }
     }
 
-    private func sidebarRow(_ page: SettingsPage, accent: Color) -> some View {
-        let selected = selectedPage == page
-        return Label {
-            Text(page.title)
-                .foregroundStyle(selected ? Color.white : Color.primary)
-        } icon: {
-            Image(systemName: page.icon)
-                .foregroundStyle(selected ? Color.primary : accent)
-        }
-        .tag(page)
-        .listRowBackground(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(selected ? accent : Color.clear)
-                .padding(.horizontal, 8)
-        )
+    private func sidebarRow(_ page: SettingsPage) -> some View {
+        Label(page.title, systemImage: page.icon)
+            .tag(page)
     }
 
     private var appearancePicker: some View {
@@ -192,12 +166,12 @@ struct SettingsView: View {
     }
 
     @ViewBuilder
-    private var commonSettings: some View {
+    private var generalSettings: some View {
         Section(String(localized: "Appearance", table: "Settings")) {
             if #available(macOS 27.0, *) {
                 appearancePicker.pickerStyle(.tabs)
             } else {
-                appearancePicker.pickerStyle(.segmented).tint(themeAccent)
+                appearancePicker.pickerStyle(.segmented)
             }
 
             Picker(String(localized: "Language", table: "Settings"), selection: $settings.language) {
@@ -271,7 +245,6 @@ struct SettingsView: View {
         Section {
             Toggle(String(localized: "Open web links in the default browser", table: "Settings"),
                    isOn: $settings.openWebLinksInDefaultBrowser)
-                .tint(themeAccent)
                 .accessibilityIdentifier("bailey.settings.externalBrowser")
         } footer: {
             Text(String(localized: "Applies to web links in Markdown previews and source. Turn off to open them in Bailey.",
@@ -299,18 +272,6 @@ struct SettingsView: View {
             fontSizeRow(String(localized: "Size", table: "Settings"), role: .terminal)
         }
 
-        Section(String(localized: "Preview", table: "Settings")) {
-            FontThickenPreview(font: previewFont, thicken: settings.fontThicken)
-                .padding(.vertical, 4)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(Text(verbatim: """
-                bailey ❯ echo "the quick brown fox" 0O 1lI
-                \u{E0A0} main \u{E0B0} ~/dev/bailey \u{E711} \u{F024B} \u{F0A7D}
-                bold — permission denied (os error 13)
-                """))
-                .accessibilityAddTraits(.isStaticText)
-        }
-
         Section(String(localized: "Terminal", table: "Settings")) {
             Picker(String(localized: "Cursor shape", table: "Terminal"), selection: $settings.cursorShape) {
                 ForEach(TerminalCursorShape.allCases, id: \.self) { shape in
@@ -318,7 +279,6 @@ struct SettingsView: View {
                 }
             }
             Toggle(String(localized: "Blink cursor", table: "Terminal"), isOn: $settings.cursorBlinking)
-                .tint(themeAccent)
 
             DescribedSettingsRow(
                 String(localized: "Thicken font strokes", table: "Settings"),
@@ -326,7 +286,6 @@ struct SettingsView: View {
             ) {
                 Toggle(String(localized: "Thicken font strokes", table: "Settings"), isOn: $settings.fontThicken)
                     .labelsHidden()
-                    .tint(themeAccent)
             }
 
             DescribedSettingsRow(
@@ -335,7 +294,6 @@ struct SettingsView: View {
             ) {
                 Toggle(String(localized: "Use Option as Alt/Meta", table: "Settings"), isOn: $settings.macosOptionAsAlt)
                     .labelsHidden()
-                    .tint(themeAccent)
             }
 
             DescribedSettingsRow(
@@ -344,7 +302,6 @@ struct SettingsView: View {
             ) {
                 Toggle(String(localized: "Restore session history on relaunch", table: "Settings"), isOn: $settings.restoreTerminalHistory)
                     .labelsHidden()
-                    .tint(themeAccent)
             }
         }
     }
@@ -355,7 +312,6 @@ struct SettingsView: View {
         return HStack {
             Text(title)
             Slider(value: value, in: role.range, step: 1)
-                .tint(themeAccent)
                 .accessibilityLabel(title)
             Text(String(localized: "\(Int(value.wrappedValue)) pt", table: "Settings"))
                 .monospacedDigit().foregroundStyle(.secondary)
@@ -374,7 +330,6 @@ struct SettingsView: View {
         }
         Section(String(localized: "Text Editing", table: "Settings")) {
             Toggle(String(localized: "Wrap lines to editor width", table: "Settings"), isOn: $settings.wrapLines)
-                .tint(themeAccent)
             Picker(String(localized: "Long line display width", table: "Settings"),
                    selection: $settings.longLineDisplayWidth) {
                 ForEach(LongLineDisplayWidth.allCases) { width in
@@ -519,8 +474,7 @@ struct SettingsView: View {
 
     private var portForwardingSettings: some View {
         Section(String(localized: "Port Forwarding", table: "Settings")) {
-            TunnelSettingsRow()
-                .frame(height: 210)
+            TunnelSettingsView(copyText: application.copyText)
         }
     }
 
@@ -593,30 +547,13 @@ struct SettingsView: View {
         }
     }
 
-    private var previewFont: NSFont {
-        TerminalFont.resolve(family: settings.fontFamily, size: CGFloat(settings.fontSize))
-    }
-
     private func relaunch() {
-        Task { @MainActor in
-            guard await application.saveBeforeTermination() else { return }
-
-            let configuration = NSWorkspace.OpenConfiguration()
-            configuration.createsNewApplicationInstance = true
-            configuration.activates = true
-            NSWorkspace.shared.openApplication(
-                at: Bundle.main.bundleURL,
-                configuration: configuration
-            ) { _, error in
-                DispatchQueue.main.async {
-                    if let error {
-                        application.cancelPreparedTermination()
-                        relaunchError = error.localizedDescription
-                        isShowingRelaunchError = true
-                    } else {
-                        NSApp.terminate(nil)
-                    }
-                }
+        Task {
+            do {
+                try await application.relaunch()
+            } catch {
+                relaunchError = error.localizedDescription
+                isShowingRelaunchError = true
             }
         }
     }
@@ -657,82 +594,4 @@ private struct DescribedSettingsRow<Control: View>: View {
             control
         }
     }
-}
-
-/// Settings font preview that honors `font-thicken`. Ghostty thickens by
-/// enabling CoreText font smoothing when rasterizing glyphs; SwiftUI `Text`
-/// does not, so toggling the setting left this preview unchanged.
-private struct FontThickenPreview: NSViewRepresentable {
-    var font: NSFont
-    var thicken: Bool
-
-    func makeNSView(context: Context) -> FontThickenPreviewView {
-        FontThickenPreviewView()
-    }
-
-    func updateNSView(_ view: FontThickenPreviewView, context: Context) {
-        view.previewFont = font
-        view.thicken = thicken
-        view.needsDisplay = true
-        view.invalidateIntrinsicContentSize()
-    }
-}
-
-private final class FontThickenPreviewView: NSView {
-    var previewFont: NSFont = .monospacedSystemFont(ofSize: 13, weight: .regular)
-    var thicken = false
-
-    /// Regular / icon / bold lines — same samples as the old SwiftUI preview.
-    private let lines: [(text: String, bold: Bool)] = [
-        ("bailey ❯ echo \"the quick brown fox\" 0O 1lI", false),
-        ("\u{E0A0} main \u{E0B0} ~/dev/bailey \u{E711} \u{F024B} \u{F0A7D}", false),
-        ("bold — permission denied (os error 13)", true),
-    ]
-
-    private let lineSpacing: CGFloat = 6
-    private let verticalPadding: CGFloat = 4
-
-    override var isFlipped: Bool { true }
-
-    override var intrinsicContentSize: NSSize {
-        let lineHeight = ceil(previewFont.boundingRectForFont.height)
-        let height = verticalPadding * 2
-            + CGFloat(lines.count) * lineHeight
-            + CGFloat(max(0, lines.count - 1)) * lineSpacing
-        return NSSize(width: NSView.noIntrinsicMetric, height: height)
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
-        // Mirror Ghostty's CoreText glyph path (face/coretext.zig):
-        // font-thicken == shouldSmoothFonts.
-        ctx.setAllowsFontSmoothing(true)
-        ctx.setShouldSmoothFonts(thicken)
-        ctx.setAllowsFontSubpixelPositioning(true)
-        ctx.setShouldSubpixelPositionFonts(true)
-        ctx.setAllowsFontSubpixelQuantization(false)
-        ctx.setShouldSubpixelQuantizeFonts(false)
-        ctx.setAllowsAntialiasing(true)
-        ctx.setShouldAntialias(true)
-
-        let color = NSColor.labelColor
-        var y = verticalPadding
-        let lineHeight = ceil(previewFont.boundingRectForFont.height)
-        for (text, bold) in lines {
-            let font = bold
-                ? NSFontManager.shared.convert(previewFont, toHaveTrait: .boldFontMask)
-                : previewFont
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .foregroundColor: color,
-            ]
-            (text as NSString).draw(at: NSPoint(x: 0, y: y), withAttributes: attrs)
-            y += lineHeight + lineSpacing
-        }
-    }
-}
-
-
-#Preview {
-    SettingsView(application: WorkspaceApplication())
 }
