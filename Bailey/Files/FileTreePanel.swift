@@ -81,14 +81,12 @@ enum FileTreeDrag {
     }
 }
 
-enum FileTreeOpenIntent { case browse, keep }
-
 struct FileTreePanel: View {
     let model: FileTreeModel
     let git: GitStatusModel
     let sshHost: String?
     let currentFilePath: String?
-    let openFile: (String, FileTreeOpenIntent) -> Void
+    let openFile: (String, DocumentOpenIntent) -> Void
     var isActive = true
     var canFocusKeyboard: () -> Bool = { true }
     var onKeyboardAttached: (TreeKeyboardView) -> Void = { _ in }
@@ -193,7 +191,7 @@ private struct FileTreeScrollView: View {
     @Binding var dropTargetDirectory: String?
     let sshHost: String?
     let currentFilePath: String?
-    let openFile: (String, FileTreeOpenIntent) -> Void
+    let openFile: (String, DocumentOpenIntent) -> Void
     let isActive: Bool
     let canFocusKeyboard: () -> Bool
     let onKeyboardAttached: (TreeKeyboardView) -> Void
@@ -413,7 +411,7 @@ private struct FileTreeRow: View {
     let item: FileTreeModel.Item
     @Binding var dropTargetDirectory: String?
     let sshHost: String?
-    let openFile: (String, FileTreeOpenIntent) -> Void
+    let openFile: (String, DocumentOpenIntent) -> Void
     let listFocused: Bool
     let focusKeyboard: () -> Void
     let pointerSelectionModifiers: () -> NSEvent.ModifierFlags

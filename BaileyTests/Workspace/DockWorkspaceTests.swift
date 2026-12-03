@@ -347,6 +347,93 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(project.focusedContent?.id, diff.content.id)
     }
 
+    func testGitAndFilesShareOneSlotWithoutMixingRevisionOrRepositoryIdentity() throws {
+        let repo = "/fixture/source"
+        let project = Project(customDirectory: repo, layout: .init())
+        defer { project.terminateAll() }
+        let gitGroup = try XCTUnwrap(project.dock.group(containing: .git))
+        project.openFile(repo + "/same.txt")
+        let keptFile = try XCTUnwrap(project.selectedTab)
+        project.dock.select(.git)
+
+        project.openDiff(repoRoot: repo, path: "same.txt", staged: false, untracked: false,
+                         origPath: nil, activating: false, intent: .browse)
+        let original = try XCTUnwrap(project.selectedTab)
+        guard case .diff(let worktree) = original.content else { return XCTFail("Expected working diff") }
+        let pane = try XCTUnwrap(project.dock.group(containing: .tab(original.id)))
+        XCTAssertEqual(pane.browsingTabID, original.id)
+        XCTAssertEqual(worktree.source, .worktree)
+        XCTAssertEqual(project.dock.activeGroupID, gitGroup.id)
+
+        project.openDiff(repoRoot: repo, path: "same.txt", staged: true, untracked: false,
+                         origPath: nil, activating: false, intent: .browse)
+        let staged = try XCTUnwrap(project.selectedTab)
+        guard case .diff(let index) = staged.content else { return XCTFail("Expected staged diff") }
+        XCTAssertFalse(staged === original)
+        XCTAssertEqual(index.source, .staged)
+        XCTAssertTrue(worktree.isRetired)
+        let revision = DiffTab.Source.commit(hash: "new", parent: "base", status: "R")
+        project.openHistoricalDiff(repoRoot: repo, path: "same.txt", source: revision,
+                                   origPath: "before.txt", activating: false, intent: .browse)
+        let history = try XCTUnwrap(project.selectedTab)
+        guard case .diff(let historical) = history.content else { return XCTFail("Expected history") }
+        XCTAssertEqual(historical.source, revision)
+        XCTAssertEqual(historical.origPath, "before.txt")
+        XCTAssertTrue(index.isRetired)
+        project.browseFile(repo + "/same.txt")
+        XCTAssertTrue(project.selectedTab === keptFile)
+        XCTAssertEqual(project.dock.root.group(id: pane.id)?.browsingTabID, history.id)
+
+        project.openHistoricalDiff(repoRoot: repo, path: "same.txt", source: revision, origPath: "before.txt")
+        XCTAssertTrue(project.selectedTab === history)
+        XCTAssertNil(project.dock.root.group(id: pane.id)?.browsingTabID)
+        let linked = "/fixture/linked"
+        project.openDiff(repoRoot: linked, path: "same.txt", staged: false, untracked: false,
+                         origPath: nil, activating: false, intent: .browse)
+        let other = try XCTUnwrap(project.selectedTab)
+        guard case .diff(let linkedDiff) = other.content else { return XCTFail("Expected linked diff") }
+        XCTAssertEqual(linkedDiff.repoRoot, linked)
+        project.browseFile(repo + "/next.txt")
+        XCTAssertTrue(linkedDiff.isRetired)
+        XCTAssertTrue(project.tabs.contains { $0 === history })
+        XCTAssertTrue(project.tabs.contains { $0 === keptFile })
+        XCTAssertEqual(project.tabs.count, 3)
+    }
+
+    func testRestoredDiffSlotProtectsQueuedEditsAndRetiresOnlyCleanTabs() throws {
+        let repo = "/fixture/restored"
+        let layout = DockWindowLayout()
+        let project = Project(customDirectory: repo, layout: layout)
+        defer { project.terminateAll() }
+        project.openDiff(repoRoot: repo, path: "editing.txt", staged: false, untracked: false,
+                         origPath: nil, activating: false, intent: .browse)
+        let original = try XCTUnwrap(project.selectedTab)
+        let pane = try XCTUnwrap(project.dock.group(containing: .tab(original.id)))
+        let saved = project.dock.snapshot(tabIDs: [original.id])
+        let restored = Project(customDirectory: repo, layout: layout)
+        defer { restored.terminateAll() }
+        let restoredTabs = restored.restoreTabs(from: [
+            .init(content: .diff(repoRoot: repo, path: "editing.txt", source: .worktree,
+                                 untracked: false, origPath: nil), localFile: true)
+        ])
+        let restoredTab = try XCTUnwrap(restoredTabs.first)
+        restored.selectTab(restoredTab.id, activating: false)
+        restored.restoreDock(try JSONDecoder().decode([DockSavedGroup].self, from: JSONEncoder().encode(saved)))
+        XCTAssertEqual(restored.dock.root.group(id: pane.id)?.browsingTabID, restoredTab.id)
+        guard case .diff(let diff) = restoredTab.content else { return XCTFail("Expected restored working diff") }
+        diff.setHasQueuedNativeEdit(true)
+        restored.browseFile(repo + "/next.txt")
+        XCTAssertFalse(diff.isRetired, "Browsing must not discard queued native text input")
+        XCTAssertTrue(restored.tabs.contains { $0 === restoredTab })
+        let new = try XCTUnwrap(restored.selectedTab)
+        XCTAssertEqual(restored.dock.root.group(id: pane.id)?.browsingTabID, new.id)
+        diff.setHasQueuedNativeEdit(false)
+        restored.openDiff(repoRoot: repo, path: "another.txt", staged: true, untracked: false,
+                          origPath: nil, activating: false, intent: .browse)
+        XCTAssertFalse(restored.tabs.contains { $0 === new })
+        XCTAssertTrue(restored.tabs.contains { $0 === restoredTab })
+    }
+
     func testBrowsingFilesShowsNewAndExistingDocumentsWithoutActivatingEditor() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -49,7 +49,7 @@ struct PaneTabItem: View {
                 title: diff.title,
                 isDisplayed: isDisplayed, isSelected: isSelected,
                 isKeyboardFocused: isKeyboardFocused, isPaneFocused: isPaneFocused,
-                isContextTarget: isContextTarget, isDirty: diff.isDirty,
+                isContextTarget: isContextTarget, isDirty: diff.isDirty, isBrowsing: isBrowsing,
                 select: select, close: close
             )
             .help(diff.path)

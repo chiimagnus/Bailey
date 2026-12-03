@@ -1029,18 +1029,20 @@ final class GitGraphUITests: XCTestCase {
         app.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: [])
         app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: [])
         app.typeKey(" ", modifierFlags: [])
-        let firstTab = window.buttons.matching(NSPredicate(
-            format: "label CONTAINS %@", alpha.lastPathComponent)).firstMatch
+        let shortHead = String(String(decoding: head, as: UTF8.self).prefix(7))
+        let firstTab = window.buttons["\(alpha.lastPathComponent) (\(shortHead))"]
         XCTAssertTrue(firstTab.waitForExistence(timeout: 15),
                       "Down, Right and Space must browse the first real historical file")
+        XCTAssertFalse(window.buttons[changed.lastPathComponent].exists,
+                       "Git Changes and Graph must share the same content group's slot")
         XCTAssertTrue(graphCommit.isHittable,
                       "The Git Graph must retain its focus owner while previewing a historical Diff")
         app.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: [])
         app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
-        let secondTab = window.buttons.matching(NSPredicate(
-            format: "label CONTAINS %@", beta.lastPathComponent)).firstMatch
+        let secondTab = window.buttons["\(beta.lastPathComponent) (\(shortHead))"]
         XCTAssertTrue(secondTab.waitForExistence(timeout: 15),
                       "Down and Return must browse the next historical file")
+        XCTAssertTrue(firstTab.waitForNonExistence(timeout: 10))
         app.typeKey(XCUIKeyboardKey.leftArrow, modifierFlags: [])
         app.typeKey(XCUIKeyboardKey.leftArrow, modifierFlags: [])
         XCTAssertTrue(first.waitForNonExistence(timeout: 12),
@@ -1065,8 +1067,10 @@ final class GitGraphUITests: XCTestCase {
         try fixture.git(["tag", "v-stash-history"])
         let head = try fixture.git(["rev-parse", "HEAD"])
         try "unsaved changes\n".write(to: tracked, atomically: true, encoding: .utf8)
-        try fixture.git(["stash", "push", "-m", "graph-actual-stash"])
+        let untracked = try fixture.file("stash-only.txt", text: "untracked stash bytes\n")
+        try fixture.git(["stash", "push", "--include-untracked", "-m", "graph-actual-stash"])
         let stashOID = try fixture.git(["rev-parse", "stash@{0}"])
+        let stashUntrackedOID = try fixture.git(["rev-parse", "stash@{0}^3"])
         try fixture.git(["checkout", "-q", "--detach", "HEAD"])
         XCTAssertThrowsError(try fixture.git(["symbolic-ref", "-q", "HEAD"]))
         XCTAssertEqual(try fixture.git(["rev-parse", "refs/tags/v-stash-history"]), head)
@@ -1094,6 +1098,28 @@ final class GitGraphUITests: XCTestCase {
         let files = historicalFile("stash-check.txt", in: app)
         XCTAssertTrue(files.waitForExistence(timeout: 15),
                       "Expanding the actual stash must load its historical Git file")
+        let untrackedRow = historicalFile(untracked.lastPathComponent, in: app)
+        XCTAssertTrue(untrackedRow.waitForExistence(timeout: 15))
+        untrackedRow.click()
+        let untrackedHash = String(String(decoding: stashUntrackedOID, as: UTF8.self).prefix(7))
+        let untrackedTab = app.windows.firstMatch.buttons["\(untracked.lastPathComponent) (\(untrackedHash))"]
+        XCTAssertTrue(untrackedTab.waitForExistence(timeout: 15))
+        let untrackedText = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.windows.firstMatch.textViews.allElementsBoundByIndex.contains {
+                ($0.value as? String)?.contains("untracked stash bytes") == true
+            }
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [untrackedText], timeout: 15), .completed)
+        files.click()
+        XCTAssertTrue(untrackedTab.waitForNonExistence(timeout: 10),
+                      "A tracked stash diff must replace the untracked snapshot in the same slot")
+        let trackedText = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.windows.firstMatch.textViews.allElementsBoundByIndex.contains {
+                ($0.value as? String)?.contains("unsaved changes") == true
+            }
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [trackedText], timeout: 15), .completed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: untracked.path))
         badge.click()
         XCTAssertTrue(files.waitForNonExistence(timeout: 12))
         let commit = app.buttons.matching(NSPredicate(
@@ -1929,6 +1955,11 @@ final class GitGraphUITests: XCTestCase {
         XCTAssertTrue(layout.waitForExistence(timeout: 15))
         layout.radioButtons.element(boundBy: 1).click()
         requireDiff("committed\n", "index version\n")
+        let stagedTab = window.buttons.matching(NSPredicate(
+            format: "label BEGINSWITH %@ AND label != %@ AND identifier != %@",
+            "other-stage.txt", "other-stage.txt", "bailey.tree.file"
+        )).firstMatch
+        XCTAssertTrue(stagedTab.waitForExistence(timeout: 10))
 
         rows.element(boundBy: 1).rightClick()
         XCTAssertFalse(fileContextMenu.exists, "The unstaged worktree row has no context menu")
@@ -1940,6 +1971,8 @@ final class GitGraphUITests: XCTestCase {
         let editor = window.textViews["bailey.diff.worktree"]
         XCTAssertTrue(editor.waitForExistence(timeout: 15))
         XCTAssertEqual(editor.value as? String, "working version\n")
+        XCTAssertTrue(stagedTab.waitForNonExistence(timeout: 10),
+                      "The other worktree also uses one slot for the two different diff sources")
         XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), head)
         XCTAssertEqual(try fixture.git(["-C", linked.path, "rev-parse", "HEAD"]), head)
         XCTAssertEqual(try fixture.git(["-C", linked.path, "status", "--porcelain=v1"]),

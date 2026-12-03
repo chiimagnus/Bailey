@@ -248,7 +248,7 @@ struct ToolPanelView: View {
                             staged: staged,
                             untracked: entry.isUntracked,
                             origPath: entry.origPath,
-                            activating: false
+                            activating: false, intent: .browse
                         )
                     },
                     openCommitDiff: { commit, file in
@@ -260,7 +260,7 @@ struct ToolPanelView: View {
                             parentHash: file.fromStashUntracked ? nil : commit.parentHashes.first,
                             status: file.fromStashUntracked ? "A" : file.status,
                             origPath: file.originalPath,
-                            activating: false
+                            activating: false, intent: .browse
                         )
                     }
                 )

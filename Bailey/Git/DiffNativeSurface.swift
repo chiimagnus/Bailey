@@ -34,6 +34,8 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
     let visibleSyntax = DiffVisibleSyntax()
     private var syntaxViewportTask: Task<Void, Never>?
 
+    var hasMarkedText: Bool { editPane?.textView.hasMarkedText() == true }
+
     func awaitAcceptedEdits() async -> Bool { await editPane?.textView.awaitAcceptedEdits() ?? true }
 
     func setWorktreeEditable(_ editable: Bool) {

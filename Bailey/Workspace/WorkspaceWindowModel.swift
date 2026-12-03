@@ -912,11 +912,11 @@ final class WorkspaceWindowModel {
     /// Opens a git diff tab in the current project.
     func openDiff(
         repoRoot: String, path: String, staged: Bool, untracked: Bool, origPath: String?,
-        activating: Bool = true
+        activating: Bool = true, intent: DocumentOpenIntent = .keep
     ) {
         selectedProject?.openDiff(
             repoRoot: repoRoot, path: path, staged: staged,
-            untracked: untracked, origPath: origPath, activating: activating
+            untracked: untracked, origPath: origPath, activating: activating, intent: intent
         )
     }
 
@@ -928,7 +928,7 @@ final class WorkspaceWindowModel {
         parentHash: String?,
         status: Character,
         origPath: String?,
-        activating: Bool = true
+        activating: Bool = true, intent: DocumentOpenIntent = .keep
     ) {
         selectedProject?.openCommitDiff(
             repoRoot: repoRoot,
@@ -937,7 +937,7 @@ final class WorkspaceWindowModel {
             parentHash: parentHash,
             status: status,
             origPath: origPath,
-            activating: activating
+            activating: activating, intent: intent
         )
     }
 
