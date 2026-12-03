@@ -87,7 +87,6 @@ struct GitPanel: View {
     @State private var showFilter = false
     @State private var keyboardOwner = TreeKeyboardOwner()
     @State private var graphKeyboardOwner = TreeKeyboardOwner()
-    @State private var graphHover = GitCommitHover()
     @State private var lastKeyboardRegion: KeyboardRegion = .changes
     @State private var keyboardFocused = false
     private var selectedChange: ChangeSelection? {
@@ -2053,9 +2052,8 @@ struct GitPanel: View {
                                 presentBranchAction(ref, commit: commit, action: .createWorktree)
                             },
                             keyboardOwner: graphKeyboardOwner,
-                            hover: graphHover,
-                            loadHoverDetails: { commit in
-                                await model.commitHoverDetails(for: commit, target: graphTarget)
+                            loadCommitMessage: { commit in
+                                await model.readCommitMessage(for: commit, target: graphTarget)
                             },
                             isKeyboardActive: isGitActive && hasCurrentPanelTarget,
                             isCurrentTarget: { hasCurrentPanelTarget && model.canBrowse(graphTarget) },
@@ -2091,10 +2089,6 @@ struct GitPanel: View {
             .padding(.bottom, 8)
             .frame(width: geometry.size.width, alignment: .leading)
                 }
-            .onScrollPhaseChange { _, phase in
-                graphHover.setScrolling(phase != .idle)
-            }
-            .onDisappear { graphHover.setScrolling(false) }
             .background {
                 TreeKeyboardHost(owner: keyboardOwner, onKeyDown: handleGitChangeKey,
                                  onFocusChanged: { focused in

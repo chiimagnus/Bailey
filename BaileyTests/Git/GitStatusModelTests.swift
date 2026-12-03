@@ -66,7 +66,7 @@ private actor SuspendedGitStatusBackend: WorkspaceBackend {
 final class GitStatusModelTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
-    func testCommitTooltipReadsRealMessageAndStatisticsWithoutExpandingHistory() async throws {
+    func testCommitMessageReadsMultilineTextWithoutExpandingHistory() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -94,18 +94,16 @@ final class GitStatusModelTests: XCTestCase {
         try await wait { model.hasCurrentHistory && model.recentCommits.count == 3 }
         let target = model.actionTarget()
         let commits = model.recentCommits
-        let latest = await model.commitHoverDetails(for: commits[0], target: target)
-        let changed = await model.commitHoverDetails(for: commits[1], target: target)
-        let initial = await model.commitHoverDetails(for: commits[2], target: target)
-        XCTAssertEqual(latest?.body, "")
-        XCTAssertEqual(latest?.changes, .init(files: 0, insertions: 0, deletions: 0))
-        XCTAssertEqual(changed?.body, "第一段\n\n第二段")
-        XCTAssertEqual(changed?.changes, .init(files: 2, insertions: 2, deletions: 1))
-        XCTAssertEqual(initial?.changes, .init(files: 1, insertions: 1, deletions: 0))
-        XCTAssertTrue(model.historicalFilesByOID.isEmpty, "Tooltip reading does not expand or load history files")
+        let latest = await model.readCommitMessage(for: commits[0], target: target)
+        let changed = await model.readCommitMessage(for: commits[1], target: target)
+        let initial = await model.readCommitMessage(for: commits[2], target: target)
+        XCTAssertEqual(latest, "")
+        XCTAssertEqual(changed, "第一段\n\n第二段")
+        XCTAssertEqual(initial, "")
+        XCTAssertTrue(model.historicalFilesByOID.isEmpty, "Reading a message does not expand or load history files")
 
         model.sync(root: root.path, scope: "local:changed-context")
-        let stale = await model.commitHoverDetails(for: commits[1], target: target)
+        let stale = await model.readCommitMessage(for: commits[1], target: target)
         XCTAssertNil(stale)
     }
 

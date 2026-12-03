@@ -147,8 +147,9 @@ struct RecentCommitsView: View {
     @Environment(\.controlActiveState) private var controlActiveState
 
     private let keyboardOwner: TreeKeyboardOwner
-    private let hover: GitCommitHover
-    private let loadHoverDetails: (Commit) async -> GitStatusModel.CommitHoverDetails?
+    private let loadCommitMessage: (Commit) async -> String?
+    @State private var commitMessages: [String: String] = [:]
+    @State private var messageRowHeights: [String: CGFloat] = [:]
     private let isKeyboardActive: Bool
     private let isCurrentTarget: () -> Bool
     private let onKeyboardFocused: () -> Void
@@ -254,8 +255,7 @@ struct RecentCommitsView: View {
         canCreateWorktree: @escaping (Reference) -> Bool,
         createWorktree: @escaping (Reference, Commit) -> Void,
         keyboardOwner: TreeKeyboardOwner,
-        hover: GitCommitHover,
-        loadHoverDetails: @escaping (Commit) async -> GitStatusModel.CommitHoverDetails?,
+        loadCommitMessage: @escaping (Commit) async -> String?,
         isKeyboardActive: Bool,
         isCurrentTarget: @escaping () -> Bool,
         onKeyboardFocused: @escaping () -> Void,
@@ -307,8 +307,7 @@ struct RecentCommitsView: View {
         self.canCreateWorktree = canCreateWorktree
         self.createWorktree = createWorktree
         self.keyboardOwner = keyboardOwner
-        self.hover = hover
-        self.loadHoverDetails = loadHoverDetails
+        self.loadCommitMessage = loadCommitMessage
         self.isKeyboardActive = isKeyboardActive
         self.isCurrentTarget = isCurrentTarget
         self.onKeyboardFocused = onKeyboardFocused
@@ -329,15 +328,21 @@ struct RecentCommitsView: View {
                     lanes: graph.laneCount, spacing: spacing, scale: fontScale
                 )
                 ForEach(presentation.display.runs) { run in
-                    LazyVStack(alignment: .leading, spacing: 0) {
+                    if run.height == .details {
                         ForEach(run.rows) { row in
                             graphRow(row, commit: presentation.key.commits[row.commitIndex],
                                      graph: graph, gutter: gutter, spacing: spacing)
                         }
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(run.rows) { row in
+                                graphRow(row, commit: presentation.key.commits[row.commitIndex],
+                                         graph: graph, gutter: gutter, spacing: spacing)
+                            }
+                        }
+                        .frame(height: CGFloat(run.rows.count) * run.height.points(at: fontScale),
+                               alignment: .topLeading)
                     }
-                    .frame(height: CGFloat(run.rows.count) * (run.isCommit
-                        ? Self.commitRowHeight(fontScale) : TreeRowStyle.rowHeight(fontScale)),
-                           alignment: .topLeading)
                 }
             } else {
                 ProgressView()
@@ -378,21 +383,23 @@ struct RecentCommitsView: View {
         .onChange(of: commits.last(where: { $0.stash == nil })?.id) {
             requestedLastCommit = nil
         }
-        .onDisappear { hover.dismiss() }
-        .onChange(of: controlActiveState) { _, state in
-            if state == .inactive { hover.dismiss() }
-        }
         .onChange(of: repoRoot) { _, _ in
-            hover.dismiss()
+            commitMessages.removeAll()
+            messageRowHeights.removeAll()
             focusedRowID = nil
             selection.clear()
             contextRowID = nil
         }
         .onChange(of: selectionScope) { _, _ in
-            hover.dismiss()
+            commitMessages.removeAll()
+            messageRowHeights.removeAll()
             focusedRowID = nil
             selection.clear()
             contextRowID = nil
+        }
+        .onChange(of: expandedCommitIDs) { _, expanded in
+            commitMessages = commitMessages.filter { expanded.contains($0.key) }
+            messageRowHeights = messageRowHeights.filter { expanded.contains($0.key) }
         }
         .onChange(of: headOID) { _, _ in
             selection.clear()
@@ -424,6 +431,7 @@ struct RecentCommitsView: View {
     nonisolated struct GraphRow: Identifiable, Sendable {
         enum Content: Sendable {
             case commit(expanded: Bool)
+            case commitDetails
             case folder(TreeDisplayModel.Row, key: String)
             case historicalFile(Commit.FileChange, row: TreeDisplayModel.Row, showDirectory: Bool)
             case worktreeFile(GitStatusModel.WorktreeChanges, GitStatusModel.Entry,
@@ -445,14 +453,29 @@ struct RecentCommitsView: View {
             commitID + "\u{0}worktree\u{0}" + section + "\u{0}" + path
         }
 
-        var isCommit: Bool {
-            if case .commit = content { return true }
-            return false
+        enum Height: Sendable {
+            case commit, standard, details
+
+            @MainActor func points(at scale: CGFloat) -> CGFloat {
+                switch self {
+                case .commit: RecentCommitsView.commitRowHeight(scale)
+                case .standard: TreeRowStyle.rowHeight(scale)
+                case .details: 0 // Intrinsic message height is measured by the view.
+                }
+            }
+        }
+
+        var height: Height {
+            switch content {
+            case .commit: .commit
+            case .commitDetails: .details
+            default: .standard
+            }
         }
 
         var isNavigable: Bool {
             switch content {
-            case .section, .placeholder: false
+            case .commitDetails, .section, .placeholder: false
             default: true
             }
         }
@@ -467,7 +490,7 @@ struct RecentCommitsView: View {
 
     nonisolated struct GraphRun: Identifiable, Sendable {
         let rows: ArraySlice<GraphRow>
-        let isCommit: Bool
+        let height: GraphRow.Height
         let id: UUID
     }
 
@@ -476,12 +499,20 @@ struct RecentCommitsView: View {
         struct Position {
             let index: Int
             let precedingCommits: Int
+            let precedingDetails: Int
             let navigationIndex: Int
             let runIndex: Int
-            let isCommit: Bool
+            let height: GraphRow.Height
+
+            @MainActor func offset(at scale: CGFloat, messageHeight: CGFloat) -> CGFloat {
+                CGFloat(index - precedingCommits - precedingDetails) * GraphRow.Height.standard.points(at: scale)
+                    + CGFloat(precedingCommits) * GraphRow.Height.commit.points(at: scale)
+                    + messageHeight
+            }
         }
 
         let runs: [GraphRun]
+        let messageRows: [GraphRow]
         let navigation: [GraphRow]
         let navigationIDs: [String]
         let positions: [String: Position]
@@ -489,43 +520,54 @@ struct RecentCommitsView: View {
         init(rows: [GraphRow], previous: Self? = nil) {
             var runs: [GraphRun] = []
             var reusedRunIDs: Set<UUID> = []
+            // Details do not enter keyboard positions, but their visible host
+            // must survive a files/state refresh just like the commit row.
+            let detailRuns: [String: UUID] = Dictionary(uniqueKeysWithValues:
+                (previous?.runs ?? []).compactMap { run in
+                    guard run.height == .details, let first = run.rows.first else { return nil }
+                    return (first.id, run.id)
+                })
             var navigation: [GraphRow] = []
             var positions: [String: Position] = [:]
             var precedingCommits = 0
+            var messageRows: [GraphRow] = []
             var start = rows.startIndex
             while start < rows.endIndex {
-                let isCommit = rows[start].isCommit
+                let height = rows[start].height
                 var end = start + 1
-                while end < rows.endIndex, rows[end].isCommit == isCommit { end += 1 }
+                while end < rows.endIndex, rows[end].height == height { end += 1 }
                 let slice = rows[start..<end]
                 // Preserve the lazy stack when a surviving run gains or loses
                 // its first row. Split/merged runs may reuse an old ID only once.
-                var reusedID: UUID?
-                if let previous {
+                var reusedID = height == .details ? slice.first.flatMap { detailRuns[$0.id] } : nil
+                if reusedID == nil, let previous {
                     for row in slice {
                         guard let position = previous.positions[row.id] else { continue }
                         let oldRun = previous.runs[position.runIndex]
-                        if oldRun.isCommit == isCommit, reusedRunIDs.insert(oldRun.id).inserted {
+                        if oldRun.height == height, reusedRunIDs.insert(oldRun.id).inserted {
                             reusedID = oldRun.id
                             break
                         }
                     }
                 }
                 let runIndex = runs.count
-                runs.append(GraphRun(rows: slice, isCommit: isCommit, id: reusedID ?? UUID()))
+                runs.append(GraphRun(rows: slice, height: height, id: reusedID ?? UUID()))
                 for index in slice.indices {
                     let row = slice[index]
                     if row.isNavigable {
                         positions[row.id] = Position(index: index, precedingCommits: precedingCommits,
+                                                     precedingDetails: messageRows.count,
                                                      navigationIndex: navigation.count, runIndex: runIndex,
-                                                     isCommit: row.isCommit)
+                                                     height: row.height)
                         navigation.append(row)
                     }
-                    if row.isCommit { precedingCommits += 1 }
+                    if row.height == .commit { precedingCommits += 1 }
+                    if row.height == .details { messageRows.append(row) }
                 }
                 start = end
             }
             self.runs = runs
+            self.messageRows = messageRows
             self.navigation = navigation
             navigationIDs = navigation.map(\.id)
             self.positions = positions
@@ -541,6 +583,7 @@ struct RecentCommitsView: View {
         let expanded: Set<String>
         let collapsed: Set<String>
         let mode: GitViewMode
+        var commitsWithMessage: Set<String> = []
 
         var prefix: String { "graph:\(scope)\u{0}\(repository)\u{0}" }
 
@@ -655,6 +698,10 @@ struct RecentCommitsView: View {
                 let expanded = key.expanded.contains(commit.id)
                 rows.append(GraphRow(id: id, commitIndex: index, content: .commit(expanded: expanded)))
                 guard expanded else { continue }
+                if key.commitsWithMessage.contains(commit.hash), commit.stash == nil, commit.worktree == nil {
+                    rows.append(GraphRow(id: id + "\u{0}commit-details", commitIndex: index,
+                                         content: .commitDetails))
+                }
                 if let worktree = commit.worktree {
                     appendWorktreeRows(worktree, commit: commit, index: index, key: key, to: &rows)
                 } else {
@@ -803,7 +850,7 @@ struct RecentCommitsView: View {
             historicalFiles: historicalFilesByOID, stashFiles: stashFilesByOID,
             expanded: expandedCommitIDs,
             collapsed: Set(collapsedFolders.filter { $0.hasPrefix("commit:") || $0.hasPrefix("worktree:") }),
-            mode: viewMode
+            mode: viewMode, commitsWithMessage: Set(commitMessages.compactMap { $0.value.isEmpty ? nil : $0.key })
         )
     }
 
@@ -827,6 +874,31 @@ struct RecentCommitsView: View {
         case .commit(let expanded):
             commitRow(commit, graph: layout, gutter: gutter, spacing: spacing, expanded: expanded,
                       inHeadHistory: graph.knownHeadHistory.contains(commit.hash))
+                .task(id: expanded) {
+                    guard expanded, commit.stash == nil, commit.worktree == nil,
+                          commitMessages[commit.hash] == nil else { return }
+                    let message = await loadCommitMessage(commit)
+                    guard !Task.isCancelled, isCurrentTarget(), expandedCommitIDs.contains(commit.id) else { return }
+                    commitMessages[commit.hash] = message ?? ""
+                }
+        case .commitDetails:
+            ScrollView(.horizontal) {
+                Text(verbatim: commitMessages[commit.hash] ?? "")
+                    .font(.system(size: 11 * fontScale))
+                    .fixedSize()
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("bailey.git.commitMessage.text")
+            }
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, inset)
+            .padding(.trailing, TreeRowStyle.contentInset)
+            .background { fileRails(layout.bottomRails, spacing: spacing) }
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+                if height > 0 { messageRowHeights[commit.hash] = height }
+            }
         case .folder(let node, let key):
             TreeFolderRow(
                 row: node, scale: fontScale, leadingInset: inset,
@@ -919,22 +991,23 @@ struct RecentCommitsView: View {
     /// Reveal the row and, during keyboard navigation, its next neighbor in
     /// the direction of travel. The native viewport decides the minimum scroll.
     private func revealKeyboardRow(_ id: String, direction: Int = 0) {
-        let display = graphDisplay
+        guard let presentation = graphPresentation else { return }
+        let display = presentation.display
         guard isKeyboardActive, let view = keyboardOwner.view,
               view.window?.firstResponder === view,
               let scroll = view.enclosingScrollView, let document = scroll.documentView,
               let position = display.positions[id] else { return }
-        let detailHeight = TreeRowStyle.rowHeight(fontScale)
-        let commitHeight = Self.commitRowHeight(fontScale)
         let visible = scroll.documentVisibleRect
         // The keyboard host fills the Graph, not the Changes sections above it.
         let top = view.convert(NSPoint(x: view.bounds.minX,
                                       y: view.isFlipped ? view.bounds.minY : view.bounds.maxY),
                                to: document)
         func rect(for position: GraphDisplay.Position) -> NSRect {
-            let offset = CGFloat(position.index - position.precedingCommits) * detailHeight
-                + CGFloat(position.precedingCommits) * commitHeight
-            let height = position.isCommit ? commitHeight : detailHeight
+            let messages = display.messageRows.prefix(position.precedingDetails).reduce(CGFloat(0)) { total, row in
+                total + (messageRowHeights[presentation.key.commits[row.commitIndex].hash] ?? 0)
+            }
+            let offset = position.offset(at: fontScale, messageHeight: messages)
+            let height = position.height.points(at: fontScale)
             let y = document.isFlipped ? top.y + offset : top.y - offset - height
             return NSRect(x: visible.minX, y: y, width: min(1, visible.width), height: height)
         }
@@ -946,7 +1019,6 @@ struct RecentCommitsView: View {
             if pair.height <= visible.height { target = pair }
         }
         guard target.minY < visible.minY || target.maxY > visible.maxY else { return }
-        hover.dismiss()
         document.scrollToVisible(target)
     }
 
@@ -964,7 +1036,6 @@ struct RecentCommitsView: View {
     }
 
     private func selectContextRow(_ id: String) {
-        hover.dismiss()
         contextRowID = id
     }
 
@@ -1005,7 +1076,7 @@ struct RecentCommitsView: View {
             openDiff(commit, file)
         case .worktreeFile(let worktree, let entry, _, _, let staged, _):
             openWorktreeDiff(worktree, entry, staged)
-        case .section, .placeholder:
+        case .commitDetails, .section, .placeholder:
             break
         }
     }
@@ -1176,7 +1247,7 @@ struct RecentCommitsView: View {
         return lines.joined(separator: "\n")
     }
 
-    private static func commitRowHeight(_ scale: CGFloat) -> CGFloat {
+    private nonisolated static func commitRowHeight(_ scale: CGFloat) -> CGFloat {
         max(36, ceil(38 * scale))
     }
 
@@ -1326,26 +1397,7 @@ struct RecentCommitsView: View {
         }
         .contentShape(Rectangle())
         .onTapGesture { selectAndToggle(commit) }
-        if isOrdinaryCommit {
-            content
-                .background { contextTarget(for: id) }
-                .contextMenu { commitContextMenu(commit) }
-                .onHover { inside in
-                    if !inside || (controlActiveState == .key && isCurrentTarget()) {
-                        hover.row(id, isInside: inside)
-                    }
-                }
-                .onDisappear {
-                    hover.row(id, isInside: false)
-                    hover.dismiss(id)
-                }
-                .popover(isPresented: Binding(
-                    get: { hover.visibleID == id && isCurrentTarget() },
-                    set: { if !$0 { hover.dismiss(id) } }
-                ), attachmentAnchor: .rect(.bounds), arrowEdge: .trailing) {
-                    commitHoverCard(commit, id: id, colorIndex: graph.node.color)
-                }
-        } else if commit.worktree == nil {
+        if commit.worktree == nil {
             content
                 .background { contextTarget(for: id) }
                 .contextMenu { commitContextMenu(commit) }
@@ -1374,19 +1426,6 @@ struct RecentCommitsView: View {
         .help(title)
         .accessibilityLabel(label)
         .accessibilityValue(commit.worktree?.path ?? commit.hash)
-    }
-
-    private func commitHoverCard(_ commit: Commit, id: String, colorIndex: Int) -> some View {
-        let theme = currentTheme
-        return GitCommitHoverCard(
-            commit: commit,
-            referenceColor: graphPalette.color(colorIndex),
-            addedColor: Color(nsColor: theme.paletteNSColor(2) ?? theme.foregroundNSColor),
-            deletedColor: Color(nsColor: theme.paletteNSColor(1) ?? theme.foregroundNSColor),
-            load: { await loadHoverDetails(commit) },
-            copyHash: { if isCurrentTarget() { copy(commit.hash) } }
-        ) { commitHoverRemoteActions(commit) }
-        .onHover { hover.card(id, isInside: $0) }
     }
 
     @ViewBuilder
@@ -1472,23 +1511,6 @@ struct RecentCommitsView: View {
         let containing = knownRemotesByCommit[commit.hash] ?? []
         return remotes.filter { containing.contains($0) }.compactMap(hostedRemote)
             .filter { $0.link.commitURL(commit.hash) != nil }
-    }
-
-    private func commitHoverRemoteActions(_ commit: Commit) -> some View {
-        let available = hostedCommitRemotes(commit)
-        return ForEach(available) { remote in
-            let provider = remote.link.provider.title
-            let name = available.count > 1 ? "\(provider) · \(remote.id)" : provider
-            Button {
-                openHosted(remote.id, .commit(commit.hash), remote.rawURL)
-            } label: {
-                Label(String(localized: "Open Commit on \(name)", table: "Git"),
-                      systemImage: "arrow.up.right.square")
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            .buttonStyle(.plain)
-            .pointerStyle(.link)
-        }
     }
 
     @ViewBuilder
