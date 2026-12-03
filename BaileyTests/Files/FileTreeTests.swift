@@ -1110,6 +1110,19 @@ final class FileTreeTests: XCTestCase {
         ])
         XCTAssertGreaterThan(tree.contentRevision, revision,
                              "Coalesced external Git metadata must invalidate the file index")
+        let afterExactDirectory = tree.contentRevision
+        await tree.refreshForLocalEvents([
+            .init(path: gitDirectory + "-other", flags: UInt32(
+                kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsDir))
+        ])
+        XCTAssertEqual(tree.contentRevision, afterExactDirectory,
+                       "A different worktree must not invalidate this index")
+        await tree.refreshForLocalEvents([
+            .init(path: (gitDirectory as NSString).deletingLastPathComponent, flags: UInt32(
+                kFSEventStreamEventFlagItemModified | kFSEventStreamEventFlagItemIsDir))
+        ])
+        XCTAssertGreaterThan(tree.contentRevision, afterExactDirectory,
+                             "A coalesced ancestor of the real index must invalidate Quick Open")
     }
 
     func testNativeLinkedWorktreeGitIndexOutsideProjectInvalidatesQuickOpen() async throws {
@@ -1479,26 +1492,87 @@ final class FileTreeTests: XCTestCase {
     }
 
     func testFilesExcludeGlobAnchoringUnicodeAndInvalidRules() throws {
-        let patterns = ["**/.git", "**/node_modules", "src/**/build?.log"]
-        XCTAssertTrue(FilesExcludeGlob.excludes(".git", patterns: patterns))
-        XCTAssertTrue(FilesExcludeGlob.excludes("src/inner/.git", patterns: patterns))
-        XCTAssertTrue(FilesExcludeGlob.excludes("node_modules", patterns: patterns))
-        XCTAssertTrue(FilesExcludeGlob.excludes("src/x/node_modules", patterns: patterns))
-        XCTAssertTrue(FilesExcludeGlob.excludes("src/build1.log", patterns: patterns))
-        XCTAssertTrue(FilesExcludeGlob.excludes("src/a/b/buildZ.log", patterns: patterns))
-        XCTAssertFalse(FilesExcludeGlob.excludes("build1.log", patterns: patterns))
-        XCTAssertFalse(FilesExcludeGlob.excludes("src/build11.log", patterns: patterns))
-        XCTAssertFalse(FilesExcludeGlob.excludes(".gitignore", patterns: patterns))
-        XCTAssertTrue(FilesExcludeGlob.excludes("notes/rapport.log", patterns: ["*.log"]))
-        XCTAssertTrue(FilesExcludeGlob.excludes("notes/café.txt", patterns: ["cafe\u{301}.txt"]))
-        XCTAssertTrue(FilesExcludeGlob.excludes("folder/a b.swift", patterns: ["a b.swift"]))
-        XCTAssertFalse(FilesExcludeGlob.excludes("folder/a b.swift", patterns: [" a b.swift"]))
-        XCTAssertFalse(FilesExcludeGlob.excludes("folder/readme.md", patterns: []))
-        for invalid in ["", "/tmp", "../a", "foo/../bar", "foo//bar",
-                        "folder/", "./foo", "bar[0-9]", "{foo,bar}", "a\\b", "ab**cd"] {
-            XCTAssertThrowsError(try FilesExcludeGlob.validate([invalid]), "Accepted: \(invalid)")
+        func excludes(_ path: String, patterns: [String], ignoreCase: Bool = true) throws -> Bool {
+            try FilesExcludeGlob(patterns).excludes(path, ignoreCase: ignoreCase)
         }
-        XCTAssertNoThrow(try FilesExcludeGlob.validate(["**/.git", "src/**/foo?.log", " a "]))
+        let patterns = ["**/.git", "**/node_modules", "src/**/build?.log"]
+        XCTAssertTrue(try excludes(".git", patterns: patterns))
+        XCTAssertTrue(try excludes("src/inner/.git", patterns: patterns))
+        XCTAssertTrue(try excludes("node_modules", patterns: patterns))
+        XCTAssertTrue(try excludes("src/x/node_modules", patterns: patterns))
+        XCTAssertTrue(try excludes("src/build1.log", patterns: patterns))
+        XCTAssertTrue(try excludes("src/a/b/buildZ.log", patterns: patterns))
+        XCTAssertFalse(try excludes("build1.log", patterns: patterns))
+        XCTAssertFalse(try excludes("src/build11.log", patterns: patterns))
+        XCTAssertFalse(try excludes(".gitignore", patterns: patterns))
+        XCTAssertTrue(try excludes("rapport.log", patterns: ["*.log"]))
+        XCTAssertFalse(try excludes("notes/rapport.log", patterns: ["*.log"]))
+        XCTAssertTrue(try excludes("notes/rapport.log", patterns: ["**/*.log"]))
+        XCTAssertTrue(try excludes("notes/café.txt", patterns: ["notes/cafe\u{301}.txt"]))
+        XCTAssertTrue(try excludes("folder/a b.swift", patterns: ["**/a b.swift"]))
+        XCTAssertFalse(try excludes("folder/a b.swift", patterns: ["**/ a b.swift"]))
+        XCTAssertTrue(try excludes("src/Build3.LOG", patterns: ["src/{build[1-9],output}.log"]))
+        XCTAssertFalse(try excludes("src/Build3.LOG", patterns: ["src/{build[1-9],output}.log"], ignoreCase: false))
+        XCTAssertTrue(try excludes("src/output.log", patterns: ["src/{build[1-9],output}.log"]))
+        XCTAssertFalse(try excludes("src/buildA.log", patterns: ["src/{build[1-9],output}.log"]))
+        XCTAssertTrue(try excludes("src/routes/[id]/page.swift", patterns: ["src/routes/[[]id[]]/**"]))
+        XCTAssertTrue(try excludes("more/a.html", patterns: ["{**/*.html,**/*.txt}"]))
+        XCTAssertFalse(try excludes("folder/readme.md", patterns: []))
+        let metadataRules = try FilesExcludeGlob(["**/.git", "!.GIT/hooks", "!**/first.log"])
+        XCTAssertTrue(metadataRules.excludes(".git/hooks/first.log", ignoreCase: false))
+        XCTAssertFalse(metadataRules.excludes(".git/hooks/first.log", ignoreCase: true))
+        for invalid in ["", "/tmp", "../a", "foo/../bar", "foo//bar",
+                        "./foo", "bar[0-9", "{foo,bar", "a\\b", "!/tmp", "!"] {
+            XCTAssertThrowsError(try FilesExcludeGlob([invalid]), "Accepted: \(invalid)")
+        }
+        XCTAssertNoThrow(try FilesExcludeGlob(["**/.git", "src/**/foo?.log", " a ",
+                                                         "{foo,bar}", "bar[0-9]", "folder/"]))
+    }
+
+    func testFilesExcludeExceptionsKeepOnlyReachableBranches() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = directory.appendingPathComponent("project")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let paths = ["cache/kept/first.log", "cache/kept/hidden.log", "cache/private/other.log",
+                     ".git/objects/first.log", ".git/hooks/example", "nested/.DS_Store", "node_modules/plugin"]
+        for path in paths {
+            let url = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try Data(path.utf8).write(to: url)
+        }
+        let settings = AppSettings(configURL: directory.appendingPathComponent("config.toml"))
+        let backend = CountingFileBackend()
+        let tree = FileTreeModel(settings: settings)
+        await tree.sync(root: root.path, backend: backend)
+        XCTAssertNotNil(tree.items.first { $0.name == "node_modules" })
+        XCTAssertFalse(tree.items.contains { $0.name == ".git" })
+        let hidden = root.appendingPathComponent("nested/.DS_Store").path
+        let defaultReveal = await tree.revealFile(hidden, automatically: true)
+        XCTAssertFalse(defaultReveal)
+
+        let defaults = AppSettings.defaultFilesExclude
+        try settings.applyFilesExclude(defaults + ["!**/first.log", "cache"])
+        await tree.refreshVisibility()
+        let first = root.appendingPathComponent("cache/kept/first.log").path
+        let revealed = await tree.revealFile(first, automatically: true)
+        XCTAssertTrue(revealed, "The exception, not Show Excluded, keeps its ancestors accessible")
+        XCTAssertFalse(tree.showExcluded)
+        XCTAssertFalse(tree.items.contains { $0.name == "hidden.log" || $0.name == ".git" })
+        let requests = await backend.requests
+        XCTAssertNil(requests[root.appendingPathComponent(".git").path],
+                     "Broad exceptions must not enumerate the repository's metadata")
+
+        try settings.applyFilesExclude(defaults + ["cache", "!cache/kept", "**/*.log", "!.git/hooks"])
+        await tree.refreshVisibility()
+        XCTAssertTrue(tree.items.contains { $0.name == "hidden.log" },
+                      "An excepted folder restores its whole subtree regardless of the rule order")
+        XCTAssertFalse(tree.items.contains { $0.name == "private" || $0.name == "objects" })
+        let hook = root.appendingPathComponent(".git/hooks/example").path
+        let hookRevealed = await tree.revealFile(hook, automatically: true)
+        XCTAssertTrue(hookRevealed)
+        XCTAssertFalse(tree.showExcluded)
+        XCTAssertFalse(tree.items.contains { $0.name == "objects" })
     }
 
     func testFilesExcludeVisibilityTogglePreservesCachedDirectoryListings() async throws {

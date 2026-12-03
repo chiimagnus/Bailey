@@ -3,77 +3,6 @@ import Darwin
 import Foundation
 import Observation
 
-/// Files-only visibility patterns; Git and command-palette indexing do not consume these.
-nonisolated enum FilesExcludeGlob {
-    static func validate(_ patterns: [String]) throws {
-        for pattern in patterns {
-            let segments = pattern.split(separator: "/", omittingEmptySubsequences: false)
-            guard !pattern.isEmpty, !pattern.hasPrefix("/"),
-                  !segments.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }),
-                  !pattern.contains(where: { "\\[]{}".contains($0) }),
-                  !segments.contains(where: { $0.contains("**") && $0 != "**" })
-            else {
-                throw NSError(domain: "Bailey.FilesExclude", code: 1, userInfo: [
-                    NSLocalizedDescriptionKey: String(
-                        localized: "Invalid file exclusion pattern: \(pattern)", table: "Settings"
-                    )
-                ])
-            }
-        }
-    }
-
-    static func excludes(_ relativePath: String, patterns: [String]) -> Bool {
-        let path = relativePath.split(separator: "/").map(String.init)
-        guard !path.isEmpty else { return false }
-        return patterns.contains { pattern in
-            let tokens = pattern.split(separator: "/").map(String.init)
-            guard pattern.contains("/") else {
-                return matchesSegment(pattern, name: path[path.count - 1])
-            }
-            var matched = Array(repeating: false, count: path.count + 1)
-            matched[0] = true
-            for token in tokens {
-                var next = Array(repeating: false, count: path.count + 1)
-                if token == "**" {
-                    next[0] = matched[0]
-                    for index in 1...path.count {
-                        next[index] = matched[index] || next[index - 1]
-                    }
-                } else {
-                    for index in 1...path.count where matched[index - 1] {
-                        next[index] = matchesSegment(token, name: path[index - 1])
-                    }
-                }
-                matched = next
-            }
-            return matched[path.count]
-        }
-    }
-
-    private static func matchesSegment(_ pattern: String, name: String) -> Bool {
-        let letters = Array(name)
-        var matched = Array(repeating: false, count: letters.count + 1)
-        matched[0] = true
-        for token in pattern {
-            var next = Array(repeating: false, count: letters.count + 1)
-            if token == "*" {
-                next[0] = matched[0]
-                if !letters.isEmpty {
-                    for index in 1...letters.count {
-                        next[index] = matched[index] || next[index - 1]
-                    }
-                }
-            } else if !letters.isEmpty {
-                for index in 1...letters.count where matched[index - 1] {
-                    next[index] = token == "?" || token == letters[index - 1]
-                }
-            }
-            matched = next
-        }
-        return matched[letters.count]
-    }
-}
-
 /// Flattened, lazily-expanded view of a directory tree.
 @MainActor
 @Observable
@@ -118,7 +47,7 @@ final class FileTreeModel {
         let relative = String(path.dropFirst(root.count + (root.hasSuffix("/") ? 0 : 1)))
         let parts = relative.split(separator: "/")
         guard !parts.isEmpty, parts.count <= 32,
-              !automatically || showExcluded || Self.isVisible(path, in: root, excluding: settings.filesExclude)
+              !automatically || showExcluded || !settings.fileExclusions.excludes(relative, ignoreCase: scope == "local")
         else { return false }
         if !automatically { interactionRevision &+= 1 }
         do {
@@ -150,7 +79,7 @@ final class FileTreeModel {
             ancestor = (ancestor as NSString).appendingPathComponent(String(segment))
             expanded.insert(ancestor)
         }
-        if !Self.isVisible(path, in: root, excluding: settings.filesExclude) {
+        if settings.fileExclusions.excludes(relative, ignoreCase: scope == "local") {
             showExcluded = true
         }
         await rebuild()
@@ -222,8 +151,13 @@ final class FileTreeModel {
     /// Listings live only for the current root and channel. A refresh batches
     /// previously visible directories; expanding an already seen one uses the cache.
     private nonisolated struct Visibility: Equatable, Sendable {
-        let exclude: [String]
+        let rules: FilesExcludeGlob
         let revealAll: Bool
+        let ignoreCase: Bool
+    }
+
+    private var visibility: Visibility {
+        Visibility(rules: settings.fileExclusions, revealAll: showExcluded, ignoreCase: workspaceScope == "local")
     }
 
     private nonisolated struct DirectoryListing: Sendable {
@@ -245,10 +179,9 @@ final class FileTreeModel {
             var children: [Item] = []
             children.reserveCapacity(entries.count)
             for entry in entries {
-                // The traversal only visits visible parents. Check the child
-                // itself rather than matching every ancestor again.
-                guard visibility.revealAll || !FilesExcludeGlob.excludes(
-                    relative + entry.name, patterns: visibility.exclude
+                // An otherwise hidden parent can be present only as a route to an exception.
+                guard visibility.revealAll || visibility.rules.isVisible(
+                    relative + entry.name, directory: entry.isDirectory, ignoreCase: visibility.ignoreCase
                 ) else { continue }
                 let path = prefix + entry.name
                 children.append(Item(name: entry.name, path: path, isDirectory: entry.isDirectory,
@@ -686,7 +619,7 @@ final class FileTreeModel {
         let rootLink: String?
         let gitDirectories: [String]
         let loaded: Set<String>
-        let exclude: [String]
+        let exclude: FilesExcludeGlob
         let showExcluded: Bool
     }
 
@@ -699,7 +632,7 @@ final class FileTreeModel {
         LocalEventSnapshot(
             root: rootPath, mappings: localWatchMappings, rootLink: localWatchedRootSymlinkPath,
             gitDirectories: localWatcherGitDirectories, loaded: Set(cachedDirectories.keys),
-            exclude: settings.filesExclude, showExcluded: showExcluded
+            exclude: settings.fileExclusions, showExcluded: showExcluded
         )
     }
 
@@ -785,7 +718,7 @@ final class FileTreeModel {
                 guard flags & directoryEntry != 0 else { continue }
                 if !snapshot.showExcluded,
                    metadataRoots.contains(where: { LocalPathScope.contains(path, in: $0) }),
-                   !isVisible(path, in: root, excluding: snapshot.exclude) {
+                   !isVisible(path, in: root, excluding: snapshot.exclude, directory: false) {
                     continue
                 }
                 if path == root {
@@ -817,10 +750,9 @@ final class FileTreeModel {
             return true
         }
         let directories = gitDirectories.isEmpty ? [root + "/.git"] : gitDirectories
+        // FSEvents can report an ancestor of a linked worktree's external index.
+        if directories.contains(where: { LocalPathScope.contains($0, in: path) }) { return true }
         for directory in directories where LocalPathScope.contains(path, in: directory) {
-            // FSEvents may coalesce a replaced index into its parent directory,
-            // including a linked worktree's Git metadata outside this project.
-            if path == directory { return true }
             let relative = String(path.dropFirst(directory.count + 1))
             if ["index", "HEAD", "packed-refs", "config", "commondir", "info/exclude"].contains(relative)
                 || relative.hasPrefix("refs/") && !relative.hasSuffix(".lock") {
@@ -1578,7 +1510,7 @@ final class FileTreeModel {
             changedDirectoriesPending.removeAll()
             let path = rootPath
             let epoch = treeEpoch
-            let visibility = Visibility(exclude: settings.filesExclude, revealAll: showExcluded)
+            let visibility = self.visibility
             let expanded = self.expanded
             let draft = self.draft
             let renaming = renamingPath
@@ -1615,7 +1547,7 @@ final class FileTreeModel {
             }
             cachedDirectories = projected.directories
             if projected.contentChanged { contentRevision &+= 1 }
-            if visibility != Visibility(exclude: settings.filesExclude, revealAll: showExcluded)
+            if visibility != self.visibility
                 || expanded != self.expanded || draft != self.draft || renaming != renamingPath {
                 rebuildPending = true
             }
@@ -1725,7 +1657,8 @@ final class FileTreeModel {
                 ? Set(warmPaths).union(requiredDirectories(root: root, rows: previousRows))
                 : changed
             let paths = candidates.filter {
-                visibility.revealAll || isVisible($0, in: root, excluding: visibility.exclude)
+                visibility.revealAll || isVisible($0, in: root, excluding: visibility.rules,
+                                                   ignoreCase: visibility.ignoreCase)
             }.sorted()
             queried.formUnion(paths)
             let fresh = await backend.list(directories: paths)
@@ -1858,18 +1791,13 @@ final class FileTreeModel {
     }
 
     nonisolated private static func isVisible(
-        _ path: String, in root: String, excluding patterns: [String]
+        _ path: String, in root: String, excluding rules: FilesExcludeGlob,
+        directory: Bool = true, ignoreCase: Bool = true
     ) -> Bool {
-        guard path == root || LocalPathScope.contains(path, in: root) else { return false }
+        guard LocalPathScope.contains(path, in: root) else { return false }
         guard path != root else { return true }
         let relative = String(path.dropFirst(root.hasSuffix("/") ? root.count : root.count + 1))
-        let parts = relative.split(separator: "/")
-        var prefix = ""
-        for part in parts {
-            prefix = prefix.isEmpty ? String(part) : prefix + "/" + part
-            if FilesExcludeGlob.excludes(prefix, patterns: patterns) { return false }
-        }
-        return true
+        return rules.isVisible(relative, directory: directory, ignoreCase: ignoreCase)
     }
 
 }

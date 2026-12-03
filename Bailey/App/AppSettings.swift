@@ -157,7 +157,7 @@ final class AppSettings {
     static let fontSizeRange: ClosedRange<Double> = 8...32
     static let defaultPanelFontSize: Double = 14
     static let panelFontSizeRange: ClosedRange<Double> = 9...18
-    static let defaultFilesExclude = ["**/.git"]
+    static let defaultFilesExclude = FilesExcludeGlob.defaults.patterns
 
     /// The language this process launched with, kept separate from the pending
     /// selection so Settings can explain when a relaunch is required.
@@ -297,13 +297,14 @@ final class AppSettings {
         didSet { save() }
     }
 
-    private(set) var filesExclude: [String]
+    private(set) var fileExclusions: FilesExcludeGlob
+    var filesExclude: [String] { fileExclusions.patterns }
 
     /// Apply one validated Files rule set only after its configuration is on disk.
     func applyFilesExclude(_ patterns: [String]) throws {
-        try FilesExcludeGlob.validate(patterns)
+        let rules = try FilesExcludeGlob(patterns)
         try persist(exclude: patterns)
-        filesExclude = patterns
+        fileExclusions = rules
     }
 
     init(configURL: URL = AppSettings.configURL,
@@ -362,12 +363,8 @@ final class AppSettings {
             } ?? LongLineDisplayWidth.standard.rawValue
         ) ?? .standard
         restoreTerminalHistory = toml["terminal.restore-history"]?.bool ?? false
-        if let patterns = toml["files.exclude"]?.strings,
-           (try? FilesExcludeGlob.validate(patterns)) != nil {
-            filesExclude = patterns
-        } else {
-            filesExclude = Self.defaultFilesExclude
-        }
+        fileExclusions = toml["files.exclude"]?.strings.flatMap { try? FilesExcludeGlob($0) }
+            ?? .defaults
         if controlsApplicationAppearance {
             applyAppearance()
             reloadThemeSelection()

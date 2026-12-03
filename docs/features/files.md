@@ -114,12 +114,18 @@ Git 未提交树按分组使用此入口，Files 树和历史 Git 目录不新�
 
 ## 文件可见性
 
-Settings → File Manager 中的 `files.exclude` 只决定 **Files 树显示什么**，不会删除内容，
-也不影响 Git 状态和 `⌘P` 的文件搜索。规则使用每行一个相对当前 Files 根目录的 Glob：
-`*`、`?` 匹配单层名称，
-独立的 `**` 匹配零级或多级目录；没有 `/` 的规则作用于任意层级的文件名，目录命中后其子树隐藏。默认只有 `**/.git`；
-设置为空列表会显示 `.git`，其它点文件和 `node_modules` 默认可见。
-不支持绝对路径、`..`、字符集和花括号表达式；无效规则或写盘失败会显示错误并保持此前生效值。
+Settings → File Manager 中的 `files.exclude` 同时作用于 Files 树和 `⌘P` 的文件结果。
+它不会删除文件，也不改变 Git 状态、打开编辑器或工作区监听。
+快速打开仍接受精确的项目相对文件路径，详见[文件搜索](command-palette.md#搜索与交互)。
+
+每行一个相对当前项目根目录的 [VS Code 风格 Glob](https://code.visualstudio.com/docs/editor/glob-patterns)。
+`build` 只匹配根目录中的名称；旧规则如需继续匹配任意层，请改为 `**/build`。
+支持 `*`、`?`、`**`、`[0-9]` 和 `{a,b}`。
+目录命中会隐藏整棵子树；例如加上 `!build/docs` 可保留 `build/docs` 及到达它的祖先，不显示其兄弟目录。
+通用例外不会打开版本控制目录；要保留其中的路径时须明确写出，例如 `!.git/hooks`。
+例外尽量写到具体路径；以 `**` 开头可能让快速打开多扫描目录。
+本机匹配忽略大小写，SSH 使用区分大小写的路径。绝对路径、`..`、不成对的括号等无法应用。
+Bailey 不读取 VS Code 的 `settings.json`，也不支持用同名兄弟文件触发的 `when` 规则。
 
 Files 标题栏与系统 File 菜单共享当前项目的临时显示状态：
 未显示时提供「Show Excluded Files」，已显示时切换为「Hide Excluded Files」，均不设快捷键。
@@ -153,7 +159,7 @@ Files 标题栏与系统 File 菜单共享当前项目的临时显示状态：
 `.gitignore` 规则及 Git index／引用元数据变化会使 `⌘P` 索引失效；
 linked worktree 的 Git 元数据使用这条监听的附加路径；
 监听根和 Git 元数据统一使用 FSEvents 的物理路径，避免 `/var` 与 `/private/var` 等别名漏掉事件。
-元数据目录本身的合并事件也使 ⌘P 索引失效，不能要求一定收到子文件路径。
+元数据目录或其祖先的合并事件也使 ⌘P 索引失效，不能要求一定收到子文件路径。
 普通文件内容修改和短暂的 `index.lock` 不重建文件名索引。
 
 **Windows 固定 SSH Files 优先使用系统文件事件通知**：可见面板启动独立、临时的 SSH PTY，

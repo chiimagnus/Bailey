@@ -39,7 +39,7 @@ Window 菜单 `⌘+`、`⌘-`、`⌘0` 按当前活动组的实际内容放大�
 图片／SVG 使用现有图形视口缩放，恢复适应窗口；音视频保留系统控件，无字号命令。
 调整立即作用于同类内容，不重建终端、编辑器或预览文档。
 Git Manager 提供树／列表布局及自部署托管域名映射。
-File Manager 只配置 Files 树排除规则；Projects 暂无选项。
+File Manager 配置 Files 树和快速打开共用的排除规则；Projects 暂无选项。
 Browser 默认开启「用系统默认浏览器打开网页链接」，适用于 Markdown 预览和源码；关闭后在 Bailey 内打开。
 配置键为 `browser.open-web-links-in-default-browser`，缺省为 `true`，更改立即生效。文件链接和文内锚点仍在 Bailey 内导航；
 显式新建浏览器、在浏览器运行 HTML，以及已打开网页内部的导航不受影响。
@@ -56,12 +56,14 @@ Browser 默认开启「用系统默认浏览器打开网页链接」，适用于
 
 ## 文件管理器排除规则
 
-Settings → File Manager 每行输入一个 Glob（`*`、`?`、
-`**`），点击「应用」后才进行验证与原子写盘；失败时保留原有有效规则并显示错误。「恢复默认排除规则」恢复 `**/.git`。
-`config.toml` 中使用 `files.exclude = ["**/.git", "**/node_modules"]` 形式；
-缺少该键默认仅隐藏 `.git`，显式 `files.exclude = []` 则不隐藏任何条目。
-设置由 `AppSettings.shared` 唯一持有，变化即时更新 Files 树，绝不影响 Git、
-命令面板或以后独立的搜索／监听规则。详情见 [文件可见性](files.md#文件可见性)。
+Settings → File Manager 每行输入一条规则，点击「应用」后才生效。
+无效规则或写盘失败会显示错误，保留此前的有效规则。
+「恢复默认排除规则」隐藏任意层级的 `.git`、`.svn`、`.hg`、`.jj`、`.DS_Store` 和 `Thumbs.db`；
+不会默认隐藏 `node_modules` 或构建目录。
+
+`config.toml` 中省略 `files.exclude` 使用默认规则，显式列表替换默认规则，`files.exclude = []` 关闭全部配置排除。
+例如 `files.exclude = ["**/.git", "build", "!build/docs"]`。
+详情见 [文件可见性](files.md#文件可见性)。
 
 ## 设置传播
 
