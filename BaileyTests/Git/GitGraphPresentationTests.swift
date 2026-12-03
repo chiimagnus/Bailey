@@ -15,10 +15,11 @@ final class GitGraphPresentationTests: XCTestCase {
 
     private func key(
         _ commits: [Commit], scope: String = "local", repository: String = "/repo",
-        expanded: Set<String> = []
+        expanded: Set<String> = [], messages: Set<String> = []
     ) -> Key {
         .init(scope: scope, repository: repository, commits: commits,
-              historicalFiles: [:], stashFiles: [:], expanded: expanded, collapsed: [], mode: .tree)
+              historicalFiles: [:], stashFiles: [:], expanded: expanded, collapsed: [], mode: .tree,
+              commitsWithMessage: messages)
     }
 
     private func prepare(_ key: Key, previous: Cache = Cache()) async throws -> Cache {
@@ -64,42 +65,32 @@ final class GitGraphPresentationTests: XCTestCase {
         XCTAssertNil(third.presentation(for: key(commits, repository: "/other")))
     }
 
-    func testCommitTooltipCancelsFastSweepsAndKeepsItsInteractiveCard() async throws {
-        let hover = GitCommitHover()
-        let clock = ContinuousClock()
-        func waitFor(_ expected: String?) async throws {
-            let limit = clock.now + .seconds(3)
-            while hover.visibleID != expected && clock.now < limit {
-                try await clock.sleep(for: .milliseconds(10))
-            }
-            XCTAssertEqual(hover.visibleID, expected)
+    func testExpandedCommitInsertsDetailsWithoutAddingAKeyboardStop() async throws {
+        let commits = [commit("head", parents: ["base"]), commit("base")]
+        let before = key(commits)
+        let first = try await prepare(before)
+        let collapsed = try XCTUnwrap(first.presentation(for: before)?.display)
+        let after = key(commits, expanded: ["head"], messages: ["head"])
+        let next = try await prepare(after, previous: first)
+        let expanded = try XCTUnwrap(next.presentation(for: after)?.display)
+        let id = after.prefix + "base"
+        XCTAssertEqual(expanded.runs.flatMap { $0.rows.map(\.height) }, [.commit, .details, .standard, .commit])
+        XCTAssertEqual(expanded.navigationIDs, collapsed.navigationIDs)
+        let withoutMessage = key(commits, expanded: ["head"])
+        let noBody = try await prepare(withoutMessage, previous: first)
+        XCTAssertFalse(try XCTUnwrap(noBody.presentation(for: withoutMessage)).display.runs.contains { $0.height == .details })
+        let paged = key(commits + [commit("older")], expanded: ["head"], messages: ["head"])
+        let pagedCache = try await prepare(paged, previous: next)
+        let pagedDisplay = try XCTUnwrap(pagedCache.presentation(for: paged)?.display)
+        XCTAssertEqual(pagedDisplay.runs.first { $0.height == .details }?.id,
+                       expanded.runs.first { $0.height == .details }?.id)
+        for scale: CGFloat in [0.8, 1, 1.5] {
+            let position = try XCTUnwrap(expanded.positions[id])
+            let previous = try XCTUnwrap(collapsed.positions[id])
+            XCTAssertEqual(position.offset(at: scale, messageHeight: 13 * scale)
+                            - previous.offset(at: scale, messageHeight: 0),
+                           13 * scale + RecentCommitsView.GraphRow.Height.standard.points(at: scale), accuracy: 0.001)
         }
-
-        hover.row("swept", isInside: true)
-        XCTAssertNil(hover.visibleID, "Entering a row is not enough to show the tooltip")
-        hover.row("swept", isInside: false)
-        hover.row("resting", isInside: true)
-        try await waitFor("resting")
-
-        hover.row("resting", isInside: false)
-        hover.card("resting", isInside: true)
-        try await clock.sleep(for: .milliseconds(260))
-        XCTAssertEqual(hover.visibleID, "resting", "Moving into the card cancels its pending dismissal")
-        hover.card("resting", isInside: false)
-        try await waitFor(nil)
-
-        hover.row("scroll", isInside: true)
-        try await waitFor("scroll")
-        hover.setScrolling(true)
-        XCTAssertNil(hover.visibleID)
-        hover.row("wrong-scroll-target", isInside: true)
-        hover.setScrolling(false)
-        hover.row("new-repository", isInside: true)
-        try await waitFor("new-repository")
-        hover.dismiss("scroll")
-        XCTAssertEqual(hover.visibleID, "new-repository", "An old binding must not dismiss a new tooltip")
-        hover.dismiss()
-        XCTAssertNil(hover.visibleID)
     }
 
     func testGraphRetainsExistingRunWhenPrependingOrAppendingHistory() async throws {

@@ -1094,53 +1094,12 @@ final class GitStatusModel {
         let verification: Verification
     }
 
-    nonisolated struct CommitHoverDetails: Equatable, Sendable {
-        nonisolated struct Changes: Equatable, Sendable {
-            var files = 0
-            var insertions = 0
-            var deletions = 0
-        }
-
-        let authoredAt: Date
-        let body: String
-        let changes: Changes?
-
-        static func parse(_ output: Data) -> Self? {
-            let fields = output.split(separator: 0, maxSplits: 2, omittingEmptySubsequences: false)
-            guard fields.count == 3, let timestamp = TimeInterval(String(decoding: fields[0], as: UTF8.self))
-            else { return nil }
-            let body = String(decoding: fields[1], as: UTF8.self)
-                .trimmingCharacters(in: .newlines)
-            let stats = String(decoding: fields[2], as: UTF8.self)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            return Self(authoredAt: Date(timeIntervalSince1970: timestamp), body: body,
-                        changes: parseChanges(stats))
-        }
-
-        private static func parseChanges(_ stats: String) -> Changes? {
-            var changes = Changes()
-            if stats.isEmpty { return changes }
-            for component in stats.split(separator: ",") {
-                let tokens = component.split(whereSeparator: \.isWhitespace)
-                guard let first = tokens.first, let count = Int(first), count >= 0 else { return nil }
-                switch tokens.dropFirst().joined(separator: " ") {
-                case "file changed", "files changed": changes.files = count
-                case "insertion(+)", "insertions(+)": changes.insertions = count
-                case "deletion(-)", "deletions(-)": changes.deletions = count
-                default: return nil
-                }
-            }
-            return changes
-        }
-    }
-
-    func commitHoverDetails(for commit: RecentCommit, target: ActionTarget) async -> CommitHoverDetails? {
+    func readCommitMessage(for commit: RecentCommit, target: ActionTarget) async -> String? {
         guard commit.stash == nil, commit.worktree == nil,
               canBrowse(target), recentCommits.contains(where: { $0.hash == commit.hash })
         else { return nil }
         let result = await GitCommandExecution.runData(
-            ["show", "--format=format:%at%x00%b%x00", "--encoding=UTF-8", "--shortstat",
-             "--diff-merges=first-parent", "--no-ext-diff", "--no-textconv",
+            ["show", "-s", "--format=%b", "--encoding=UTF-8",
              "--no-notes", "--no-show-signature", "--color=never", commit.hash, "--"],
             in: target.repository, timeout: 5, stdoutLimit: 2 << 20,
             environment: ["GIT_NO_LAZY_FETCH": "1"], backend: backend
@@ -1148,7 +1107,7 @@ final class GitStatusModel {
         guard !Task.isCancelled, result.status == 0, canBrowse(target),
               recentCommits.contains(where: { $0.hash == commit.hash })
         else { return nil }
-        return CommitHoverDetails.parse(result.stdout)
+        return String(data: result.stdout, encoding: .utf8)?.trimmingCharacters(in: .newlines)
     }
 
     /// Commit history contains only metadata. File changes are read for
