@@ -18,6 +18,7 @@ final class WorkspaceSmokeUITests: XCTestCase {
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
         let add = WorkspaceUITestSupport.element("bailey.projects.addPicker", in: app)
         XCTAssertTrue(add.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.windows.firstMatch.buttons["Settings"].exists)
         add.click()
         let local = app.buttons["Add Projects…"]
         let remote = app.buttons["Add SSH Files or Projects…"]
@@ -45,6 +46,14 @@ final class WorkspaceSmokeUITests: XCTestCase {
         XCTAssertTrue(dismiss.waitForNonExistence(timeout: 10),
                       "Escape must dismiss the SSH overlay without leaving a native sheet")
         XCTAssertEqual(app.windows.count, 1)
+
+        let help = app.menuBars.menuBarItems["Help"]
+        XCTAssertTrue(help.waitForExistence(timeout: 5))
+        help.click()
+        let baileyHelp = help.menuItems["Bailey Help"]
+        XCTAssertTrue(baileyHelp.exists)
+        XCTAssertTrue(baileyHelp.isEnabled)
+        XCTAssertFalse(help.menuItems["Bailey Dev Help"].exists)
     }
 
     func testRepeatedLaunchDoesNotResetTheCurrentTestProject() throws {

@@ -15,7 +15,7 @@
 
 ## 设置界面
 
-`⌘,`、命令面板和 Projects 面板都打开同一个设置窗口。左侧按功能分为 Common、Text Editor、Terminal、Browser、
+`⌘,` 和命令面板都打开同一个设置窗口。左侧按功能分为 Common、Text Editor、Terminal、Browser、
 File Manager、Git Manager、Projects，以及连接设置（端口转发、手机通知）。右侧使用系统 `Form`；
 拖动窗口边缘可调整大小。用标题栏箭头或 `⌘[`、`⌘]` 在本次 App 会话访问过的分类之间后退和前进；
 后退后改选其他分类会清除原本可前进的记录。

@@ -251,6 +251,11 @@ private struct BaileyCommands: Commands {
         }
         CommandGroup(replacing: .newItem) {}
         CommandGroup(replacing: .saveItem) {}
+        CommandGroup(replacing: .help) {
+            Button(String(localized: "Bailey Help", table: "Interface")) {
+                NSWorkspace.shared.open(URL(string: "https://github.com/chiimagnus/Bailey/issues/new")!)
+            }
+        }
 
         CommandGroup(after: .undoRedo) {
             Button(String(localized: "Save", table: "Interface")) {
