@@ -30,7 +30,7 @@ final class GitGraphUITests: XCTestCase {
 
         XCTAssertTrue([card.label, card.value as? String ?? ""].contains("A real second paragraph"),
                       card.debugDescription)
-        XCTAssertLessThanOrEqual(abs(fileRow.frame.minY - card.frame.maxY), 3)
+        XCTAssertEqual(fileRow.frame.minY - card.frame.maxY, 3, accuracy: 2)
         let before = try fixture.git(["rev-parse", "HEAD"])
         XCTAssertEqual(try fixture.git(["status", "--porcelain"]), Data())
         commit.click()
