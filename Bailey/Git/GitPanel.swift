@@ -2021,7 +2021,7 @@ struct GitPanel: View {
                                     repoRoot: worktree.path, path: entry.path,
                                     staged: staged, untracked: entry.isUntracked,
                                     origPath: entry.diffOriginalPath(staged: staged),
-                                    activating: false
+                                    activating: false, intent: .browse
                                 )
                             },
                             canActOnWorktrees: !model.isBusy && model.hasCurrentWorktrees

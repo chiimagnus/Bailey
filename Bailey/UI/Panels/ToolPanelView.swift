@@ -162,7 +162,12 @@ struct ToolPanelView: View {
                         git: git,
                         sshHost: project.sshHost,
                         currentFilePath: openFilePath,
-                        openFile: { manager.openFile($0, activating: $1) },
+                        openFile: { path, intent in
+                            switch intent {
+                            case .browse: project.browseFile(path)
+                            case .keep: project.openFile(path)
+                            }
+                        },
                         isActive: project.dock.activeGroup?.selected == .files,
                         canFocusKeyboard: {
                             guard !manager.isCommandPaletteVisible,
@@ -243,7 +248,7 @@ struct ToolPanelView: View {
                             staged: staged,
                             untracked: entry.isUntracked,
                             origPath: entry.origPath,
-                            activating: false
+                            activating: false, intent: .browse
                         )
                     },
                     openCommitDiff: { commit, file in
@@ -255,7 +260,7 @@ struct ToolPanelView: View {
                             parentHash: file.fromStashUntracked ? nil : commit.parentHashes.first,
                             status: file.fromStashUntracked ? "A" : file.status,
                             origPath: file.originalPath,
-                            activating: false
+                            activating: false, intent: .browse
                         )
                     }
                 )

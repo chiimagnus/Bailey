@@ -90,6 +90,69 @@ final class WorkspaceFilesUITests: XCTestCase {
         app.menuItems["Hide Excluded Files"].click()
     }
 
+    func testSingleClickAndSpaceReuseOneFileBrowsingTabWithoutTakingFilesFocus() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let first = try fixture.file("01 first.txt", text: "first file contents\n")
+        let second = try fixture.file("02 second.txt", text: "second file contents\n")
+        let third = try fixture.file("03 third.txt", text: "third file contents\n")
+        let extra = try fixture.file("04 fourth.txt", text: "fourth file contents\n")
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true
+        )
+        let window = app.windows.firstMatch
+        WorkspaceUITestSupport.element("bailey.dock.files", in: app).click()
+        let firstRow = WorkspaceUITestSupport.fileRow(first, in: window)
+        let secondRow = WorkspaceUITestSupport.fileRow(second, in: window)
+        let thirdRow = WorkspaceUITestSupport.fileRow(third, in: window)
+        let firstTab = WorkspaceUITestSupport.fileTab(first, in: window)
+        let secondTab = WorkspaceUITestSupport.fileTab(second, in: window)
+        let thirdTab = WorkspaceUITestSupport.fileTab(third, in: window)
+        XCTAssertTrue(firstRow.waitForExistence(timeout: 12))
+        firstRow.click()
+        XCTAssertTrue(firstTab.waitForExistence(timeout: 10))
+        secondRow.click()
+        XCTAssertTrue(secondTab.waitForExistence(timeout: 10))
+        XCTAssertFalse(firstTab.exists, "A second file browse replaces the clean temporary tab")
+        let visibleSource = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.textViews.firstMatch.value as? String == "second file contents\n"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [visibleSource], timeout: 10), .completed)
+
+        app.typeKey(.downArrow, modifierFlags: [])
+        XCTAssertFalse(thirdTab.exists, "Moving the cursor in Files is not an open action")
+        XCTAssertTrue(secondTab.exists)
+        app.typeKey(.space, modifierFlags: [])
+        XCTAssertTrue(thirdTab.waitForExistence(timeout: 10))
+        XCTAssertFalse(secondTab.exists, "Space previews through the same slot")
+        XCTAssertTrue(thirdRow.isSelected, "Files retains its real selection and keyboard input")
+        app.typeKey(.return, modifierFlags: [])
+        firstRow.click()
+        XCTAssertTrue(firstTab.waitForExistence(timeout: 10))
+        XCTAssertTrue(thirdTab.exists, "Return promotes the browsed document instead of duplicating it")
+        thirdTab.click()
+        let switchedBack = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.textViews.firstMatch.value as? String == "third file contents\n"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [switchedBack], timeout: 10), .completed)
+        XCTAssertTrue(firstTab.exists, "Selecting a permanent tab must not close the preview")
+        firstRow.doubleClick()
+        let matchingFirst = window.buttons.matching(identifier: "bailey.tab.file")
+            .matching(NSPredicate(format: "value == %@", first.standardizedFileURL.path))
+        XCTAssertEqual(matchingFirst.count, 1, "A permanent open must reuse the exact existing preview")
+        secondRow.click()
+        XCTAssertTrue(secondTab.waitForExistence(timeout: 10))
+        XCTAssertTrue(firstTab.exists, "Double-clicking a file keeps it")
+        secondTab.doubleClick()
+        let extraRow = WorkspaceUITestSupport.fileRow(extra, in: window)
+        XCTAssertTrue(extraRow.waitForExistence(timeout: 10))
+        extraRow.click()
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(extra, in: window).waitForExistence(timeout: 10))
+        XCTAssertTrue(secondTab.exists, "Double-clicking the temporary tab itself keeps it")
+        XCTAssertEqual(try String(contentsOf: first, encoding: .utf8), "first file contents\n")
+        XCTAssertEqual(try String(contentsOf: second, encoding: .utf8), "second file contents\n")
+    }
+
     func testRealSettingsExcludeAndFileTabRevealHiddenRow() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let hidden = try fixture.file("workspace/node_modules/hidden.swift", text: "real hidden editor bytes\n")

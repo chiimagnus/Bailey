@@ -797,6 +797,57 @@ final class WorkspaceRetentionUITests: XCTestCase {
                       "Closing Settings must preserve the original workspace window")
     }
 
+    func testNormalQuitRestoresProvisionalFileAndItsReplacementSlot() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let kept = try fixture.file("workspace/01 kept.swift", text: "let kept = 1\n")
+        let preview = try fixture.file("workspace/02 preview.txt", text: "temporary document\n")
+        let next = try fixture.file("workspace/03 next.md", text: "# Replacement document\n")
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: fixture.root,
+            project: kept.deletingLastPathComponent(), clipboardIsReadOnly: true
+        )
+        let window = app.windows.firstMatch
+        WorkspaceUITestSupport.element("bailey.dock.files", in: app).click()
+        let keptRow = WorkspaceUITestSupport.fileRow(kept, in: window)
+        XCTAssertTrue(keptRow.waitForExistence(timeout: 15))
+        keptRow.doubleClick()
+        WorkspaceUITestSupport.fileRow(preview, in: window).click()
+        func awaitSource(_ body: String) {
+            let source = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                window.textViews.firstMatch.value as? String == body
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [source], timeout: 15), .completed)
+        }
+        awaitSource("temporary document\n")
+
+        app.typeKey("q", modifierFlags: .command)
+        let stopped = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.state == .notRunning
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [stopped], timeout: 15), .completed)
+        app.launch()
+        app.activate()
+        XCTAssertTrue(window.waitForExistence(timeout: 15))
+        XCTAssertEqual(app.windows.count, 1)
+        let keptTab = WorkspaceUITestSupport.fileTab(kept, in: window)
+        let previewTab = WorkspaceUITestSupport.fileTab(preview, in: window)
+        XCTAssertTrue(keptTab.waitForExistence(timeout: 15))
+        XCTAssertTrue(previewTab.waitForExistence(timeout: 15))
+        awaitSource("temporary document\n")
+
+        WorkspaceUITestSupport.element("bailey.dock.files", in: app).click()
+        WorkspaceUITestSupport.fileRow(next, in: window).click()
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(next, in: window)
+            .waitForExistence(timeout: 15))
+        XCTAssertTrue(previewTab.waitForNonExistence(timeout: 10),
+                      "The restored text preview must be replaced, not promoted")
+        XCTAssertTrue(keptTab.exists, "The restored permanent file must not be evicted")
+        XCTAssertEqual(try String(contentsOf: kept, encoding: .utf8), "let kept = 1\n")
+        XCTAssertEqual(try String(contentsOf: preview, encoding: .utf8), "temporary document\n")
+        XCTAssertEqual(try String(contentsOf: next, encoding: .utf8), "# Replacement document\n")
+    }
+
     func testNormalQuitVetoesFailedSaveThenWritesAndRestoresSession() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("quit/unsaved.swift", text: "let original = 1\n")

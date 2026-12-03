@@ -86,7 +86,7 @@ struct FileTreePanel: View {
     let git: GitStatusModel
     let sshHost: String?
     let currentFilePath: String?
-    let openFile: (String, Bool) -> Void
+    let openFile: (String, DocumentOpenIntent) -> Void
     var isActive = true
     var canFocusKeyboard: () -> Bool = { true }
     var onKeyboardAttached: (TreeKeyboardView) -> Void = { _ in }
@@ -191,7 +191,7 @@ private struct FileTreeScrollView: View {
     @Binding var dropTargetDirectory: String?
     let sshHost: String?
     let currentFilePath: String?
-    let openFile: (String, Bool) -> Void
+    let openFile: (String, DocumentOpenIntent) -> Void
     let isActive: Bool
     let canFocusKeyboard: () -> Bool
     let onKeyboardAttached: (TreeKeyboardView) -> Void
@@ -389,13 +389,13 @@ private struct FileTreeScrollView: View {
         case 36 where modifiers.isEmpty, 76 where modifiers.isEmpty: // Return and keypad Enter
             guard let row = model.selectedItem else { return false }
             if row.isDirectory { Task { await model.toggle(row) } }
-            else { openFile(row.path, true) }
+            else { openFile(row.path, .keep) }
         case 49 where modifiers.isEmpty: // Space explicitly browses the focused file
             guard let row = model.selectedItem else { return false }
             if row.isDirectory { Task { await model.toggle(row) } }
             else {
                 model.select(row)
-                openFile(row.path, false)
+                openFile(row.path, .browse)
             }
         case 53 where modifiers.isEmpty: model.clearExplicitSelection() // Escape
         default: return false
@@ -411,7 +411,7 @@ private struct FileTreeRow: View {
     let item: FileTreeModel.Item
     @Binding var dropTargetDirectory: String?
     let sshHost: String?
-    let openFile: (String, Bool) -> Void
+    let openFile: (String, DocumentOpenIntent) -> Void
     let listFocused: Bool
     let focusKeyboard: () -> Void
     let pointerSelectionModifiers: () -> NSEvent.ModifierFlags
@@ -508,7 +508,12 @@ private struct FileTreeRow: View {
                 .overlay {
                     ContextMenuClickTarget(onContextClick: { selectForContextMenu(item) },
                                            onMenuClosed: { model.dismissContextMenu(target: item.path) },
-                                           isExpectedMenu: isMenuForCurrentRow)
+                                           isExpectedMenu: isMenuForCurrentRow,
+                                           onMiddleClick: item.isDirectory ? nil : {
+                                               guard isCurrentTarget() else { return }
+                                               model.select(item)
+                                               openFile(item.path, .keep)
+                                           })
                         .contextMenu { rowMenu(for: item) }
                 }
                 .overlay {
@@ -518,13 +523,8 @@ private struct FileTreeRow: View {
                         if item.isDirectory {
                             if selectForClick() { return }
                             Task { await model.toggle(item) }
-                        } else {
-                            if !selectForClick() { openFile(item.path, false) }
-                            if event.clickCount == 2,
-                               !event.modifierFlags.contains(.command),
-                               !event.modifierFlags.contains(.shift) {
-                                openFile(item.path, true)
-                            }
+                        } else if !selectForClick() {
+                            openFile(item.path, event.clickCount == 2 ? .keep : .browse)
                         }
                     }
                 }
@@ -705,7 +705,7 @@ private struct FileTreeRow: View {
         Task {
             guard isCurrentTarget() else { return }
             if let created = await model.commitDraft(name: name, isCurrentTarget: isCurrentTarget) {
-                if isCurrentTarget() { openFile(created, true) }
+                if isCurrentTarget() { openFile(created, .keep) }
             }
             refreshGitStatus()
         }
@@ -766,13 +766,13 @@ private struct FileTreeRow: View {
                 isDropTarget: isDropTarget(item.path),
                 open: {
                     guard isCurrentTarget() else { return }
-                    if !selectForClick() { openFile(item.path, false) }
+                    if !selectForClick() { openFile(item.path, .browse) }
                 },
                 activate: {
                     let modifiers = pointerSelectionModifiers()
                     guard isCurrentTarget(), !modifiers.contains(.command),
                           !modifiers.contains(.shift) else { return }
-                    openFile(item.path, true)
+                    openFile(item.path, .keep)
                 }
             ) { _ in EmptyView() }
         }

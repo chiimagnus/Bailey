@@ -3163,6 +3163,93 @@ final class FileTabPersistenceTests: XCTestCase {
         XCTAssertEqual(file.text, "Name,Value\nItem,new\n")
     }
 
+    func testBrowsingDoesNotRetireSourceEditorDuringNativeComposition() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("First.txt")
+        let other = root.appendingPathComponent("Other.txt")
+        let original = "before 👋after\r\n"
+        try Data(original.utf8).write(to: path)
+        try Data("separate".utf8).write(to: other)
+        let project = Project(customDirectory: root.path, layout: .init())
+        defer { project.terminateAll() }
+        project.browseFile(path.path)
+        let tab = try XCTUnwrap(project.selectedTab)
+        guard case .file(let file) = tab.content else { return XCTFail("Expected a file") }
+        try await file.waitForText()
+        let host = NSHostingView(rootView: SourceTextEditor(file: file,
+            font: .monospacedSystemFont(ofSize: 13, weight: .regular),
+            palette: .theme(dark: false), wrapLines: false, isFocused: false))
+        let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 500, height: 280),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+        let editor = try XCTUnwrap((file.editorView as? NSScrollView)?.documentView as? NativeCodeTextView)
+        editor.setSelectedRange((original as NSString).range(of: "after"))
+        editor.setMarkedText("中文", selectedRange: NSRange(location: 2, length: 0), replacementRange: .notFound)
+        XCTAssertTrue(editor.hasMarkedText())
+        project.browseFile(other.path)
+        XCTAssertTrue(project.tabs.contains { $0 === tab })
+        XCTAssertTrue(editor.hasMarkedText(), "Browsing must not detach an unfinished source composition")
+        editor.insertText("完成", replacementRange: .notFound)
+        XCTAssertEqual(file.text, "before 👋完成\r\n")
+        XCTAssertEqual(try Data(contentsOf: path), Data(original.utf8))
+    }
+
+    func testBrowsingDoesNotDiscardAProvisionalCSVGridEdit() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("Browse.csv")
+        let other = root.appendingPathComponent("Another.txt")
+        let original = "Name,Value\nItem,old\n"
+        try original.write(to: path, atomically: true, encoding: .utf8)
+        try "separate".write(to: other, atomically: true, encoding: .utf8)
+        let project = Project(customDirectory: root.path, layout: .init())
+        defer { project.terminateAll() }
+        project.browseFile(path.path)
+        let tab = try XCTUnwrap(project.selectedTab)
+        guard case .file(let file) = tab.content else { return XCTFail("Expected a file") }
+        try await file.waitForText()
+        let loaded = try await file.delimitedSnapshot()
+        let snapshot = try XCTUnwrap(loaded)
+        let grid = DelimitedGrid()
+        grid.file = file
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 500, height: 260),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = grid
+        window.orderBack(nil)
+        defer { grid.detach(); window.close() }
+        let presentation = try await DelimitedTablePresentation.evaluate(
+            source: snapshot.source, index: snapshot.index, configuration: file.delimitedTable.configuration
+        )
+        await grid.install(snapshot, presentation: presentation)?.value
+        grid.layoutSubtreeIfNeeded()
+        grid.table.onEdit(.init(row: 0, column: 1))
+        let editor = try XCTUnwrap(grid.activeEditor)
+        editor.setMarkedText("n", selectedRange: NSRange(location: 1, length: 0),
+                             replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        XCTAssertFalse(file.isDirty, "The source bytes have not received this native cell draft yet")
+        XCTAssertTrue(editor.hasMarkedText())
+        project.browseFile(other.path)
+        let next = try XCTUnwrap(project.selectedTab)
+        XCTAssertTrue(project.tabs.contains { $0 === tab })
+        XCTAssertEqual(project.dock.group(containing: .tab(tab.id))?.browsingTabID, next.id)
+        XCTAssertTrue(editor.hasMarkedText(), "Browsing must not retire the grid's active input")
+        editor.insertText("new", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        grid.finishEditing()
+        let accepted = try XCTUnwrap(file.delimitedEditTask)
+        let applied = await accepted.value
+        XCTAssertTrue(applied)
+        XCTAssertEqual(file.text, "Name,Value\nItem,new\n")
+        XCTAssertEqual(try String(contentsOf: path, encoding: .utf8), original)
+    }
+
     func testAcceptedCSVInputSurvivesDisconnectAndSameMachineReconnect() async throws {
         for committed in [false, true] {
             let path = "/fixture/\(UUID().uuidString).csv"

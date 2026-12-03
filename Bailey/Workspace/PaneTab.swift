@@ -1,5 +1,7 @@
 import Foundation
 
+nonisolated enum DocumentOpenIntent: Equatable { case browse, keep }
+
 enum PaneContent: nonisolated Identifiable {
     case session(TerminalSession)
     case file(FileTab)
@@ -44,6 +46,24 @@ enum PaneContent: nonisolated Identifiable {
         case .diff(let diff): diff.path
         case .session, .browser: nil
         }
+    }
+
+    @MainActor var canReplaceBrowsingTab: Bool {
+        switch self {
+        case .file(let file): file.canReplaceBrowsingTab
+        case .diff(let diff): diff.canReplaceBrowsingTab
+        case .session, .browser: false
+        }
+    }
+
+    @MainActor @discardableResult
+    func setBrowsingEditHandler(_ handler: (() -> Void)?) -> Bool {
+        switch self {
+        case .file(let file): file.onBrowsingDocumentEdit = handler
+        case .diff(let diff): diff.onBrowsingDocumentEdit = handler
+        case .session, .browser: return false
+        }
+        return true
     }
 
     @MainActor var isDirty: Bool {

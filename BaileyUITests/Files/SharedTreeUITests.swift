@@ -731,11 +731,14 @@ final class SharedTreeUITests: XCTestCase {
         longRow.click()
         let narrowStart = try rowPixels(longRow)
         longRow.scroll(byDeltaX: -360, deltaY: 0)
-        let narrowMoved = try rowPixels(longRow)
-        XCTAssertNotEqual(narrowStart, narrowMoved,
-                          "A real long file name must scroll inside its narrow Files row")
+        let narrowMoved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let pixels = try? self.rowPixels(longRow) else { return false }
+            return pixels != narrowStart
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [narrowMoved], timeout: 5), .completed,
+                       "A real long file name must scroll inside its narrow Files row")
 
-        shortRow.click()
+        shortRow.doubleClick()
         let shortStart = try rowPixels(shortRow)
         shortRow.scroll(byDeltaX: -360, deltaY: 0)
         XCTAssertEqual(try rowPixels(shortRow), shortStart,

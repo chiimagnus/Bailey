@@ -62,6 +62,7 @@ final class FileTab: nonisolated Identifiable {
         didSet { if path != oldValue { onSnapshotChange?() } }
     }
     @ObservationIgnored var onSnapshotChange: (() -> Void)?
+    @ObservationIgnored var onBrowsingDocumentEdit: (() -> Void)?
 
     nonisolated enum Content: Sendable {
         case text
@@ -312,6 +313,7 @@ final class FileTab: nonisolated Identifiable {
     /// notification; only direct edits require one deferred full reconciliation.
     private func nativeStorageDidChange() {
         guard case .text = content else { return }
+        onBrowsingDocumentEdit?()
         let edited = nativeTextStorage.editedRange
         let delta = nativeTextStorage.changeInLength
         if let offset = markdownReadingOffset {
@@ -422,6 +424,15 @@ final class FileTab: nonisolated Identifiable {
     private(set) var delimitedEditTask: Task<Bool, Never>?
     private(set) var delimitedDraft: DelimitedDraft?
     var hasPendingDelimitedEdit: Bool { delimitedEditingGrid != nil || delimitedEditTask != nil || delimitedDraft != nil }
+
+    var canReplaceBrowsingTab: Bool {
+        guard !isRetired, !isDirty, !isSaving, saveError == nil, !autoSaveSuspendedForClose,
+              !hasPendingDelimitedEdit, !fileMutationHeld,
+              pendingTextPublication == nil, pendingAnnotationPublication == nil else { return false }
+        let editor = editorCoordinator?.scrollView?.documentView as? NativeCodeTextView
+        return editor?.hasMarkedText() != true
+    }
+
     private var textEditRevision: UInt = 0
     @ObservationIgnored private var cachedMarkdownResource: PreviewResource?
     @ObservationIgnored var markdownReadingOffset: Int? {
@@ -1338,6 +1349,7 @@ final class FileTab: nonisolated Identifiable {
         if isDirty != dirty {
             isDirty = dirty
             if dirty {
+                onBrowsingDocumentEdit?()
                 // A read started while the buffer was clean must never replace
                 // an edit that happened before that read completed.
                 invalidateReload()

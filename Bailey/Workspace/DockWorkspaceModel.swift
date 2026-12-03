@@ -49,11 +49,13 @@ nonisolated struct DockGroup: Codable, Equatable, Sendable {
     let id: UUID
     var items: [DockItem]
     var selected: DockItem?
+    var browsingTabID: UUID?
 
-    init(id: UUID = UUID(), items: [DockItem], selected: DockItem? = nil) {
+    init(id: UUID = UUID(), items: [DockItem], selected: DockItem? = nil, browsingTabID: UUID? = nil) {
         self.id = id
         self.items = items
         self.selected = selected.flatMap { items.contains($0) ? $0 : nil } ?? items.first
+        self.browsingTabID = browsingTabID.flatMap { items.contains(.tab($0)) ? $0 : nil }
     }
 }
 
@@ -95,6 +97,13 @@ nonisolated indirect enum DockNode: Codable, Equatable, Sendable {
     func group(id: UUID) -> DockGroup? { firstGroup { $0.id == id } }
     func group(containing item: DockItem) -> DockGroup? { firstGroup { $0.items.contains(item) } }
 
+    func tabDestination(near selectedTab: UUID?) -> DockGroup? {
+        selectedTab.flatMap { group(containing: .tab($0)) }
+            ?? firstGroup { $0.items.isEmpty }
+            ?? firstGroup { $0.items.contains { $0.tabID != nil } }
+            ?? firstGroup { _ in true }
+    }
+
     func editingGroup(_ id: UUID, _ edit: (inout DockGroup) -> Void) -> DockNode {
         switch self {
         case .group(var group):
@@ -125,6 +134,7 @@ nonisolated indirect enum DockNode: Codable, Equatable, Sendable {
         let updated = editingGroup(group.id) { group in
             group.items.removeAll { $0 == item }
             if group.selected == item { group.selected = group.items.first }
+            if let id = group.browsingTabID, item == .tab(id) { group.browsingTabID = nil }
         }
         return updated.removingEmptyGroup(group.id) ?? updated
     }
@@ -212,17 +222,20 @@ nonisolated struct DockSavedGroup: Codable, Equatable, Sendable {
     var id: UUID
     var items: [DockSavedItem]
     var selected: DockSavedItem?
+    var browsingTabIndex: Int? = nil
 }
 
 extension DockSavedGroup {
     init(_ group: DockGroup, tabIDs: [UUID]) {
         self.init(id: group.id, items: group.items.compactMap { DockSavedItem($0, tabIDs: tabIDs) },
-                  selected: group.selected.flatMap { DockSavedItem($0, tabIDs: tabIDs) })
+                  selected: group.selected.flatMap { DockSavedItem($0, tabIDs: tabIDs) },
+                  browsingTabIndex: group.browsingTabID.flatMap { tabIDs.firstIndex(of: $0) })
     }
 
     func restore(tabIDs: [UUID]) -> DockGroup {
-        DockGroup(id: id, items: items.compactMap { $0.resolve(tabIDs: tabIDs) },
-                  selected: selected?.resolve(tabIDs: tabIDs))
+        let browsing = browsingTabIndex.flatMap { tabIDs.indices.contains($0) ? tabIDs[$0] : nil }
+        return DockGroup(id: id, items: items.compactMap { $0.resolve(tabIDs: tabIDs) },
+                         selected: selected?.resolve(tabIDs: tabIDs), browsingTabID: browsing)
     }
 }
 
@@ -258,6 +271,12 @@ final class DockWindowLayout {
 final class DockWorkspaceModel {
     enum SelectionChange { case replace, preserve, toggle, range }
     enum CommandScope { case selection, otherTabs }
+    struct BrowsingPlacement {
+        let id: UUID
+        let groupID: UUID
+        let replacing: UUID?
+    }
+
     private struct ExtendedSelection {
         var items: Set<DockItem>
         var anchor: DockItem?
@@ -293,7 +312,8 @@ final class DockWorkspaceModel {
                     selected = previous.selected ?? selected
                 }
             }
-            group = DockGroup(id: group.id, items: items, selected: selected)
+            group = DockGroup(id: group.id, items: items, selected: selected,
+                              browsingTabID: local[group.id]?.browsingTabID)
         }
     }
 
@@ -370,6 +390,7 @@ final class DockWorkspaceModel {
         if changesLayout {
             let structure = updated.mappingGroups { group in
                 group.items.removeAll { $0.contentTabID != nil }
+                group.browsingTabID = nil
                 group.selected = layout.root.group(id: group.id)?.selected
                     .flatMap { group.items.contains($0) ? $0 : nil } ?? group.items.first
             }
@@ -459,13 +480,32 @@ final class DockWorkspaceModel {
         update(current, from: current)
     }
 
+    func keepBrowsingTab(_ id: UUID) {
+        let current = root
+        guard let group = current.group(containing: .tab(id)), group.browsingTabID == id else { return }
+        update(current.editingGroup(group.id) { $0.browsingTabID = nil }, from: current)
+    }
+
     /// Keep new tabs near the selected tab, otherwise prefer an empty group.
-    /// There is no privileged main/left/right container.
-    func syncTabs(_ tabIDs: [UUID], near selectedTab: UUID?) {
+    /// A browse replaces only the previous temporary slot, at its existing position.
+    func syncTabs(_ tabIDs: [UUID], near selectedTab: UUID?, browsing: BrowsingPlacement? = nil) {
         let allowed = Set(tabIDs)
         var seen = Set<DockItem>()
         let current = root
-        var updated = current.mappingGroups { group in
+        var updated = current
+        if let browsing, allowed.contains(browsing.id) {
+            updated = current.editingGroup(browsing.groupID) { group in
+                let item = DockItem.tab(browsing.id)
+                if let old = browsing.replacing, let index = group.items.firstIndex(of: .tab(old)) {
+                    group.items[index] = item
+                } else {
+                    group.items.append(item)
+                }
+                group.browsingTabID = browsing.id
+                group.selected = item
+            }
+        }
+        updated = updated.mappingGroups { group in
             group.items = group.items.filter { item in
                 if let id = item.contentTabID, !allowed.contains(id) { return false }
                 return seen.insert(item).inserted
@@ -473,18 +513,15 @@ final class DockWorkspaceModel {
             if let selected = group.selected, !group.items.contains(selected) {
                 group.selected = group.items.first
             }
+            if let id = group.browsingTabID, !group.items.contains(.tab(id)) {
+                group.browsingTabID = nil
+            }
         }
         let missing = tabIDs.map(DockItem.tab).filter { !seen.contains($0) }
-        if !missing.isEmpty {
-            let groups = updated.groups
-            if let destination = selectedTab.flatMap({ updated.group(containing: .tab($0)) })
-                ?? groups.first(where: { $0.items.isEmpty })
-                ?? groups.first(where: { $0.items.contains { $0.tabID != nil } })
-                ?? groups.first {
-                updated = updated.editingGroup(destination.id) { group in
-                    group.items.append(contentsOf: missing)
-                    group.selected = missing.last
-                }
+        if !missing.isEmpty, let destination = updated.tabDestination(near: selectedTab) {
+            updated = updated.editingGroup(destination.id) { group in
+                group.items.append(contentsOf: missing)
+                group.selected = missing.last
             }
         }
         // Opening or closing project content does not create or remove window regions.
@@ -508,6 +545,10 @@ final class DockWorkspaceModel {
         var updated = current.editingGroup(source.id) { group in
             group.items.removeAll { movingSet.contains($0) }
             if let selected = group.selected, movingSet.contains(selected) { group.selected = group.items.first }
+            if source.id != destinationID || edge != nil,
+               let id = group.browsingTabID, movingSet.contains(.tab(id)) {
+                group.browsingTabID = nil
+            }
         }
         let targetID: UUID
         if let edge {
