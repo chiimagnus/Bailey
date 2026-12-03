@@ -14,7 +14,7 @@ final class HighlightQueryCacheTests: XCTestCase {
         let restored = folder.appending(path: "Parked.json")
         let selected = folder.appending(path: "Selected.swift")
         let text = "func generated() -> Int { 42 }\n"
-        try Data("[Preview](Preview.md#details)\n".utf8).write(to: source)
+        try Data("[Preview](Preview.md)\n".utf8).write(to: source)
         try Data("# Details\n".utf8).write(to: preview)
         try Data("{\"stays\": \"parked\"}\n".utf8).write(to: restored)
         try Data(text.utf8).write(to: selected)
@@ -44,7 +44,7 @@ final class HighlightQueryCacheTests: XCTestCase {
         try await origin.waitForText()
         project.setFilePreviewMode(.preview, for: tab)
         let group = try XCTUnwrap(project.dock.group(containing: .tab(tab.id)))
-        let link = try XCTUnwrap(URL(string: "Preview.md#details"))
+        let link = try XCTUnwrap(URL(string: "Preview.md"))
         let opened = await project.openMarkdownLink(.reader(link), from: origin, origin: .tab(tab.id),
                                                      in: group.id, isCurrent: { true })
         XCTAssertTrue(opened)

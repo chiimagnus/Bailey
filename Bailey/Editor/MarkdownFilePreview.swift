@@ -63,8 +63,10 @@ struct MarkdownFilePreview: View {
                         return await onOpenLink(url)
                     },
                     navigation: parsed.request == request
-                        ? Binding(get: { file.currentMarkdownSnapshot === parsed ? file.pendingMarkdownFragment : nil },
-                                  set: { if file.currentMarkdownSnapshot === parsed { file.pendingMarkdownFragment = $0 } })
+                        ? Binding(get: { file.currentMarkdownSnapshot === parsed ? file.readyMarkdownFragment : nil },
+                                  set: { _ in
+                                      if file.currentMarkdownSnapshot === parsed { file.pendingMarkdownFragment = nil }
+                                  })
                         : .constant(nil),
                     onFindMounted: { find, mounted in
                         if mounted { file.markdownFind = find }

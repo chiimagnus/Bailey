@@ -474,7 +474,8 @@ final class MarkdownPreviewUITests: XCTestCase {
         let destinationText = "# Document\n\n" + (0..<70).map { index in
             "Paragraph \(index): 中英 mixed content."
         }.joined(separator: "\n\n") + "\n\n## 章节 中文\n\nReached target."
-        let destination = try fixture.file("Notes 中文.md", text: destinationText)
+        let original = "# Previously opened source\n"
+        let destination = try fixture.file("Notes 中文.md", text: original)
         let index = try fixture.file("Index.md", text: [
             "# Index", "",
             "[Open Chinese chapter](Notes%20%E4%B8%AD%E6%96%87.md#%E7%AB%A0%E8%8A%82-%E4%B8%AD%E6%96%87)"
@@ -483,6 +484,13 @@ final class MarkdownPreviewUITests: XCTestCase {
             in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true
         )
         let window = app.windows.firstMatch
+        let previous = WorkspaceUITestSupport.fileRow(destination, in: window)
+        XCTAssertTrue(previous.waitForExistence(timeout: 15))
+        previous.doubleClick()
+        let oldBytesLoaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.textViews.firstMatch.value as? String == original
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [oldBytesLoaded], timeout: 10), .completed)
         let row = WorkspaceUITestSupport.fileRow(index, in: window)
         XCTAssertTrue(row.waitForExistence(timeout: 15))
         row.doubleClick()
@@ -490,6 +498,7 @@ final class MarkdownPreviewUITests: XCTestCase {
         app.typeKey("v", modifierFlags: [.command, .shift])
         let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
         XCTAssertTrue(preview.waitForExistence(timeout: 15))
+        try Data(destinationText.utf8).write(to: destination, options: .atomic)
         let link = preview.links["Open Chinese chapter"]
         XCTAssertTrue(link.waitForExistence(timeout: 10))
         link.click()
@@ -500,8 +509,10 @@ final class MarkdownPreviewUITests: XCTestCase {
                       "A target link with a heading fragment must open native Markdown preview")
         let heading = markdownHeading("章节-中文", in: preview)
         XCTAssertTrue(heading.waitForExistence(timeout: 20))
-        XCTAssertGreaterThan(heading.frame.intersection(window.frame).height, 1,
-                             "The cross-file heading fragment must scroll its target into view")
+        XCTAssertGreaterThan(heading.frame.intersection(preview.frame).height, 1,
+                             "The cross-file fragment must reach a heading only present in the reloaded document")
+        XCTAssertEqual(window.buttons.matching(identifier: "bailey.tab.file")
+            .matching(NSPredicate(format: "value == %@", destination.standardizedFileURL.path)).count, 1)
         XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), destinationText)
     }
 
@@ -685,8 +696,93 @@ final class MarkdownPreviewUITests: XCTestCase {
         XCTAssertTrue(link.waitForExistence(timeout: 15), preview.debugDescription)
         link.click()
         XCTAssertTrue(WorkspaceUITestSupport.fileTab(destination, in: window).waitForExistence(timeout: 10))
-        XCTAssertEqual(window.textViews.firstMatch.value as? String,
-                       "# Target\n\nDestination body.")
+        XCTAssertTrue(preview.staticTexts["Target"].waitForExistence(timeout: 10),
+                      "A normal rendered link opens the other Markdown file in Preview")
+        XCTAssertTrue(preview.staticTexts["Destination body."].exists)
+        XCTAssertFalse(window.textViews.firstMatch.exists)
+    }
+
+    func testSplitMarkdownSourceAndReaderChooseDifferentDestinationSurfaces() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let source = "[Open guide](Guide.md)\n"
+        let guide = "# Rendered guide\n\nA destination paragraph.\n"
+        let index = try fixture.file("Index.md", text: source)
+        let destination = try fixture.file("Guide.md", text: guide)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(index, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        let editor = window.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertEqual(editor.value as? String, source)
+        app.typeKey("v", modifierFlags: [.command, .shift, .option])
+        let link = window.links["Open guide"]
+        XCTAssertTrue(link.waitForExistence(timeout: 10))
+        XCTAssertEqual(editor.value as? String, source)
+
+        let point = editor.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+            .withOffset(CGVector(dx: 20, dy: 7))
+        XCUIElement.perform(withKeyModifiers: .command) { point.click() }
+        let guideTab = WorkspaceUITestSupport.fileTab(destination, in: window)
+        XCTAssertTrue(guideTab.waitForExistence(timeout: 10))
+        let inSource = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            editor.value as? String == guide
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [inSource], timeout: 10), .completed)
+        XCTAssertTrue(link.exists, "The Index preview remains visible in its own split")
+
+        link.click()
+        XCTAssertTrue(window.staticTexts["Rendered guide"].waitForExistence(timeout: 10))
+        XCTAssertTrue(window.staticTexts["A destination paragraph."].exists)
+        XCTAssertFalse(editor.exists)
+        XCTAssertTrue(link.exists, "The original preview still remains in its own split")
+        XCTAssertEqual(window.buttons.matching(identifier: "bailey.tab.file")
+            .matching(NSPredicate(format: "value == %@", destination.standardizedFileURL.path)).count, 1)
+        XCTAssertEqual(try Data(contentsOf: index), Data(source.utf8))
+        XCTAssertEqual(try Data(contentsOf: destination), Data(guide.utf8))
+    }
+
+    func testReaderLinkToExistingCompanionKeepsOtherPaneAndMakesGuideActive() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let guide = try fixture.file("Guide.md", text: "# Guide companion\n")
+        let index = try fixture.file("Index.md", text: "# Index remains visible\n\n[Open guide](Guide.md)\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let guideRow = WorkspaceUITestSupport.fileRow(guide, in: window)
+        XCTAssertTrue(guideRow.waitForExistence(timeout: 15))
+        guideRow.doubleClick()
+        let editor = window.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        app.typeKey("v", modifierFlags: [.command, .shift, .option])
+        let guideHeading = window.staticTexts["Guide companion"]
+        XCTAssertTrue(guideHeading.waitForExistence(timeout: 10))
+
+        let indexRow = WorkspaceUITestSupport.fileRow(index, in: window)
+        XCTAssertTrue(indexRow.waitForExistence(timeout: 10))
+        indexRow.doubleClick()
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(index, in: window).waitForExistence(timeout: 10))
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        let link = window.links["Open guide"]
+        XCTAssertTrue(link.waitForExistence(timeout: 10))
+        XCTAssertTrue(guideHeading.exists)
+        link.click()
+        XCTAssertTrue(window.staticTexts["Index remains visible"].exists)
+        XCTAssertTrue(guideHeading.exists)
+        XCTAssertFalse(editor.exists, "Opening an existing companion cannot switch the other pane to its source")
+        app.typeKey("f", modifierFlags: .command)
+        let query = window.textFields["bailey.find.query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 10))
+        let readers = window.scrollViews.matching(identifier: "bailey.markdown.preview").allElementsBoundByIndex
+        let guideReader = try XCTUnwrap(readers.first(where: {
+            $0.frame.contains(CGPoint(x: guideHeading.frame.midX, y: guideHeading.frame.midY))
+        }))
+        XCTAssertTrue(guideReader.frame.contains(CGPoint(x: query.frame.midX, y: query.frame.midY)),
+                      "The Find shortcut must belong to the active guide companion, not the Index pane")
     }
 
     func testImageBetweenParagraphWordsIsAnAccessibleNativeImage() throws {
@@ -890,6 +986,7 @@ final class MarkdownPreviewUITests: XCTestCase {
     }
 
     func testMarkdownRelativeLinksOpenActualProjectFiles() throws {
+        continueAfterFailure = false
         let repository = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let fixture = try WorkspaceUITestFixture(in: self)
@@ -905,10 +1002,16 @@ final class MarkdownPreviewUITests: XCTestCase {
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
                                                     project: fixture.root, clipboardIsReadOnly: true)
         let window = app.windows.firstMatch
-        let row = WorkspaceUITestSupport.fileRow(security, in: window)
-        XCTAssertTrue(row.waitForExistence(timeout: 15))
-        row.doubleClick()
-        XCTAssertTrue(window.textViews.firstMatch.waitForExistence(timeout: 10))
+        app.typeKey("p", modifierFlags: .command)
+        let search = app.textFields["bailey.commandPalette.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.typeText("SECURITY.md")
+        let result = app.buttons.matching(identifier: "bailey.commandPalette.result")
+            .matching(NSPredicate(format: "value == %@", "file-" + security.path)).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 10))
+        app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
+        XCTAssertTrue(window.textViews.firstMatch.waitForExistence(timeout: 10),
+                      "Quick Open still opens a newly seen Markdown file in Source")
         app.typeKey("v", modifierFlags: [.command, .shift])
         let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
         XCTAssertTrue(preview.staticTexts["安全"].waitForExistence(timeout: 10), preview.debugDescription)
@@ -916,14 +1019,16 @@ final class MarkdownPreviewUITests: XCTestCase {
         XCTAssertTrue(sourceTab.exists)
 
         for _ in 0..<2 {
-            for (title, path) in [("文件访问", "docs/features/file-viewer.md"),
-                                  ("文件保存", "docs/features/file-saving.md"),
-                                  ("SSH", "docs/features/ssh.md"),
-                                  ("AGENTS.md", "AGENTS.md"),
-                                  ("docs/testing.md", "docs/testing-environment.md"),
-                                  ("Git", "docs/features/git.md"),
-                                  ("隧道", "docs/features/tunnels.md"),
-                                  ("签名", "docs/signing.md")] {
+            for (title, path, anchor) in [
+                ("文件访问", "docs/features/file-viewer.md", "文件查看与预览路由"),
+                ("文件保存", "docs/features/file-saving.md", "文件保存与数据保护"),
+                ("SSH", "docs/features/ssh.md", "ssh-工作区"),
+                ("AGENTS.md", "AGENTS.md", "bailey-开发规范"),
+                ("docs/testing.md", "docs/testing-environment.md", "隔离环境"),
+                ("Git", "docs/features/git.md", "git-仓库状态与执行环境"),
+                ("隧道", "docs/features/tunnels.md", "长期-ssh-隧道"),
+                ("签名", "docs/signing.md", "签名"),
+            ] {
                 let link = preview.links[title]
                 for _ in 0..<8 {
                     if link.exists, link.frame.intersection(preview.frame).height > 12 { break }
@@ -936,25 +1041,14 @@ final class MarkdownPreviewUITests: XCTestCase {
                 let destinationTab = WorkspaceUITestSupport.fileTab(destination, in: window)
                 XCTAssertTrue(destinationTab.waitForExistence(timeout: 10),
                               "SECURITY.md link \(title) must open \(path)")
-                if path == "docs/testing-environment.md" {
-                    // This source link includes #隔离环境. An anchored file link opens
-                    // the authorized Markdown preview at its requested heading.
-                    XCTAssertTrue(preview.waitForExistence(timeout: 15))
-                    let anchor = WorkspaceUITestSupport.element(
-                        "bailey.markdown.anchor.隔离环境", in: app
-                    )
-                    XCTAssertTrue(anchor.waitForExistence(timeout: 15))
-                    XCTAssertGreaterThan(anchor.frame.intersection(window.frame).height, 1,
-                                         "The original SECURITY.md link must reach its target section")
-                    XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8),
-                                   try String(contentsOf: repository.appending(path: path), encoding: .utf8))
-                } else {
-                    let editor = window.textViews.firstMatch
-                    XCTAssertTrue(editor.waitForExistence(timeout: 10),
-                                  "Unanchored SECURITY.md link \(title) must open source \(path)")
-                    XCTAssertEqual(editor.value as? String,
-                                   try String(contentsOf: destination, encoding: .utf8))
-                }
+                XCTAssertTrue(preview.waitForExistence(timeout: 15))
+                let heading = markdownHeading(anchor, in: preview)
+                XCTAssertTrue(heading.waitForExistence(timeout: 15),
+                              "SECURITY.md link \(title) must show #\(anchor): \(preview.debugDescription)")
+                XCTAssertGreaterThan(heading.frame.intersection(preview.frame).height, 1)
+                XCTAssertFalse(window.textViews.firstMatch.exists)
+                XCTAssertEqual(try Data(contentsOf: destination),
+                               try Data(contentsOf: repository.appending(path: path)))
                 destinationTab.click()
                 app.typeKey("w", modifierFlags: .command)
                 XCTAssertTrue(destinationTab.waitForNonExistence(timeout: 10),
@@ -1076,6 +1170,8 @@ final class MarkdownPreviewUITests: XCTestCase {
             button.click()
             XCTAssertTrue(WorkspaceUITestSupport.fileTab(image, in: window).waitForExistence(timeout: 10),
                           "\(name) must open the authorized SVG file tab")
+            XCTAssertTrue(WorkspaceUITestSupport.element("bailey.svg.preview", in: app).waitForExistence(timeout: 10),
+                          "Non-Markdown links must retain the SVG viewer")
             app.typeKey("w", modifierFlags: .command)
             XCTAssertTrue(preview.waitForExistence(timeout: 10), "Must return to Markdown preview")
         }
@@ -1221,6 +1317,8 @@ final class MarkdownPreviewUITests: XCTestCase {
         link.click()
         XCTAssertTrue(WorkspaceUITestSupport.fileTab(guide, in: app.windows.firstMatch)
             .waitForExistence(timeout: 10), "The native HTML link must reach the authorized FileTab")
+        XCTAssertTrue(preview.staticTexts["Verified destination"].waitForExistence(timeout: 10),
+                      "An HTML link rendered inside Markdown opens the target Markdown preview")
     }
 
     func testDetailsOpenAttributeTracksLiveEdits() throws {

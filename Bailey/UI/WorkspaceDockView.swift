@@ -729,7 +729,7 @@ struct DockTabGroupView: View {
                         MarkdownOutlineView(file: file, usesSource: usesSource,
                             availableSize: manager.attachedWindow?.contentLayoutRect.size) { heading in
                             guard let current = currentMenuTab(id) else { return }
-                            file.pendingMarkdownFragment = heading.anchor
+                            file.pendingMarkdownFragment = .snapshot(heading.anchor)
                             if project.filePreviewMode(for: current) == .source {
                                 project.setFilePreviewMode(.preview, for: current)
                             }
