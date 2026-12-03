@@ -384,12 +384,13 @@ final class RemoteLifetimeTests: XCTestCase {
         let base = ["-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oConnectTimeout=8"]
 
         func remote(_ command: String) async throws -> String {
-            let result = await Task.detached {
+            let task = Task.detached {
                 ProcessRemoteCommandRunner.run(
                     sshPath: ssh, arguments: base + ["-S", "none", "--", host, command],
                     stdin: nil, timeout: 12
                 )
-            }.value
+            }
+            let result = await task.value
             _ = try XCTUnwrap(result.status == 0 ? true : nil, String(decoding: result.stderr, as: UTF8.self))
             return String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .newlines)
         }

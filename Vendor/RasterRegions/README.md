@@ -13,8 +13,9 @@ pixel rectangle; it opens no files and retains no persistent cache.
   `scripts/pnglibconf.h.prebuilt` as `pnglibconf.h`. [License](LICENSE-libpng).
 - [LibTIFF 4.7.2](https://download.osgeo.org/libtiff/tiff-4.7.2.tar.gz), archive SHA-256
   `672bd7d10aee4606171afb864f3570b83340f6a33e2c186dc0512f7145ffdf6a`.
-  Unmodified library C sources/headers for Unix, with upstream CMake-generated
-  `tif_config.h`, `tiffconf.h` and `tiffvers.h`. [License](LICENSE-libtiff).
+  Library C sources/headers for Unix, with upstream CMake-generated
+  `tif_config.h`, `tiffconf.h` and `tiffvers.h`. The ZIP decoder restores its own
+  mutable buffer cursor after zlib advances a read-only view. [License](LICENSE-libtiff).
   Includes LZW compression code developed by the University of California, Berkeley.
 
 Library sources exclude tests, tools, documentation and build scripts. Both licenses
@@ -25,7 +26,8 @@ are decoded one at a time (up to 32 MiB). Unsupported codecs/layouts, including
 ImageIO-inconsistent grayscale inversion or separate-plane alpha, retain the
 existing bounded ImageIO path.
 
-The SwiftPM package builds directly from these fixed sources with the macOS SDK.
+The SwiftPM package builds directly from these fixed sources with the macOS SDK,
+with `ZLIB_CONST` defined before Clang imports the zlib headers.
 For TIFF configuration updates use upstream CMake on macOS with
 `BUILD_SHARED_LIBS=OFF`, `tiff-tools/tests/contrib/docs/cxx/install/framework=OFF`,
 `jpeg/old-jpeg/jpeg12/jbig/lerc/lzma/webp/zstd/libdeflate/pixarlog=OFF`, `zlib=ON`.

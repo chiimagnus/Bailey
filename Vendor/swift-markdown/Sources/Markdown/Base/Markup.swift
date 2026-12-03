@@ -281,10 +281,10 @@ extension Markup {
             
             element = childElement
 
-            guard let expectedType = pathElement.expectedType else {
+            guard let expectedTypeID = pathElement.expectedTypeID else {
                 continue
             }
-            guard type(of: element) == expectedType else {
+            guard ObjectIdentifier(type(of: element)) == expectedTypeID else {
                 return nil
             }
         }

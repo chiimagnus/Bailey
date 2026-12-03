@@ -313,7 +313,8 @@ static int ZIPDecode(TIFF *tif, uint8_t *op, tmsize_t occ, uint16_t s)
         return (0);
     }
 
-    tif->tif_rawcp = sp->stream.next_in;
+    /* zlib advances a read-only view of TIFF's own mutable raw buffer. */
+    tif->tif_rawcp = (uint8_t *)sp->stream.next_in;
 
     return (1);
 }

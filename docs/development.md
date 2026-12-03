@@ -38,10 +38,11 @@ Makefile 通过构建参数选择正式版或开发版，不复制 App Target、
 App 包名、菜单栏和 Dock 名称均为 **Bailey Dev**（`chiimagnus.bailey.dev`）。
 两者使用独立 DerivedData 和 Bundle ID；正式 Debug／Release 共用 `chiimagnus.bailey`。
 包依赖仍在 `.build/SourcePackages/`。持久化路径见[设置](features/settings.md#隔离与关联数据)。
+Bailey 未接入 App Intents，项目不运行其元数据提取。
 
 `make build:release` 关闭覆盖率插桩、启用未使用代码剔除，
-并在构建后使用 `strip -x` 移除本地符号、仅保留公式渲染实际使用的 Latin Modern 字体。
-精简后使用原构建签名的证书重新签名并严格验签；Debug 和测试包保持原样。
+由 Xcode 在签名前移除本地符号。构建后仅保留公式渲染实际使用的 Latin Modern 字体，
+再使用原构建签名的证书重新签名并严格验签；Debug 和测试包保持原样。
 App 外的 dSYM 由[发布打包](release.md#本地打包)单独保存。
 没有开发证书时，隔离的非 GUI 构建检查可用 `make build:release SIGNING=adhoc`；
 不作为正式签名或 GUI 验收的证据。

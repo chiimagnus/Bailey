@@ -7,6 +7,7 @@ let package = Package(
     products: [.library(name: "RasterRegions", targets: ["RasterRegions"])],
     targets: [
         .target(name: "RasterRegions", path: "Sources", publicHeadersPath: "include",
-                cSettings: [.headerSearchPath("libpng"), .headerSearchPath("libtiff")], linkerSettings: [.linkedLibrary("z")]),
+                cSettings: [.define("ZLIB_CONST"), .headerSearchPath("libpng"), .headerSearchPath("libtiff")],
+                linkerSettings: [.linkedLibrary("z")]),
     ]
 )

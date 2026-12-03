@@ -28,7 +28,12 @@ public struct TypedChildIndexPath: RandomAccessCollection, ExpressibleByArrayLit
 
          Use this to restrict the type of node to enter at this point in the traversal. If the child doesn't match this type, the traversal will fail. To allow any type of child markup type, set this to `nil`.
          */
-        var expectedType: Markup.Type?
+        let expectedTypeID: ObjectIdentifier?
+
+        init(index: Int, expectedType: Markup.Type?) {
+            self.index = index
+            self.expectedTypeID = expectedType.map(ObjectIdentifier.init)
+        }
     }
 
     /// The elements of the path.

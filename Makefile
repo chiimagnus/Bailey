@@ -111,7 +111,6 @@ build\:release: build
 		find "$$fonts" -type f \( -name '*.otf' -o -name '*.plist' \) \
 			! -name 'latinmodern-math.otf' ! -name 'latinmodern-math.plist' -delete; \
 		rm -f "$$fonts/math_table_to_plist.py"; \
-		xcrun strip -x "$$executable"; \
 		codesign --force --sign "$$identity" $(if $(strip $(SIGNING_KEYCHAIN)),--keychain '$(SIGNING_KEYCHAIN)') \
 			--preserve-metadata=entitlements,requirements,flags,identifier "$$app"; \
 		codesign --verify --deep --strict "$$app"; \

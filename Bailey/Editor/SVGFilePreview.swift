@@ -257,9 +257,7 @@ final class SVGPreviewScrollView: PreviewScrollView {
     private var outputTask: Task<Void, Never>?
     private weak var outputSheet: NSWindow?
 
-    init(render: @escaping SVGArtwork.ViewportRender = { svg, viewport in
-        try await SVGArtwork.ViewportRenderer.shared.render(svg, viewport: viewport)
-    }) {
+    init(render: @escaping SVGArtwork.ViewportRender = SVGArtwork.renderViewport) {
         self.render = render
         super.init(frame: .zero)
         documentView = canvas

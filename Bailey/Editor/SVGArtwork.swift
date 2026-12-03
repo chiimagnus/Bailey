@@ -65,6 +65,10 @@ nonisolated enum SVGArtwork {
 
     typealias ViewportRender = @Sendable (SVG, Viewport) async throws -> CGImage
 
+    nonisolated static func renderViewport(_ svg: SVG, _ viewport: Viewport) async throws -> CGImage {
+        try await ViewportRenderer.shared.render(svg, viewport: viewport)
+    }
+
     // SwiftDraw exposes one opaque synchronous replay. Serialize it off the
     // main actor; a canceled waiter skips work before replay and before publish.
     actor ViewportRenderer {

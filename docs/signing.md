@@ -23,7 +23,7 @@ security find-identity -v -p codesigning
 `make build` 构建 Debug 并执行 `codesign --verify --deep --strict`。
 `SIGNING=adhoc` 是 Makefile 的临时签名选项，不等于 Apple Development 签名；
 发布不能静默退回临时或未签名产物。
-`make build:release` 在 `strip -x` 和字体精简后读取原签名的证书指纹重新签名，
+Xcode 在 Release 签名前移除本地符号。`make build:release` 精简字体后用原证书重新签名，
 保留 entitlements、运行时标志和 Bundle ID，最后重新严格验签。
 指定的发布钥匙串也用于这一重签名步骤。
 

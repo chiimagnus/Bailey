@@ -94,13 +94,11 @@ public struct RawMarkupHeader {
 }
 
 final class RawMarkup: ManagedBuffer<RawMarkupHeader, RawMarkup> {
-    enum Error: LocalizedError {
-        case concreteConversionError(from: RawMarkup, to: Markup.Type)
-        var errorDescription: String? {
-            switch self {
-            case let .concreteConversionError(raw, to: type):
-                return "Can't wrap a \(raw.data) in a \(type)"
-            }
+    struct Error: LocalizedError {
+        let errorDescription: String?
+
+        static func concreteConversionError(from raw: RawMarkup, to type: Markup.Type) -> Self {
+            Self(errorDescription: "Can't wrap a \(raw.data) in a \(type)")
         }
     }
     private static func create(data: RawMarkupData, parsedRange: SourceRange?, children: [RawMarkup]) -> RawMarkup {
