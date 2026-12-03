@@ -1,6 +1,16 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Bailey Help" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bailey 帮助"
+          }
+        }
+      }
+    },
     "Reset Zoom" : {
       "localizations" : {
         "zh-Hans" : {

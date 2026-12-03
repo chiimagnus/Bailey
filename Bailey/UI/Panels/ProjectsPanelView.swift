@@ -6,7 +6,6 @@ struct ProjectsPanelView: View {
     let manager: WorkspaceWindowModel
     private let settings = AppSettings.shared
     private let themeChanges = Theme.changes
-    @Environment(\.openWindow) private var openWindow
     @State private var showingProjectPicker = false
     @State private var draggedProjectID: UUID?
     @State private var contextProjectID: UUID?
@@ -87,60 +86,41 @@ struct ProjectsPanelView: View {
                 if active { focusProjectList() }
             }
 
-            HStack(spacing: 2) {
-                ChromeIconButton(
-                    systemImage: "plus",
-                    tooltip: String(localized: "Add projects or SSH files", table: "Sidebar")
-                ) { showingProjectPicker.toggle() }
-                .accessibilityIdentifier("bailey.projects.addPicker")
-                .popover(isPresented: $showingProjectPicker, arrowEdge: .top) {
-                    VStack(spacing: 2) {
-                        let addTitle = String(localized: "Add Projects…", table: "Sidebar")
-                        Button {
-                            showingProjectPicker = false
-                            manager.chooseFolders()
-                        } label: {
-                            HStack {
-                                Text(addTitle)
-                                Spacer(minLength: 0)
-                                Text(verbatim: "⇧⌘A").foregroundStyle(.secondary)
-                            }
+            ChromeIconButton(
+                systemImage: "plus",
+                tooltip: String(localized: "Add projects or SSH files", table: "Sidebar")
+            ) { showingProjectPicker.toggle() }
+            .accessibilityIdentifier("bailey.projects.addPicker")
+            .popover(isPresented: $showingProjectPicker, arrowEdge: .top) {
+                VStack(spacing: 2) {
+                    let addTitle = String(localized: "Add Projects…", table: "Sidebar")
+                    Button {
+                        showingProjectPicker = false
+                        manager.chooseFolders()
+                    } label: {
+                        HStack {
+                            Text(addTitle)
+                            Spacer(minLength: 0)
+                            Text(verbatim: "⇧⌘A").foregroundStyle(.secondary)
+                        }
+                        .padding(7)
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(addTitle)
+                    Button {
+                        showingProjectPicker = false
+                        manager.chooseSSHItems()
+                    } label: {
+                        Text(String(localized: "Add SSH Files or Projects…", table: "Sidebar"))
+                            .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(7)
                             .contentShape(Rectangle())
-                        }
-                        .accessibilityLabel(addTitle)
-                        Button {
-                            showingProjectPicker = false
-                            manager.chooseSSHItems()
-                        } label: {
-                            Text(String(localized: "Add SSH Files or Projects…", table: "Sidebar"))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(7)
-                                .contentShape(Rectangle())
-                        }
                     }
-                    .buttonStyle(.plain)
-                    .padding(6)
                 }
-                Spacer()
-                ChromeIconButton(
-                    systemImage: "exclamationmark.bubble",
-                    tooltip: String(localized: "Send Feedback", table: "Sidebar"),
-                    tooltipEdge: .above,
-                    tooltipAlignment: .trailing
-                ) {
-                    NSWorkspace.shared.open(
-                        URL(string: "https://github.com/chiimagnus/Bailey/issues/new")!
-                    )
-                }
-                ChromeIconButton(
-                    systemImage: "gearshape",
-                    tooltip: String(localized: "Settings (⌘,)", table: "Sidebar"),
-                    tooltipEdge: .above,
-                    tooltipAlignment: .trailing
-                ) { openWindow(id: SettingsView.windowID) }
-                .accessibilityLabel(Text("Settings", tableName: "Settings"))
+                .buttonStyle(.plain)
+                .padding(6)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 8)
             .frame(height: 24)
             .overlay(alignment: .top) {

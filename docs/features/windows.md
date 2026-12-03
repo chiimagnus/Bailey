@@ -71,6 +71,8 @@ Finder／Dock 的外部打开请求不是工作区快照。
 
 ## 系统菜单
 
+「帮助 → Bailey Help」在系统默认浏览器中打开 [Bailey 的新建 Issue 页面](https://github.com/chiimagnus/Bailey/issues/new)。
+
 系统菜单按顺序为编辑、面板、项目、文件、终端、浏览器与窗口（应用菜单除外）。
 「面板」依次提供命令面板、工具面板、上／下一个工作面板、关闭（⌘W）及已打开工作面板列表；
 Projects、Files、Git 只保留固定入口，不参与动态列表与前后切换。

@@ -98,7 +98,7 @@ final class SettingsNavigationUITests: XCTestCase {
         add(darkShot)
     }
 
-    func testProjectsAndPaletteOpenTheSameSettingsWindow() throws {
+    func testPaletteOpensSettingsWindow() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let app = try WorkspaceUITestSupport.launch(
@@ -106,13 +106,6 @@ final class SettingsNavigationUITests: XCTestCase {
         )
         let main = app.windows["main-AppWindow-1"]
         let window = WorkspaceUITestSupport.settingsWindow(in: app)
-        let projectSettings = main.buttons["Settings"].firstMatch
-        XCTAssertTrue(projectSettings.waitForExistence(timeout: 5))
-        projectSettings.click()
-        XCTAssertTrue(window.waitForExistence(timeout: 5))
-
-        app.typeKey("w", modifierFlags: .command)
-        XCTAssertTrue(window.waitForNonExistence(timeout: 5))
         app.typeKey("p", modifierFlags: .command)
         let palette = main.textFields["bailey.commandPalette.search"]
         XCTAssertTrue(palette.waitForExistence(timeout: 5))
