@@ -233,6 +233,27 @@ final class WorkspaceFilesUITests: XCTestCase {
         }
         checkQuickOpen(hiddenIsSearchable: false)
 
+        WorkspaceUITestSupport.fileRow(visible, in: window).doubleClick()
+        let visibleContents = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.textViews.firstMatch.value as? String == "visible\n"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [visibleContents], timeout: 10), .completed)
+        app.typeKey("p", modifierFlags: .command)
+        let exactSearch = app.textFields["bailey.commandPalette.search"]
+        XCTAssertTrue(exactSearch.waitForExistence(timeout: 10))
+        exactSearch.typeText("node_modules/qxexclude-hidden.swift")
+        let exactResult = app.buttons.matching(identifier: "bailey.commandPalette.result")
+            .matching(NSPredicate(format: "value == %@", "file-" + hidden.path)).firstMatch
+        XCTAssertTrue(exactResult.waitForExistence(timeout: 15),
+                      "Like VS Code, an exact project-relative path must open an excluded file")
+        app.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(exactSearch.waitForNonExistence(timeout: 8))
+        let exactContents = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.textViews.firstMatch.value as? String == "real hidden editor bytes\n"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [exactContents], timeout: 10), .completed)
+        XCTAssertFalse(folder.exists, "An exact lookup must not change Files exclusion visibility")
+
         tab.rightClick()
         let reveal = app.menuItems["Reveal in File Manager"]
         XCTAssertTrue(reveal.waitForExistence(timeout: 8))

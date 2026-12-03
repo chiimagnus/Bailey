@@ -120,6 +120,7 @@ Git 未提交树按分组使用此入口，Files 树和历史 Git 目录不新�
 
 Settings → File Manager 中的 `files.exclude` 同时作用于 Files 树和 `⌘P` 的文件结果。
 它不会删除文件，也不改变 Git 状态、打开编辑器或工作区监听。
+快速打开仍接受精确的项目相对文件路径，详见[文件搜索](command-palette.md#搜索与交互)。
 
 每行一个相对当前项目根目录的 [VS Code 风格 Glob](https://code.visualstudio.com/docs/editor/glob-patterns)。
 `build` 只匹配根目录中的名称；旧规则如需继续匹配任意层，请改为 `**/build`。

@@ -39,7 +39,7 @@ Window 菜单 `⌘+`、`⌘-`、`⌘0` 按当前活动组的实际内容放大�
 图片／SVG 使用现有图形视口缩放，恢复适应窗口；音视频保留系统控件，无字号命令。
 调整立即作用于同类内容，不重建终端、编辑器或预览文档。
 Git Manager 提供树／列表布局及自部署托管域名映射。
-File Manager 只配置 Files 树排除规则；Projects 暂无选项。
+File Manager 配置 Files 树和快速打开共用的排除规则；Projects 暂无选项。
 Browser 默认开启「用系统默认浏览器打开网页链接」，适用于 Markdown 预览和源码；关闭后在 Bailey 内打开。
 配置键为 `browser.open-web-links-in-default-browser`，缺省为 `true`，更改立即生效。文件链接和文内锚点仍在 Bailey 内导航；
 显式新建浏览器、在浏览器运行 HTML，以及已打开网页内部的导航不受影响。

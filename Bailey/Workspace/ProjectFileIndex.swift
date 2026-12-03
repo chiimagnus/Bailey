@@ -116,6 +116,61 @@ nonisolated enum ProjectFileIndex {
         return RemoteResult(files: sorted(files), limited: limited)
     }
 
+    /// Exact relative lookup is independent of exclusions, as in VS Code Quick Open.
+    @concurrent static func relativePathFile(
+        matching query: String, in root: String, backend: WorkspaceBackend
+    ) async throws -> File? {
+        try Task.checkCancellation()
+        guard query.contains("/"), !query.hasPrefix("/"), !query.utf8.contains(0),
+              !query.split(separator: "/").contains(".."),
+              let normalizedRoot = LocalPathScope.lexicalPath(root), normalizedRoot != "/"
+        else { return nil }
+        let relative = query.split(separator: "/").filter { $0 != "." }.joined(separator: "/")
+        guard isSafeRelativePath(relative), !query.hasSuffix("/") else { return nil }
+        let candidate = normalizedRoot + "/" + relative
+        let path: String
+        if let local = backend as? LocalWorkspaceBackend {
+            let physicalRoot = LocalPathScope.physicalPath(normalizedRoot)
+            guard physicalRoot != "/",
+                  physicalRoot != LocalPathScope.physicalPath(FileManager.default.homeDirectoryForCurrentUser.path)
+            else { return nil }
+            guard let stat = try await local.stat(path: candidate),
+                  stat.isRegular || stat.isSymlink && !stat.isDirectory else { return nil }
+            do {
+                path = try await local.confinedFilePath(candidate, in: normalizedRoot)
+            } catch WorkspaceError.notFound {
+                return nil
+            }
+        } else {
+            let result = try await boundedRemoteCommand(
+                """
+                root=$(realpath -- \(RemoteCommands.quote(normalizedRoot)) && printf '.') || exit 1
+                root=${root%?}; root=${root%?}
+                home=$(cd "$HOME" && pwd -P && printf '.') || exit 1
+                home=${home%?}; home=${home%?}
+                [ "$root" != "$home" ] && [ "$root" != / ] || exit 1
+                file=$(realpath -- \(RemoteCommands.quote(candidate)) && printf '.') || exit 1
+                file=${file%?}; file=${file%?}
+                case "$file" in "$root/"*) ;; *) exit 1;; esac
+                [ -f "$file" ] || exit 1
+                printf '%s\\0%s\\0' "$root" "$file"
+                """, in: normalizedRoot, backend: backend
+            )
+            guard result.status == 0 else { return nil }
+            let resolved = try nulPaths(result.stdout)
+            guard resolved.count == 2, LocalPathScope.contains(resolved[1], in: resolved[0]) else {
+                throw RemoteIndexError.malformedGitOutput
+            }
+            let relative = String(resolved[1].dropFirst(resolved[0].count + 1))
+            guard isSafeRelativePath(relative) else { throw RemoteIndexError.malformedGitOutput }
+            path = normalizedRoot + "/" + relative
+        }
+        try Task.checkCancellation()
+        let resolvedRelative = String(path.dropFirst(normalizedRoot.count + 1))
+        return File(name: (path as NSString).lastPathComponent,
+                    relativePath: resolvedRelative, absolutePath: path)
+    }
+
     private static func isSafeRelativePath(_ path: String) -> Bool {
         !path.hasPrefix("/") && !path.isEmpty && !path.split(separator: "/",
             omittingEmptySubsequences: false).contains {
@@ -150,7 +205,7 @@ nonisolated enum ProjectFileIndex {
     ) async throws -> (status: Int32, stdout: Data, stderr: String) {
         guard !Task.isCancelled else { throw CancellationError() }
         let marker = "bailey-index-" + UUID().uuidString
-        let script = "{ \(command); status=$?; printf '\\n\(marker)%s\\n' \"$status\"; }"
+        let script = "{ ( \(command) ); status=$?; printf '\\n\(marker)%s\\n' \"$status\"; }"
             + " | head -c \(maxGitBytes + 128)"
         let result = try await backend.run(
             argv: ["/bin/sh", "-c", script], cwd: root,

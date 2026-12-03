@@ -3,6 +3,25 @@ import XCTest
 
 @MainActor
 final class WorkspaceFileIndexRefreshUITests: XCTestCase {
+    func testCommandPaletteDoesNotScanAnIsolatedHomeProject() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let path = "private/qxhome-scope.txt"
+        let file = try fixture.file(path, text: "account boundary fixture\n")
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: fixture.root,
+            project: fixture.root, clipboardIsReadOnly: true
+        )
+        app.typeKey("p", modifierFlags: .command)
+        let search = app.textFields["bailey.commandPalette.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.typeText(path)
+        XCTAssertTrue(app.staticTexts["No matches"].waitForExistence(timeout: 10),
+                      "A restricted index must finish without scanning or spinning indefinitely")
+        let result = app.buttons.matching(identifier: "bailey.commandPalette.result")
+            .matching(NSPredicate(format: "value == %@", "file-" + file.path)).firstMatch
+        XCTAssertFalse(result.exists, "An exact relative path must not lift the account boundary")
+    }
+
     func testCommandPaletteMovesThroughLargeFileResultsAndOpensTheHighlightedFile() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let directory = fixture.root.appendingPathComponent("bulk", isDirectory: true)

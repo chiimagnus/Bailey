@@ -108,13 +108,13 @@ struct CommandPaletteView: View {
 
     private struct IndexedFiles {
         let key: FileIndexKey
-        let root: String
         let files: [ProjectFile]
     }
 
     private struct FileQuery: Equatable {
         let index: FileIndexKey
         let pattern: String
+        let indexReady: Bool
     }
 
     private struct ResultScope: Equatable {
@@ -220,8 +220,7 @@ struct CommandPaletteView: View {
                 let files: [ProjectFile]
                 let limited: Bool
                 if context.isRemote {
-                    if let scope = context.identity.workspace, scope.hasPrefix("ssh:"),
-                       SSHHostWorkspaces.connectionState(for: String(scope.dropFirst(4))) == false {
+                    if isDisconnected(context) {
                         throw ProjectFileIndex.RemoteIndexError.unavailable(String(localized: "Remote host is disconnected.", table: "Interface"))
                     }
                     let remote = try await ProjectFileIndex.loadRemote(
@@ -231,8 +230,10 @@ struct CommandPaletteView: View {
                     limited = remote.limited
                 } else {
                     let standardizedRoot = URL(fileURLWithPath: root).standardizedFileURL
-                    guard standardizedRoot != FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
-                    else { return }
+                    guard standardizedRoot != FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL else {
+                        indexedFiles = IndexedFiles(key: key, files: [])
+                        return
+                    }
                     let tree = project.fileTree
                     if !tree.matchesIndexTarget(root: root, context: context) {
                         _ = await tree.sync(
@@ -270,7 +271,7 @@ struct CommandPaletteView: View {
                 guard !Task.isCancelled, fileIndexKey == key,
                       manager.selectedProjectID == project.id,
                       project.matchesPanelTarget(context.identity) else { return }
-                indexedFiles = IndexedFiles(key: key, root: root, files: files)
+                indexedFiles = IndexedFiles(key: key, files: files)
                 indexLimited = limited
             } catch {
                 guard !(error is CancellationError), !Task.isCancelled,
@@ -279,11 +280,26 @@ struct CommandPaletteView: View {
             }
         }
         .task(id: fileQuery) {
-            guard let request = fileQuery, let files = indexedFiles?.files else {
+            guard let request = fileQuery, let context = fileIndexContext,
+                  !isDisconnected(context) else {
                 fileMatches = nil
                 return
             }
-            let matches = await Self.rankFiles(in: files, pattern: request.pattern)
+            if request.indexReady { indexIssue = nil }
+            let files = request.indexReady ? indexedFiles?.files ?? [] : []
+            var matches = await Self.rankFiles(in: files, pattern: request.pattern)
+            do {
+                if let exact = try await ProjectFileIndex.relativePathFile(
+                    matching: request.pattern, in: context.cwd, backend: context.backend
+                ) {
+                    matches.removeAll { $0.absolutePath == exact.absolutePath }
+                    matches.insert(exact, at: 0)
+                    matches = Array(matches.prefix(Self.maxFileResults))
+                }
+            } catch {
+                guard !Task.isCancelled, fileQuery == request else { return }
+                if request.indexReady { indexIssue = error.localizedDescription }
+            }
             guard !Task.isCancelled, fileQuery == request else { return }
             fileMatches = (request, matches)
         }
@@ -421,6 +437,11 @@ struct CommandPaletteView: View {
         return manager.selectedProject?.panelContext
     }
 
+    private func isDisconnected(_ context: PanelContext) -> Bool {
+        guard let scope = context.identity.workspace, scope.hasPrefix("ssh:") else { return false }
+        return SSHHostWorkspaces.connectionState(for: String(scope.dropFirst(4))) == false
+    }
+
     private func stopLocalIndexWatcher() {
         watchedIndexTree?.setLocalFileEventsEnabled(false, member: indexWatcherMemberID)
         watchedIndexTree?.setLocalFileIndexGitDirectory(nil)
@@ -452,8 +473,8 @@ struct CommandPaletteView: View {
     }
 
     private var fileQuery: FileQuery? {
-        guard let indexedFiles, fileIndexKey == indexedFiles.key else { return nil }
-        return FileQuery(index: indexedFiles.key, pattern: searchPattern)
+        guard let key = fileIndexKey else { return nil }
+        return FileQuery(index: key, pattern: searchPattern, indexReady: indexedFiles?.key == key)
     }
 
     private var displayedResults: DisplayedResults {
@@ -470,7 +491,7 @@ struct CommandPaletteView: View {
         let fuzzyQuery = Self.fuzzyMatcher.prepare(pattern)
         var buffer = Self.fuzzyMatcher.makeBuffer()
         var items = matching(commands, fuzzyQuery, buffer: &buffer)
-        if let matches, let root = indexedFiles?.root {
+        if let matches, let root = fileIndexContext?.cwd {
             items.append(contentsOf: matches.files.map {
                 fileCommand($0, index: matches.query.index, root: root)
             })
@@ -478,7 +499,8 @@ struct CommandPaletteView: View {
         items.append(contentsOf: matching(sessionCommands, fuzzyQuery, buffer: &buffer))
         return DisplayedResults(
             scope: ResultScope(pattern: pattern, projectID: projectID, fileQuery: matches?.query),
-            filesPending: requestedFiles != nil && matches == nil,
+            filesPending: indexIssue == nil && requestedFiles != nil
+                && (matches == nil || requestedFiles?.indexReady == false),
             highlightQuery: fuzzyQuery, items: items
         )
     }
