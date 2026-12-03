@@ -20,7 +20,10 @@ private actor CountingFileBackend: WorkspaceBackend {
     private var statGate: CheckedContinuation<Void, Never>?
     private(set) var awaitingStat = false
     private let base = LocalWorkspaceBackend.shared
+    private let followsSymlinkStat: Bool
     private var beforeCopy: (@Sendable () throws -> Void)?
+
+    init(followsSymlinkStat: Bool = false) { self.followsSymlinkStat = followsSymlinkStat }
 
     func onNextCopy(_ action: @escaping @Sendable () throws -> Void) { beforeCopy = action }
 
@@ -61,7 +64,11 @@ private actor CountingFileBackend: WorkspaceBackend {
             awaitingStat = true
             await withCheckedContinuation { statGate = $0 }
         }
-        return try await base.stat(path: path)
+        let stat = try await base.stat(path: path)
+        guard followsSymlinkStat, stat?.isSymlink == true,
+              let resolved = try await base.stat(path: LocalPathScope.physicalPath(path)) else { return stat }
+        return WorkspaceStat(isRegular: resolved.isRegular, isDirectory: resolved.isDirectory,
+                             isSymlink: true, size: resolved.size, mtime: resolved.mtime)
     }
     func readSymlinkDestination(path: String) async throws -> String? { try await base.readSymlinkDestination(path: path) }
     func read(path: String, maxBytes: Int) async throws -> Data { try await base.read(path: path, maxBytes: maxBytes) }
@@ -81,6 +88,10 @@ private actor CountingFileBackend: WorkspaceBackend {
     func rename(from: String, to: String) async throws { try await base.rename(from: from, to: to) }
     func delete(paths: [String]) async throws { try await base.delete(paths: paths) }
     func run(argv: [String], cwd: String?, env: [String: String]?, stdin: Data?, timeout: TimeInterval?) async throws -> WorkspaceRunResult {
+        if followsSymlinkStat, argv.first == "realpath", let path = argv.last {
+            return WorkspaceRunResult(status: 0, stdout: Data((LocalPathScope.physicalPath(path) + "\n").utf8),
+                                      stderr: Data())
+        }
         let command = argv.first == "pwd" ? ["/bin/pwd"] + argv.dropFirst() : argv
         return try await base.run(argv: command, cwd: cwd, env: env, stdin: stdin, timeout: timeout)
     }
@@ -1670,7 +1681,9 @@ final class FileTreeTests: XCTestCase {
         let nested = root.appendingPathComponent("hidden/a/b")
         try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
         let target = nested.appendingPathComponent("code.swift")
+        let sibling = nested.appendingPathComponent("other.swift")
         try Data("let x = 1".utf8).write(to: target)
+        try Data("let y = 2".utf8).write(to: sibling)
         defer { try? FileManager.default.removeItem(at: fixture) }
         let settings = AppSettings(configURL: fixture.appendingPathComponent("settings.toml"))
         try settings.applyFilesExclude(["hidden"])
@@ -1689,13 +1702,188 @@ final class FileTreeTests: XCTestCase {
         XCTAssertTrue(revealed)
         XCTAssertEqual(tree.selectedPath, target.path)
         XCTAssertTrue(tree.items.contains { $0.path == target.path })
-        XCTAssertTrue(tree.showExcluded)
+        XCTAssertFalse(tree.showExcluded)
+        XCTAssertFalse(tree.items.contains { $0.path == sibling.path })
         XCTAssertEqual(settings.filesExclude, ["hidden"])
         XCTAssertTrue(tree.items.contains { $0.path == nested.path })
 
+        await tree.setShowExcluded(true)
+        XCTAssertTrue(tree.items.contains { $0.path == sibling.path })
         await tree.setShowExcluded(false)
         XCTAssertFalse(tree.items.contains { $0.path == target.path })
         XCTAssertEqual(settings.filesExclude, ["hidden"], "Reveal must never change persisted rules")
+    }
+
+    func testDisplayedExcludedFilesProjectOnlyTheirRowsAndReuseCachedListings() async throws {
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = fixture.appendingPathComponent("project")
+        let hidden = root.appendingPathComponent("Hidden")
+        let similarRoot = fixture.appendingPathComponent("project-other")
+        for directory in [hidden, similarRoot] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let a = hidden.appendingPathComponent("A.swift")
+        let b = hidden.appendingPathComponent("B.swift")
+        let c = hidden.appendingPathComponent("C.swift")
+        let outside = similarRoot.appendingPathComponent("outside.swift")
+        let escaped = hidden.appendingPathComponent("escape.swift")
+        for file in [a, b, c, outside] { try Data("content".utf8).write(to: file) }
+        try FileManager.default.createSymbolicLink(at: escaped, withDestinationURL: outside)
+        let settings = AppSettings(configURL: fixture.appendingPathComponent("settings.toml"))
+        try settings.applyFilesExclude(["hidden"])
+        let backend = CountingFileBackend()
+        let context = PanelContext(identity: .init(project: UUID(), workspace: nil, directory: root.path),
+                                   backend: backend)
+        let tree = FileTreeModel(settings: settings)
+        await tree.sync(root: root.path, backend: backend, panelIdentity: context.identity)
+        XCTAssertFalse(tree.items.contains { $0.path == hidden.path })
+
+        await tree.updateDisplayedFiles([a.path, escaped.path, outside.path, hidden.path + "/../Hidden/C.swift"],
+                                        in: context)
+        let opened = await tree.revealFile(a.path, automatically: true)
+        XCTAssertTrue(opened)
+        XCTAssertEqual(tree.selectedPaths, [a.path])
+        XCTAssertTrue(tree.items.contains { $0.path == hidden.path })
+        XCTAssertFalse(tree.items.contains { [b.path, c.path, escaped.path, outside.path].contains($0.path) })
+        XCTAssertFalse(tree.showExcluded)
+
+        let listed = await backend.requests
+        await tree.updateDisplayedFiles([a.path, b.path], in: context)
+        XCTAssertTrue(tree.items.contains { $0.path == a.path })
+        XCTAssertTrue(tree.items.contains { $0.path == b.path })
+        XCTAssertFalse(tree.items.contains { $0.path == c.path })
+        XCTAssertEqual(tree.selectedPaths, [a.path], "A split's visibility must not select its file")
+        await tree.updateDisplayedFiles([b.path], in: context)
+        XCTAssertFalse(tree.items.contains { $0.path == a.path })
+        XCTAssertTrue(tree.items.contains { $0.path == b.path })
+        XCTAssertTrue(tree.selectedPaths.isEmpty)
+        await tree.updateDisplayedFiles([], in: context)
+        XCTAssertFalse(tree.items.contains { $0.path == hidden.path })
+        let finalListings = await backend.requests
+        XCTAssertEqual(finalListings, listed, "Switching displayed files only reprojects unchanged listings")
+        let newer = hidden.appendingPathComponent("newer.swift")
+        try Data("created after the directory was listed".utf8).write(to: newer)
+        await tree.updateDisplayedFiles([newer.path], in: context)
+        XCTAssertTrue(tree.items.contains { $0.path == newer.path }, "An actual document can postdate a cold/stale listing")
+        var refreshed = finalListings
+        refreshed[hidden.path, default: 0] += 1
+        let finalWithNewFile = await backend.requests
+        XCTAssertEqual(finalWithNewFile, refreshed, "Only the stale parent should be listed again")
+        await tree.setShowExcluded(true)
+        XCTAssertTrue(tree.items.contains { $0.path == c.path })
+        await tree.setShowExcluded(false)
+        XCTAssertTrue(tree.items.contains { $0.path == newer.path })
+        XCTAssertFalse(tree.items.contains { $0.path == c.path })
+        XCTAssertEqual(settings.filesExclude, ["hidden"])
+    }
+
+    func testDisplayedExcludedRemoteSymlinkNeverRevealsAnOutsideTarget() async throws {
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = fixture.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let inside = root.appendingPathComponent("inside.txt")
+        let outside = fixture.appendingPathComponent("outside.txt")
+        try Data("inside".utf8).write(to: inside)
+        try Data("outside".utf8).write(to: outside)
+        let confined = root.appendingPathComponent("confined-link")
+        let escaping = root.appendingPathComponent("escaping-link")
+        try FileManager.default.createSymbolicLink(at: confined, withDestinationURL: inside)
+        try FileManager.default.createSymbolicLink(at: escaping, withDestinationURL: outside)
+        let backend = CountingFileBackend(followsSymlinkStat: true)
+        let settings = AppSettings(configURL: fixture.appendingPathComponent("settings.toml"))
+        try settings.applyFilesExclude(["*-link"])
+        let context = PanelContext(identity: .init(project: UUID(), workspace: "ssh:fixture",
+                                                   directory: root.path), backend: backend)
+        let tree = FileTreeModel(settings: settings)
+        await tree.sync(root: root.path, backend: backend, scope: context.scope,
+                        panelIdentity: context.identity, displayedFiles: [confined.path, escaping.path])
+        XCTAssertTrue(tree.items.contains { $0.path == confined.path && $0.isSymlink })
+        XCTAssertFalse(tree.items.contains { $0.path == escaping.path })
+        let unsafe = await tree.revealFile(escaping.path)
+        XCTAssertFalse(unsafe)
+        let safe = await tree.revealFile(confined.path, automatically: true)
+        XCTAssertTrue(safe)
+        XCTAssertEqual(tree.selectedPaths, [confined.path])
+    }
+
+    func testTemporaryMetadataPathFollowsNativeRenameAndDeletion() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let metadata = root.appendingPathComponent(".git")
+        try FileManager.default.createDirectory(at: metadata, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let old = metadata.appendingPathComponent("before.swift")
+        let moved = metadata.appendingPathComponent("after.swift")
+        let sibling = metadata.appendingPathComponent("hidden.swift")
+        try Data("source".utf8).write(to: old)
+        try Data("other".utf8).write(to: sibling)
+        let backend = CountingFileBackend()
+        let settings = AppSettings(configURL: root.appendingPathComponent("test.toml"))
+        let context = PanelContext(identity: .init(project: UUID(), workspace: nil, directory: root.path),
+                                   backend: backend)
+        let tree = FileTreeModel(settings: settings)
+        tree.setLocalFileEventsEnabled(true)
+        defer { tree.setLocalFileEventsEnabled(false) }
+        await tree.sync(root: root.path, backend: backend, panelIdentity: context.identity,
+                        displayedFiles: [old.path])
+        let opened = await tree.revealFile(old.path, automatically: true)
+        XCTAssertTrue(opened)
+        XCTAssertFalse(tree.items.contains { $0.path == sibling.path })
+
+        try FileManager.default.moveItem(at: old, to: moved)
+        try await waitForCondition("The original excluded row must disappear on a real metadata rename") {
+            !tree.items.contains { $0.path == old.path }
+        }
+        XCTAssertFalse(tree.items.contains { $0.path == moved.path })
+        await tree.updateDisplayedFiles([moved.path], in: context)
+        XCTAssertTrue(tree.items.contains { $0.path == moved.path })
+        try FileManager.default.removeItem(at: moved)
+        try await waitForCondition("Deletion must drop even a path still listed as displayed") {
+            !tree.items.contains { $0.path == metadata.path }
+        }
+        XCTAssertFalse(tree.items.contains { $0.path == sibling.path })
+    }
+
+    func testDisplayedExcludedFilesFollowLatestProjectionAndWorkspaceIdentity() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let a = root.appendingPathComponent("first.swift")
+        let b = root.appendingPathComponent("next.swift")
+        try Data("first".utf8).write(to: a)
+        try Data("next".utf8).write(to: b)
+        let backend = CountingFileBackend()
+        let settings = AppSettings(configURL: root.appendingPathComponent("settings.toml"))
+        try settings.applyFilesExclude(["*.swift"])
+        let context = PanelContext(identity: .init(project: UUID(), workspace: nil, directory: root.path),
+                                   backend: backend)
+        let foreign = PanelContext(identity: .init(project: UUID(), workspace: "ssh:fixture", directory: root.path),
+                                   backend: backend)
+        let tree = FileTreeModel(settings: settings)
+        await backend.delay(root.path)
+        let load = Task {
+            await tree.sync(root: root.path, backend: backend, panelIdentity: context.identity,
+                            displayedFiles: [a.path])
+        }
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            if await backend.awaitingDirectory { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let awaiting = await backend.awaitingDirectory
+        XCTAssertTrue(awaiting)
+        await tree.updateDisplayedFiles([b.path], in: context)
+        await tree.updateDisplayedFiles([a.path], in: foreign)
+        await backend.release()
+        _ = await load.value
+        XCTAssertFalse(tree.items.contains { $0.path == a.path })
+        XCTAssertTrue(tree.items.contains { $0.path == b.path })
+        await tree.sync(root: root.path, backend: backend, scope: foreign.scope,
+                        panelIdentity: foreign.identity, displayedFiles: [])
+        XCTAssertFalse(tree.items.contains { [a.path, b.path].contains($0.path) })
+        await tree.updateDisplayedFiles([a.path], in: context)
+        XCTAssertFalse(tree.items.contains { $0.path == a.path })
     }
 
     func testRevealFileRejectsMissingOutsideAndEscapingDirectorySymlinks() async throws {

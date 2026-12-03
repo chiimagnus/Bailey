@@ -319,6 +319,14 @@ struct ToolPanelView: View {
             }
             syncModels()
         }
+        .onChange(of: panel == .files ? manager.selectedProject?.displayedFilePaths : nil) { _, displayed in
+            guard let displayed, let project = manager.selectedProject else { return }
+            let context = project.panelContext
+            Task {
+                guard manager.selectedProject === project, project.displayedFilePaths == displayed else { return }
+                await project.fileTree.updateDisplayedFiles(displayed, in: context)
+            }
+        }
         .onChange(of: manager.selectedProject?.fileTree.rootPath) {
             updateRemoteFileWatcher()
         }

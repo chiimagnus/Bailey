@@ -201,6 +201,16 @@ final class Project: nonisolated Identifiable {
         panelContext.identity == identity
     }
 
+    /// The displayed document in each Dock group, without background tabs or Git revisions.
+    var displayedFilePaths: Set<String> {
+        let displayedIDs = Set(dock.root.groups.compactMap { $0.selected?.contentTabID })
+        return Set(tabs.compactMap { tab in
+            guard displayedIDs.contains(tab.id), case .file(let file) = tab.content,
+                  file.workspaceIdentity == workspaceIdentity else { return nil }
+            return file.path
+        })
+    }
+
     /// Synchronize only the selected project's fixed Files root.
     func syncFiles(isCurrent: () -> Bool) async -> PanelContext.Identity? {
         guard isCurrent() else { return nil }
@@ -208,7 +218,7 @@ final class Project: nonisolated Identifiable {
         let revision = context.connectionRevision
         guard await fileTree.sync(
             root: context.cwd, backend: context.backend, scope: context.scope,
-            panelIdentity: context.identity, connectionRevision: revision
+            panelIdentity: context.identity, connectionRevision: revision, displayedFiles: displayedFilePaths
         ) else { return nil }
         guard isCurrent(), matchesPanelTarget(context.identity),
               context.connectionRevision == revision else { return nil }

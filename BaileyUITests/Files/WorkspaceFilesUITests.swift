@@ -157,6 +157,7 @@ final class WorkspaceFilesUITests: XCTestCase {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let hidden = try fixture.file("workspace/node_modules/qxexclude-hidden.swift", text: "real hidden editor bytes\n")
+        let sibling = try fixture.file("workspace/node_modules/qxexclude-other.swift", text: "excluded sibling\n")
         let visible = try fixture.file("workspace/qxexclude-visible.swift", text: "visible\n")
         let metadata = try fixture.file("workspace/.DS_Store", text: "default metadata exclusion\n")
         let workspace = fixture.root.appendingPathComponent("workspace", isDirectory: true)
@@ -174,6 +175,8 @@ final class WorkspaceFilesUITests: XCTestCase {
         folder.click()
         let hiddenRow = WorkspaceUITestSupport.fileRow(hidden, in: window)
         XCTAssertTrue(hiddenRow.waitForExistence(timeout: 15))
+        let siblingRow = WorkspaceUITestSupport.fileRow(sibling, in: window)
+        XCTAssertTrue(siblingRow.exists)
         XCTAssertFalse(WorkspaceUITestSupport.fileRow(metadata, in: window).exists)
         hiddenRow.doubleClick()
         let tab = WorkspaceUITestSupport.fileTab(hidden, in: window)
@@ -214,11 +217,12 @@ final class WorkspaceFilesUITests: XCTestCase {
 
         app.typeKey("w", modifierFlags: .command)
         WorkspaceUITestSupport.element("bailey.dock.files", in: app).click()
-        let removed = XCTNSPredicateExpectation(
-            predicate: NSPredicate(format: "exists == false"), object: folder
-        )
-        XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 12), .completed,
-                       "Files must apply the settings to the existing visible tree")
+        XCTAssertTrue(siblingRow.waitForNonExistence(timeout: 12),
+                      "Applying Exclude must hide an unopened sibling")
+        XCTAssertTrue(hiddenRow.waitForExistence(timeout: 12),
+                      "An excluded document that is still displayed must retain its own Files row")
+        XCTAssertTrue(folder.exists)
+        let savedExclusions = try Data(contentsOf: config)
 
         func checkQuickOpen(hiddenIsSearchable: Bool) {
             app.typeKey("p", modifierFlags: .command)
@@ -247,6 +251,11 @@ final class WorkspaceFilesUITests: XCTestCase {
             window.textViews.firstMatch.value as? String == "visible\n"
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [visibleContents], timeout: 10), .completed)
+        let visibleTab = WorkspaceUITestSupport.fileTab(visible, in: window)
+        XCTAssertTrue(visibleTab.exists)
+        XCTAssertTrue(folder.waitForNonExistence(timeout: 10),
+                      "A background tab must no longer affect Files")
+        XCTAssertTrue(tab.exists, "Switching away must not close the original editor")
         app.typeKey("p", modifierFlags: .command)
         let exactSearch = app.textFields["bailey.commandPalette.search"]
         XCTAssertTrue(exactSearch.waitForExistence(timeout: 10))
@@ -261,7 +270,22 @@ final class WorkspaceFilesUITests: XCTestCase {
             window.textViews.firstMatch.value as? String == "real hidden editor bytes\n"
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [exactContents], timeout: 10), .completed)
-        XCTAssertFalse(folder.exists, "An exact lookup must not change Files exclusion visibility")
+        XCTAssertTrue(hiddenRow.waitForExistence(timeout: 12),
+                      "Opening the exact excluded path must reveal the displayed file, not its siblings")
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"),
+                                                  object: hiddenRow)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 8), .completed)
+        XCTAssertTrue(folder.exists)
+        XCTAssertFalse(siblingRow.exists)
+        app.typeKey("f", modifierFlags: .command)
+        let find = window.textFields["bailey.find.query"]
+        XCTAssertTrue(find.waitForExistence(timeout: 8), "Files auto-reveal must leave the editor keyboard active")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(find.waitForNonExistence(timeout: 5))
+        checkQuickOpen(hiddenIsSearchable: false)
+        visibleTab.click()
+        XCTAssertTrue(folder.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(tab.exists)
 
         tab.rightClick()
         let reveal = app.menuItems["Reveal in File Manager"]
@@ -272,12 +296,19 @@ final class WorkspaceFilesUITests: XCTestCase {
         XCTAssertTrue(hiddenRow.waitForExistence(timeout: 15),
                       "Reveal must expand the excluded ancestor and scroll to the real row")
         XCTAssertTrue(hiddenRow.isSelected, "Reveal must select the actual hidden file row")
+        XCTAssertTrue(visibleTab.isSelected, "Explicit reveal must not switch the displayed editor")
+        XCTAssertFalse(siblingRow.exists, "Explicit reveal must not reveal unrelated files")
         XCTAssertEqual(try String(contentsOf: hidden, encoding: .utf8),
                        "real hidden editor bytes\n")
         checkQuickOpen(hiddenIsSearchable: false)
 
         let menu = WorkspaceUITestSupport.element("bailey.files.showExcludedMenu", in: app)
         XCTAssertTrue(menu.waitForExistence(timeout: 10))
+        menu.click()
+        let showExcluded = WorkspaceUITestSupport.menuItem("Show Excluded Files", in: menu)
+        XCTAssertTrue(showExcluded.waitForExistence(timeout: 8))
+        showExcluded.click()
+        XCTAssertTrue(siblingRow.waitForExistence(timeout: 10))
         menu.click()
         let hideExcluded = WorkspaceUITestSupport.menuItem("Hide Excluded Files", in: menu)
         XCTAssertTrue(hideExcluded.waitForExistence(timeout: 8))
@@ -287,8 +318,8 @@ final class WorkspaceFilesUITests: XCTestCase {
         )
         XCTAssertEqual(XCTWaiter.wait(for: [hiddenAgain], timeout: 10), .completed,
                        "Turning off temporary visibility must restore saved Exclude rules")
-        XCTAssertTrue(try String(contentsOf: config, encoding: .utf8).contains("**/node_modules"),
-                      "Temporary visibility must not write configuration")
+        XCTAssertEqual(try Data(contentsOf: config), savedExclusions,
+                       "Temporary visibility must not write configuration")
 
         app.typeKey(",", modifierFlags: .command)
         let restoredSettings = app.windows["com_apple_SwiftUI_Settings_window"]
@@ -313,6 +344,119 @@ final class WorkspaceFilesUITests: XCTestCase {
         checkQuickOpen(hiddenIsSearchable: true)
         XCTAssertEqual(try String(contentsOf: hidden, encoding: .utf8),
                        "real hidden editor bytes\n")
+    }
+
+    func testExcludedFilesFollowTheDisplayedDocumentInEachSplit() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let first = try fixture.file("workspace/generated/first.swift", text: "let first = 1\n")
+        let second = try fixture.file("workspace/generated/second.swift", text: "let second = 2\n")
+        let sibling = try fixture.file("workspace/generated/unopened.swift", text: "let unopened = 3\n")
+        let kept = try fixture.file("workspace/ordinary-kept.swift", text: "let ordinary = 4\n")
+        let next = try fixture.file("workspace/ordinary-browse.swift", text: "let browse = 5\n")
+        let workspace = fixture.root.appendingPathComponent("workspace", isDirectory: true)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: fixture.root, project: workspace
+        )
+        let window = app.windows.firstMatch
+        let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        files.click()
+        let keptRow = WorkspaceUITestSupport.fileRow(kept, in: window)
+        let nextRow = WorkspaceUITestSupport.fileRow(next, in: window)
+        let generated = window.descendants(matching: .any).matching(identifier: "bailey.tree.folder")
+            .matching(NSPredicate(format: "label == %@", "generated")).firstMatch
+        let firstRow = WorkspaceUITestSupport.fileRow(first, in: window)
+        let secondRow = WorkspaceUITestSupport.fileRow(second, in: window)
+        XCTAssertTrue(keptRow.waitForExistence(timeout: 15))
+        keptRow.doubleClick()
+        XCTAssertTrue(generated.waitForExistence(timeout: 10))
+        generated.click()
+        XCTAssertTrue(firstRow.waitForExistence(timeout: 10))
+        firstRow.doubleClick()
+        secondRow.click()
+        let firstTab = WorkspaceUITestSupport.fileTab(first, in: window)
+        let secondTab = WorkspaceUITestSupport.fileTab(second, in: window)
+        XCTAssertTrue(firstTab.waitForExistence(timeout: 10))
+        XCTAssertTrue(secondTab.waitForExistence(timeout: 10))
+
+        let dividers = window.otherElements.matching(identifier: "bailey.dock.divider")
+        // XCTest and Quartz both put screen coordinates' origin at the top left.
+        let screen = CGDisplayBounds(CGMainDisplayID())
+        let safeScreen = screen.insetBy(dx: 16, dy: 48)
+        let beforeDrag = window.frame
+        if !safeScreen.contains(beforeDrag) {
+            let addButtons = window.buttons.matching(identifier: "bailey.dock.addPanel")
+                .allElementsBoundByIndex.map(\.frame).sorted { $0.midX < $1.midX }
+            let paneEnds = dividers.allElementsBoundByIndex.map(\.frame.midX).sorted() + [beforeDrag.maxX]
+            XCTAssertEqual(addButtons.count, paneEnds.count)
+            let blank = try XCTUnwrap(zip(addButtons, paneEnds)
+                .map { (start: $0.0.maxX, length: $0.1 - $0.0.maxX) }
+                .max { $0.length < $1.length })
+            XCTAssertGreaterThan(blank.length, 8)
+            let titleBar = window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+                dx: blank.start + blank.length / 2 - beforeDrag.minX, dy: 19
+            ))
+            let offset = CGVector(dx: safeScreen.midX - beforeDrag.midX, dy: safeScreen.midY - beforeDrag.midY)
+            XCTAssertTrue(safeScreen.contains(titleBar.screenPoint))
+            titleBar.click(forDuration: 0.3, thenDragTo: titleBar.withOffset(offset))
+            let onDisplay = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                safeScreen.contains(window.frame)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [onDisplay], timeout: 8), .completed,
+                           "Fit the isolated window immediately before the drop: \(window.frame) in \(safeScreen)")
+        }
+        let bottom = window.coordinate(withNormalizedOffset: CGVector(dx: 0.46, dy: 0.91))
+        XCTAssertTrue(safeScreen.contains(window.frame), "The complete isolated window must be visible for this drag")
+        XCTAssertTrue(safeScreen.contains(bottom.screenPoint), "The split target must be on the display")
+        secondTab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .click(forDuration: 0.3, thenDragTo: bottom)
+        let split = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            dividers.count == 3 && secondTab.frame.minY > firstTab.frame.minY + 100
+        }, object: nil)
+        let splitResult = XCTWaiter.wait(for: [split], timeout: 10)
+        XCTAssertEqual(splitResult, .completed,
+                       "Real split geometry: window \(window.frame), dividers \(dividers.count), first \(firstTab.frame), second \(secondTab.frame)")
+        firstTab.click()
+        let visibleDocuments = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let content = Set(window.textViews.allElementsBoundByIndex.compactMap { $0.value as? String })
+            return content.contains("let first = 1\n") && content.contains("let second = 2\n")
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [visibleDocuments], timeout: 12), .completed)
+        let siblingRow = WorkspaceUITestSupport.fileRow(sibling, in: window)
+        XCTAssertTrue(siblingRow.exists)
+
+        app.typeKey(",", modifierFlags: .command)
+        let settings = app.windows["com_apple_SwiftUI_Settings_window"]
+        let fileManager = settings.staticTexts.matching(NSPredicate(format: "value == %@", "File Manager")).firstMatch
+        XCTAssertTrue(fileManager.waitForExistence(timeout: 12))
+        fileManager.click()
+        let patterns = settings.textViews["Excluded file patterns"].firstMatch
+        XCTAssertTrue(patterns.waitForExistence(timeout: 12))
+        patterns.click()
+        patterns.typeKey("a", modifierFlags: .command)
+        patterns.typeText("generated")
+        settings.buttons["Apply"].click()
+        settings.buttons["_XCUI:CloseWindow"].click()
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(siblingRow.waitForNonExistence(timeout: 12))
+        XCTAssertTrue(firstRow.exists && secondRow.exists,
+                      "Changing settings must preserve both displayed split documents, not their sibling")
+
+        firstTab.click()
+        files.click()
+        nextRow.click()
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(next, in: window).waitForExistence(timeout: 10))
+        XCTAssertTrue(firstRow.waitForNonExistence(timeout: 8),
+                      "Browsing in a pane without activating it must remove its old visibility exception")
+        XCTAssertTrue(secondRow.exists && firstTab.exists)
+        XCTAssertTrue(files.isSelected, "The preview must not steal the Files pane's keyboard")
+        firstTab.click()
+        XCTAssertTrue(firstRow.waitForExistence(timeout: 8))
+        XCTAssertTrue(secondRow.exists)
+        XCTAssertEqual(try Data(contentsOf: kept), Data("let ordinary = 4\n".utf8))
+        XCTAssertEqual(try Data(contentsOf: first), Data("let first = 1\n".utf8))
+        XCTAssertEqual(try Data(contentsOf: second), Data("let second = 2\n".utf8))
+        XCTAssertEqual(try Data(contentsOf: sibling), Data("let unopened = 3\n".utf8))
     }
 
     func testRealSSHPanelAndEditorRepaintAcrossPaletteChanges() throws {
