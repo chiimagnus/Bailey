@@ -1239,7 +1239,7 @@ final class NativeDiffTabTests: XCTestCase {
         XCTAssertTrue(document.rows.contains { $0.kind == .removed })
         XCTAssertTrue(document.rows.contains { $0.kind == .added })
         XCTAssertFalse(pane.textView.drawsBackground,
-                       "Native text must not paint over the diff's word emphasis")
+                       "Native text must not paint over the diff's row tints and word emphasis")
         window.displayIfNeeded()
         let bitmap = try XCTUnwrap(pane.bitmapImageRepForCachingDisplay(in: pane.bounds)?
             .retagging(with: .sRGB))
@@ -1252,14 +1252,16 @@ final class NativeDiffTabTests: XCTestCase {
                 && abs(color.blueComponent - b.blueComponent) < 0.06
         }
         let body = sRGBColumn(bitmap, x: bitmap.pixelsWide - 50)
-        XCTAssertTrue(body.allSatisfy { near($0, scheme.background) },
-                      "Changed code rows must use the normal canvas")
+        XCTAssertTrue(body.contains { near($0, scheme.addedRow) },
+                      "Added rows must paint their green tint across the code canvas")
+        XCTAssertTrue(body.contains { near($0, scheme.removedRow) },
+                      "Removed rows must paint their red tint across the code canvas")
         let gutter = sRGBColumn(bitmap, x: Int(5 * CGFloat(bitmap.pixelsWide) / pane.bounds.width))
-        XCTAssertTrue(gutter.contains { near($0, scheme.addedGutterBackground) })
-        XCTAssertTrue(gutter.contains { near($0, scheme.removedGutterBackground) })
+        XCTAssertTrue(gutter.contains { near($0, scheme.addedRow) })
+        XCTAssertTrue(gutter.contains { near($0, scheme.removedRow) })
     }
 
-    func testSplitAndUnifiedDiffGutterAndWordHighlightsReachPixelsInBothThemes() throws {
+    func testSplitAndUnifiedDiffRowTintsAndWordHighlightsReachPixelsInBothThemes() throws {
         let compared = DiffComputation.compute(
             oldText: "header\nold value\nold name\nfooter\n",
             newText: "header\nnew value\nnew name\nfooter\n"
@@ -1267,9 +1269,9 @@ final class NativeDiffTabTests: XCTestCase {
         for dark in [false, true] {
             let scheme = DiffColorScheme.current(dark: dark)
             let cases: [(DiffSideDocument, DiffGutterLayout, [NSColor], [NSColor])] = [
-                (compared.unified, .single, [scheme.addedGutterBackground, scheme.removedGutterBackground], [scheme.addedEmphasis, scheme.removedEmphasis]),
-                (compared.splitLeft, .oldOnly, [scheme.removedGutterBackground], [scheme.removedEmphasis]),
-                (compared.splitRight, .newOnly, [scheme.addedGutterBackground], [scheme.addedEmphasis]),
+                (compared.unified, .single, [scheme.addedRow, scheme.removedRow], [scheme.addedEmphasis, scheme.removedEmphasis]),
+                (compared.splitLeft, .oldOnly, [scheme.removedRow], [scheme.removedEmphasis]),
+                (compared.splitRight, .newOnly, [scheme.addedRow], [scheme.addedEmphasis]),
             ]
             for (document, layout, requiredTints, requiredEmphasis) in cases {
                 let pane = DiffCodePaneView(mode: .review, gutterLayout: layout)
@@ -1309,8 +1311,13 @@ final class NativeDiffTabTests: XCTestCase {
                         && abs(pixel.blueComponent - expected.blueComponent) < 0.04
                 }
                 let body = sRGBColumn(bitmap, x: bitmap.pixelsWide - 50)
-                XCTAssertTrue(body.allSatisfy { matches($0, background) },
-                              "Code canvas must not have any red/green row backgrounds or borders")
+                for tint in requiredTints {
+                    let expected = try XCTUnwrap(tint.usingColorSpace(.sRGB))
+                    XCTAssertGreaterThan(body.filter { matches($0, expected) }.count, 8,
+                                         "Changed rows must fill the code canvas, dark=\(dark), layout=\(layout)")
+                }
+                XCTAssertGreaterThan(body.filter { matches($0, background) }.count, 8,
+                                     "Unchanged rows keep the theme background")
                 let start = Int((pane.scrollView.frame.minX + 2) * scale)
                 let end = Int((pane.scrollView.frame.minX + 45) * scale)
                 let glyphArea = (start..<end).flatMap { sRGBColumn(bitmap, x: $0) }
@@ -1479,8 +1486,8 @@ final class NativeDiffTabTests: XCTestCase {
             .retagging(with: .sRGB))
         pane.cacheDisplay(in: pane.bounds, to: bitmap)
         let dark = pane.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let expected = try XCTUnwrap(DiffColorScheme.current(dark: dark).removedGutterBackground.usingColorSpace(.sRGB))
-        let matching = sRGBColumn(bitmap, x: Int(5 * CGFloat(bitmap.pixelsWide) / pane.bounds.width)).reduce(0) { count, color in
+        let expected = try XCTUnwrap(DiffColorScheme.current(dark: dark).removedRow.usingColorSpace(.sRGB))
+        let matching = sRGBColumn(bitmap, x: bitmap.pixelsWide - 50).reduce(0) { count, color in
             let isRemoval = abs((color.greenComponent - color.redComponent)
                 - (expected.greenComponent - expected.redComponent)) < 0.03
                 && abs((color.blueComponent - color.redComponent)
@@ -1495,7 +1502,7 @@ final class NativeDiffTabTests: XCTestCase {
         let scrolled = try XCTUnwrap(pane.bitmapImageRepForCachingDisplay(in: pane.bounds)?
             .retagging(with: .sRGB))
         pane.cacheDisplay(in: pane.bounds, to: scrolled)
-        let middle = sRGBColumn(scrolled, x: Int(5 * CGFloat(scrolled.pixelsWide) / pane.bounds.width)).filter { color in
+        let middle = sRGBColumn(scrolled, x: scrolled.pixelsWide - 50).filter { color in
             abs((color.greenComponent - color.redComponent)
                 - (expected.greenComponent - expected.redComponent)) < 0.03
                 && abs((color.blueComponent - color.redComponent)
@@ -1508,7 +1515,7 @@ final class NativeDiffTabTests: XCTestCase {
         let trailing = try XCTUnwrap(pane.bitmapImageRepForCachingDisplay(in: pane.bounds)?
             .retagging(with: .sRGB))
         pane.cacheDisplay(in: pane.bounds, to: trailing)
-        let lastBlock = sRGBColumn(trailing, x: Int(5 * CGFloat(trailing.pixelsWide) / pane.bounds.width)).filter { color in
+        let lastBlock = sRGBColumn(trailing, x: trailing.pixelsWide - 50).filter { color in
             abs((color.greenComponent - color.redComponent)
                 - (expected.greenComponent - expected.redComponent)) < 0.03
                 && abs((color.blueComponent - color.redComponent)
@@ -4850,7 +4857,7 @@ final class NativeDiffTabTests: XCTestCase {
             let bitmap = try XCTUnwrap(pane.bitmapImageRepForCachingDisplay(in: pane.bounds)?
                 .retagging(with: .sRGB))
             pane.cacheDisplay(in: pane.bounds, to: bitmap)
-            let expected = try XCTUnwrap(scheme.removedGutterBackground.usingColorSpace(.sRGB))
+            let expected = try XCTUnwrap(scheme.removedRow.usingColorSpace(.sRGB))
             let matching = sRGBColumn(bitmap, x: Int(5 * CGFloat(bitmap.pixelsWide) / pane.bounds.width)).reduce(0) { total, sample in
                 let isRemoval = abs((sample.greenComponent - sample.redComponent)
                     - (expected.greenComponent - expected.redComponent)) < 0.03
@@ -4861,17 +4868,19 @@ final class NativeDiffTabTests: XCTestCase {
             XCTAssertGreaterThan(matching, 8,
                                  "Editable diff deletion ghosts must retain their red gutter, dark=\(dark)")
             let scale = CGFloat(bitmap.pixelsWide) / pane.bounds.width
-            let background = try XCTUnwrap(scheme.background.usingColorSpace(.sRGB))
             func matches(_ pixel: NSColor, _ color: NSColor) -> Bool {
                 abs(pixel.redComponent - color.redComponent) < 0.04
                     && abs(pixel.greenComponent - color.greenComponent) < 0.04
                     && abs(pixel.blueComponent - color.blueComponent) < 0.04
             }
-            XCTAssertTrue(sRGBColumn(bitmap, x: bitmap.pixelsWide - 50).allSatisfy {
-                matches($0, background)
-            }, "Editable and deleted text must share the normal canvas")
+            let body = sRGBColumn(bitmap, x: bitmap.pixelsWide - 50)
+            for tint in [scheme.removedRow, scheme.addedRow] {
+                let color = try XCTUnwrap(tint.usingColorSpace(.sRGB))
+                XCTAssertGreaterThan(body.filter { matches($0, color) }.count, 8,
+                                     "Editable added rows and deletion ghosts must retain their full-width tints")
+            }
             let gutter = sRGBColumn(bitmap, x: Int(5 * scale))
-            let added = try XCTUnwrap(scheme.addedGutterBackground.usingColorSpace(.sRGB))
+            let added = try XCTUnwrap(scheme.addedRow.usingColorSpace(.sRGB))
             XCTAssertGreaterThan(gutter.filter { matches($0, added) }.count, 8)
             let start = Int((pane.scrollView.frame.minX + 2) * scale)
             let end = Int((pane.scrollView.frame.minX + 80) * scale)
@@ -5121,7 +5130,7 @@ final class NativeDiffTabTests: XCTestCase {
         }
         let dark = pane.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let removedColor = try XCTUnwrap(DiffColorScheme.current(dark: dark)
-            .removedGutterBackground.usingColorSpace(.sRGB))
+            .removedRow.usingColorSpace(.sRGB))
         let colors = sRGBColumn(bitmap, x: Int(5 * CGFloat(bitmap.pixelsWide) / pane.bounds.width))
         let tinted = colors.filter { pixel in
             abs((pixel.greenComponent - pixel.redComponent)
@@ -5176,8 +5185,8 @@ final class NativeDiffTabTests: XCTestCase {
             .retagging(with: .sRGB))
         pane.cacheDisplay(in: pane.bounds, to: bitmap)
         let dark = pane.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let expected = try XCTUnwrap(DiffColorScheme.current(dark: dark).removedGutterBackground.usingColorSpace(.sRGB))
-        let count = sRGBColumn(bitmap, x: Int(5 * CGFloat(bitmap.pixelsWide) / pane.bounds.width)).filter { sample in
+        let expected = try XCTUnwrap(DiffColorScheme.current(dark: dark).removedRow.usingColorSpace(.sRGB))
+        let count = sRGBColumn(bitmap, x: bitmap.pixelsWide - 50).filter { sample in
             abs((sample.greenComponent - sample.redComponent)
                 - (expected.greenComponent - expected.redComponent)) < 0.03 &&
             abs((sample.blueComponent - sample.redComponent)
@@ -5225,7 +5234,7 @@ final class NativeDiffTabTests: XCTestCase {
         )
         pane.layoutSubtreeIfNeeded()
         let dark = pane.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let red = try XCTUnwrap(DiffColorScheme.current(dark: dark).removedGutterBackground.usingColorSpace(.sRGB))
+        let red = try XCTUnwrap(DiffColorScheme.current(dark: dark).removedRow.usingColorSpace(.sRGB))
         for offset: CGFloat in [2_000, 6_000] {
             pane.setVerticalScrollOffset(offset)
             pane.layoutSubtreeIfNeeded()
@@ -5233,7 +5242,7 @@ final class NativeDiffTabTests: XCTestCase {
             let bitmap = try XCTUnwrap(pane.bitmapImageRepForCachingDisplay(in: pane.bounds)?
                 .retagging(with: .sRGB))
             pane.cacheDisplay(in: pane.bounds, to: bitmap)
-            let redPixels = sRGBColumn(bitmap, x: Int(5 * CGFloat(bitmap.pixelsWide) / pane.bounds.width)).filter { pixel in
+            let redPixels = sRGBColumn(bitmap, x: bitmap.pixelsWide - 50).filter { pixel in
                 abs((pixel.greenComponent - pixel.redComponent)
                     - (red.greenComponent - red.redComponent)) < 0.03 &&
                 abs((pixel.blueComponent - pixel.redComponent)
