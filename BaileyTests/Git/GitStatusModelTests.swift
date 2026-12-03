@@ -66,6 +66,49 @@ private actor SuspendedGitStatusBackend: WorkspaceBackend {
 final class GitStatusModelTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testCommitTooltipReadsRealMessageAndStatisticsWithoutExpandingHistory() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func git(_ args: [String]) {
+            let result = GitCommandExecution.run(args, in: root.path, timeout: 15)
+            XCTAssertEqual(result.status, 0, result.stderr)
+        }
+        git(["init", "-q", "-b", "main"])
+        git(["config", "user.name", "Tooltip fixture"])
+        git(["config", "user.email", "tooltip@invalid"])
+        git(["config", "commit.gpgsign", "false"])
+        git(["config", "core.hooksPath", "/dev/null"])
+        let file = root.appendingPathComponent("中文.txt")
+        try Data("before\n".utf8).write(to: file)
+        git(["add", "-A"])
+        git(["commit", "-qm", "root"])
+        try Data("after\nextra\n".utf8).write(to: file)
+        try Data([0, 1, 2]).write(to: root.appendingPathComponent("binary.dat"))
+        git(["add", "-A"])
+        git(["commit", "-qm", "tooltip title", "-m", "第一段\n\n第二段"])
+        git(["commit", "--allow-empty", "-qm", "empty commit"])
+
+        let model = GitStatusModel()
+        model.sync(root: root.path)
+        try await wait { model.hasCurrentHistory && model.recentCommits.count == 3 }
+        let target = model.actionTarget()
+        let commits = model.recentCommits
+        let latest = await model.commitHoverDetails(for: commits[0], target: target)
+        let changed = await model.commitHoverDetails(for: commits[1], target: target)
+        let initial = await model.commitHoverDetails(for: commits[2], target: target)
+        XCTAssertEqual(latest?.body, "")
+        XCTAssertEqual(latest?.changes, .init(files: 0, insertions: 0, deletions: 0))
+        XCTAssertEqual(changed?.body, "第一段\n\n第二段")
+        XCTAssertEqual(changed?.changes, .init(files: 2, insertions: 2, deletions: 1))
+        XCTAssertEqual(initial?.changes, .init(files: 1, insertions: 1, deletions: 0))
+        XCTAssertTrue(model.historicalFilesByOID.isEmpty, "Tooltip reading does not expand or load history files")
+
+        model.sync(root: root.path, scope: "local:changed-context")
+        let stale = await model.commitHoverDetails(for: commits[1], target: target)
+        XCTAssertNil(stale)
+    }
+
     private func wait(_ predicate: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(10)
         while !predicate() {
