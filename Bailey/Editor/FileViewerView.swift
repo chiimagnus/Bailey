@@ -425,12 +425,15 @@ final class FileTab: nonisolated Identifiable {
     private(set) var delimitedDraft: DelimitedDraft?
     var hasPendingDelimitedEdit: Bool { delimitedEditingGrid != nil || delimitedEditTask != nil || delimitedDraft != nil }
 
-    var canReplaceBrowsingTab: Bool {
-        guard !isRetired, !isDirty, !isSaving, saveError == nil, !autoSaveSuspendedForClose,
-              !hasPendingDelimitedEdit, !fileMutationHeld,
-              pendingTextPublication == nil, pendingAnnotationPublication == nil else { return false }
+    private var hasMarkedSourceText: Bool {
         let editor = editorCoordinator?.scrollView?.documentView as? NativeCodeTextView
-        return editor?.hasMarkedText() != true
+        return editor?.hasMarkedText() == true
+    }
+
+    var canReplaceBrowsingTab: Bool {
+        !isRetired && !isDirty && !isSaving && saveError == nil && !autoSaveSuspendedForClose
+            && !hasPendingDelimitedEdit && !fileMutationHeld && pendingTextPublication == nil
+            && pendingAnnotationPublication == nil && !hasMarkedSourceText
     }
 
     private var textEditRevision: UInt = 0
@@ -1744,6 +1747,9 @@ final class FileTab: nonisolated Identifiable {
                                table: "Editor")
             return
         }
+        // TextKit stores marked input alongside the settled text. It is
+        // not a writeable revision until the input method settles it.
+        guard !hasMarkedSourceText else { return }
         invalidateReload()
         let written = text
         let deltaAtWrite = textEditDelta
