@@ -563,6 +563,61 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         }
     }
 
+    func testDockLayoutButtonUsesDisplayedTargetWithoutNativeKeyFocus() async throws {
+        let (root, file) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "changed\n".write(to: file, atomically: true, encoding: .utf8)
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([root])
+        let project = try XCTUnwrap(manager.selectedProject)
+        project.openDiff(repoRoot: root.path, path: file.lastPathComponent,
+                         staged: false, untracked: false, origPath: nil)
+        let tab = try XCTUnwrap(project.selectedTab)
+        guard case .diff(let diff) = tab.content else { return XCTFail("Missing Diff") }
+        try await wait { diff.canChangeLayout }
+        let previous = diff.preferences.diffStyle
+        defer { diff.preferences.diffStyle = previous }
+        let group = try XCTUnwrap(project.dock.group(containing: .tab(tab.id)))
+        let host = NSHostingView(rootView: DockTabGroupView(
+            group: group, project: project, manager: manager, git: GitStatusModel(),
+            dragging: DockTabDragCoordinator()
+        ).environment(\.controlActiveState, .key))
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 480, height: 280),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderBack(nil)
+        let pid = ProcessInfo.processInfo.processIdentifier
+        let access = await Task.detached {
+            var windows: CFTypeRef?
+            return AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid),
+                kAXWindowsAttribute as CFString, &windows).rawValue
+        }.value
+        XCTAssertEqual(access, AXError.success.rawValue)
+        XCTAssertFalse(window.isKeyWindow)
+        func layoutButton(_ node: NSObject) -> NSObject? {
+            if node.responds(to: NSSelectorFromString("accessibilityIdentifier")),
+               node.value(forKey: "accessibilityIdentifier") as? String == "bailey.diff.layout" { return node }
+            guard node.responds(to: NSSelectorFromString("accessibilityChildren")) else { return nil }
+            return (node.value(forKey: "accessibilityChildren") as? [NSObject] ?? [])
+                .lazy.compactMap(layoutButton).first
+        }
+        try await wait { host.layoutSubtreeIfNeeded(); return layoutButton(host) != nil }
+        let button = try XCTUnwrap(layoutButton(host))
+        let press = NSSelectorFromString("accessibilityPerformPress")
+        XCTAssertTrue(button.responds(to: press))
+        typealias Press = @convention(c) (AnyObject, Selector) -> Bool
+        let invoke = unsafeBitCast(button.method(for: press), to: Press.self)
+        XCTAssertTrue(invoke(button, press))
+        XCTAssertEqual(diff.preferences.diffStyle, previous.otherLayout,
+                       "An explicit action on the displayed Diff is not a keyboard-focus request")
+        XCTAssertFalse(window.isKeyWindow, "Changing layout must not take native input focus")
+        XCTAssertEqual(try Data(contentsOf: file), Data("changed\n".utf8))
+    }
+
     func testDockHeaderActionsPreserveNativeTabViewportAndExposeOnlyAvailableButtons() async throws {
         let (root, url) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
