@@ -286,6 +286,70 @@ private struct DiffSelectionFixtureView: View {
 
 @MainActor
 final class NativeDiffTabTests: XCTestCase {
+    func testBrowsingKeepsEditedDiffAndDoesNotRetireMarkedText() async throws {
+        let directory = try repository()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let next = directory.appendingPathComponent("next.txt")
+        try Data("next file\n".utf8).write(to: next)
+        for composing in [false, true] {
+            let path = directory.appendingPathComponent(composing ? "composing.txt" : "edited.txt")
+            try Data("original\n".utf8).write(to: path)
+            let project = Project(customDirectory: directory.path, layout: .init())
+            defer { project.terminateAll() }
+            project.openDiff(repoRoot: directory.path, path: path.lastPathComponent, staged: false,
+                             untracked: true, origPath: nil, activating: false, intent: .browse)
+            let tab = try XCTUnwrap(project.selectedTab)
+            guard case .diff(let diff) = tab.content else { return XCTFail("Expected a working diff") }
+            let group = try XCTUnwrap(project.dock.group(containing: .tab(tab.id)))
+            XCTAssertEqual(group.browsingTabID, tab.id)
+            project.selectTab(tab.id)
+            try await wait { diff.canPresentNativeContent }
+            let surface = diff.mountNativeSurface()
+            let window = NSWindow(contentRect: .init(x: -940, y: -940, width: 740, height: 350),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.contentView = surface
+            surface.render()
+            let editor = try XCTUnwrap(findNativeTextView(in: surface, editable: true))
+            window.orderFront(nil)
+            XCTAssertTrue(window.makeFirstResponder(editor))
+            let initial = NSRange(location: 0, length: 0)
+            editor.setSelectedRange(initial)
+            if composing {
+                editor.setMarkedText("pin", selectedRange: .init(location: 3, length: 0),
+                                     replacementRange: initial)
+                try await wait { editor.hasMarkedText() }
+                XCTAssertFalse(diff.canReplaceBrowsingTab,
+                               "Provisional native input owns the original Diff until it settles")
+            } else {
+                editor.insertText("拼", replacementRange: initial)
+                try await wait { diff.isDirty }
+                XCTAssertNil(project.dock.root.group(id: group.id)?.browsingTabID,
+                             "An accepted native edit immediately keeps the Diff")
+            }
+
+            project.browseFile(next.path)
+            XCTAssertFalse(diff.isRetired)
+            XCTAssertTrue(diff.nativeSurface === surface)
+            XCTAssertTrue(project.tabs.contains { $0 === tab })
+            XCTAssertEqual(try Data(contentsOf: path), Data("original\n".utf8))
+            if composing {
+                XCTAssertTrue(editor.hasMarkedText())
+                await diff.save()
+                XCTAssertEqual(try Data(contentsOf: path), Data("original\n".utf8),
+                               "Neither deactivation nor Save may publish provisional marked text")
+                editor.insertText("拼", replacementRange: .notFound)
+                try await wait { diff.isDirty && !editor.hasMarkedText() }
+            }
+            await diff.save()
+            XCTAssertEqual(try Data(contentsOf: path), Data("拼original\n".utf8))
+            XCTAssertFalse(diff.isDirty)
+            XCTAssertTrue(project.tabs.contains { $0 === tab })
+        }
+        XCTAssertTrue(GitCommandExecution.run(["ls-files", "--stage"], in: directory.path).stdout.isEmpty)
+    }
+
     func testClosingDiffRetiresCachedNativeDocumentAfterActualTabClose() async throws {
         let directory = try repository()
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -3177,6 +3177,7 @@ final class FileTabPersistenceTests: XCTestCase {
         project.browseFile(path.path)
         let tab = try XCTUnwrap(project.selectedTab)
         guard case .file(let file) = tab.content else { return XCTFail("Expected a file") }
+        project.selectTab(tab.id)
         try await file.waitForText()
         let host = NSHostingView(rootView: SourceTextEditor(file: file,
             font: .monospacedSystemFont(ofSize: 13, weight: .regular),
@@ -3195,9 +3196,13 @@ final class FileTabPersistenceTests: XCTestCase {
         project.browseFile(other.path)
         XCTAssertTrue(project.tabs.contains { $0 === tab })
         XCTAssertTrue(editor.hasMarkedText(), "Browsing must not detach an unfinished source composition")
+        await file.save()
+        XCTAssertEqual(try Data(contentsOf: path), Data(original.utf8),
+                       "Neither deactivation nor Save may publish provisional marked text")
         editor.insertText("完成", replacementRange: .notFound)
         XCTAssertEqual(file.text, "before 👋完成\r\n")
-        XCTAssertEqual(try Data(contentsOf: path), Data(original.utf8))
+        await file.save()
+        XCTAssertEqual(try Data(contentsOf: path), Data("before 👋完成\r\n".utf8))
     }
 
     func testBrowsingDoesNotDiscardAProvisionalCSVGridEdit() async throws {
