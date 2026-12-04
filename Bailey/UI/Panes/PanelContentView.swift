@@ -12,7 +12,9 @@ struct PanelContentView: View {
     var presentationWindow: () -> NSWindow? = { nil }
     var resourceDirectory: String?
     var rendersOnlyPreview = false
+    var pdfPaneHost = PDFPaneHost()
     var onMarkdownLink: (FileTab, MarkdownNavigation) async -> Bool = { _, _ in false }
+    var onPDFLink: (FileTab, URL) -> Void = { _, _ in }
     var onRevealFileSource: () -> Void = {}
     var onDiffHunk: ((GitDiffHunk.Request) -> Void)?
     var onExternalFilesDropped: ([NSItemProvider]) -> Bool = { _ in false }
@@ -40,10 +42,13 @@ struct PanelContentView: View {
                     file: file, isFocused: isFocused, canFocus: canFocus, onFocused: onFocused,
                     presentationWindow: presentationWindow,
                     resourceDirectory: resourceDirectory,
-                    rendersOnlyPreview: rendersOnlyPreview,
+                    rendersOnlyPreview: rendersOnlyPreview, pdfPaneHost: pdfPaneHost,
                     onMarkdownLink: { [weak file, onMarkdownLink] url in
                         guard let file else { return false }
                         return await onMarkdownLink(file, url)
+                    },
+                    onPDFLink: { [weak file, onPDFLink] url in
+                        if let file { onPDFLink(file, url) }
                     },
                     onRevealFileSource: onRevealFileSource
                 )

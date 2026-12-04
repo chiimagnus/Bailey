@@ -4,12 +4,13 @@ import ZIPFoundation
 /// Verified bytes, not an independently opened URL or a second writable document.
 nonisolated struct ReadOnlyDocument: Sendable {
     enum Kind: String, Sendable {
-        case slides = "pptx", workbook = "xlsx"
+        case slides = "pptx", workbook = "xlsx", pdf
     }
 
     enum Failure: Error, Sendable {
         case externalOnly
         case externalContent
+        case lockedPDF
     }
 
     let kind: Kind
@@ -24,11 +25,17 @@ nonisolated struct ReadOnlyDocument: Sendable {
     ].compactMap { "<!DOCTYPE".data(using: $0) }
 
     static func isCandidate(_ path: String) -> Bool {
-        ["docx", "pptx", "xlsx", "doc", "ppt", "xls"].contains((path as NSString).pathExtension.lowercased())
+        ["docx", "pptx", "xlsx", "doc", "ppt", "xls", "pdf"].contains((path as NSString).pathExtension.lowercased())
     }
 
     @concurrent static func decode(_ data: Data, path: String) async throws -> Self? {
         guard isCandidate(path) else { return nil }
+        if (path as NSString).pathExtension.lowercased() == "pdf" {
+            guard data.prefix(1024).range(of: Data("%PDF-".utf8)) != nil else { return nil }
+            guard data.count <= inputLimit else { throw WorkspaceError.tooLarge }
+            try PDFPreviewPolicy.verify(data)
+            return Self(kind: .pdf, data: data)
+        }
         if data.starts(with: [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) {
             throw Failure.externalOnly
         }

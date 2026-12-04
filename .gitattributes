@@ -2,3 +2,6 @@
 Vendor/swift-cmark/src/** whitespace=-blank-at-eol,-blank-at-eof
 Vendor/swift-cmark/extensions/** whitespace=-blank-at-eol,-blank-at-eof
 Vendor/swift-markdown/Sources/** whitespace=-blank-at-eol,-blank-at-eof
+
+# Preserve PDF fixture bytes, including fixed-width cross-reference entries.
+TestFixtures/Documents/**/*.pdf binary

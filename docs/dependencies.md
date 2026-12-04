@@ -44,6 +44,7 @@ PPTX、XLSX 版式使用系统 Quick Look，只读取由本机后端确认的私
 固定 [ZIPFoundation 0.9.21](https://github.com/weichsel/ZIPFoundation/tree/e7048f0569f0ba37df26f8357f560b9d25e9a284)
 负责 ZIP 成员读取，Bailey 校验实际展开量、CRC、包内 XML 和关系；不传入外部资源或主动内容。
 Word 由系统默认应用打开，不打包 Office 渲染引擎。
+PDF 使用系统 Core Graphics 检查文档边界，并用 PDFKit 阅读和搜索，不引入第三方 PDF 依赖。
 
 ### Markdown HTML 源码映射
 

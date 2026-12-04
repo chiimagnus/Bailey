@@ -80,6 +80,7 @@ final class FileTab: nonisolated Identifiable {
     private(set) var content: Content
     private(set) var mediaPlayer: AVPlayer?
     private(set) var documentPreview: OfficeDocumentPreview?
+    private(set) var pdfPreview: PDFDocumentPreview?
     private(set) var mediaSleeping = false
     @ObservationIgnored private var mediaEnvironmentObservation: NativeMediaEnvironmentObservation?
     @ObservationIgnored private var filePresentation: UUID?
@@ -240,8 +241,7 @@ final class FileTab: nonisolated Identifiable {
         graphicViewportPosition = nil
         invalidateReload()
         retireMedia()
-        documentPreview?.retire()
-        documentPreview = nil
+        retireDocumentPreview()
         content = .loading
         retireNativeEditor()
     }
@@ -369,7 +369,7 @@ final class FileTab: nonisolated Identifiable {
         sourceInputPreparation?.source.cancel()
         markdownTask?.task.cancel()
         htmlPreview?.retire()
-        documentPreview?.retire()
+        retireDocumentPreview()
         if let nativeEditObserver { NotificationCenter.default.removeObserver(nativeEditObserver) }
     }
 
@@ -1166,8 +1166,19 @@ final class FileTab: nonisolated Identifiable {
     }
 
     func prepareDocumentPreview() {
-        guard !isRetired, documentPreview == nil, case .document(let document) = content else { return }
-        documentPreview = OfficeDocumentPreview(document)
+        guard !isRetired, case .document(let document) = content else { return }
+        if document.kind == .pdf {
+            if pdfPreview == nil { pdfPreview = PDFDocumentPreview(data: document.data) }
+        } else if documentPreview == nil {
+            documentPreview = OfficeDocumentPreview(document)
+        }
+    }
+
+    private func retireDocumentPreview() {
+        documentPreview?.retire()
+        pdfPreview?.retire()
+        documentPreview = nil
+        pdfPreview = nil
     }
 
     func reopen(using encoding: TextFileEncoding?) {
@@ -1428,8 +1439,7 @@ final class FileTab: nonisolated Identifiable {
         editorCoordinator?.updateSyntaxHighlighting(for: newPath)
         if hasReadDemand, !isDirty, wasMedia || isMediaFile || wasDocument || ReadOnlyDocument.isCandidate(newPath) {
             if wasDocument {
-                documentPreview?.retire()
-                documentPreview = nil
+                retireDocumentPreview()
                 content = .loading
             } else if case .media = content {
                 retireMedia()
@@ -1562,8 +1572,7 @@ final class FileTab: nonisolated Identifiable {
         readOnlyReason = reason
         delimitedEditingGrid?.finishEditing()
         if case .document = content {
-            documentPreview?.retire()
-            documentPreview = nil
+            retireDocumentPreview()
             content = .unavailable(reason)
         } else if case .media = content {
             retireMedia()
@@ -2128,8 +2137,7 @@ final class FileTab: nonisolated Identifiable {
                   !self.isDirty, !self.hasMarkedSourceText, !self.hasPendingDelimitedEdit,
                   self.readOnlyReason == nil else { return }
             self.retireMedia()
-            self.documentPreview?.retire()
-            self.documentPreview = nil
+            self.retireDocumentPreview()
             if case .text = loaded.content {
                 self.retireNativeEditor(keepingMarkdownLink: true)
             } else {
@@ -2396,6 +2404,8 @@ final class FileTab: nonisolated Identifiable {
                 String(localized: "This Office document opens in its default application.", table: "Editor")
             case .externalContent:
                 String(localized: "This document contains external or active content.", table: "Editor")
+            case .lockedPDF:
+                String(localized: "This PDF is password protected.", table: "Editor")
             }
             return LoadedContent(content: .unavailable(message), text: "", encoding: nil,
                                  decodingFailed: false, sourceVersion: nil)
@@ -2439,7 +2449,9 @@ struct FileViewerView: View {
     var presentationWindow: () -> NSWindow? = { nil }
     var resourceDirectory: String?
     var rendersOnlyPreview = false
+    var pdfPaneHost = PDFPaneHost()
     var onMarkdownLink: (MarkdownNavigation) async -> Bool = { _ in false }
+    var onPDFLink: (URL) -> Void = { _ in }
     var onRevealFileSource: () -> Void = {}
 
     private let settings = AppSettings.shared
@@ -2571,7 +2583,14 @@ struct FileViewerView: View {
                 }
             case .document:
                 Group {
-                    if let preview = file.documentPreview {
+                    if let pdf = file.pdfPreview {
+                        PDFDocumentView(preview: pdf, host: pdfPaneHost, isFocused: isFocused,
+                                        canFocus: canFocus, onFocused: onFocused,
+                                        onOpenLink: { [weak file, presentationIdentity, onPDFLink] url in
+                            guard file?.hasFilePresentation(presentationIdentity) == true else { return }
+                            onPDFLink(url)
+                        }, onOpenExternal: openDocumentExternally)
+                    } else if let preview = file.documentPreview {
                         OfficeDocumentView(preview: preview, canFocus: canFocus, onFocused: onFocused)
                     } else {
                         ProgressView()

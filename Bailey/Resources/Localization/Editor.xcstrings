@@ -111,6 +111,16 @@
         }
       }
     },
+    "Fit Width" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "适合宽度"
+          }
+        }
+      }
+    },
     "Fold" : {
       "localizations" : {
         "zh-Hans" : {
@@ -697,6 +707,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "绿色"
+          }
+        }
+      }
+    },
+    "Previous Page" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上一页"
           }
         }
       }
@@ -1441,6 +1461,16 @@
         }
       }
     },
+    "No searchable text" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无可查找文字"
+          }
+        }
+      }
+    },
     "No table rows to display." : {
       "localizations" : {
         "zh-Hans" : {
@@ -1941,6 +1971,16 @@
         }
       }
     },
+    "Next Page" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下一页"
+          }
+        }
+      }
+    },
     "No headings" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2032,6 +2072,26 @@
       }
     },
     "Zoom out" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "缩小"
+          }
+        }
+      }
+    },
+    "Zoom In" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放大"
+          }
+        }
+      }
+    },
+    "Zoom Out" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -2269,6 +2329,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此 Office 文档需用默认应用打开。"
+          }
+        }
+      }
+    },
+    "This PDF is password protected." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 PDF 受密码保护。"
           }
         }
       }

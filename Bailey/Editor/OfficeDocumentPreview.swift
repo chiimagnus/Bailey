@@ -114,7 +114,7 @@ struct OfficeDocumentView: View {
     let onFocused: () -> Void
 
     var body: some View {
-        OfficeSurface(preview: preview, canFocus: canFocus, onFocused: onFocused)
+        NativeDocumentSurface(surface: preview.container, canFocus: canFocus, onFocused: onFocused)
             .overlay {
                 if let error = preview.error {
                     ContentUnavailableView(error, systemImage: "doc")
@@ -124,11 +124,11 @@ struct OfficeDocumentView: View {
     }
 }
 
-private struct OfficeSurface: NSViewRepresentable {
-    let preview: OfficeDocumentPreview
+struct NativeDocumentSurface: NSViewRepresentable {
+    let surface: DocumentSurface
     let canFocus: () -> Bool
     let onFocused: () -> Void
-    func makeNSView(context: Context) -> DocumentSurface { preview.container }
+    func makeNSView(context: Context) -> DocumentSurface { surface }
     func updateNSView(_ view: DocumentSurface, context: Context) {
         view.canFocus = canFocus
         view.onFocused = onFocused
