@@ -96,7 +96,7 @@ nonisolated struct ReadOnlyDocument: Sendable {
         default: throw Failure.externalOnly
         }
         guard suffix != "xlsx" || kind == .workbook,
-              kind != .workbook || archiveMemberCount(data) == members.count,
+              archiveMemberCount(data) == members.count,
               xml[part]?.matches(root, in: namespace) == true else {
             throw CocoaError(.fileReadCorruptFile)
         }
