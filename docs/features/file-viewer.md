@@ -23,8 +23,8 @@
 | `.html`、`.htm` | 源码；可在编辑器运行或并排 | [HTML](html-preview.md) |
 | 栅格图片、GIF | 图形预览；静态图片可标注 | [图片](image-preview.md)、[标注](image-annotations.md) |
 | 音频、视频 | 本机原生播放 | [音视频](media-playback.md) |
-| 本机 `.pptx` | 只读版式预览 | [Office 限制](#office-只读文档) |
-| 本机 `.xlsx` | 只读工作表，可另存当前表为 CSV | [XLSX](xlsx-worksheet.md) |
+| 本机 PPTX、PPSX、POTX | 只读版式预览 | [Office 限制](#office-只读文档) |
+| 本机 XLSX、XLTX | 只读工作表，可另存当前表为 CSV | [XLSX](xlsx-worksheet.md) |
 | 本机 `.pdf` | 原生只读阅读 | [PDF 查看](#pdf-查看) |
 | 本机 Word、旧 Office 格式和模板等 | 用其他应用打开 | [Office 限制](#office-只读文档) |
 | 其它可编辑文本 | 原生源码 | [文本编辑器](editor.md) |
@@ -41,15 +41,15 @@ File 主菜单和文件标签右键均在按住 ⌥ 时于原位置显示「显�
 
 ## Office 只读文档
 
-PPTX 使用系统预览，可滚动浏览幻灯片；不提供编辑、写回、文字编码或源码切换。
-XLSX 则直接打开 Bailey 的只读工作表，不另提供系统版式。
-Word（DOCX、DOC 等）、旧 Office、模板、含宏格式、加密或损坏的文档不在 Bailey 内渲染。
-PPTX 版式不加载外部资源。
+PowerPoint 使用系统预览，可滚动浏览幻灯片；不提供编辑、写回、文字编码或源码切换。
+XLSX 和无宏模板 XLTX 直接打开 Bailey 的只读工作表，不另提供系统版式。
+旧 Office、含宏格式、加密或损坏的文档不在 Bailey 内渲染；Word 暂由其他应用打开。
+PowerPoint 版式不加载外部资源。
 用文件页或标签右键的「用其他应用打开」交付原文件。
 若系统默认是 Bailey 或没有默认应用，则使用 macOS 排名最高的其他可用应用；Bailey 不修改文件关联。
 
 仅本机内嵌，输入上限 32 MiB、实际总展开量 64 MiB、最多 4096 项。
-PPTX 必须自包含；XLSX 的工作表、共享字符串等必需数据必须在包内，无关外链不会阻止读取，也不会被打开。
+PowerPoint 必须自包含；Excel 的工作表、共享字符串等必需数据必须在包内，无关外链不会阻止读取，也不会被打开。
 SSH Office 暂不支持；SSH 项目中明确打开的 Mac 文件仍可预览。
 
 版式不在屏幕上时不启动渲染；外部更新沿同一文件观察链刷新。

@@ -180,14 +180,55 @@ import ZIPFoundation
         XCTAssertNil(FileTab.externalDocumentApplication(preferred: production, alternatives: [stale, development]))
     }
 
+    func testMacroFreePresentationAndWorkbookVariantsUseExistingNativeReaders() async throws {
+        let folder = try directory()
+        for (suffix, source, originalType, newType, expected) in [
+            ("ppsx", "deck.pptx", "presentationml.presentation", "presentationml.slideshow", ReadOnlyDocument.Kind.slides),
+            ("potx", "deck.pptx", "presentationml.presentation", "presentationml.template", .slides),
+            ("xltx", "workbook.xlsx", "spreadsheetml.sheet", "spreadsheetml.template", .workbook),
+        ] {
+            let archive = try Archive(data: Data(contentsOf: fixture(source)), accessMode: .read)
+            var manifest = Data()
+            _ = try archive.extract(try XCTUnwrap(archive["[Content_Types].xml"])) { manifest.append($0) }
+            let xml = try XCTUnwrap(String(data: manifest, encoding: .utf8))
+            XCTAssertTrue(xml.contains(originalType + ".main+xml"))
+            let change = xml.replacingOccurrences(of: originalType + ".main+xml", with: newType + ".main+xml")
+            let original = try modifyingPackage(source, ["[Content_Types].xml": Data(change.utf8)])
+            let url = folder.appendingPathComponent("范例." + suffix)
+            try original.write(to: url)
+
+            let file = await load(url)
+            defer { file.retireContent() }
+            guard case .document(let document) = file.content else {
+                XCTFail("\(suffix) must not require another app")
+                continue
+            }
+            XCTAssertEqual(document.kind, expected)
+            file.prepareDocumentPreview()
+            if expected == .slides {
+                XCTAssertNotNil(file.documentPreview)
+                XCTAssertNil(file.xlsxDataPreview)
+            } else {
+                XCTAssertNil(file.documentPreview)
+                let preview = try XCTUnwrap(file.xlsxDataPreview)
+                await preview.prepare()?.value
+                let workbook = try XCTUnwrap(preview.workbook)
+                XCTAssertEqual(workbook.sheets.count, 3)
+                let last = try await workbook.readSheet(workbook.sheets[2])
+                XCTAssertNotNil(last.cells[.init(row: 16, column: 5)])
+            }
+            XCTAssertEqual(try Data(contentsOf: url), original)
+        }
+    }
+
     func testOfficeVariantsStayExplicitExternalOnlyAndPreserveOriginalBytes() async throws {
         let docx = try Data(contentsOf: fixture("document.docx"))
         let deck = try Data(contentsOf: fixture("deck.pptx"))
         let book = try Data(contentsOf: fixture("workbook.xlsx"))
         let samples = [
             (docx, ["DOCX", "docm", "dotx", "dotm"]),
-            (deck, ["pptm", "ppsx", "ppsm", "potx", "potm"]),
-            (book, ["xlsm", "XLSB", "xltx", "xltm"]),
+            (deck, ["pptm", "ppsm", "potm"]),
+            (book, ["xlsm", "XLSB", "xltm"]),
             (Data([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), ["doc", "dot", "ppt", "pps", "pot", "xls", "xlt"]),
         ]
         let folder = try directory()

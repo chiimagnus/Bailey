@@ -35,13 +35,14 @@ nonisolated struct ReadOnlyDocument: Sendable {
 
     private static let externalOfficeExtensions: Set<String> = [
         "doc", "docx", "docm", "dot", "dotx", "dotm",
-        "ppt", "pptm", "pps", "ppsx", "ppsm", "pot", "potx", "potm",
-        "xls", "xlsm", "xlsb", "xlt", "xltx", "xltm",
+        "ppt", "pptm", "pps", "ppsm", "pot", "potm",
+        "xls", "xlsm", "xlsb", "xlt", "xltm",
     ]
 
     static func isCandidate(_ path: String) -> Bool {
         let suffix = (path as NSString).pathExtension.lowercased()
-        return ["pptx", "xlsx", "pdf"].contains(suffix) || externalOfficeExtensions.contains(suffix)
+        return ["pptx", "ppsx", "potx", "xlsx", "xltx", "pdf"].contains(suffix)
+            || externalOfficeExtensions.contains(suffix)
     }
 
     static func hasPDFHeader(_ bytes: Data) -> Bool {
@@ -61,7 +62,7 @@ nonisolated struct ReadOnlyDocument: Sendable {
             throw Failure.externalOnly
         }
         guard data.starts(with: [0x50, 0x4b, 0x03, 0x04]) else {
-            if suffix == "xlsx" { throw CocoaError(.fileReadCorruptFile) }
+            if suffix == "xlsx" || suffix == "xltx" { throw CocoaError(.fileReadCorruptFile) }
             return nil
         }
         // External-only formats never feed an in-app renderer. Leave their
@@ -105,13 +106,16 @@ nonisolated struct ReadOnlyDocument: Sendable {
         let root: String
         let namespace: String
         switch declared {
-        case "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml":
+        case "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml",
+             "application/vnd.openxmlformats-officedocument.presentationml.slideshow.main+xml",
+             "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml":
             kind = .slides; root = "presentation"; namespace = "presentationml"
-        case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml":
+        case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
+             "application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml":
             kind = .workbook; root = "workbook"; namespace = "spreadsheetml"
         default: throw Failure.externalOnly
         }
-        guard suffix != "xlsx" || kind == .workbook,
+        guard !["xlsx", "xltx"].contains(suffix) || kind == .workbook,
               archiveMemberCount(data) == members.count,
               xml[part]?.matches(root, in: namespace) == true else {
             throw CocoaError(.fileReadCorruptFile)
