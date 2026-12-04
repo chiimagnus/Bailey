@@ -7,6 +7,7 @@ nonisolated enum MarkdownNavigation: Equatable, Sendable {
     case reader(URL)
     case sourceURL(URL)
     case sourcePath(String)
+    case htmlPath(String, fragment: String?)
 
     fileprivate static let extensionlessFilenames: Set<String> = ["README", "LICENSE", "Makefile", "Dockerfile", "AGENTS", "NOTICE"]
 
@@ -54,13 +55,15 @@ nonisolated enum MarkdownNavigation: Equatable, Sendable {
     var url: URL? {
         switch self {
         case .reader(let url), .sourceURL(let url): url
-        case .sourcePath: nil
+        case .sourcePath, .htmlPath: nil
         }
     }
 
     var fromSource: Bool {
-        if case .reader = self { return false }
-        return true
+        switch self {
+        case .reader, .htmlPath: false
+        case .sourceURL, .sourcePath: true
+        }
     }
 }
 

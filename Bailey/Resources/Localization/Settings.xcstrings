@@ -151,12 +151,12 @@
         }
       }
     },
-    "Applies to web links in Markdown previews and source. Turn off to open them in Bailey." : {
+    "Applies to web links in Markdown and HTML previews, and in Markdown source. Turn off to open them in Bailey." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "适用于 Markdown 预览和源码中的网页链接。关闭后在 Bailey 内打开。"
+            "value" : "适用于 Markdown 源码以及 Markdown、HTML 预览中的网页链接。关闭后在 Bailey 内打开。"
           }
         }
       }

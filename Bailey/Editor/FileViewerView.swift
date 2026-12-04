@@ -85,6 +85,7 @@ final class FileTab: nonisolated Identifiable {
     @ObservationIgnored private var sourceInputPreparation: (
         generation: UInt, accepted: Bool, source: SyntaxSourcePreparation
     )?
+    @ObservationIgnored private var pendingHTMLFragment: String?
     private(set) var htmlPreview: HTMLPreview? {
         didSet {
             if let oldValue, oldValue !== htmlPreview { oldValue.retire() }
@@ -1074,12 +1075,23 @@ final class FileTab: nonisolated Identifiable {
         return open()
     }
 
-    func showHTMLPreview(request: String, in directory: String?) async {
+    func revealHTMLFragment(_ fragment: String) {
+        if let htmlPreview { htmlPreview.revealFragment(fragment) }
+        else { pendingHTMLFragment = fragment }
+    }
+
+    func showHTMLPreview(request: String, in directory: String?,
+                         openLink: ((MarkdownNavigation) async -> Bool)? = nil) async {
         guard !Task.isCancelled, !isRetired, canPreviewFile, previewKind == .html,
               request == textPreviewRequestID else { return }
         let assets = previewAssetRevision
         let preview = htmlPreview ?? HTMLPreview()
         if htmlPreview == nil { htmlPreview = preview }
+        preview.openLink = openLink
+        if let pendingHTMLFragment {
+            self.pendingHTMLFragment = nil
+            preview.revealFragment(pendingHTMLFragment)
+        }
         await preview.display(text, resource: previewResource(in: directory), target: fileContentRevision,
                               request: request, assets: assets) {
             !isRetired && request == textPreviewRequestID && assets == previewAssetRevision
@@ -2403,7 +2415,8 @@ struct FileViewerView: View {
                             SVGFilePreview(file: file, onFocused: onFocused, onShowSource: revealSource)
                         case .html:
                             HTMLFilePreview(file: file, directory: resourceDirectory, canFocus: canFocus,
-                                            onFocused: onFocused, onShowSource: revealSource)
+                                            onFocused: onFocused, openLink: onMarkdownLink,
+                                            onShowSource: revealSource)
                         }
                     } else if !rendersOnlyPreview && file.isPreparingMarkdownLocation {
                         // Do not expose an editable first frame before the requested

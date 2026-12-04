@@ -136,7 +136,7 @@ nonisolated struct PreviewResource: Sendable {
         let candidate: String
         let directory: String
         switch action {
-        case .sourcePath(let path):
+        case .sourcePath(let path), .htmlPath(let path, _):
             directory = try authorizedDirectory()
             guard !path.isEmpty, !path.hasPrefix("~"), !path.hasPrefix("//"),
                   !path.contains("\\"), !path.utf8.contains(0) else { throw CocoaError(.fileReadNoPermission) }

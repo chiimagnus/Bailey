@@ -91,6 +91,41 @@ final class MarkdownNavigationTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: index, encoding: .utf8), original)
     }
 
+    func testHTMLLinksOpenScopedFilesInTheirPageMode() async throws {
+        let parent = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let root = parent.appending(path: "project")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let source = root.appending(path: "index.html")
+        let target = root.appending(path: "page.html")
+        let outside = parent.appending(path: "private.html")
+        for url in [source, target, outside] { try "<p>Page</p>".write(to: url, atomically: true, encoding: .utf8) }
+        let escaped = root.appending(path: "escape.html")
+        try FileManager.default.createSymbolicLink(at: escaped, withDestinationURL: outside)
+        let project = Project(customDirectory: root.path, layout: .init())
+        defer { project.terminateAll() }
+        project.openFile(source.path)
+        let tab = try XCTUnwrap(project.focusedTab)
+        guard case .file(let file) = tab.content else { return XCTFail("Expected the HTML source") }
+        try await file.waitForText()
+        let group = try XCTUnwrap(project.dock.activeGroupID)
+        func follow(_ url: URL) async -> Bool {
+            await project.openMarkdownLink(.htmlPath(url.path, fragment: nil), from: file,
+                                           origin: .tab(tab.id), in: group, isCurrent: { true })
+        }
+        let sourceMode = await follow(target)
+        XCTAssertFalse(sourceMode)
+        project.setFilePreviewMode(.preview, for: tab)
+        let escapedMode = await follow(escaped)
+        XCTAssertFalse(escapedMode)
+        XCTAssertEqual(project.tabs.count, 1)
+        let opened = await follow(target)
+        XCTAssertTrue(opened)
+        guard case .file(let destination)? = project.focusedContent else { return XCTFail("Missing the linked HTML tab") }
+        XCTAssertEqual(destination.path, target.path)
+        XCTAssertTrue(destination.showsFilePreview)
+    }
+
     func testReaderLinksOpenMarkdownBeforePresentationAndLeaveOtherFormatsAlone() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root.appending(path: "Docs"), withIntermediateDirectories: true)

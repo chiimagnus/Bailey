@@ -247,7 +247,7 @@ struct SettingsView: View {
                    isOn: $settings.openWebLinksInDefaultBrowser)
                 .accessibilityIdentifier("bailey.settings.externalBrowser")
         } footer: {
-            Text(String(localized: "Applies to web links in Markdown previews and source. Turn off to open them in Bailey.",
+            Text(String(localized: "Applies to web links in Markdown and HTML previews, and in Markdown source. Turn off to open them in Bailey.",
                         table: "Settings"))
         }
     }

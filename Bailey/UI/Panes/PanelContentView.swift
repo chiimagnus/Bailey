@@ -41,7 +41,10 @@ struct PanelContentView: View {
                     presentationWindow: presentationWindow,
                     resourceDirectory: resourceDirectory,
                     rendersOnlyPreview: rendersOnlyPreview,
-                    onMarkdownLink: { url in await onMarkdownLink(file, url) },
+                    onMarkdownLink: { [weak file, onMarkdownLink] url in
+                        guard let file else { return false }
+                        return await onMarkdownLink(file, url)
+                    },
                     onRevealFileSource: onRevealFileSource
                 )
                 .onDrop(of: [UTType.fileURL.identifier], isTargeted: nil, perform: onExternalFilesDropped)
