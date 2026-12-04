@@ -264,6 +264,7 @@ nonisolated struct XLSXWorkbook: Sendable {
     private(set) var findFocus = 0
     private(set) var revealRevision = 0
     private(set) var copyFailed = false
+    private(set) var isExportingCSV = false
     var query = "" {
         didSet { if oldValue != query { updateSearch() } }
     }
@@ -279,6 +280,7 @@ nonisolated struct XLSXWorkbook: Sendable {
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var findIsActive = true
     @ObservationIgnored private var copyTask: Task<Void, Never>?
+    @ObservationIgnored private var csvExportTask: Task<Void, Never>?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var retired = false
 
@@ -291,6 +293,7 @@ nonisolated struct XLSXWorkbook: Sendable {
         guard !retired, sheet == nil || (target != nil && target != sheet?.sheet) else { return task }
         let previous = task
         previous?.cancel()
+        csvExportTask?.cancel()
         isLoading = true
         sheet = nil
         requestedSheet = target
@@ -361,6 +364,17 @@ nonisolated struct XLSXWorkbook: Sendable {
         searchTask?.cancel()
         copyTask?.cancel()
         copyTask = nil
+        csvExportTask?.cancel()
+    }
+
+    func runCSVExport(_ work: @escaping @MainActor () async -> Void) {
+        guard !isExportingCSV, !retired, sheet != nil else { return }
+        isExportingCSV = true
+        csvExportTask = Task { @MainActor [weak self] in
+            await work()
+            self?.isExportingCSV = false
+            self?.csvExportTask = nil
+        }
     }
 
     func selectCell(_ coordinate: XLSXCoordinate, extending: Bool) {

@@ -30,6 +30,26 @@ extension XLSXWorksheet {
         try delimitedValues(in: selection, separator: .tab)
     }
 
+    struct CSVExport: Sendable {
+        let bytes: Data
+        let hasAmbiguousEmptyValues: Bool
+    }
+
+    @concurrent func csvExport() async throws -> CSVExport {
+        guard !cells.isEmpty else { return CSVExport(bytes: Data(), hasAmbiguousEmptyValues: false) }
+        let range = XLSXSelection(anchor: .init(row: 1, column: 1), edge: extent)
+        let values = try delimitedValues(in: range, separator: .comma)
+        let hasAmbiguousEmptyValues = cells.values.contains {
+            switch $0 {
+            case .formulaWithoutResult: true
+            case .text(let text): text.isEmpty
+            default: false
+            }
+        }
+        try Task.checkCancellation()
+        return CSVExport(bytes: Data(values.utf8), hasAmbiguousEmptyValues: hasAmbiguousEmptyValues)
+    }
+
     /// Counts the physical rectangle before constructing any rows, even for sparse sheets.
     nonisolated func delimitedValues(in selection: XLSXSelection, separator: DelimitedTableIndex.Separator) throws -> String {
         let rows = selection.rows
@@ -50,7 +70,12 @@ extension XLSXWorksheet {
             for column in columns {
                 if column != columns.lowerBound { result.append(delimiter) }
                 if let value = cells[XLSXCoordinate(row: row, column: column)] {
-                    let field = DelimitedTableMutation.escape(value.displayText, separator: separator, quoted: false)
+                    // A final one-column empty record needs quotes to remain
+                    // a record rather than looking like an empty file or terminator.
+                    let text = value.displayText
+                    let explicitEmptyRecord = separator == .comma && columns.count == 1
+                        && row == rows.upperBound && text.isEmpty
+                    let field = DelimitedTableMutation.escape(text, separator: separator, quoted: explicitEmptyRecord)
                     let bytes = field.utf8.count
                     guard bytes <= remaining else { throw XLSXDataError.limit }
                     remaining -= bytes

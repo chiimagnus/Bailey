@@ -1170,6 +1170,29 @@ final class FileTab: nonisolated Identifiable {
                                              configuration: NSWorkspace.OpenConfiguration())
     }
 
+    func worksheetCSVExportRequest(for preview: XLSXDataPreview) async throws -> XLSXCSVExportRequest {
+        guard canOpenDocumentExternally, xlsxDataPreview === preview,
+              let sheet = preview.sheet, let version = savedSourceVersion else {
+            throw CancellationError()
+        }
+        let path = self.path
+        let generation = targetGeneration
+        let revision = reloadRevision
+        let identity = sheet.sheet
+        let isCurrent: @MainActor () -> Bool = { [weak self, weak preview] in
+            guard let self, let preview else { return false }
+            return self.canOpenDocumentExternally && self.targetGeneration == generation && self.reloadRevision == revision
+                && self.savedSourceVersion == version && self.xlsxDataPreview === preview && preview.sheet?.sheet == identity
+        }
+        let csv = try await sheet.csvExport()
+        try Task.checkCancellation()
+        guard isCurrent() else { throw CancellationError() }
+        let source = try await LocalWorkspaceBackend.captureExportSource(at: path, confinedTo: openingReadDirectory, version: version)
+        try Task.checkCancellation()
+        guard isCurrent() else { throw CancellationError() }
+        return XLSXCSVExportRequest(source: source, csv: csv, sheetName: identity.name, isCurrent: isCurrent)
+    }
+
     func prepareDocumentPreview() {
         guard !isRetired, case .document(let document) = content else { return }
         switch document.kind {
@@ -2603,6 +2626,7 @@ struct FileViewerView: View {
                     } else if let workbook = file.xlsxDataPreview {
                         XLSXDocumentView(data: workbook, isFocused: isFocused, canFocus: canFocus, onFocused: onFocused,
                                          onOpenExternal: openDocumentExternally)
+                            .id(ObjectIdentifier(workbook))
                     } else if let preview = file.documentPreview {
                         OfficeDocumentView(preview: preview, canFocus: canFocus, onFocused: onFocused)
                     } else {

@@ -476,6 +476,13 @@ private struct BaileyCommands: Commands {
 
             Divider()
 
+            if manager?.showsWorksheetCSVExport == true {
+                Button(String(localized: "Export Worksheet as CSV…", table: "Editor")) {
+                    manager?.exportWorksheetCSV()
+                }
+                .disabled(manager?.canExportWorksheetCSV != true)
+            }
+
             let encodingMenu = manager?.fileEncodingMenu
             Menu(String(localized: "Reopen with Encoding", table: "Editor")) {
                 if let name = encodingMenu?.current?.name {

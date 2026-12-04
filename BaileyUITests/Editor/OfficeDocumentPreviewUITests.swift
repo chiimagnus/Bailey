@@ -206,6 +206,101 @@ final class OfficeDocumentPreviewUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: original), try Data(contentsOf: independent))
     }
 
+    private func worksheetExportPanel(_ app: XCUIApplication, in window: XCUIElement,
+                                      folder: URL, name: String) throws -> XCUIElement {
+        let file = app.menuBars.menuBarItems["File"]
+        file.click()
+        let item = file.menuItems["Export Worksheet as CSV…"]
+        XCTAssertTrue(item.isEnabled)
+        item.click()
+        let panel = window.sheets.firstMatch
+        XCTAssertTrue(panel.buttons["OKButton"].waitForExistence(timeout: 12))
+        XCTAssertEqual(panel.popUpButtons["where popup"].value as? String, folder.lastPathComponent,
+                       "Do not confirm a test save outside its isolated project")
+        let candidates = [name, (name as NSString).deletingPathExtension]
+        XCTAssertTrue(panel.textFields.matching(NSPredicate(format: "value IN %@", candidates)).firstMatch.exists)
+        return panel
+    }
+
+    func testExportSelectedWorksheetCancelsThenCreatesOnlyCSVAndReopensIt() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("TestFixtures/Documents/workbook-data.xlsx")
+        let workbook = fixture.root.appendingPathComponent("workbook-data.xlsx")
+        let original = try Data(contentsOf: source)
+        try original.write(to: workbook)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(workbook, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 12))
+        row.doubleClick()
+        let picker = window.popUpButtons["bailey.xlsx.sheetPicker"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 12))
+        picker.click()
+        let second = app.menuItems["Second"].firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 8))
+        second.click()
+        let a1 = window.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@ AND value == %@", "bailey.xlsx.cell.1.1", "SECOND-ONLY"))
+            .firstMatch
+        XCTAssertTrue(a1.waitForExistence(timeout: 12))
+
+        let export = fixture.root.appendingPathComponent("workbook-data-Second.csv")
+        let cancel = try worksheetExportPanel(app, in: window, folder: fixture.root, name: export.lastPathComponent)
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: export.path))
+
+        let save = try worksheetExportPanel(app, in: window, folder: fixture.root, name: export.lastPathComponent)
+        save.buttons["OKButton"].click()
+        let written = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            FileManager.default.fileExists(atPath: export.path)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [written], timeout: 10), .completed)
+        let csv = try String(contentsOf: export, encoding: .utf8)
+        let rows = csv.split(separator: "\n", omittingEmptySubsequences: false)
+        XCTAssertEqual(rows.count, 240)
+        XCTAssertEqual(rows.first?.split(separator: ",", omittingEmptySubsequences: false).first, "SECOND-ONLY")
+        XCTAssertEqual(rows.last?.split(separator: ",", omittingEmptySubsequences: false).last, "OUTSIDE-SECOND")
+        XCTAssertFalse(csv.contains("ALPHA-FIRST"))
+        XCTAssertEqual(try Data(contentsOf: workbook), original)
+
+        let csvRow = WorkspaceUITestSupport.fileRow(export, in: window)
+        XCTAssertTrue(csvRow.waitForExistence(timeout: 12))
+        csvRow.doubleClick()
+        XCTAssertTrue(window.tables["bailey.csv.table"].waitForExistence(timeout: 12))
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(export, in: window).exists)
+    }
+
+    func testOpenWorksheetExportCannotPublishAfterWorkbookReplacement() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("TestFixtures/Documents")
+        let workbook = fixture.root.appendingPathComponent("changing.xlsx")
+        try FileManager.default.copyItem(at: fixtures.appendingPathComponent("workbook-data.xlsx"), to: workbook)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(workbook, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 12))
+        row.doubleClick()
+        let first = window.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@ AND value == %@", "bailey.xlsx.cell.1.1", "ALPHA-FIRST")).firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 12))
+
+        let output = fixture.root.appendingPathComponent("changing-First 中文.csv")
+        let panel = try worksheetExportPanel(app, in: window, folder: fixture.root, name: output.lastPathComponent)
+        let newBytes = try Data(contentsOf: fixtures.appendingPathComponent("workbook.xlsx"))
+        try newBytes.write(to: workbook, options: .atomic)
+        XCTAssertTrue(panel.waitForNonExistence(timeout: 12), "A replaced workbook invalidates and dismisses its pending export")
+        let newFirst = window.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@ AND value == %@", "bailey.xlsx.cell.1.1", "KEY")).firstMatch
+        XCTAssertTrue(newFirst.waitForExistence(timeout: 12))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+        XCTAssertEqual(try Data(contentsOf: workbook), newBytes)
+    }
+
     func testSystemFileDeliveryAndColdRestoreOpenNativeWorkbookDirectly() async throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
