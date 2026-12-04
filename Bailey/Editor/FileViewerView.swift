@@ -1079,7 +1079,7 @@ final class FileTab: nonisolated Identifiable {
               request == textPreviewRequestID else { return }
         let assets = previewAssetRevision
         let preview = htmlPreview ?? HTMLPreview()
-        htmlPreview = preview
+        if htmlPreview == nil { htmlPreview = preview }
         await preview.display(text, resource: previewResource(in: directory), target: fileContentRevision,
                               request: request, assets: assets) {
             !isRetired && request == textPreviewRequestID && assets == previewAssetRevision

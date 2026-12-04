@@ -39,10 +39,14 @@ private final class BrowserContextMenuBridge: NSObject, WKScriptMessageHandler {
 /// WebKit's actual first responder is a private descendant view, so observing
 /// the outer SwiftUI host is not enough to keep pane focus in sync.
 final class BrowserWebView: WKWebView {
+    var usesReadOnlyContextMenu = false
     var onFocused: (() -> Void)?
     var onNewBrowserTab: ((String?) -> Void)?
     var onFocusReady: (() -> Void)?
     weak var focusOwner: AnyObject?
+
+    // The native page is not a text editor; webpage forms have their own responders.
+    override var isEditable: Bool { false }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -84,6 +88,13 @@ final class BrowserWebView: WKWebView {
 
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
+        if usesReadOnlyContextMenu {
+            for item in menu.items where item.action != #selector(NSText.copy(_:))
+                && item.action != #selector(NSText.selectAll(_:)) {
+                menu.removeItem(item)
+            }
+            return
+        }
         guard let linkURL = contextMenuLinkURL else { return }
 
         removeDefaultOpenInNewWindow(from: menu)
@@ -131,6 +142,13 @@ final class BrowserWebView: WKWebView {
         item.target = self
         item.representedObject = linkURL.absoluteString
         return item
+    }
+
+    func clearSurfaceCallbacks() {
+        focusOwner = nil
+        onFocused = nil
+        onNewBrowserTab = nil
+        onFocusReady = nil
     }
 
     @objc private func openLinkInNewTab(_ sender: NSMenuItem) {
@@ -291,10 +309,7 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
         guard let webView = preparedWebView else { return }
         webView.navigationDelegate = nil
         webView.uiDelegate = nil
-        webView.focusOwner = nil
-        webView.onFocused = nil
-        webView.onNewBrowserTab = nil
-        webView.onFocusReady = nil
+        webView.clearSurfaceCallbacks()
         webView.contextMenuLink = nil
         contextMenuBridge.webView = nil
         webView.configuration.userContentController.removeScriptMessageHandler(
@@ -848,8 +863,9 @@ struct BrowserView: View {
         VStack(spacing: 0) {
             toolbar
             ZStack {
-                BrowserWebViewRepresentable(
-                    browser: browser,
+                BrowserPageSurface(
+                    webView: browser.webView,
+                    isRetired: { browser.isRetired },
                     onFocused: onFocused,
                     onNewBrowserTab: onNewBrowserTab,
                     focusRequest: webContentFocusRequest,
@@ -1337,62 +1353,75 @@ private struct BrowserAddressField: NSViewRepresentable {
     }
 }
 
-private struct BrowserWebViewRepresentable: NSViewRepresentable {
-    let browser: BrowserTab
+/// Mounts a browser page without owning its document, navigation or permissions.
+struct BrowserPageSurface: NSViewRepresentable {
+    let webView: BrowserWebView
+    let isRetired: () -> Bool
     let onFocused: () -> Void
-    let onNewBrowserTab: (String?) -> Void
-    let focusRequest: UInt
+    var onNewBrowserTab: ((String?) -> Void)? = nil
+    var focusRequest: UInt = 0
     var canFocus: () -> Bool = { true }
+    var onDetach: () -> Void = {}
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(handledFocusRequest: focusRequest)
+        Coordinator(handledFocusRequest: focusRequest, onDetach: onDetach)
     }
 
-    func makeNSView(context: Context) -> BrowserWebView {
-        guard !browser.isRetired else { return browser.webView }
-        browser.webView.onFocused = onFocused
-        browser.webView.onNewBrowserTab = onNewBrowserTab
-        browser.webView.focusOwner = context.coordinator
-        browser.webView.onFocusReady = {
-            [weak coordinator = context.coordinator, weak webView = browser.webView] in
+    func makeNSView(context: Context) -> NSView {
+        let host = NSView()
+        guard !isRetired() else { return host }
+        let coordinator = context.coordinator
+        webView.onFocused = onFocused
+        webView.onNewBrowserTab = onNewBrowserTab
+        webView.focusOwner = coordinator
+        webView.onFocusReady = { [weak coordinator, weak webView] in
             guard let webView else { return }
             coordinator?.attach(webView)
         }
-        return browser.webView
+        // During a Dock move the new host can mount before the old host disappears.
+        webView.removeFromSuperview()
+        host.addSubview(webView)
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            webView.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            webView.topAnchor.constraint(equalTo: host.topAnchor),
+            webView.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+        ])
+        coordinator.attach(webView)
+        return host
     }
 
-    func updateNSView(_ webView: BrowserWebView, context: Context) {
-        guard !browser.isRetired else { return }
+    func updateNSView(_ host: NSView, context: Context) {
+        guard !isRetired(), webView.superview === host else { return }
         context.coordinator.canFocus = canFocus
         webView.onFocused = onFocused
         webView.onNewBrowserTab = onNewBrowserTab
-        webView.focusOwner = context.coordinator
         context.coordinator.attach(webView)
         context.coordinator.requestFocus(focusRequest)
     }
 
-    static func dismantleNSView(
-        _ webView: BrowserWebView,
-        coordinator: Coordinator
-    ) {
+    static func dismantleNSView(_ host: NSView, coordinator: Coordinator) {
+        let webView = coordinator.attachedView
         coordinator.detach()
-        guard webView.focusOwner === coordinator else { return }
-        webView.focusOwner = nil
-        webView.onFocused = nil
-        webView.onNewBrowserTab = nil
-        webView.onFocusReady = nil
+        guard let webView, webView.superview === host, webView.focusOwner === coordinator else { return }
+        webView.clearSurfaceCallbacks()
+        coordinator.onDetach()
+        webView.removeFromSuperview()
     }
 
     final class Coordinator: NSObject {
         private var handledFocusRequest: UInt?
         private var pendingFocusRequest: UInt?
-        private weak var attachedView: BrowserWebView?
+        private(set) weak var attachedView: BrowserWebView?
         private weak var attachedWindow: NSWindow?
+        let onDetach: () -> Void
         var canFocus: () -> Bool = { true }
 
-        init(handledFocusRequest: UInt) {
+        init(handledFocusRequest: UInt, onDetach: @escaping () -> Void) {
             // A request created before this representable mounted stays pending.
             self.handledFocusRequest = handledFocusRequest == 0 ? 0 : nil
+            self.onDetach = onDetach
         }
 
         func attach(_ webView: BrowserWebView) {
