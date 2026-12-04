@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import CoreImage
 import CoreText
@@ -112,6 +113,11 @@ nonisolated enum ImageAnnotationDrawing {
             context.addLine(to: layer.end)
             context.strokePath()
         case .arrow, .openArrow, .doubleArrow, .curvedArrow:
+            if let path = layer.nativeArrowPath {
+                context.addPath(path)
+                context.fillPath()
+                break
+            }
             let control = layer.kind == .curvedArrow ? layer.curveControl : layer.start
             let endBase = arrowHead(at: layer.end, from: control,
                                    width: layer.strokeWidth, open: layer.kind == .openArrow, in: context)
@@ -168,16 +174,53 @@ nonisolated enum ImageAnnotationDrawing {
                 context.addPath(CGPath(roundedRect: rect, cornerWidth: 4, cornerHeight: 4, transform: nil))
                 context.fillPath()
             }
-            context.clip(to: rect)
-            context.textMatrix = .identity
-            let textRect = rect.insetBy(dx: style.inset, dy: style.inset)
+            let inset = style.inset(for: layer.fontSize)
+            let textRect = rect.insetBy(dx: inset.width, dy: inset.height)
             guard !textRect.isEmpty else { return }
             let frame = CTFramesetterCreateFrame(
-                CTFramesetterCreateWithAttributedString(attributed(layer.text, size: max(8, layer.strokeWidth * 5),
+                CTFramesetterCreateWithAttributedString(attributed(layer.text, size: layer.fontSize,
                                                                    color: foreground, style: style)),
                 CFRange(location: 0, length: 0), CGPath(rect: textRect, transform: nil), nil
             )
+            if style == .box || style == .monoBox || style == .roundedBox {
+                let isWhite = layer.color.cgColor == ImageAnnotationColor.white.cgColor
+                let components = layer.color.cgColor.components!
+                let background = isWhite ? ImageAnnotationColor.black.cgColor :
+                    (style == .monoBox ? ImageAnnotationColor.white.cgColor :
+                        CGColor(srgbRed: 0.94 + components[0] * 0.06, green: 0.94 + components[1] * 0.06,
+                                blue: 0.94 + components[2] * 0.06, alpha: 1))
+                context.saveGState()
+                context.setFillColor(background)
+                context.setShadow(offset: CGSize(width: 0, height: -2), blur: 4, color: CGColor(gray: 0, alpha: 0.18))
+                if style == .roundedBox {
+                    context.addPath(CGPath(roundedRect: rect, cornerWidth: rect.height / 2,
+                                           cornerHeight: rect.height / 2, transform: nil))
+                } else {
+                    let lines = CTFrameGetLines(frame) as! [CTLine]
+                    var origins = [CGPoint](repeating: .zero, count: lines.count)
+                    if !lines.isEmpty { CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins) }
+                    for (line, origin) in zip(lines, origins) {
+                        var ascent: CGFloat = 0, descent: CGFloat = 0
+                        let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, nil))
+                        let lineRect = CGRect(x: textRect.minX + origin.x - 5,
+                            y: textRect.minY + origin.y - descent - 1, width: width + 10, height: ascent + descent + 2)
+                        context.addPath(CGPath(roundedRect: lineRect, cornerWidth: style == .box ? 3 : 0,
+                                               cornerHeight: style == .box ? 3 : 0, transform: nil))
+                    }
+                }
+                context.fillPath()
+                context.restoreGState()
+            }
+            context.clip(to: rect)
+            context.textMatrix = .identity
             CTFrameDraw(frame, context)
+            if style == .outline {
+                let fill = CTFramesetterCreateFrame(
+                    CTFramesetterCreateWithAttributedString(attributed(layer.text, size: layer.fontSize,
+                                                                       color: foreground, style: .standard)),
+                    CFRange(location: 0, length: 0), CGPath(rect: textRect, transform: nil), nil)
+                CTFrameDraw(fill, context)
+            }
         case .number:
             let rect = layer.bounds
             context.fillEllipse(in: rect)
@@ -211,31 +254,46 @@ nonisolated enum ImageAnnotationDrawing {
         return base
     }
 
-    static func textSize(_ text: String, strokeWidth: CGFloat, within maximum: CGSize,
+    static func textSize(_ text: String, fontSize: CGFloat, within maximum: CGSize,
                          style: ImageAnnotationTextStyle = .plain) -> CGSize {
         let frame = CTFramesetterCreateWithAttributedString(
-            attributed(text, size: max(8, strokeWidth * 5), color: ImageAnnotationColor.black.cgColor, style: style)
+            attributed(text, size: fontSize, color: ImageAnnotationColor.black.cgColor, style: style)
         )
-        let padding = style.inset * 2
+        let inset = style.inset(for: fontSize)
         let fitted = CTFramesetterSuggestFrameSizeWithConstraints(frame, CFRange(location: 0, length: 0), nil,
-            CGSize(width: max(1, maximum.width - padding), height: .greatestFiniteMagnitude), nil)
-        return CGSize(width: min(maximum.width, max(1, ceil(fitted.width) + 2 + padding)),
-                      height: max(1, ceil(fitted.height) + 2 + padding))
+            CGSize(width: max(1, maximum.width - inset.width * 2), height: .greatestFiniteMagnitude), nil)
+        return CGSize(width: min(maximum.width, max(1, ceil(fitted.width) + 2 + inset.width * 2)),
+                      height: max(1, ceil(fitted.height) + 2 + inset.height * 2))
     }
 
     private static func attributed(_ text: String, size: CGFloat, color: CGColor,
                                    style: ImageAnnotationTextStyle = .plain) -> CFAttributedString {
-        let face = switch style {
-        case .bold: "HelveticaNeue-Bold"
-        case .monospaced: "Menlo-Regular"
-        default: "HelveticaNeue"
+        let font: CTFont
+        switch style {
+        case .standard, .outline, .box:
+            font = NSFont.boldSystemFont(ofSize: size) as CTFont
+        case .rounded, .roundedBox:
+            let base = NSFont.boldSystemFont(ofSize: size)
+            let descriptor = base.fontDescriptor.withDesign(.rounded) ?? base.fontDescriptor
+            font = (NSFont(descriptor: descriptor, size: size) ?? base) as CTFont
+        case .mono, .monoBox:
+            font = NSFont.monospacedSystemFont(ofSize: size, weight: .bold) as CTFont
+        case .bold:
+            font = CTFontCreateWithName("HelveticaNeue-Bold" as CFString, size, nil)
+        case .monospaced:
+            font = CTFontCreateWithName("Menlo-Regular" as CFString, size, nil)
+        default:
+            font = CTFontCreateWithName("HelveticaNeue" as CFString, size, nil)
         }
-        let font = CTFontCreateWithName(face as CFString, size, nil)
         var attributes: [NSAttributedString.Key: Any] = [
             .init(kCTFontAttributeName as String): font,
             .init(kCTForegroundColorAttributeName as String): color,
         ]
-        if style == .outlined {
+        if style == .outline {
+            attributes[.init(kCTStrokeWidthAttributeName as String)] = 12
+            attributes[.init(kCTStrokeColorAttributeName as String)] = color == ImageAnnotationColor.white.cgColor ?
+                ImageAnnotationColor.black.cgColor : ImageAnnotationColor.white.cgColor
+        } else if style == .outlined {
             attributes[.init(kCTStrokeWidthAttributeName as String)] = -2
             attributes[.init(kCTStrokeColorAttributeName as String)] = CGColor(gray: 0, alpha: 1)
         }
@@ -275,13 +333,21 @@ nonisolated enum ImageAnnotationDrawing {
         context.setLineWidth(width)
         context.setLineDash(phase: 0, lengths: [4 * width, 3 * width])
         for layer in state.layers where selection.contains(layer.id) {
-            context.stroke(layer.hitBounds.insetBy(dx: -width * 2, dy: -width * 2))
+            if let path = layer.nativeArrowPath {
+                context.setLineDash(phase: 0, lengths: [])
+                context.addPath(path)
+                context.strokePath()
+            } else {
+                context.setLineDash(phase: 0, lengths: [4 * width, 3 * width])
+                context.stroke(layer.hitBounds.insetBy(dx: -width * 2, dy: -width * 2))
+            }
         }
         if selection.count == 1, let layer = state.layers.first(where: { selection.contains($0.id) }) {
-            let points = layer.kind.hasEndpoints ? [layer.start, layer.end] :
+            let points = layer.kind.hasEndpoints ?
+                [layer.start, layer.end] + (layer.arrowStyle == .curved ? [layer.arrowCurvePoint] : []) :
                 (layer.bounds.width >= 1 && layer.bounds.height >= 1 ?
                     ImageCropDrag.handles(in: layer.bounds).map(\.point) : [])
-            drawGrips(points, unit: width, stroke: accent, context: context)
+            drawGrips(points, unit: width, stroke: accent, context: context, circular: layer.arrowStyle != nil)
         }
     }
 
@@ -308,14 +374,20 @@ nonisolated enum ImageAnnotationDrawing {
                   stroke: CGColor(gray: 0, alpha: 0.65), context: context)
     }
 
-    private static func drawGrips(_ points: [CGPoint], unit: CGFloat, stroke: CGColor, context: CGContext) {
+    private static func drawGrips(_ points: [CGPoint], unit: CGFloat, stroke: CGColor, context: CGContext,
+                                  circular: Bool = false) {
         context.setLineDash(phase: 0, lengths: [])
-        context.setStrokeColor(stroke)
-        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.setStrokeColor(circular ? CGColor(gray: 1, alpha: 1) : stroke)
+        context.setFillColor(circular ? stroke : CGColor(gray: 1, alpha: 1))
         for point in points {
             let grip = CGRect(x: point.x - 3 * unit, y: point.y - 3 * unit, width: 6 * unit, height: 6 * unit)
-            context.fill(grip)
-            context.stroke(grip)
+            if circular {
+                context.fillEllipse(in: grip)
+                context.strokeEllipse(in: grip)
+            } else {
+                context.fill(grip)
+                context.stroke(grip)
+            }
         }
     }
 
@@ -344,12 +416,7 @@ nonisolated enum ImageAnnotationDrawing {
             transform = CGAffineTransform(scaleX: scale, y: scale)
             pixels = region.applying(transform).integral
         }
-        let sourceSpace = poster.image.colorSpace
-        let space = if let sourceSpace, sourceSpace.model == .rgb, sourceSpace.supportsOutput {
-            sourceSpace
-        } else {
-            CGColorSpace(name: CGColorSpace.sRGB)!
-        }
+        let space = renderingSpace(of: poster.image)
         let layout = try RenderLayout(state, bounds: poster.rect, pixels: pixels,
                                       content: pixels.intersection(poster.rect.applying(transform)),
                                       transform: transform)
@@ -364,6 +431,11 @@ nonisolated enum ImageAnnotationDrawing {
         return .init(image: image, rect: pixels.applying(transform.inverted()))
     }
 
+    private static func renderingSpace(of image: CGImage) -> CGColorSpace {
+        if let space = image.colorSpace, space.model == .rgb, space.supportsOutput { return space }
+        return CGColorSpace(name: CGColorSpace.sRGB)!
+    }
+
     @concurrent static func export(_ state: ImageAnnotationState, source: RasterDetail, options: Options) async throws -> Data {
         try Task.checkCancellation()
         guard options.isValid, let space = options.colorSpace.value else { throw WorkspaceError.tooLarge }
@@ -374,8 +446,13 @@ nonisolated enum ImageAnnotationDrawing {
                                       width: options.width, height: options.height)
         let patch = try await source.render(layout.sourceRegion)
         try Task.checkCancellation()
-        let image = try render(state, poster: patch, detail: nil, layout: layout,
-                               space: space, background: options.background)
+        let workingSpace = renderingSpace(of: patch.image)
+        var image = try render(state, poster: patch, detail: nil, layout: layout,
+                               space: workingSpace, background: options.background)
+        if workingSpace != space {
+            image = try renderedImage(CIImage(cgImage: image),
+                area: CGRect(x: 0, y: 0, width: image.width, height: image.height), space: space)
+        }
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(data, options.format.type.identifier as CFString, 1, nil)
         else { throw CocoaError(.fileWriteUnknown) }

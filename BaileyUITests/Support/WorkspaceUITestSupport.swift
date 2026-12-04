@@ -71,7 +71,7 @@ enum WorkspaceUITestSupport {
         precondition(home.standardizedFileURL.path.hasPrefix(
             FileManager.default.temporaryDirectory.standardizedFileURL.path + "/Bailey-UITest-"
         ), "UI configuration must belong to an isolated fixture")
-        app.launchArguments = ["--isolated-ui-test"]
+        app.launchArguments = ["--isolated-ui-test", "-ApplePersistenceIgnoreState", "YES"]
         if let language { app.launchArguments += ["-AppleLanguages", "(\(language))"] }
         if let showScrollBars { app.launchArguments += ["-AppleShowScrollBars", showScrollBars] }
         app.launchEnvironment["BAILEY_UI_TEST_RUN_ID"] = UUID().uuidString

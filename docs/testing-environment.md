@@ -26,12 +26,13 @@ Makefile 的测试构建使用独立 Bundle ID `chiimagnus.bailey.dev`；
 需要单独检查原生界面时使用相同签名的 Debug 包：
 
 ```sh
-open -n -a "$PWD/.build/DerivedData-Dev/Build/Products/Debug/Bailey Dev.app" --args --isolated-ui-test
+open -n -a "$PWD/.build/DerivedData-Dev/Build/Products/Debug/Bailey Dev.app" --args --isolated-ui-test -ApplePersistenceIgnoreState YES
 ```
 
 该模式为每个进程使用独立 UUID 快照和临时终端历史，不加载其他测试实例的项目，不启动已保存隧道。
-仅隔离测试模式禁用 SwiftUI 系统场景恢复，防止继承上一轮测试的窗口；
-正常应用的窗口恢复不变。隔离模式不自动呈现窗口，应用激活后通过已有 SwiftUI 开窗动作请求一次；
+仅隔离测试模式禁用 SwiftUI 系统场景恢复，防止继承上一轮测试的窗口。
+UI 启动器另向本次进程传入 `-ApplePersistenceIgnoreState YES`，不恢复上一轮 AppKit 颜色面板等工具窗；
+不修改用户偏好，Bailey 自身的会话恢复仍按隔离 UUID 与 HOME 验证。正常应用的窗口恢复不变。隔离模式不自动呈现窗口，应用激活后通过已有 SwiftUI 开窗动作请求一次；
 测试直接断言只有一个窗口，不允许在启动等待超时后补发 `⌘⇧N` 掩盖缺窗故障；
 不得改为 `open -n` 后按 Bundle ID 附着（可能另起非隔离 Dev，污染普通会话快照）。
 开发版与正式版拥有不同 Bundle ID、配置路径和 DerivedData，但 GUI 仍共享桌面焦点。

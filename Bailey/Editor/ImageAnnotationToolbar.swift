@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct ImageAnnotationToolbar: View {
@@ -12,6 +13,7 @@ struct ImageAnnotationToolbar: View {
     private let compactTools: [ImageAnnotationTool] = [
         .select, .rectangle, .ellipse, .arrow, .text, .pixelate, .pen
     ]
+    private let strokeWidths: [CGFloat] = [1, 3, 7, 10, 15, 25]
 
     var body: some View {
         Group {
@@ -25,6 +27,11 @@ struct ImageAnnotationToolbar: View {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 0) { toolStrip(drawingTools); Spacer(minLength: 8); actions }
                     HStack(spacing: 0) { toolStrip(compactTools); Spacer(minLength: 8); actions }
+                    HStack(spacing: 0) {
+                        toolStrip(compactTools.filter { $0 != .pen })
+                        Spacer(minLength: 8)
+                        actions
+                    }
                     VStack(spacing: 6) {
                         ViewThatFits(in: .horizontal) {
                             toolStrip(compactTools)
@@ -121,7 +128,7 @@ struct ImageAnnotationToolbar: View {
     }
 
     @ViewBuilder private func toolButtons(_ visible: [ImageAnnotationTool]) -> some View {
-        let overflow = drawingTools.filter { !visible.contains($0) } + [.openArrow, .doubleArrow, .curvedArrow]
+        let overflow = drawingTools.filter { !visible.contains($0) }
         ForEach(visible, id: \.self) { toolButton($0) }
         Menu {
             ForEach(overflow, id: \.self) { tool in
@@ -160,27 +167,32 @@ struct ImageAnnotationToolbar: View {
 
     private var actions: some View {
         HStack(spacing: 6) {
-            Menu {
-                ForEach(ImageAnnotationColor.allCases, id: \.self) { color in
-                    Button {
-                        document.color = color
-                        focusCanvas()
-                    } label: {
-                        Label(color.title, systemImage: document.color == color ? "checkmark.circle.fill" : "circle")
-                    }
-                }
-            } label: {
-                Circle().fill(Color(cgColor: document.color.cgColor))
-                    .overlay { Circle().strokeBorder(.secondary, lineWidth: 1) }
-                    .frame(width: 16, height: 16)
+            if document.canEditColor {
+                ImageAnnotationColorPicker(document: document, focusCanvas: focusCanvas)
+                    .disabled(document.textEdit != nil)
             }
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .accessibilityLabel(String(localized: "Annotation Color", table: "Editor"))
-            .disabled(document.textEdit != nil || !document.canEditColor)
             if document.canEditTextStyle {
                 Menu {
-                    ForEach(ImageAnnotationTextStyle.allCases, id: \.self) { style in
+                    ForEach([10, 13, 16, 20, 24, 30, 36, 48, 72, 96, 144, 216, 288], id: \.self) { size in
+                        Button {
+                            document.setFontSize(CGFloat(size))
+                            focusCanvas()
+                        } label: {
+                            let title = "\(size) pt"
+                            if document.fontSize == CGFloat(size) { Label(title, systemImage: "checkmark") }
+                            else { Text(title) }
+                        }
+                    }
+                } label: { Text(verbatim: "\(Int(document.fontSize)) pt") }
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help(String(localized: "Annotation Font Size", table: "Editor"))
+                .accessibilityLabel(String(localized: "Annotation Font Size", table: "Editor"))
+                .accessibilityValue("\(Int(document.fontSize)) pt")
+                .accessibilityIdentifier("bailey.annotation.fontSize")
+                .disabled(document.textEdit != nil)
+                Menu {
+                    ForEach(ImageAnnotationTextStyle.choices, id: \.self) { style in
                         Button {
                             document.setTextStyle(style)
                             focusCanvas()
@@ -193,28 +205,53 @@ struct ImageAnnotationToolbar: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .accessibilityLabel(String(localized: "Annotation Text Style", table: "Editor"))
+                .accessibilityValue(document.textStyle.title)
                 .accessibilityIdentifier("bailey.annotation.textStyle")
                 .disabled(document.textEdit != nil)
             }
-            Menu {
-                ForEach([0.5, 1, 2, 3], id: \.self) { multiplier in
-                    let width = (document.defaultStrokeWidth * multiplier).rounded()
-                    Button {
-                        document.setStrokeWidth(width)
-                        focusCanvas()
-                    } label: {
+            if document.canEditStrokeWidth {
+                Menu {
+                    ForEach(strokeWidths, id: \.self) { width in
                         let title = "\(Int(width)) px"
-                        if document.strokeWidth == width { Label(title, systemImage: "checkmark") }
-                        else { Text(title) }
+                        Button {
+                            document.setStrokeWidth(width)
+                            focusCanvas()
+                        } label: {
+                            Label { Text(verbatim: title) } icon: { strokeSample(width) }
+                                .labelStyle(.iconOnly)
+                        }
+                        .help(Text(verbatim: title))
+                        .accessibilityLabel(Text(verbatim: title))
+                        .accessibilityIdentifier("bailey.annotation.strokeWidth.\(Int(width))")
                     }
-                }
-            } label: { Image(systemName: "lineweight") }
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help(String(localized: "Annotation Stroke Width", table: "Editor"))
-            .accessibilityLabel(String(localized: "Annotation Stroke Width", table: "Editor"))
-            .accessibilityIdentifier("bailey.annotation.strokeWidth")
-            .disabled(document.textEdit != nil)
+                } label: { strokeSample(document.strokeWidth).resizable().frame(width: 24, height: 24) }
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help(String(localized: "Annotation Stroke Width", table: "Editor"))
+                .accessibilityLabel(String(localized: "Annotation Stroke Width", table: "Editor"))
+                .accessibilityValue(Double(document.strokeWidth).formatted(.number.precision(.fractionLength(0...1))) + " px")
+                .accessibilityIdentifier("bailey.annotation.strokeWidth")
+                .disabled(document.textEdit != nil)
+            }
+            if document.canEditArrowStyle {
+                Menu {
+                    ForEach(ImageAnnotationArrowStyle.allCases, id: \.self) { style in
+                        Button {
+                            document.setArrowStyle(style)
+                            focusCanvas()
+                        } label: {
+                            Label(style.title, systemImage: document.arrowStyle == style ? "checkmark" : style.symbol)
+                        }
+                    }
+                } label: { Image(systemName: document.arrowStyle.symbol) }
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help(String(localized: "Annotation Arrow Style", table: "Editor"))
+                .accessibilityLabel(String(localized: "Annotation Arrow Style", table: "Editor"))
+                .accessibilityValue(document.arrowStyle.title)
+                .accessibilityIdentifier("bailey.annotation.arrowStyle")
+                .disabled(document.textEdit != nil)
+            }
             Button {
                 document.finish()
             } label: {
@@ -230,6 +267,87 @@ struct ImageAnnotationToolbar: View {
                 .disabled(document.textEdit != nil)
         }
         .fixedSize()
+    }
+
+    private func strokeSample(_ width: CGFloat) -> Image {
+        let thickness = min(7, max(1, (width.squareRoot() * 1.4).rounded(.down)))
+        let image = NSImage(size: NSSize(width: 32, height: 32), flipped: false) { @Sendable rect in
+            let path = NSBezierPath()
+            path.move(to: CGPoint(x: rect.minX + rect.width * 0.25, y: rect.minY + rect.height * 0.25))
+            path.line(to: CGPoint(x: rect.minX + rect.width * 0.75, y: rect.minY + rect.height * 0.75))
+            path.lineWidth = thickness * min(rect.width, rect.height) / 32
+            path.lineCapStyle = .round
+            NSColor.black.setStroke()
+            path.stroke()
+            return true
+        }
+        image.isTemplate = true
+        return Image(nsImage: image)
+    }
+}
+
+private struct ImageAnnotationColorPicker: View {
+    let document: ImageAnnotationDocument
+    let focusCanvas: () -> Void
+    @State private var isPresented = false
+
+    var body: some View {
+        Button { isPresented.toggle() } label: {
+            Circle().fill(Color(cgColor: document.color.cgColor))
+                .overlay { Circle().strokeBorder(.secondary, lineWidth: 1) }
+                .frame(width: 16, height: 16)
+                .padding(4)
+        }
+        .help(String(localized: "Annotation Color", table: "Editor"))
+        .accessibilityLabel(String(localized: "Annotation Color", table: "Editor"))
+        .accessibilityValue(document.color.title)
+        .accessibilityIdentifier("bailey.annotation.color")
+        .popover(isPresented: $isPresented) {
+            VStack(spacing: 6) {
+                ForEach(ImageAnnotationColor.allCases, id: \.self) { color in
+                    let selected = document.color.cgColor == color.cgColor
+                    Button {
+                        document.color = color
+                        isPresented = false
+                        focusCanvas()
+                    } label: {
+                        Circle().fill(Color(cgColor: color.cgColor))
+                            .frame(width: 22, height: 22)
+                            .padding(3)
+                            .overlay {
+                                Circle().strokeBorder(selected ? Color.primary : .secondary.opacity(0.3),
+                                                      lineWidth: selected ? 2 : 1)
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .help(color.title)
+                    .accessibilityLabel(color.title)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                    .accessibilityIdentifier("bailey.annotation.color." + color.rawValue)
+                }
+                Divider().frame(width: 28)
+                ColorPicker(String(localized: "Custom Color…", table: "Editor"), selection: Binding(
+                    get: { document.color.cgColor },
+                    set: { if let color = ImageAnnotationColor(cgColor: $0) { document.color = color } }
+                ))
+                .labelsHidden()
+                .controlSize(.large)
+                .frame(width: 28, height: 28)
+                .overlay {
+                    Circle().fill(AngularGradient(colors: [.red, .yellow, .green, .cyan, .blue, .purple, .red],
+                                                  center: .center))
+                        .frame(width: 28, height: 28)
+                        .allowsHitTesting(false)
+                }
+                .clipShape(.circle)
+                .help(String(localized: "Custom Color…", table: "Editor"))
+                .accessibilityLabel(String(localized: "Custom Color…", table: "Editor"))
+                .accessibilityIdentifier("bailey.annotation.color.custom")
+            }
+            .padding(8)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("bailey.annotation.color.palette")
+        }
     }
 }
 
@@ -285,6 +403,13 @@ struct ImageAnnotationTextEntry: View {
 private extension ImageAnnotationTextStyle {
     var title: String {
         switch self {
+        case .standard: String(localized: "Standard", table: "Editor")
+        case .rounded: String(localized: "Rounded", table: "Editor")
+        case .outline: String(localized: "Outlined", table: "Editor")
+        case .mono: String(localized: "Mono", table: "Editor")
+        case .box: String(localized: "Box", table: "Editor")
+        case .monoBox: String(localized: "Mono Box", table: "Editor")
+        case .roundedBox: String(localized: "Rounded Box", table: "Editor")
         case .plain: String(localized: "Plain Text", table: "Editor")
         case .bold: String(localized: "Bold Text", table: "Editor")
         case .monospaced: String(localized: "Monospaced Text", table: "Editor")
@@ -292,6 +417,26 @@ private extension ImageAnnotationTextStyle {
         case .darkLabel: String(localized: "Dark Label", table: "Editor")
         case .lightLabel: String(localized: "Light Label", table: "Editor")
         case .colorLabel: String(localized: "Color Label", table: "Editor")
+        }
+    }
+}
+
+private extension ImageAnnotationArrowStyle {
+    var title: String {
+        switch self {
+        case .standard: String(localized: "Standard", table: "Editor")
+        case .fancy: String(localized: "Fancy", table: "Editor")
+        case .curved: String(localized: "Curved", table: "Editor")
+        case .double: String(localized: "Double", table: "Editor")
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .standard: "arrow.up.right"
+        case .fancy: "location.fill"
+        case .curved: "arrow.turn.up.right"
+        case .double: "arrow.up.left.and.arrow.down.right"
         }
     }
 }
@@ -309,7 +454,7 @@ private extension ImageCropRatio {
 }
 
 extension ImageAnnotationTool {
-    var shortcut: String {
+    var shortcut: String? {
         switch self {
         case .select: "v"
         case .pen: "p"
@@ -326,11 +471,14 @@ extension ImageAnnotationTool {
         case .highlight: "h"
         case .spotlight: "s"
         case .blackout: "x"
-        case .openArrow, .doubleArrow, .curvedArrow: ""
+        case .openArrow, .doubleArrow, .curvedArrow: nil
         }
     }
 
-    fileprivate var hint: String { shortcut.isEmpty ? title : "\(title) (\(shortcut.uppercased()))" }
+    fileprivate var hint: String {
+        if let shortcut { return "\(title) (\(shortcut.uppercased()))" }
+        return title
+    }
 
     fileprivate var symbol: String {
         switch self {
@@ -386,6 +534,9 @@ private extension ImageAnnotationColor {
         case .orange: String(localized: "Orange", table: "Editor")
         case .yellow: String(localized: "Yellow", table: "Editor")
         case .green: String(localized: "Green", table: "Editor")
+        case .teal: String(localized: "Teal", table: "Editor")
+        case .pink: String(localized: "Pink", table: "Editor")
+        case .custom: rawValue
         case .purple: String(localized: "Purple", table: "Editor")
         case .blue: String(localized: "Blue", table: "Editor")
         case .white: String(localized: "White", table: "Editor")
