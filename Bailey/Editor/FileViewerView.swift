@@ -80,6 +80,7 @@ final class FileTab: nonisolated Identifiable {
     private(set) var content: Content
     private(set) var mediaPlayer: AVPlayer?
     private(set) var documentPreview: OfficeDocumentPreview?
+    private(set) var wordPreview: WordDocumentPreview?
     private(set) var xlsxDataPreview: XLSXDataPreview?
     private(set) var pdfPreview: PDFDocumentPreview?
     private(set) var mediaSleeping = false
@@ -1142,6 +1143,13 @@ final class FileTab: nonisolated Identifiable {
             && ReadOnlyDocument.isCandidate(path)
     }
 
+    var offersExternalDocumentFallback: Bool {
+        guard canOpenDocumentExternally else { return false }
+        if case .unavailable = content { return true }
+        return wordPreview?.error != nil || documentPreview?.error != nil
+            || pdfPreview?.error != nil || xlsxDataPreview?.error != nil
+    }
+
     func externalDocumentURL(isCurrent: @MainActor () -> Bool) async throws -> URL {
         guard canOpenDocumentExternally, isCurrent() else { throw CancellationError() }
         let expectedPath = path
@@ -1208,6 +1216,8 @@ final class FileTab: nonisolated Identifiable {
     func prepareDocumentPreview() {
         guard !isRetired, case .document(let document) = content else { return }
         switch document.kind {
+        case .word:
+            if wordPreview == nil { wordPreview = WordDocumentPreview(data: document.data) }
         case .pdf:
             if pdfPreview == nil { pdfPreview = PDFDocumentPreview(data: document.data) }
         case .slides:
@@ -1219,9 +1229,11 @@ final class FileTab: nonisolated Identifiable {
 
     private func retireDocumentPreview() {
         documentPreview?.retire()
+        wordPreview?.retire()
         pdfPreview?.retire()
         xlsxDataPreview?.retire()
         documentPreview = nil
+        wordPreview = nil
         pdfPreview = nil
         xlsxDataPreview = nil
     }
@@ -2651,8 +2663,12 @@ struct FileViewerView: View {
                         XLSXDocumentView(data: workbook, isFocused: isFocused, canFocus: canFocus, onFocused: onFocused,
                                          onOpenExternal: openDocumentExternally)
                             .id(ObjectIdentifier(workbook))
+                    } else if let word = file.wordPreview {
+                        WordDocumentView(preview: word, canFocus: canFocus, onFocused: onFocused,
+                                         onOpenExternal: openDocumentExternally)
                     } else if let preview = file.documentPreview {
-                        OfficeDocumentView(preview: preview, canFocus: canFocus, onFocused: onFocused)
+                        OfficeDocumentView(preview: preview, canFocus: canFocus, onFocused: onFocused,
+                                           onOpenExternal: openDocumentExternally)
                     } else {
                         ProgressView()
                     }

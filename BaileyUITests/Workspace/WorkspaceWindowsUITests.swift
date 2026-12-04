@@ -180,8 +180,11 @@ final class WorkspaceWindowsUITests: XCTestCase {
         }
         XCTAssertTrue(WorkspaceUITestSupport.fileTab(word, in: window)
             .waitForExistence(timeout: 15))
-        XCTAssertTrue(window.buttons["Open in Another Application"].waitForExistence(timeout: 12),
-                      "A Word document delivered by the system must expose the external handoff")
+        let reader = window.descendants(matching: .any).matching(identifier: "bailey.word.preview").firstMatch
+        XCTAssertTrue(reader.staticTexts.matching(NSPredicate(
+            format: "label CONTAINS %@ OR value CONTAINS %@", "PAGE-1-START", "PAGE-1-START"
+        )).firstMatch.waitForExistence(timeout: 15), "The system batch must open the Word body inside Bailey")
+        XCTAssertFalse(window.buttons["Open in Another Application"].exists)
         XCTAssertTrue(WorkspaceUITestSupport.fileTab(nested, in: window)
             .waitForExistence(timeout: 15))
         XCTAssertEqual(window.buttons.matching(identifier: "bailey.tab.file").count, 3,

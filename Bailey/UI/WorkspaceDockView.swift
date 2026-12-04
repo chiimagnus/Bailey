@@ -1089,7 +1089,7 @@ struct DockTabGroupView: View {
                     .disabled(!hasActiveDocument || !previewToggle.canShowSideBySide)
                 }
             }
-            if file.canOpenDocumentExternally {
+            if file.offersExternalDocumentFallback {
                 Button(String(localized: "Open in Another Application", table: "Editor")) {
                     guard case .file(let current)? = currentMenuTab(tabID)?.content else { return }
                     Task { @MainActor in

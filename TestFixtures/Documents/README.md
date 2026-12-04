@@ -2,7 +2,7 @@
 
 这些文件为本任务生成的无隐私样本，不来自用户文档，不进入 App 发布资源。
 
-- document.docx：三页图文及原生公式，验证外开原文件，不在 Bailey 内渲染。
+- document.docx：三页图文、表格和原生公式，验证 Bailey 从正文读到末页且不改原件。
 - deck.pptx：三张幻灯片，各有图片、形状和独立结束标记。
 - workbook.xlsx：三个普通工作表，各有不同名称和末尾单元格标记。
 - document.pdf：三页中文、图片、查找标记和表单；locked.pdf 要求密码，no-copy.pdf 禁止复制。

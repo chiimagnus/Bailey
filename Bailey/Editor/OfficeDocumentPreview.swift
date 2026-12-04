@@ -112,12 +112,17 @@ struct OfficeDocumentView: View {
     let preview: OfficeDocumentPreview
     let canFocus: () -> Bool
     let onFocused: () -> Void
+    let onOpenExternal: () -> Void
 
     var body: some View {
         NativeDocumentSurface(surface: preview.container, canFocus: canFocus, onFocused: onFocused)
             .overlay {
                 if let error = preview.error {
-                    ContentUnavailableView(error, systemImage: "doc")
+                    ContentUnavailableView {
+                        Label(error, systemImage: "doc")
+                    } actions: {
+                        Button(String(localized: "Open in Another Application", table: "Editor"), action: onOpenExternal)
+                    }
                 }
             }
             .onAppear { preview.prepare() }

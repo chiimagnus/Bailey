@@ -1,7 +1,8 @@
 # Office 与 PDF 文件支持
 
-在 Bailey 里直接查看 PowerPoint、Excel 或 PDF。Word 第一版只提供「用默认应用打开」，
-不在 Bailey 里渲染；其它格式需要编辑时，也可由当前文件标签交给系统默认应用。
+在 Bailey 里直接查看 Word、PowerPoint、Excel 或 PDF。现行格式、能力与边界见
+[文件查看与预览路由](../../../docs/features/file-viewer.md#office-只读文档)。
+以下保留第一、第二阶段的原始验收范围；第一版对 Word 的外开取舍已由后续内嵌预览替代。
 
 ## 第一阶段：在原标签只读查看
 

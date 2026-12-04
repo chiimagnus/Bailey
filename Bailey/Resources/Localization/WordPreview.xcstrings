@@ -1,0 +1,21 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "Some grouped drawings may be incomplete." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "部分组合图形可能显示不完整。" } }
+      }
+    },
+    "Some embedded content could not be displayed." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "部分嵌入内容无法显示。" } }
+      }
+    },
+    "Could not preview this Word document." : {
+      "localizations" : {
+        "zh-Hans" : { "stringUnit" : { "state" : "translated", "value" : "无法预览此 Word 文档。" } }
+      }
+    }
+  },
+  "version" : "1.0"
+}
