@@ -2389,6 +2389,7 @@ final class FileTab: nonisolated Identifiable {
                                  text: "", encoding: nil, decodingFailed: false, sourceVersion: nil)
         }
         let data: Data
+        var capturedVersion: WorkspaceFileVersion?
         let resource = directory.map { PreviewResource(path: path, directory: $0, backend: backend) }
         // The suffix is only a size-probe hint, not the format decision. Avoid
         // transferring the first 32 MiB twice for ordinary large SSH images.
@@ -2400,14 +2401,25 @@ final class FileTab: nonisolated Identifiable {
                 if let resource { data = try await resource.read(path: path, maxBytes: maxTextBytes) }
                 else { data = try await backend.read(path: path, maxBytes: maxTextBytes) }
             } catch WorkspaceError.tooLarge {
-                guard let info = try await backend.stat(path: path) else { throw WorkspaceError.tooLarge }
-                data = try await readLargeRaster(path, backend: backend, info: info, resource: resource)
+                if suffix == "pdf", isLocal, let local = backend as? LocalWorkspaceBackend,
+                   let captured = try await local.readMappedSnapshot(
+                    path: path, confinedTo: directory, maxBytes: ReadOnlyDocument.pdfInputLimit,
+                    prefixCount: ReadOnlyDocument.pdfHeaderLength, acceptsPrefix: ReadOnlyDocument.hasPDFHeader
+                   ) {
+                    data = captured.data
+                    capturedVersion = captured.version
+                } else {
+                    guard let info = try await backend.stat(path: path) else { throw WorkspaceError.tooLarge }
+                    data = try await readLargeRaster(path, backend: backend, info: info, resource: resource)
+                }
             }
         }
         try Task.checkCancellation()
         // Still read and verify all bytes. A matching disk timestamp alone can
         // neither prove the content nor justify reusing its decoded string.
-        let version = reusingSourceVersion?.byteCount == data.count ? WorkspaceFileVersion(data: data) : nil
+        let version = capturedVersion ?? (
+            reusingSourceVersion?.byteCount == data.count ? WorkspaceFileVersion(data: data) : nil
+        )
         if let version, version == reusingSourceVersion { return nil }
         if (suffix == "svg" || suffix == "svgz"), data.starts(with: [0x1f, 0x8b, 0x08]) {
             return LoadedContent(

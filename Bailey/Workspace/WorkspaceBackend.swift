@@ -8,8 +8,12 @@ nonisolated struct WorkspaceFileVersion: Sendable, Equatable {
     let sha256: String
 
     init(data: Data) {
-        byteCount = data.count
-        sha256 = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        self.init(byteCount: data.count, digest: SHA256.hash(data: data))
+    }
+
+    init(byteCount: Int, digest: SHA256.Digest) {
+        self.byteCount = byteCount
+        sha256 = digest.map { String(format: "%02x", $0) }.joined()
     }
 
     func matches(_ bytes: Data) -> Bool {

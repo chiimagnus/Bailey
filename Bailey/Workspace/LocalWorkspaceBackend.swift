@@ -167,6 +167,60 @@ nonisolated final class LocalWorkspaceBackend: WorkspaceBackend {
         return try Self.readSync(path: candidate, maxBytes: maxBytes, confinedTo: root, prefixOnly: prefixOnly)
     }
 
+    /// Capture a large preview without reading the original twice or retaining a heap copy.
+    @concurrent func readMappedSnapshot(
+        path: String, confinedTo directory: String?, maxBytes: Int,
+        prefixCount: Int, acceptsPrefix: @Sendable (Data) -> Bool
+    ) async throws -> (data: Data, version: WorkspaceFileVersion)? {
+        let scope = try directory.map { try Self.confinedCandidate(path, in: $0) }
+        let input = try Self.openForReading(scope?.candidate ?? path)
+        defer { try? input.close() }
+        if let scope, try !LocalPathScope.contains(Self.pathOfOpenFile(input), in: scope.root) {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        let before = LocalFileIdentity(try Self.regularFileStat(input))
+        let prefix = try Self.readBytes(from: input, fileLength: UInt64(before.size),
+                                        maxBytes: prefixCount, prefixOnly: true)
+        guard acceptsPrefix(prefix) else { return nil }
+        guard before.size <= maxBytes else { throw WorkspaceError.tooLarge }
+
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent("Bailey-Document-" + UUID().uuidString)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false,
+                                    attributes: [.posixPermissions: 0o700])
+        defer { try? manager.removeItem(at: folder) }
+        let snapshot = folder.appendingPathComponent("snapshot")
+        guard manager.createFile(atPath: snapshot.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let output = try FileHandle(forWritingTo: snapshot)
+        defer { try? output.close() }
+        var digest = SHA256()
+        try output.write(contentsOf: prefix)
+        digest.update(data: prefix)
+        var copied = prefix.count
+        while copied < before.size {
+            try Task.checkCancellation()
+            let wanted = min(65_536, Int(before.size) - copied)
+            guard let bytes = try input.read(upToCount: wanted), !bytes.isEmpty else {
+                throw WorkspaceError.changedExternally
+            }
+            try output.write(contentsOf: bytes)
+            digest.update(data: bytes)
+            copied += bytes.count
+        }
+        try output.close()
+        try Task.checkCancellation()
+        guard LocalFileIdentity(try Self.regularFileStat(input)) == before,
+              let current = try? Self.canonicalPath(path),
+              LocalFileIdentity.read(current) == before else { throw WorkspaceError.changedExternally }
+        if let scope, !LocalPathScope.contains(current, in: scope.root) { throw CocoaError(.fileReadNoPermission) }
+
+        // Unlink the private file before returning; the mapping owns the accepted bytes.
+        let bytes = try Data(contentsOf: snapshot, options: .alwaysMapped)
+        return (bytes, WorkspaceFileVersion(byteCount: copied, digest: digest.finalize()))
+    }
+
     @concurrent func revalidatePreviewFile(
         _ path: String, maxBytes: Int, confinedTo directory: String, previous: ReadableFile?
     ) async throws -> (data: Data?, file: ReadableFile) {

@@ -24,6 +24,8 @@ nonisolated struct ReadOnlyDocument: Sendable {
     }
 
     static let inputLimit = 32 * 1024 * 1024
+    static let pdfInputLimit = 128 * 1024 * 1024
+    static let pdfHeaderLength = 1024
     static let expandedLimit = 64 * 1024 * 1024
     private static let relationshipNamespace = "http://schemas.openxmlformats.org/package/2006/relationships"
     private static let typeNamespace = "http://schemas.openxmlformats.org/package/2006/content-types"
@@ -42,12 +44,16 @@ nonisolated struct ReadOnlyDocument: Sendable {
         return ["pptx", "xlsx", "pdf"].contains(suffix) || externalOfficeExtensions.contains(suffix)
     }
 
+    static func hasPDFHeader(_ bytes: Data) -> Bool {
+        bytes.prefix(pdfHeaderLength).range(of: Data("%PDF-".utf8)) != nil
+    }
+
     @concurrent static func decode(_ data: Data, path: String) async throws -> Self? {
         guard isCandidate(path) else { return nil }
         let suffix = (path as NSString).pathExtension.lowercased()
         if suffix == "pdf" {
-            guard data.prefix(1024).range(of: Data("%PDF-".utf8)) != nil else { return nil }
-            guard data.count <= inputLimit else { throw WorkspaceError.tooLarge }
+            guard hasPDFHeader(data) else { return nil }
+            guard data.count <= pdfInputLimit else { throw WorkspaceError.tooLarge }
             try PDFPreviewPolicy.verify(data)
             return Self(kind: .pdf, data: data)
         }
