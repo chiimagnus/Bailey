@@ -3,6 +3,10 @@
 审查对象：[P1 实施计划](plan-p1.md)。
 实时任务状态以 `todo.toml` 为准。
 
+## 交付后独立复核
+
+**Go**。先独立逐任务/提交/真实入口核对，再参考原始任务 evidence，没有用既有 audit 形成判断。新发现 F-90 已经 Red→Green 并由 `decb3abf` 解决。Office/PDF/XLSX Host 48/48；9 个真机场景均取得通过结果，首轮前台中断的 1 项原样复验通过；正式 Debug/Release 构建及严格验签通过。逐提交映射、首轮失败、实际截图和未测边界见 [独立复核证据](evidence-post-delivery.md)。下列首轮结论和历史发现保留原记录。
+
 ## 结论
 
 - **结果**：Go
@@ -15,6 +19,19 @@
 - **P1-T3**：`978e8923`，[PDF 验收](evidence-p1-t3.md)。`PDFPreviewPolicy` 在挂载前查实际字节；文件保管解码、查找及状态，现有 Dock 各分栏懒复用一个原生表面。已测页面、缩放、查找、复制限制、表单只读、动作限制及退役。
 
 ## 发现项
+
+## 发现 F-90
+
+- 任务：`P1-T2`
+- 严重级别：`Medium`
+- 状态：`Resolved`
+- 位置：`Bailey/Editor/ReadOnlyDocument.swift:98`
+- 摘要：`PPTX 未核对 ZIP 成员总数，中心目录提前结束仍被当作已验证包`
+- 风险：`损坏的 Office 包被交给 Quick Look，违反坏包不得进入原生预览的契约；独立定点 Red 已到达实际失败断言`
+- 预期修复：`删除 workbook 特例，让所有内嵌 Office ZIP 共用现有完整性校验`
+- 验证：`make test ONLY_TESTING=BaileyTests/OfficeDocumentPreviewTests/testEarlyEndOfArchiveEnumerationCannotAcceptPartialPresentation；再跑 Office/PDF/XLSX 定向 Host 与相关原生 UI 验收`
+- 解决证据：`独立新反例先在生产 decode 路径断言失败；删除 workbook 特例后 Office/PDF/XLSX Host 48/48 和真实 FileTab 定点 1/1 通过，损坏包未挂载 Quick Look、字节不变。原生 UI 首轮8/9，另1项被正式 Bailey/Helium前台窗口中断，原样定点重跑1/1通过。日志与逐提交映射见 evidence-post-delivery.md。`
+
 
 ## 发现 F-02
 
