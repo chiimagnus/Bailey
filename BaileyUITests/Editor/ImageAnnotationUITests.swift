@@ -654,9 +654,6 @@ final class ImageAnnotationUITests: XCTestCase {
         XCTAssertTrue(saveAs.isHittable)
         saveAs.click()
         let window = app.windows.firstMatch
-        let proceed = window.sheets.firstMatch.buttons["Continue"]
-        XCTAssertTrue(proceed.waitForExistence(timeout: 5))
-        proceed.click()
         let output = fixture.root.appending(path: "Arrow-annotated.png")
         try WorkspaceUITestSupport.saveFile(output, in: app, window: window)
         let exported = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -1139,7 +1136,7 @@ final class ImageAnnotationUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), original)
     }
 
-    func testCropDraftCanCancelThenCommitAndCopyExactPixels() throws {
+    func testCropCancelApplyCopyAndExportKeepExactPixels() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = fixture.root.appending(path: "Crop.png")
@@ -1256,6 +1253,23 @@ final class ImageAnnotationUITests: XCTestCase {
         center.click()
         app.typeKey("z", modifierFlags: [.command, .shift])
         XCTAssertEqual(try copySize(), CGSize(width: width, height: height))
+        let saveAs = WorkspaceUITestSupport.element("bailey.annotation.export", in: app)
+        XCTAssertTrue(saveAs.isHittable)
+        saveAs.click()
+        let cropped = fixture.root.appending(path: "Crop-annotated.png")
+        try WorkspaceUITestSupport.saveFile(cropped, in: app, window: app.windows.firstMatch)
+        let written = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            FileManager.default.fileExists(atPath: cropped.path)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [written], timeout: 10), .completed)
+        let bytes = try Data(contentsOf: cropped)
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(bytes as CFData, nil))
+        XCTAssertEqual(CGImageSourceGetType(source) as String?, UTType.png.identifier)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: bytes))
+        XCTAssertEqual(bitmap.pixelsWide, width)
+        XCTAssertEqual(bitmap.pixelsHigh, height)
+        XCTAssertGreaterThan(try XCTUnwrap(bitmap.colorAt(x: 0, y: 0)?.usingColorSpace(.sRGB)).greenComponent, 0.6)
+        print("ANNOTATION_CROPPED_PNG \(bitmap.pixelsWide)×\(bitmap.pixelsHigh)")
         XCTAssertEqual(try Data(contentsOf: file), original)
     }
 
@@ -1422,7 +1436,7 @@ final class ImageAnnotationUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), original)
     }
 
-    func testOpaqueBlackoutCoversTheLastStrokeInActualCopyAndScaledJPEG() throws {
+    func testOpaqueBlackoutCoversTheLastStrokeInActualCopyAndExportedPNG() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = fixture.root.appending(path: "SyntheticStripes.png")
@@ -1492,13 +1506,13 @@ final class ImageAnnotationUITests: XCTestCase {
         XCTAssertTrue(mask.contains(CGPoint(x: mask.midX, y: line.y)))
         XCTAssertLessThan(line.x, mask.minX - 35)
 
-        func check(_ bytes: Data, scale: CGFloat, type: UTType, inset: CGFloat, rgbLimit: CGFloat) throws {
+        func check(_ bytes: Data, from action: String) throws {
             let source = try XCTUnwrap(CGImageSourceCreateWithData(bytes as CFData, nil))
-            XCTAssertEqual(CGImageSourceGetType(source) as String?, type.identifier)
+            XCTAssertEqual(CGImageSourceGetType(source) as String?, UTType.png.identifier)
             let image = try XCTUnwrap(NSBitmapImageRep(data: bytes))
-            XCTAssertEqual(image.pixelsWide, Int(CGFloat(width) * scale))
-            XCTAssertEqual(image.pixelsHigh, Int(CGFloat(height) * scale))
-            let rect = mask.applying(CGAffineTransform(scaleX: scale, y: scale)).insetBy(dx: inset, dy: inset)
+            XCTAssertEqual(image.pixelsWide, width)
+            XCTAssertEqual(image.pixelsHigh, height)
+            let rect = mask.insetBy(dx: 2, dy: 2)
             XCTAssertGreaterThan(rect.width, 22)
             XCTAssertGreaterThan(rect.height, 22)
             var maximum: CGFloat = 0, minimumAlpha: CGFloat = 1
@@ -1509,16 +1523,16 @@ final class ImageAnnotationUITests: XCTestCase {
                     minimumAlpha = min(minimumAlpha, p.alphaComponent)
                 }
             }
-            XCTAssertLessThanOrEqual(maximum, rgbLimit, "Only the interior is measured; JPEG edge ringing is not a guarantee")
+            XCTAssertEqual(maximum, 0, "The entire mask interior must be covered by solid black")
             XCTAssertEqual(minimumAlpha, 1, accuracy: 0.001)
             let p = try XCTUnwrap(image.colorAt(
-                x: Int((line.x + mask.minX) * scale / 2),
-                y: image.pixelsHigh - 1 - Int(line.y * scale))?.usingColorSpace(.sRGB))
+                x: Int((line.x + mask.minX) / 2),
+                y: image.pixelsHigh - 1 - Int(line.y))?.usingColorSpace(.sRGB))
             XCTAssertGreaterThan(p.redComponent - p.greenComponent, 0.45,
                                  "The later stroke must still be visible outside the mask")
-            print("Blackout output \(type.identifier) \(image.pixelsWide)×\(image.pixelsHigh) interior_RGB_max=\(maximum)")
-            let attachment = XCTAttachment(data: bytes, uniformTypeIdentifier: type.identifier)
-            attachment.name = "Synthetic blackout \(image.pixelsWide)×\(image.pixelsHigh) \(type.identifier)"
+            print("Blackout \(action) PNG \(image.pixelsWide)×\(image.pixelsHigh) interior_RGB_max=\(maximum)")
+            let attachment = XCTAttachment(data: bytes, uniformTypeIdentifier: UTType.png.identifier)
+            attachment.name = "Synthetic blackout \(action) PNG"
             attachment.lifetime = .keepAlways
             add(attachment)
         }
@@ -1533,38 +1547,18 @@ final class ImageAnnotationUITests: XCTestCase {
             clipboard.changeCount != previousClipboardVersion && clipboard.data(forType: .png) != nil
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [copied], timeout: 10), .completed)
-        try check(XCTUnwrap(clipboard.data(forType: .png)), scale: 1, type: .png, inset: 2, rgbLimit: 0)
+        try check(XCTUnwrap(clipboard.data(forType: .png)), from: "Copy")
 
         let saveAs = WorkspaceUITestSupport.element("bailey.annotation.export", in: app)
         XCTAssertTrue(saveAs.isHittable)
         saveAs.click()
-        let settings = window.sheets.firstMatch
-        let proceed = settings.buttons["Continue"]
-        XCTAssertTrue(proceed.waitForExistence(timeout: 5))
-        let format = settings.popUpButtons.firstMatch
-        XCTAssertTrue(format.waitForExistence(timeout: 5), settings.debugDescription)
-        format.click()
-        let jpeg = WorkspaceUITestSupport.menuItem("JPEG", in: app)
-        XCTAssertTrue(jpeg.waitForExistence(timeout: 5))
-        jpeg.click()
-        func change(_ label: String, to number: Int) {
-            let field = settings.textFields[label]
-            XCTAssertTrue(field.waitForExistence(timeout: 5), settings.debugDescription)
-            field.click()
-            field.typeKey("a", modifierFlags: .command)
-            field.typeText(String(number))
-            XCTAssertEqual(field.value as? String, String(number))
-        }
-        change("Pixel width", to: width / 2)
-        change("Pixel height", to: height / 2)
-        proceed.click()
-        let exported = fixture.root.appendingPathComponent("SyntheticStripes-annotated.jpg")
+        let exported = fixture.root.appendingPathComponent("SyntheticStripes-annotated.png")
         try WorkspaceUITestSupport.saveFile(exported, in: app, window: window)
         let written = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             FileManager.default.fileExists(atPath: exported.path)
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [written], timeout: 10), .completed)
-        try check(Data(contentsOf: exported), scale: 0.5, type: .jpeg, inset: 17, rgbLimit: 2.0 / 255)
+        try check(Data(contentsOf: exported), from: "Save As")
         XCTAssertEqual(try Data(contentsOf: file), original)
         XCTAssertEqual(try Data(contentsOf: sidecar), sidecarBytes)
     }
@@ -1668,13 +1662,50 @@ final class ImageAnnotationUITests: XCTestCase {
         let export = WorkspaceUITestSupport.menuItem("Export Annotated Image…", in: app)
         XCTAssertTrue(export.waitForExistence(timeout: 5))
         export.click()
-        let cancel = window.sheets.firstMatch.buttons["Cancel"]
+        let destinationSheet = window.sheets.firstMatch
+        XCTAssertTrue(destinationSheet.buttons["OKButton"].waitForExistence(timeout: 10))
+        XCTAssertFalse(destinationSheet.buttons["Continue"].exists)
+        for label in ["Pixel width", "Pixel height", "DPI"] {
+            XCTAssertFalse(destinationSheet.textFields[label].exists, "\(label) is not a save option")
+        }
+        for label in ["Color space", "Background"] {
+            XCTAssertFalse(destinationSheet.popUpButtons[label].exists, "\(label) is not a save option")
+        }
+        let cancel = destinationSheet.buttons.matching(NSPredicate(format: "identifier == %@ OR label == %@",
+            "CancelButton", "Cancel")).firstMatch
         XCTAssertTrue(cancel.waitForExistence(timeout: 5))
         cancel.click()
+        XCTAssertTrue(destinationSheet.waitForNonExistence(timeout: 10))
         XCTAssertEqual(try Data(contentsOf: file), original)
         XCTAssertEqual(try Data(contentsOf: sidecar), sidecarBytes)
         XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: fixture.root.path)),
                        [file.lastPathComponent, sidecar.lastPathComponent])
+
+        viewer.rightClick()
+        XCTAssertTrue(export.waitForExistence(timeout: 5))
+        export.click()
+        let unsafeDestination = window.sheets.firstMatch
+        XCTAssertTrue(unsafeDestination.buttons["OKButton"].waitForExistence(timeout: 10))
+        let exportName = unsafeDestination.textFields.matching(NSPredicate(format: "value IN %@",
+            ["Annotations-annotated", "Annotations-annotated.png"])).firstMatch
+        XCTAssertTrue(exportName.waitForExistence(timeout: 5))
+        exportName.click()
+        exportName.typeKey("a", modifierFlags: .command)
+        exportName.typeText(file.lastPathComponent)
+        try WorkspaceUITestSupport.saveFile(file, in: app, window: window, replacing: true)
+        let systemReplace = window.sheets["save-panel"].descendants(matching: .button)
+            .matching(identifier: "action-button-1").firstMatch
+        XCTAssertTrue(systemReplace.waitForExistence(timeout: 10))
+        systemReplace.click()
+        let refusal = window.staticTexts.matching(NSPredicate(format: "value == %@ OR label == %@",
+            "Could not export image.", "Could not export image.")).firstMatch
+        XCTAssertTrue(refusal.waitForExistence(timeout: 10))
+        XCTAssertEqual(try Data(contentsOf: file), original)
+        XCTAssertEqual(try Data(contentsOf: sidecar), sidecarBytes)
+        let dismissFailure = window.buttons["OK"].firstMatch
+        XCTAssertTrue(dismissFailure.waitForExistence(timeout: 5))
+        dismissFailure.click()
+        XCTAssertTrue(refusal.waitForNonExistence(timeout: 5))
 
         viewer.rightClick()
         XCTAssertTrue(annotate.waitForExistence(timeout: 5))
@@ -1683,9 +1714,6 @@ final class ImageAnnotationUITests: XCTestCase {
         XCTAssertTrue(saveAs.waitForExistence(timeout: 5))
         XCTAssertTrue(saveAs.isHittable)
         saveAs.click()
-        let proceed = window.sheets.firstMatch.buttons["Continue"]
-        XCTAssertTrue(proceed.waitForExistence(timeout: 5))
-        proceed.click()
         let output = fixture.root.appendingPathComponent("Annotations-annotated.png")
         try WorkspaceUITestSupport.saveFile(output, in: app, window: window)
         let exported = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -1705,8 +1733,6 @@ final class ImageAnnotationUITests: XCTestCase {
             viewer.rightClick()
             XCTAssertTrue(export.waitForExistence(timeout: 5))
             export.click()
-            XCTAssertTrue(proceed.waitForExistence(timeout: 5))
-            proceed.click()
             try WorkspaceUITestSupport.saveFile(output, in: app, window: window, replacing: true)
             // NSSavePanel hosts this alert in a nested, out-of-process sheet.
             let nativeReplace = window.sheets["save-panel"].descendants(matching: .button)
