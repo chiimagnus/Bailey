@@ -276,6 +276,7 @@ import XCTest
         owner.presentFind()
         owner.query = "BETA-NEEDLE"
         try await wait { document.isFinding }
+        XCTAssertTrue(owner.matches.isEmpty, "Partial native matches are not published")
         owner.query = "ALPHA-NEEDLE"
         owner.query = "BETA-NEEDLE"
         try await wait { owner.matches.count == 180 && !owner.isSearching }

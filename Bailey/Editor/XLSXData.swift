@@ -254,7 +254,6 @@ nonisolated struct XLSXWorkbook: Sendable {
     private(set) var workbook: XLSXWorkbook?
     private(set) var sheet: XLSXWorksheet?
     private(set) var error: XLSXDataError?
-    private(set) var isLoading = false
     private(set) var requestedSheet: XLSXWorkbook.Sheet?
     private(set) var selection: XLSXSelection?
     private(set) var showsFind = false
@@ -264,7 +263,7 @@ nonisolated struct XLSXWorkbook: Sendable {
     private(set) var findFocus = 0
     private(set) var revealRevision = 0
     private(set) var copyFailed = false
-    private(set) var isExportingCSV = false
+    var isExportingCSV: Bool { csvExportTask != nil }
     var query = "" {
         didSet { if oldValue != query { updateSearch() } }
     }
@@ -280,7 +279,7 @@ nonisolated struct XLSXWorkbook: Sendable {
     @ObservationIgnored private var searchTask: Task<Void, Never>?
     @ObservationIgnored private var findIsActive = true
     @ObservationIgnored private var copyTask: Task<Void, Never>?
-    @ObservationIgnored private var csvExportTask: Task<Void, Never>?
+    private var csvExportTask: Task<Void, Never>?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var retired = false
 
@@ -294,7 +293,6 @@ nonisolated struct XLSXWorkbook: Sendable {
         let previous = task
         previous?.cancel()
         csvExportTask?.cancel()
-        isLoading = true
         sheet = nil
         requestedSheet = target
         error = nil
@@ -322,7 +320,6 @@ nonisolated struct XLSXWorkbook: Sendable {
                 guard !Task.isCancelled else { return }
                 self?.error = error as? XLSXDataError ?? .malformed
             }
-            self?.isLoading = false
             self?.task = nil
         }
         task = next
@@ -360,7 +357,6 @@ nonisolated struct XLSXWorkbook: Sendable {
 
     func pause() {
         task?.cancel()
-        isLoading = false
         searchTask?.cancel()
         copyTask?.cancel()
         copyTask = nil
@@ -369,10 +365,8 @@ nonisolated struct XLSXWorkbook: Sendable {
 
     func runCSVExport(_ work: @escaping @MainActor () async -> Void) {
         guard !isExportingCSV, !retired, sheet != nil else { return }
-        isExportingCSV = true
         csvExportTask = Task { @MainActor [weak self] in
             await work()
-            self?.isExportingCSV = false
             self?.csvExportTask = nil
         }
     }

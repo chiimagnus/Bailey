@@ -3,8 +3,8 @@ import ZIPFoundation
 
 /// Verified bytes, not an independently opened URL or a second writable document.
 nonisolated struct ReadOnlyDocument: Sendable {
-    enum Kind: String, Sendable {
-        case slides = "pptx", workbook = "xlsx", pdf
+    enum Kind: Sendable {
+        case slides, workbook, pdf
     }
 
     enum Failure: Error, Sendable {

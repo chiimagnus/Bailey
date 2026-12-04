@@ -17,7 +17,7 @@ final class OfficeDocumentPreview {
     init(data: Data) { self.data = data }
 
     func prepare() {
-        guard !retired, preparation == nil, container.subviews.isEmpty else { return }
+        guard !retired, preparation == nil else { return }
         let data = data
         preparation = Task { [weak self] in
             do {

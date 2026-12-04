@@ -205,7 +205,6 @@ import ZIPFoundation
         await oldTask?.value
         XCTAssertNil(retired.workbook)
         XCTAssertNil(retired.sheet)
-        XCTAssertFalse(retired.isLoading)
         XCTAssertNil(retired.prepare())
         _ = try? await tab.waitForText()
         tab.prepareDocumentPreview()
@@ -219,12 +218,33 @@ import ZIPFoundation
         await superseded?.value
         await winner?.value
         XCTAssertEqual(current.sheet?.sheet, liveBook.sheets[0])
-        XCTAssertFalse(current.isLoading)
+        XCTAssertNil(current.error)
         tab.retireContent()
         XCTAssertNil(current.sheet)
         XCTAssertNil(tab.xlsxDataPreview)
         XCTAssertEqual(try Data(contentsOf: first), original)
         XCTAssertEqual(try Data(contentsOf: second), updated)
+    }
+
+    func testExportAvailabilityFollowsTheOwnedTask() async throws {
+        let document = try await ReadOnlyDocument.decode(package(), path: "Export.xlsx")
+        let data = XLSXDataPreview(try XCTUnwrap(document))
+        await data.prepare()?.value
+        defer { data.retire() }
+        var published = false
+        data.runCSVExport { published = !Task.isCancelled }
+        XCTAssertTrue(data.isExportingCSV)
+        data.runCSVExport { XCTFail("A pending export owns the command") }
+        data.pause()
+        for _ in 0..<100 where data.isExportingCSV { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(data.isExportingCSV)
+        XCTAssertFalse(published, "An unmounted sheet cannot publish its pending export")
+
+        data.runCSVExport { published = !Task.isCancelled }
+        XCTAssertTrue(data.isExportingCSV)
+        for _ in 0..<100 where data.isExportingCSV { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(data.isExportingCSV)
+        XCTAssertTrue(published, "A completed task releases the command for another export")
     }
 
     func testTextLimitChecksActualUTF16LengthRatherThanASCIIBytes() async throws {
