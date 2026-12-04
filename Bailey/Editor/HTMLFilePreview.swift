@@ -9,6 +9,7 @@ struct HTMLFilePreview: View {
     let directory: String?
     let canFocus: () -> Bool
     let onFocused: () -> Void
+    let openLink: (MarkdownNavigation) async -> Bool
     let onShowSource: () -> Void
 
     var body: some View {
@@ -39,7 +40,7 @@ struct HTMLFilePreview: View {
             }
         }
         .task(id: [request, scope.directory ?? "", String(file.previewAssetRevision)]) {
-            await file.showHTMLPreview(request: request, in: directory)
+            await file.showHTMLPreview(request: request, in: directory, openLink: openLink)
         }
     }
 }
@@ -66,6 +67,16 @@ private struct HTMLPreviewFindBar: View {
                        }
                    },
                    options: { EmptyView() }, replacement: { _, _ in EmptyView() })
+    }
+}
+
+private final class HTMLPageLinkBridge: NSObject, WKScriptMessageHandler {
+    weak var preview: HTMLPreview?
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.frameInfo.isMainFrame, let source = message.frameInfo.request.url,
+              let href = message.body as? String, let url = URL(string: href) else { return }
+        preview?.followLink(url, from: source)
     }
 }
 
@@ -104,6 +115,8 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
     @ObservationIgnored private var findGeneration: UInt = 0
     @ObservationIgnored private var findTask: Task<Void, Never>?
     @ObservationIgnored private let handler = HTMLPreviewScheme()
+    @ObservationIgnored var openLink: ((MarkdownNavigation) async -> Bool)?
+    @ObservationIgnored private var pendingFragment: String?
     @ObservationIgnored private var revision: Revision?
     @ObservationIgnored private var navigation: WKNavigation?
     @ObservationIgnored private var nextNavigationURL: URL?
@@ -132,9 +145,26 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.setURLSchemeHandler(handler, forURLScheme: HTMLPreviewScheme.scheme)
+        let bridge = HTMLPageLinkBridge()
+        configuration.userContentController.add(bridge, contentWorld: .defaultClient, name: "baileyHTMLLink")
+        configuration.userContentController.addUserScript(WKUserScript(source: """
+            document.addEventListener('click', event => {
+                const link = event.target?.closest?.('a[href], area[href]');
+                if (!event.isTrusted || event.defaultPrevented || !link || link.hasAttribute('download')) return;
+                const href = link.getAttribute('href');
+                if (!URL.canParse(href, document.baseURI)) return;
+                const url = new URL(href, document.baseURI);
+                const page = new URL(document.URL);
+                if (url.protocol === page.protocol && url.host === page.host &&
+                    url.pathname === page.pathname && url.search === page.search && href.includes('#')) return;
+                event.preventDefault();
+                window.webkit.messageHandlers.baileyHTMLLink.postMessage(url.href);
+            });
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .defaultClient))
         webView = BrowserWebView(frame: .zero, configuration: configuration)
         webView.usesReadOnlyContextMenu = true
         super.init()
+        bridge.preview = self
         webView.navigationDelegate = self
     }
 
@@ -198,6 +228,43 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
         try Task.checkCancellation()
         guard text.utf8.count <= FileTab.maxTextBytes else { throw WorkspaceError.tooLarge }
         return Data(text.utf8)
+    }
+
+    fileprivate func followLink(_ url: URL, from source: URL) {
+        guard !isRetired, handler.enabled, handler.matchesDocument(source),
+              webView.window != nil, openLink != nil else { return }
+        let action: MarkdownNavigation
+        switch url.scheme?.lowercased() {
+        case "http", "https":
+            guard url.host != nil else { return }
+            action = .reader(url)
+        case HTMLPreviewScheme.scheme:
+            guard let path = handler.scopedPath(for: url) else { return }
+            action = .htmlPath(path, fragment: URLComponents(url: url, resolvingAgainstBaseURL: false)?.fragment)
+        default: return
+        }
+        let generation = attempt
+        Task { [weak self] in
+            guard let self, attempt == generation, handler.enabled, webView.window != nil else { return }
+            _ = await openLink?(action)
+        }
+    }
+
+    func revealFragment(_ fragment: String) {
+        pendingFragment = fragment
+        if navigation != nil, !webView.isLoading { scrollToPendingFragment() }
+    }
+
+    private func scrollToPendingFragment() {
+        guard let fragment = pendingFragment, let url = handler.documentURL else { return }
+        pendingFragment = nil
+        webView.callAsyncJavaScript(
+            """
+            if (location.href.split('#')[0] !== expected) return;
+            location.hash = fragment ? '#' + encodeURIComponent(fragment) : '';
+            if (!fragment) window.scrollTo(0, 0);
+            """, arguments: ["expected": url.absoluteString, "fragment": fragment], in: nil, in: .defaultClient
+        ) { _ in }
     }
 
     func presentFind() {
@@ -283,6 +350,7 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
     func suspend() {
         guard !isRetired else { return }
         showsFind = false
+        openLink = nil
         if webView.isLoading || handler.isLoading || navigation == nil {
             let previous = revision
             let scroll = scrollToRestore
@@ -301,6 +369,8 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
         let hadPage = navigation != nil || webView.url != nil
         showsFind = false
         findQuery = ""
+        openLink = nil
+        pendingFragment = nil
         webView.navigationDelegate = nil
         webView.clearSurfaceCallbacks()
         invalidate()
@@ -324,6 +394,9 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async
         -> WKNavigationActionPolicy {
+        if let url = action.request.url, url.fragment != nil,
+           action.targetFrame?.isMainFrame == true, !action.shouldPerformDownload,
+           handler.matchesDocument(url) { return .allow }
         guard let url = nextNavigationURL, action.request.url == url,
               action.navigationType == .other, action.targetFrame?.isMainFrame == true,
               !action.shouldPerformDownload else {
@@ -351,6 +424,11 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFinish code: WKNavigation!) {
         guard let navigation, code === navigation else { return }
         if showsFind, !findQuery.isEmpty { enqueueFind(.match(findQuery, backwards: false)) }
+        if pendingFragment != nil {
+            scrollToRestore = nil
+            scrollToPendingFragment()
+            return
+        }
         guard let scroll = scrollToRestore, let url = handler.documentURL else { return }
         let generation = attempt
         webView.callAsyncJavaScript(
@@ -473,6 +551,21 @@ private final class HTMLPreviewScheme: NSObject, WKURLSchemeHandler {
         for callback in stopped { callback.didFailWithError(URLError(.cancelled)) }
     }
 
+    func matchesDocument(_ url: URL) -> Bool {
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        components?.fragment = nil
+        return documentURL != nil && components?.url == documentURL
+    }
+
+    func scopedPath(for url: URL) -> String? {
+        guard let directory = resource?.directory,
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme == Self.scheme, components.host == documentURL?.host,
+              components.port == nil, components.user == nil, components.password == nil,
+              components.path.hasPrefix("/") else { return nil }
+        return (directory.hasSuffix("/") ? String(directory.dropLast()) : directory) + components.path
+    }
+
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
         guard enabled, let url = task.request.url, task.request.httpMethod == "GET",
               url.scheme == Self.scheme, url.host == documentURL?.host, url.port == nil,
@@ -485,15 +578,11 @@ private final class HTMLPreviewScheme: NSObject, WKURLSchemeHandler {
             respond(to: task, at: url, data: document, type: "text/html; charset=UTF-8")
             return
         }
-        guard remainingReads > 0, remainingBytes > 0, let directory = resource?.directory,
-              let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.path,
-              path.hasPrefix("/"), url != documentURL,
-              let asset = HTMLPreviewAsset(path: path) else {
+        guard remainingReads > 0, remainingBytes > 0, url != documentURL,
+              let candidate = scopedPath(for: url), let asset = HTMLPreviewAsset(path: candidate) else {
             task.didFailWithError(URLError(.resourceUnavailable))
             return
         }
-        // The query is part of the web URL, never part of a local filename.
-        let candidate = (directory.hasSuffix("/") ? String(directory.dropLast()) : directory) + path
         remainingReads -= 1
         pending.append((task, candidate, asset))
         startReads()

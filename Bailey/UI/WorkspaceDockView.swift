@@ -957,8 +957,9 @@ struct DockTabGroupView: View {
                     presentationWindow: { [weak manager] in manager?.attachedWindow },
                     resourceDirectory: resourceDirectory(for: tab),
                     rendersOnlyPreview: active == .filePreview(id),
-                    onMarkdownLink: { file, url in
-                        await project.openMarkdownLink(url, from: file, origin: origin, in: group.id,
+                    onMarkdownLink: { [weak project, canFocusProject, groupID = group.id] file, url in
+                        guard let project else { return false }
+                        return await project.openMarkdownLink(url, from: file, origin: origin, in: groupID,
                                                        isCurrent: canFocusProject)
                     },
                     onRevealFileSource: {

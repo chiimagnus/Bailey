@@ -567,6 +567,70 @@ final class HTMLFilePreviewTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: overURL), bytes)
     }
 
+    func testPageLinksOnlyHandOffTrustedClicksAndKeepLocalAnchors() async throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let pages = root.appendingPathComponent("pages", isDirectory: true)
+        try FileManager.default.createDirectory(at: pages, withIntermediateDirectories: true)
+        let file = try await open("""
+            <!doctype html><style>
+            body { margin: 0 } a { display: block; width: 220px; height: 40px; }
+            </style>
+            <a id="local" href="/next%20page.html?v=1#part">Project link</a>
+            <a id="external" href="https://example.invalid/target" target="_blank">External link</a>
+            <a id="jump" href="#anchor">Anchor</a>
+            <div style="height:1800px"></div><p id="anchor">Anchor destination</p>
+            """, in: pages)
+        let web = try await display(file, in: root)
+        let preview = try XCTUnwrap(file.htmlPreview)
+        let window = try XCTUnwrap(web.window)
+        var links: [MarkdownNavigation] = []
+        preview.openLink = { links.append($0); return true }
+        let original = try XCTUnwrap(web.url)
+        let frame = try XCTUnwrap(NSScreen.main).visibleFrame
+        window.setFrameOrigin(CGPoint(x: frame.minX + 40, y: frame.minY + 40))
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+        XCTAssertTrue(window.makeFirstResponder(web))
+        _ = try await web.evaluateJavaScript("""
+            window.testClicks = [];
+            document.addEventListener('click', event => testClicks.push([event.target.id, event.isTrusted]));
+            document.getElementById('external').click();
+            document.getElementById('local').click();
+            """)
+        XCTAssertEqual(web.url, original)
+        XCTAssertTrue(links.isEmpty)
+
+        func pressLink(_ id: String) async throws {
+            _ = try await web.evaluateJavaScript("document.getElementById('\(id)').focus()")
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                let event = try XCTUnwrap(NSEvent.keyEvent(
+                    with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+                    isARepeat: false, keyCode: 36
+                ))
+                window.sendEvent(event)
+            }
+        }
+        try await pressLink("local")
+        do { try await waitUntil { links.count == 1 } }
+        catch {
+            let clicks = try await web.evaluateJavaScript("JSON.stringify(testClicks)")
+            return XCTFail("Expected native link activation; DOM events: \(clicks)")
+        }
+        XCTAssertEqual(links[0], .htmlPath(root.appendingPathComponent("next page.html").path, fragment: "part"))
+        try await pressLink("external")
+        try await waitUntil { links.count == 2 }
+        XCTAssertEqual(links[1], .reader(try XCTUnwrap(URL(string: "https://example.invalid/target"))))
+        XCTAssertEqual(web.url, original)
+
+        _ = try await web.evaluateJavaScript("document.getElementById('jump').click()")
+        try await waitUntil { web.url?.fragment == "anchor" }
+        let offset = try await web.evaluateJavaScript("scrollY") as? Double
+        XCTAssertGreaterThan(try XCTUnwrap(offset), 1000)
+        XCTAssertEqual(links.count, 2)
+    }
+
     func testPageExecutesRelativeAndProjectRootScripts() async throws {
         let root = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

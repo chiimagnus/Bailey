@@ -369,13 +369,15 @@ final class Project: nonisolated Identifiable {
     func openMarkdownLink(_ action: MarkdownNavigation, from file: FileTab, origin: DockItem, in sourceGroup: UUID,
                           isCurrent: @escaping () -> Bool, settings: AppSettings = .shared,
                           openInSystemBrowser: (URL) -> Bool = { NSWorkspace.shared.open($0) }) async -> Bool {
-        guard file.canPreviewMarkdown, let tabID = origin.contentTabID,
+        guard file.canPreviewFile, file.previewKind == .markdown || file.previewKind == .html,
+              let tabID = origin.contentTabID,
               let sourceTab = tabs.first(where: { $0.id == tabID }),
               case .file(let ownedFile) = sourceTab.content, ownedFile === file else { return false }
         let directory = customDirectory
         let sourceWorkspace = file.workspaceIdentity
         let request = file.textPreviewRequestID
         let mode = filePreviewMode(for: sourceTab)
+        if file.previewKind == .html, mode == .source { return false }
         let connection = sourceWorkspace == nil ? 0 : panelContext.connectionRevision
 
         let sourceIsCurrent = { [weak self, weak file] in
@@ -423,6 +425,9 @@ final class Project: nonisolated Identifiable {
             let surface: FileOpenSurface
             if resolved.location != nil {
                 surface = .source
+            } else if case .htmlPath(_, let fragment) = action,
+                      FilePreviewKind(path: resolved.path) == .html {
+                surface = .htmlPreview(fragment: fragment)
             } else if isMarkdown, !action.fromSource {
                 surface = .markdownPreview(fragment: fragment)
             } else if isMarkdown, fragment != nil {
@@ -455,6 +460,7 @@ final class Project: nonisolated Identifiable {
         case current
         case source
         case markdownPreview(fragment: String?)
+        case htmlPreview(fragment: String?)
     }
 
     @discardableResult
@@ -490,6 +496,11 @@ final class Project: nonisolated Identifiable {
             case .current: break
             case .source:
                 if file.showsFilePreview { file.setFilePreview(false) }
+            case .htmlPreview(let fragment):
+                if dock.group(containing: companion) != nil { selectedCompanion = companion }
+                if selectedCompanion != nil || file.showsFilePreview || file.setFilePreview(true) {
+                    if let fragment { file.revealHTMLFragment(fragment) }
+                }
             case .markdownPreview(let fragment):
                 // An existing split keeps both surfaces and its layout. A
                 // fresh tab is configured before the Dock can present it.
