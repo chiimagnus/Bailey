@@ -31,7 +31,7 @@ Bailey 不内置 AI 功能，可以搭配你常用的命令行或桌面 AI 编�
 ## 安装
 
 [下载 Bailey](https://github.com/chiimagnus/Bailey/releases/latest)，解压后拖入「应用程序」。
-支持 Apple Silicon Mac，macOS 15.6 或更新版本。
+适用于 Apple Silicon Mac，工程最低部署目标为 macOS 15.6。目前仅在 macOS 27 上测试。
 
 若 macOS 阻止首次打开，确认下载来源可信后，可在「系统设置 → 隐私与安全性」中选择「仍要打开」。
 也可以在终端运行以下命令后重新打开 Bailey：
