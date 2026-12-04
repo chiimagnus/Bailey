@@ -1,6 +1,76 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Export Worksheet as CSV…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将工作表导出为 CSV…"
+          }
+        }
+      }
+    },
+    "Export Worksheet as CSV" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将工作表导出为 CSV"
+          }
+        }
+      }
+    },
+    "Empty cells, empty text, and formulas without a saved result become empty CSV fields." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "空白单元格、空字符串和没有缓存结果的公式都会导出为空字段。"
+          }
+        }
+      }
+    },
+    "This worksheet is too large to export." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工作表太大，无法导出。"
+          }
+        }
+      }
+    },
+    "The workbook or destination changed. Try exporting the current worksheet again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工作簿或目标位置已变化，请重新导出当前工作表。"
+          }
+        }
+      }
+    },
+    "A file already exists at that location. Choose a new name." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该位置已有同名文件，请换一个名称。"
+          }
+        }
+      }
+    },
+    "Could not export this worksheet." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法导出工作表。"
+          }
+        }
+      }
+    },
     "Worksheet" : {
       "localizations" : {
         "zh-Hans" : {

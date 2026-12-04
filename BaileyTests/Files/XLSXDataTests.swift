@@ -381,6 +381,124 @@ import ZIPFoundation
         XCTAssertEqual(first.cells[.init(row: 1, column: 6)], .number("9007199254740993"))
     }
 
+    func testCSVExportKeepsPhysicalCoordinatesAndReportsAmbiguousEmptyValues() async throws {
+        let workbook = try await book(package(rows: #"""
+          <row r="1"><c r="A1" t="inlineStr"><is><t> 中文, "带引号" </t></is></c><c r="C1"><f>1+1</f><v>2</v></c></row>
+          <row r="3"><c r="A3" t="inlineStr"><is><t>line&#10;break</t></is></c><c r="B3"><f>external()</f></c></row>
+          """#))
+        let sheet = try await workbook.readSheet(workbook.sheets[0])
+        let csv = try await sheet.csvExport()
+        let expected = "\" 中文, \"\"带引号\"\" \",,2\n,,\n\"line\nbreak\",,"
+        XCTAssertEqual(csv.bytes, Data(expected.utf8))
+        XCTAssertTrue(csv.hasAmbiguousEmptyValues)
+
+        let empty = try await book(package(rows: ""))
+        let emptySheet = try await empty.readSheet(empty.sheets[0])
+        let emptyExport = try await emptySheet.csvExport()
+        XCTAssertTrue(emptyExport.bytes.isEmpty)
+        XCTAssertFalse(emptyExport.hasAmbiguousEmptyValues)
+
+        let singleColumn = try await book(package(rows: #"<row r="2"><c r="A2" t="inlineStr"><is><t/></is></c></row>"#))
+        let trailingEmpty = try await singleColumn.readSheet(singleColumn.sheets[0]).csvExport()
+        XCTAssertEqual(String(decoding: trailingEmpty.bytes, as: UTF8.self), "\n\"\"")
+        XCTAssertTrue(trailingEmpty.hasAmbiguousEmptyValues)
+        XCTAssertEqual(XLSXCSVExportRequest.filename(stem: "a:b/c", sheetName: "第一张"), "a_b_c-第一张.csv")
+        XCTAssertLessThanOrEqual(XLSXCSVExportRequest.filename(stem: String(repeating: "汉", count: 200),
+                                                              sheetName: String(repeating: "💾", count: 150)).utf8.count, 255)
+
+        let tooSparse = try await book(package())
+        let huge = try await tooSparse.readSheet(tooSparse.sheets[0])
+        do {
+            _ = try await huge.csvExport()
+            XCTFail("Sparse worksheet coordinates must not materialize an unbounded CSV rectangle")
+        } catch let error as XLSXDataError { XCTAssertEqual(error, .limit) }
+    }
+
+    func testNewFilePublicationCannotWriteIntoAReplacedParentOrExistingEntry() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let parent = root.appendingPathComponent("chosen", isDirectory: true)
+        let old = root.appendingPathComponent("original", isDirectory: true)
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let destination = parent.appendingPathComponent("sheet.csv")
+        let backend = LocalWorkspaceBackend.shared
+        let target = try LocalWorkspaceBackend.captureNewFileDestination(destination)
+        do {
+            try await backend.writeNewFile(to: target, data: Data("Bailey".utf8)) {
+                try FileManager.default.moveItem(at: parent, to: old)
+                try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false)
+            }
+            XCTFail("Replacing the chosen directory must not redirect publication")
+        } catch { }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: parent.path), [])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: old.path), [])
+
+        let available = try LocalWorkspaceBackend.captureNewFileDestination(destination)
+        do {
+            try await backend.writeNewFile(to: available, data: Data("Bailey".utf8)) {
+                try Data("other writer".utf8).write(to: destination, options: .withoutOverwriting)
+            }
+            XCTFail("Last-moment creation must win without being overwritten")
+        } catch { }
+        XCTAssertEqual(try Data(contentsOf: destination), Data("other writer".utf8))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: parent.path), ["sheet.csv"])
+        XCTAssertThrowsError(try LocalWorkspaceBackend.captureNewFileDestination(destination))
+    }
+
+    func testCSVPublicationPreservesLinksAndDoesNotReadAChangedSourceOrPublishAfterCancellation() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("workbook.xlsx")
+        let acceptedBytes = Data("first".utf8)
+        try acceptedBytes.write(to: source)
+        let accepted = try await LocalWorkspaceBackend.captureExportSource(
+            at: source.path, confinedTo: root.path, version: WorkspaceFileVersion(data: acceptedBytes))
+        let symlink = root.appendingPathComponent("symlink.csv")
+        let hardLink = root.appendingPathComponent("hard-link.csv")
+        try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: source)
+        try FileManager.default.linkItem(at: source, to: hardLink)
+        XCTAssertThrowsError(try LocalWorkspaceBackend.captureNewFileDestination(symlink))
+        XCTAssertThrowsError(try LocalWorkspaceBackend.captureNewFileDestination(hardLink))
+        XCTAssertEqual(try Data(contentsOf: source), acceptedBytes)
+
+        let output = root.appendingPathComponent("new.csv")
+        let target = try LocalWorkspaceBackend.captureNewFileDestination(output)
+        let changedBytes = Data("other".utf8)
+        try changedBytes.write(to: source)
+        do {
+            try await LocalWorkspaceBackend.shared.writeNewFile(to: target, data: Data("1,2".utf8)) {
+                try LocalWorkspaceBackend.validateExportSource(accepted)
+            }
+            XCTFail("An equal-size source replacement must not publish an old worksheet")
+        } catch let error as WorkspaceError {
+            guard case .changedExternally = error else { throw error }
+        }
+        XCTAssertEqual(try Data(contentsOf: source), changedBytes)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+
+        let cancelled = Task {
+            try await LocalWorkspaceBackend.shared.writeNewFile(to: target, data: Data("1,2".utf8)) {
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }
+        do {
+            try await cancelled.value
+            XCTFail("Cancellation just before publication must leave no destination")
+        } catch is CancellationError { }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: root.path)),
+                       Set(["workbook.xlsx", "symlink.csv", "hard-link.csv"]))
+
+        let final = Task {
+            try await LocalWorkspaceBackend.shared.writeNewFile(to: target, data: Data("1,2".utf8)) {}
+        }
+        try await final.value
+        final.cancel()
+        XCTAssertEqual(try Data(contentsOf: output), Data("1,2".utf8))
+        XCTAssertEqual(try Data(contentsOf: hardLink), changedBytes)
+    }
+
     func testLiteralCellSearchUsesDisplayedValuesAndCanReachSparseOffscreenGrid() async throws {
         let workbook = try await book(package())
         let table = try await workbook.readSheet(workbook.sheets[0])

@@ -728,6 +728,41 @@ final class WorkspaceWindowModel {
         return data
     }
 
+    var showsWorksheetCSVExport: Bool {
+        guard case .file(let file)? = selectedProject?.focusedContent else { return false }
+        return file.xlsxDataPreview != nil
+    }
+
+    var canExportWorksheetCSV: Bool { focusedXLSX?.isExportingCSV == false }
+
+    func exportWorksheetCSV() {
+        guard let data = focusedXLSX, let window = attachedWindow,
+              case .file(let file)? = selectedProject?.focusedContent else { return }
+        data.runCSVExport { [weak self, weak file, weak data, weak window] in
+            guard let self, let file, let data, let window else { return }
+            @MainActor func ownsSelection() -> Bool {
+                guard self.attachedWindow === window, case .file(let active)? = self.selectedProject?.focusedContent else {
+                    return false
+                }
+                return file === active && file.xlsxDataPreview === data
+            }
+            do {
+                let request = try await file.worksheetCSVExportRequest(for: data)
+                guard ownsSelection(), window.attachedSheet == nil,
+                      let destination = try await request.chooseDestination(in: window),
+                      ownsSelection(), request.isCurrent() else { return }
+                let source = request.source
+                try await LocalWorkspaceBackend.shared.writeNewFile(to: destination, data: request.csv.bytes) {
+                    try LocalWorkspaceBackend.validateExportSource(source)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                if !Task.isCancelled, ownsSelection() { XLSXCSVExportRequest.showError(error, in: window) }
+            }
+        }
+    }
+
     private var focusedPDF: PDFDocumentPreview? {
         guard !isClosed, !isCommandPaletteVisible, !isSSHFolderPickerVisible,
               let window = attachedWindow, window.isKeyWindow, window.attachedSheet == nil,

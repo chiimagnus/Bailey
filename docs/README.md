@@ -56,6 +56,7 @@
 | --- | --- | --- |
 | [markdown-preview.md](features/markdown-preview.md) | Markdown 阅读、源码定位、富内容与选择 | 阅读排版、语义、导航或渲染改变 |
 | [csv-table.md](features/csv-table.md) | CSV／TSV 原生表格、编辑和批量操作 | 分隔解析、表格交互或数据投影改变 |
+| [xlsx-worksheet.md](features/xlsx-worksheet.md) | XLSX 只读工作表、复制与 CSV 导出 | 工作簿读取、工作表交互或导出契约改变 |
 | [html-preview.md](features/html-preview.md) | HTML 页面的编辑器运行、资源范围与浏览器 | 页面运行、资源限制或入口改变 |
 | [svg-preview.md](features/svg-preview.md) | SVG 矢量显示、缩放与 PNG 输出 | 矢量解析、几何、渲染或导出改变 |
 | [image-preview.md](features/image-preview.md) | 栅格解码、图形视口与 GIF | 图片解码、缩放或动画改变 |

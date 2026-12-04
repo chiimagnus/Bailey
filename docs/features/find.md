@@ -28,7 +28,7 @@
 | --- | --- |
 | 源码／Diff | 大小写 `Aa`、整词（带下划线的 `ab`）、正则 `.*`、选区；可写正文支持替换及保留大小写 `AB` |
 | [CSV／TSV](csv-table.md#查找与替换) | 字面查找；支持三种替换范围 |
-| [XLSX 数据面](file-viewer.md) | 按显示值匹配当前工作表的格，可跳到屏外命中；不查其他工作表 |
+| [XLSX 工作表](xlsx-worksheet.md) | 按显示值匹配当前工作表的格，可跳到屏外命中；不查其他工作表 |
 | [PDF](file-viewer.md) | 查找 PDF 的原生文字，不做 OCR 或替换 |
 | [HTML 预览](html-preview.md) | 查找排版后的文字；只报告是否找到 |
 | [Markdown 阅读预览](markdown-preview.md) | 字面查找、命中计数及前后环绕；仅搜索已展开的可见文字 |
