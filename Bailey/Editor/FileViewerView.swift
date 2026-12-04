@@ -102,6 +102,7 @@ final class FileTab: nonisolated Identifiable {
     @ObservationIgnored private var pendingAnnotationPublication: AnnotationPublication?
     private(set) var annotationError: String?
     @ObservationIgnored weak var graphicViewport: PreviewScrollView?
+    weak var annotationViewport: ImageAnnotationViewport?
     @ObservationIgnored var graphicViewportPosition: PreviewScrollView.Position?
     /// The tab owns the one writable native document, even before any view is mounted.
     /// Only explicit full-content consumers materialize its Swift String.
@@ -194,6 +195,7 @@ final class FileTab: nonisolated Identifiable {
         delimitedSeparator = nil
         invalidateSVGPreview()
         (graphicViewport as? RasterScrollView)?.retire()
+        annotationViewport?.retire()
         retireImageAnnotations()
         originalImageTask?.cancel()
         originalImageTask = nil
@@ -2142,8 +2144,18 @@ final class FileTab: nonisolated Identifiable {
 
     func mountRasterViewport(_ viewport: RasterScrollView, request: String) -> Bool {
         guard !isRetired, case .image = content, request == fileContentRevision else { return false }
+        guard annotationViewport == nil else { return false }
         if let previous = graphicViewport as? RasterScrollView, previous !== viewport { previous.retire() }
         graphicViewport = viewport
+        return true
+    }
+
+    func mountAnnotationViewport(_ viewport: ImageAnnotationViewport, request: String) -> Bool {
+        guard !isRetired, case .image = content, request == fileContentRevision,
+              imageAnnotations != nil else { return false }
+        if annotationViewport !== viewport { annotationViewport?.retire() }
+        (graphicViewport as? RasterScrollView)?.retire()
+        annotationViewport = viewport
         return true
     }
 
@@ -2432,7 +2444,7 @@ struct FileViewerView: View {
                     ImageInspector(image: image, loadOriginal: file.originalImageRequest(),
                                    playback: file.gifPlayback, loadAnimation: file.gifFramesRequest(),
                                    resourceRevision: file.fileContentRevision,
-                                   annotationFile: file, onFocused: onFocused,
+                                   annotationFile: file, presentationWindow: presentationWindow, onFocused: onFocused,
                                    viewportPosition: file.graphicViewportPosition,
                                    onViewportPositionChange: { position in
                         guard case .image = file.content, file.reloadRevision == revision else { return }

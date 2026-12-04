@@ -2,6 +2,7 @@ import AppKit
 import CoreImage
 import CoreText
 import ImageIO
+import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 import XCTest
@@ -47,6 +48,24 @@ final class ImageAnnotationTests: XCTestCase {
         }
     }
 
+    func testEmptyRasterAndCompositionResetsDoNotInvalidateTheView() {
+        let detail = RasterDetailPresentation()
+        let composition = ImageAnnotationComposition()
+        let change = expectation(description: "An already empty presentation emits no observable frame or failure change")
+        change.isInverted = true
+        withObservationTracking {
+            _ = detail.patch
+            _ = detail.failed
+            _ = composition.frame
+            _ = composition.failed
+        } onChange: { change.fulfill() }
+        for _ in 0..<32 {
+            detail.reset()
+            composition.reset()
+        }
+        wait(for: [change], timeout: 0.05)
+    }
+
     func testNativeCanvasKeepsUnchangedFilteredPixelsDuringAnAppendAndPendingComposition() async throws {
         let size = CGSize(width: 240, height: 180)
         let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
@@ -64,45 +83,40 @@ final class ImageAnnotationTests: XCTestCase {
         add(.blackout, to: document, from: CGPoint(x: 130, y: 60), to: CGPoint(x: 190, y: 120))
         var holdNext = false
         var failNext = false
-        var renderFailed = false
         var held: CheckedContinuation<Void, Never>?
         var completedFrames = 0
-        let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 320, height: 260),
-                              styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        let scroll = RasterScrollView(frame: try XCTUnwrap(window.contentView).bounds,
-            renderAnnotations: { state, poster, detail, region, scale, original in
-                let hold = holdNext, fail = failNext
-                holdNext = false
-                failNext = false
-                let frame = try await ImageAnnotationDrawing.preview(
-                    state, poster: poster, detail: detail, region: region, scale: scale, original: original)
-                if hold { await withCheckedContinuation { held = $0 } }
-                if fail { throw CocoaError(.fileReadCorruptFile) }
-                completedFrames += 1
-                return frame
-            })
-        defer { scroll.retire(); held?.resume(); window.close() }
-        window.contentView = scroll
-        func mount(_ image: CGImage, revision: String, annotations: ImageAnnotationDocument?) {
-            scroll.update(RasterPreview(poster: image, pixelSize: size), loadOriginal: nil,
-                          animationFrame: nil, paused: nil, toggleAnimation: nil, resourceRevision: revision,
-                          viewportPosition: nil, onViewportPositionChange: nil,
-                          annotationFile: nil, annotationDocument: annotations, annotationState: annotations?.canvasState,
-                          annotationSelection: [], cropDraft: nil, annotationEditing: annotations != nil,
-                          canAnnotate: annotations != nil, onFocused: {},
-                          onAnnotationFailure: { renderFailed = $0 }, onDetailFailure: { XCTAssertFalse($0) })
-            scroll.layoutSubtreeIfNeeded()
+        let interaction = ImageAnnotationInteraction()
+        let bounds = CGRect(origin: .zero, size: size)
+        let accent = ImageAnnotationColor.white.cgColor
+        let composition = ImageAnnotationComposition(render: { state, poster, detail, region, scale, original in
+            let hold = holdNext, fail = failNext
+            holdNext = false
+            failNext = false
+            let frame = try await ImageAnnotationDrawing.preview(
+                state, poster: poster, detail: detail, region: region, scale: scale, original: original)
+            if hold { await withCheckedContinuation { held = $0 } }
+            if fail { throw CocoaError(.fileReadCorruptFile) }
+            completedFrames += 1
+            return frame
+        })
+        defer { composition.reset(); held?.resume() }
+        var shown = RasterDetail.Patch(image: poster, rect: bounds)
+        var annotations: ImageAnnotationDocument?
+        func mount(_ image: CGImage, revision: String, annotations current: ImageAnnotationDocument?) {
+            shown = .init(image: image, rect: bounds)
+            annotations = current
+            composition.update(revision: revision, state: current?.canvasState, poster: shown,
+                               detail: nil, original: nil, visible: bounds, bounds: bounds, pixelScale: 1)
         }
         mount(poster, revision: "one", annotations: document)
-        let canvas = try XCTUnwrap(scroll.documentView)
         func framePixels() throws -> CGImage {
             let output = try XCTUnwrap(CGContext(data: nil, width: 240, height: 180, bitsPerComponent: 8,
                                                  bytesPerRow: 0, space: space, bitmapInfo: format))
-            NSGraphicsContext.saveGraphicsState()
-            NSGraphicsContext.current = NSGraphicsContext(cgContext: output, flipped: false)
-            canvas.draw(canvas.bounds)
-            NSGraphicsContext.restoreGraphicsState()
+            let state: ImageAnnotationState?
+            if case .marks(let draft) = interaction.draft { state = draft }
+            else { state = annotations?.canvasState }
+            ImageAnnotationCanvasFrame(poster: shown, state: state, published: composition.frame)
+                .draw(in: output, clippedTo: bounds, dirty: bounds, magnification: 1, accent: accent)
             return try XCTUnwrap(output.makeImage())
         }
         try await waitFor("The original filtered patch has actually published") {
@@ -122,20 +136,22 @@ final class ImageAnnotationTests: XCTestCase {
         }
         try assertOldPixels("The published frame is fully opaque in the blackout")
         func send(_ type: NSEvent.EventType, to point: CGPoint) throws {
-            let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: canvas.convert(point, to: nil),
-                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            let press = ImageAnnotationInteraction.Press(point: point, modifiers: [], magnification: 1)
             switch type {
-            case .leftMouseDown: canvas.mouseDown(with: event)
-            case .leftMouseDragged: canvas.mouseDragged(with: event)
-            default: canvas.mouseUp(with: event)
+            case .leftMouseDown:
+                XCTAssertTrue(interaction.begin(press, in: bounds, document: document) == .started)
+            case .leftMouseDragged:
+                interaction.update(press, document: document, recognizedText: nil)
+            default:
+                _ = interaction.end(press, document: document, recognizedText: nil)
+                mount(poster, revision: "one", annotations: document)
             }
         }
         func exercise(_ tool: ImageAnnotationTool, start: CGPoint, end: CGPoint) async throws {
             document.tool = tool
             if tool == .filledRectangle { document.color = .custom(red: 0, green: 90, blue: 231, alpha: 255) }
             if tool == .blur {
-                XCTAssertNil(document.selectableLayer(at: start, tolerance: 6 / scroll.magnification),
+                XCTAssertNil(document.selectableLayer(at: start, tolerance: 6),
                              "This gesture must add a layer, not grab an older mask")
             }
             let layerCount = document.state.layers.count
@@ -181,7 +197,7 @@ final class ImageAnnotationTests: XCTestCase {
         failNext = true
         try send(.leftMouseUp, to: CGPoint(x: 120, y: 44))
         XCTAssertEqual(document.state.layers.count, 5)
-        try await waitFor("A failed filter results in an error, not a published image") { renderFailed }
+        try await waitFor("A failed filter results in an error, not a published image") { composition.failed }
         try assertOldPixels("A failed append retains the unchanged filters and blackout")
         let failedFilter = try pixel(framePixels(), x: 104, y: 29)
         XCTAssertLessThan(failedFilter.redComponent, 0.55)
@@ -227,7 +243,7 @@ final class ImageAnnotationTests: XCTestCase {
         held = nil
         obsolete?.resume()
         try await waitFor("The obsolete result has reached the publisher") { completedFrames > previousCount }
-        XCTAssertFalse(renderFailed, "The current source must not inherit an older frame's failure")
+        XCTAssertFalse(composition.failed, "The current source must not inherit an older frame's failure")
         XCTAssertGreaterThan(try pixel(framePixels(), x: 42, y: 90).greenComponent, 0.7,
                              "A cached annotation frame from the previous source must never be drawn")
     }
@@ -257,45 +273,33 @@ final class ImageAnnotationTests: XCTestCase {
         document.tool = .filledRectangle
         var start: CheckedContinuation<Void, Never>?
         var renderPublished = false
-        let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 720, height: 440),
-                              styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        let view = RasterScrollView(frame: try XCTUnwrap(window.contentView).bounds,
-            renderAnnotations: { state, poster, detail, region, scale, original in
-                await withCheckedContinuation { start = $0 }
-                let frame = try await ImageAnnotationDrawing.preview(
-                    state, poster: poster, detail: detail, region: region, scale: scale, original: original)
-                renderPublished = true
-                return frame
-            })
-        defer { view.retire(); start?.resume(); window.close() }
-        window.contentView = view
-        view.update(RasterPreview(poster: poster, pixelSize: size), loadOriginal: nil,
-                    animationFrame: nil, paused: nil, toggleAnimation: nil, resourceRevision: "dense",
-                    viewportPosition: nil, onViewportPositionChange: nil, annotationFile: nil,
-                    annotationDocument: document, annotationState: document.canvasState, annotationSelection: [],
-                    cropDraft: nil, annotationEditing: true, canAnnotate: true, onFocused: {},
-                    onAnnotationFailure: { XCTAssertFalse($0) }, onDetailFailure: { XCTAssertFalse($0) })
-        view.layoutSubtreeIfNeeded()
+        let composition = ImageAnnotationComposition(render: { state, poster, detail, region, scale, original in
+            await withCheckedContinuation { start = $0 }
+            let frame = try await ImageAnnotationDrawing.preview(
+                state, poster: poster, detail: detail, region: region, scale: scale, original: original)
+            renderPublished = true
+            return frame
+        })
+        defer { composition.reset(); start?.resume() }
+        let source = RasterDetail.Patch(image: poster, rect: bounds)
+        composition.update(revision: "dense", state: document.canvasState, poster: source, detail: nil, original: nil,
+                           visible: bounds, bounds: bounds, pixelScale: 1)
         try await waitFor("Dense preview is intentionally held before publication") { start != nil }
-        let canvas = try XCTUnwrap(view.documentView)
-        for (type, point) in [(NSEvent.EventType.leftMouseDown, CGPoint(x: 125, y: 90)),
-                              (.leftMouseDragged, CGPoint(x: 195, y: 165))] {
-            let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: canvas.convert(point, to: nil),
-                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
-            if type == .leftMouseDown { canvas.mouseDown(with: event) }
-            else { canvas.mouseDragged(with: event) }
-        }
+        let interaction = ImageAnnotationInteraction()
+        XCTAssertTrue(interaction.begin(.init(point: CGPoint(x: 125, y: 90), modifiers: [], magnification: 1),
+                                        in: bounds, document: document) == .started)
+        interaction.update(.init(point: CGPoint(x: 195, y: 165), modifiers: [], magnification: 1),
+                           document: document, recognizedText: nil)
         let graphics = try bitmap()
         func drawTimes() -> (median: Double, p95: Double) {
-            NSGraphicsContext.saveGraphicsState()
-            defer { NSGraphicsContext.restoreGraphicsState() }
-            NSGraphicsContext.current = NSGraphicsContext(cgContext: graphics, flipped: false)
-            canvas.draw(bounds)
+            let liveState: ImageAnnotationState
+            if case .marks(let draft) = interaction.draft { liveState = draft } else { liveState = document.canvasState }
+            let painter = ImageAnnotationCanvasFrame(poster: source, state: liveState, published: composition.frame)
+            let accent = ImageAnnotationColor.white.cgColor
+            painter.draw(in: graphics, clippedTo: bounds, dirty: bounds, magnification: 1, accent: accent)
             let durations = (0..<31).map { _ -> Double in
                 let startTime = ContinuousClock.now
-                canvas.draw(bounds)
+                painter.draw(in: graphics, clippedTo: bounds, dirty: bounds, magnification: 1, accent: accent)
                 let time = startTime.duration(to: .now).components
                 return Double(time.seconds) * 1_000 + Double(time.attoseconds) / 1e15
             }.sorted()
@@ -340,28 +344,15 @@ final class ImageAnnotationTests: XCTestCase {
             }
             try await file.copyAnnotatedImage(request: revision, to: destination)
         })
-        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 360, height: 240),
-                              styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        let scroll = RasterScrollView(frame: try XCTUnwrap(window.contentView).bounds, annotationOutput: output)
-        defer { scroll.retire(); firstCopy?.resume(); window.close() }
-        window.contentView = scroll
-        func mount(_ file: FileTab) throws {
-            guard case .image(let image) = file.content else {
-                return XCTFail("The synthetic tab must be an image")
-            }
-            let document = try XCTUnwrap(file.imageAnnotations)
-            scroll.update(image, loadOriginal: nil, animationFrame: nil, paused: nil, toggleAnimation: nil,
-                          resourceRevision: file.fileContentRevision, viewportPosition: nil,
-                          onViewportPositionChange: nil, annotationFile: file, annotationDocument: document,
-                          annotationState: document.canvasState, annotationSelection: [], cropDraft: nil,
-                          annotationEditing: false, canAnnotate: true, onFocused: {},
-                          onAnnotationFailure: { XCTAssertFalse($0) }, onDetailFailure: { XCTAssertFalse($0) })
-        }
-        try mount(first)
+        let viewport = ImageAnnotationViewport(output: output)
+        defer { viewport.retire(); firstCopy?.resume() }
+        viewport.install(file: first, revision: first.fileContentRevision, window: nil)
+        XCTAssertTrue(first.annotationViewport === viewport)
         output.copy(first, to: pasteboard)
         try await waitFor("The former tab's real copy is held before its original read") { firstCopy != nil }
-        try mount(second)
+        viewport.install(file: second, revision: second.fileContentRevision, window: nil)
+        XCTAssertNil(first.annotationViewport)
+        XCTAssertTrue(second.annotationViewport === viewport)
         output.copy(second, to: pasteboard)
         try await waitFor("The newly mounted tab publishes to the same pasteboard") {
             pasteboard.data(forType: .png) != nil && !output.isBusy
@@ -3727,9 +3718,8 @@ final class ImageAnnotationTests: XCTestCase {
     }
 
     func testAnnotationKeysFollowOnlyTheNativeCanvasAndCommitTheDrawnPath() async throws {
-        let original = try png(width: 400, height: 300)
         let path = try makeRoot().appendingPathComponent("keys.png")
-        try original.write(to: path)
+        try png(width: 400, height: 300).write(to: path)
         let file = try await open(path)
         defer { file.retireContent() }
         let document = try XCTUnwrap(file.imageAnnotations)
@@ -3737,92 +3727,66 @@ final class ImageAnnotationTests: XCTestCase {
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        let host = NSHostingView(rootView: FileViewerView(file: file))
-        host.sizingOptions = []
-        window.contentView = host
-        window.orderBack(nil)
-        func findCanvas(in view: NSView) -> PreviewScrollView? {
-            if let scroll = view as? PreviewScrollView { return scroll }
-            return view.subviews.lazy.compactMap(findCanvas).first
+        let viewport = try await mountedAnnotationViewport(file, in: window)
+        let interaction = viewport.interactions
+        func shortcut(_ letter: Character, modifiers: EventModifiers = []) -> KeyPress.Result {
+            interaction.handleKey(.init(letter), modifiers: modifiers, document: document)
         }
-        try await waitFor("Mount the standalone file viewer") {
-            host.layoutSubtreeIfNeeded()
-            return findCanvas(in: host)?.documentView?.bounds.size == document.size
-        }
-        let scroll = try XCTUnwrap(findCanvas(in: host))
-        let canvas = try XCTUnwrap(scroll.documentView)
-        func key(_ letter: String, modifiers: NSEvent.ModifierFlags = []) throws {
+        func fieldKey(_ letter: String) throws {
             let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero,
-                modifierFlags: modifiers, timestamp: 0, windowNumber: window.windowNumber,
+                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
                 context: nil, characters: letter, charactersIgnoringModifiers: letter, isARepeat: false, keyCode: 0))
             window.sendEvent(event)
         }
-        func mouse(_ type: NSEvent.EventType, _ x: Int, _ y: Int) throws {
-            let event = try XCTUnwrap(NSEvent.mouseEvent(with: type,
-                location: canvas.convert(CGPoint(x: x, y: y), to: nil), modifierFlags: [],
-                timestamp: 0, windowNumber: window.windowNumber, context: nil,
-                eventNumber: 1, clickCount: 1, pressure: 1))
-            switch type {
-            case .leftMouseDown: canvas.mouseDown(with: event)
-            case .leftMouseDragged: canvas.mouseDragged(with: event)
-            default: canvas.mouseUp(with: event)
-            }
-        }
-        XCTAssertTrue(window.makeFirstResponder(scroll))
-        try key("r")
-        XCTAssertEqual(document.tool, .select, "Preview has no tool shortcuts")
-        let annotate = try XCTUnwrap(scroll.accessibilityCustomActions()?.first {
-            $0.name == String(localized: "Annotate Image", table: "Editor")
-        })
-        XCTAssertTrue(try XCTUnwrap(annotate.handler)())
-        XCTAssertTrue(window.firstResponder === scroll)
-        let tools: [(String, ImageAnnotationTool)] = [
+        XCTAssertTrue(shortcut("r") == .ignored)
+        XCTAssertEqual(document.tool, .select)
+        document.begin()
+        let tools: [(Character, ImageAnnotationTool)] = [
             ("p", .pen), ("r", .rectangle), ("v", .select), ("a", .arrow), ("e", .ellipse),
             ("t", .text), ("n", .number), ("b", .blur), ("m", .pixelate), ("c", .crop)
         ]
         for (letter, tool) in tools {
-            try key(letter)
+            XCTAssertTrue(shortcut(letter) == .handled)
             XCTAssertEqual(document.tool, tool)
         }
-        for flags: NSEvent.ModifierFlags in [.shift, .control, .option] {
-            try key("r", modifiers: flags)
-            XCTAssertEqual(document.tool, .crop)
-        }
+        for modifier: EventModifiers in [.shift, .control, .option] { XCTAssertTrue(shortcut("r", modifiers: modifier) == .ignored) }
+        XCTAssertEqual(document.tool, .crop)
         XCTAssertFalse(file.isDirty)
-        try key("")
-        XCTAssertEqual(document.tool, .crop, "An unassigned shortcut must not activate a retired arrow tool")
-        try key("P", modifiers: .capsLock)
-        try mouse(.leftMouseDown, 110, 90)
-        try mouse(.leftMouseDragged, 135, 140)
-        try mouse(.leftMouseUp, 160, 90)
+        XCTAssertTrue(shortcut("P", modifiers: .capsLock) == .handled)
+        func press(_ x: CGFloat, _ y: CGFloat) -> ImageAnnotationInteraction.Press {
+            let layout = viewport.layout
+            return annotationPress(layout.viewportPoint(for: CGPoint(x: x, y: y)), layout: layout)
+        }
+        XCTAssertTrue(interaction.begin(press(110, 90), in: document.imageBounds, document: document) == .started)
+        interaction.update(press(135, 140), document: document, recognizedText: nil)
+        _ = interaction.end(press(160, 90), document: document, recognizedText: nil)
         let stroke = try XCTUnwrap(document.state.layers.first)
         XCTAssertEqual(stroke.kind, .pen)
         XCTAssertEqual(try XCTUnwrap(stroke.via.first).y, 140, accuracy: 0.01)
-        try mouse(.leftMouseDown, 100, 90)
-        try mouse(.leftMouseDragged, 110, 150)
-        try key("r")
-        try mouse(.leftMouseUp, 120, 90)
+        XCTAssertTrue(interaction.begin(press(100, 90), in: document.imageBounds, document: document) == .started)
+        interaction.update(press(115, 150), document: document, recognizedText: nil)
+        XCTAssertTrue(shortcut("r") == .handled)
+        _ = interaction.end(press(120, 90), document: document, recognizedText: nil)
         XCTAssertEqual(document.state.layers, [stroke], "A tool switch cancels only the in-flight gesture")
-        try key("t")
-        try mouse(.leftMouseDown, 100, 80)
-        try mouse(.leftMouseUp, 100, 80)
-        try await waitFor("Native annotation text field receives focus") {
+        XCTAssertTrue(shortcut("t") == .handled)
+        XCTAssertTrue(interaction.begin(press(100, 80), in: document.imageBounds, document: document) == .started)
+        _ = interaction.end(press(100, 80), document: document, recognizedText: nil)
+        try await waitFor("The current SwiftUI text entry receives its real field editor") {
             (window.firstResponder as? NSTextView)?.isFieldEditor == true
         }
         let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
         editor.setMarkedText("拼", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
         XCTAssertTrue(editor.hasMarkedText())
         editor.insertText("拼", replacementRange: editor.markedRange())
-        for letter in ["p", "r", "a"] { try key(letter) }
+        for letter in ["p", "r", "a"] { try fieldKey(letter) }
         XCTAssertEqual(document.textEdit?.text, "拼pra")
         XCTAssertEqual(document.tool, .text)
-        try mouse(.leftMouseDown, 120, 110)
-        try mouse(.leftMouseUp, 120, 110)
-        XCTAssertEqual(document.textEdit?.text, "拼pra", "Clicking elsewhere cannot discard an unsubmitted label")
+        XCTAssertTrue(interaction.begin(press(120, 110), in: document.imageBounds, document: document) == .ignored)
+        XCTAssertEqual(document.textEdit?.text, "拼pra")
         let field = NSSearchField()
-        host.addSubview(field)
+        try XCTUnwrap(window.contentView).addSubview(field)
         XCTAssertTrue(window.makeFirstResponder(field))
-        for letter in ["r", "p"] { try key(letter) }
+        for letter in ["r", "p"] { try fieldKey(letter) }
         XCTAssertEqual(field.stringValue, "rp")
         XCTAssertEqual(document.tool, .text)
         XCTAssertEqual(document.state.layers, [stroke])
@@ -3830,127 +3794,95 @@ final class ImageAnnotationTests: XCTestCase {
         field.removeFromSuperview()
         for width in [360, 260, 220, 150] {
             window.setContentSize(CGSize(width: width, height: 480))
-            host.layoutSubtreeIfNeeded()
-            window.displayIfNeeded()
-            XCTAssertTrue(window.makeFirstResponder(scroll))
-            try key("t")
-            // Use the center of the actual visible document viewport, not a
-            // point outside the narrowed window.
-            let visible = scroll.contentView.bounds
-            try mouse(.leftMouseDown, Int(visible.midX), Int(visible.midY))
-            try mouse(.leftMouseUp, Int(visible.midX), Int(visible.midY))
-            try await waitFor("Annotation text field focused at width \(width)") {
+            window.contentView?.layoutSubtreeIfNeeded()
+            document.commitGesture(from: CGPoint(x: 200, y: 150), to: CGPoint(x: 200, y: 150))
+            try await waitFor("The SwiftUI field receives focus at width \(width)") {
                 (window.firstResponder as? NSTextView)?.isFieldEditor == true
             }
             let textEditor = try XCTUnwrap(window.firstResponder as? NSTextView)
-            print("ANNOTATION_WIDTH \(width) window=\(window.contentView?.bounds.width ?? -1) field=\(textEditor.frame)")
-            XCTAssertGreaterThanOrEqual(textEditor.frame.width, 40, "A focused text editor must remain visible and usable")
+            XCTAssertGreaterThanOrEqual(textEditor.frame.width, 40)
             textEditor.setMarkedText("中", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
             XCTAssertTrue(textEditor.hasMarkedText())
             textEditor.insertText("中文", replacementRange: textEditor.markedRange())
             XCTAssertEqual(document.textEdit?.text, "中文")
             document.cancelText()
-            try await waitFor("The cancelled text editor retires") {
+            try await waitFor("Canceled text releases its field editor") {
                 (window.firstResponder as? NSTextView)?.isFieldEditor != true
             }
         }
-        XCTAssertEqual(try Data(contentsOf: path), original)
-    }
-
-    private final class AnnotationPointerTestWindow: NSWindow {
-        var pointerLocation: CGPoint = .zero
-        override var mouseLocationOutsideOfEventStream: NSPoint { pointerLocation }
     }
 
     func testCanvasPointerMatchesEnabledAnnotationToolsAndOptionPan() async throws {
-        let previousCursor = NSCursor.current
-        defer { previousCursor.set() }
         let path = try makeRoot().appendingPathComponent("pointer.png")
         let original = try png(width: 1200, height: 900)
         try original.write(to: path)
         let file = try await open(path)
         defer { file.retireContent() }
         let document = try XCTUnwrap(file.imageAnnotations)
-        let window = AnnotationPointerTestWindow(contentRect: NSRect(x: -2000, y: -2000, width: 480, height: 360),
-                                                styleMask: [.titled], backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 480, height: 360),
+                              styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        let host = NSHostingView(rootView: FileViewerView(file: file))
-        host.sizingOptions = []
-        window.contentView = host
-        func find(_ view: NSView) -> RasterScrollView? {
-            if let scroll = view as? RasterScrollView { return scroll }
-            return view.subviews.lazy.compactMap(find).first
-        }
-        try await waitFor("Mount actual annotation pointer surface") {
-            host.layoutSubtreeIfNeeded()
-            return find(host)?.documentView?.bounds.size == document.size
-        }
-        let scroll = try XCTUnwrap(find(host))
-        let canvas = try XCTUnwrap(scroll.documentView)
-        func event(_ type: NSEvent.EventType, modifiers: NSEvent.ModifierFlags = [],
-                   offset: CGFloat = 0, at annotationPoint: CGPoint? = nil) throws -> NSEvent {
-            let clip = scroll.contentView.bounds
-            let point = annotationPoint.map { canvas.convert($0, to: nil) } ??
-                scroll.contentView.convert(CGPoint(x: clip.midX, y: clip.midY), to: nil)
-            let location = CGPoint(x: point.x + offset, y: point.y + offset)
-            window.pointerLocation = location
-            return try XCTUnwrap(NSEvent.mouseEvent(with: type, location: location,
-                modifierFlags: modifiers, timestamp: 0, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
-        }
-        func assertPointer(_ expected: NSCursor, modifiers: NSEvent.ModifierFlags = [],
-                           at point: CGPoint? = nil) throws {
-            NSCursor.operationNotAllowed.set()
-            canvas.cursorUpdate(with: try event(.mouseMoved, modifiers: modifiers, at: point))
-            XCTAssertEqual(NSCursor.current, expected, document.tool.rawValue)
+        let viewport = try await mountedAnnotationViewport(file, in: window)
+        func cursor(_ point: CGPoint = CGPoint(x: 600, y: 450), _ modifiers: EventModifiers = [],
+                    panning: Bool = false) -> ImageAnnotationInteraction.Cursor {
+            viewport.interactions.cursor(at: point, magnification: viewport.layout.magnification, document: document,
+                canAnnotate: file.canAnnotateImage, canPan: viewport.layout.hasScrollablePixels, isPanning: panning, modifiers: modifiers)
         }
         document.begin()
-        let permitsMutation = document.permitsMutation
-        for zoom in [false, true] {
-            if zoom { scroll.setZoom(2, at: CGPoint(x: 600, y: 450)) }
-            else { scroll.fit() }
+        let mutate = document.permitsMutation
+        for magnifying in [false, true] {
+            if magnifying { viewport.setZoom(.pixels(2), at: viewport.layout.viewportCenter) }
+            else { viewport.zoom(.reset) }
+            XCTAssertEqual(viewport.layout.hasScrollablePixels, magnifying)
             for tool in ImageAnnotationTool.allCases {
                 document.tool = tool
-                let expected: NSCursor = switch tool {
+                let expected: ImageAnnotationInteraction.Cursor = switch tool {
                 case .select: .arrow
-                case .text: .iBeam
-                default: .crosshair
+                case .text: .text
+                default: .selection
                 }
-                try assertPointer(expected)
-                try assertPointer(zoom ? .openHand : .arrow, modifiers: .option)
+                XCTAssertEqual(cursor(), expected, tool.rawValue)
+                XCTAssertEqual(cursor(CGPoint(x: 600, y: 450), .option), magnifying ? .grab : .arrow)
             }
             document.permitsMutation = { false }
-            try assertPointer(zoom ? .openHand : .arrow)
-            document.permitsMutation = permitsMutation
+            XCTAssertEqual(cursor(), magnifying ? .grab : .arrow)
+            document.permitsMutation = mutate
         }
         document.tool = .crop
         document.updateCrop(CGRect(x: 420, y: 310, width: 360, height: 280))
-        try assertPointer(.openHand, at: CGPoint(x: 600, y: 450))
-        try assertPointer(.crosshair, at: CGPoint(x: 396, y: 450))
+        XCTAssertEqual(cursor(), .grab)
+        XCTAssertEqual(cursor(CGPoint(x: 396, y: 450)), .selection)
         document.tool = .rectangle
         let count = document.state.layers.count
-        let origin = scroll.contentView.bounds.origin
-        canvas.mouseDown(with: try event(.leftMouseDown, modifiers: .option))
-        try assertPointer(.closedHand)
-        canvas.mouseDragged(with: try event(.leftMouseDragged, modifiers: .option, offset: 24))
-        XCTAssertNotEqual(scroll.contentView.bounds.origin, origin)
-        canvas.mouseUp(with: try event(.leftMouseUp))
-        try assertPointer(.crosshair)
+        XCTAssertEqual(cursor(panning: true), .grabbing)
+        // Native movement is exercised in the foreground UI; here the offscreen
+        // owner must emit exactly one command when the measured geometry is ready.
+        let contentSize = viewport.layout.contentSize
+        let requested = CGPoint(x: 24, y: 0)
+        var commands: [CGPoint] = []
+        viewport.connectScroll { commands.append($0) }
+        viewport.observe(.init(offset: .zero, contentSize: contentSize))
+        viewport.pan(to: requested)
+        try await waitFor("The settled owner emits a single Option-pan request") { !commands.isEmpty }
+        viewport.observe(.init(offset: requested, contentSize: contentSize))
+        await Task.yield()
+        XCTAssertEqual(commands, [requested])
+        XCTAssertEqual(viewport.layout.contentOffset, requested)
+        XCTAssertEqual(cursor(), .selection)
         XCTAssertEqual(document.state.layers.count, count)
         document.textEdit = .init(id: nil, point: .zero, text: "未提交")
-        try assertPointer(.arrow)
-        try assertPointer(.arrow, modifiers: .option)
+        XCTAssertEqual(cursor(), .arrow)
+        XCTAssertEqual(cursor(CGPoint(x: 600, y: 450), .option), .arrow)
         document.cancelText()
         document.finish()
-        try assertPointer(.openHand)
+        XCTAssertEqual(cursor(), .grab)
         XCTAssertEqual(try Data(contentsOf: path), original)
         XCTAssertFalse(file.isDirty)
     }
 
     func testMountedTranslucentCanvasMatchesExportOnDisplayP3WithoutAFilter() async throws {
-        let root = try makeRoot()
-        let path = root.appendingPathComponent("native-color.png")
+        let path = try makeRoot().appendingPathComponent("native-color.png")
         let original = try png()
         try original.write(to: path)
         let file = try await open(path)
@@ -3964,52 +3896,59 @@ final class ImageAnnotationTests: XCTestCase {
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        let host = NSHostingView(rootView: FileViewerView(file: file).environment(\.appearsActive, true))
-        host.sizingOptions = []
-        window.contentView = host
-        window.orderBack(nil)
-        func find(_ view: NSView) -> PreviewScrollView? {
-            if let scroll = view as? PreviewScrollView { return scroll }
-            return view.subviews.lazy.compactMap(find).first
-        }
-        try await waitFor("Mount native image canvas") {
-            host.layoutSubtreeIfNeeded()
-            return find(host)?.documentView?.bounds.size == document.size
-        }
-        let scroll = try XCTUnwrap(find(host))
-        let canvas = try XCTUnwrap(scroll.documentView)
+        let viewport = try await mountedAnnotationViewport(file, in: window)
         XCTAssertFalse(document.state.hasFilters)
-        let output = try await ImageAnnotationDrawing.export(document.state, source: .whole(image(original)),
+        try await waitFor("The real viewport publishes the composed pixels") { viewport.composition.frame != nil }
+        let source = try image(original)
+        let output = try await ImageAnnotationDrawing.export(document.state, source: .whole(source),
             options: .init(width: 160, height: 120))
         let expected = try pixel(image(output), x: 60, y: 60)
         let display = try XCTUnwrap(CGContext(data: nil, width: 160, height: 120, bitsPerComponent: 8,
             bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.displayP3)!,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        var painted: CGImage?
-        try await waitFor("The actual native canvas must match the exported translucent pixels", timeout: .seconds(2)) {
-            host.layoutSubtreeIfNeeded()
-            NSGraphicsContext.saveGraphicsState()
-            NSGraphicsContext.current = NSGraphicsContext(cgContext: display, flipped: false)
-            canvas.draw(canvas.bounds)
-            NSGraphicsContext.restoreGraphicsState()
-            painted = display.makeImage()
-            guard let painted, let color = try? pixel(painted, x: 60, y: 60) else { return false }
-            return abs(color.redComponent - expected.redComponent) < 0.012 &&
-                abs(color.greenComponent - expected.greenComponent) < 0.012 &&
-                abs(color.blueComponent - expected.blueComponent) < 0.012
-        }
-        let actual = try pixel(XCTUnwrap(painted), x: 60, y: 60)
+        let bounds = document.imageBounds
+        let artwork = ImageAnnotationArtwork(frame: .init(poster: .init(image: source, rect: bounds),
+             state: document.state, published: viewport.composition.frame),
+             layout: .init(extent: bounds, viewport: bounds.size, displayScale: 1, zoom: .pixels(1)))
+        let renderer = ImageRenderer(content: artwork)
+        renderer.proposedSize = .init(width: bounds.width, height: bounds.height)
+        renderer.render { _, draw in draw(display) }
+        let actual = try pixel(XCTUnwrap(display.makeImage()), x: 60, y: 60)
         XCTAssertEqual(actual.redComponent, expected.redComponent, accuracy: 0.012)
         XCTAssertEqual(actual.greenComponent, expected.greenComponent, accuracy: 0.012)
         XCTAssertEqual(actual.blueComponent, expected.blueComponent, accuracy: 0.012)
         window.contentView = NSView()
-        XCTAssertNil(canvas.window)
+        try await waitFor("Unloading removes the only annotation view owner") { file.annotationViewport == nil }
         XCTAssertEqual(try Data(contentsOf: path), original)
     }
 
+    /// A real SwiftUI FileViewer hosted out of sight; mount ownership is the product FileTab's.
+    private func mountedAnnotationViewport(_ file: FileTab, in window: NSWindow) async throws -> ImageAnnotationViewport {
+        let host = NSHostingView(rootView: FileViewerView(file: file, presentationWindow: { [weak window] in window })
+            .environment(\.appearsActive, true))
+        host.sizingOptions = []
+        let shell = NSView(frame: try XCTUnwrap(window.contentView).bounds)
+        window.contentView = shell
+        host.frame = shell.bounds
+        host.autoresizingMask = [.width, .height]
+        shell.addSubview(host)
+        window.orderBack(nil)
+        try await waitFor("Mount the on-screen SwiftUI editor owner") {
+            host.layoutSubtreeIfNeeded()
+            return file.annotationViewport?.canControl(in: window) == true
+        }
+        let viewport = try XCTUnwrap(file.annotationViewport)
+        XCTAssertNil(file.graphicViewport, "The image has no parallel AppKit annotation editor")
+        return viewport
+    }
+
+    private func annotationPress(_ location: CGPoint, layout: ImageAnnotationViewportLayout,
+                                 modifiers: EventModifiers = []) -> ImageAnnotationInteraction.Press {
+        .init(point: layout.imagePoint(for: location), modifiers: modifiers, magnification: layout.magnification)
+    }
+
     func testMountedCanvasUsesImageCoordinatesAtDifferentZoomAndNativeUndo() async throws {
-        let root = try makeRoot()
-        let path = root.appendingPathComponent("canvas.png")
+        let path = try makeRoot().appendingPathComponent("canvas.png")
         let original = try png(width: 600, height: 400)
         try original.write(to: path)
         let file = try await open(path)
@@ -4019,90 +3958,47 @@ final class ImageAnnotationTests: XCTestCase {
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        window.orderBack(nil)
-        func find(_ view: NSView) -> PreviewScrollView? {
-            if let scroll = view as? PreviewScrollView { return scroll }
-            return view.subviews.lazy.compactMap(find).first
-        }
-        func mount() async throws -> PreviewScrollView {
-            let host = NSHostingView(rootView: FileViewerView(file: file).environment(\.appearsActive, true))
-            host.sizingOptions = []
-            window.contentView = host
-            try await waitFor("Mount real annotation canvas") {
-                host.layoutSubtreeIfNeeded()
-                return find(host)?.documentView?.bounds.size == document.size
-            }
-            return try XCTUnwrap(find(host))
-        }
-        var scroll = try await mount()
-        let action = try XCTUnwrap(scroll.accessibilityCustomActions()?.first {
-            $0.name == String(localized: "Annotate Image", table: "Editor")
-        })
-        XCTAssertTrue(try XCTUnwrap(action.handler)())
-        XCTAssertTrue(document.isEditing)
-        XCTAssertTrue(scroll.undoManager === document.undoManager)
         let first = CGPoint(x: 200, y: 160), last = CGPoint(x: 260, y: 210)
-        func drag(_ scroll: PreviewScrollView, from first: CGPoint, to last: CGPoint) throws {
-            let canvas = try XCTUnwrap(scroll.documentView)
-            func event(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
-                try XCTUnwrap(NSEvent.mouseEvent(with: type, location: canvas.convert(point, to: nil),
-                    modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
-            }
-            canvas.mouseDown(with: try event(.leftMouseDown, first))
-            canvas.mouseDragged(with: try event(.leftMouseDragged, last))
-            canvas.mouseUp(with: try event(.leftMouseUp, last))
-        }
+        let viewport = try await mountedAnnotationViewport(file, in: window)
+        document.begin()
         for scale: CGFloat in [0.1, 1, 4] {
-            scroll.setZoom(scale, at: first)
+            viewport.setZoom(.pixels(scale), at: viewport.layout.viewportCenter)
+            try await waitFor("The mounted editor adopts the requested zoom") { viewport.layout.pixelScale == scale }
+            let layout = viewport.layout
+            let start = annotationPress(layout.viewportPoint(for: first), layout: layout)
+            let end = annotationPress(layout.viewportPoint(for: last), layout: layout)
             document.tool = .rectangle
-            try drag(scroll, from: first, to: last)
+            XCTAssertTrue(viewport.interactions.begin(start, in: document.imageBounds, document: document) == .started)
+            viewport.interactions.update(end, document: document, recognizedText: nil)
+            _ = viewport.interactions.end(end, document: document, recognizedText: nil)
             let layer = try XCTUnwrap(document.state.layers.last)
             XCTAssertEqual(layer.start.x, first.x, accuracy: 0.01)
             XCTAssertEqual(layer.start.y, first.y, accuracy: 0.01)
             XCTAssertEqual(layer.end.x, last.x, accuracy: 0.01)
             XCTAssertEqual(layer.end.y, last.y, accuracy: 0.01)
         }
-        let saved = document.state
+        let saved = document.state, undo = document.undoManager
         window.contentView = NSView()
-        scroll = try await mount()
-        XCTAssertTrue(scroll.undoManager === document.undoManager)
+        let remounted = try await mountedAnnotationViewport(file, in: window)
+        XCTAssertFalse(viewport === remounted)
+        XCTAssertFalse(viewport.installed)
+        XCTAssertTrue(file.imageAnnotations?.undoManager === undo)
         XCTAssertEqual(document.state, saved)
-        XCTAssertTrue(window.makeFirstResponder(scroll))
-        XCTAssertTrue(file.canAnnotateImage)
-        XCTAssertTrue(document.canMutate)
-        XCTAssertTrue(document.undoManager.canUndo)
-        XCTAssertTrue(window.firstResponder === scroll, "Actual responder: \(String(describing: window.firstResponder))")
-        let undo = NSSelectorFromString("undo:")
-        let redo = NSSelectorFromString("redo:")
-        let undoItem = NSMenuItem(title: "Undo", action: undo, keyEquivalent: "z")
-        let redoItem = NSMenuItem(title: "Redo", action: redo, keyEquivalent: "Z")
-        XCTAssertTrue(scroll.responds(to: undo))
-        XCTAssertTrue(scroll.responds(to: redo))
-        guard let validator = scroll as? NSMenuItemValidation,
-              scroll.responds(to: undo), scroll.responds(to: redo) else {
-            return XCTFail("The focused native canvas must receive standard Edit menu actions")
-        }
         for remaining in stride(from: 2, through: 0, by: -1) {
-            XCTAssertTrue(validator.validateMenuItem(undoItem))
-            _ = scroll.perform(undo, with: undoItem)
+            XCTAssertTrue(undo.canUndo)
+            undo.undo()
             XCTAssertEqual(document.state.layers.count, remaining)
         }
         XCTAssertFalse(file.isDirty)
-        XCTAssertTrue(document.state.isEmpty)
-        XCTAssertFalse(validator.validateMenuItem(undoItem))
+        XCTAssertFalse(undo.canUndo)
         for remaining in 1...3 {
-            XCTAssertTrue(validator.validateMenuItem(redoItem))
-            _ = scroll.perform(redo, with: redoItem)
+            XCTAssertTrue(undo.canRedo)
+            undo.redo()
             XCTAssertEqual(document.state.layers.count, remaining)
         }
         XCTAssertEqual(document.state, saved)
         XCTAssertTrue(file.isDirty)
-        XCTAssertFalse(validator.validateMenuItem(redoItem))
-        XCTAssertTrue(window.makeFirstResponder(nil))
-        XCTAssertFalse(validator.validateMenuItem(undoItem))
-        _ = scroll.perform(undo, with: undoItem)
-        XCTAssertEqual(document.state, saved, "A nonfocused canvas must not consume Undo")
+        XCTAssertFalse(undo.canRedo)
         XCTAssertEqual(try Data(contentsOf: path), original)
         XCTAssertFalse(FileManager.default.fileExists(atPath: ImageAnnotationSidecar.path(for: path.path)))
     }

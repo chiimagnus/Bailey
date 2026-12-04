@@ -8,15 +8,12 @@ final class ImageAnnotationUITests: XCTestCase {
     func testTallAndWideImagesEditAtFitAndAtBothPannedEnds() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
-                                                     clipboardIsReadOnly: true, showScrollBars: "Always")
-        let window = app.windows.firstMatch
-        let backing = try XCTUnwrap(NSScreen.main?.backingScaleFactor)
-        for (name, width, height, tall) in [
+        let images = [
             ("SlightlyTall.png", 740, 1120, true),
             ("Tall.png", 740, 2400, true),
             ("Wide.png", 2400, 740, false)
-        ] {
+        ]
+        for (name, width, height, tall) in images {
             let file = fixture.root.appending(path: name)
             let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                 bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
@@ -32,6 +29,13 @@ final class ImageAnnotationUITests: XCTestCase {
                 file as CFURL, UTType.png.identifier as CFString, 1, nil))
             CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
             XCTAssertTrue(CGImageDestinationFinalize(destination))
+        }
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                     clipboardIsReadOnly: true, showScrollBars: "Always")
+        let window = app.windows.firstMatch
+        let backing = try XCTUnwrap(NSScreen.main?.backingScaleFactor)
+        for (name, width, height, tall) in images {
+            let file = fixture.root.appending(path: name)
             let original = try Data(contentsOf: file)
             let row = WorkspaceUITestSupport.fileRow(file, in: window)
             XCTAssertTrue(row.waitForExistence(timeout: 15), name)
@@ -54,6 +58,7 @@ final class ImageAnnotationUITests: XCTestCase {
                 viewer.coordinate(withNormalizedOffset: unit).click()
                 XCTAssertTrue(entry.waitForExistence(timeout: 5), "\(name) \(label): text draft opens")
                 XCTAssertTrue(entry.isHittable, "\(name) \(label): text input is inside viewport")
+                XCTAssertEqual(entry.value as? String ?? "", "", "\(name) \(label): opens a new draft, not an earlier label")
                 app.typeText(label)
                 XCTAssertEqual(entry.value as? String, label, "\(name) \(label): text gets the keyboard")
                 app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
@@ -63,16 +68,20 @@ final class ImageAnnotationUITests: XCTestCase {
             viewer.rightClick()
             WorkspaceUITestSupport.menuItem("100%", in: app).click()
             XCTAssertEqual(viewer.value as? String, "100%")
-            let center = CGVector(dx: 0.45, dy: 0.55)
-            text("Actual center", at: center)
+            // Keep each text placement in a different lane perpendicular to the pan.
+            // On a slightly tall image, reusing one column can deliberately reopen a previous label.
+            func spot(_ lane: CGFloat) -> CGVector {
+                tall ? CGVector(dx: lane, dy: 0.55) : CGVector(dx: 0.45, dy: lane)
+            }
+            text("Actual center", at: spot(0.59))
             viewer.scroll(byDeltaX: tall ? 0 : -4800, deltaY: tall ? -4800 : 0)
-            text("Actual end A", at: center)
+            text("Actual end A", at: spot(0.46))
             viewer.scroll(byDeltaX: tall ? 0 : 4800, deltaY: tall ? 4800 : 0)
-            text("Actual end B", at: center)
+            text("Actual end B", at: spot(0.34))
             viewer.rightClick()
             WorkspaceUITestSupport.menuItem("Zoom in", in: app).click()
             XCTAssertEqual(viewer.value as? String, "125%")
-            text("Zoomed", at: center)
+            text("Zoomed", at: spot(0.24))
 
             app.typeKey("p", modifierFlags: [])
             let start = viewer.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.53))
@@ -410,8 +419,9 @@ final class ImageAnnotationUITests: XCTestCase {
         XCTAssertTrue(entry.waitForExistence(timeout: 5))
         XCTAssertGreaterThan(entry.frame.midY, viewer.frame.midY,
                              "Text entry belongs at the chosen point, not in the top toolbar")
-        app.typeText("view")
-        XCTAssertEqual(entry.value as? String, "view", entry.debugDescription)
+        app.typeText("viewx")
+        app.typeKey(XCUIKeyboardKey.delete, modifierFlags: [])
+        XCTAssertEqual(entry.value as? String, "view", "Backspace must edit the active text field, not delete a canvas object")
         app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
         XCTAssertTrue(entry.waitForNonExistence(timeout: 5), entry.debugDescription)
         app.typeKey("v", modifierFlags: [])
@@ -835,7 +845,11 @@ final class ImageAnnotationUITests: XCTestCase {
         let viewer = WorkspaceUITestSupport.element("bailey.image.inspector", in: app)
         XCTAssertTrue(viewer.waitForExistence(timeout: 10))
         viewer.rightClick()
-        WorkspaceUITestSupport.menuItem("Annotate Image", in: app).click()
+        let annotate = WorkspaceUITestSupport.menuItem("Annotate Image", in: app)
+        XCTAssertTrue(annotate.waitForExistence(timeout: 5))
+        annotate.click()
+        let tools = WorkspaceUITestSupport.element("bailey.annotation.tools", in: app)
+        XCTAssertTrue(tools.waitForExistence(timeout: 5), "Wait for the native canvas toolbar after the context menu")
         app.typeKey("n", modifierFlags: [])
         let settings = WorkspaceUITestSupport.element("bailey.annotation.counterSettings", in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 5), "Numbered badges share an editable sequence")
@@ -901,7 +915,9 @@ final class ImageAnnotationUITests: XCTestCase {
         app.typeKey("z", modifierFlags: [.command, .shift])
         XCTAssertEqual(width.value as? String, "25 px")
         app.typeKey(XCUIKeyboardKey.delete, modifierFlags: [])
+        let settingsAfterDelete = settings.isHittable
         app.typeKey("n", modifierFlags: [])
+        let settingsAfterNumber = settings.isHittable
         point(70, 38).click()
 
         app.typeKey("s", modifierFlags: .command)
@@ -921,7 +937,23 @@ final class ImageAnnotationUITests: XCTestCase {
                 && abs(anchors[0][1] - anchors[1][1]) < 5
                 && anchors[0][0] < anchors[2][0] && anchors[2][0] < anchors[1][0]
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 10), .completed)
+        let readback = XCTWaiter.wait(for: [saved], timeout: 10)
+        if readback != .completed {
+            var info = "Counter settings visible after Delete: \(settingsAfterDelete); after N: \(settingsAfterNumber)"
+            if let data = try? Data(contentsOf: sidecar),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let state = json["annotations"] as? [String: Any] {
+                info += "\nCounter settings: \(state["counterSettings"] ?? "missing")"
+                let layers = state["layers"] as? [[String: Any]] ?? []
+                info += "\nLayers: \(layers.map { $0.filter { ["kind", "start", "end", "text", "strokeWidth"].contains($0.key) } })"
+            } else {
+                info += "\nNo readable synthetic Counter sidecar."
+            }
+            XCTContext.runActivity(named: info) { _ in }
+            XCTAssertEqual(readback, .completed, info)
+        }
+        XCTAssertFalse(settingsAfterDelete, "Deleting the selected badge clears its contextual controls")
+        XCTAssertTrue(settingsAfterNumber, "Selecting Number shows the shared sequence controls again")
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(viewer.waitForNonExistence(timeout: 10))
         row.doubleClick()
@@ -1134,6 +1166,125 @@ final class ImageAnnotationUITests: XCTestCase {
         sample.lifetime = .keepAlways
         add(sample)
         XCTAssertEqual(try Data(contentsOf: file), original)
+    }
+
+    func testNativeCanvasWindowZoomAndEditMenuTrackOnlyTheFocusedPane() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let context = try XCTUnwrap(CGContext(data: nil, width: 1200, height: 900, bitsPerComponent: 8,
+            bytesPerRow: 0, space: try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 1200, height: 900))
+        let image = try XCTUnwrap(context.makeImage())
+        let files = ["Top.png", "Bottom.png"].map { fixture.root.appending(path: $0) }
+        for file in files {
+            let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(file as CFURL, UTType.png.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(destination, image, nil)
+            XCTAssertTrue(CGImageDestinationFinalize(destination))
+        }
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        for file in files {
+            let row = WorkspaceUITestSupport.fileRow(file, in: window)
+            XCTAssertTrue(row.waitForExistence(timeout: 15))
+            row.doubleClick()
+            XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: window).waitForExistence(timeout: 15))
+        }
+        let first = WorkspaceUITestSupport.fileTab(files[0], in: window)
+        let second = WorkspaceUITestSupport.fileTab(files[1], in: window)
+        second.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .click(forDuration: 0.3, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.46, dy: 0.91)))
+        let viewers = window.scrollViews.matching(identifier: "bailey.image.inspector")
+        let split = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            viewers.count == 2 && abs(first.frame.midY - second.frame.midY) > 100
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [split], timeout: 12), .completed)
+        let panes = viewers.allElementsBoundByIndex.sorted { $0.frame.minY < $1.frame.minY }
+        let top = try XCTUnwrap(panes.first), bottom = try XCTUnwrap(panes.last)
+        func point(_ pane: XCUIElement, x: CGFloat = 0.5, y: CGFloat = 0.5) -> XCUICoordinate {
+            pane.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+        }
+        func waitForZoom(_ pane: XCUIElement, fit: Bool) {
+            let value = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                let value = pane.value as? String
+                return fit ? value == "Fit" : value?.hasSuffix("%") == true
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [value], timeout: 5), .completed)
+        }
+        func expectArrow(_ visible: Bool) {
+            let condition = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard let bitmap = NSBitmapImageRep(data: top.screenshot().pngRepresentation) else { return false }
+                for y in stride(from: bitmap.pixelsHigh / 4, to: bitmap.pixelsHigh * 3 / 4, by: 2) {
+                    for x in stride(from: bitmap.pixelsWide / 4, to: bitmap.pixelsWide * 3 / 4, by: 2) {
+                        if let sample = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                           sample.redComponent > 0.65, sample.redComponent - sample.greenComponent > 0.4,
+                           sample.redComponent - sample.blueComponent > 0.4 { return visible }
+                    }
+                }
+                return !visible
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [condition], timeout: 6), .completed)
+        }
+        point(top).rightClick()
+        let annotate = WorkspaceUITestSupport.menuItem("Annotate Image", in: app)
+        XCTAssertTrue(annotate.waitForExistence(timeout: 5))
+        annotate.click()
+        let arrow = WorkspaceUITestSupport.element("bailey.annotation.tool.arrow", in: app)
+        XCTAssertTrue(arrow.waitForExistence(timeout: 5))
+        arrow.click()
+        point(top, x: 0.43, y: 0.40).click(forDuration: 0.12, thenDragTo: point(top, x: 0.56, y: 0.59))
+        expectArrow(true)
+        let windowMenu = app.menuBars.menuBarItems["Window"]
+        windowMenu.click()
+        let zoomIn = windowMenu.menuItems["Zoom In"]
+        XCTAssertTrue(zoomIn.isEnabled)
+        zoomIn.click()
+        waitForZoom(top, fit: false)
+        waitForZoom(bottom, fit: true)
+        let firstZoom = top.value as? String
+        func visibleArrowCenter() -> Double? {
+            guard let bitmap = NSBitmapImageRep(data: top.screenshot().pngRepresentation) else { return nil }
+            var totalY = 0, count = 0
+            for y in stride(from: 2, to: bitmap.pixelsHigh - 2, by: 2) {
+                for x in stride(from: 2, to: bitmap.pixelsWide - 2, by: 2) {
+                    if let sample = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                       sample.redComponent > 0.65, sample.redComponent - sample.greenComponent > 0.4,
+                       sample.redComponent - sample.blueComponent > 0.4 { totalY += y; count += 1 }
+                }
+            }
+            return count > 4 ? Double(totalY) / Double(count) : nil
+        }
+        let arrowY = try XCTUnwrap(visibleArrowCenter())
+        XCUIElement.perform(withKeyModifiers: .option) {
+            point(top, y: 0.55).click(forDuration: 0.12, thenDragTo: point(top, y: 0.32))
+        }
+        let panned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            visibleArrowCenter().map { abs($0 - arrowY) > 6 } ?? false
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [panned], timeout: 6), .completed, "Option drag must pan the original arrow")
+        point(bottom).click()
+        app.typeKey("+", modifierFlags: .command)
+        waitForZoom(bottom, fit: false)
+        XCTAssertEqual(top.value as? String, firstZoom)
+        app.typeKey("0", modifierFlags: .command)
+        waitForZoom(bottom, fit: true)
+        XCTAssertEqual(top.value as? String, firstZoom)
+        point(top, x: 0.50, y: 0.53).click()
+        let edit = app.menuBars.menuBarItems["Edit"]
+        edit.click()
+        let undo = edit.menuItems.matching(NSPredicate(format: "title BEGINSWITH %@", "Undo")).firstMatch
+        XCTAssertTrue(undo.waitForExistence(timeout: 5), edit.debugDescription)
+        XCTAssertTrue(undo.isEnabled)
+        undo.click()
+        expectArrow(false)
+        edit.click()
+        let redo = edit.menuItems.matching(NSPredicate(format: "title BEGINSWITH %@", "Redo")).firstMatch
+        XCTAssertTrue(redo.waitForExistence(timeout: 5), edit.debugDescription)
+        XCTAssertTrue(redo.isEnabled)
+        redo.click()
+        expectArrow(true)
+        waitForZoom(bottom, fit: true)
     }
 
     func testCropCancelApplyCopyAndExportKeepExactPixels() throws {
@@ -1594,18 +1745,23 @@ final class ImageAnnotationUITests: XCTestCase {
         let b = viewer.coordinate(withNormalizedOffset: CGVector(dx: 0.60, dy: 0.68))
         a.click(forDuration: 0.15, thenDragTo: b)
         XCTAssertFalse(FileManager.default.fileExists(atPath: sidecar.path))
-        func expectArrow(_ expected: Bool) {
-            let pixels = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                guard viewer.exists,
-                      let bitmap = NSBitmapImageRep(data: viewer.screenshot().pngRepresentation) else { return false }
-                for y in stride(from: bitmap.pixelsHigh / 3, to: bitmap.pixelsHigh * 4 / 5, by: 2) {
-                    for x in stride(from: bitmap.pixelsWide / 3, to: bitmap.pixelsWide * 2 / 3, by: 2) {
-                        if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
-                           color.redComponent > 0.65, color.redComponent - color.greenComponent > 0.4,
-                           color.redComponent - color.blueComponent > 0.4 { return expected }
+        func arrowPixel() -> CGVector? {
+            guard viewer.exists, let bitmap = NSBitmapImageRep(data: viewer.screenshot().pngRepresentation) else { return nil }
+            for y in stride(from: bitmap.pixelsHigh / 3, to: bitmap.pixelsHigh * 4 / 5, by: 2) {
+                for x in stride(from: bitmap.pixelsWide / 3, to: bitmap.pixelsWide * 2 / 3, by: 2) {
+                    if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                       color.redComponent > 0.65, color.redComponent - color.greenComponent > 0.4,
+                       color.redComponent - color.blueComponent > 0.4 {
+                        return CGVector(dx: (CGFloat(x) + 0.5) / CGFloat(bitmap.pixelsWide),
+                                        dy: (CGFloat(y) + 0.5) / CGFloat(bitmap.pixelsHigh))
                     }
                 }
-                return !expected
+            }
+            return nil
+        }
+        func expectArrow(_ expected: Bool) {
+            let pixels = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                viewer.exists && (arrowPixel() != nil) == expected
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [pixels], timeout: 10), .completed,
                            "Expected arrow pixels: \(expected)")
@@ -1623,7 +1779,8 @@ final class ImageAnnotationUITests: XCTestCase {
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: sidecar)) as? [String: Any])
         let annotations = try XCTUnwrap(json["annotations"] as? [String: Any])
         let layers = try XCTUnwrap(annotations["layers"] as? [[String: Any]])
-        XCTAssertEqual(layers.count, 1)
+        let layerGeometry = layers.map { [$0["kind"] ?? "?", $0["start"] ?? "?", $0["end"] ?? "?"] }
+        XCTAssertEqual(layers.count, 1, "One drag followed by Undo/Redo: \(layerGeometry)")
         XCTAssertEqual(layers.first?["kind"] as? String, "arrow")
         XCTAssertEqual(try Data(contentsOf: file), original)
         let sidecarBytes = try Data(contentsOf: sidecar)
@@ -1786,5 +1943,12 @@ final class ImageAnnotationUITests: XCTestCase {
         XCTAssertTrue(WorkspaceUITestSupport.fileTab(renamed, in: window).waitForExistence(timeout: 10))
         XCTAssertFalse(tab.exists)
         expectArrow(true)
+        let select = WorkspaceUITestSupport.element("bailey.annotation.tool.select", in: app)
+        let direction = WorkspaceUITestSupport.element("bailey.annotation.arrowDirection", in: app)
+        XCTAssertTrue(select.isHittable)
+        select.click()
+        XCTAssertFalse(direction.exists)
+        viewer.coordinate(withNormalizedOffset: try XCTUnwrap(arrowPixel())).click()
+        XCTAssertTrue(direction.waitForExistence(timeout: 5), "The renamed image's visible arrow can be selected without remounting")
     }
 }
