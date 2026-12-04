@@ -29,7 +29,8 @@ Bailey has no built-in AI and works alongside your preferred AI coding tools, wh
 - **Flexible layout:** Drag panels and tabs into splits, switch between projects, and work in
   multiple windows with independent layouts.
 - **File viewing and editing:** Native source editing and syntax highlighting, CSV and TSV
-  table editing, previews for Markdown, HTML, SVG, and images, plus local audio and video playback.
+  table editing, previews for Markdown, HTML, SVG, images, PPTX, and XLSX, plus local audio and video playback.
+  Word documents open in the default app.
 - **Remote development and browser:** Browse and edit remote project files and inspect Git
   over SSH. Open web pages and development servers in the built-in browser.
 

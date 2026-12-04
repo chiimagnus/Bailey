@@ -88,6 +88,7 @@ Projects、Files、Git 只保留固定入口，不参与动态列表与前后切
 「文件」菜单提供 Stage All Changes（⇧⌘Y）、Diff 布局（⌥⌘U）与提交（⌘Return）；
 启用与执行目标分别遵循 [Git Changes](git-changes.md)和 [Diff](diff.md)，不另写业务规则。
 当前文本的[重新打开和保存编码](editor.md#读取与编码)也在「文件」菜单中。
+Office 只读文档不启用文本保存、编码和源码／预览切换；标签右键可用默认应用打开原文件。
 菜单中的工作面板显示文件类型图标和浏览器 favicon（`README.md` 等 `.md` 文件统一显示 Markdown 图标）；
 项目图标区分本机与 SSH；菜单显式使用标题＋图标样式，避免 macOS 27 默认隐藏。
 工作面板与项目列表都显示全部条目。工作面板按 Dock 顺序排列，仅前九项使用 ⌃1–9；

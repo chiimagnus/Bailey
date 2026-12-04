@@ -68,6 +68,7 @@ final class FileTab: nonisolated Identifiable {
         case text
         case image(RasterPreview)
         case media(NativeMedia)
+        case document(ReadOnlyDocument)
         case unavailable(String)
         /// Waiting for a consumer to request the first read.
         case loading
@@ -78,6 +79,7 @@ final class FileTab: nonisolated Identifiable {
     @ObservationIgnored private let openNativeMedia: OpenNativeMedia
     private(set) var content: Content
     private(set) var mediaPlayer: AVPlayer?
+    private(set) var documentPreview: OfficeDocumentPreview?
     private(set) var mediaSleeping = false
     @ObservationIgnored private var mediaEnvironmentObservation: NativeMediaEnvironmentObservation?
     @ObservationIgnored private var filePresentation: UUID?
@@ -238,6 +240,8 @@ final class FileTab: nonisolated Identifiable {
         graphicViewportPosition = nil
         invalidateReload()
         retireMedia()
+        documentPreview?.retire()
+        documentPreview = nil
         content = .loading
         retireNativeEditor()
     }
@@ -365,6 +369,7 @@ final class FileTab: nonisolated Identifiable {
         sourceInputPreparation?.source.cancel()
         markdownTask?.task.cancel()
         htmlPreview?.retire()
+        documentPreview?.retire()
         if let nativeEditObserver { NotificationCenter.default.removeObserver(nativeEditObserver) }
     }
 
@@ -672,8 +677,8 @@ final class FileTab: nonisolated Identifiable {
     var offersTextEncoding: Bool {
         switch content {
         case .text: true
-        case .unavailable: !isMediaFile
-        case .loading, .image, .media: false
+        case .unavailable: !isMediaFile && !ReadOnlyDocument.isCandidate(path)
+        case .loading, .image, .media, .document: false
         }
     }
 
@@ -936,7 +941,7 @@ final class FileTab: nonisolated Identifiable {
             // Requested presentation is independent of read/decode success.
             previewOverride = enabled
             return true
-        case .image, .media: return false
+        case .image, .media, .document: return false
         }
     }
 
@@ -1131,6 +1136,40 @@ final class FileTab: nonisolated Identifiable {
         var hasStableTextDecoder = false
     }
 
+    var canOpenDocumentExternally: Bool {
+        !isRetired && !deletedFromWorkspace && workspaceIdentity == nil && ReadOnlyDocument.isCandidate(path)
+    }
+
+    func openDocumentExternally(isCurrent: @MainActor () -> Bool) async throws {
+        guard canOpenDocumentExternally, isCurrent(), let local = backend as? LocalWorkspaceBackend else {
+            throw CancellationError()
+        }
+        let expectedPath = path
+        let generation = targetGeneration
+        if let directory = openingReadDirectory {
+            _ = try await local.confinedFilePath(expectedPath, in: directory)
+        }
+        guard let info = try await local.stat(path: expectedPath), info.isRegular else {
+            throw WorkspaceError.notFound
+        }
+        guard !Task.isCancelled, canOpenDocumentExternally, path == expectedPath,
+              targetGeneration == generation, isCurrent() else { throw CancellationError() }
+        let url = URL(fileURLWithPath: expectedPath)
+        guard let application = NSWorkspace.shared.urlForApplication(toOpen: url),
+              !["chiimagnus.bailey", "chiimagnus.bailey.dev"].contains(Bundle(url: application)?.bundleIdentifier ?? "") else {
+            throw NSError(domain: "Bailey.Document", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: String(localized: "Choose a different default application for this file in Finder.", table: "Editor")
+            ])
+        }
+        _ = try await NSWorkspace.shared.open([url], withApplicationAt: application,
+                                             configuration: NSWorkspace.OpenConfiguration())
+    }
+
+    func prepareDocumentPreview() {
+        guard !isRetired, documentPreview == nil, case .document(let document) = content else { return }
+        documentPreview = OfficeDocumentPreview(document)
+    }
+
     func reopen(using encoding: TextFileEncoding?) {
         guard !hasSaveConflict else { return }
         guard !isMediaFile else { return }
@@ -1198,7 +1237,7 @@ final class FileTab: nonisolated Identifiable {
         guard reloadTask == nil else { return }
         switch content {
         case .loading, .unavailable: reloadFromDiskIfClean()
-        case .text, .image, .media: break
+        case .text, .image, .media, .document: break
         }
     }
 
@@ -1209,7 +1248,7 @@ final class FileTab: nonisolated Identifiable {
               !isPreparingMarkdownLocation else { return nil }
         switch content {
         case .loading, .text: return SyntaxHighlighting.language(for: path)
-        case .image, .media, .unavailable: return nil
+        case .image, .media, .document, .unavailable: return nil
         }
     }
 
@@ -1226,6 +1265,10 @@ final class FileTab: nonisolated Identifiable {
         sourceSyntaxLanguage = language
         cancelSourceInputPreparation()
         if let language { HighlightQueryCache.shared.prepare(language) }
+    }
+
+    fileprivate func hasFilePresentation(_ identity: UUID) -> Bool {
+        filePresentation == identity
     }
 
     func detachFilePresentation(_ identity: UUID) {
@@ -1372,6 +1415,7 @@ final class FileTab: nonisolated Identifiable {
         guard newPath != path else { return }
         let wasReading = reloadTask != nil
         let wasMedia = isMediaFile
+        let wasDocument: Bool = if case .document = content { true } else { false }
         invalidateReload()
         targetGeneration &+= 1
         let previousKind = previewKind
@@ -1382,8 +1426,12 @@ final class FileTab: nonisolated Identifiable {
         }
         if previewKind != .html { htmlPreview = nil }
         editorCoordinator?.updateSyntaxHighlighting(for: newPath)
-        if hasReadDemand, !isDirty, wasMedia || isMediaFile {
-            if case .media = content {
+        if hasReadDemand, !isDirty, wasMedia || isMediaFile || wasDocument || ReadOnlyDocument.isCandidate(newPath) {
+            if wasDocument {
+                documentPreview?.retire()
+                documentPreview = nil
+                content = .loading
+            } else if case .media = content {
                 retireMedia()
                 content = .loading
             }
@@ -1513,7 +1561,11 @@ final class FileTab: nonisolated Identifiable {
         let reason = String(localized: "This file was deleted. Copy your edits before closing.", table: "Editor")
         readOnlyReason = reason
         delimitedEditingGrid?.finishEditing()
-        if case .media = content {
+        if case .document = content {
+            documentPreview?.retire()
+            documentPreview = nil
+            content = .unavailable(reason)
+        } else if case .media = content {
             retireMedia()
             content = .unavailable(reason)
         }
@@ -1934,10 +1986,11 @@ final class FileTab: nonisolated Identifiable {
         let backend = self.backend
         let openingReadDirectory = self.openingReadDirectory
         let textRead = TextReadOptions(target: targetGeneration, override: preferredEncoding)
-        let reusableSourceVersion = if textRead == reusableTextReadOptions, case .text = content {
-            savedSourceVersion
-        } else {
-            nil as WorkspaceFileVersion?
+        let reusableSourceVersion: WorkspaceFileVersion?
+        switch content {
+        case .document: reusableSourceVersion = savedSourceVersion
+        case .text where textRead == reusableTextReadOptions: reusableSourceVersion = savedSourceVersion
+        default: reusableSourceVersion = nil
         }
         reloadTask = Task { [weak self] in
             defer {
@@ -1964,7 +2017,7 @@ final class FileTab: nonisolated Identifiable {
             do {
                 loaded = try await Self.readContent(
                     path: expectedPath, backend: backend, override: textRead.override,
-                    reusingTextVersion: reusableSourceVersion,
+                    reusingSourceVersion: reusableSourceVersion,
                     isLocal: isLocal, currentMedia: reusableMedia, confinedTo: openingReadDirectory,
                     openNativeMedia: openNativeMedia
                 )
@@ -1983,7 +2036,7 @@ final class FileTab: nonisolated Identifiable {
                             table: "Editor"
                         )
                         return
-                    case .loading, .media, .unavailable: break
+                    case .loading, .media, .document, .unavailable: break
                     }
                 }
                 let reason: String
@@ -2010,7 +2063,7 @@ final class FileTab: nonisolated Identifiable {
                 case .text, .image:
                     self.reloadError = reason
                     return
-                case .loading, .media, .unavailable:
+                case .loading, .media, .document, .unavailable:
                     break
                 }
             }
@@ -2075,6 +2128,8 @@ final class FileTab: nonisolated Identifiable {
                   !self.isDirty, !self.hasMarkedSourceText, !self.hasPendingDelimitedEdit,
                   self.readOnlyReason == nil else { return }
             self.retireMedia()
+            self.documentPreview?.retire()
+            self.documentPreview = nil
             if case .text = loaded.content {
                 self.retireNativeEditor(keepingMarkdownLink: true)
             } else {
@@ -2084,7 +2139,7 @@ final class FileTab: nonisolated Identifiable {
             self.content = loaded.content
             switch loaded.content {
             case .text, .image, .media: self.openingReadDirectory = nil
-            case .loading, .unavailable: break
+            case .loading, .unavailable, .document: break
             }
             self.gifPlayback?.reset()
             if case .image(let image) = loaded.content, image.animationFrameCount > 1 {
@@ -2095,7 +2150,7 @@ final class FileTab: nonisolated Identifiable {
             if let encoding = loaded.encoding { self.fileEncoding = encoding }
             if case .media(let media) = loaded.content {
                 self.installMedia(media)
-            } else {
+            } else if case .text = loaded.content {
                 self.installNativeDocument(loaded.text, paragraphs: geometry?.paragraphs ?? [], index: geometry?.index)
             }
             self.preparedLineWidths = prepared
@@ -2143,7 +2198,7 @@ final class FileTab: nonisolated Identifiable {
             // different raw version may still decode to identical text (BOM).
             return fileEncoding == loaded.encoding &&
                 (savedSourceVersion == loaded.sourceVersion || TextFileEncoding.hasIdenticalCodeUnits(savedText, loaded.text))
-        case (.image, .image):
+        case (.image, .image), (.document, .document):
             return savedSourceVersion == loaded.sourceVersion
         case (.media(let current), .media(let new)):
             return current.asset === new.asset
@@ -2254,7 +2309,7 @@ final class FileTab: nonisolated Identifiable {
 
     /// Nil means the current stable text was checked against identical raw bytes.
     @concurrent private static func readContent(
-        path: String, backend: WorkspaceBackend, override: TextFileEncoding?, reusingTextVersion: WorkspaceFileVersion?,
+        path: String, backend: WorkspaceBackend, override: TextFileEncoding?, reusingSourceVersion: WorkspaceFileVersion?,
         isLocal: Bool, currentMedia: NativeMedia?, confinedTo directory: String?, openNativeMedia: OpenNativeMedia
     ) async throws -> LoadedContent? {
         guard !path.utf8.contains(0) else {
@@ -2276,6 +2331,10 @@ final class FileTab: nonisolated Identifiable {
             }
             return LoadedContent(content: content, text: "", encoding: nil, decodingFailed: false, sourceVersion: nil)
         }
+        if !isLocal, ReadOnlyDocument.isCandidate(path) {
+            return LoadedContent(content: .unavailable(String(localized: "Document preview is only available for files on this Mac.", table: "Editor")),
+                                 text: "", encoding: nil, decodingFailed: false, sourceVersion: nil)
+        }
         let data: Data
         let resource = directory.map { PreviewResource(path: path, directory: $0, backend: backend) }
         // The suffix is only a size-probe hint, not the format decision. Avoid
@@ -2295,8 +2354,8 @@ final class FileTab: nonisolated Identifiable {
         try Task.checkCancellation()
         // Still read and verify all bytes. A matching disk timestamp alone can
         // neither prove the content nor justify reusing its decoded string.
-        let version = reusingTextVersion?.byteCount == data.count ? WorkspaceFileVersion(data: data) : nil
-        if let version, version == reusingTextVersion { return nil }
+        let version = reusingSourceVersion?.byteCount == data.count ? WorkspaceFileVersion(data: data) : nil
+        if let version, version == reusingSourceVersion { return nil }
         if (suffix == "svg" || suffix == "svgz"), data.starts(with: [0x1f, 0x8b, 0x08]) {
             return LoadedContent(
                 content: .unavailable(String(localized: "Compressed SVG is not supported. Open an uncompressed SVG file.",
@@ -2325,6 +2384,21 @@ final class FileTab: nonisolated Identifiable {
             // A recognized magic prefix is only a candidate (e.g. a plain
             // text file starting with GIF89a). Preserve genuinely valid text.
             invalidRaster = true
+        }
+        do {
+            if let document = try await ReadOnlyDocument.decode(data, path: path) {
+                return LoadedContent(content: .document(document), text: "", encoding: nil, decodingFailed: false,
+                                     sourceVersion: version ?? WorkspaceFileVersion(data: data))
+            }
+        } catch let failure as ReadOnlyDocument.Failure {
+            let message = switch failure {
+            case .externalOnly:
+                String(localized: "This Office document opens in its default application.", table: "Editor")
+            case .externalContent:
+                String(localized: "This document contains external or active content.", table: "Editor")
+            }
+            return LoadedContent(content: .unavailable(message), text: "", encoding: nil,
+                                 decodingFailed: false, sourceVersion: nil)
         }
         if data.count <= maxTextBytes {
             let decoded = await TextFileEncoding.decode(data, path: path, backend: backend, override: override)
@@ -2495,6 +2569,15 @@ struct FileViewerView: View {
                     }
                     .onDisappear { [weak player] in player?.pause() }
                 }
+            case .document:
+                Group {
+                    if let preview = file.documentPreview {
+                        OfficeDocumentView(preview: preview, canFocus: canFocus, onFocused: onFocused)
+                    } else {
+                        ProgressView()
+                    }
+                }
+                .task(id: file.reloadRevision) { file.prepareDocumentPreview() }
             case .loading:
                 Color.clear
             case .unavailable(let reason):
@@ -2503,7 +2586,11 @@ struct FileViewerView: View {
                     Text(reason)
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
-                    if file.offersTextEncoding, file.readOnlyReason == nil {
+                    if !rendersOnlyPreview, file.canOpenDocumentExternally {
+                        Button(String(localized: "Open in Default Application", table: "Editor")) {
+                            openDocumentExternally()
+                        }
+                    } else if file.offersTextEncoding, file.readOnlyReason == nil {
                         Text(String(localized: "Use File → Reopen with Encoding to try another encoding.", table: "Editor"))
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
@@ -2530,6 +2617,24 @@ struct FileViewerView: View {
             guard let window = presentationWindow(), notification.object as? NSWindow === window else { return }
             if rendersOnlyPreview || file.showsFilePreview { file.refreshPreviewAssets() }
             if !rendersOnlyPreview, file.readOnlyReason == nil { file.refreshWhenSelected() }
+        }
+    }
+
+    private func openDocumentExternally() {
+        guard let window = presentationWindow(), window.isKeyWindow, canFocus() else { return }
+        onFocused()
+        Task { @MainActor in
+            @MainActor func isCurrent() -> Bool {
+                window.isKeyWindow && presentationWindow() === window
+                    && file.hasFilePresentation(presentationIdentity) && canFocus()
+            }
+            do {
+                try await file.openDocumentExternally(isCurrent: isCurrent)
+            } catch is CancellationError {
+                return
+            } catch {
+                if isCurrent() { WorkspaceNativeDialogs.showError(error, in: window) }
+            }
         }
     }
 
