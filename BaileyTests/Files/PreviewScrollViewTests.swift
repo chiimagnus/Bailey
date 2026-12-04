@@ -1279,8 +1279,8 @@ final class PreviewScrollViewTests: XCTestCase {
         scroll.update(image, loadOriginal: load, animationFrame: nil, paused: nil, toggleAnimation: nil,
                       resourceRevision: revision, viewportPosition: file?.graphicViewportPosition,
                       onViewportPositionChange: nil, annotationFile: file, annotationDocument: document,
-                      annotationState: document?.state, annotationSelection: document?.selection ?? [],
-                      annotationEditing: document?.isEditing == true, canAnnotate: file?.canAnnotateImage == true,
+                      annotationState: document?.state, annotationSelection: document?.canvasSelection ?? [],
+                      cropDraft: document?.cropDraft, annotationEditing: document?.isEditing == true, canAnnotate: file?.canAnnotateImage == true,
                       onFocused: {}, onAnnotationFailure: { _ in }, onDetailFailure: onDetailFailure)
         scroll.layoutSubtreeIfNeeded()
     }

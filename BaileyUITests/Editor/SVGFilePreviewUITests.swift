@@ -144,7 +144,8 @@ final class SVGFilePreviewUITests: XCTestCase {
         XCTAssertTrue(preview.waitForExistence(timeout: 12))
         XCTAssertEqual(preview.label, "SVG preview, Fit")
         XCTAssertEqual(preview.value as? String, "Fit")
-        preview.rightClick()
+        let center = preview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        XCUIElement.perform(withKeyModifiers: .control) { center.click() }
         let actual = WorkspaceUITestSupport.menuItem("100%", in: app)
         XCTAssertTrue(actual.waitForExistence(timeout: 5))
         actual.click()

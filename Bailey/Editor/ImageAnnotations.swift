@@ -6,15 +6,19 @@ import Observation
 /// bottom-left origin as the shared RasterPreviewCanvas.
 nonisolated enum ImageAnnotationTool: String, CaseIterable, Sendable {
     case select, pen, arrow, rectangle, ellipse, text, number, blur, pixelate, crop
+    case line, filledRectangle, highlight, spotlight, blackout, openArrow, doubleArrow, curvedArrow
 }
 
 nonisolated enum ImageAnnotationColor: String, Codable, CaseIterable, Sendable {
-    case red, orange, blue, white, black
+    case red, orange, yellow, green, blue, purple, white, black
 
     var cgColor: CGColor {
         switch self {
         case .red: CGColor(srgbRed: 0.9, green: 0.12, blue: 0.15, alpha: 1)
         case .orange: CGColor(srgbRed: 1, green: 0.5, blue: 0.05, alpha: 1)
+        case .yellow: CGColor(srgbRed: 1, green: 0.83, blue: 0.02, alpha: 1)
+        case .green: CGColor(srgbRed: 0.08, green: 0.68, blue: 0.34, alpha: 1)
+        case .purple: CGColor(srgbRed: 0.56, green: 0.31, blue: 0.87, alpha: 1)
         case .blue: CGColor(srgbRed: 0.12, green: 0.45, blue: 0.95, alpha: 1)
         case .white: CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
         case .black: CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
@@ -22,9 +26,28 @@ nonisolated enum ImageAnnotationColor: String, Codable, CaseIterable, Sendable {
     }
 }
 
+nonisolated enum ImageAnnotationTextStyle: String, Codable, CaseIterable, Sendable {
+    case plain, bold, monospaced, outlined, darkLabel, lightLabel, colorLabel
+
+    var inset: CGFloat {
+        switch self {
+        case .darkLabel, .lightLabel, .colorLabel: 5
+        default: 0
+        }
+    }
+}
+
 nonisolated struct ImageAnnotationLayer: Codable, Equatable, Identifiable, Sendable {
     enum Kind: String, Codable, Sendable {
         case pen, arrow, rectangle, ellipse, text, number, blur, pixelate
+        case line, filledRectangle, highlight, spotlight, blackout, openArrow, doubleArrow, curvedArrow
+
+        var hasEndpoints: Bool {
+            switch self {
+            case .line, .arrow, .openArrow, .doubleArrow, .curvedArrow: true
+            default: false
+            }
+        }
 
         var filtersPixels: Bool { self == .blur || self == .pixelate }
     }
@@ -39,9 +62,11 @@ nonisolated struct ImageAnnotationLayer: Codable, Equatable, Identifiable, Senda
     var strokeWidth: CGFloat
     var text: String
     private(set) var via: [CGPoint]
+    var textStyle: ImageAnnotationTextStyle?
 
     init(id: UUID = UUID(), kind: Kind, start: CGPoint, end: CGPoint,
-         color: ImageAnnotationColor, strokeWidth: CGFloat, text: String = "", via: [CGPoint] = []) {
+         color: ImageAnnotationColor, strokeWidth: CGFloat, text: String = "", via: [CGPoint] = [],
+         textStyle: ImageAnnotationTextStyle? = nil) {
         self.id = id
         self.kind = kind
         self.start = start
@@ -50,6 +75,7 @@ nonisolated struct ImageAnnotationLayer: Codable, Equatable, Identifiable, Senda
         self.strokeWidth = strokeWidth
         self.text = text
         self.via = via
+        self.textStyle = textStyle
     }
 
     var penPointCount: Int { kind == .pen ? 2 + via.count : 0 }
@@ -68,7 +94,8 @@ nonisolated struct ImageAnnotationLayer: Codable, Equatable, Identifiable, Senda
 
     var hitBounds: CGRect {
         let padding = switch kind {
-        case .arrow: strokeWidth * 2
+        case .arrow, .openArrow, .doubleArrow, .curvedArrow: strokeWidth * 2
+        case .line: strokeWidth / 2
         case .pen: strokeWidth / 2
         default: CGFloat.zero
         }
@@ -77,7 +104,18 @@ nonisolated struct ImageAnnotationLayer: Codable, Equatable, Identifiable, Senda
 
     func hit(_ point: CGPoint, tolerance: CGFloat) -> Bool {
         let tolerance = max(0, tolerance) + strokeWidth / 2
-        if kind == .pen || kind == .arrow {
+        if kind == .curvedArrow {
+            var previous = start
+            for step in 1...20 {
+                let t = CGFloat(step) / 20, u = 1 - t, control = curveControl
+                let next = CGPoint(x: u * u * start.x + 2 * u * t * control.x + t * t * end.x,
+                                   y: u * u * start.y + 2 * u * t * control.y + t * t * end.y)
+                if Self.hitsSegment(point, from: previous, to: next, tolerance: tolerance) { return true }
+                previous = next
+            }
+            return false
+        }
+        if kind == .pen || kind.hasEndpoints {
             var previous = start
             for next in via {
                 if Self.hitsSegment(point, from: previous, to: next, tolerance: tolerance) { return true }
@@ -95,6 +133,12 @@ nonisolated struct ImageAnnotationLayer: Codable, Equatable, Identifiable, Senda
         return true
     }
 
+    var curveControl: CGPoint {
+        let dx = end.x - start.x, dy = end.y - start.y
+        return CGPoint(x: (start.x + end.x) / 2 - dy * 0.35,
+                       y: (start.y + end.y) / 2 + dx * 0.35)
+    }
+
     private static func hitsSegment(_ point: CGPoint, from start: CGPoint, to end: CGPoint,
                                     tolerance: CGFloat) -> Bool {
         let dx = end.x - start.x, dy = end.y - start.y
@@ -103,6 +147,16 @@ nonisolated struct ImageAnnotationLayer: Codable, Equatable, Identifiable, Senda
         let t = squared == 0 ? 0 : min(1, max(0, (x * dx + y * dy) / squared))
         let offsetX = x - t * dx, offsetY = y - t * dy
         return offsetX * offsetX + offsetY * offsetY <= tolerance * tolerance
+    }
+
+    mutating func mapPoints(from source: CGRect, to destination: CGRect) {
+        func transform(_ point: CGPoint) -> CGPoint {
+            CGPoint(x: destination.minX + (point.x - source.minX) * destination.width / source.width,
+                    y: destination.minY + (point.y - source.minY) * destination.height / source.height)
+        }
+        start = transform(start)
+        end = transform(end)
+        via = via.map(transform)
     }
 
     mutating func translate(x: CGFloat, y: CGFloat) {
@@ -146,7 +200,7 @@ nonisolated struct ImageAnnotationState: Codable, Equatable, Sendable {
                   layer.via.allSatisfy(valid) else { throw CocoaError(.fileReadCorruptFile) }
             switch layer.kind {
             case .pen: break
-            case .arrow:
+            case _ where layer.kind.hasEndpoints:
                 guard layer.start != layer.end else { throw CocoaError(.fileReadCorruptFile) }
             default:
                 let bounds = layer.bounds
@@ -157,6 +211,7 @@ nonisolated struct ImageAnnotationState: Codable, Equatable, Sendable {
             } else if !layer.text.isEmpty {
                 throw CocoaError(.fileReadCorruptFile)
             }
+            guard layer.textStyle == nil || layer.kind == .text else { throw CocoaError(.fileReadCorruptFile) }
             if layer.kind == .number {
                 guard let number = Int(layer.text), number > 0, number <= Self.maximumLayers else {
                     throw CocoaError(.fileReadCorruptFile)
@@ -170,6 +225,110 @@ nonisolated struct ImageAnnotationState: Codable, Equatable, Sendable {
             }
         }
         return self
+    }
+}
+
+nonisolated enum ImageCropRatio: String, CaseIterable {
+    case free, original, square, standard, widescreen
+
+    func value(in size: CGSize) -> CGFloat? {
+        switch self {
+        case .free: nil
+        case .original: size.width / size.height
+        case .square: 1
+        case .standard: 4 / 3
+        case .widescreen: 16 / 9
+        }
+    }
+}
+
+/// A drag evaluates from the same starting rectangle on every pointer event.
+nonisolated struct ImageCropDrag {
+    enum Target {
+        case new, move, resize(x: Int, y: Int)
+    }
+
+    let start: CGPoint
+    let rect: CGRect
+    let target: Target
+
+    static func handles(in rect: CGRect) -> [(point: CGPoint, x: Int, y: Int)] {
+        [-1, 0, 1].flatMap { x in
+            [-1, 0, 1].compactMap { y in
+                guard x != 0 || y != 0 else { return nil }
+                return (CGPoint(x: rect.midX + CGFloat(x) * rect.width / 2,
+                                y: rect.midY + CGFloat(y) * rect.height / 2), x, y)
+            }
+        }
+    }
+
+    init(start: CGPoint, rect: CGRect, bounds: CGRect, tolerance: CGFloat) {
+        self.start = start
+        self.rect = rect
+        if let handle = Self.handles(in: rect)
+            .map({ ($0, hypot(start.x - $0.point.x, start.y - $0.point.y)) })
+            .min(by: { $0.1 < $1.1 }), handle.1 <= tolerance {
+            target = .resize(x: handle.0.x, y: handle.0.y)
+        } else if rect != bounds, rect.contains(start) {
+            target = .move
+        } else {
+            target = .new
+        }
+    }
+
+    func proposed(at pointer: CGPoint, in bounds: CGRect, ratio: CGFloat?, snap: CGFloat) -> CGRect? {
+        guard pointer.x.isFinite, pointer.y.isFinite else { return nil }
+        let dx = pointer.x - start.x, dy = pointer.y - start.y
+        func edge(_ value: CGFloat, _ limit: CGFloat) -> CGFloat {
+            if abs(value) <= snap { return 0 }
+            if abs(limit - value) <= snap { return limit }
+            return min(limit, max(0, value))
+        }
+        if case .move = target {
+            return CGRect(x: edge(rect.minX + dx, bounds.width - rect.width),
+                          y: edge(rect.minY + dy, bounds.height - rect.height),
+                          width: rect.width, height: rect.height).integral
+        }
+
+        let ax: CGFloat, ay: CGFloat, sx: Int, sy: Int, requestedWidth: CGFloat, requestedHeight: CGFloat
+        switch target {
+        case .new:
+            ax = start.x; ay = start.y
+            sx = dx < 0 ? -1 : 1; sy = dy < 0 ? -1 : 1
+            requestedWidth = abs(edge(pointer.x, bounds.width) - ax)
+            requestedHeight = abs(edge(pointer.y, bounds.height) - ay)
+            guard requestedWidth >= 1, requestedHeight >= 1 else { return nil }
+        case .resize(let x, let y):
+            sx = x; sy = y
+            ax = rect.midX - CGFloat(x) * rect.width / 2
+            ay = rect.midY - CGFloat(y) * rect.height / 2
+            requestedWidth = x == 0 ? rect.width : max(1, CGFloat(x) * (
+                edge(ax + CGFloat(x) * rect.width + dx, bounds.width) - ax))
+            requestedHeight = y == 0 ? rect.height : max(1, CGFloat(y) * (
+                edge(ay + CGFloat(y) * rect.height + dy, bounds.height) - ay))
+        case .move:
+            return nil
+        }
+
+        let availableWidth = sx == 0 ? 2 * min(ax, bounds.width - ax) : (sx < 0 ? ax : bounds.width - ax)
+        let availableHeight = sy == 0 ? 2 * min(ay, bounds.height - ay) : (sy < 0 ? ay : bounds.height - ay)
+        let width: CGFloat, height: CGFloat
+        if let ratio {
+            let wanted = sx == 0 ? requestedHeight * ratio :
+                (sy == 0 ? requestedWidth : max(requestedWidth, requestedHeight * ratio))
+            width = min(availableWidth, availableHeight * ratio, wanted)
+            height = width / ratio
+        } else {
+            width = min(availableWidth, requestedWidth)
+            height = min(availableHeight, requestedHeight)
+        }
+        guard width >= 1, height >= 1 else { return nil }
+        let x = ax - (sx == 0 ? width / 2 : sx < 0 ? width : 0)
+        let y = ay - (sy == 0 ? height / 2 : sy < 0 ? height : 0)
+        let rounded = CGRect(x: x.rounded(), y: y.rounded(),
+                             width: max(1, (x + width).rounded() - x.rounded()),
+                             height: max(1, (y + height).rounded() - y.rounded()))
+        return rounded.intersection(bounds)
     }
 }
 
@@ -194,8 +353,74 @@ final class ImageAnnotationDocument {
     var canMutate: Bool { permitsMutation?() ?? true }
     private var checkpoint: ImageAnnotationState?
     private(set) var selection: Set<UUID> = []
-    var tool: ImageAnnotationTool = .select
-    var color: ImageAnnotationColor = .red
+    var canvasSelection: Set<UUID> { tool == .select && textEdit == nil ? selection : [] }
+    var tool: ImageAnnotationTool = .select {
+        didSet {
+            guard oldValue != tool else { return }
+            cropDraft = tool == .crop && isEditing ? state.crop ?? imageBounds : nil
+            if tool != .select { selection.removeAll() }
+        }
+    }
+    private(set) var cropDraft: CGRect?
+    private(set) var cropRatio: ImageCropRatio = .free
+    var imageBounds: CGRect { CGRect(origin: .zero, size: size) }
+    private var drawingColor: ImageAnnotationColor = .red
+    private var highlightColor: ImageAnnotationColor = .yellow
+    private var drawingWidth: CGFloat?
+    private var drawingTextStyle: ImageAnnotationTextStyle = .plain
+    var color: ImageAnnotationColor {
+        get { selectedLayer?.color ?? (tool == .highlight ? highlightColor : drawingColor) }
+        set {
+            if tool == .highlight { highlightColor = newValue }
+            else { drawingColor = newValue }
+            if tool == .select { updateSelection { $0.color = newValue } }
+        }
+    }
+    var textStyle: ImageAnnotationTextStyle {
+        if let selectedLayer, selectedLayer.kind == .text { return selectedLayer.textStyle ?? .plain }
+        return drawingTextStyle
+    }
+    var canEditTextStyle: Bool { tool == .text || selectedLayer?.kind == .text }
+
+    var canEditColor: Bool {
+        let kind = selectedLayer?.kind ?? ImageAnnotationLayer.Kind(rawValue: tool.rawValue)
+        return kind != .blackout && kind != .spotlight && kind?.filtersPixels != true
+    }
+
+    func setTextStyle(_ style: ImageAnnotationTextStyle) {
+        drawingTextStyle = style
+        guard tool == .select else { return }
+        updateSelection { layer in
+            guard layer.kind == .text,
+                  let next = fittedText(layer.text, anchor: CGPoint(x: layer.bounds.minX, y: layer.bounds.maxY),
+                    line: layer.strokeWidth, color: layer.color, style: style, id: layer.id) else { return }
+            layer = next
+        }
+    }
+
+    var defaultStrokeWidth: CGFloat { min(24, max(2, min(size.width, size.height) * 0.004)) }
+    var strokeWidth: CGFloat { selectedLayer?.strokeWidth ?? drawingWidth ?? defaultStrokeWidth }
+    var selectedLayer: ImageAnnotationLayer? {
+        guard tool == .select, selection.count == 1 else { return nil }
+        return state.layers.first { selection.contains($0.id) }
+    }
+
+    func setStrokeWidth(_ width: CGFloat) {
+        let width = min(128, max(1, width))
+        drawingWidth = width
+        if tool == .select {
+            updateSelection { layer in
+                if layer.kind == .text {
+                    guard let next = fittedText(layer.text, anchor: CGPoint(x: layer.bounds.minX, y: layer.bounds.maxY),
+                        line: width, color: layer.color, style: layer.textStyle ?? .plain, id: layer.id) else { return }
+                    layer = next
+                } else {
+                    layer.strokeWidth = width
+                }
+            }
+        }
+    }
+
     var textEdit: TextEdit?
     private(set) var textError: String?
 
@@ -220,6 +445,7 @@ final class ImageAnnotationDocument {
     func finish() {
         guard canMutate, textEdit == nil else { return }
         checkpoint = nil
+        tool = .select
         textError = nil
         selection.removeAll()
     }
@@ -271,20 +497,27 @@ final class ImageAnnotationDocument {
         return result
     }
 
-    func proposedGesture(from first: CGPoint, to last: CGPoint, via: [CGPoint] = []) -> ImageAnnotationState {
+    func proposedGesture(from first: CGPoint, to last: CGPoint, via: [CGPoint] = [],
+                         constrained: Bool = false) -> ImageAnnotationState {
         guard canMutate, isEditing, first.x.isFinite, first.y.isFinite, last.x.isFinite, last.y.isFinite else { return state }
         if tool == .select {
             return movedSelection(by: CGPoint(x: last.x - first.x, y: last.y - first.y))
         }
         guard tool != .text else { return state }
-        let a = clamped(first), b = clamped(last)
-        let line = min(24, max(2, min(size.width, size.height) * 0.004))
-        var result = state
-        if tool == .crop {
-            let rect = rectangle(a, b).integral.intersection(CGRect(origin: .zero, size: size))
-            if rect.width >= 1, rect.height >= 1 { result.crop = rect }
-            return result
+        let a = clamped(first)
+        var b = clamped(last)
+        if constrained, let kind = ImageAnnotationLayer.Kind(rawValue: tool.rawValue) {
+            if kind.hasEndpoints {
+                b = constrainedDirection(from: a, to: b)
+            } else if kind != .pen && kind != .number && kind != .highlight {
+                let dx = b.x - a.x, dy = b.y - a.y
+                let side = min(abs(dx), abs(dy))
+                b = CGPoint(x: a.x + (dx < 0 ? -side : side), y: a.y + (dy < 0 ? -side : side))
+            }
         }
+        let line = drawingWidth ?? defaultStrokeWidth
+        var result = state
+        guard tool != .crop else { return state }
         guard result.layers.count < ImageAnnotationState.maximumLayers else { return result }
         let kind: ImageAnnotationLayer.Kind
         var start = a, end = b, text = ""
@@ -304,10 +537,15 @@ final class ImageAnnotationDocument {
             guard result.penPointCount + points.count + 2 <= ImageAnnotationState.maximumPenPoints else { return result }
             kind = .pen
             intermediate = points
-        case .arrow:
-            guard hypot(b.x - a.x, b.y - a.y) >= 1 else { return result }
-            kind = .arrow
+        case .arrow, .line, .openArrow, .doubleArrow, .curvedArrow:
+            guard hypot(b.x - a.x, b.y - a.y) >= 1,
+                  let endpointKind = ImageAnnotationLayer.Kind(rawValue: tool.rawValue) else { return result }
+            kind = endpointKind
         case .rectangle: kind = .rectangle
+        case .filledRectangle: kind = .filledRectangle
+        case .highlight: kind = .highlight
+        case .spotlight: kind = .spotlight
+        case .blackout: kind = .blackout
         case .ellipse: kind = .ellipse
         case .blur: kind = .blur
         case .pixelate: kind = .pixelate
@@ -323,21 +561,24 @@ final class ImageAnnotationDocument {
                             y: min(size.height - side, max(0, a.y - side / 2)))
             end = CGPoint(x: start.x + side, y: start.y + side)
         }
-        if kind != .arrow, kind != .pen {
+        if !kind.hasEndpoints, kind != .pen {
             let rect = rectangle(start, end)
             guard rect.width >= 1, rect.height >= 1 else { return result }
         }
-        result.layers.append(.init(kind: kind, start: start, end: end, color: color, strokeWidth: line,
+        if kind == .spotlight { result.layers.removeAll { $0.kind == .spotlight } }
+        let markColor: ImageAnnotationColor = kind == .blackout || kind == .spotlight ? .black : color
+        result.layers.append(.init(kind: kind, start: start, end: end, color: markColor, strokeWidth: line,
                                    text: text, via: intermediate))
         return result
     }
 
-    func commitGesture(from first: CGPoint, to last: CGPoint, via: [CGPoint] = []) {
+    func commitGesture(from first: CGPoint, to last: CGPoint, via: [CGPoint] = [], constrained: Bool = false) {
         guard canMutate, isEditing else { return }
         if tool == .text {
-            textEdit = .init(id: nil, point: clamped(first), text: "")
+            editSelectedText(at: first)
+            if textEdit == nil { textEdit = .init(id: nil, point: clamped(first), text: "") }
         } else {
-            replace(with: proposedGesture(from: first, to: last, via: via))
+            replace(with: proposedGesture(from: first, to: last, via: via, constrained: constrained))
         }
     }
 
@@ -359,24 +600,118 @@ final class ImageAnnotationDocument {
         let index = edit.id.flatMap { id in result.layers.firstIndex { $0.id == id } }
         guard index != nil || result.layers.count < ImageAnnotationState.maximumLayers else { return }
         let existing = index.map { result.layers[$0] }
-        let line = existing?.strokeWidth ?? min(24, max(2, min(size.width, size.height) * 0.004))
-        let measured = ImageAnnotationDrawing.textSize(text, strokeWidth: line,
-            within: CGSize(width: min(size.width, max(80, line * 60)), height: size.height))
-        guard measured.height <= size.height else {
+        let line = existing?.strokeWidth ?? drawingWidth ?? defaultStrokeWidth
+        let anchor = existing.map { CGPoint(x: $0.bounds.minX, y: $0.bounds.maxY) } ?? edit.point
+        guard let layer = fittedText(text, anchor: anchor, line: line, color: existing?.color ?? color,
+                                     style: existing?.textStyle ?? drawingTextStyle, id: existing?.id ?? UUID()) else {
             textError = String(localized: "The annotation text does not fit on this image.", table: "Editor")
             return
         }
-        let anchor = existing.map { CGPoint(x: $0.bounds.minX, y: $0.bounds.maxY) } ?? edit.point
-        let start = CGPoint(x: min(size.width - measured.width, max(0, anchor.x)),
-                            y: min(size.height - measured.height, max(0, anchor.y - measured.height)))
-        let layer = ImageAnnotationLayer(id: existing?.id ?? UUID(), kind: .text, start: start,
-            end: CGPoint(x: start.x + measured.width, y: start.y + measured.height),
-            color: existing?.color ?? color, strokeWidth: line, text: text)
         if let index { result.layers[index] = layer }
         else { result.layers.append(layer) }
         replace(with: result)
         selection = [layer.id]
         cancelText()
+    }
+
+    private func fittedText(_ text: String, anchor: CGPoint, line: CGFloat, color: ImageAnnotationColor,
+                            style: ImageAnnotationTextStyle, id: UUID) -> ImageAnnotationLayer? {
+        let maximum = CGSize(width: min(size.width, max(80, line * 60)), height: size.height)
+        let measured = ImageAnnotationDrawing.textSize(text, strokeWidth: line, within: maximum, style: style)
+        guard measured.height <= size.height else { return nil }
+        let start = CGPoint(x: min(size.width - measured.width, max(0, anchor.x)),
+                            y: min(size.height - measured.height, max(0, anchor.y - measured.height)))
+        return ImageAnnotationLayer(id: id, kind: .text, start: start,
+            end: CGPoint(x: start.x + measured.width, y: start.y + measured.height),
+            color: color, strokeWidth: line, text: text, textStyle: style == .plain ? nil : style)
+    }
+
+    private func updateSelection(_ update: (inout ImageAnnotationLayer) -> Void) {
+        guard canMutate, isEditing, !selection.isEmpty else { return }
+        var next = state
+        for index in next.layers.indices where selection.contains(next.layers[index].id) {
+            update(&next.layers[index])
+        }
+        replace(with: next)
+    }
+
+    func moveSelection(by delta: CGPoint) {
+        guard canMutate, isEditing else { return }
+        replace(with: movedSelection(by: delta))
+    }
+
+    func duplicateSelection() {
+        guard canMutate, isEditing, !selection.isEmpty else { return }
+        let layers = state.layers.filter { selection.contains($0.id) }
+        guard state.layers.count + layers.count <= ImageAnnotationState.maximumLayers,
+              state.penPointCount + layers.reduce(0, { $0 + $1.penPointCount }) <= ImageAnnotationState.maximumPenPoints
+        else { return }
+        let bounds = layers.reduce(CGRect.null) { $0.union($1.bounds) }
+        let dx: CGFloat = bounds.maxX + 12 <= size.width ? 12 : -min(12, bounds.minX)
+        let dy: CGFloat = bounds.minY >= 12 ? -12 : min(12, size.height - bounds.maxY)
+        var next = state
+        let copies = layers.map { layer in
+            var copy = ImageAnnotationLayer(kind: layer.kind, start: layer.start, end: layer.end,
+                color: layer.color, strokeWidth: layer.strokeWidth, text: layer.text, via: layer.via,
+                textStyle: layer.textStyle)
+            copy.translate(x: dx, y: dy)
+            return copy
+        }
+        next.layers.append(contentsOf: copies)
+        replace(with: next)
+        selection = Set(copies.map(\.id))
+    }
+
+    // A selected rectangular layer and crop use the same native-sized handles.
+    // Arrows retain independent tail and head instead of resizing an invisible box.
+    enum Grip {
+        case rectangle(ImageCropDrag)
+        case endpoint(UUID, start: Bool)
+    }
+
+    func grip(at point: CGPoint, tolerance: CGFloat) -> Grip? {
+        guard let layer = selectedLayer else { return nil }
+        if layer.kind.hasEndpoints {
+            if hypot(point.x - layer.start.x, point.y - layer.start.y) <= tolerance {
+                return .endpoint(layer.id, start: true)
+            }
+            if hypot(point.x - layer.end.x, point.y - layer.end.y) <= tolerance {
+                return .endpoint(layer.id, start: false)
+            }
+            return nil
+        }
+        guard layer.bounds.width >= 1, layer.bounds.height >= 1 else { return nil }
+        let drag = ImageCropDrag(start: point, rect: layer.bounds, bounds: imageBounds, tolerance: tolerance)
+        if case .resize = drag.target { return .rectangle(drag) }
+        return nil
+    }
+
+    func movedGrip(_ grip: Grip, to point: CGPoint, constrained: Bool) -> ImageAnnotationState {
+        var next = state
+        guard let layer = selectedLayer, let index = next.layers.firstIndex(where: { $0.id == layer.id }) else {
+            return next
+        }
+        switch grip {
+        case .endpoint(let id, let start):
+            guard id == layer.id else { return next }
+            let other = start ? layer.end : layer.start
+            var target = clamped(point)
+            if constrained { target = constrainedDirection(from: other, to: target) }
+            guard hypot(target.x - other.x, target.y - other.y) >= 1 else { return next }
+            if start { next.layers[index].start = target }
+            else { next.layers[index].end = target }
+        case .rectangle(let drag):
+            guard drag.rect == layer.bounds else { return next }
+            let ratio = constrained ? layer.bounds.width / layer.bounds.height : nil
+            guard let rect = drag.proposed(at: point, in: imageBounds, ratio: ratio, snap: 0) else { return next }
+            next.layers[index].mapPoints(from: layer.bounds, to: rect)
+        }
+        return next
+    }
+
+    func commitGrip(_ grip: Grip, to point: CGPoint, constrained: Bool) {
+        guard canMutate, isEditing else { return }
+        replace(with: movedGrip(grip, to: point, constrained: constrained))
     }
 
     func removeSelection() {
@@ -386,11 +721,42 @@ final class ImageAnnotationDocument {
         replace(with: result)
     }
 
+    func updateCrop(_ rect: CGRect) {
+        guard canMutate, cropDraft != nil, rect.width >= 1, rect.height >= 1,
+              imageBounds.contains(rect) else { return }
+        cropDraft = rect
+    }
+
+    func setCropRatio(_ choice: ImageCropRatio) {
+        guard canMutate, let cropDraft else { return }
+        cropRatio = choice
+        guard let ratio = choice.value(in: size) else { return }
+        let width = min(cropDraft.width, cropDraft.height * ratio)
+        let height = width / ratio
+        updateCrop(CGRect(x: cropDraft.midX - width / 2, y: cropDraft.midY - height / 2,
+                          width: width, height: height).integral.intersection(imageBounds))
+    }
+
+    func applyCrop() {
+        guard canMutate, let cropDraft else { return }
+        var result = state
+        result.crop = cropDraft == imageBounds ? nil : cropDraft
+        replace(with: result)
+        tool = .select
+    }
+
+    func cancelCrop() { if cropDraft != nil { tool = .select } }
+
     func resetCrop() {
         guard canMutate, isEditing else { return }
-        var result = state
-        result.crop = nil
-        replace(with: result)
+        if cropDraft != nil {
+            cropRatio = .free
+            updateCrop(imageBounds)
+        } else {
+            var result = state
+            result.crop = nil
+            replace(with: result)
+        }
     }
 
     private func replace(with value: ImageAnnotationState) {
@@ -405,6 +771,16 @@ final class ImageAnnotationDocument {
         selection.formIntersection(Set(state.layers.map(\.id)))
         if grouping { undoManager.endUndoGrouping() }
         onChange?()
+    }
+
+    private func constrainedDirection(from start: CGPoint, to end: CGPoint) -> CGPoint {
+        let dx = end.x - start.x, dy = end.y - start.y
+        let angle = (atan2(dy, dx) / (.pi / 4)).rounded() * (.pi / 4)
+        let x = cos(angle), y = sin(angle)
+        let horizontal = abs(x) < 0.0001 ? CGFloat.infinity : (x < 0 ? start.x : size.width - start.x) / abs(x)
+        let vertical = abs(y) < 0.0001 ? CGFloat.infinity : (y < 0 ? start.y : size.height - start.y) / abs(y)
+        let length = min(hypot(dx, dy), horizontal, vertical)
+        return clamped(CGPoint(x: start.x + x * length, y: start.y + y * length))
     }
 
     private func clamped(_ point: CGPoint) -> CGPoint {
