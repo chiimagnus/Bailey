@@ -774,8 +774,15 @@ final class WorkspaceWindowModel {
         return focusedPreviewFile?.previewKind == .svg ? view : nil
     }
 
+    private var focusedAnnotationZoomView: ImageAnnotationViewport? {
+        guard !isClosed, !isCommandPaletteVisible, let window = attachedWindow, window.attachedSheet == nil,
+              case .file(let file)? = selectedProject?.focusedContent,
+              let view = file.annotationViewport, view.canControl(in: window) else { return nil }
+        return view
+    }
+
     var canZoomContent: Bool {
-        focusedFontRole != nil || focusedZoomWebView != nil || focusedGraphicZoomView != nil
+        focusedFontRole != nil || focusedZoomWebView != nil || focusedGraphicZoomView != nil || focusedAnnotationZoomView != nil
     }
 
     func zoomContent(_ action: ContentZoomAction, settings: AppSettings = .shared) {
@@ -783,6 +790,8 @@ final class WorkspaceWindowModel {
             settings.adjustFontSize(role, action: action)
         } else if let webView = focusedZoomWebView {
             webView.pageZoom = action.pageZoom(webView.pageZoom)
+        } else if let view = focusedAnnotationZoomView {
+            view.zoom(action)
         } else if let view = focusedGraphicZoomView {
             switch action {
             case .increase: view.zoomIn()

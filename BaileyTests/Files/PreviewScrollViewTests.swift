@@ -805,64 +805,103 @@ final class PreviewScrollViewTests: XCTestCase {
         defer { window.close(); file.retireContent() }
         window.orderBack(nil)
 
-        func mount() async throws -> PreviewScrollView {
-            let host = NSHostingView(rootView: FileViewerView(file: file))
+        func mount() async throws -> ImageAnnotationViewport {
+            let previous = file.annotationViewport
+            let host = NSHostingView(rootView: FileViewerView(file: file, presentationWindow: { window }))
             window.contentView = host
-            try await waitFor { previewScroll(in: host) != nil }
-            host.layoutSubtreeIfNeeded()
-            return try XCTUnwrap(previewScroll(in: host))
+            try await waitFor("Mount the annotatable single-frame raster") {
+                host.layoutSubtreeIfNeeded()
+                return file.annotationViewport !== previous && file.annotationViewport?.hasLayout == true
+            }
+            XCTAssertNil(previewScroll(in: host))
+            return try XCTUnwrap(file.annotationViewport)
+        }
+        func waitForPosition(_ position: PreviewScrollView.Position, in canvas: ImageAnnotationViewport) async throws {
+            try await waitFor("Restore the original pixel scale and center") {
+                guard let actual = canvas.storedPosition else { return false }
+                return actual.pixelScale == position.pixelScale &&
+                    abs(actual.center.x - position.center.x) <= 2 && abs(actual.center.y - position.center.y) <= 2
+            }
         }
 
         let first = try await mount()
-        first.setZoom(3, at: CGPoint(x: 600, y: 450))
-        first.contentView.scroll(to: CGPoint(x: 150, y: 210))
-        first.reflectScrolledClipView(first.contentView)
-        let visible = first.contentView.bounds
-        XCTAssertEqual(first.pixelScale, 3, accuracy: 0.001)
-        XCTAssertLessThan(visible.midX, 460)
-        XCTAssertLessThan(visible.midY, 410)
+        first.setZoom(.pixels(3), at: first.layout.viewportCenter)
+        try await waitFor("Report the first zoom") { file.graphicViewportPosition?.pixelScale == 3 }
+        let offset = CGPoint(x: 150, y: 210)
+        first.pan(to: offset)
+        try await waitFor("Report the actual pan") {
+            hypot(first.layout.contentOffset.x - offset.x, first.layout.contentOffset.y - offset.y) < 1 &&
+                file.graphicViewportPosition == first.storedPosition
+        }
+        let position = try XCTUnwrap(file.graphicViewportPosition)
 
         window.contentView = NSView(frame: frame)
-        XCTAssertNil(first.window)
+        try await waitFor("Retire the old canvas on unmount") { !first.installed }
         window.setContentSize(NSSize(width: 620, height: 460))
         let remounted = try await mount()
         XCTAssertFalse(remounted === first)
-        XCTAssertEqual(remounted.pixelScale, 3, accuracy: 0.001)
-        XCTAssertEqual(remounted.contentView.bounds.midX, visible.midX, accuracy: 2)
-        XCTAssertEqual(remounted.contentView.bounds.midY, visible.midY, accuracy: 2)
+        try await waitForPosition(position, in: remounted)
+
+        let hostDuringRename = try XCTUnwrap(window.contentView)
+        let document = try XCTUnwrap(file.imageAnnotations)
+        XCTAssertTrue(remounted.canControl(in: window))
+        document.begin()
+        document.tool = .arrow
+        document.commitGesture(from: CGPoint(x: 180, y: 625), to: CGPoint(x: 290, y: 715))
+        let beforeRename = file.fileContentRevision
+        try await waitFor("Publish annotation pixels before the original is renamed") {
+            remounted.composition.frame?.revision == beforeRename
+        }
+        let positionDuringRename = try XCTUnwrap(remounted.storedPosition)
 
         let renamed = root.appending(path: "Renamed.gif")
         try FileManager.default.moveItem(at: url, to: renamed)
         file.updatePath(renamed.path)
-        let renamedView = try await mount()
-        XCTAssertEqual(renamedView.pixelScale, 3, accuracy: 0.001)
-        XCTAssertEqual(renamedView.contentView.bounds.midX, visible.midX, accuracy: 2)
-        XCTAssertEqual(renamedView.contentView.bounds.midY, visible.midY, accuracy: 2)
+        XCTAssertNotEqual(file.fileContentRevision, beforeRename)
+        try await waitFor("Rebind the still-mounted SwiftUI canvas and publish its marks at the new path") {
+            hostDuringRename.layoutSubtreeIfNeeded()
+            return file.annotationViewport === remounted && remounted.canControl(in: window) &&
+                remounted.composition.frame?.revision == file.fileContentRevision
+        }
+        XCTAssertTrue(window.contentView === hostDuringRename)
+        XCTAssertTrue(file.imageAnnotations === document)
+        try await waitForPosition(positionDuringRename, in: remounted)
+        let newFrame = try XCTUnwrap(remounted.composition.frame)
+        XCTAssertEqual(newFrame.state.layers.map(\.kind), [.arrow])
         XCTAssertEqual(try Data(contentsOf: renamed), bytes)
 
-        renamedView.fit()
+        document.cancel()
+        try await waitFor("Distinguish a subsequently replaced image from a rename") { !file.isDirty }
+        remounted.zoom(.reset)
+        try await waitFor("Reset the saved position on Fit") { file.graphicViewportPosition == nil }
         let fitted = try await mount()
-        XCTAssertLessThan(fitted.pixelScale, 3)
-        XCTAssertEqual(fitted.contentView.bounds.midX, 600, accuracy: 2)
-        XCTAssertEqual(fitted.contentView.bounds.midY, 450, accuracy: 2)
-        fitted.setZoom(3, at: CGPoint(x: 600, y: 450))
+        XCTAssertTrue(fitted.isFitting)
+        XCTAssertLessThan(fitted.layout.pixelScale, 3)
+        let fitCenter = fitted.layout.imagePoint(for: fitted.layout.viewportCenter)
+        XCTAssertEqual(fitCenter.x, 600, accuracy: 2)
+        XCTAssertEqual(fitCenter.y, 450, accuracy: 2)
+        fitted.setZoom(.pixels(3), at: fitted.layout.viewportCenter)
+        try await waitFor("Report zoom before replacing the source") { file.graphicViewportPosition?.pixelScale == 3 }
 
         let revision = file.reloadRevision
         let replacement = try makeLongGIF(width: 300, height: 200, count: 1)
         try replacement.write(to: renamed, options: .atomic)
         let sameHost = try XCTUnwrap(window.contentView)
         file.reloadFromDiskIfClean()
-        try await waitFor("An accepted pixel revision replaces only its native canvas in the same SwiftUI host") {
+        try await waitFor("An accepted pixel revision replaces only its canvas in the same SwiftUI host") {
             sameHost.layoutSubtreeIfNeeded()
-            guard let viewport = previewScroll(in: sameHost) else { return false }
-            return file.reloadRevision > revision && viewport !== fitted && file.graphicViewport === viewport
+            guard let viewport = file.annotationViewport else { return false }
+            return file.reloadRevision > revision && viewport !== fitted && viewport.hasLayout
         }
-        let reloaded = try XCTUnwrap(previewScroll(in: sameHost))
+        let reloaded = try XCTUnwrap(file.annotationViewport)
         XCTAssertTrue(window.contentView === sameHost)
-        let retiredPixel = try XCTUnwrap(renderedBitmap(fitted, region: CGRect(x: 50, y: 50, width: 1, height: 1)))
-        XCTAssertEqual(retiredPixel.colorAt(x: 0, y: 0)?.alphaComponent, 0)
-        XCTAssertEqual(reloaded.pixelScale, 1, accuracy: 0.001)
-        XCTAssertEqual(reloaded.documentView?.frame.size, NSSize(width: 300, height: 200))
+        XCTAssertFalse(fitted.installed)
+        XCTAssertFalse(fitted.hasLayout)
+        XCTAssertNil(fitted.details.patch)
+        XCTAssertNil(fitted.composition.frame)
+        XCTAssertTrue(reloaded.isFitting)
+        XCTAssertEqual(reloaded.layout.pixelScale, 1, accuracy: 0.001)
+        XCTAssertEqual(reloaded.layout.extent.size, CGSize(width: 300, height: 200))
         XCTAssertEqual(try Data(contentsOf: renamed), replacement)
     }
 
@@ -1190,39 +1229,40 @@ final class PreviewScrollViewTests: XCTestCase {
             guard case .image = file.content, case .image = other.content else { return false }
             return file.imageAnnotations != nil
         }
-        guard case .image(let image) = file.content, case .image(let neighborImage) = other.content else { return }
+        guard case .image = file.content, case .image = other.content else { return }
         let document = try XCTUnwrap(file.imageAnnotations)
         let load = try XCTUnwrap(file.originalImageRequest())
         let otherLoad = try XCTUnwrap(other.originalImageRequest())
         let revision = file.fileContentRevision
         let gate = RasterCropGate()
         let otherGate = RasterCropGate()
-        let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 170, height: 140),
-                              styleMask: [.titled], backing: .buffered, defer: false)
-        let otherWindow = NSWindow(contentRect: CGRect(x: -2400, y: -2000, width: 170, height: 140),
-                                   styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        otherWindow.isReleasedWhenClosed = false
-        let scroll = RasterScrollView(frame: try XCTUnwrap(window.contentView).bounds, renderDetail: gate.render)
-        let otherScroll = RasterScrollView(frame: try XCTUnwrap(otherWindow.contentView).bounds, renderDetail: otherGate.render)
+        let firstViewport = ImageAnnotationViewport(details: RasterDetailPresentation(render: gate.render))
+        let secondViewport = ImageAnnotationViewport(details: RasterDetailPresentation(render: otherGate.render))
         defer {
-            scroll.retire(); otherScroll.retire()
+            firstViewport.retire(); secondViewport.retire()
             gate.releaseAll(); otherGate.releaseAll()
-            window.close(); otherWindow.close()
         }
-        window.contentView = scroll
-        otherWindow.contentView = otherScroll
+        let visible = CGRect(x: 2410, y: 12, width: 170, height: 140)
+        let bounds = CGRect(origin: .zero, size: size)
         var reads = 0
-        func configureOld() {
-            mountRaster(scroll, image: image, load: { reads += 1; return try await load() }, file: file, revision: revision)
+        func configureOld(visible rect: CGRect = visible) {
+            firstViewport.install(file: file, revision: revision, window: nil)
+            guard firstViewport.installed else { return }
+            firstViewport.details.update(revision: revision, visible: rect, extent: bounds, load: {
+                reads += 1
+                return try await load()
+            }, isCurrent: { [weak file] in file?.fileContentRevision == revision })
         }
+        let otherRevision = other.fileContentRevision
+        secondViewport.install(file: other, revision: otherRevision, window: nil)
+        secondViewport.details.update(revision: otherRevision, visible: visible, extent: bounds, load: otherLoad,
+                                      isCurrent: { [weak other] in other?.fileContentRevision == otherRevision })
         configureOld()
-        mountRaster(otherScroll, image: neighborImage, load: otherLoad, file: other, revision: other.fileContentRevision)
-        scroll.actualSize()
-        otherScroll.actualSize()
-        try await waitFor("Hold separate real PNG crops in two mounted native views") {
+        try await waitFor("Hold separate real PNG crops in two registered SwiftUI owners") {
             gate.requests.count == 1 && otherGate.requests.count == 1
         }
+        XCTAssertTrue(file.annotationViewport === firstViewport)
+        XCTAssertTrue(other.annotationViewport === secondViewport)
 
         document.begin()
         document.tool = .rectangle
@@ -1230,7 +1270,7 @@ final class PreviewScrollViewTests: XCTestCase {
         XCTAssertTrue(file.isDirty)
         let draft = document.state
         let selection = document.selection
-        panRaster(scroll, to: 2510)
+        configureOld(visible: visible.offsetBy(dx: 10, dy: 0))
         XCTAssertEqual(document.selection, selection)
         XCTAssertEqual(document.state, draft)
         let sidecar = URL(fileURLWithPath: ImageAnnotationSidecar.path(for: url.path))
@@ -1241,11 +1281,13 @@ final class PreviewScrollViewTests: XCTestCase {
             project.tabs.map(\.id) == [neighbor.id]
         }
         let accepted = try Data(contentsOf: sidecar)
-        XCTAssertTrue(scroll.window === window, "The test intentionally retains the old native view and its window")
-        XCTAssertNil(file.graphicViewport)
-        XCTAssertFalse(rasterIsGreen(scroll, column: 2500), "The old canvas must immediately release its poster")
-        XCTAssertTrue(other.graphicViewport === otherScroll)
-        XCTAssertTrue(rasterIsGreen(otherScroll, column: 2500))
+        XCTAssertFalse(firstViewport.installed, "Project close retires the editor even if its owner is still retained")
+        XCTAssertNil(file.annotationViewport)
+        XCTAssertNil(firstViewport.details.source, "The closed owner must release decoded source pixels immediately")
+        XCTAssertNil(firstViewport.details.patch)
+        XCTAssertNil(firstViewport.composition.frame)
+        XCTAssertTrue(other.annotationViewport === secondViewport)
+        XCTAssertNotNil(secondViewport.details.source)
         try await waitFor("Actual Project close must cancel only its held crop") { gate.cancelled.contains(0) }
         XCTAssertFalse(otherGate.cancelled.contains(0))
         otherGate.release(0)
@@ -1253,8 +1295,8 @@ final class PreviewScrollViewTests: XCTestCase {
             otherGate.finished.contains(0)
         }
         configureOld()
-        XCTAssertNil(file.graphicViewport, "A later stale representable update cannot reclaim a closed tab")
-        XCTAssertFalse(rasterIsGreen(scroll, column: 2500))
+        XCTAssertNil(file.annotationViewport, "A later stale attachment cannot reclaim a closed tab")
+        XCTAssertNil(firstViewport.details.patch)
 
         project.openLocalFile(url.path)
         let reopened = try XCTUnwrap(project.selectedTab)
@@ -1265,8 +1307,11 @@ final class PreviewScrollViewTests: XCTestCase {
         XCTAssertEqual(current.imageAnnotations?.state, draft)
         gate.release(0)
         try await waitFor("Close left no held renderer") { gate.finished.contains(0) }
-        XCTAssertFalse(rasterIsGreen(scroll, column: 2500))
-        XCTAssertTrue(rasterIsGreen(otherScroll, column: 2500))
+        XCTAssertNil(firstViewport.details.patch)
+        let neighborPatch = try XCTUnwrap(secondViewport.details.patch)
+        XCTAssertTrue(neighborPatch.rect.contains(CGPoint(x: 2500, y: 80)))
+        let pixels = NSBitmapImageRep(cgImage: neighborPatch.image)
+        XCTAssertGreaterThan(try XCTUnwrap(pixels.colorAt(x: pixels.pixelsWide / 2, y: pixels.pixelsHigh / 2)).greenComponent, 0.9)
         XCTAssertEqual(reads, 1)
         XCTAssertEqual(try Data(contentsOf: url), raw)
         XCTAssertEqual(try Data(contentsOf: neighborURL), raw)
@@ -1275,13 +1320,9 @@ final class PreviewScrollViewTests: XCTestCase {
 
     private func mountRaster(_ scroll: RasterScrollView, image: RasterPreview, load: (() async throws -> RasterDetail)?,
                              file: FileTab? = nil, revision: String = "", onDetailFailure: @escaping (Bool) -> Void = { _ in }) {
-        let document = file?.imageAnnotations
         scroll.update(image, loadOriginal: load, animationFrame: nil, paused: nil, toggleAnimation: nil,
-                      resourceRevision: revision, viewportPosition: file?.graphicViewportPosition,
-                      onViewportPositionChange: nil, annotationFile: file, annotationDocument: document,
-                      annotationState: document?.state, annotationSelection: document?.canvasSelection ?? [],
-                      cropDraft: document?.cropDraft, annotationEditing: document?.isEditing == true, canAnnotate: file?.canAnnotateImage == true,
-                      onFocused: {}, onAnnotationFailure: { _ in }, onDetailFailure: onDetailFailure)
+                      resourceRevision: revision, viewportPosition: nil, onViewportPositionChange: nil,
+                      file: file, onFocused: {}, onDetailFailure: onDetailFailure)
         scroll.layoutSubtreeIfNeeded()
     }
 
@@ -2378,7 +2419,7 @@ final class PreviewScrollViewTests: XCTestCase {
               <circle cx="300" cy="350" r="80" fill="white"/>
             </svg>
             """.utf8)
-        let raster = try makeLongGIF(width: 1200, height: 900, count: 1)
+        let raster = try makeLongGIF(width: 1200, height: 900, count: 2)
         let viewport = CGRect(x: -2000, y: -2000, width: 400, height: 320)
         let window = NSWindow(contentRect: viewport, styleMask: [.titled, .resizable],
                               backing: .buffered, defer: false)
@@ -2405,6 +2446,17 @@ final class PreviewScrollViewTests: XCTestCase {
             }
             let view = try await mount()
             XCTAssertEqual(view.accessibilityIdentifier(), identifier)
+            if name.hasSuffix(".gif") {
+                XCTAssertNil(file.annotationViewport)
+                let playback = try XCTUnwrap(file.gifPlayback)
+                if !playback.isPaused(automaticallyPlays: true) {
+                    playback.togglePause(automaticallyPlays: true)
+                }
+                let resume = String(localized: "Resume Animation", table: "Editor")
+                try await waitFor("Publish the native GIF playback action") {
+                    view.accessibilityCustomActions()?.last?.name == resume
+                }
+            }
             let label = name.hasSuffix(".svg")
                 ? String(localized: "SVG preview", table: "Editor")
                 : String(localized: "Image preview", table: "Editor")
@@ -2424,9 +2476,7 @@ final class PreviewScrollViewTests: XCTestCase {
                 expectedActions += [String(localized: "Copy PNG…", table: "Editor"),
                                     String(localized: "Export PNG…", table: "Editor")]
             } else {
-                expectedActions += [String(localized: "Annotate Image", table: "Editor"),
-                                    String(localized: "Copy Annotated Image", table: "Editor"),
-                                    String(localized: "Export Annotated Image…", table: "Editor")]
+                expectedActions += [String(localized: "Resume Animation", table: "Editor")]
             }
             XCTAssertEqual(actions.map(\.name), expectedActions)
             XCTAssertEqual(actions.map(\.name), view.menu?.items.map(\.title))

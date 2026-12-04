@@ -74,13 +74,7 @@ final class ImageAnnotationOutput {
         activeID = nil
         task?.cancel()
         task = nil
-        // Native viewport retirement can run during a SwiftUI update.
-        if notice != nil {
-            Task { [weak self] in
-                guard self?.activeID == nil else { return }
-                self?.notice = nil
-            }
-        }
+        if notice != nil { notice = nil }
         if let panel {
             panel.sheetParent?.endSheet(panel, returnCode: .cancel)
         }
