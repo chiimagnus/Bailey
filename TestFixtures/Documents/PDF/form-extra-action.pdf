@@ -1,0 +1,59 @@
+%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] /AA << /C << /S /URI /URI (http://127.0.0.1:49287/bailey-pdf-canary) >> >> >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Count 3 /Kids [4 0 R 6 0 R 8 0 R] >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R   >>
+endobj
+5 0 obj
+<< /Length 78 >>
+stream
+BT /F1 14 Tf 42 750 Td (001-PAGE-ALPHA-NEEDLE) Tj
+0 -12 Td (BETA-NEEDLE) Tj
+ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R   >>
+endobj
+7 0 obj
+<< /Length 78 >>
+stream
+BT /F1 14 Tf 42 750 Td (002-PAGE-ALPHA-NEEDLE) Tj
+0 -12 Td (BETA-NEEDLE) Tj
+ET
+endstream
+endobj
+8 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 3 0 R >> >> /Contents 9 0 R   >>
+endobj
+9 0 obj
+<< /Length 78 >>
+stream
+BT /F1 14 Tf 42 750 Td (003-PAGE-ALPHA-NEEDLE) Tj
+0 -12 Td (BETA-NEEDLE) Tj
+ET
+endstream
+endobj
+xref
+0 10
+0000000000 65535 f 
+0000000009 00000 n 
+0000000160 00000 n 
+0000000229 00000 n 
+0000000299 00000 n 
+0000000427 00000 n 
+0000000555 00000 n 
+0000000683 00000 n 
+0000000811 00000 n 
+0000000939 00000 n 
+trailer << /Size 10 /Root 1 0 R >>
+startxref
+1067
+%%EOF

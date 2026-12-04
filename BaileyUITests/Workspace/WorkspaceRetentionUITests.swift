@@ -29,7 +29,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(toggle.waitForExistence(timeout: 8))
         XCTAssertEqual(String(describing: toggle.value ?? ""), "1")
         XCTAssertTrue(settings.staticTexts[
-            "Applies to web links in Markdown previews and source. Turn off to open them in Bailey."
+            "Applies to web links in Markdown, HTML previews, and PDF. Turn off to open them in Bailey."
         ].exists)
         toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
         XCTAssertEqual(String(describing: toggle.value ?? ""), "0")

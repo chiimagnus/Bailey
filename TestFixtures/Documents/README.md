@@ -5,6 +5,8 @@
 - document.docx：三页图文及原生公式，验证外开原文件，不在 Bailey 内渲染。
 - deck.pptx：三张幻灯片，各有图片、形状和独立结束标记。
 - workbook.xlsx：三个普通工作表，各有不同名称和末尾单元格标记。
+- document.pdf：三页中文、图片、查找标记和表单；locked.pdf 要求密码，no-copy.pdf 禁止复制。
+- PDF/：最小生成 PDF，分别检查页内／本机 HTTP 链接、主动动作边界和 180 页查找取消。
 
 Office 文件由 python-docx、python-pptx、openpyxl 生成。
 生成工具只在本任务临时环境中运行；测试读取固定字节，不依赖这些 Python 包或 Office 安装。
