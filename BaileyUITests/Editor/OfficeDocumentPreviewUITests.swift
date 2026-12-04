@@ -62,15 +62,15 @@ final class OfficeDocumentPreviewUITests: XCTestCase {
         let brokenRow = WorkspaceUITestSupport.fileRow(broken, in: window)
         XCTAssertTrue(brokenRow.waitForExistence(timeout: 12))
         brokenRow.doubleClick()
-        XCTAssertTrue(window.buttons["Open in Default Application"].waitForExistence(timeout: 12))
+        XCTAssertTrue(window.buttons["Open in Another Application"].waitForExistence(timeout: 12))
         XCTAssertTrue(window.staticTexts["Could not read file"].exists)
         XCTAssertFalse(workbookGrid.exists)
 
         let wordRow = WorkspaceUITestSupport.fileRow(word, in: window)
         XCTAssertTrue(wordRow.waitForExistence(timeout: 12))
         wordRow.doubleClick()
-        XCTAssertTrue(window.buttons["Open in Default Application"].waitForExistence(timeout: 12))
-        XCTAssertTrue(window.staticTexts["This Office document opens in its default application."].exists)
+        XCTAssertTrue(window.buttons["Open in Another Application"].waitForExistence(timeout: 12))
+        XCTAssertTrue(window.staticTexts["This Office document can only be opened in another application."].exists)
         XCTAssertFalse(firstSheet.exists, "A new file must not inherit the last sheet's render surface")
 
         let workbookTab = WorkspaceUITestSupport.fileTab(workbook, in: window)

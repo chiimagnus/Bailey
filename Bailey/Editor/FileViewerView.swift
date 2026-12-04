@@ -1160,14 +1160,26 @@ final class FileTab: nonisolated Identifiable {
     func openDocumentExternally(isCurrent: @MainActor () -> Bool) async throws {
         let url = try await externalDocumentURL(isCurrent: isCurrent)
         guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
-        guard let application = NSWorkspace.shared.urlForApplication(toOpen: url),
-              !["chiimagnus.bailey", "chiimagnus.bailey.dev"].contains(Bundle(url: application)?.bundleIdentifier ?? "") else {
+        let workspace = NSWorkspace.shared
+        guard let application = Self.externalDocumentApplication(
+            preferred: workspace.urlForApplication(toOpen: url),
+            alternatives: workspace.urlsForApplications(toOpen: url)
+        ) else {
             throw NSError(domain: "Bailey.Document", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: String(localized: "Choose a different default application for this file in Finder.", table: "Editor")
+                NSLocalizedDescriptionKey: String(localized: "No other installed application can open this document.", table: "Editor")
             ])
         }
-        _ = try await NSWorkspace.shared.open([url], withApplicationAt: application,
-                                             configuration: NSWorkspace.OpenConfiguration())
+        _ = try await workspace.open([url], withApplicationAt: application,
+                                     configuration: NSWorkspace.OpenConfiguration())
+    }
+
+    static func externalDocumentApplication(preferred: URL?, alternatives: @autoclosure () -> [URL]) -> URL? {
+        func external(_ url: URL) -> Bool {
+            guard let identifier = Bundle(url: url)?.bundleIdentifier else { return false }
+            return identifier != "chiimagnus.bailey" && identifier != "chiimagnus.bailey.dev"
+        }
+        if let preferred, external(preferred) { return preferred }
+        return alternatives().first(where: external)
     }
 
     func worksheetCSVExportRequest(for preview: XLSXDataPreview) async throws -> XLSXCSVExportRequest {
@@ -2434,7 +2446,7 @@ final class FileTab: nonisolated Identifiable {
         } catch let failure as ReadOnlyDocument.Failure {
             let message = switch failure {
             case .externalOnly:
-                String(localized: "This Office document opens in its default application.", table: "Editor")
+                String(localized: "This Office document can only be opened in another application.", table: "Editor")
             case .externalContent:
                 String(localized: "This document contains external or active content.", table: "Editor")
             case .lockedPDF:
@@ -2643,7 +2655,7 @@ struct FileViewerView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
                     if !rendersOnlyPreview, file.canOpenDocumentExternally {
-                        Button(String(localized: "Open in Default Application", table: "Editor")) {
+                        Button(String(localized: "Open in Another Application", table: "Editor")) {
                             openDocumentExternally()
                         }
                     } else if file.offersTextEncoding, file.readOnlyReason == nil {

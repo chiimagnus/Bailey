@@ -134,10 +134,13 @@ final class WorkspaceWindowsUITests: XCTestCase {
     func testLaunchServicesOpensAndReusesFilesInTheExistingDevWindow() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("incoming.swift", text: "let external = true\n")
-        let unicode = try fixture.file("中文 🧪.swift", text: "let 测试 = 1\n")
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("TestFixtures/Documents/document.docx")
+        let word = fixture.root.appendingPathComponent("中文 🧪.DOCX")
+        try FileManager.default.copyItem(at: source, to: word)
         let nested = try fixture.file("nested/deep.md", text: "# hello\n")
         let app = try WorkspaceUITestSupport.launch(
-            in: self, project: fixture.root, clipboardIsReadOnly: true
+            in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true
         )
         WorkspaceUITestSupport.element("bailey.dock.git", in: app).click()
         let originalWindowCount = app.windows.count
@@ -172,11 +175,13 @@ final class WorkspaceWindowsUITests: XCTestCase {
         XCTAssertTrue(editor.waitForExistence(timeout: 15))
         XCTAssertEqual(window.buttons.matching(identifier: "bailey.tab.file").count, 1,
                        "Repeated system opens must reuse the existing buffer")
-        NSWorkspace.shared.open([unicode, nested], withApplicationAt: bundle, configuration: config) {
+        NSWorkspace.shared.open([nested, word], withApplicationAt: bundle, configuration: config) {
             _, error in XCTAssertNil(error, "System batch-open must deliver both file URLs")
         }
-        XCTAssertTrue(WorkspaceUITestSupport.fileTab(unicode, in: window)
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(word, in: window)
             .waitForExistence(timeout: 15))
+        XCTAssertTrue(window.buttons["Open in Another Application"].waitForExistence(timeout: 12),
+                      "A Word document delivered by the system must expose the external handoff")
         XCTAssertTrue(WorkspaceUITestSupport.fileTab(nested, in: window)
             .waitForExistence(timeout: 15))
         XCTAssertEqual(window.buttons.matching(identifier: "bailey.tab.file").count, 3,
@@ -184,7 +189,7 @@ final class WorkspaceWindowsUITests: XCTestCase {
         XCTAssertEqual(app.windows.count, originalWindowCount,
                        "External document opening must not create an additional workspace window")
         XCTAssertEqual(try Data(contentsOf: file), Data("let external = true\n".utf8))
-        XCTAssertEqual(try Data(contentsOf: unicode), Data("let 测试 = 1\n".utf8))
+        XCTAssertEqual(try Data(contentsOf: word), try Data(contentsOf: source))
         XCTAssertEqual(try Data(contentsOf: nested), Data("# hello\n".utf8))
     }
 

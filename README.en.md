@@ -30,7 +30,7 @@ Bailey has no built-in AI and works alongside your preferred AI coding tools, wh
   multiple windows with independent layouts.
 - **File viewing and editing:** Native source editing and syntax highlighting, CSV and TSV
   table editing, previews for Markdown, HTML, SVG, images, PPTX, and PDF, plus local audio and video playback.
-  View XLSX worksheets and export them as CSV. Word documents open in the default app.
+  View XLSX worksheets and export them as CSV. Open Word documents in another app.
 - **Remote development and browser:** Browse and edit remote project files and inspect Git
   over SSH. Open web pages and development servers in the built-in browser.
 

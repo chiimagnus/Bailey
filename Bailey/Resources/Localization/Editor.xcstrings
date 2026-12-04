@@ -2446,19 +2446,19 @@
         }
       }
     },
-    "This Office document opens in its default application." : {
+    "This Office document can only be opened in another application." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "This Office document opens in its default application."
+            "value" : "This Office document can only be opened in another application."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "此 Office 文档需用默认应用打开。"
+            "value" : "此 Office 文档需用其他应用打开。"
           }
         }
       }
@@ -2490,36 +2490,36 @@
         }
       }
     },
-    "Open in Default Application" : {
+    "Open in Another Application" : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Open in Default Application"
+            "value" : "Open in Another Application"
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "用默认应用打开"
+            "value" : "用其他应用打开"
           }
         }
       }
     },
-    "Choose a different default application for this file in Finder." : {
+    "No other installed application can open this document." : {
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Choose a different default application for this file in Finder."
+            "value" : "No other installed application can open this document."
           }
         },
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请在 Finder 为此文件选择其他默认应用。"
+            "value" : "此 Mac 未安装其他能打开该文档的应用。"
           }
         }
       }

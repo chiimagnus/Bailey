@@ -1090,7 +1090,7 @@ struct DockTabGroupView: View {
                 }
             }
             if file.canOpenDocumentExternally {
-                Button(String(localized: "Open in Default Application", table: "Editor")) {
+                Button(String(localized: "Open in Another Application", table: "Editor")) {
                     guard case .file(let current)? = currentMenuTab(tabID)?.content else { return }
                     Task { @MainActor in
                         do {

@@ -119,6 +119,104 @@ import ZIPFoundation
         XCTAssertEqual(try Data(contentsOf: outside), bytes)
     }
 
+    func testDocumentsFromOutsideTheProjectOpenInExistingTabsWithoutCreatingAProject() async throws {
+        let root = try directory()
+        let application = WorkspaceApplication()
+        let window = application.makeWindow()
+        defer { window.windowClosed() }
+        let documents = ["document.docx", "deck.pptx", "workbook.xlsx", "document.pdf"].map(fixture)
+        XCTAssertEqual(window.openExternalLocalItems(documents), documents)
+        XCTAssertTrue(window.projects.isEmpty)
+        window.addLocalFolders([root])
+        XCTAssertTrue(window.openExternalLocalItems(documents).isEmpty)
+        let project = try XCTUnwrap(window.selectedProject)
+        XCTAssertEqual(window.projects.count, 1)
+        let tabs = project.tabs.compactMap { tab -> FileTab? in
+            if case .file(let file) = tab.content { return file }
+            return nil
+        }
+        XCTAssertEqual(Set(tabs.map(\.path)), Set(documents.map(\.path)))
+        for (url, expected) in zip(documents, [nil, .slides, .workbook, .pdf] as [ReadOnlyDocument.Kind?]) {
+            let file = try XCTUnwrap(tabs.first { $0.path == url.path })
+            file.loadIfNeeded()
+            try? await file.waitForText()
+            if let expected {
+                guard case .document(let document) = file.content else { return XCTFail(url.lastPathComponent) }
+                XCTAssertEqual(document.kind, expected)
+            } else if case .unavailable = file.content {
+                XCTAssertTrue(file.canOpenDocumentExternally)
+            } else {
+                XCTFail("Word remains external only")
+            }
+        }
+        XCTAssertTrue(window.openExternalLocalItems(documents).isEmpty)
+        XCTAssertEqual(project.tabs.count, documents.count)
+        XCTAssertEqual(window.projects.count, 1)
+    }
+
+    func testExternalApplicationSelectionKeepsAnotherDefaultAndNeverReturnsBailey() throws {
+        let folder = try directory()
+        func app(_ name: String, _ identifier: String) throws -> URL {
+            let url = folder.appendingPathComponent(name + ".app")
+            let contents = url.appendingPathComponent("Contents", isDirectory: true)
+            try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+            let plist = try PropertyListSerialization.data(
+                fromPropertyList: ["CFBundleIdentifier": identifier, "CFBundlePackageType": "APPL"],
+                format: .xml, options: 0
+            )
+            try plist.write(to: contents.appendingPathComponent("Info.plist"))
+            return url
+        }
+        let production = try app("Bailey", "chiimagnus.bailey")
+        let development = try app("Bailey Dev", "chiimagnus.bailey.dev")
+        let first = try app("Reader", "test.bailey.reader")
+        let preferred = try app("Preferred Reader", "test.bailey.preferred")
+        let stale = folder.appendingPathComponent("Removed.app")
+        let ranked = [stale, development, production, first, preferred]
+        XCTAssertEqual(FileTab.externalDocumentApplication(preferred: preferred, alternatives: ranked), preferred)
+        for choice in [production, development, stale, nil] {
+            XCTAssertEqual(FileTab.externalDocumentApplication(preferred: choice, alternatives: ranked), first)
+        }
+        XCTAssertNil(FileTab.externalDocumentApplication(preferred: production, alternatives: [stale, development]))
+    }
+
+    func testOfficeVariantsStayExplicitExternalOnlyAndPreserveOriginalBytes() async throws {
+        let docx = try Data(contentsOf: fixture("document.docx"))
+        let deck = try Data(contentsOf: fixture("deck.pptx"))
+        let book = try Data(contentsOf: fixture("workbook.xlsx"))
+        let samples = [
+            (docx, ["DOCX", "docm", "dotx", "dotm"]),
+            (deck, ["pptm", "ppsx", "ppsm", "potx", "potm"]),
+            (book, ["xlsm", "XLSB", "xltx", "xltm"]),
+            (Data([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), ["doc", "dot", "ppt", "pps", "pot", "xls", "xlt"]),
+        ]
+        let folder = try directory()
+        for (bytes, extensions) in samples {
+            for suffix in extensions {
+                let url = folder.appendingPathComponent("文档样本." + suffix)
+                try bytes.write(to: url)
+                let file = await load(url)
+                defer { file.retireContent() }
+                guard case .unavailable = file.content else {
+                    XCTFail("\(suffix) must not mount a native renderer or open as text")
+                    continue
+                }
+                file.prepareDocumentPreview()
+                XCTAssertTrue(file.canOpenDocumentExternally, suffix)
+                XCTAssertNil(file.documentPreview, suffix)
+                XCTAssertNil(file.xlsxDataPreview, suffix)
+                XCTAssertFalse(file.offersTextEncoding, suffix)
+                if file.canOpenDocumentExternally {
+                    let accepted = try await file.externalDocumentURL { true }
+                    XCTAssertEqual(try Data(contentsOf: accepted), bytes, suffix)
+                    XCTAssertEqual(accepted.path, try LocalWorkspaceBackend.readableFile(at: url.path).path)
+                }
+            }
+        }
+        XCTAssertFalse(ReadOnlyDocument.isCandidate("/tmp/regular.zip"))
+        XCTAssertFalse(ReadOnlyDocument.isCandidate("/tmp/program.xlam"))
+    }
+
     func testWordAllowsExternalOpenWithoutCreatingARenderer() async throws {
         let url = try directory().appendingPathComponent("外开.DOCX")
         let original = try Data(contentsOf: fixture("document.docx"))

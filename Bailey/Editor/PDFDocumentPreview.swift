@@ -432,7 +432,7 @@ struct PDFDocumentView: View {
                     ContentUnavailableView {
                         Label(error, systemImage: "doc")
                     } actions: {
-                        Button(String(localized: "Open in Default Application", table: "Editor"), action: onOpenExternal)
+                        Button(String(localized: "Open in Another Application", table: "Editor"), action: onOpenExternal)
                     }
                 } else if preview.pageCount == 0 {
                     ProgressView()
