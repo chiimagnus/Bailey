@@ -40,3 +40,6 @@ HTML 目标继续显示网页。HTTP(S) 链接按浏览器设置交给系统默�
 `HTMLFilePreviewTests` 检查真实 WebKit 脚本执行、资源路径、编码、图片及外部请求隔离；`HTMLFilePreviewUITests`
 检查系统菜单、源码、并排与磁盘原字节，`HTMLExplicitBrowserUITests` 检查显式运行及保存保护。
 资源、条件保存及关闭的共用回归见[文件预览共用验收](../testing.md#文件预览共用验收)。
+
+原静态预览方案与阶段证据见 Git 历史 `8d4c01b1:.github/features/html-live-preview/`；
+其中禁止脚本的前提已失效，历史验收不代表当前版本补验通过。
