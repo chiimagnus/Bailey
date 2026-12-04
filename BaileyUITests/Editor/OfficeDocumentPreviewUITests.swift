@@ -69,8 +69,13 @@ final class OfficeDocumentPreviewUITests: XCTestCase {
         let wordRow = WorkspaceUITestSupport.fileRow(word, in: window)
         XCTAssertTrue(wordRow.waitForExistence(timeout: 12))
         wordRow.doubleClick()
-        XCTAssertTrue(window.buttons["Open in Another Application"].waitForExistence(timeout: 12))
-        XCTAssertTrue(window.staticTexts["This Office document can only be opened in another application."].exists)
+        let reader = window.descendants(matching: .any).matching(identifier: "bailey.word.preview").firstMatch
+        XCTAssertTrue(reader.waitForExistence(timeout: 15), "A real Word document must open inside Bailey")
+        let finalParagraph = reader.staticTexts.matching(NSPredicate(
+            format: "label CONTAINS %@ OR value CONTAINS %@", "PAGE-3-END", "PAGE-3-END"
+        )).firstMatch
+        XCTAssertTrue(finalParagraph.waitForExistence(timeout: 15), "Display actual Word body through the last page")
+        XCTAssertFalse(window.buttons["Open in Another Application"].exists)
         XCTAssertFalse(firstSheet.exists, "A new file must not inherit the last sheet's render surface")
 
         let workbookTab = WorkspaceUITestSupport.fileTab(workbook, in: window)

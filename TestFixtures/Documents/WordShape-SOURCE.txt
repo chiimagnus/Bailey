@@ -1,0 +1,3 @@
+Apache POI test-data/document/shapes-with-text.docx, fixed 2915fbea02307270f9137d678ffaa79343f97f18, unmodified.
+Source https://github.com/apache/poi/blob/2915fbea02307270f9137d678ffaa79343f97f18/test-data/document/shapes-with-text.docx
+SHA256 1ef4d8cbfd5e2333897ab3193b58ce445cee7e45476d39e5626a4c7097f72d95

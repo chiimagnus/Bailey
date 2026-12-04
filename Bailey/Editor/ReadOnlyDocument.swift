@@ -4,7 +4,7 @@ import ZIPFoundation
 /// Verified bytes, not an independently opened URL or a second writable document.
 nonisolated struct ReadOnlyDocument: Sendable {
     enum Kind: Sendable {
-        case slides, workbook, pdf
+        case word, slides, workbook, pdf
     }
 
     enum Failure: Error, Sendable {
@@ -34,14 +34,14 @@ nonisolated struct ReadOnlyDocument: Sendable {
     ].compactMap { "<!DOCTYPE".data(using: $0) }
 
     private static let externalOfficeExtensions: Set<String> = [
-        "doc", "docx", "docm", "dot", "dotx", "dotm",
+        "doc", "docm", "dot", "dotm",
         "ppt", "pptm", "pps", "ppsm", "pot", "potm",
         "xls", "xlsm", "xlsb", "xlt", "xltm",
     ]
 
     static func isCandidate(_ path: String) -> Bool {
         let suffix = (path as NSString).pathExtension.lowercased()
-        return ["pptx", "ppsx", "potx", "xlsx", "xltx", "pdf"].contains(suffix)
+        return ["docx", "dotx", "pptx", "ppsx", "potx", "xlsx", "xltx", "pdf"].contains(suffix)
             || externalOfficeExtensions.contains(suffix)
     }
 
@@ -106,6 +106,9 @@ nonisolated struct ReadOnlyDocument: Sendable {
         let root: String
         let namespace: String
         switch declared {
+        case "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+             "application/vnd.openxmlformats-officedocument.wordprocessingml.template.main+xml":
+            kind = .word; root = "document"; namespace = "wordprocessingml"
         case "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml",
              "application/vnd.openxmlformats-officedocument.presentationml.slideshow.main+xml",
              "application/vnd.openxmlformats-officedocument.presentationml.template.main+xml":
@@ -115,23 +118,27 @@ nonisolated struct ReadOnlyDocument: Sendable {
             kind = .workbook; root = "workbook"; namespace = "spreadsheetml"
         default: throw Failure.externalOnly
         }
-        guard !["xlsx", "xltx"].contains(suffix) || kind == .workbook,
+        guard !["docx", "dotx"].contains(suffix) || kind == .word,
+              !["xlsx", "xltx"].contains(suffix) || kind == .workbook,
               archiveMemberCount(data) == members.count,
               xml[part]?.matches(root, in: namespace) == true else {
             throw CocoaError(.fileReadCorruptFile)
         }
 
         // Verify essential child parts before presenting a document.
-        let childType = "application/vnd.openxmlformats-officedocument.\(namespace).\(kind == .slides ? "slide" : "worksheet")+xml"
-        let childRoot = kind == .slides ? "sld" : "worksheet"
+        let child: (type: String, root: String)? = switch kind {
+        case .slides: ("slide", "sld")
+        case .workbook: ("worksheet", "worksheet")
+        case .word, .pdf: nil
+        }
         for record in manifest.records {
             let type = record["ContentType"]?.lowercased() ?? ""
             if ["macroenabled", "vbaproject", "activex", "oleobject"].contains(where: type.contains) {
                 throw Failure.externalContent
             }
-            if type == childType {
+            if let child, type == "application/vnd.openxmlformats-officedocument.\(namespace).\(child.type)+xml" {
                 guard let name = record["PartName"], name.hasPrefix("/"),
-                      let child = resolve(name, in: []), xml[child]?.matches(childRoot, in: namespace) == true else {
+                      let path = resolve(name, in: []), xml[path]?.matches(child.root, in: namespace) == true else {
                     throw CocoaError(.fileReadCorruptFile)
                 }
             }
@@ -153,7 +160,8 @@ nonisolated struct ReadOnlyDocument: Sendable {
                 let rawType = relation["Type"]
                 let type = rawType?.split(separator: "/").last
                 let workbookPart = kind == .workbook && name == workbookRelationships
-                let sheetType = kind == .workbook ? rawType.flatMap(XLSXPackage.relationshipType) : nil
+                let standardType = rawType.flatMap(XLSXPackage.relationshipType)
+                let sheetType = kind == .workbook ? standardType : nil
                 let id = relation["Id"]
                 if workbookPart {
                     guard let id, !id.isEmpty, workbookIDs.insert(id).inserted else {
@@ -166,6 +174,10 @@ nonisolated struct ReadOnlyDocument: Sendable {
                 if workbookPart, sheetType == "externalLink", mode == nil || mode == "Internal" { continue }
                 if kind == .workbook, mode == "External",
                    sheetType == "externalLinkPath" || sheetType == "hyperlink" { continue }
+                // Word only presents the locally generated document. Its
+                // isolated reader strips link activation and external images.
+                if kind == .word, mode == "External",
+                   standardType == "hyperlink" || standardType == "image" { continue }
                 if mode == "External" || type == "externalLink" || type == "oleObject"
                     || type == "package" || type == "vbaProject" || type == "control" {
                     throw Failure.externalContent

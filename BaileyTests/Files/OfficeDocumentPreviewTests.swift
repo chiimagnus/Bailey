@@ -136,18 +136,13 @@ import ZIPFoundation
             return nil
         }
         XCTAssertEqual(Set(tabs.map(\.path)), Set(documents.map(\.path)))
-        for (url, expected) in zip(documents, [nil, .slides, .workbook, .pdf] as [ReadOnlyDocument.Kind?]) {
+        for (url, expected) in zip(documents, [ReadOnlyDocument.Kind.word, .slides, .workbook, .pdf]) {
             let file = try XCTUnwrap(tabs.first { $0.path == url.path })
             file.loadIfNeeded()
             try? await file.waitForText()
-            if let expected {
-                guard case .document(let document) = file.content else { return XCTFail(url.lastPathComponent) }
-                XCTAssertEqual(document.kind, expected)
-            } else if case .unavailable = file.content {
-                XCTAssertTrue(file.canOpenDocumentExternally)
-            } else {
-                XCTFail("Word remains external only")
-            }
+            guard case .document(let document) = file.content else { return XCTFail(url.lastPathComponent) }
+            XCTAssertEqual(document.kind, expected)
+            XCTAssertFalse(file.offersExternalDocumentFallback)
         }
         XCTAssertTrue(window.openExternalLocalItems(documents).isEmpty)
         XCTAssertEqual(project.tabs.count, documents.count)
@@ -186,6 +181,7 @@ import ZIPFoundation
             ("ppsx", "deck.pptx", "presentationml.presentation", "presentationml.slideshow", ReadOnlyDocument.Kind.slides),
             ("potx", "deck.pptx", "presentationml.presentation", "presentationml.template", .slides),
             ("xltx", "workbook.xlsx", "spreadsheetml.sheet", "spreadsheetml.template", .workbook),
+            ("dotx", "document.docx", "wordprocessingml.document", "wordprocessingml.template", .word),
         ] {
             let archive = try Archive(data: Data(contentsOf: fixture(source)), accessMode: .read)
             var manifest = Data()
@@ -208,6 +204,9 @@ import ZIPFoundation
             if expected == .slides {
                 XCTAssertNotNil(file.documentPreview)
                 XCTAssertNil(file.xlsxDataPreview)
+            } else if expected == .word {
+                XCTAssertNotNil(file.wordPreview)
+                XCTAssertNil(file.documentPreview)
             } else {
                 XCTAssertNil(file.documentPreview)
                 let preview = try XCTUnwrap(file.xlsxDataPreview)
@@ -226,7 +225,7 @@ import ZIPFoundation
         let deck = try Data(contentsOf: fixture("deck.pptx"))
         let book = try Data(contentsOf: fixture("workbook.xlsx"))
         let samples = [
-            (docx, ["DOCX", "docm", "dotx", "dotm"]),
+            (docx, ["DOCM", "dotm"]),
             (deck, ["pptm", "ppsm", "potm"]),
             (book, ["xlsm", "XLSB", "xltm"]),
             (Data([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), ["doc", "dot", "ppt", "pps", "pot", "xls", "xlt"]),
@@ -243,7 +242,8 @@ import ZIPFoundation
                     continue
                 }
                 file.prepareDocumentPreview()
-                XCTAssertTrue(file.canOpenDocumentExternally, suffix)
+                XCTAssertTrue(file.offersExternalDocumentFallback, suffix)
+                XCTAssertNil(file.wordPreview, suffix)
                 XCTAssertNil(file.documentPreview, suffix)
                 XCTAssertNil(file.xlsxDataPreview, suffix)
                 XCTAssertFalse(file.offersTextEncoding, suffix)
@@ -258,18 +258,34 @@ import ZIPFoundation
         XCTAssertFalse(ReadOnlyDocument.isCandidate("/tmp/program.xlam"))
     }
 
-    func testWordAllowsExternalOpenWithoutCreatingARenderer() async throws {
-        let url = try directory().appendingPathComponent("外开.DOCX")
+    func testWordKeepsItsOwnReadOnlyDocumentAndRetiresOnReplacement() async throws {
+        let url = try directory().appendingPathComponent("文档.DOCX")
         let original = try Data(contentsOf: fixture("document.docx"))
         try original.write(to: url)
         let file = await load(url)
         defer { file.retireContent() }
-        XCTAssertTrue(file.canOpenDocumentExternally)
+        guard case .document(let document) = file.content else { return XCTFail("Word must open within Bailey") }
+        XCTAssertEqual(document.kind, .word)
+        XCTAssertFalse(file.offersExternalDocumentFallback)
+        XCTAssertNil(file.wordPreview, "Metadata reads must not create the native surface")
         file.prepareDocumentPreview()
-        XCTAssertNil(file.documentPreview, "The first version does not render Word in-app")
+        let preview = try XCTUnwrap(file.wordPreview)
+        XCTAssertNil(file.documentPreview, "Word does not use the lossy Quick Look renderer")
         XCTAssertFalse(file.offersTextEncoding)
         XCTAssertFalse(file.canPreviewFile)
+        await file.save()
         XCTAssertEqual(try Data(contentsOf: url), original)
+        file.refreshWhenSelected()
+        try? await file.waitForText()
+        XCTAssertTrue(file.wordPreview === preview, "Identical bytes keep the same native owner")
+
+        let broken = try modifyingPackage("document.docx", ["word/document.xml": Data("<w:broken>".utf8)])
+        try broken.write(to: url, options: .atomic)
+        file.refreshWhenSelected()
+        try? await file.waitForText()
+        XCTAssertNil(file.wordPreview)
+        XCTAssertTrue(file.offersExternalDocumentFallback)
+        XCTAssertEqual(try Data(contentsOf: url), broken)
     }
 
     func testCorruptedEntryChecksumIsRejected() async throws {
