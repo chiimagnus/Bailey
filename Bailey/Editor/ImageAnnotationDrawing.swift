@@ -356,9 +356,10 @@ nonisolated enum ImageAnnotationDrawing {
     /// Temporary filter outlines are not exported. Until actual composited
     /// pixels arrive, obscure the affected region rather than show raw pixels
     /// as though a redaction had already been rendered.
-    static func drawPending(_ state: ImageAnnotationState, bounds: CGRect, in context: CGContext) {
-        drawSpotlights(state, bounds: bounds, in: context)
-        for layer in state.layers {
+    static func drawPending(_ state: ImageAnnotationState, bounds: CGRect, in context: CGContext,
+                            after publishedLayers: Int = 0) {
+        if publishedLayers == 0 { drawSpotlights(state, bounds: bounds, in: context) }
+        for layer in state.layers.dropFirst(publishedLayers) {
             if layer.kind.filtersPixels {
                 context.saveGState()
                 context.setFillColor(CGColor(gray: 0.35, alpha: 1))

@@ -431,6 +431,16 @@
         }
       }
     },
+    "Annotation Tools" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标注工具"
+          }
+        }
+      }
+    },
     "More Annotation Tools" : {
       "localizations" : {
         "zh-Hans" : {

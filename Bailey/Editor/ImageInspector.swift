@@ -459,7 +459,12 @@ private final class CenteredPreviewClipView: NSClipView {
 }
 
 final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
+    typealias RenderAnnotations = @MainActor (
+        ImageAnnotationState, RasterDetail.Patch, RasterDetail.Patch?, CGRect, CGFloat, RasterDetail?
+    ) async throws -> RasterDetail.Patch
+
     private let renderDetail: @MainActor (RasterDetail, CGRect) async throws -> RasterDetail.Patch
+    private let renderAnnotations: RenderAnnotations
     private let canvas = RasterPreviewCanvas()
     private var thumbnail: CGImage?
     private var loadOriginal: (() async throws -> RasterDetail)?
@@ -627,8 +632,12 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
 
     init(frame: NSRect, renderDetail: @escaping @MainActor (RasterDetail, CGRect) async throws -> RasterDetail.Patch = {
         try await $0.render($1)
+    }, renderAnnotations: @escaping RenderAnnotations = { state, poster, detail, region, scale, original in
+        try await ImageAnnotationDrawing.preview(state, poster: poster, detail: detail,
+                                                 region: region, scale: scale, original: original)
     }) {
         self.renderDetail = renderDetail
+        self.renderAnnotations = renderAnnotations
         super.init(frame: frame)
         documentView = canvas
         setAccessibilityIdentifier("bailey.image.inspector")
@@ -669,7 +678,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         canvas.cropDraft = cropDraft
         if canvas.annotationState != annotationState {
             canvas.annotationState = annotationState
-            invalidateAnnotationRendering()
+            invalidateAnnotationRendering(keepingComposite: true)
         }
         if canAnnotate {
             annotationMenuItem.title = annotationEditing
@@ -698,7 +707,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
             resetHighlightTargets()
             self.onViewportPositionChange = nil
             resetDetail()
-            invalidateAnnotationRendering()
+            invalidateAnnotationRendering(keepingComposite: false)
             thumbnail = image.poster
             canvas.image = image.poster
             canvas.imageBounds = CGRect(origin: .zero, size: image.pixelSize)
@@ -708,7 +717,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
             resetHighlightTargets()
             cancelOutput()
             cancelAnnotationDrag()
-            invalidateAnnotationRendering()
+            invalidateAnnotationRendering(keepingComposite: false)
             resetDetail()
         }
         self.onViewportPositionChange = nil
@@ -855,7 +864,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         let state = annotationDocument?.canvasState
         if canvas.annotationState != state {
             canvas.annotationState = state
-            invalidateAnnotationRendering()
+            invalidateAnnotationRendering(keepingComposite: true)
         }
         updateImageExtent()
         updateAnnotationDemand()
@@ -1045,11 +1054,11 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         syncAnnotationState()
     }
 
-    private func invalidateAnnotationRendering() {
+    private func invalidateAnnotationRendering(keepingComposite: Bool) {
         annotationTask?.cancel()
         annotationTask = nil
         annotationDemand = nil
-        canvas.annotationComposite = nil
+        if !keepingComposite { canvas.annotationComposite = nil }
         setAnnotationFailure(false)
     }
 
@@ -1066,7 +1075,9 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
     private func updateAnnotationDemand() {
         guard window != nil, hasViewportLayout, let state = canvas.annotationState,
               !state.layers.isEmpty, let thumbnail, !visibleImageRect.isEmpty else {
-            if annotationDemand != nil { invalidateAnnotationRendering() }
+            if annotationDemand != nil || canvas.annotationComposite != nil {
+                invalidateAnnotationRendering(keepingComposite: false)
+            }
             return
         }
         let visible = visibleImageRect
@@ -1081,16 +1092,16 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         if let current = annotationDemand, current.state == state, current.poster == next.poster,
            current.detail == next.detail, current.scale == scale,
            current.region.contains(visible) { return }
-        invalidateAnnotationRendering()
+        invalidateAnnotationRendering(keepingComposite: true)
         annotationDemand = next
         let poster = RasterDetail.Patch(image: thumbnail, rect: canvas.imageBounds)
+        let render = renderAnnotations
         annotationTask = Task { [weak self] in
             do {
-                let patch = try await ImageAnnotationDrawing.preview(state, poster: poster, detail: detail,
-                                                                    region: region, scale: scale, original: original)
+                let patch = try await render(state, poster, detail, region, scale, original)
                 guard !Task.isCancelled, let self, self.annotationDemand == next else { return }
                 self.annotationTask = nil
-                self.canvas.annotationComposite = patch
+                self.canvas.annotationComposite = .init(state: state, patch: patch)
             } catch {
                 guard !Task.isCancelled, let self, self.annotationDemand == next else { return }
                 self.annotationTask = nil
@@ -1111,7 +1122,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         super.viewDidMoveToWindow()
         if window == nil {
             cancelAnnotationDrag()
-            invalidateAnnotationRendering()
+            invalidateAnnotationRendering(keepingComposite: false)
             resetDetail()
             if canvas.image !== thumbnail { canvas.image = thumbnail }
         } else {
@@ -1136,7 +1147,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         if annotationFile?.graphicViewport === self { annotationFile?.graphicViewport = nil }
         annotationFile = nil
         cancelAnnotationDrag()
-        invalidateAnnotationRendering()
+        invalidateAnnotationRendering(keepingComposite: false)
         annotationDocument = nil
         canAnnotate = false
         resetHighlightTargets()
@@ -1279,6 +1290,24 @@ class PreviewCanvasView: NSView {
     override func mouseUp(with event: NSEvent) { enclosingScrollView?.mouseUp(with: event) }
 }
 
+private struct PublishedAnnotationFrame {
+    let state: ImageAnnotationState
+    let patch: RasterDetail.Patch
+
+    func reusableLayerCount(in current: ImageAnnotationState) -> Int? {
+        let count = state.layers.count
+        guard count > 0, current.layers.count >= count, current.crop == state.crop,
+              current.spotlightOpacity == state.spotlightOpacity,
+              current.counterSettings == state.counterSettings else { return nil }
+        // Publication and ordinary selection/zoom updates share the same layer storage.
+        if current.layers.count == count { return current.layers == state.layers ? count : nil }
+        // The complete old composition can only stand in for unchanged lower layers.
+        guard current.layers.starts(with: state.layers),
+              !current.layers.dropFirst(count).contains(where: { $0.kind == .spotlight }) else { return nil }
+        return count
+    }
+}
+
 private final class RasterPreviewCanvas: PreviewCanvasView {
     var imageBounds: CGRect = .zero
     var cropDraft: CGRect? { didSet { if cropDraft != oldValue { needsDisplay = true } } }
@@ -1302,7 +1331,7 @@ private final class RasterPreviewCanvas: PreviewCanvasView {
     var annotationEditing = false {
         didSet { if annotationEditing != oldValue { needsDisplay = true } }
     }
-    var annotationComposite: RasterDetail.Patch? { didSet { needsDisplay = true } }
+    var annotationComposite: PublishedAnnotationFrame? { didSet { needsDisplay = true } }
     private let checker = NSColor(patternImage: NSImage(size: CGSize(width: 16, height: 16), flipped: false) { rect in
         NSColor.windowBackgroundColor.setFill()
         rect.fill()
@@ -1321,33 +1350,45 @@ private final class RasterPreviewCanvas: PreviewCanvasView {
         checker.setFill()
         dirtyRect.fill()
         context.interpolationQuality = .high
-        if let patch {
-            if patch.rect != bounds {
-                context.saveGState()
-                context.addRects([bounds, patch.rect])
-                context.clip(using: .evenOdd)
-                context.draw(image, in: imageBounds)
-                context.restoreGState()
+        let state = transientAnnotation ?? annotationState
+        let retained: (patch: RasterDetail.Patch, layers: Int)? = state.flatMap { state in
+            annotationComposite.flatMap { frame in
+                frame.reusableLayerCount(in: state).map { (frame.patch, $0) }
             }
-            context.draw(patch.image, in: patch.rect)
-        } else {
-            context.draw(image, in: imageBounds)
         }
-        if let state = transientAnnotation ?? annotationState {
-            if transientAnnotation == nil, let composite = annotationComposite {
-                context.saveGState()
-                context.addRects([bounds, composite.rect])
+        let dirty = context.boundingBoxOfClipPath.intersection(dirtyRect)
+        // The published patch includes original pixels and alpha. Draw the source only
+        // where no compatible patch covers the repaint, never again under transparency.
+        if retained?.patch.rect.contains(dirty) != true {
+            context.saveGState()
+            if let retained {
+                context.addRects([bounds, retained.patch.rect])
                 context.clip(using: .evenOdd)
-                ImageAnnotationDrawing.drawPending(state, bounds: imageBounds, in: context)
-                context.restoreGState()
-                context.saveGState()
-                context.clip(to: composite.rect)
-                checker.setFill()
-                composite.rect.fill()
-                context.draw(composite.image, in: composite.rect)
-                context.restoreGState()
+            }
+            if let patch {
+                if patch.rect != bounds {
+                    context.saveGState()
+                    context.addRects([bounds, patch.rect])
+                    context.clip(using: .evenOdd)
+                    context.draw(image, in: imageBounds)
+                    context.restoreGState()
+                }
+                context.draw(patch.image, in: patch.rect)
             } else {
-                ImageAnnotationDrawing.drawPending(state, bounds: imageBounds, in: context)
+                context.draw(image, in: imageBounds)
+            }
+            if let state { ImageAnnotationDrawing.drawPending(state, bounds: imageBounds, in: context) }
+            context.restoreGState()
+        }
+        if let state {
+            if let retained, retained.patch.rect.intersects(dirty) {
+                context.saveGState()
+                context.clip(to: retained.patch.rect)
+                context.draw(retained.patch.image, in: retained.patch.rect)
+                if retained.layers < state.layers.count {
+                    ImageAnnotationDrawing.drawPending(state, bounds: imageBounds, in: context, after: retained.layers)
+                }
+                context.restoreGState()
             }
             ImageAnnotationDrawing.drawGuides(state, selection: annotationSelection,
                 editing: annotationEditing, magnification: enclosingScrollView?.magnification ?? 1,
