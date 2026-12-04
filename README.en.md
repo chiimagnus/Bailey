@@ -36,7 +36,8 @@ Bailey has no built-in AI and works alongside your preferred AI coding tools, wh
 ## Install
 
 [Download Bailey](https://github.com/chiimagnus/Bailey/releases/latest), unzip it, and drag it into Applications.
-Requires an Apple Silicon Mac running macOS 15.6 or later.
+For Apple Silicon Macs, with a minimum deployment target of macOS 15.6.
+Currently tested on macOS 27 only.
 
 If macOS blocks the first launch and you trust the download source, select Open Anyway in
 System Settings → Privacy & Security, or run the following command and reopen Bailey:
