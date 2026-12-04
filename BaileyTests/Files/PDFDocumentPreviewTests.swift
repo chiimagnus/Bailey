@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import PDFKit
 import XCTest
 @testable import Bailey
@@ -55,6 +56,88 @@ import XCTest
         XCTAssertNil(file.documentPreview)
         await file.save()
         XCTAssertEqual(try Data(contentsOf: url), original)
+    }
+
+    func testLargeLocalPDFStillShowsItsLastPageAfterTheOriginalIsTruncated() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("大图文.pdf")
+        let pageCount = 28
+        var page = CGRect(x: 0, y: 0, width: 612, height: 792)
+        let context = try XCTUnwrap(CGContext(url as CFURL, mediaBox: &page, nil))
+        let width = 1536, height = 1024
+        for index in 1...pageCount {
+            var pixels = Data(count: width * height * 3)
+            pixels.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+                arc4random_buf(bytes.baseAddress, bytes.count)
+            }
+            let provider = try XCTUnwrap(CGDataProvider(data: pixels as CFData))
+            let image = try XCTUnwrap(CGImage(
+                width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 24,
+                bytesPerRow: width * 3, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: [],
+                provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent
+            ))
+            context.beginPDFPage(nil)
+            context.draw(image, in: CGRect(x: 20, y: 150, width: 572, height: 450))
+            context.textPosition = CGPoint(x: 24, y: 72)
+            CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(
+                string: "BAILEY-LARGE-PDF-\(index)-END", attributes: [.font: NSFont.systemFont(ofSize: 24)]
+            )), context)
+            context.endPDFPage()
+        }
+        context.closePDF()
+        let length = try XCTUnwrap(url.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        XCTAssertGreaterThan(length, ReadOnlyDocument.pdfInputLimit - (4 << 20))
+        XCTAssertLessThanOrEqual(length, ReadOnlyDocument.pdfInputLimit)
+
+        let file = await load(url)
+        defer { file.retireContent() }
+        guard case .document(let accepted) = file.content else {
+            return XCTFail("Large PDF must not inherit the text editor's byte limit")
+        }
+        XCTAssertEqual(accepted.data.count, length)
+        await file.save()
+        XCTAssertEqual(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, length)
+
+        // The accepted version must not map the mutable original file directly.
+        let writer = try FileHandle(forWritingTo: url)
+        try writer.truncate(atOffset: 0)
+        try writer.close()
+        let preview = try await makePreview(file)
+        XCTAssertEqual(preview.pageCount, pageCount)
+        let last = preview.view?.document?.page(at: pageCount - 1)
+        XCTAssertTrue(last?.string?.contains("BAILEY-LARGE-PDF-\(pageCount)-END") == true)
+
+        file.refreshWhenSelected()
+        try? await file.waitForText()
+        XCTAssertNil(file.pdfPreview, "Reloading must retire the previously accepted PDF")
+    }
+
+    func testLargePDFPreservesTheOwnLimitAndHostBoundary() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let path = root.appendingPathComponent("over.pdf")
+        try Data("%PDF-1.7\n".utf8).write(to: path)
+        let writer = try FileHandle(forWritingTo: path)
+        try writer.truncate(atOffset: UInt64(ReadOnlyDocument.pdfInputLimit + 1))
+        try writer.close()
+        do {
+            _ = try await LocalWorkspaceBackend.shared.readMappedSnapshot(
+                path: path.path, confinedTo: root.path, maxBytes: ReadOnlyDocument.pdfInputLimit,
+                prefixCount: ReadOnlyDocument.pdfHeaderLength, acceptsPrefix: ReadOnlyDocument.hasPDFHeader
+            )
+            XCTFail("The large document budget still applies before allocating the private copy")
+        } catch WorkspaceError.tooLarge { }
+        let over = await load(path)
+        defer { over.retireContent() }
+        guard case .unavailable = over.content else { return XCTFail("The oversized file must not render") }
+        XCTAssertTrue(over.canOpenDocumentExternally)
+        let remote = await load(path, workspace: "ssh:pdf-budget")
+        defer { remote.retireContent() }
+        guard case .unavailable = remote.content else { return XCTFail("Do not read the local namesake") }
+        XCTAssertFalse(remote.canOpenDocumentExternally)
     }
 
     func testNativePagesAndReadOnlyFormPersistAcrossMounts() async throws {
