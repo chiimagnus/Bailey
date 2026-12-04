@@ -1029,6 +1029,36 @@ final class ImageAnnotationTests: XCTestCase {
         }
     }
 
+    func testInlineTextDraftGrowsAroundThePlacementAndReopensAtTheCommittedBounds() throws {
+        let document = ImageAnnotationDocument(size: CGSize(width: 1200, height: 900))
+        document.begin()
+        document.tool = .text
+        let point = CGPoint(x: 200, y: 580)
+        document.commitGesture(from: point, to: point)
+        let empty = try XCTUnwrap(document.textDraftLayout)
+        document.textEdit?.text = "A"
+        let narrow = try XCTUnwrap(document.textDraftLayout)
+        XCTAssertLessThan(narrow.rect.width, empty.rect.width)
+        document.textEdit?.text = "A longer first line"
+        let single = try XCTUnwrap(document.textDraftLayout)
+        XCTAssertGreaterThan(single.rect.width, narrow.rect.width)
+        document.textEdit?.text = "A longer first line\n第二行"
+        let multi = try XCTUnwrap(document.textDraftLayout)
+        XCTAssertGreaterThan(multi.rect.height, single.rect.height)
+        XCTAssertEqual(multi.rect.minX, narrow.rect.minX, accuracy: 0.01)
+        XCTAssertEqual(multi.rect.maxY, narrow.rect.maxY, accuracy: 0.01)
+        document.commitText()
+        let layer = try XCTUnwrap(document.state.layers.first)
+        XCTAssertEqual(layer.bounds, multi.rect)
+        document.editSelectedText(at: CGPoint(x: layer.bounds.midX, y: layer.bounds.midY))
+        XCTAssertEqual(document.textEdit?.id, layer.id)
+        XCTAssertEqual(document.textDraftLayout?.rect, layer.bounds)
+        XCTAssertEqual(document.textDraftLayout?.style, layer.textStyle)
+        document.textEdit?.text = ""
+        document.cancelText()
+        XCTAssertEqual(document.state.layers, [layer])
+    }
+
     func testTextSizeDoesNotInheritTheLastDrawingStroke() throws {
         let document = ImageAnnotationDocument(size: CGSize(width: 1200, height: 900))
         document.begin()
@@ -3769,8 +3799,8 @@ final class ImageAnnotationTests: XCTestCase {
         _ = interaction.end(press(120, 90), document: document, recognizedText: nil)
         XCTAssertEqual(document.state.layers, [stroke], "A tool switch cancels only the in-flight gesture")
         XCTAssertTrue(shortcut("t") == .handled)
-        XCTAssertTrue(interaction.begin(press(100, 80), in: document.imageBounds, document: document) == .started)
-        _ = interaction.end(press(100, 80), document: document, recognizedText: nil)
+        XCTAssertTrue(interaction.begin(press(60, 180), in: document.imageBounds, document: document) == .started)
+        _ = interaction.end(press(60, 180), document: document, recognizedText: nil)
         try await waitFor("The current SwiftUI text entry receives its real field editor") {
             (window.firstResponder as? NSTextView)?.isFieldEditor == true
         }
@@ -3780,9 +3810,31 @@ final class ImageAnnotationTests: XCTestCase {
         editor.insertText("拼", replacementRange: editor.markedRange())
         for letter in ["p", "r", "a"] { try fieldKey(letter) }
         XCTAssertEqual(document.textEdit?.text, "拼pra")
+        editor.insertText("\n第二行", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(document.textEdit?.text, "拼pra\n第二行")
+        let draft = try XCTUnwrap(document.textDraftLayout)
+        let topLeft = CGPoint(x: draft.rect.minX, y: draft.rect.maxY)
+        viewport.setZoom(.pixels(4), at: viewport.layout.viewportCenter)
+        let wholeOffset = viewport.layout.scrollOffset(placing: topLeft, at: CGPoint(x: 36, y: 90))
+        viewport.pan(to: wholeOffset)
+        try await waitFor("The zoomed draft is fully visible") {
+            let frame = editor.convert(editor.bounds, to: nil)
+            return viewport.layout.contentOffset == wholeOffset && frame.minX > 30 && frame.minX < 52
+        }
+        let wholeFrame = editor.convert(editor.bounds, to: nil)
+        let clippedOffset = viewport.layout.scrollOffset(placing: topLeft, at: CGPoint(x: -18, y: 90))
+        viewport.pan(to: clippedOffset)
+        try await waitFor("The left edge is clipped without moving the layout origin") {
+            let frame = editor.convert(editor.bounds, to: nil)
+            return viewport.layout.contentOffset == clippedOffset && frame.minX < 0 && frame.maxX > 0
+        }
+        let clippedFrame = editor.convert(editor.bounds, to: nil)
+        XCTAssertEqual(wholeFrame.minX - clippedFrame.minX, clippedOffset.x - wholeOffset.x, accuracy: 1)
+        XCTAssertEqual(clippedFrame.width, wholeFrame.width, accuracy: 1, "Clipping must not reflow the two lines")
+        XCTAssertTrue(window.firstResponder === editor)
         XCTAssertEqual(document.tool, .text)
         XCTAssertTrue(interaction.begin(press(120, 110), in: document.imageBounds, document: document) == .ignored)
-        XCTAssertEqual(document.textEdit?.text, "拼pra")
+        XCTAssertEqual(document.textEdit?.text, "拼pra\n第二行")
         let field = NSSearchField()
         try XCTUnwrap(window.contentView).addSubview(field)
         XCTAssertTrue(window.makeFirstResponder(field))
@@ -3792,6 +3844,7 @@ final class ImageAnnotationTests: XCTestCase {
         XCTAssertEqual(document.state.layers, [stroke])
         document.cancelText()
         field.removeFromSuperview()
+        viewport.setZoom(.fit, at: viewport.layout.viewportCenter)
         for width in [360, 260, 220, 150] {
             window.setContentSize(CGSize(width: width, height: 480))
             window.contentView?.layoutSubtreeIfNeeded()

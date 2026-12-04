@@ -293,7 +293,7 @@ struct SwiftUIImageAnnotationCanvas: View {
     @State private var recognizedText: (file: UUID, pixels: UInt, targets: [CGRect])?
     private static let coordinateName = "Bailey annotation viewport"
 
-    private enum Drag { case annotation, pan(CGPoint), ignored }
+    private enum Drag { case annotation, pan(CGPoint), textOutside, ignored }
     private struct Pinch { let scale: CGFloat; let anchor: CGPoint; let source: CGPoint }
 
     private struct Shape: Equatable {
@@ -343,7 +343,7 @@ struct SwiftUIImageAnnotationCanvas: View {
                 let request = RegionRequest(mountedRevision: viewport.mountedRevision,
                                             visible: viewport.hasLayout ? layout.visibleContentRect : .zero,
                                             extent: bounds, pixelScale: viewport.hasLayout ? layout.pixelScale : 1,
-                                            state: document.canvasState)
+                                            state: visibleAnnotations)
                 canvas(layout, size: proxy.size)
                     .onChange(of: shape, initial: true) { _, new in
                         viewport.reshape(extent: new.extent, viewport: new.size, displayScale: new.backingScale,
@@ -456,13 +456,21 @@ struct SwiftUIImageAnnotationCanvas: View {
         return initializer([.horizontal, .vertical]) { content }
     }
 
+    private var visibleAnnotations: ImageAnnotationState {
+        var state = document.canvasState
+        if let id = document.textEdit?.id {
+            state.layers.removeAll { $0.id == id }
+        }
+        return state
+    }
+
     private var currentFrame: ImageAnnotationCanvasFrame {
         let state: ImageAnnotationState
         let crop: CGRect?
         switch viewport.interactions.draft {
-        case .crop(let draft): state = document.canvasState; crop = draft
+        case .crop(let draft): state = visibleAnnotations; crop = draft
         case .marks(let draft): state = draft; crop = document.cropDraft
-        case nil: state = document.canvasState; crop = document.cropDraft
+        case nil: state = visibleAnnotations; crop = document.cropDraft
         }
         return .init(poster: .init(image: image.poster, rect: document.imageBounds), detail: viewport.details.patch,
                      state: state, published: viewport.composition.frame, selection: document.canvasSelection,
@@ -483,18 +491,41 @@ struct SwiftUIImageAnnotationCanvas: View {
     }
 
     @ViewBuilder private func textEditor(_ layout: ImageAnnotationViewportLayout, size: CGSize) -> some View {
-        if let edit = document.textEdit, file.canAnnotateImage, viewport.hasLayout {
-            let anchor = layout.viewportPoint(for: edit.point)
-            let width = min(270, max(1, size.width - 12))
-            ImageAnnotationTextEntry(document: document, focusCanvas: focus)
-                .frame(width: width)
-                .position(x: min(size.width - width / 2, max(width / 2, anchor.x + width / 2)),
-                          y: min(size.height - 26, max(26, anchor.y + 19)))
+        if let draft = document.textDraftLayout, file.canAnnotateImage, viewport.hasLayout {
+            let origin = layout.viewportPoint(for: CGPoint(x: draft.rect.minX, y: draft.rect.maxY))
+            let scale = layout.magnification
+            let box = CGRect(x: origin.x, y: origin.y, width: draft.rect.width * scale, height: draft.rect.height * scale)
+                .insetBy(dx: -3, dy: -3)
+            let visible = box.intersection(layout.viewportImageFrame).intersection(CGRect(origin: .zero, size: size))
+            if !visible.isEmpty {
+                ImageAnnotationTextEntry(document: document, draft: draft, magnification: scale,
+                                         finish: finishTextEditing, cancel: cancelTextEditing)
+                    .frame(width: box.width, height: box.height)
+                    .position(x: box.midX - visible.minX, y: box.midY - visible.minY)
+                    .frame(width: visible.width, height: visible.height)
+                    .clipped()
+                    .contentShape(Rectangle())
+                    .position(x: visible.midX, y: visible.midY)
+            }
         }
     }
 
+    private func finishTextEditing() {
+        if document.textEdit?.text.isEmpty == true { document.cancelText() }
+        else { document.commitText() }
+        if document.textEdit == nil { focus() }
+    }
+
+    private func cancelTextEditing() {
+        document.cancelText()
+        focus()
+    }
+
     @ViewBuilder private var displayError: some View {
-        if viewport.composition.failed || viewport.details.failed {
+        if let textError = document.textError {
+            Text(textError).font(.caption).foregroundStyle(.red)
+                .padding(8).background(.regularMaterial, in: .rect(cornerRadius: 8)).padding(8)
+        } else if viewport.composition.failed || viewport.details.failed {
             Label(viewport.composition.failed
                   ? String(localized: "Could not render image annotations.", table: "Editor")
                   : String(localized: "Could not load original image pixels.", table: "Editor"),
@@ -561,7 +592,11 @@ struct SwiftUIImageAnnotationCanvas: View {
 
     private var dragGesture: some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.coordinateName)).onChanged { value in
-            guard viewport.hasLayout, document.textEdit == nil else { return }
+            guard viewport.hasLayout else { return }
+            if document.textEdit != nil {
+                if drag == nil, modifiers.intersection([.control, .option]).isEmpty { drag = .textOutside }
+                return
+            }
             let layout = viewport.layout
             let modifiers = modifiers
             func press(_ location: CGPoint) -> ImageAnnotationInteraction.Press {
@@ -586,6 +621,10 @@ struct SwiftUIImageAnnotationCanvas: View {
             }
         }.onEnded { value in
             defer { drag = nil }
+            if case .textOutside = drag {
+                if hypot(value.translation.width, value.translation.height) <= 2 { finishTextEditing() }
+                return
+            }
             guard case .annotation = drag else { return }
             let layout = viewport.layout
             let press = ImageAnnotationInteraction.Press(point: layout.imagePoint(for: value.location),
@@ -620,5 +659,97 @@ struct SwiftUIImageAnnotationCanvas: View {
         if x == 0 { return .rowResize }
         return .frameResize(position: y > 0 ? (x > 0 ? .topTrailing : .topLeading) :
                                               (x > 0 ? .bottomTrailing : .bottomLeading))
+    }
+}
+
+private struct ImageAnnotationTextEntry: View {
+    let document: ImageAnnotationDocument
+    let draft: ImageAnnotationDocument.TextDraftLayout
+    let magnification: CGFloat
+    let finish: () -> Void
+    let cancel: () -> Void
+    @FocusState private var focused: Bool
+    @State private var textSelection: (text: String, value: TextSelection)?
+    @State private var shiftIsDown = false
+
+    var body: some View {
+        let inset = draft.style.inset(for: draft.fontSize)
+        let outline = RoundedRectangle(cornerRadius: 3)
+        TextField("", text: Binding(get: { document.textEdit?.text ?? "" },
+                                    set: { document.textEdit?.text = $0 }),
+                  selection: Binding(
+                    get: { textSelection?.text == document.textEdit?.text ? textSelection?.value : nil },
+                    set: { selection in
+                        if let selection, let text = document.textEdit?.text { textSelection = (text, selection) }
+                        else { textSelection = nil }
+                    }
+                  ), axis: .vertical)
+            .textFieldStyle(.plain)
+            .font(Font(ImageAnnotationDrawing.textFont(size: max(1, draft.fontSize * magnification), style: draft.style)))
+            .foregroundStyle(foreground)
+            .multilineTextAlignment(.leading)
+            .padding(.horizontal, 3 + inset.width * magnification)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .background(background, in: outline)
+            .overlay { outline.strokeBorder(Color.accentColor.opacity(0.7), lineWidth: 1).allowsHitTesting(false) }
+            .focused($focused)
+            .onModifierKeysChanged(mask: .shift) { _, modifiers in shiftIsDown = modifiers.contains(.shift) }
+            .onSubmit(submit)
+            .onExitCommand(perform: cancel)
+            .defaultFocus($focused, true)
+            .task {
+                await Task.yield()
+                if !Task.isCancelled, document.textEdit != nil { focused = true }
+            }
+            .disabled(!document.canMutate)
+            .accessibilityLabel(String(localized: "Annotation Text", table: "Editor"))
+            .accessibilityIdentifier("bailey.annotation.text.entry")
+    }
+
+    private func submit() {
+        guard shiftIsDown else { finish(); return }
+        guard var text = document.textEdit?.text else { return }
+        func currentIndex(_ index: String.Index) -> String.Index? {
+            if index == text.endIndex { return text.endIndex }
+            return text.indices.first { $0 == index }
+        }
+        let range: Range<String.Index>
+        if let textSelection, textSelection.text == text,
+           case .selection(let selected) = textSelection.value.indices,
+           let start = currentIndex(selected.lowerBound), let end = currentIndex(selected.upperBound), start <= end {
+            range = start..<end
+        } else {
+            range = text.endIndex..<text.endIndex
+        }
+        let offset = text.distance(from: text.startIndex, to: range.lowerBound)
+        text.replaceSubrange(range, with: "\n")
+        let updated = text
+        document.textEdit?.text = updated
+        let caret = updated.index(updated.startIndex, offsetBy: offset + 1, limitedBy: updated.endIndex) ?? updated.endIndex
+        // Let the native submit service finish updating the field before restoring its caret.
+        Task { @MainActor in
+            await Task.yield()
+            guard document.textEdit?.text == updated else { return }
+            textSelection = (updated, TextSelection(insertionPoint: caret))
+        }
+    }
+
+    private var foreground: Color {
+        switch draft.style {
+        case .darkLabel: .white
+        case .lightLabel: .black
+        case .colorLabel: draft.color == .white || draft.color == .yellow ? .black : .white
+        default: Color(cgColor: draft.color.cgColor)
+        }
+    }
+
+    private var background: Color {
+        switch draft.style {
+        case .darkLabel: .black
+        case .lightLabel: .white
+        case .colorLabel: Color(cgColor: draft.color.cgColor)
+        case .box, .monoBox, .roundedBox: draft.color == .white ? .black : .white
+        default: .clear
+        }
     }
 }

@@ -315,25 +315,28 @@ nonisolated enum ImageAnnotationDrawing {
                       height: max(1, ceil(fitted.height) + 2 + inset.height * 2))
     }
 
-    private static func attributed(_ text: String, size: CGFloat, color: CGColor,
-                                   style: ImageAnnotationTextStyle = .plain) -> CFAttributedString {
-        let font: CTFont
+    static func textFont(size: CGFloat, style: ImageAnnotationTextStyle) -> CTFont {
         switch style {
         case .standard, .outline, .box:
-            font = NSFont.boldSystemFont(ofSize: size) as CTFont
+            return NSFont.boldSystemFont(ofSize: size) as CTFont
         case .rounded, .roundedBox:
             let base = NSFont.boldSystemFont(ofSize: size)
             let descriptor = base.fontDescriptor.withDesign(.rounded) ?? base.fontDescriptor
-            font = (NSFont(descriptor: descriptor, size: size) ?? base) as CTFont
+            return (NSFont(descriptor: descriptor, size: size) ?? base) as CTFont
         case .mono, .monoBox:
-            font = NSFont.monospacedSystemFont(ofSize: size, weight: .bold) as CTFont
+            return NSFont.monospacedSystemFont(ofSize: size, weight: .bold) as CTFont
         case .bold:
-            font = CTFontCreateWithName("HelveticaNeue-Bold" as CFString, size, nil)
+            return CTFontCreateWithName("HelveticaNeue-Bold" as CFString, size, nil)
         case .monospaced:
-            font = CTFontCreateWithName("Menlo-Regular" as CFString, size, nil)
+            return CTFontCreateWithName("Menlo-Regular" as CFString, size, nil)
         default:
-            font = CTFontCreateWithName("HelveticaNeue" as CFString, size, nil)
+            return CTFontCreateWithName("HelveticaNeue" as CFString, size, nil)
         }
+    }
+
+    private static func attributed(_ text: String, size: CGFloat, color: CGColor,
+                                   style: ImageAnnotationTextStyle = .plain) -> CFAttributedString {
+        let font = textFont(size: size, style: style)
         var attributes: [NSAttributedString.Key: Any] = [
             .init(kCTFontAttributeName as String): font,
             .init(kCTForegroundColorAttributeName as String): color,
