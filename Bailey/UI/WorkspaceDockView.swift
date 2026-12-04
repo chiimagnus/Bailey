@@ -1080,6 +1080,23 @@ struct DockTabGroupView: View {
                     .disabled(!hasActiveDocument || !previewToggle.canShowSideBySide)
                 }
             }
+            if file.canOpenDocumentExternally {
+                Button(String(localized: "Open in Default Application", table: "Editor")) {
+                    guard case .file(let current)? = currentMenuTab(tabID)?.content else { return }
+                    Task { @MainActor in
+                        do {
+                            try await current.openDocumentExternally {
+                                currentMenuTab(tabID)?.content.id == current.id
+                            }
+                        } catch is CancellationError {
+                            return
+                        } catch {
+                            guard currentMenuTab(tabID)?.content.id == current.id else { return }
+                            WorkspaceNativeDialogs.showError(error, in: manager.attachedWindow)
+                        }
+                    }
+                }
+            }
             if file.canPreviewFile, file.previewKind == .html {
                 if file.workspaceIdentity != nil {
                     Text("Remote HTML cannot run in the local browser.", tableName: "Editor")

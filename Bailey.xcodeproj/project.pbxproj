@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		BC1000000000000000000083 /* ZIPFoundation in Frameworks */ = {isa = PBXBuildFile; productRef = BC1000000000000000000082 /* ZIPFoundation */; };
 		BC1000000000000000000073 /* RasterRegions in Frameworks */ = {isa = PBXBuildFile; productRef = BC1000000000000000000072 /* RasterRegions */; };
 		BC1000000000000000000043 /* MermaidRender in Frameworks */ = {isa = PBXBuildFile; productRef = BC1000000000000000000042 /* MermaidRender */; };
 		BC1000000000000000000033 /* SwiftDraw in Frameworks */ = {isa = PBXBuildFile; productRef = BC1000000000000000000032 /* SwiftDraw */; };
@@ -75,6 +76,7 @@
 				BC1000000000000000000023 /* SwiftSoup in Frameworks */,
 				BC1000000000000000000033 /* SwiftDraw in Frameworks */,
 				BC1000000000000000000073 /* RasterRegions in Frameworks */,
+				BC1000000000000000000083 /* ZIPFoundation in Frameworks */,
 				BC1000000000000000000053 /* Markdown in Frameworks */,
 				BC1000000000000000000063 /* SwiftUIMath in Frameworks */,
 				BC1000000000000000000043 /* MermaidRender in Frameworks */,
@@ -147,6 +149,7 @@
 			);
 			name = Bailey;
 			packageProductDependencies = (
+				BC1000000000000000000082 /* ZIPFoundation */,
 				AA10000000000000000000B1 /* GhosttyTerminal */,
 				AA10000000000000000000B3 /* GhosttyTheme */,
 				BB80000000000000000000A1 /* TreeSitterResource */,
@@ -219,6 +222,7 @@
 			mainGroup = FF3FDD6A300B6A7400112486;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
+				BC1000000000000000000081 /* XCRemoteSwiftPackageReference "ZIPFoundation" */,
 				AA10000000000000000000B0 /* XCRemoteSwiftPackageReference "libghostty-spm" */,
 				AA30000000000000000000A0 /* XCLocalSwiftPackageReference "Vendor/TreeSitterTSX" */,
 				AA70000000000000000000A0 /* XCLocalSwiftPackageReference "Vendor/Neon" */,
@@ -563,6 +567,11 @@
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCRemoteSwiftPackageReference section */
+		BC1000000000000000000081 /* XCRemoteSwiftPackageReference "ZIPFoundation" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/weichsel/ZIPFoundation.git";
+			requirement = { kind = exactVersion; version = 0.9.21; };
+		};
 		BC1000000000000000000041 /* XCRemoteSwiftPackageReference "MermaidKit" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/2389-research/MermaidKit";
@@ -603,6 +612,11 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		BC1000000000000000000082 /* ZIPFoundation */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = BC1000000000000000000081 /* XCRemoteSwiftPackageReference "ZIPFoundation" */;
+			productName = ZIPFoundation;
+		};
 		BC1000000000000000000072 /* RasterRegions */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = BC1000000000000000000071 /* XCLocalSwiftPackageReference "Vendor/RasterRegions" */;
