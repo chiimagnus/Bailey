@@ -56,7 +56,7 @@ struct ImageInspector: View {
                        },
                        resourceRevision: resourceRevision, viewportPosition: viewportPosition,
                        onViewportPositionChange: onViewportPositionChange,
-                       annotationFile: annotationFile, annotationDocument: document, annotationState: document?.state,
+                       annotationFile: annotationFile, annotationDocument: document, annotationState: document?.canvasState,
                        annotationSelection: document?.canvasSelection ?? [], cropDraft: document?.cropDraft,
                        annotationEditing: document?.isEditing == true,
                        canAnnotate: annotationFile?.canAnnotateImage == true,
@@ -497,7 +497,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
     private var objectGrip: ImageAnnotationDocument.Grip?
     private var annotationDragStart: CGPoint?
     private var annotationDragTool: ImageAnnotationTool?
-    private var penSamples: [CGPoint] = []
+    private var strokeSamples: [CGPoint] = []
     private var annotationTask: Task<Void, Never>?
     private struct AnnotationDemand: Equatable {
         let state: ImageAnnotationState
@@ -550,7 +550,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
             return super.canvasCursor(modifiers: modifiers)
         }
         switch document.tool {
-        case .select:
+        case .select, .spotlight, .number:
             guard let window else { return .arrow }
             let point = canvas.convert(window.mouseLocationOutsideOfEventStream, from: nil)
             if let grip = objectGrip ?? document.grip(at: point, tolerance: 7 / magnification) {
@@ -559,10 +559,10 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
                 }
                 return .crosshair
             }
-            if document.state.layers.contains(where: { $0.hit(point, tolerance: 5 / magnification) }) {
+            if document.selectableLayer(at: point, tolerance: 5 / magnification) != nil {
                 return annotationDragStart == nil ? .openHand : .closedHand
             }
-            return .arrow
+            return document.tool == .select ? .arrow : .crosshair
         case .crop:
             guard let crop = document.cropDraft, let window else { return .crosshair }
             let point = canvas.convert(window.mouseLocationOutsideOfEventStream, from: nil)
@@ -852,7 +852,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         canvas.cropDraft = annotationDocument?.cropDraft
         canvas.annotationSelection = annotationDocument?.canvasSelection ?? []
         canvas.annotationEditing = canAnnotate && annotationDocument?.isEditing == true
-        let state = annotationDocument?.state
+        let state = annotationDocument?.canvasState
         if canvas.annotationState != state {
             canvas.annotationState = state
             invalidateAnnotationRendering()
@@ -868,7 +868,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         canvas.transientCrop = nil
         annotationDragStart = nil
         annotationDragTool = nil
-        penSamples.removeAll(keepingCapacity: true)
+        strokeSamples.removeAll(keepingCapacity: true)
         canvas.transientAnnotation = nil
     }
 
@@ -889,17 +889,22 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
             updateCanvasCursor(with: event)
             return
         }
-        if document.tool == .select {
+        if document.selectsLayers {
             if event.clickCount == 1, event.modifierFlags.intersection([.shift, .command]).isEmpty,
                let grip = document.grip(at: point, tolerance: 7 / magnification) {
                 objectGrip = grip
-            } else if event.clickCount == 2 {
+            } else if document.tool == .select, event.clickCount == 2 {
                 document.editSelectedText(at: point)
                 syncAnnotationState()
                 return
             } else {
-                document.select(at: point, tolerance: 6 / max(magnification, 0.01),
-                                extending: event.modifierFlags.contains(.shift) || event.modifierFlags.contains(.command))
+                let hadSelection = !document.selection.isEmpty
+                let extending = document.tool == .select && !event.modifierFlags.intersection([.shift, .command]).isEmpty
+                document.select(at: point, tolerance: 6 / max(magnification, 0.01), extending: extending)
+                if document.tool == .number || document.tool.isFreehand, hadSelection, document.selection.isEmpty {
+                    syncAnnotationState()
+                    return
+                }
             }
         }
         annotationDragStart = point
@@ -931,18 +936,18 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         guard annotationDocument?.canMutate == true, canAnnotate, let document = annotationDocument, document.isEditing,
               document.tool == annotationDragTool else { cancelAnnotationDrag(); return }
         let point = canvas.convert(event.locationInWindow, from: nil)
-        if annotationDragTool == .pen, point != (penSamples.last ?? first) {
-            if penSamples.count == ImageAnnotationLayer.maximumPenPoints - 2 {
-                penSamples = stride(from: 0, to: penSamples.count, by: 2).map { penSamples[$0] }
+        if document.tool.isFreehand, document.selection.isEmpty, point != (strokeSamples.last ?? first) {
+            if strokeSamples.count == ImageAnnotationLayer.maximumStrokePoints - 2 {
+                strokeSamples = stride(from: 0, to: strokeSamples.count, by: 2).map { strokeSamples[$0] }
             }
-            penSamples.append(point)
+            strokeSamples.append(point)
         }
         if let objectGrip {
             canvas.transientAnnotation = document.movedGrip(objectGrip, to: point,
                 constrained: event.modifierFlags.contains(.shift))
         } else {
             let (start, end) = highlightPoints(first, point, event: event, document: document)
-            canvas.transientAnnotation = document.proposedGesture(from: start, to: end, via: penSamples,
+            canvas.transientAnnotation = document.proposedGesture(from: start, to: end, via: strokeSamples,
                 constrained: event.modifierFlags.contains(.shift))
         }
     }
@@ -965,18 +970,20 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
               document.tool == annotationDragTool else { return }
         let previousCount = document.state.layers.count
         let point = canvas.convert(event.locationInWindow, from: nil)
+        let addingStroke = document.tool.isFreehand && document.selection.isEmpty &&
+            (document.tool == .pen || point != first || !strokeSamples.isEmpty)
         if let objectGrip {
             if point != first {
                 document.commitGrip(objectGrip, to: point, constrained: event.modifierFlags.contains(.shift))
             }
         } else {
             let (start, end) = highlightPoints(first, point, event: event, document: document)
-            document.commitGesture(from: start, to: end, via: penSamples,
+            document.commitGesture(from: start, to: end, via: strokeSamples,
                 constrained: event.modifierFlags.contains(.shift))
         }
-        if document.tool == .pen, previousCount == document.state.layers.count {
+        if addingStroke, previousCount == document.state.layers.count {
             showOutputError(String(localized: "Delete a stroke or export a copy before adding more ink.", table: "Editor"),
-                            title: String(localized: "Pen limit reached", table: "Editor"))
+                            title: String(localized: "Stroke limit reached", table: "Editor"))
         }
     }
 
@@ -988,7 +995,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         }
         let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             .subtracting([.capsLock, .numericPad, .function])
-        if document.tool == .select, !document.selection.isEmpty {
+        if document.selectsLayers, !document.selection.isEmpty {
             if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "d" {
                 document.duplicateSelection()
                 syncAnnotationState()
@@ -1022,7 +1029,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
             cancelAnnotationDrag()
             document.applyCrop()
         case 51, 117:
-            guard document.tool == .select else { super.keyDown(with: event); return }
+            guard document.selectsLayers else { super.keyDown(with: event); return }
             document.removeSelection()
         default:
             guard modifiers.isEmpty, let key = event.charactersIgnoringModifiers?.lowercased(),

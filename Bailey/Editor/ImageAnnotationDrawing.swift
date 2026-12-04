@@ -87,7 +87,8 @@ nonisolated enum ImageAnnotationDrawing {
         }
     }
 
-    static func drawVector(_ layer: ImageAnnotationLayer, bounds: CGRect, in context: CGContext) {
+    static func drawVector(_ layer: ImageAnnotationLayer, bounds: CGRect, in context: CGContext,
+                           counterSettings: ImageAnnotationCounterSettings? = nil) {
         guard !layer.kind.filtersPixels else { return }
         context.saveGState()
         defer { context.restoreGState() }
@@ -108,6 +109,13 @@ nonisolated enum ImageAnnotationDrawing {
                 context.addLine(to: layer.end)
                 context.strokePath()
             }
+        case .freehandHighlighter:
+            guard layer.hitBounds.intersects(context.boundingBoxOfClipPath),
+                  let path = layer.highlighterInkPath else { return }
+            context.setBlendMode(.multiply)
+            context.setAlpha(0.30)
+            context.addPath(path)
+            context.fillPath()
         case .line:
             context.move(to: layer.start)
             context.addLine(to: layer.end)
@@ -140,8 +148,9 @@ nonisolated enum ImageAnnotationDrawing {
             context.setAlpha(0.4)
             context.fill(layer.bounds)
         case .spotlight:
-            context.setFillColor(CGColor(gray: 0, alpha: 0.48))
-            context.addRects([bounds, layer.bounds])
+            context.setFillColor(CGColor(gray: 0, alpha: ImageAnnotationState.legacySpotlightOpacity))
+            context.addRect(bounds)
+            if let path = layer.spotlightPath { context.addPath(path) }
             context.fillPath(using: .evenOdd)
         case .blackout:
             context.setAllowsAntialiasing(false)
@@ -222,9 +231,22 @@ nonisolated enum ImageAnnotationDrawing {
                 CTFrameDraw(fill, context)
             }
         case .number:
+            let foreground = layer.color == .white ? ImageAnnotationColor.black.cgColor : ImageAnnotationColor.white.cgColor
+            if let counterSettings {
+                guard let badge = counterBadge(layer, settings: counterSettings, color: foreground) else { break }
+                context.saveGState()
+                context.setShadow(offset: CGSize(width: 0, height: -2), blur: 4, color: CGColor(gray: 0, alpha: 0.2))
+                context.addPath(badge.path())
+                context.fillPath()
+                context.restoreGState()
+                context.textMatrix = .identity
+                let ink = CTLineGetBoundsWithOptions(badge.line, .useGlyphPathBounds)
+                context.textPosition = CGPoint(x: badge.rect.midX - ink.midX, y: badge.rect.midY - ink.midY)
+                CTLineDraw(badge.line, context)
+                break
+            }
             let rect = layer.bounds
             context.fillEllipse(in: rect)
-            let foreground = layer.color == .white ? ImageAnnotationColor.black.cgColor : ImageAnnotationColor.white.cgColor
             let line = CTLineCreateWithAttributedString(attributed(layer.text, size: rect.height * 0.52, color: foreground))
             var ascent: CGFloat = 0, descent: CGFloat = 0
             let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, nil))
@@ -233,6 +255,37 @@ nonisolated enum ImageAnnotationDrawing {
             CTLineDraw(line, context)
         case .blur, .pixelate: break
         }
+    }
+
+    private struct CounterBadge {
+        let rect: CGRect
+        let line: CTLine
+
+        func path(padding: CGFloat = 0) -> CGPath {
+            let bounds = rect.insetBy(dx: -max(0, padding), dy: -max(0, padding))
+            return CGPath(roundedRect: bounds, cornerWidth: bounds.height / 2,
+                          cornerHeight: bounds.height / 2, transform: nil)
+        }
+    }
+
+    private static func counterBadge(_ layer: ImageAnnotationLayer, settings: ImageAnnotationCounterSettings,
+                                     color: CGColor) -> CounterBadge? {
+        guard layer.kind == .number, let ordinal = Int(layer.text), ordinal > 0,
+              ordinal <= ImageAnnotationState.maximumLayers else { return nil }
+        let title = settings.label(for: ordinal)
+        let fontSize = CGFloat(settings.size.rawValue)
+        let line = CTLineCreateWithAttributedString(attributed(title, size: fontSize, color: color, style: .standard))
+        let diameter = settings.size.diameter
+        let width = title.count == 1 ? diameter :
+            max(diameter, ceil(CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)) + fontSize * 0.8))
+        let rect = CGRect(x: layer.start.x - width / 2, y: layer.start.y - diameter / 2,
+                          width: width, height: diameter)
+        return CounterBadge(rect: rect, line: line)
+    }
+
+    static func counterPath(_ layer: ImageAnnotationLayer, settings: ImageAnnotationCounterSettings,
+                            padding: CGFloat = 0) -> CGPath? {
+        counterBadge(layer, settings: settings, color: ImageAnnotationColor.black.cgColor)?.path(padding: padding)
     }
 
     private static func arrowHead(at tip: CGPoint, from previous: CGPoint, width: CGFloat,
@@ -304,17 +357,37 @@ nonisolated enum ImageAnnotationDrawing {
     /// pixels arrive, obscure the affected region rather than show raw pixels
     /// as though a redaction had already been rendered.
     static func drawPending(_ state: ImageAnnotationState, bounds: CGRect, in context: CGContext) {
+        drawSpotlights(state, bounds: bounds, in: context)
         for layer in state.layers {
             if layer.kind.filtersPixels {
                 context.saveGState()
                 context.setFillColor(CGColor(gray: 0.35, alpha: 1))
                 context.fill(layer.bounds)
                 context.restoreGState()
-            } else if layer.kind != .blackout {
-                drawVector(layer, bounds: bounds, in: context)
+            } else if layer.kind != .blackout && (layer.kind != .spotlight || state.spotlightOpacity == nil) {
+                drawVector(layer, bounds: bounds, in: context, counterSettings: state.counterSettings)
             }
         }
         drawBlackouts(state, bounds: bounds, in: context)
+    }
+
+    private static func drawSpotlights(_ state: ImageAnnotationState, bounds: CGRect, in context: CGContext) {
+        guard let opacity = state.spotlightOpacity else { return }
+        let visible = bounds.intersection(context.boundingBoxOfClipPath)
+        guard !visible.isEmpty else { return }
+        let holes = CGMutablePath()
+        var hasSpotlights = false
+        for layer in state.layers where layer.kind == .spotlight {
+            hasSpotlights = true
+            if layer.bounds.intersects(visible), let path = layer.spotlightPath { holes.addPath(path) }
+        }
+        guard hasSpotlights else { return }
+        let outer = CGPath(rect: visible, transform: nil)
+        context.saveGState()
+        context.setFillColor(CGColor(gray: 0, alpha: opacity))
+        context.addPath(holes.isEmpty ? outer : outer.subtracting(holes))
+        context.fillPath()
+        context.restoreGState()
     }
 
     private static func drawBlackouts(_ state: ImageAnnotationState, bounds: CGRect, in context: CGContext) {
@@ -333,21 +406,28 @@ nonisolated enum ImageAnnotationDrawing {
         context.setLineWidth(width)
         context.setLineDash(phase: 0, lengths: [4 * width, 3 * width])
         for layer in state.layers where selection.contains(layer.id) {
-            if let path = layer.nativeArrowPath {
+            let counter = state.counterSettings.flatMap { counterPath(layer, settings: $0) }
+            let path = layer.nativeArrowPath ?? layer.spotlightPath ?? counter ?? layer.highlighterInkPath?.normalized()
+            if let path {
                 context.setLineDash(phase: 0, lengths: [])
                 context.addPath(path)
                 context.strokePath()
+            } else if layer.kind.isRedaction {
+                context.setLineDash(phase: 0, lengths: [])
+                context.stroke(layer.bounds)
             } else {
                 context.setLineDash(phase: 0, lengths: [4 * width, 3 * width])
                 context.stroke(layer.hitBounds.insetBy(dx: -width * 2, dy: -width * 2))
             }
         }
-        if selection.count == 1, let layer = state.layers.first(where: { selection.contains($0.id) }) {
+        if selection.count == 1, let layer = state.layers.first(where: { selection.contains($0.id) }),
+           layer.kind != .freehandHighlighter {
             let points = layer.kind.hasEndpoints ?
                 [layer.start, layer.end] + (layer.arrowStyle == .curved ? [layer.arrowCurvePoint] : []) :
                 (layer.bounds.width >= 1 && layer.bounds.height >= 1 ?
-                    ImageCropDrag.handles(in: layer.bounds).map(\.point) : [])
-            drawGrips(points, unit: width, stroke: accent, context: context, circular: layer.arrowStyle != nil)
+                    ImageCropDrag.handles(in: layer.bounds, cornersOnly: layer.kind.hasRoundCornerGrips).map(\.point) : [])
+            drawGrips(points, unit: width, stroke: accent, context: context,
+                      circular: layer.arrowStyle != nil || layer.kind.hasRoundCornerGrips)
         }
     }
 
@@ -571,14 +651,14 @@ nonisolated enum ImageAnnotationDrawing {
     }
 
     private static func pixelationScale(_ layer: ImageAnnotationLayer, transform: CGAffineTransform) -> CGFloat {
-        max(1, layer.strokeWidth * 4 * transform.a)
+        max(1, layer.redactionStrength * transform.a)
     }
 
     private static func filtered(_ input: CIImage, layer: ImageAnnotationLayer,
                                  transform: CGAffineTransform) -> CIImage {
         if layer.kind == .blur {
             input.applyingFilter("CIGaussianBlur",
-                parameters: [kCIInputRadiusKey: max(1, layer.strokeWidth * 2 * transform.a)])
+                parameters: [kCIInputRadiusKey: max(1, layer.redactionStrength * transform.a)])
         } else {
             input.applyingFilter("CIPixellate", parameters: [
                 kCIInputScaleKey: pixelationScale(layer, transform: transform),
@@ -683,10 +763,13 @@ nonisolated enum ImageAnnotationDrawing {
         } else {
             try drawBase(poster, in: context, layout: layout, space: space)
         }
+        drawSpotlights(state, bounds: layout.imageBounds, in: context)
         for (index, layer) in state.layers.enumerated() {
             try Task.checkCancellation()
             if !layer.kind.filtersPixels {
-                if layer.kind != .blackout { drawVector(layer, bounds: layout.imageBounds, in: context) }
+                if layer.kind != .blackout && (layer.kind != .spotlight || state.spotlightOpacity == nil) {
+                    drawVector(layer, bounds: layout.imageBounds, in: context, counterSettings: state.counterSettings)
+                }
                 continue
             }
             guard let region = layout.filterRegions[index] else { continue }

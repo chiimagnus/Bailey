@@ -471,12 +471,102 @@
         }
       }
     },
+    "Freehand Highlighter" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自由高亮笔"
+          }
+        }
+      }
+    },
+    "Lock Canvas" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "锁定画布"
+          }
+        }
+      }
+    },
+    "Unlock Canvas" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "解锁画布"
+          }
+        }
+      }
+    },
     "Spotlight" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "聚光"
+          }
+        }
+      }
+    },
+    "Counter Settings" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "序号设置"
+          }
+        }
+      }
+    },
+    "Starting Number" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "起始数字"
+          }
+        }
+      }
+    },
+    "Counter Size" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "序号大小"
+          }
+        }
+      }
+    },
+    "Spotlight Shape" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "聚光形状"
+          }
+        }
+      }
+    },
+    "Spotlight Dimness" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "聚光遮光强度"
+          }
+        }
+      }
+    },
+    "Rounded Rectangle" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "圆角矩形"
           }
         }
       }
@@ -671,12 +761,12 @@
         }
       }
     },
-    "Pen limit reached" : {
+    "Stroke limit reached" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "已达到画笔容量上限"
+            "value" : "已达到笔画容量上限"
           }
         }
       }
@@ -687,6 +777,46 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "删除一些笔画，或将图片导出后在副本上继续标注。"
+          }
+        }
+      }
+    },
+    "Redact" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "遮挡"
+          }
+        }
+      }
+    },
+    "Redaction Style" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "遮挡样式"
+          }
+        }
+      }
+    },
+    "Redaction Strength" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "遮挡强度"
+          }
+        }
+      }
+    },
+    "Mixed Styles" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "多种样式"
           }
         }
       }

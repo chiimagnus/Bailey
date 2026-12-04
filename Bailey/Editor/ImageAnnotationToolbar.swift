@@ -8,12 +8,11 @@ struct ImageAnnotationToolbar: View {
 
     private let drawingTools: [ImageAnnotationTool] = [
         .select, .rectangle, .filledRectangle, .ellipse, .line, .arrow, .text,
-        .pixelate, .blur, .spotlight, .number, .pen, .highlight, .blackout
+        .pixelate, .spotlight, .number, .pen, .freehandHighlighter, .highlight
     ]
     private let compactTools: [ImageAnnotationTool] = [
         .select, .rectangle, .ellipse, .arrow, .text, .pixelate, .pen
     ]
-    private let strokeWidths: [CGFloat] = [1, 3, 7, 10, 15, 25]
 
     var body: some View {
         Group {
@@ -24,14 +23,12 @@ struct ImageAnnotationToolbar: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             } else {
+                let reducedTools = compactTools.filter { $0 != .pen }
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 0) { toolStrip(drawingTools); Spacer(minLength: 8); actions }
-                    HStack(spacing: 0) { toolStrip(compactTools); Spacer(minLength: 8); actions }
-                    HStack(spacing: 0) {
-                        toolStrip(compactTools.filter { $0 != .pen })
-                        Spacer(minLength: 8)
-                        actions
-                    }
+                    inlineToolbar(drawingTools)
+                    inlineToolbar(compactTools)
+                    inlineToolbar(reducedTools)
+                    inlineToolbar(reducedTools.filter { $0 != .ellipse })
                     VStack(spacing: 6) {
                         ViewThatFits(in: .horizontal) {
                             toolStrip(compactTools)
@@ -51,6 +48,14 @@ struct ImageAnnotationToolbar: View {
         }
         .disabled(!document.canMutate)
         .buttonStyle(.borderless)
+    }
+
+    private func inlineToolbar(_ tools: [ImageAnnotationTool]) -> some View {
+        HStack(spacing: 0) {
+            toolStrip(tools)
+            Spacer(minLength: 8)
+            actions
+        }
     }
 
     private func cropControls(_ crop: CGRect) -> some View {
@@ -109,20 +114,29 @@ struct ImageAnnotationToolbar: View {
         .fixedSize()
     }
 
+    private var activeToolbarTool: ImageAnnotationTool {
+        document.tool.redactionKind == nil ? document.tool : .pixelate
+    }
+
+    private func activateTool(_ tool: ImageAnnotationTool) {
+        if tool == .pixelate { document.activateRedactionTool() }
+        else { document.tool = tool }
+        focusCanvas()
+    }
+
     private func toolButton(_ tool: ImageAnnotationTool) -> some View {
         Button {
-            document.tool = tool
-            focusCanvas()
+            activateTool(tool)
         } label: {
             Image(systemName: tool.symbol)
                 .frame(width: 24, height: 24)
-                .background(document.tool == tool ? Color.accentColor.opacity(0.22) : .clear,
+                .background(activeToolbarTool == tool ? Color.accentColor.opacity(0.22) : .clear,
                             in: .capsule)
                 .contentShape(.rect)
         }
         .help(Text(verbatim: tool.hint))
         .accessibilityLabel(tool.title)
-        .accessibilityAddTraits(document.tool == tool ? .isSelected : [])
+        .accessibilityAddTraits(activeToolbarTool == tool ? .isSelected : [])
         .accessibilityIdentifier("bailey.annotation.tool." + tool.rawValue)
         .disabled(document.textEdit != nil)
     }
@@ -133,10 +147,9 @@ struct ImageAnnotationToolbar: View {
         Menu {
             ForEach(overflow, id: \.self) { tool in
                 Button {
-                    document.tool = tool
-                    focusCanvas()
+                    activateTool(tool)
                 } label: {
-                    Label(tool.title, systemImage: document.tool == tool ? "checkmark" : tool.symbol)
+                    Label(tool.title, systemImage: activeToolbarTool == tool ? "checkmark" : tool.symbol)
                 }
                 .help(Text(verbatim: tool.hint))
             }
@@ -153,8 +166,8 @@ struct ImageAnnotationToolbar: View {
             Divider()
             Button(String(localized: "Cancel", table: "Editor")) { document.cancel() }
         } label: {
-            let active = overflow.contains(document.tool)
-            Image(systemName: active ? document.tool.symbol : "ellipsis.circle")
+            let active = overflow.contains(activeToolbarTool)
+            Image(systemName: active ? activeToolbarTool.symbol : "ellipsis.circle")
                 .frame(width: 24, height: 24)
                 .background(active ? Color.accentColor.opacity(0.22) : .clear, in: .capsule)
         }
@@ -210,9 +223,11 @@ struct ImageAnnotationToolbar: View {
                 .disabled(document.textEdit != nil)
             }
             if document.canEditStrokeWidth {
+                let scale = document.strokeWidthScale
                 Menu {
-                    ForEach(strokeWidths, id: \.self) { width in
-                        let title = "\(Int(width)) px"
+                    ForEach(ImageAnnotationCounterSize.allCases, id: \.self) { size in
+                        let width = size.strokeWidth
+                        let title = "\(Int(width * scale)) px"
                         Button {
                             document.setStrokeWidth(width)
                             focusCanvas()
@@ -229,7 +244,8 @@ struct ImageAnnotationToolbar: View {
                 .fixedSize()
                 .help(String(localized: "Annotation Stroke Width", table: "Editor"))
                 .accessibilityLabel(String(localized: "Annotation Stroke Width", table: "Editor"))
-                .accessibilityValue(Double(document.strokeWidth).formatted(.number.precision(.fractionLength(0...1))) + " px")
+                .accessibilityValue(Double(document.strokeWidth * scale)
+                    .formatted(.number.precision(.fractionLength(0...1))) + " px")
                 .accessibilityIdentifier("bailey.annotation.strokeWidth")
                 .disabled(document.textEdit != nil)
             }
@@ -252,6 +268,87 @@ struct ImageAnnotationToolbar: View {
                 .accessibilityIdentifier("bailey.annotation.arrowStyle")
                 .disabled(document.textEdit != nil)
             }
+            if document.canEditCounterSettings {
+                ImageAnnotationCounterPicker(document: document, focusCanvas: focusCanvas)
+            }
+            if document.canEditSpotlightShape {
+                Menu {
+                    ForEach(ImageAnnotationSpotlightShape.allCases, id: \.self) { shape in
+                        Button {
+                            document.setSpotlightShape(shape)
+                            focusCanvas()
+                        } label: {
+                            Label { Text(shape.title) } icon: { spotlightSample(shape) }
+                                .labelStyle(.iconOnly)
+                        }
+                        .accessibilityLabel(shape.title)
+                    }
+                } label: { spotlightSample(document.spotlightShape) }
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel(String(localized: "Spotlight Shape", table: "Editor"))
+                .accessibilityValue(document.spotlightShape.title)
+                .accessibilityIdentifier("bailey.annotation.spotlightShape")
+            }
+            if document.canEditSpotlightOpacity {
+                Slider(value: Binding(get: { document.spotlightOpacity }, set: document.setSpotlightOpacity),
+                       in: ImageAnnotationState.spotlightOpacityRange, onEditingChanged: { editing in
+                    document.editSpotlightOpacity(editing)
+                    if !editing { focusCanvas() }
+                }) {
+                    Text("Spotlight Dimness", tableName: "Editor")
+                }
+                .labelsHidden()
+                .frame(width: 96)
+                .accessibilityValue(Text(Double(document.spotlightOpacity),
+                                         format: .percent.precision(.fractionLength(0))))
+                .accessibilityIdentifier("bailey.annotation.spotlightOpacity")
+            }
+            if document.canEditRedactionStyle {
+                let selected = document.redactionStyle
+                Menu {
+                    ForEach(ImageAnnotationTool.redactionChoices, id: \.self) { style in
+                        Button {
+                            document.setRedactionStyle(style)
+                            focusCanvas()
+                        } label: {
+                            Label(style.redactionStyleTitle, systemImage: style == selected ? "checkmark" : style.symbol)
+                        }
+                    }
+                } label: { Image(systemName: selected?.symbol ?? "square.grid.3x3") }
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .accessibilityLabel(String(localized: "Redaction Style", table: "Editor"))
+                .accessibilityValue(selected?.redactionStyleTitle ?? String(localized: "Mixed Styles", table: "Editor"))
+                .accessibilityIdentifier("bailey.annotation.redactionStyle")
+            }
+            if document.canEditRedactionStrength {
+                Slider(value: Binding(get: { document.redactionStrength }, set: document.setRedactionStrength),
+                       in: ImageAnnotationDocument.redactionStrengthRange, onEditingChanged: { editing in
+                    document.editRedactionStrength(editing)
+                    if !editing { focusCanvas() }
+                }) {
+                    Text("Redaction Strength", tableName: "Editor")
+                }
+                .labelsHidden()
+                .frame(width: 96)
+                .accessibilityValue(Double(document.redactionStrength).formatted(.number.precision(.fractionLength(0...1))))
+                .accessibilityIdentifier("bailey.annotation.redactionStrength")
+            }
+            if document.tool.isFreehand {
+                let locked = document.isFreehandCanvasLocked
+                let title = locked ? String(localized: "Unlock Canvas", table: "Editor") :
+                    String(localized: "Lock Canvas", table: "Editor")
+                Button {
+                    document.toggleFreehandCanvasLock()
+                    focusCanvas()
+                } label: {
+                    Image(systemName: locked ? "lock.fill" : "lock.open.fill")
+                }
+                .help(title)
+                .accessibilityLabel(title)
+                .accessibilityIdentifier("bailey.annotation.freehand.canvasLock")
+            }
             Button {
                 document.finish()
             } label: {
@@ -269,6 +366,19 @@ struct ImageAnnotationToolbar: View {
         .fixedSize()
     }
 
+    private func spotlightSample(_ shape: ImageAnnotationSpotlightShape) -> Image {
+        let image = NSImage(size: NSSize(width: 24, height: 20), flipped: false) { @Sendable rect in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            context.setStrokeColor(CGColor(gray: 0, alpha: 1))
+            context.setLineWidth(1.5)
+            context.addPath(shape.path(in: rect.insetBy(dx: 3, dy: 4), cornerRadius: 3))
+            context.strokePath()
+            return true
+        }
+        image.isTemplate = true
+        return Image(nsImage: image)
+    }
+
     private func strokeSample(_ width: CGFloat) -> Image {
         let thickness = min(7, max(1, (width.squareRoot() * 1.4).rounded(.down)))
         let image = NSImage(size: NSSize(width: 32, height: 32), flipped: false) { @Sendable rect in
@@ -284,6 +394,109 @@ struct ImageAnnotationToolbar: View {
         image.isTemplate = true
         return Image(nsImage: image)
     }
+}
+
+private struct ImageAnnotationCounterPicker: View {
+    let document: ImageAnnotationDocument
+    let focusCanvas: () -> Void
+    @State private var isPresented = false
+
+    var body: some View {
+        Button { isPresented.toggle() } label: {
+            Text(verbatim: "123…").font(.system(size: 11, weight: .semibold))
+                .fixedSize().frame(minWidth: 28, minHeight: 24)
+        }
+        .help(String(localized: "Counter Settings", table: "Editor"))
+        .accessibilityLabel(String(localized: "Counter Settings", table: "Editor"))
+        .accessibilityValue(document.counterSettings.format.sample)
+        .accessibilityIdentifier("bailey.annotation.counterSettings")
+        .popover(isPresented: $isPresented) {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(ImageAnnotationCounterFormat.allCases, id: \.self) { format in
+                    Button {
+                        document.updateCounterSettings { $0.format = format }
+                        dismiss()
+                    } label: {
+                        HStack {
+                            Image(systemName: "checkmark")
+                                .opacity(document.counterSettings.format == format ? 1 : 0)
+                                .accessibilityHidden(true)
+                            Text(verbatim: format.sample)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.vertical, 3)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(document.counterSettings.format == format ? .isSelected : [])
+                    .accessibilityIdentifier("bailey.annotation.counterFormat." + format.rawValue)
+                }
+                Divider()
+                let start = Binding(
+                    get: { document.counterSettings.startingNumber },
+                    set: { number in
+                        if number != document.counterSettings.startingNumber {
+                            document.updateCounterSettings { $0.startingNumber = number }
+                        }
+                    }
+                )
+                let startLabel = String(localized: "Starting Number", table: "Editor")
+                HStack(spacing: 4) {
+                    Text(startLabel)
+                    Spacer(minLength: 4)
+                    TextField(startLabel, value: start, format: .number.grouping(.never))
+                        .textFieldStyle(.roundedBorder)
+                        .labelsHidden()
+                        .frame(width: 56)
+                        .onSubmit(dismiss)
+                        .accessibilityIdentifier("bailey.annotation.counterStart")
+                    Stepper(startLabel, value: start, in: ImageAnnotationCounterSettings.startingNumbers)
+                        .labelsHidden()
+                        .accessibilityIdentifier("bailey.annotation.counterStartStepper")
+                }
+                Divider()
+                Menu {
+                    ForEach(ImageAnnotationCounterSize.allCases, id: \.self) { size in
+                        Button {
+                            document.updateCounterSettings { $0.size = size }
+                            dismiss()
+                        } label: {
+                            if document.counterSettings.size == size { Label(size.label, systemImage: "checkmark") }
+                            else { Text(verbatim: size.label) }
+                        }
+                    }
+                } label: {
+                    HStack {
+                        Text("Counter Size", tableName: "Editor")
+                        Spacer(minLength: 4)
+                        Text(verbatim: document.counterSettings.size.label).foregroundStyle(.secondary)
+                    }
+                }
+                .accessibilityLabel(String(localized: "Counter Size", table: "Editor"))
+                .accessibilityValue(document.counterSettings.size.label)
+                .accessibilityIdentifier("bailey.annotation.counterSize")
+            }
+            .frame(width: 204)
+            .padding(10)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("bailey.annotation.counterOptions")
+        }
+    }
+
+    private func dismiss() {
+        isPresented = false
+        focusCanvas()
+    }
+}
+
+private extension ImageAnnotationCounterFormat {
+    var sample: String {
+        (1...4).map(label).joined(separator: ", ") + " …"
+    }
+}
+
+private extension ImageAnnotationCounterSize {
+    var label: String { "\(rawValue) pt" }
 }
 
 private struct ImageAnnotationColorPicker: View {
@@ -441,6 +654,16 @@ private extension ImageAnnotationArrowStyle {
     }
 }
 
+private extension ImageAnnotationSpotlightShape {
+    var title: String {
+        switch self {
+        case .rectangle: String(localized: "Rectangle", table: "Editor")
+        case .roundedRectangle: String(localized: "Rounded Rectangle", table: "Editor")
+        case .ellipse: String(localized: "Ellipse", table: "Editor")
+        }
+    }
+}
+
 private extension ImageCropRatio {
     var label: String {
         switch self {
@@ -471,7 +694,7 @@ extension ImageAnnotationTool {
         case .highlight: "h"
         case .spotlight: "s"
         case .blackout: "x"
-        case .openArrow, .doubleArrow, .curvedArrow: nil
+        case .openArrow, .doubleArrow, .curvedArrow, .freehandHighlighter: nil
         }
     }
 
@@ -495,12 +718,17 @@ extension ImageAnnotationTool {
         case .line: "line.diagonal"
         case .filledRectangle: "rectangle.fill"
         case .highlight: "highlighter"
+        case .freehandHighlighter: "pencil.and.scribble"
         case .spotlight: "scope"
         case .blackout: "eye.slash"
         case .openArrow: "arrow.up.right"
         case .doubleArrow: "arrow.up.left.and.arrow.down.right"
         case .curvedArrow: "arrow.turn.up.right"
         }
+    }
+
+    fileprivate var redactionStyleTitle: String {
+        self == .pixelate ? String(localized: "Pixelate", table: "Editor") : title
     }
 
     fileprivate var title: String {
@@ -513,11 +741,12 @@ extension ImageAnnotationTool {
         case .text: String(localized: "Text", table: "Editor")
         case .number: String(localized: "Number", table: "Editor")
         case .blur: String(localized: "Blur", table: "Editor")
-        case .pixelate: String(localized: "Pixelate", table: "Editor")
+        case .pixelate: String(localized: "Redact", table: "Editor")
         case .crop: String(localized: "Crop", table: "Editor")
         case .line: String(localized: "Line", table: "Editor")
         case .filledRectangle: String(localized: "Filled Rectangle", table: "Editor")
         case .highlight: String(localized: "Highlighter", table: "Editor")
+        case .freehandHighlighter: String(localized: "Freehand Highlighter", table: "Editor")
         case .spotlight: String(localized: "Spotlight", table: "Editor")
         case .blackout: String(localized: "Blackout", table: "Editor")
         case .openArrow: String(localized: "Open Arrow", table: "Editor")
