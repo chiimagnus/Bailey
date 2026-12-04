@@ -1311,7 +1311,11 @@ final class ImageAnnotationDocument {
         guard canMutate, isEditing else { return }
         if tool == .text {
             editSelectedText(at: first)
-            if textEdit == nil { textEdit = .init(id: nil, point: clamped(first), text: "") }
+            if textEdit == nil {
+                let line = ImageAnnotationDrawing.textSize("M", fontSize: drawingFontSize,
+                                                           within: size, style: drawingTextStyle)
+                textEdit = .init(id: nil, point: clamped(CGPoint(x: first.x, y: first.y + line.height / 2)), text: "")
+            }
         } else {
             let previousLayerCount = state.layers.count
             replace(with: proposedGesture(from: first, to: last, via: via, constrained: constrained))
@@ -1324,7 +1328,7 @@ final class ImageAnnotationDocument {
     func editSelectedText(at point: CGPoint) {
         guard canMutate, isEditing, let layer = state.layers.last(where: { $0.kind == .text && $0.hit(point, tolerance: 0) }) else { return }
         selection = [layer.id]
-        textEdit = .init(id: layer.id, point: layer.start, text: layer.text)
+        textEdit = .init(id: layer.id, point: CGPoint(x: layer.bounds.minX, y: layer.bounds.maxY), text: layer.text)
     }
 
     func commitText() {
@@ -1340,8 +1344,7 @@ final class ImageAnnotationDocument {
         guard index != nil || result.layers.count < ImageAnnotationState.maximumLayers else { return }
         let existing = index.map { result.layers[$0] }
         let size = existing?.fontSize ?? drawingFontSize
-        let anchor = existing.map { CGPoint(x: $0.bounds.minX, y: $0.bounds.maxY) } ?? edit.point
-        guard let layer = fittedText(text, anchor: anchor, fontSize: size, color: existing?.color ?? color,
+        guard let layer = fittedText(text, anchor: edit.point, fontSize: size, color: existing?.color ?? color,
                                      style: existing.map { $0.textStyle ?? .plain } ?? drawingTextStyle, id: existing?.id ?? UUID()) else {
             textError = String(localized: "The annotation text does not fit on this image.", table: "Editor")
             return
@@ -1353,15 +1356,39 @@ final class ImageAnnotationDocument {
         cancelText()
     }
 
-    private func fittedText(_ text: String, anchor: CGPoint, fontSize: CGFloat, color: ImageAnnotationColor,
-                            style: ImageAnnotationTextStyle, id: UUID) -> ImageAnnotationLayer? {
+    struct TextDraftLayout {
+        let rect: CGRect
+        let fontSize: CGFloat
+        let color: ImageAnnotationColor
+        let style: ImageAnnotationTextStyle
+    }
+
+    var textDraftLayout: TextDraftLayout? {
+        guard let edit = textEdit else { return nil }
+        let existing = edit.id.flatMap { id in state.layers.first { $0.id == id } }
+        let fontSize = existing?.fontSize ?? drawingFontSize
+        let style = existing.map { $0.textStyle ?? .plain } ?? drawingTextStyle
+        // Reserve a place for the first character; thereafter the measured text sets the width.
+        let sample = edit.text.isEmpty ? "MMMM" : String(edit.text.prefix(ImageAnnotationState.maximumTextUnits))
+        let rect = textRect(sample, anchor: edit.point, fontSize: fontSize, style: style)
+        return .init(rect: rect.intersection(imageBounds), fontSize: fontSize,
+                     color: existing?.color ?? color, style: style)
+    }
+
+    private func textRect(_ text: String, anchor: CGPoint, fontSize: CGFloat, style: ImageAnnotationTextStyle) -> CGRect {
         let maximum = CGSize(width: min(size.width, max(80, fontSize * 12)), height: size.height)
         let measured = ImageAnnotationDrawing.textSize(text, fontSize: fontSize, within: maximum, style: style)
-        guard measured.height <= size.height else { return nil }
-        let start = CGPoint(x: min(size.width - measured.width, max(0, anchor.x)),
-                            y: min(size.height - measured.height, max(0, anchor.y - measured.height)))
-        return ImageAnnotationLayer(id: id, kind: .text, start: start,
-            end: CGPoint(x: start.x + measured.width, y: start.y + measured.height),
+        let x = min(size.width - measured.width, max(0, anchor.x))
+        let y = max(0, anchor.y - measured.height)
+        return CGRect(origin: CGPoint(x: x, y: y), size: measured)
+    }
+
+    private func fittedText(_ text: String, anchor: CGPoint, fontSize: CGFloat, color: ImageAnnotationColor,
+                            style: ImageAnnotationTextStyle, id: UUID) -> ImageAnnotationLayer? {
+        let rect = textRect(text, anchor: anchor, fontSize: fontSize, style: style)
+        guard rect.height <= size.height else { return nil }
+        return ImageAnnotationLayer(id: id, kind: .text, start: rect.origin,
+            end: CGPoint(x: rect.maxX, y: rect.maxY),
             color: color, strokeWidth: fontSize / 5, text: text, textStyle: style == .plain ? nil : style)
     }
 

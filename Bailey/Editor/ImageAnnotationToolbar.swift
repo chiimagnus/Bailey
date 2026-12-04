@@ -562,55 +562,6 @@ private struct ImageAnnotationColorPicker: View {
     }
 }
 
-struct ImageAnnotationTextEntry: View {
-    let document: ImageAnnotationDocument
-    let focusCanvas: () -> Void
-    @FocusState private var textFocused: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
-                TextField(String(localized: "Annotation Text", table: "Editor"), text: Binding(
-                    get: { document.textEdit?.text ?? "" },
-                    set: { document.textEdit?.text = $0 }
-                ))
-                .textFieldStyle(.roundedBorder)
-                .focused($textFocused)
-                .onSubmit(commit)
-                .accessibilityIdentifier("bailey.annotation.text.entry")
-                Button(action: cancel) { Image(systemName: "xmark") }
-                    .accessibilityLabel(String(localized: "Cancel", table: "Editor"))
-                Button(action: commit) { Image(systemName: "checkmark") }
-                    .accessibilityLabel(String(localized: "Add Text", table: "Editor"))
-                    .disabled(document.textEdit?.text.isEmpty != false)
-            }
-            if let error = document.textError {
-                Text(error).font(.caption).foregroundStyle(.red)
-            }
-        }
-        .buttonStyle(.borderless)
-        .padding(6)
-        .background(.regularMaterial, in: .rect(cornerRadius: 8))
-        .disabled(!document.canMutate)
-        .defaultFocus($textFocused, true)
-        .task {
-            await Task.yield()
-            if !Task.isCancelled, document.textEdit != nil { textFocused = true }
-        }
-        .onExitCommand(perform: cancel)
-    }
-
-    private func commit() {
-        document.commitText()
-        if document.textEdit == nil { focusCanvas() }
-    }
-
-    private func cancel() {
-        document.cancelText()
-        focusCanvas()
-    }
-}
-
 private extension ImageAnnotationTextStyle {
     var title: String {
         switch self {
