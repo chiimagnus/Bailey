@@ -894,7 +894,7 @@ final class ImageAnnotationTests: XCTestCase {
     func testColoredToolsCompositeBeforeConvertingEitherSourceOrOutputSpace() async throws {
         let bounds = CGRect(x: 0, y: 0, width: 160, height: 120)
         let tools: [ImageAnnotationTool] = [.pen, .arrow, .rectangle, .ellipse, .text, .number, .line,
-                                           .filledRectangle, .highlight, .openArrow, .doubleArrow, .curvedArrow]
+                                           .filledRectangle, .highlight]
         let samples = [CGPoint(x: 20, y: 30), CGPoint(x: 25, y: 25), CGPoint(x: 40, y: 40),
                        CGPoint(x: 60, y: 60), CGPoint(x: 100, y: 70), CGPoint(x: 139, y: 89)]
         for sourceSpace in ImageAnnotationDrawing.ColorSpace.allCases {
@@ -904,7 +904,7 @@ final class ImageAnnotationTests: XCTestCase {
             context.setFillColor(CGColor(gray: 1, alpha: 1))
             context.fill(bounds)
             let source = try XCTUnwrap(context.makeImage())
-            for tool in tools {
+            var testStates = tools.map { tool -> (String, ImageAnnotationState) in
                 let document = ImageAnnotationDocument(size: bounds.size)
                 document.begin()
                 document.tool = tool
@@ -912,17 +912,27 @@ final class ImageAnnotationTests: XCTestCase {
                 document.commitGesture(from: CGPoint(x: 20, y: 30), to: CGPoint(x: 140, y: 90))
                 if tool == .text { document.textEdit?.text = "RGB"; document.commitText() }
                 XCTAssertEqual(document.state.layers.count, 1)
-                let preview = try await ImageAnnotationDrawing.preview(document.state,
+                return (tool.rawValue, document.state)
+            }
+            let legacy: [ImageAnnotationLayer.Kind] = [.openArrow, .doubleArrow, .curvedArrow]
+            testStates += legacy.map { kind in
+                let layer = ImageAnnotationLayer(kind: kind, start: CGPoint(x: 20, y: 30),
+                    end: CGPoint(x: 140, y: 90), color: .custom(red: 47, green: 138, blue: 191, alpha: 128),
+                    strokeWidth: 2)
+                return ("Legacy " + kind.rawValue, ImageAnnotationState(layers: [layer]))
+            }
+            for (tool, state) in testStates {
+                let preview = try await ImageAnnotationDrawing.preview(state,
                     poster: .init(image: source, rect: bounds), detail: nil, region: bounds, scale: 1)
                 for outputSpace in ImageAnnotationDrawing.ColorSpace.allCases {
                     var options = ImageAnnotationDrawing.Options(width: 160, height: 120)
                     options.colorSpace = outputSpace
-                    let output = try image(await ImageAnnotationDrawing.export(document.state,
+                    let output = try image(await ImageAnnotationDrawing.export(state,
                         source: .whole(source), options: options))
                     for point in samples {
                         let a = try pixel(preview.image, x: Int(point.x), y: Int(point.y))
                         let b = try pixel(output, x: Int(point.x), y: Int(point.y))
-                        let label = "\(tool.rawValue) \(sourceSpace.rawValue) → \(outputSpace.rawValue) at \(point)"
+                        let label = "\(tool) \(sourceSpace.rawValue) → \(outputSpace.rawValue) at \(point)"
                         XCTAssertEqual(a.redComponent, b.redComponent, accuracy: 0.012, label)
                         XCTAssertEqual(a.greenComponent, b.greenComponent, accuracy: 0.012, label)
                         XCTAssertEqual(a.blueComponent, b.blueComponent, accuracy: 0.012, label)
@@ -1230,64 +1240,152 @@ final class ImageAnnotationTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: path), original)
     }
 
-    func testArrowStylesBendGripAndEndpointChangesShareNativeUndo() throws {
+    func testUnifiedArrowMidpointAndDirectionUndoIndependently() throws {
         let document = ImageAnnotationDocument(size: CGSize(width: 800, height: 600))
         document.begin()
+        let start = CGPoint(x: 100, y: 200), end = CGPoint(x: 600, y: 200)
+        let center = CGPoint(x: 350, y: 200), bentPoint = CGPoint(x: 350, y: 280)
         document.tool = .arrow
-        document.setArrowStyle(.fancy)
-        document.commitGesture(from: CGPoint(x: 100, y: 200), to: CGPoint(x: 600, y: 200))
-        let first = try XCTUnwrap(document.state.layers.first)
-        XCTAssertEqual(first.arrowStyle, .fancy)
-        document.tool = .rectangle
-        document.tool = .arrow
-        XCTAssertEqual(document.arrowStyle, .fancy)
-        document.tool = .select
-        document.select(at: CGPoint(x: 350, y: 200), tolerance: 0, extending: false)
-        XCTAssertTrue(document.canEditArrowStyle)
-        for style in ImageAnnotationArrowStyle.allCases {
-            document.setArrowStyle(style)
-            XCTAssertEqual(document.selectedLayer?.arrowStyle, style)
-            XCTAssertEqual(document.selectedLayer?.id, first.id)
-        }
-        let beforeCurve = document.state
-        document.setArrowStyle(.curved)
+        document.commitGesture(from: start, to: end)
+        let original = try XCTUnwrap(document.state.layers.first)
+        XCTAssertEqual(original.arrowDirection, .end)
+        XCTAssertNil(original.arrowStyle)
+        XCTAssertNil(original.curveOffset)
         let straight = document.state
-        let center = try XCTUnwrap(document.selectedLayer).arrowCurvePoint
-        XCTAssertEqual(center, CGPoint(x: 350, y: 200))
-        let bend = try XCTUnwrap(document.grip(at: center, tolerance: 0))
-        guard case .curve(let bendID) = bend else { return XCTFail("Curved arrows need their own middle grip") }
-        XCTAssertEqual(bendID, first.id)
-        document.commitGrip(bend, to: center, constrained: false)
-        XCTAssertEqual(document.state, straight, "Clicking an unmoved bend grip must not dirty the document")
+        document.tool = .select
+        document.select(at: center, tolerance: 0, extending: false)
+        XCTAssertTrue(document.canEditArrowDirection)
+        let grip = try XCTUnwrap(document.grip(at: center, tolerance: 0))
+        guard case .curve(let id) = grip else { return XCTFail("A straight arrow already has a bend grip") }
+        XCTAssertEqual(id, original.id)
+
+        document.commitGrip(grip, to: center, constrained: false)
+        XCTAssertEqual(document.state, straight)
         document.undoManager.undo()
-        XCTAssertEqual(document.state, beforeCurve, "An unmoved grip must not add an empty Undo step")
+        XCTAssertTrue(document.state.isEmpty, "An unmoved grip must not consume an Undo step")
         document.undoManager.redo()
         XCTAssertEqual(document.state, straight)
-        document.commitGrip(bend, to: CGPoint(x: 350, y: 280), constrained: false)
+        document.select(at: center, tolerance: 0, extending: false)
+        document.commitGrip(grip, to: bentPoint, constrained: false)
         let curved = document.state
-        XCTAssertEqual(document.selectedLayer?.curveOffset, CGPoint(x: 0, y: 80))
-        XCTAssertTrue(try XCTUnwrap(document.selectedLayer).hit(CGPoint(x: 350, y: 280), tolerance: 0))
-        XCTAssertFalse(try XCTUnwrap(document.selectedLayer).hit(center, tolerance: 0))
+        let bend = try XCTUnwrap(document.selectedLayer)
+        XCTAssertEqual(bend.arrowDirection, .end)
+        XCTAssertEqual(bend.curveOffset, CGPoint(x: 0, y: 80))
+        XCTAssertTrue(bend.hit(bentPoint, tolerance: 0))
+        XCTAssertFalse(bend.hit(center, tolerance: 0))
+
+        document.setArrowDirection(.both)
+        XCTAssertEqual(document.selectedLayer?.arrowDirection, .both)
+        XCTAssertEqual(document.selectedLayer?.curveOffset, bend.curveOffset)
+        XCTAssertEqual(document.selectedLayer?.id, id)
         document.undoManager.undo()
-        XCTAssertEqual(document.state, straight)
-        document.undoManager.redo()
         XCTAssertEqual(document.state, curved)
-        let end = try XCTUnwrap(document.grip(at: CGPoint(x: 600, y: 200), tolerance: 0))
-        document.commitGrip(end, to: CGPoint(x: 600, y: 140), constrained: false)
-        XCTAssertEqual(document.selectedLayer?.curveOffset, CGPoint(x: 0, y: 80))
-        XCTAssertEqual(document.selectedLayer?.arrowCurvePoint, CGPoint(x: 350, y: 250))
-        document.moveSelection(by: CGPoint(x: 10, y: 10))
-        XCTAssertEqual(document.selectedLayer?.arrowCurvePoint, CGPoint(x: 360, y: 260))
-        document.duplicateSelection()
-        XCTAssertEqual(document.selectedLayer?.arrowStyle, .curved)
-        XCTAssertEqual(document.selectedLayer?.curveOffset, CGPoint(x: 0, y: 80))
-        XCTAssertEqual(document.selectedLayer?.arrowCurvePoint, CGPoint(x: 372, y: 248))
-        let bytes = try JSONEncoder().encode(document.state)
-        XCTAssertEqual(try JSONDecoder().decode(ImageAnnotationState.self, from: bytes).validated(in: document.size), document.state)
-        document.setArrowStyle(.standard)
+        document.undoManager.redo()
+        let both = document.state
+        XCTAssertEqual(document.selectedLayer?.arrowDirection, .both)
+        document.commitGrip(grip, to: CGPoint(x: center.x + 25, y: center.y + 1.5),
+                            constrained: false, straightSnap: 2)
         XCTAssertNil(document.selectedLayer?.curveOffset)
-        document.setArrowStyle(.curved)
-        XCTAssertNil(document.selectedLayer?.curveOffset, "Returning to Curved starts straight, as in the reference")
+        XCTAssertEqual(document.selectedLayer?.arrowDirection, .both)
+        document.undoManager.undo()
+        XCTAssertEqual(document.state, both)
+        let bytes = try JSONEncoder().encode(both)
+        XCTAssertEqual(try JSONDecoder().decode(ImageAnnotationState.self, from: bytes)
+            .validated(in: document.size), both)
+
+        let endGrip = try XCTUnwrap(document.grip(at: end, tolerance: 0))
+        document.commitGrip(endGrip, to: CGPoint(x: 600, y: 140), constrained: false)
+        XCTAssertEqual(document.selectedLayer?.arrowCurvePoint, CGPoint(x: 350, y: 250))
+        XCTAssertEqual(document.selectedLayer?.arrowDirection, .both)
+        document.duplicateSelection()
+        XCTAssertEqual(document.selectedLayer?.arrowDirection, .both)
+        XCTAssertEqual(document.selectedLayer?.curveOffset, bend.curveOffset)
+
+        document.tool = .arrow
+        XCTAssertEqual(document.arrowDirection, .end, "An existing arrow must not change the tool's default")
+        document.setArrowDirection(.start)
+        document.commitGesture(from: CGPoint(x: 100, y: 400), to: CGPoint(x: 600, y: 400))
+        XCTAssertEqual(document.state.layers.last?.arrowDirection, .start)
+        XCTAssertNil(document.state.layers.last?.curveOffset)
+        XCTAssertEqual(document.state.layers.first?.arrowDirection, .both)
+    }
+
+    func testShortArrowChoosesTheNearestGripFromOverlappingHitRegions() throws {
+        let document = ImageAnnotationDocument(size: CGSize(width: 120, height: 100))
+        let start = CGPoint(x: 30, y: 45)
+        let end = CGPoint(x: 42, y: 45)
+        let midpoint = CGPoint(x: 36, y: 45)
+        add(.arrow, to: document, from: start, to: end)
+        document.tool = .select
+        document.select(at: midpoint, tolerance: 0, extending: false)
+        let id = try XCTUnwrap(document.selectedLayer?.id)
+        let centerGrip = try XCTUnwrap(document.grip(at: midpoint, tolerance: 7))
+        guard case .curve(let selectedID) = centerGrip else {
+            return XCTFail("A 12-point arrow's exact midpoint must reach its curve grip, not an endpoint")
+        }
+        XCTAssertEqual(selectedID, id)
+        for (isStart, point) in [(true, start), (false, end)] {
+            let endGrip = try XCTUnwrap(document.grip(at: point, tolerance: 7))
+            guard case .endpoint(let selectedID, let start) = endGrip else {
+                return XCTFail("The end grip must still win when clicking directly on it")
+            }
+            XCTAssertEqual(selectedID, id)
+            XCTAssertEqual(start, isStart)
+        }
+        document.commitGrip(centerGrip, to: CGPoint(x: 36, y: 57), constrained: false)
+        XCTAssertEqual(document.selectedLayer?.start, start)
+        XCTAssertEqual(document.selectedLayer?.end, end)
+        XCTAssertEqual(document.selectedLayer?.arrowCurvePoint, CGPoint(x: 36, y: 57))
+    }
+
+    func testDraggedArrowTipKeepsBendReachableAtTheImageBoundary() throws {
+        let document = ImageAnnotationDocument(size: CGSize(width: 120, height: 100))
+        let start = CGPoint(x: 12, y: 14), end = CGPoint(x: 80, y: 14)
+        let midpoint = CGPoint(x: 46, y: 14)
+        add(.arrow, to: document, from: start, to: end)
+        document.tool = .select
+        document.select(at: midpoint, tolerance: 0, extending: false)
+        let bend = try XCTUnwrap(document.grip(at: midpoint, tolerance: 0))
+        document.commitGrip(bend, to: CGPoint(x: 46, y: 96), constrained: false)
+        document.setArrowDirection(.both)
+        let beforeEndpointDrag = document.state
+        let terminal = try XCTUnwrap(document.grip(at: end, tolerance: 0))
+        let target = CGPoint(x: 96, y: 92)
+        document.commitGrip(terminal, to: target, constrained: false)
+        let moved = try XCTUnwrap(document.selectedLayer)
+        XCTAssertEqual(moved.end, target)
+        XCTAssertEqual(moved.arrowCurvePoint.y, 100,
+                       "The endpoint can move while keeping the bend handle inside reach")
+        let reachable = CGPoint(x: moved.arrowCurvePoint.x, y: 99)
+        let grip = try XCTUnwrap(document.grip(at: reachable, tolerance: 2))
+        guard case .curve(let selectedID) = grip else { return XCTFail("The bend must remain draggable from inside") }
+        XCTAssertEqual(selectedID, moved.id)
+        let edgeState = document.state
+        document.undoManager.undo()
+        XCTAssertEqual(document.state, beforeEndpointDrag)
+        document.undoManager.redo()
+        XCTAssertEqual(document.state, edgeState)
+        document.moveSelection(by: CGPoint(x: 0, y: 8))
+        XCTAssertEqual(document.state, edgeState, "Translating the shape must also leave its bend handle reachable")
+        document.commitGrip(grip, to: moved.arrowChordMidpoint, constrained: false)
+        XCTAssertNil(document.selectedLayer?.curveOffset)
+        XCTAssertEqual(document.selectedLayer?.arrowDirection, .both)
+    }
+
+    func testUnifiedArrowHeadsAreFilledOnOnlyTheChosenEnds() throws {
+        for direction in ImageAnnotationArrowDirection.allCases {
+            let layer = ImageAnnotationLayer(kind: .arrow, start: CGPoint(x: 40, y: 100),
+                end: CGPoint(x: 260, y: 100), color: .custom(red: 248, green: 52, blue: 66, alpha: 128),
+                strokeWidth: 5, arrowDirection: direction)
+            let path = try XCTUnwrap(layer.nativeArrowPath)
+            let atStart = CGPoint(x: 54, y: 105), atEnd = CGPoint(x: 246, y: 105)
+            XCTAssertEqual(path.contains(atStart), direction != .end)
+            XCTAssertEqual(path.contains(atEnd), direction != .start)
+            XCTAssertEqual(layer.hit(atStart, tolerance: 0), direction != .end)
+            XCTAssertEqual(layer.hit(atEnd, tolerance: 0), direction != .start)
+            XCTAssertTrue(path.contains(CGPoint(x: 150, y: 100)), "All directions use one shaft geometry")
+            XCTAssertFalse(path.contains(CGPoint(x: 150, y: 105)))
+        }
     }
 
     func testArrowPathsShareVisibleGeometryHitTestingAndSingleAlphaComposition() throws {
@@ -1355,11 +1453,11 @@ final class ImageAnnotationTests: XCTestCase {
         let image = try XCTUnwrap(context.makeImage())
         let poster = RasterDetail.Patch(image: image, rect: CGRect(x: 0, y: 0, width: 2048, height: 1536))
         let layers = (0..<ImageAnnotationState.maximumLayers).map { index in
-            let style = ImageAnnotationArrowStyle.allCases[index % 4]
+            let directions = ImageAnnotationArrowDirection.allCases
             let x = CGFloat(index % 32) * 20 + 2, y = CGFloat(index / 32) * 11 + 4
             return ImageAnnotationLayer(kind: .arrow, start: CGPoint(x: x, y: y), end: CGPoint(x: x + 14, y: y),
-                color: .red, strokeWidth: 2, arrowStyle: style,
-                curveOffset: style == .curved ? CGPoint(x: 0, y: 3) : nil)
+                color: .red, strokeWidth: 2, arrowDirection: directions[index % directions.count],
+                curveOffset: index.isMultiple(of: 2) ? CGPoint(x: 0, y: 3) : nil)
         }
         let state = try ImageAnnotationState(layers: layers).validated(in: poster.rect.size)
         var milliseconds: [Double] = []
@@ -1390,8 +1488,27 @@ final class ImageAnnotationTests: XCTestCase {
         """.utf8)
         let old = try JSONDecoder().decode(ImageAnnotationState.self, from: fixture).validated(in: size)
         XCTAssertEqual(old.layers.map(\.kind), [.arrow, .openArrow, .doubleArrow, .curvedArrow])
-        XCTAssertTrue(old.layers.allSatisfy { $0.arrowStyle == nil && $0.curveOffset == nil && $0.nativeArrowPath == nil })
+        XCTAssertTrue(old.layers.allSatisfy {
+            $0.arrowStyle == nil && $0.arrowDirection == nil && $0.curveOffset == nil && $0.nativeArrowPath == nil
+        })
         XCTAssertEqual(try JSONDecoder().decode(ImageAnnotationState.self, from: JSONEncoder().encode(old)), old)
+        let legacyCurve = try XCTUnwrap(old.layers.last)
+        let document = ImageAnnotationDocument(size: size, state: old)
+        document.begin()
+        document.select(at: legacyCurve.arrowCurvePoint, tolerance: 0, extending: false)
+        XCTAssertEqual(document.selectedLayer?.id, legacyCurve.id)
+        let grip = try XCTUnwrap(document.grip(at: legacyCurve.arrowCurvePoint, tolerance: 0))
+        guard case .curve(let id) = grip else {
+            return XCTFail("A restored curved arrow's control remains on the rendered shaft")
+        }
+        XCTAssertEqual(id, legacyCurve.id)
+        XCTAssertEqual(document.state, old, "Opening or selecting legacy ink must not rewrite or convert it")
+        document.setArrowDirection(.both)
+        XCTAssertEqual(document.selectedLayer?.arrowDirection, .both)
+        XCTAssertEqual(document.selectedLayer?.arrowCurvePoint, legacyCurve.arrowCurvePoint)
+        XCTAssertEqual(document.state.layers.dropLast(), old.layers.dropLast())
+        document.undoManager.undo()
+        XCTAssertEqual(document.state, old)
         var layer = ImageAnnotationLayer(kind: .arrow, start: CGPoint(x: 20, y: 20),
             end: CGPoint(x: 200, y: 20), color: .red, strokeWidth: 3, arrowStyle: .curved)
         for offset in [CGPoint(x: CGFloat.infinity, y: 0), CGPoint(x: 0, y: CGFloat.nan), CGPoint(x: 801, y: 0)] {
@@ -2476,7 +2593,7 @@ final class ImageAnnotationTests: XCTestCase {
         let original = try await ImageAnnotationDrawing.export(.init(), source: .whole(source), options: options)
         var outputs: Set<Data> = []
         let tools: [ImageAnnotationTool] = [
-            .line, .filledRectangle, .highlight, .spotlight, .blackout, .openArrow, .doubleArrow, .curvedArrow
+            .line, .filledRectangle, .highlight, .spotlight, .blackout, .arrow
         ]
         for tool in tools {
             let document = ImageAnnotationDocument(size: bounds.size)
@@ -3672,6 +3789,11 @@ final class ImageAnnotationTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: path), original)
     }
 
+    private final class AnnotationPointerTestWindow: NSWindow {
+        var pointerLocation: CGPoint = .zero
+        override var mouseLocationOutsideOfEventStream: NSPoint { pointerLocation }
+    }
+
     func testCanvasPointerMatchesEnabledAnnotationToolsAndOptionPan() async throws {
         let previousCursor = NSCursor.current
         defer { previousCursor.set() }
@@ -3681,8 +3803,8 @@ final class ImageAnnotationTests: XCTestCase {
         let file = try await open(path)
         defer { file.retireContent() }
         let document = try XCTUnwrap(file.imageAnnotations)
-        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 480, height: 360),
-                              styleMask: [.titled], backing: .buffered, defer: false)
+        let window = AnnotationPointerTestWindow(contentRect: NSRect(x: -2000, y: -2000, width: 480, height: 360),
+                                                styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
         let host = NSHostingView(rootView: FileViewerView(file: file))
@@ -3699,17 +3821,20 @@ final class ImageAnnotationTests: XCTestCase {
         let scroll = try XCTUnwrap(find(host))
         let canvas = try XCTUnwrap(scroll.documentView)
         func event(_ type: NSEvent.EventType, modifiers: NSEvent.ModifierFlags = [],
-                   offset: CGFloat = 0) throws -> NSEvent {
+                   offset: CGFloat = 0, at annotationPoint: CGPoint? = nil) throws -> NSEvent {
             let clip = scroll.contentView.bounds
-            let point = scroll.contentView.convert(CGPoint(x: clip.midX, y: clip.midY), to: nil)
-            return try XCTUnwrap(NSEvent.mouseEvent(with: type,
-                location: CGPoint(x: point.x + offset, y: point.y + offset),
+            let point = annotationPoint.map { canvas.convert($0, to: nil) } ??
+                scroll.contentView.convert(CGPoint(x: clip.midX, y: clip.midY), to: nil)
+            let location = CGPoint(x: point.x + offset, y: point.y + offset)
+            window.pointerLocation = location
+            return try XCTUnwrap(NSEvent.mouseEvent(with: type, location: location,
                 modifierFlags: modifiers, timestamp: 0, windowNumber: window.windowNumber,
                 context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
         }
-        func assertPointer(_ expected: NSCursor, modifiers: NSEvent.ModifierFlags = []) throws {
+        func assertPointer(_ expected: NSCursor, modifiers: NSEvent.ModifierFlags = [],
+                           at point: CGPoint? = nil) throws {
             NSCursor.operationNotAllowed.set()
-            canvas.cursorUpdate(with: try event(.mouseMoved, modifiers: modifiers))
+            canvas.cursorUpdate(with: try event(.mouseMoved, modifiers: modifiers, at: point))
             XCTAssertEqual(NSCursor.current, expected, document.tool.rawValue)
         }
         document.begin()
@@ -3719,13 +3844,22 @@ final class ImageAnnotationTests: XCTestCase {
             else { scroll.fit() }
             for tool in ImageAnnotationTool.allCases {
                 document.tool = tool
-                try assertPointer(tool == .select ? .arrow : tool == .text ? .iBeam : .crosshair)
+                let expected: NSCursor = switch tool {
+                case .select: .arrow
+                case .text: .iBeam
+                default: .crosshair
+                }
+                try assertPointer(expected)
                 try assertPointer(zoom ? .openHand : .arrow, modifiers: .option)
             }
             document.permitsMutation = { false }
             try assertPointer(zoom ? .openHand : .arrow)
             document.permitsMutation = permitsMutation
         }
+        document.tool = .crop
+        document.updateCrop(CGRect(x: 420, y: 310, width: 360, height: 280))
+        try assertPointer(.openHand, at: CGPoint(x: 600, y: 450))
+        try assertPointer(.crosshair, at: CGPoint(x: 396, y: 450))
         document.tool = .rectangle
         let count = document.state.layers.count
         let origin = scroll.contentView.bounds.origin

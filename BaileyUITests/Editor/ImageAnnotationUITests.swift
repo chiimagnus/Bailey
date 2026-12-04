@@ -155,9 +155,9 @@ final class ImageAnnotationUITests: XCTestCase {
                 let arrow = WorkspaceUITestSupport.element("bailey.annotation.tool.arrow", in: app)
                 XCTAssertTrue(arrow.isHittable)
                 arrow.click()
-                let styles = WorkspaceUITestSupport.element("bailey.annotation.arrowStyle", in: app)
+                let styles = WorkspaceUITestSupport.element("bailey.annotation.arrowDirection", in: app)
                 XCTAssertTrue(styles.waitForExistence(timeout: 5),
-                              "Clicking the native tool selects it and shows its styles")
+                              "Clicking the native arrow exposes its direction")
                 let strokeWidth = WorkspaceUITestSupport.element("bailey.annotation.strokeWidth", in: app)
                 XCTAssertTrue(strokeWidth.isHittable)
                 XCTAssertGreaterThanOrEqual(arrow.frame.height, 22)
@@ -188,8 +188,8 @@ final class ImageAnnotationUITests: XCTestCase {
         }
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         app.typeKey("a", modifierFlags: [])
-        let arrowStyle = WorkspaceUITestSupport.element("bailey.annotation.arrowStyle", in: app)
-        for title in ["Fancy", "Double", "Curved"] {
+        let arrowStyle = WorkspaceUITestSupport.element("bailey.annotation.arrowDirection", in: app)
+        for title in ["Arrow at Start", "Arrows at Both Ends", "Arrow at End"] {
             arrowStyle.click()
             let item = WorkspaceUITestSupport.menuItem(title, in: app)
             XCTAssertTrue(item.waitForExistence(timeout: 5))
@@ -253,7 +253,7 @@ final class ImageAnnotationUITests: XCTestCase {
         let annotations = try XCTUnwrap(json["annotations"] as? [String: Any])
         let layers = try XCTUnwrap(annotations["layers"] as? [[String: Any]])
         XCTAssertEqual(layers.compactMap { $0["kind"] as? String }, expected)
-        XCTAssertEqual(layers.compactMap { $0["arrowStyle"] as? String }, ["standard", "fancy", "double", "curved"])
+        XCTAssertEqual(layers.compactMap { $0["arrowDirection"] as? String }, ["end", "start", "both", "end"])
         XCTAssertEqual(layers.last?["textStyle"] as? String, "box")
         XCTAssertEqual(layers.last?["text"] as? String, "matrix")
         XCTAssertEqual(try Data(contentsOf: file), original)
@@ -457,20 +457,108 @@ final class ImageAnnotationUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), original)
     }
 
-    func testArrowStylesAndCurveHandleSurviveSaveAndReopen() throws {
+    func testShortArrowAndBoundaryBendStayReachableInTheCanvas() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
-        let file = fixture.root.appending(path: "Arrows.png")
+        let file = fixture.root.appending(path: "Grip.png")
         let context = try XCTUnwrap(CGContext(data: nil, width: 800, height: 600, bitsPerComponent: 8,
-            bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 800, height: 600))
+        let target = try XCTUnwrap(CGImageDestinationCreateWithURL(file as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(target, try XCTUnwrap(context.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(target))
+        let original = try Data(contentsOf: file)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        let row = WorkspaceUITestSupport.fileRow(file, in: app.windows.firstMatch)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        let canvas = WorkspaceUITestSupport.element("bailey.image.inspector", in: app)
+        XCTAssertTrue(canvas.waitForExistence(timeout: 10))
+        canvas.rightClick()
+        let begin = WorkspaceUITestSupport.menuItem("Annotate Image", in: app)
+        XCTAssertTrue(begin.waitForExistence(timeout: 5))
+        begin.click()
+        let backing = try XCTUnwrap(NSScreen.main?.backingScaleFactor)
+        func magnification() -> CGFloat { min(1 / backing, canvas.frame.width / 800, canvas.frame.height / 600) }
+        func at(_ point: CGPoint) -> XCUICoordinate {
+            let scale = magnification()
+            return canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(
+                CGVector(dx: (point.x - 400) * scale, dy: (300 - point.y) * scale))
+        }
+        func drag(_ first: CGPoint, _ last: CGPoint) {
+            at(first).click(forDuration: 0.12, thenDragTo: at(last))
+        }
+        func layers() -> [[String: Any]] {
+            let sidecar = URL(fileURLWithPath: file.path + ".bailey-annotations.json")
+            guard let bytes = try? Data(contentsOf: sidecar),
+                  let json = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+                  let state = json["annotations"] as? [String: Any]
+            else { return [] }
+            return state["layers"] as? [[String: Any]] ?? []
+        }
+        func saveAndWait(_ condition: @escaping ([[String: Any]]) -> Bool) {
+            app.typeKey("s", modifierFlags: .command)
+            let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition(layers()) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 10), .completed)
+        }
+        func anchor(_ layer: [String: Any], _ key: String) throws -> CGPoint {
+            let point = try XCTUnwrap(layer[key] as? [Double])
+            XCTAssertEqual(point.count, 2)
+            return CGPoint(x: point[0], y: point[1])
+        }
+
+        app.typeKey("a", modifierFlags: [])
+        let halfSpan = 6 / magnification()
+        let shortStart = CGPoint(x: 400 - halfSpan, y: 240), shortEnd = CGPoint(x: 400 + halfSpan, y: 240)
+        let shortMiddle = CGPoint(x: 400, y: 240)
+        drag(shortStart, shortEnd)
+        app.typeKey("v", modifierFlags: [])
+        at(shortMiddle).click()
+        drag(shortMiddle, CGPoint(x: 400, y: 286))
+        saveAndWait { $0.count == 1 && $0[0]["curveOffset"] != nil }
+        let short = try XCTUnwrap(layers().first)
+        XCTAssertEqual(try anchor(short, "start").x, shortStart.x, accuracy: 2)
+        XCTAssertEqual(try anchor(short, "end").x, shortEnd.x, accuracy: 2)
+        XCTAssertEqual(try anchor(short, "start").y, shortStart.y, accuracy: 2)
+        XCTAssertEqual(try anchor(short, "end").y, shortEnd.y, accuracy: 2)
+
+        app.typeKey("a", modifierFlags: [])
+        let start = CGPoint(x: 250, y: 190), end = CGPoint(x: 600, y: 190)
+        let middle = CGPoint(x: 425, y: 190)
+        drag(start, end)
+        app.typeKey("v", modifierFlags: [])
+        at(middle).click()
+        drag(middle, CGPoint(x: 425, y: 582))
+        drag(end, CGPoint(x: 650, y: 580))
+        saveAndWait { state in
+            state.count == 2 && ((state[1]["end"] as? [Double])?.last ?? 0) > 550
+        }
+        let edge = try XCTUnwrap(layers().last)
+        let a = try anchor(edge, "start"), b = try anchor(edge, "end")
+        let offset = try anchor(edge, "curveOffset")
+        let chord = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+        XCTAssertEqual(chord.y + offset.y, 600, accuracy: 0.01)
+        drag(CGPoint(x: chord.x + offset.x, y: 596), chord)
+        saveAndWait { $0.count == 2 && $0[1]["curveOffset"] == nil }
+        XCTAssertEqual(try Data(contentsOf: file), original)
+    }
+
+    func testSingleArrowBendsChangesEndsAndReopensWithoutChangingOriginal() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = fixture.root.appending(path: "Arrow.png")
+        let context = try XCTUnwrap(CGContext(data: nil, width: 800, height: 600, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(gray: 1, alpha: 1)
         context.fill(CGRect(x: 0, y: 0, width: 800, height: 600))
         let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(file as CFURL, UTType.png.identifier as CFString, 1, nil))
         CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         let original = try Data(contentsOf: file)
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
         let row = WorkspaceUITestSupport.fileRow(file, in: app.windows.firstMatch)
         XCTAssertTrue(row.waitForExistence(timeout: 15))
         row.doubleClick()
@@ -479,88 +567,126 @@ final class ImageAnnotationUITests: XCTestCase {
         viewer.rightClick()
         WorkspaceUITestSupport.menuItem("Annotate Image", in: app).click()
         app.typeKey("a", modifierFlags: [])
-        let styles = WorkspaceUITestSupport.element("bailey.annotation.arrowStyle", in: app)
-        XCTAssertTrue(styles.waitForExistence(timeout: 5))
-        styles.click()
-        for title in ["Standard", "Fancy", "Curved", "Double"] {
-            XCTAssertTrue(WorkspaceUITestSupport.menuItem(title, in: app).exists, title)
-        }
-        WorkspaceUITestSupport.menuItem("Fancy", in: app).click()
+        let direction = WorkspaceUITestSupport.element("bailey.annotation.arrowDirection", in: app)
+        XCTAssertTrue(direction.waitForExistence(timeout: 5))
+        XCTAssertEqual(direction.value as? String, "Arrow at End")
+        XCTAssertFalse(WorkspaceUITestSupport.element("bailey.annotation.arrowStyle", in: app).exists)
+        let thickness = WorkspaceUITestSupport.element("bailey.annotation.strokeWidth", in: app)
+        thickness.click()
+        let wide = WorkspaceUITestSupport.menuItem("15 px", in: app)
+        XCTAssertTrue(wide.waitForExistence(timeout: 5))
+        wide.click()
         let center = viewer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         let start = center.withOffset(CGVector(dx: -90, dy: 0))
         let end = center.withOffset(CGVector(dx: 90, dy: 0))
         start.click(forDuration: 0.12, thenDragTo: end)
         app.typeKey("v", modifierFlags: [])
         center.click()
-        XCTAssertEqual(styles.value as? String, "Fancy")
-        for title in ["Standard", "Double", "Curved"] {
-            styles.click()
-            WorkspaceUITestSupport.menuItem(title, in: app).click()
-            XCTAssertEqual(styles.value as? String, title)
+        XCTAssertEqual(direction.value as? String, "Arrow at End")
+        let bentGrip = center.withOffset(CGVector(dx: 0, dy: -60))
+        center.click(forDuration: 0.12, thenDragTo: bentGrip)
+        direction.click()
+        for name in ["Arrow at Start", "Arrow at End", "Arrows at Both Ends"] {
+            XCTAssertTrue(WorkspaceUITestSupport.menuItem(name, in: app).exists, name)
         }
-        center.click()
+        for name in ["Open Arrow", "Double-Headed Arrow", "Curved Arrow", "Fancy", "Double", "Curved"] {
+            XCTAssertFalse(WorkspaceUITestSupport.menuItem(name, in: app).exists, name)
+        }
+        WorkspaceUITestSupport.menuItem("Arrows at Both Ends", in: app).click()
+        XCTAssertEqual(direction.value as? String, "Arrows at Both Ends")
         app.typeKey("z", modifierFlags: .command)
-        XCTAssertEqual(styles.value as? String, "Double", "Clicking the unmoved middle grip must not consume Undo")
+        XCTAssertEqual(direction.value as? String, "Arrow at End")
         app.typeKey("z", modifierFlags: [.command, .shift])
-        XCTAssertEqual(styles.value as? String, "Curved")
-        center.click(forDuration: 0.12, thenDragTo: center.withOffset(CGVector(dx: 0, dy: -60)))
-        app.typeKey("z", modifierFlags: .command)
-        app.typeKey("z", modifierFlags: [.command, .shift])
-        end.click(forDuration: 0.12, thenDragTo: end.withOffset(CGVector(dx: 0, dy: 30)))
-        app.typeKey("z", modifierFlags: .command)
-        app.typeKey("z", modifierFlags: [.command, .shift])
-        let bent = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
-        bent.name = "Curved arrow with editable middle and endpoint grips"
-        bent.lifetime = .keepAlways
-        add(bent)
-        app.typeKey("s", modifierFlags: .command)
+        XCTAssertEqual(direction.value as? String, "Arrows at Both Ends")
         let sidecar = URL(fileURLWithPath: file.path + ".bailey-annotations.json")
-        let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            FileManager.default.fileExists(atPath: sidecar.path)
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 10), .completed)
-        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: sidecar)) as? [String: Any])
+        func waitForSavedBend(_ expected: Bool) {
+            let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard let bytes = try? Data(contentsOf: sidecar),
+                      let json = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
+                      let state = json["annotations"] as? [String: Any],
+                      let layer = (state["layers"] as? [[String: Any]])?.first else { return false }
+                return layer["arrowDirection"] as? String == "both"
+                    && (layer["curveOffset"] != nil) == expected
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 10), .completed)
+        }
+        bentGrip.click(forDuration: 0.12, thenDragTo: center.withOffset(CGVector(dx: 18, dy: 1)))
+        app.typeKey("s", modifierFlags: .command)
+        waitForSavedBend(false)
+        app.typeKey("z", modifierFlags: .command)
+        XCTAssertEqual(direction.value as? String, "Arrows at Both Ends")
+        app.typeKey("s", modifierFlags: .command)
+        waitForSavedBend(true)
+        let bytes = try Data(contentsOf: sidecar)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
         let annotations = try XCTUnwrap(json["annotations"] as? [String: Any])
         let layers = try XCTUnwrap(annotations["layers"] as? [[String: Any]])
         XCTAssertEqual(layers.count, 1)
-        XCTAssertEqual(layers[0]["arrowStyle"] as? String, "curved")
-        let offset = try XCTUnwrap(layers[0]["curveOffset"] as? [CGFloat])
-        XCTAssertEqual(offset[0], 0, accuracy: 2)
-        XCTAssertGreaterThan(offset[1], 60, "The middle grip must save its bend, not move the whole arrow")
-        let first = try XCTUnwrap(layers[0]["start"] as? [CGFloat])
-        let last = try XCTUnwrap(layers[0]["end"] as? [CGFloat])
-        XCTAssertGreaterThan(last[0], first[0])
-        XCTAssertLessThan(last[1], first[1], "The head grip must move independently")
-        let viewportBeforeClose = viewer.frame
+        let layer = try XCTUnwrap(layers.first)
+        XCTAssertEqual(layer["arrowDirection"] as? String, "both")
+        XCTAssertNil(layer["arrowStyle"])
+        let offset = try XCTUnwrap(layer["curveOffset"] as? [CGFloat])
+        let savedStart = try XCTUnwrap(layer["start"] as? [CGFloat])
+        let savedEnd = try XCTUnwrap(layer["end"] as? [CGFloat])
+        let width = try XCTUnwrap(layer["strokeWidth"] as? CGFloat)
+        XCTAssertGreaterThan(offset[1], 80, "Undoing the head change must not undo the bend")
+
         app.typeKey("w", modifierFlags: .command)
-        XCTAssertTrue(viewer.waitForNonExistence(timeout: 10), "The original tab must actually close")
-        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        XCTAssertTrue(viewer.waitForNonExistence(timeout: 10))
         row.doubleClick()
         XCTAssertTrue(viewer.waitForExistence(timeout: 10))
         viewer.rightClick()
         WorkspaceUITestSupport.menuItem("Annotate Image", in: app).click()
-        app.typeKey("v", modifierFlags: [])
-        let select = WorkspaceUITestSupport.element("bailey.annotation.tool.select", in: app)
-        let window = app.windows.firstMatch.frame
-        let viewport = viewer.frame
         let backing = try XCTUnwrap(NSScreen.main?.backingScaleFactor)
-        let scale = min(1 / backing, viewport.width / 800, viewport.height / 600)
-        let x = ((first[0] + last[0]) / 2 + offset[0] - 400) * scale
-        let y = (300 - (first[1] + last[1]) / 2 - offset[1]) * scale
-        print("ARROW_REOPEN window=\(window) viewport=\(viewportBeforeClose)->\(viewport)"
-            + " select=\(String(describing: select.value)) nominal=(0,-45) anchor=(\(x),\(y))")
-        XCTAssertTrue(select.isHittable)
-        XCTAssertTrue(select.isSelected || (select.value as? NSNumber)?.boolValue == true
-            || select.value as? String == "1", "Select must be active before testing the arrow's hit region")
-        viewer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            .withOffset(CGVector(dx: 0, dy: -45)).click()
-        XCTAssertTrue(styles.waitForExistence(timeout: 5))
-        XCTAssertEqual(styles.value as? String, "Curved")
-        let reopened = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
-        reopened.name = "Saved curved arrow reopened with the same bend"
-        reopened.lifetime = .keepAlways
-        add(reopened)
+        let scale = min(1 / backing, viewer.frame.width / 800, viewer.frame.height / 600)
+        let chord = CGPoint(x: (savedStart[0] + savedEnd[0]) / 2, y: (savedStart[1] + savedEnd[1]) / 2)
+        let curve = CGPoint(x: chord.x + offset[0], y: chord.y + offset[1])
+        let viewOffset = CGVector(dx: (curve.x - 400) * scale, dy: (300 - curve.y) * scale)
+        viewer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).withOffset(viewOffset).click()
+        XCTAssertTrue(direction.waitForExistence(timeout: 5), "The persisted shaft is still selectable at its bend")
+        XCTAssertEqual(direction.value as? String, "Arrows at Both Ends")
+        let screenshot = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+        screenshot.name = "A single arrow with two ends and its editable bend, reopened"
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
+
+        let saveAs = WorkspaceUITestSupport.element("bailey.annotation.export", in: app)
+        XCTAssertTrue(saveAs.isHittable)
+        saveAs.click()
+        let window = app.windows.firstMatch
+        let proceed = window.sheets.firstMatch.buttons["Continue"]
+        XCTAssertTrue(proceed.waitForExistence(timeout: 5))
+        proceed.click()
+        let output = fixture.root.appending(path: "Arrow-annotated.png")
+        try WorkspaceUITestSupport.saveFile(output, in: app, window: window)
+        let exported = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            FileManager.default.fileExists(atPath: output.path)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [exported], timeout: 10), .completed)
+        let outputBytes = try Data(contentsOf: output)
+        let image = try XCTUnwrap(NSBitmapImageRep(data: outputBytes))
+        XCTAssertEqual(image.pixelsWide, 800)
+        XCTAssertEqual(image.pixelsHigh, 600)
+        let exportedPNG = XCTAttachment(data: outputBytes, uniformTypeIdentifier: UTType.png.identifier)
+        exportedPNG.name = "Synthetic PNG with one curved arrow and two filled heads"
+        exportedPNG.lifetime = .keepAlways
+        add(exportedPNG)
+        let control = CGPoint(x: chord.x + 2 * offset[0], y: chord.y + 2 * offset[1])
+        let chordLength = hypot(savedEnd[0] - savedStart[0], savedEnd[1] - savedStart[1])
+        let headLength = min(chordLength * 0.44, max(8, width * 4.5))
+        for (i, tip) in [savedStart, savedEnd].enumerated() {
+            let dx = tip[0] - control.x, dy = tip[1] - control.y, length = hypot(dx, dy)
+            let side: CGFloat = i == 0 ? 1 : -1
+            let x = tip[0] - (dx * 0.75 + side * dy * 0.28) / length * headLength
+            let y = tip[1] - (dy * 0.75 - side * dx * 0.28) / length * headLength
+            let sample = try XCTUnwrap(image.colorAt(x: Int(x), y: image.pixelsHigh - 1 - Int(y))?.usingColorSpace(.sRGB))
+            XCTAssertGreaterThan(sample.redComponent - sample.greenComponent, 0.45,
+                                 "The physical PNG must contain the filled head at each requested end")
+            print("ANNOTATION_ARROW_PNG head=\(i) x=\(Int(x)) y=\(Int(y)) " +
+                  "rgba=\(sample.redComponent),\(sample.greenComponent),\(sample.blueComponent),\(sample.alphaComponent)")
+        }
         XCTAssertEqual(try Data(contentsOf: file), original)
+        XCTAssertEqual(try Data(contentsOf: sidecar), bytes)
     }
 
     func testFreehandHighlighterHasItsOwnToolAndNativeCanvasLock() throws {

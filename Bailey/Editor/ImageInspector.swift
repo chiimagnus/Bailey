@@ -953,7 +953,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         }
         if let objectGrip {
             canvas.transientAnnotation = document.movedGrip(objectGrip, to: point,
-                constrained: event.modifierFlags.contains(.shift))
+                constrained: event.modifierFlags.contains(.shift), straightSnap: 2 / magnification)
         } else {
             let (start, end) = highlightPoints(first, point, event: event, document: document)
             canvas.transientAnnotation = document.proposedGesture(from: start, to: end, via: strokeSamples,
@@ -983,7 +983,8 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
             (document.tool == .pen || point != first || !strokeSamples.isEmpty)
         if let objectGrip {
             if point != first {
-                document.commitGrip(objectGrip, to: point, constrained: event.modifierFlags.contains(.shift))
+                document.commitGrip(objectGrip, to: point, constrained: event.modifierFlags.contains(.shift),
+                                    straightSnap: 2 / magnification)
             }
         } else {
             let (start, end) = highlightPoints(first, point, event: event, document: document)

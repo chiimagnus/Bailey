@@ -1,46 +1,6 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "Annotation Arrow Style" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "标注箭头样式"
-          }
-        }
-      }
-    },
-    "Fancy" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "尖角"
-          }
-        }
-      }
-    },
-    "Curved" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "弧形"
-          }
-        }
-      }
-    },
-    "Double" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "双向"
-          }
-        }
-      }
-    },
     "Standard" : {
       "localizations" : {
         "zh-Hans" : {
@@ -431,6 +391,56 @@
         }
       }
     },
+    "Mixed Directions" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "混合方向"
+          }
+        }
+      }
+    },
+    "Arrows at Both Ends" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "两端"
+          }
+        }
+      }
+    },
+    "Arrow at End" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "终点"
+          }
+        }
+      }
+    },
+    "Arrow at Start" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "起点"
+          }
+        }
+      }
+    },
+    "Arrow Direction" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "箭头方向"
+          }
+        }
+      }
+    },
     "Annotation Tools" : {
       "localizations" : {
         "zh-Hans" : {
@@ -587,36 +597,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "实色遮挡"
-          }
-        }
-      }
-    },
-    "Open Arrow" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "线框箭头"
-          }
-        }
-      }
-    },
-    "Double-Headed Arrow" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "双向箭头"
-          }
-        }
-      }
-    },
-    "Curved Arrow" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "弧形箭头"
           }
         }
       }

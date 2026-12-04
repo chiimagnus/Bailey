@@ -246,23 +246,24 @@ struct ImageAnnotationToolbar: View {
                 .accessibilityIdentifier("bailey.annotation.strokeWidth")
                 .disabled(document.textEdit != nil)
             }
-            if document.canEditArrowStyle {
+            if document.canEditArrowDirection {
+                let selected = document.arrowDirection
                 Menu {
-                    ForEach(ImageAnnotationArrowStyle.allCases, id: \.self) { style in
+                    ForEach(ImageAnnotationArrowDirection.allCases, id: \.self) { direction in
                         Button {
-                            document.setArrowStyle(style)
+                            document.setArrowDirection(direction)
                             focusCanvas()
                         } label: {
-                            Label(style.title, systemImage: document.arrowStyle == style ? "checkmark" : style.symbol)
+                            Label(direction.title, systemImage: selected == direction ? "checkmark" : direction.symbol)
                         }
                     }
-                } label: { Image(systemName: document.arrowStyle.symbol) }
+                } label: { Image(systemName: selected?.symbol ?? "arrow.up.right") }
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .help(String(localized: "Annotation Arrow Style", table: "Editor"))
-                .accessibilityLabel(String(localized: "Annotation Arrow Style", table: "Editor"))
-                .accessibilityValue(document.arrowStyle.title)
-                .accessibilityIdentifier("bailey.annotation.arrowStyle")
+                .help(String(localized: "Arrow Direction", table: "Editor"))
+                .accessibilityLabel(String(localized: "Arrow Direction", table: "Editor"))
+                .accessibilityValue(selected?.title ?? String(localized: "Mixed Directions", table: "Editor"))
+                .accessibilityIdentifier("bailey.annotation.arrowDirection")
                 .disabled(document.textEdit != nil)
             }
             if document.canEditCounterSettings {
@@ -631,22 +632,20 @@ private extension ImageAnnotationTextStyle {
     }
 }
 
-private extension ImageAnnotationArrowStyle {
+private extension ImageAnnotationArrowDirection {
     var title: String {
         switch self {
-        case .standard: String(localized: "Standard", table: "Editor")
-        case .fancy: String(localized: "Fancy", table: "Editor")
-        case .curved: String(localized: "Curved", table: "Editor")
-        case .double: String(localized: "Double", table: "Editor")
+        case .start: String(localized: "Arrow at Start", table: "Editor")
+        case .end: String(localized: "Arrow at End", table: "Editor")
+        case .both: String(localized: "Arrows at Both Ends", table: "Editor")
         }
     }
 
     var symbol: String {
         switch self {
-        case .standard: "arrow.up.right"
-        case .fancy: "location.fill"
-        case .curved: "arrow.turn.up.right"
-        case .double: "arrow.up.left.and.arrow.down.right"
+        case .start: "arrow.down.left"
+        case .end: "arrow.up.right"
+        case .both: "arrow.left.and.right"
         }
     }
 }
@@ -691,7 +690,7 @@ extension ImageAnnotationTool {
         case .highlight: "h"
         case .spotlight: "s"
         case .blackout: "x"
-        case .openArrow, .doubleArrow, .curvedArrow, .freehandHighlighter: nil
+        case .freehandHighlighter: nil
         }
     }
 
@@ -718,9 +717,6 @@ extension ImageAnnotationTool {
         case .freehandHighlighter: "pencil.and.scribble"
         case .spotlight: "scope"
         case .blackout: "eye.slash"
-        case .openArrow: "arrow.up.right"
-        case .doubleArrow: "arrow.up.left.and.arrow.down.right"
-        case .curvedArrow: "arrow.turn.up.right"
         }
     }
 
@@ -746,9 +742,6 @@ extension ImageAnnotationTool {
         case .freehandHighlighter: String(localized: "Freehand Highlighter", table: "Editor")
         case .spotlight: String(localized: "Spotlight", table: "Editor")
         case .blackout: String(localized: "Blackout", table: "Editor")
-        case .openArrow: String(localized: "Open Arrow", table: "Editor")
-        case .doubleArrow: String(localized: "Double-Headed Arrow", table: "Editor")
-        case .curvedArrow: String(localized: "Curved Arrow", table: "Editor")
         }
     }
 }
