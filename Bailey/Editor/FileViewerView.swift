@@ -1172,17 +1172,14 @@ final class FileTab: nonisolated Identifiable {
 
     func prepareDocumentPreview() {
         guard !isRetired, case .document(let document) = content else { return }
-        if document.kind == .pdf {
+        switch document.kind {
+        case .pdf:
             if pdfPreview == nil { pdfPreview = PDFDocumentPreview(data: document.data) }
-        } else if documentPreview == nil {
-            documentPreview = OfficeDocumentPreview(document)
+        case .slides:
+            if documentPreview == nil { documentPreview = OfficeDocumentPreview(data: document.data) }
+        case .workbook:
+            if xlsxDataPreview == nil { xlsxDataPreview = XLSXDataPreview(document) }
         }
-    }
-
-    func prepareWorkbookData() -> XLSXDataPreview? {
-        guard !isRetired, case .document(let document) = content, document.kind == .workbook else { return nil }
-        if xlsxDataPreview == nil { xlsxDataPreview = XLSXDataPreview(document) }
-        return xlsxDataPreview
     }
 
     private func retireDocumentPreview() {
@@ -2603,6 +2600,9 @@ struct FileViewerView: View {
                             guard file?.hasFilePresentation(presentationIdentity) == true else { return }
                             onPDFLink(url)
                         }, onOpenExternal: openDocumentExternally)
+                    } else if let workbook = file.xlsxDataPreview {
+                        XLSXDocumentView(data: workbook, isFocused: isFocused, canFocus: canFocus, onFocused: onFocused,
+                                         onOpenExternal: openDocumentExternally)
                     } else if let preview = file.documentPreview {
                         OfficeDocumentView(preview: preview, canFocus: canFocus, onFocused: onFocused)
                     } else {

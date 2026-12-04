@@ -1,3 +1,5 @@
+import AppKit
+import CoreGraphics
 import CoreXLSXData
 import Foundation
 import Observation
@@ -51,6 +53,7 @@ nonisolated struct XLSXCoordinate: Hashable, Comparable, Sendable {
 nonisolated struct XLSXWorksheet: Sendable {
     let sheet: XLSXWorkbook.Sheet
     let cells: [XLSXCoordinate: XLSXValue]
+    let extent: XLSXCoordinate
 }
 
 nonisolated struct XLSXWorkbook: Sendable {
@@ -122,7 +125,12 @@ nonisolated struct XLSXWorkbook: Sendable {
             try Self.excludeMergeInteriors(from: &cells, using: merges.items)
         }
         try Task.checkCancellation()
-        return XLSXWorksheet(sheet: sheet, cells: cells)
+        var maxRow = 1, maxColumn = 1
+        for at in cells.keys {
+            maxRow = max(maxRow, at.row)
+            maxColumn = max(maxColumn, at.column)
+        }
+        return XLSXWorksheet(sheet: sheet, cells: cells, extent: .init(row: maxRow, column: maxColumn))
     }
 
     private static func member(_ path: String, in data: Data) throws -> Data {
@@ -247,6 +255,30 @@ nonisolated struct XLSXWorkbook: Sendable {
     private(set) var sheet: XLSXWorksheet?
     private(set) var error: XLSXDataError?
     private(set) var isLoading = false
+    private(set) var requestedSheet: XLSXWorkbook.Sheet?
+    private(set) var selection: XLSXSelection?
+    private(set) var showsFind = false
+    private(set) var matches: [XLSXCoordinate] = []
+    private(set) var matchIndex: Int?
+    private(set) var searchReady = false
+    private(set) var findFocus = 0
+    private(set) var revealRevision = 0
+    private(set) var copyFailed = false
+    var query = "" {
+        didSet { if oldValue != query { updateSearch() } }
+    }
+    @ObservationIgnored private weak var nativeGrid: XLSXGridView?
+    @ObservationIgnored private var nativeWindow: ObjectIdentifier?
+    private var mountRevision = 0
+    private(set) var isGridWindowKey = false
+    var grid: XLSXGridView? {
+        _ = mountRevision
+        return nativeGrid
+    }
+    @ObservationIgnored var gridOffset = CGPoint.zero
+    @ObservationIgnored private var searchTask: Task<Void, Never>?
+    @ObservationIgnored private var findIsActive = true
+    @ObservationIgnored private var copyTask: Task<Void, Never>?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var retired = false
 
@@ -261,7 +293,9 @@ nonisolated struct XLSXWorkbook: Sendable {
         previous?.cancel()
         isLoading = true
         sheet = nil
+        requestedSheet = target
         error = nil
+        resetForSheetChange()
         let current = workbook
         let document = document
         let next = Task { @MainActor [weak self] in
@@ -277,6 +311,8 @@ nonisolated struct XLSXWorkbook: Sendable {
                 try Task.checkCancellation()
                 self?.workbook = book
                 self?.sheet = data
+                self?.requestedSheet = data.sheet
+                self?.updateSearch()
             } catch is CancellationError {
                 return
             } catch {
@@ -290,13 +326,165 @@ nonisolated struct XLSXWorkbook: Sendable {
         return next
     }
 
+    var currentMatch: XLSXCoordinate? {
+        guard let matchIndex, matches.indices.contains(matchIndex) else { return nil }
+        return matches[matchIndex]
+    }
+
+    func mountGrid(_ view: XLSXGridView) {
+        guard let window = view.window else { return }
+        let identity = ObjectIdentifier(window)
+        if nativeGrid !== view || nativeWindow != identity {
+            nativeGrid = view
+            nativeWindow = identity
+            mountRevision &+= 1
+        }
+        if isGridWindowKey != window.isKeyWindow { isGridWindowKey = window.isKeyWindow }
+    }
+
+    func unmountGrid(_ view: XLSXGridView) {
+        guard nativeGrid === view else { return }
+        nativeGrid = nil
+        nativeWindow = nil
+        isGridWindowKey = false
+        mountRevision &+= 1
+    }
+
+    func resume() {
+        if sheet == nil, error == nil { prepare(requestedSheet) }
+        if showsFind, !searchReady { updateSearch() }
+    }
+
+    func pause() {
+        task?.cancel()
+        isLoading = false
+        searchTask?.cancel()
+        copyTask?.cancel()
+        copyTask = nil
+    }
+
+    func selectCell(_ coordinate: XLSXCoordinate, extending: Bool) {
+        copyFailed = false
+        selection = XLSXSelection(anchor: extending ? selection?.anchor ?? coordinate : coordinate, edge: coordinate)
+    }
+
+    func setFindActive(_ active: Bool) {
+        guard findIsActive != active else { return }
+        findIsActive = active
+        if active, !searchReady { updateSearch() }
+        else if !active { searchTask?.cancel() }
+    }
+
+    func presentFind() {
+        guard findIsActive, sheet != nil else { return }
+        showsFind = true
+        findFocus &+= 1
+        if !searchReady { updateSearch() }
+    }
+
+    func dismissFind() {
+        showsFind = false
+        searchTask?.cancel()
+        searchReady = false
+        matches = []
+        matchIndex = nil
+    }
+
+    func navigateFind(forward: Bool) {
+        guard showsFind, !matches.isEmpty else { return }
+        let from = matchIndex ?? (forward ? -1 : 0)
+        matchIndex = (from + (forward ? 1 : -1) + matches.count) % matches.count
+        revealCurrentMatch()
+    }
+
+    func isMatch(_ coordinate: XLSXCoordinate) -> Bool {
+        var low = 0
+        var high = matches.count
+        while low < high {
+            let candidate = (low + high) / 2
+            if matches[candidate] < coordinate { low = candidate + 1 }
+            else { high = candidate }
+        }
+        return low < matches.count && matches[low] == coordinate
+    }
+
+    private func updateSearch() {
+        let previous = searchTask
+        previous?.cancel()
+        matches = []
+        matchIndex = nil
+        searchReady = false
+        guard let sheet, findIsActive, showsFind, !query.isEmpty else { return }
+        let request = query
+        searchTask = Task { @MainActor [weak self] in
+            await previous?.value
+            do {
+                try Task.checkCancellation()
+                let result = try await sheet.findCells(request)
+                try Task.checkCancellation()
+                guard let self, self.showsFind, self.query == request, self.sheet?.sheet == sheet.sheet else { return }
+                self.matches = result
+                self.matchIndex = result.isEmpty ? nil : 0
+                self.searchReady = true
+                self.searchTask = nil
+                self.revealCurrentMatch()
+            } catch { }
+        }
+    }
+
+    private func revealCurrentMatch() {
+        guard let currentMatch else { return }
+        selectCell(currentMatch, extending: false)
+        revealRevision &+= 1
+    }
+
+    @discardableResult
+    func copySelection(canPublish: @escaping @MainActor () -> Bool,
+                       publish: @escaping @MainActor (String) -> Void) -> Task<Void, Never>? {
+        guard let sheet, let selection, !retired, canPublish() else { return nil }
+        copyTask?.cancel()
+        copyFailed = false
+        let task = Task { @MainActor [weak self] in
+            do {
+                let value = try await sheet.tabSeparatedValues(in: selection)
+                try Task.checkCancellation()
+                guard let self, self.sheet?.sheet == sheet.sheet, canPublish() else { return }
+                self.copyTask = nil
+                publish(value)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, let self, self.sheet?.sheet == sheet.sheet, canPublish() else { return }
+                self.copyTask = nil
+                self.copyFailed = true
+            }
+        }
+        copyTask = task
+        return task
+    }
+
+    private func resetForSheetChange() {
+        selection = nil
+        gridOffset = .zero
+        revealRevision = 0
+        copyFailed = false
+        copyTask?.cancel()
+        copyTask = nil
+        updateSearch()
+    }
+
     func retire() {
         retired = true
-        task?.cancel()
+        pause()
+        dismissFind()
         task = nil
+        searchTask = nil
         workbook = nil
         sheet = nil
+        requestedSheet = nil
         error = nil
-        isLoading = false
+        selection = nil
+        if let nativeGrid { unmountGrid(nativeGrid) }
+        gridOffset = .zero
     }
 }

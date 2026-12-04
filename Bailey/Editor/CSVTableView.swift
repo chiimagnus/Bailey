@@ -2081,7 +2081,7 @@ private nonisolated struct DelimitedColumnMetrics: Sendable {
     }
 }
 
-fileprivate enum DelimitedCellLayout {
+enum DelimitedCellLayout {
     private static let layoutReferenceSize: CGFloat = 11
     static func scale(for size: CGFloat) -> CGFloat { size / layoutReferenceSize }
     static func recordNumberSize(for size: CGFloat) -> CGFloat { 10 * scale(for: size) }
@@ -2331,7 +2331,7 @@ private final class DelimitedCellText: NSTextFieldCell {
     }
 }
 
-fileprivate struct DelimitedPalette {
+struct DelimitedPalette {
     let background: NSColor
     let text: NSColor
     let numeric: NSColor
