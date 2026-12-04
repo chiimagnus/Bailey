@@ -1,121 +1,178 @@
-# P1：在文件标签里读 Office 文档
+# P1：在原文件标签里读 Office 与 PDF
 
-交付本机 Office 只读预览。渲染优先复用系统或开源实现；文件身份、打开位置、重载和关闭仍由 Bailey 管理。
+交付本机只读查看。复用系统和合格开源组件，文件身份、打开位置、更新与关闭仍由 Bailey 管理。
+Office 渲染先过选型门槛；PDF 使用系统 PDFKit，不等待不相关的 Office 格式研究。
 
-## 方案与依据
+## 现状与接入边界
 
-Files、搜索和系统打开经 `Project.openFile` 创建 `FileTab`；会话恢复经 `restoreTabs`／`makeContent`
-直接重建标签，最终共享同一个 `FileTab` 加载入口，不经过 `openFile`。
-真正缺的是 `FileTab.readContent` 的 Office 分流：媒体已在文本解码前处理，
-Office 目前没有独立内容类型，最终落入栅格／文本识别和通用失败提示。
-把 Office 加在同一个内容分流，而不是为 Files 或 Finder 单独加特例。
-`FilePreviewKind` 是可切换的**文本**预览，不承载没有源码面的 Office。
-沿用 24266b9a 的浏览标签语义和 38cc3cc0 的外部刷新链，不复制 Dock 或文件观察器。
+Files／搜索／系统打开经 `Project.openFile` 创建 `FileTab`；
+恢复经 `restoreTabs` → `makeContent` 重建标签，最终都在 `loadIfNeeded` → `readContent` 加载。
+共同缺口不是渲染器少一个入口，而是 `FileTab` 没有以文件身份和版本为准的只读文档内容分支：
+Office／PDF 都落入栅格／文本识别和通用失败提示。共用读取、接受版本、活动归属和退休，
+不共用渲染器，也不让视图自行重开文件。
+`FilePreviewKind` 只代表有源码面的文本预览，不应为了新格式把它扩成任意文件渲染器。
+继续保留 24266b9a 的浏览槽、076cec6c 的活动文档菜单与 38cc3cc0 的外部文件通知语义。
 
-[Apple Quick Look UI](https://developer.apple.com/documentation/quicklookui) 将 Office 列为可预览类型；
-[QLPreviewView](https://developer.apple.com/documentation/quicklookui/qlpreviewview) 是可内嵌的 AppKit 视图，
-当前 SDK 声明 macOS 10.6 起可用，装载异步。
-头文件还提供 `refreshPreviewItem()`、不透明的 `displayState` 和显式 `close()`。
-这些是 API 契约，不是对文档完整性、错误回调或多工作表切换的保证。
-如果选用 Quick Look，外层保留 SwiftUI，只有系统预览在一个桥接边界内使用 AppKit。
+`FileTab.Content` 和后台 `LoadedContent` 是 Sendable。
+后台返回已验证的字节／版本等值，不能塞入 `NSView` 或把一个可变解析器跨 actor 共享。
+原生预览表面及其任务归同一个文件标签；SwiftUI 挂载只接线，不再建立另一份文件身份。
+现有 `reloadFromDiskIfClean` 会给非媒体结果安装空文本存储，`matches` 只认识旧内容类别；
+新增分支要同时接入接受版本、重载、相等判断和释放，不能仅补一个 View switch。
+已有 `writeCurrentText` 的文本类型保护、真实脏稿／保存保护继续保留，不为“清理”删除有效边界。
+当前未发现可直接恢复的旧 Office／PDF 实现，不做无关模块清理。
 
-### 不把解析器当成渲染器
+## 选型：看实际内容，不看支持扩展名的宣传
 
-| 候选 | 可复用什么 | 怎么选 |
+| 候选 | 已核对的能力边界 | 决定 |
 | --- | --- | --- |
-| [Quick Look UI](https://developer.apple.com/documentation/quicklookui) | 系统内嵌版式与交互 | 无额外依赖的基线；按格式和系统实测，不预设胜出。 |
-| [DocReader](https://github.com/germanhl36/DocReader) | SwiftPM，MIT；声明六种格式，公开页数、页尺寸和按页生成 PDF 数据的 API | 首选开源实测候选。先核对固定版本及 ZIPFoundation／OLEKit 的传递依赖，确认真实版式与异常文件行为。若胜出，PDF 只作为 Office 标签内部呈现方式，不新增通用 PDF 支持。 |
-| [SwiftDocX](https://github.com/Techopolis/SwiftDocX)、[Mammoth](https://github.com/mwilliamson/mammoth.js) | Word 段落、样式、表格等语义读取 | 可参考结构解析；不是分页版式候选，不为它们增加 JavaScript 运行时。 |
-| [DeckCraft](https://github.com/storytold/deckcraft)、[LibreOffice](https://help.libreoffice.org/latest/en-US/text/shared/guide/start_parameters.html) | PPTX 导入与幻灯片渲染参考；跨格式本地转换对照 | 用于比对疑难样本和上游实现，不默认打包 Rust 引擎或要求用户安装 LibreOffice。 |
+| [Quick Look UI](https://developer.apple.com/documentation/quicklookui) | 系统支持 Office，`QLPreviewView` 可内嵌；加载异步，公开接口不保证全部工作表、错误分类或文档保真 | Office 无额外依赖的基线，必须用实际画面证明完整内容。 |
+| [DocReader 固定源码](https://github.com/germanhl36/DocReader/tree/d9d1c88534a05aa5c84d20c08e593482ee03db15) | PPT 模型仅有文本框，渲染强制深色底／白色 Helvetica；Word 模型仅有段落／表格；旧格式没有内容提供实现，会导出占位页。解包累积全量 Data，部分 XML 错误被忽略 | 当前版本不能承担第一阶段完整查看，不再强制执行它的渲染探针或为它补齐一个 Office 引擎。只参考代码；若换版本，先证明这些缺口确实消失。 |
+| [docx-preview](https://github.com/VolodymyrBaydalka/docxjs) | 开源 DOCX→HTML 渲染；支持内嵌图片、页眉／脚注等，但受 HTML 排版能力限制 | Quick Look 的 DOCX 有实证缺口时再比较。使用现有系统 WKWebView，不引入 Electron／Chromium；资源打包、断网可用，不直接采用示例 CDN 或默认 altChunk 行为。 |
+| [SwiftDocX](https://github.com/Techopolis/SwiftDocX)、[Mammoth](https://github.com/mwilliamson/mammoth.js) | Word 内容结构或语义 HTML，不是完整分页显示引擎 | 解析参考，不用“读取段落成功”替代版式验收。 |
+| [AnyView](https://github.com/ZhenchongLi/AnyView)、[DeckCraft](https://github.com/storytold/deckcraft)、[LibreOffice](https://help.libreoffice.org/latest/en-US/text/shared/guide/start_parameters.html) | 可参考原生文件查看组合、PPTX 导入／渲染和本地转换 | 不抄整套应用、不默认增加 Rust 引擎、服务器或要求用户安装 LibreOffice。 |
+| [PDFKit](https://developer.apple.com/documentation/pdfkit) | macOS 原生 `PDFDocument(data:)` 与 `PDFView`，有页导航、缩放、选择、复制与文字查找 API | PDF 首选，无需第三方包；SwiftUI 外壳只在此桥接原生表面。 |
 
-如需引入 Swift Package，先在临时项目确认 macOS 15.6 目标、Apple Silicon、Swift 6、许可证和传递依赖，
-并比较签名 Release 产物大小、打开耗时、峰值内存及关标签后的释放。
-普通文件与异常文件都必须有相同的本地范围和只读保证；不把库能生成 PDF 当成可以安全接入。
+开源组件按固定提交、许可证、传递依赖与实际调用链审查；SPM 是集成方式，不是完整性或安全证明。
+加入依赖前先过同样本和边界验证，再比较 Release 体积、打开耗时、峰值占用和关闭释放；
+不提前承诺统一引擎，不增加“失败后依次尝试所有引擎”的重试链。
+本轮已核对 Bailey 接口、历史和候选源码／SDK 公开契约；未执行真机渲染、依赖试验或 Build/Test，
+候选能力、响应时间和权限边界仍以以下实际探针为准。
 
 ## 任务
 
 <a id="p1-t1"></a>
 ### P1-T1：用同一组文档比较系统和开源预览
 
-在临时目录分别做最小 SwiftUI／`QLPreviewView` 与 DocReader 探针，不改 Bailey 生产代码。
-用真实 Office／iWork 生成、无隐私的三种现代格式：Word 至少三页，PPT 至少三张，
-Excel 至少一份单表、一份多表。每段末尾放不同标记；对照 Finder Quick Look 和参考应用。
-记录 15.6 与当前 macOS 上的滚动、选择、页／幻灯片末尾、最后一表、失败表现、
-外部原位写和同名原子替换、窗口间移动与关闭，至少当前 Mac 无 Office 依赖地走完。真机需要 Apple Silicon、隔离签名 Dev 和图形会话；
-15.6 若暂无设备，记录具体缺项及影响，不用 SDK 声明代替实测。
-一并抽查三种实际老格式与无效文件；不是把新文件改后缀。
-使用无害夹具检查自动外部引用：回环 HTTP 请求计数、允许目录外的本地标记、
-无网络接入时照样预览自带资源。区分自动加载和用户显式外开；生产方案不得新增访问权限。
-确认平台失败界面能否和 Bailey 外开入口共存，不从私有视图树推断成功。
-重点比较 Word 跨页表格和内嵌图、PPT 字体替代与图片／形状位置、Excel 末尾数据；
-按同一文件比较末页／末张、首屏与滚动、错误、资源范围和应用体积。
-优先选择能覆盖三种现代格式的单一路线；确需按格式分流时，只为有实证缺口的格式替换渲染，
-不静默叠加失败重试链。某格式只有图标或缩略图、正文不完整、或越出访问范围，就不算通过。
-若两条路线都不能完成最低要求，记录缺口并停在选型，不默认引入完整 Office 引擎、云转换或窗口自动化。
+先在临时目录确认 Office 候选的真实源码能力；已被源码证明不合格的候选直接记录原因，
+不为了凑对照编译运行。对剩余候选做最小预览探针，不改 Bailey 产品。
+使用无隐私、可重分发并能被实际 Office／iWork 正常打开的样本，
+Word 至少三页（中英文正文、跨页表格、原生 Office Math 公式、内嵌图和最后一页标记），
+PPT 至少三张（文本、图片、形状和末张标记），Excel 有单表、多表及末行／末列数据。
+样本自行生成或取自授权公开资料，不使用用户的真实文档。
+上游自制 ZIP／OLE 与“PDF 非空”测试只作边界夹具，不作真实保真对照。
+
+比较当前 macOS 和 15.6 上的实际阅读、末尾内容、滚动／缩放／选择、外部保存、同名替换、
+切换／跨窗挂载、失败界面和关闭释放。至少先在当前 Mac 走完；
+缺最低系统设备时逐项记缺项及影响，不把 SDK 声明当运行证明。
+检查无害的外链／本地越界引用、断网、坏包／错误 XML、密码锁定、假后缀和压缩展开量，
+确认组件不会自动读其它文件、联网或执行主动内容；只用本地回环计数与临时标记取证。
+不因依赖一个未知系统缓存／后台扩展而冒称可限制其内部解包内存；
+记录 Bailey 可控制的输入预算和实测进程资源，不能满足要求则不接入。
+
+[Zigzag 的公开记录](https://github.com/ZigaoWang/zigzag/issues/652)显示其内嵌 Quick Look 曾在打开普通 PPTX 时卡住主线程；
+这是待验证风险，不是 Bailey 已复现的问题，也不采用其修复中的私有 API／KVC。
+在独立的最小窗口进程内，以正常图文 PPTX 和损坏 PPTX 测当前系统与 15.6，
+涵盖初开／重开、加载中切换／关闭、首张与末张实际内容；另有外部期限并只停止自己启动的探针。
+同时量首屏时间和窗口仍能接收操作，不能用主线程上的计时器或 `Task.cancel()` 证明卡死后可恢复。
+如果公开 API 无法保证该格式的内嵌交互，先禁用这个不可靠入口、明确外开或试合格的其他方案，
+而不是在阻塞后才期待应用内 fallback；缺真实旧系统运行证据就记未验收。
+
+源码筛选、基本样本对照和一次复核形成选型结果即可停止探索，不无限扫描新库。
+Word／PPT 漏普通图形、只有缩略图／占位页或越权读取，均不合格。
+若基线存在缺口，可验证上表中直接针对该格式的开源路线；仍不合格就记录缺口，
+不把该格式写成已支持，也不擅自改为云服务／完整 Office 引擎。
 
 <a id="p1-t2"></a>
 ### P1-T2：让 Office 进入现有只读文件链
 
-在 `Bailey/Editor/FileViewerView.swift` 的 `FileTab.Content` / `readContent` 增加只读内容分支，
-由 `FileViewerView` 展示 P1-T1 已验证的预览。检查 `Project.openFile`、
-`sourceLanguageForPresentation`、`writeCurrentContent`、文件右键／File 菜单。
-`Bailey/Resources/Info.plist` 目前没有 Office 文档声明；显式 Finder 服务、应用内 ⌘O 与
-Finder「打开方式」分开验收。如需声明 Office 类型，设为 Viewer，核对发布版与 Dev 的处理程序排名，
-不能改变现有系统默认应用。恢复不加入新持久化格式。
-识别六种明确后缀（大小写不敏感）；后缀只选择候选，不代表内容有效。
-本机复用已获授权的有界字节验证类型：普通 ZIP 或 OLE 容器不能单凭魔数判成 Office，
-同时验证合法纯文本的既有回退；失败不进入未受限的二次读取。
-不进入 `TextFileEncoding`、保存、编码转换、编辑命令或预览切换；
-SSH 在任何本机 URL 构造前退出，不把远端文件复制到 Mac，也不误拦普通文本的现有路径。
-只把经过本机后端验证的普通文件交给预览实现；复用 `LocalWorkspaceBackend.revalidatePreviewFile` 的
-路径／描述符校验。该方法要求目录范围，并在读取后关闭描述符；直接把验证过的 URL
-交给另一个按路径读取的组件，不等于复用了同一次文件校验。
-文件已有 `openingReadDirectory` 时保留约束；若选定的预览实现按 URL 重开无法保持必要约束，
-不得把原路径交给它。若必须使用私有临时副本，须从同一验证过的描述符有界复制，
-明确限制及代次清理；否则对该入口不可预览，不静默扩大读取范围。
-不重写媒体路由，也不把完整 XLSX 数据解析提前到 P1。
+在 `Bailey/Editor/FileViewerView.swift` 的 `FileTab.Content`／`readContent` 与 `FileViewerView` 建立共用只读文档链；
+P1-T1 对应格式通过后才接入其版式表面。不合格的格式先不做内嵌；
+若仅 XLSX 版式未通过但共用的已验证文件链可独立验收，P2 可单独交付只读数据面。
+六种后缀大小写不敏感，只作为候选；ZIP／OLE 魔数不能替代有效格式检查，
+伪装后缀的合法文本保留既有回退，不发生无上限二次读取。
+SSH 在构造本机 URL 或转移字节前拒绝，不误拦 SSH 项目中明确打开的 Mac 文件。
 
-`watchLocalContent` → `requestContentRefresh` → `reloadFromDiskIfClean` 沿用原路径校验和请求代次。
-同时补齐 `matches`、`updatePath`、`invalidateDeletedFile` 与 `retireContent`：现在跨类型重分流与
-删除后的表面撤销有媒体专属分支，新增 Office 时收敛共同生命周期，不平行复制一套文件状态机。
-外部更新检查可以发生在重挂载时，但同版本不能重新解析、重建表面或丢掉查看位置。
-目标失效时禁用外开和 P2 数据动作；旧像素若暂留，必须明确标记不是当前文件。
-不因 SwiftUI 重绘、重新挂载或焦点变化重载相同文档；同名替换应显示新版本，迟到结果不得覆盖新目标。
-选 Quick Look 时，验证系统缓存和跨窗重挂载；跨窗留用时关闭自动随宿主窗口销毁，
-实际关闭或换格式时由同一拥有者调用 `close()`。
-选开源渲染时，在主线程外准备，按页呈现和限制缓存；只采用已验证的取消、版本校验与释放路径。
-对已确认无法预览的可读本机文件，由同一标签提供「用默认应用打开」；
-加载期间和渲染组件自行显示失败时也不能丢掉该入口。
-按显式动作重新核对文件目标并交给 `NSWorkspace`，没有处理程序、权限不足或文件消失时报实际结果，
-不改变 Finder 关联；不能将 Bailey 自己作为兜底递归打开。
-同步 `docs/features/file-viewer.md`、必要的 README 支持清单及现有本地化表；若引包，固定版本并同步依赖与许可。
-完成标准是本节下的真实终态，不只是 `previewItem` 被赋值。
+复用本机 backend 的普通文件、有界读取与原版本校验。
+`LocalWorkspaceBackend.revalidatePreviewFile` 会关闭描述符；校验 URL 后让第三方重开原路径，
+并不能保证它读取的是同一个文件。支持 Data 的候选直接消费已验证字节；
+只接收 URL 的组件必要时用唯一的私有快照，内容来自同次有界读取，不把工作区路径交给异步重开。
+`openingReadDirectory` 的首次授权仍作用到真正的读取，快照按目标／版本管理，
+失败、替换、关闭时清理，不把快照路径交给用户的外部编辑器。
+
+沿用 `watchLocalContent` → `requestContentRefresh` → `reloadFromDiskIfClean`；
+一起核对 `targetGeneration`、`matches`、`loadIfNeeded`、`updatePath`、
+`invalidateDeletedFile`、`retireContent` 与 deinit，清掉被本任务替代的局部分支。
+同版本重绘／重挂载不重新解析，换版本才刷新；跨格式改名、删除／重建、取消与晚到结果不串目标。
+可见但不活动的分栏仍更新；后台未消费标签不渲染。
+Quick Look 跨窗留用时关闭自动随宿主窗销毁，只在真正退休时调用 `close()`；
+如需重建，同版本只恢复公开 `displayState` 支持的状态，不检查私有视图。
+旧挂载的拆除和旧渲染结果不能关闭新挂载；临时快照按实际使用期保留与清理。
+其它实现按其实际契约取消和释放；只允许同一已授权文件的短暂重载失败带明确提示保留旧版，
+权限撤回、删除、退役或真实目标变化不能继续显示旧正文。
+
+预览不进入文本存储、编码选择、保存或源码预览切换，原生视图的焦点回调接入 `onFocused`／`canFocus`。
+没有读取成功也可从有效本机文件目标执行「用默认应用打开」：
+文件标签右键提供入口，失败页可提供同一动作，不另占一整行工具栏。
+显式动作重新核对所属窗口、标签与路径，交付原文件，不默认把 Bailey 自己递归打开。
+无处理程序、目标消失、权限不足分别报告真实结果。
+Finder「打开方式」若需要文档声明，在 `Bailey/Resources/Info.plist` 声明具体类型为 Viewer，
+核对发布版／Dev 处理程序排名；不改用户默认关联。
+同步 `docs/features/file-viewer.md`、实际变化的 `docs/features/windows.md` 与 README、
+本地化和依赖／许可证，不提前声明未验收的格式。
+
+<a id="p1-t3"></a>
+### P1-T3：在原标签阅读全文 PDF
+
+复用 P1 的文件身份和预览生命周期，新增 PDF 内容分支及一个小的 PDFKit 表面。
+这项不依赖 Office 渲染候选的结果；若 Office 选型阻塞，可以先完成 PDF，
+但不另建路由、快照或文件观察器。内容识别按真实 PDF 解码结果，不只看后缀。
+`PDFDocument` 消费 backend 已验证的 Data；主 actor 持有 `PDFView`，
+IO／可分离准备明确离开主线程，未证明可跨 actor 的对象不加 unchecked Sendable 来迁就编译。
+独立测 `PDFDocument` 初始化和第一次真实绘制；即使读盘在后台，也不能把框架同步排版或绘制当作可取消。
+
+提供连续滚动、上一页／下一页、缩放与适合宽度，保留同版本的页位置和比例。
+接入 `WorkspaceWindowModel.showFind`／`canFind`，以 PDF 原生异步查找与共享浮层查真实文字；
+macOS 没有 iOS 的 `UIFindInteraction`，不能只给视图加快捷键。
+查找通知与文档版本和查询相绑定；连续改词、同文档重复查询、清空、切窗、外部替换和关闭不得发布旧命中。
+切项目／标签／窗口后，查找、复制、缩放只作用于当前活动 PDF。
+扫描页无文字时正常显示图片，明确无可查找文字，不主动做 OCR。
+遵守 `allowsCopying` 等文档权限；菜单、快捷键、右键和辅助功能路径都不能绕过；
+查找只定位，不另外暴露受限原文。锁定文件显示限制和外开，不做密码恢复。
+已有标注和表单可以显示，但不提供编辑、删除、填写或写回；用公开控件契约约束可编辑 widget，
+不遍历私有子视图。验证点击／Tab／上下文菜单不会改表单或进入标注写入。
+
+页内链接由 PDFKit 导航；[PDFViewDelegate](https://developer.apple.com/documentation/pdfkit/pdfviewdelegate)
+的 URL／remote GoTo 回调只负责其公开覆盖的动作，不是所有 PDF 行为的总拦截器。
+仅明确点击的 HTTP(S) 可按现有网页打开偏好交付。文件 Launch、远程跳转、附件、表单提交、打印及主动脚本不由预览触发；
+对 PDFKit 自动处理且不能通过公开 API 约束的动作，不以“已接管 delegate”当作证明，
+先使用不带该交互的只读表面或明确外开，相关边界未核销不得启用。
+解码失败、零页／损坏、锁定和拒绝读取不能冒充空白成功。
+同步 PDF 的文件查看、查找及系统打开文档，不提高 macOS 最低版本，不复活未知旧渲染器。
 
 ## 阶段验收
 
-沿用 [R01–R11](../../../docs/testing.md#文件预览共用验收)。
-在已有 `FileTabPersistenceTests`、`NativeMediaFileTests` 的夹具层验证路由与刷新契约；
-新增实际 Office 分流测试，断言无需解码文本、不会保存、不会把 SSH 名称交给本机。
-用 `FilePreviewWorkspaceUITests` 同类的隔离入口加 Office 专项 UI：
-真实打开读到末页／末张／可见单元格、外开到实际接收的测试处理程序、
-外部保存不用切标签就看到新标记、切换和关标签不串内容。分别核对恢复、临时／常驻标签、
-Files 和 Finder／⌘O（按应用自身实际入口取证）；将不能可靠读取的系统 AX 内容用实际画面验收，
-不得只断言容器存在。开源实现同样查用户看到的内容，而非只断言 PDF 数据非空。使用复制夹具或临时处理程序，不修改用户默认关联。
-对照现有 CSV、HTML、图片、媒体与只读／脏文本路径，检查预览不会触发写回或改变菜单焦点。
+基于 [R01–R11](../../../docs/testing.md#文件预览共用验收) 核销以下适用条件。
+宿主负责真实字节、后端身份、路由／生命周期、损坏／容量与最小原生组件；
+完整 App UI 只覆盖不能由宿主证明的系统菜单、原生焦点、跨窗、Finder 投递和重启，
+不为每个坏包重复启动整套 App。
 
-覆盖普通／损坏／密码保护／假后缀、Unicode 路径、大小边界及符号链接（允许路径和越界目标），
-把重点交叉用例合在真实路径里：
+- 文件：真实 DOCX／PPTX／XLSX、多种可读取旧格式；PDF 包含文字／扫描／混合、多页、
+  中英文与缺字体、旋转／横竖混页、标注／表单、密码锁定与禁止复制、损坏／截断。
+  PDF 单独验证页内／外链、本地与网络主动动作不自动执行；快速改词、跨页命中、越页末回环、
+  大 PDF 切换响应及换版本后页码越界。用预期内容与实际页面／单元格核对，不以容器存在、页数、PDF 魔数或调用次数证明阅读成功。
+- 身份：Files 单击／双击、⌘P、⌘O、Finder 服务／打开方式、Markdown／HTML 文件链接、
+  同路径重复打开与会话恢复；SSH 项目中的本机文件不被误读到远端。
+- 时序：后台恢复零渲染、两可见分栏、非 key window、重挂载／跨窗、先关原窗、真关标签；
+  加载中关闭／改名／目录移动／换格式，外部原位写／原子替换／同大小同时间改写，
+  旧查询或旧版本晚到不覆盖新目标。已接受脏文本不能被外部二进制覆盖。
+- 失败：不可读、被删除／重建、只读卷、文件在读取时变化、授权内／越界符号链接、
+  同名本机／SSH、断线／重连、无默认处理程序或默认指向 Bailey；
+  外开只交付复制夹具的真实原文件，不修改系统默认关联。
+- 容量：输入预算前／等于／超限、压缩包大小与实际展开量、巨页／多页／大表、
+  快速连续开关后解析对象、快照、观察器和原生表面释放。
+  当前签名 Dev、15.6 与当前系统、亮暗、窄／宽窗格、1×／2× 和键鼠／触控板的
+  适用尺寸、缩放、布局和命中条件均需核对；无障碍抽查界面控件名称、焦点和文档可访问内容，
+  不可测设备逐项记原因、影响、替代证据和补验。
+- 共用回归：CSV、HTML、图片、媒体、文本保存和真实脏稿保护；
+  新内容不能启用隐藏文本的保存／编码／替换，菜单不借用另一个窗口。
+  每份只读源文件验收前后 SHA-256 一致，无旁车或用户目录残留。
 
-- 尚未显示的恢复标签不启动渲染；首次显示、移到另一分栏／窗口、关闭原窗口、关闭目标标签分别核对所有权。
-- 加载时重命名目录或换后缀（Office ↔ 文本／媒体）、外部保存或同名替换，同时切标签／关窗；
-  超限、被删或权限撤销后不继续显示成当前有效内容，文件恢复后新版本可以打开。
-- 同一 SSH 项目同时有同路径的远端文件和经 Finder 打开的 Mac 文件；断线、重连和恢复均不串目标。
-  预览路径、外开目标及默认处理程序（无处理程序／Bailey 自己／其它应用）分别核对。
-- 文件体积上限前、等于上限、超限，以及小压缩包的大展开量，用隔离夹具检查拒绝行为和资源释放。
-  库的内存增长若无法控制就不接入；核对源文件 SHA-256 前后一致及实际打开、切换与峰值占用。
-
-执行时顺序跑 `make test ONLY_TESTING=BaileyTests/OfficeDocumentPreviewTests`、
-`make test:ui ONLY_TESTING=BaileyUITests/OfficeDocumentPreviewUITests`（对应本阶段新增套件），
-并按仓库要求跑构建和受影响回归；不与其它 Bailey 测试争用图形会话。
-按实际签名和测试环境说明 15.6、当前系统、外开处理程序及权限覆盖。
-无法验证系统渲染、范围或写入保护属于交付阻塞；未覆盖的旧格式／次要环境逐项记原因、影响、替代证据和补验方式。
+新增 `BaileyTests/Files/OfficeDocumentPreviewTests.swift`、
+`PDFDocumentPreviewTests.swift` 与 `BaileyUITests/Editor/OfficeDocumentPreviewUITests.swift`、
+`PDFDocumentPreviewUITests.swift`，按真实发现和断言归属补进现有测试 target。
+先用原生测试枚举确认选中方法数，再顺序执行对应
+`make test ONLY_TESTING=BaileyTests/OfficeDocumentPreviewTests`、
+`make test ONLY_TESTING=BaileyTests/PDFDocumentPreviewTests` 与必要的 `make test:ui ONLY_TESTING=...`，
+以及按仓库要求的构建、验签和受影响回归；不并行争用同一 Dev／图形会话。
+Office 候选不合格只阻塞对应格式与后续依赖，不把 PDF 假报完成；
+关键渲染、原件不写和授权边界未证明时阶段不能 Go。
