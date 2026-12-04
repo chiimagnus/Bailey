@@ -15,6 +15,13 @@ nonisolated struct ReadOnlyDocument: Sendable {
 
     let kind: Kind
     let data: Data
+    let xlsxPackage: XLSXPackage?
+
+    private init(kind: Kind, data: Data, xlsxPackage: XLSXPackage? = nil) {
+        self.kind = kind
+        self.data = data
+        self.xlsxPackage = xlsxPackage
+    }
 
     static let inputLimit = 32 * 1024 * 1024
     static let expandedLimit = 64 * 1024 * 1024
@@ -55,20 +62,10 @@ nonisolated struct ReadOnlyDocument: Sendable {
                   !name.hasPrefix("/"), entry.type != .symlink else {
                 throw CocoaError(.fileReadCorruptFile)
             }
-            guard entry.uncompressedSize <= expandedLimit else { throw WorkspaceError.tooLarge }
             let isXML = name.hasSuffix(".xml") || name.hasSuffix(".rels")
-            var bytes = Data()
-            var entryBytes = 0
-            let checksum = try archive.extract(entry) { chunk in
-                try Task.checkCancellation()
-                guard chunk.count <= expandedLimit - expanded else { throw WorkspaceError.tooLarge }
-                expanded += chunk.count
-                entryBytes += chunk.count
-                if isXML { bytes.append(chunk) }
-            }
-            guard checksum == entry.checksum, UInt64(entryBytes) == entry.uncompressedSize else {
-                throw CocoaError(.fileReadCorruptFile)
-            }
+            var remaining = expandedLimit - expanded
+            let bytes = try verifiedMember(entry, in: archive, remaining: &remaining, collect: isXML)
+            expanded = expandedLimit - remaining
             if entry.type == .file {
                 files.insert(name)
                 if isXML { xml[name] = try parseXML(bytes, name: name) }
@@ -93,7 +90,8 @@ nonisolated struct ReadOnlyDocument: Sendable {
             kind = .workbook; root = "workbook"; namespace = "spreadsheetml"
         default: throw Failure.externalOnly
         }
-        guard xml[part]?.matches(root, in: namespace) == true else {
+        guard kind != .workbook || archiveMemberCount(data) == members.count,
+              xml[part]?.matches(root, in: namespace) == true else {
             throw CocoaError(.fileReadCorruptFile)
         }
 
@@ -112,6 +110,10 @@ nonisolated struct ReadOnlyDocument: Sendable {
                 }
             }
         }
+        let partComponents = part.split(separator: "/").map(String.init)
+        guard let partName = partComponents.last else { throw CocoaError(.fileReadCorruptFile) }
+        let workbookRelationships = (Array(partComponents.dropLast()) + ["_rels", partName + ".rels"]).joined(separator: "/")
+        var workbookParts: [String: XLSXPackage.Part] = [:]
         for (name, relationships) in xml where relationships.namespace == relationshipNamespace {
             let components = name.split(separator: "/").map(String.init)
             guard components.count >= 2, components[components.count - 2] == "_rels" else {
@@ -129,9 +131,70 @@ nonisolated struct ReadOnlyDocument: Sendable {
                 guard mode == nil || mode == "Internal",
                       let target = relation["Target"], let resolved = resolve(target, in: base),
                       files.contains(resolved) else { throw CocoaError(.fileReadCorruptFile) }
+                if kind == .workbook, name == workbookRelationships,
+                   let rawType = relation["Type"], let type = XLSXPackage.relationshipType(rawType) {
+                    guard let id = relation["Id"], !id.isEmpty,
+                          workbookParts.updateValue(.init(type: type, path: resolved,
+                                                         projection: xml[resolved]?.spreadsheet?.result),
+                                                    forKey: id) == nil else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                }
             }
         }
-        return Self(kind: kind, data: data)
+        let package: XLSXPackage?
+        if kind == .workbook, let workbook = xml[part]?.spreadsheet?.result {
+            package = XLSXPackage(workbook: workbook, relationships: workbookParts)
+        } else {
+            package = nil
+        }
+        return Self(kind: kind, data: data, xlsxPackage: package)
+    }
+
+    static func verifiedMember(_ entry: Entry, in archive: Archive, remaining: inout Int, collect: Bool) throws -> Data {
+        guard entry.uncompressedSize <= remaining else { throw WorkspaceError.tooLarge }
+        var data = Data()
+        let before = remaining
+        let checksum = try archive.extract(entry) { chunk in
+            try Task.checkCancellation()
+            guard chunk.count <= remaining else { throw WorkspaceError.tooLarge }
+            remaining -= chunk.count
+            if collect { data.append(chunk) }
+        }
+        guard checksum == entry.checksum, UInt64(before - remaining) == entry.uncompressedSize else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return data
+    }
+
+    /// ZIPFoundation's iterator treats a bad central entry as end-of-sequence.
+    /// Read only the declared count from the single-disk ZIP/ZIP64 footer, then require that many validated members.
+    private static func archiveMemberCount(_ data: Data) -> Int? {
+        data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> Int? in
+            func field(_ from: Int, _ length: Int) -> UInt64 {
+                (0..<length).reduce(0) { $0 | (UInt64(bytes[from + $1]) << ($1 * 8)) }
+            }
+            let latest = bytes.count - 22
+            guard latest >= 0 else { return nil }
+            let lower = max(0, latest - Int(UInt16.max))
+            guard let footer = (lower...latest).reversed().first(where: {
+                field($0, 4) == 0x0605_4b50 && $0 + 22 + Int(field($0 + 20, 2)) == bytes.count
+            }), field(footer + 4, 4) == 0 else { return nil }
+            let count = field(footer + 10, 2)
+            guard count == field(footer + 8, 2) else { return nil }
+            let locator = footer - 20
+            guard locator >= 0, field(locator, 4) == 0x0706_4b50 else {
+                return count == UInt16.max ? nil : Int(count)
+            }
+            guard field(locator + 4, 4) == 0, field(locator + 16, 4) == 1,
+                  let zip64 = Int(exactly: field(locator + 8, 8)),
+                  zip64 <= locator - 56, field(zip64, 4) == 0x0606_4b50,
+                  field(zip64 + 4, 8) == UInt64(locator - zip64 - 12),
+                  field(zip64 + 16, 8) == 0 else { return nil }
+            let fullCount = field(zip64 + 32, 8)
+            guard fullCount == field(zip64 + 24, 8), count == UInt16.max || count == fullCount else { return nil }
+            return Int(exactly: fullCount)
+        }
     }
 
     private static func resolve(_ target: String, in directory: [String]) -> String? {
@@ -152,14 +215,18 @@ nonisolated struct ReadOnlyDocument: Sendable {
     }
 
     private static func parseXML(_ bytes: Data, name: String) throws -> PackageXML {
-        let metadata = PackageXML()
+        let metadata = PackageXML(byteCount: bytes.count)
         let parser = XMLParser(data: bytes)
         parser.shouldProcessNamespaces = true
+        parser.shouldReportNamespacePrefixes = true
         parser.externalEntityResolvingPolicy = .never
         parser.delegate = metadata
-        guard !doctypeMarkers.contains(where: { bytes.range(of: $0) != nil }), parser.parse(),
-              !metadata.root.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+        guard !doctypeMarkers.contains(where: { bytes.range(of: $0) != nil }) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let parsed = parser.parse()
         try Task.checkCancellation()
+        guard parsed, !metadata.root.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
         if name.hasSuffix(".rels"),
            metadata.root != "Relationships" || metadata.namespace != relationshipNamespace {
             throw CocoaError(.fileReadCorruptFile)
@@ -174,6 +241,26 @@ nonisolated struct ReadOnlyDocument: Sendable {
         var root = ""
         var namespace = ""
         var records: [[String: String]] = []
+        var spreadsheet: XLSXPackage.InspectPart?
+        private var prefixes: [String: [String]] = [:]
+        private let byteCount: Int
+
+        init(byteCount: Int) {
+            self.byteCount = byteCount
+        }
+
+        func parser(_ parser: XMLParser, didStartMappingPrefix prefix: String, toURI namespaceURI: String) {
+            prefixes[prefix, default: []].append(namespaceURI)
+        }
+
+        func parser(_ parser: XMLParser, didEndMappingPrefix prefix: String) {
+            _ = prefixes[prefix]?.popLast()
+            if prefixes[prefix]?.isEmpty == true { prefixes[prefix] = nil }
+        }
+
+        func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+            spreadsheet?.end()
+        }
 
         func matches(_ name: String, in family: String) -> Bool {
             root == name && (namespace == "http://schemas.openxmlformats.org/\(family)/2006/main"
@@ -182,14 +269,17 @@ nonisolated struct ReadOnlyDocument: Sendable {
 
         func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
                     qualifiedName qName: String?, attributes attributeDict: [String: String]) {
+            if Task.isCancelled { parser.abortParsing(); return }
             if root.isEmpty {
                 root = elementName
                 namespace = namespaceURI ?? ""
+                spreadsheet = XLSXPackage.InspectPart(root: root, namespace: namespace, byteCount: byteCount)
             } else if (namespace == relationshipNamespace && namespaceURI == namespace && elementName == "Relationship")
                         || (namespace == typeNamespace && namespaceURI == namespace
                             && (elementName == "Override" || elementName == "Default")) {
                 records.append(attributeDict)
             }
+            spreadsheet?.start(elementName, namespace: namespaceURI ?? "", attributes: attributeDict, prefixes: prefixes)
         }
     }
 }
