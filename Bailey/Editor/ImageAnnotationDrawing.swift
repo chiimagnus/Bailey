@@ -290,21 +290,17 @@ nonisolated enum ImageAnnotationDrawing {
 
     private static func arrowHead(at tip: CGPoint, from previous: CGPoint, width: CGFloat,
                                   open: Bool, in context: CGContext) -> CGPoint {
-        let dx = tip.x - previous.x, dy = tip.y - previous.y
-        let length = hypot(dx, dy)
-        guard length > 0 else { return tip }
-        let head = min(length * 0.45, max(8, width * 4))
-        let base = CGPoint(x: tip.x - dx / length * head, y: tip.y - dy / length * head)
-        let half = head * 0.42
-        context.move(to: CGPoint(x: base.x - dy / length * half, y: base.y + dx / length * half))
+        guard let head = ImageAnnotationLayer.LegacyArrowHead(at: tip, from: previous, width: width)
+        else { return tip }
+        context.move(to: head.left)
         context.addLine(to: tip)
-        context.addLine(to: CGPoint(x: base.x + dy / length * half, y: base.y - dx / length * half))
+        context.addLine(to: head.right)
         if open { context.strokePath() }
         else {
             context.closePath()
             context.fillPath()
         }
-        return base
+        return head.base
     }
 
     static func textSize(_ text: String, fontSize: CGFloat, within maximum: CGSize,
@@ -424,11 +420,11 @@ nonisolated enum ImageAnnotationDrawing {
         if selection.count == 1, let layer = state.layers.first(where: { selection.contains($0.id) }),
            layer.kind != .freehandHighlighter {
             let points = layer.kind.hasEndpoints ?
-                [layer.start, layer.end] + (layer.arrowStyle == .curved ? [layer.arrowCurvePoint] : []) :
+                [layer.start, layer.end] + (layer.kind.isArrow ? [layer.arrowCurvePoint] : []) :
                 (layer.bounds.width >= 1 && layer.bounds.height >= 1 ?
                     ImageCropDrag.handles(in: layer.bounds, cornersOnly: layer.kind.hasRoundCornerGrips).map(\.point) : [])
             drawGrips(points, unit: width, stroke: accent, context: context,
-                      circular: layer.arrowStyle != nil || layer.kind.hasRoundCornerGrips)
+                      circular: layer.kind.isArrow || layer.kind.hasRoundCornerGrips)
         }
     }
 
