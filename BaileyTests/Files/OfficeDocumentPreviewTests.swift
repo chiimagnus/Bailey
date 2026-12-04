@@ -143,6 +143,27 @@ import ZIPFoundation
         } catch { }
     }
 
+    func testEarlyEndOfArchiveEnumerationCannotAcceptPartialPresentation() async throws {
+        var data = try package(part: Data(#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>"#.utf8))
+        let footer = try XCTUnwrap(data.range(of: Data([0x50, 0x4b, 0x05, 0x06]), options: .backwards)).lowerBound
+        data[footer + 8] += 1
+        data[footer + 10] += 1
+        do {
+            _ = try await ReadOnlyDocument.decode(data, path: "/incomplete.pptx")
+            XCTFail("A PPTX with an incomplete central directory must not reach Quick Look")
+        } catch { }
+
+        let url = try directory().appendingPathComponent("incomplete.pptx")
+        try data.write(to: url)
+        let file = await load(url)
+        defer { file.retireContent() }
+        file.prepareDocumentPreview()
+        guard case .unavailable = file.content else { return XCTFail("The file tab must reject the incomplete package") }
+        XCTAssertNil(file.documentPreview)
+        XCTAssertTrue(file.canOpenDocumentExternally)
+        XCTAssertEqual(try Data(contentsOf: url), data)
+    }
+
     func testBogusDocumentPartIsNotAcceptedAsPresentation() async throws {
         for part in ["<not-a-word-document/>", "<p:presentation>broken"] {
             let data = try package(part: Data(part.utf8))
