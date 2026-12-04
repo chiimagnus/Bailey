@@ -77,6 +77,48 @@ import ZIPFoundation
         }
     }
 
+    func testExternalDocumentURLKeepsTheValidatedOriginalInsteadOfTheAlias() async throws {
+        let root = try directory()
+        let workspace = root.appendingPathComponent("workspace", isDirectory: true)
+        let docs = workspace.appendingPathComponent("docs", isDirectory: true)
+        let separate = root.appendingPathComponent("separate", isDirectory: true)
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: separate, withIntermediateDirectories: true)
+        let original = docs.appendingPathComponent("report.docx")
+        let outside = separate.appendingPathComponent(original.lastPathComponent)
+        let alias = workspace.appendingPathComponent("alias")
+        let bytes = try Data(contentsOf: fixture("document.docx"))
+        try bytes.write(to: original)
+        try bytes.write(to: outside)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: docs)
+        let file = FileTab(path: alias.appendingPathComponent(original.lastPathComponent).path,
+                           backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil,
+                           openingReadDirectory: workspace.path)
+        file.loadIfNeeded()
+        try? await file.waitForText()
+        defer { file.retireContent() }
+        XCTAssertTrue(file.canOpenDocumentExternally)
+        let target = try await file.externalDocumentURL { true }
+        XCTAssertNotEqual(target.path, file.path)
+        XCTAssertEqual(target.path, try LocalWorkspaceBackend.readableFile(at: original.path).path)
+        XCTAssertEqual(try Data(contentsOf: target), bytes)
+
+        try FileManager.default.removeItem(at: alias)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: separate)
+        do {
+            _ = try await file.externalDocumentURL { true }
+            XCTFail("A path no longer within the accepted workspace must not be handed off")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileReadNoPermission)
+        }
+        do {
+            _ = try await file.externalDocumentURL { false }
+            XCTFail("An inactive target cannot be handed off")
+        } catch is CancellationError { }
+        XCTAssertEqual(try Data(contentsOf: original), bytes)
+        XCTAssertEqual(try Data(contentsOf: outside), bytes)
+    }
+
     func testWordAllowsExternalOpenWithoutCreatingARenderer() async throws {
         let url = try directory().appendingPathComponent("外开.DOCX")
         let original = try Data(contentsOf: fixture("document.docx"))

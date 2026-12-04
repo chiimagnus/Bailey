@@ -1137,24 +1137,28 @@ final class FileTab: nonisolated Identifiable {
     }
 
     var canOpenDocumentExternally: Bool {
-        !isRetired && !deletedFromWorkspace && workspaceIdentity == nil && ReadOnlyDocument.isCandidate(path)
+        !isRetired && !deletedFromWorkspace && workspaceIdentity == nil && backend is LocalWorkspaceBackend
+            && ReadOnlyDocument.isCandidate(path)
+    }
+
+    func externalDocumentURL(isCurrent: @MainActor () -> Bool) async throws -> URL {
+        guard canOpenDocumentExternally, isCurrent() else { throw CancellationError() }
+        let expectedPath = path
+        let generation = targetGeneration
+        let target = try await Self.readableDocumentURL(expectedPath, confinedTo: openingReadDirectory)
+        guard !Task.isCancelled, canOpenDocumentExternally, path == expectedPath,
+              targetGeneration == generation, isCurrent() else { throw CancellationError() }
+        return target
+    }
+
+    @concurrent private static func readableDocumentURL(_ path: String, confinedTo directory: String?) async throws -> URL {
+        let file = try LocalWorkspaceBackend.readableFile(at: path, confinedTo: directory)
+        return URL(fileURLWithPath: file.path)
     }
 
     func openDocumentExternally(isCurrent: @MainActor () -> Bool) async throws {
-        guard canOpenDocumentExternally, isCurrent(), let local = backend as? LocalWorkspaceBackend else {
-            throw CancellationError()
-        }
-        let expectedPath = path
-        let generation = targetGeneration
-        if let directory = openingReadDirectory {
-            _ = try await local.confinedFilePath(expectedPath, in: directory)
-        }
-        guard let info = try await local.stat(path: expectedPath), info.isRegular else {
-            throw WorkspaceError.notFound
-        }
-        guard !Task.isCancelled, canOpenDocumentExternally, path == expectedPath,
-              targetGeneration == generation, isCurrent() else { throw CancellationError() }
-        let url = URL(fileURLWithPath: expectedPath)
+        let url = try await externalDocumentURL(isCurrent: isCurrent)
+        guard !Task.isCancelled, isCurrent() else { throw CancellationError() }
         guard let application = NSWorkspace.shared.urlForApplication(toOpen: url),
               !["chiimagnus.bailey", "chiimagnus.bailey.dev"].contains(Bundle(url: application)?.bundleIdentifier ?? "") else {
             throw NSError(domain: "Bailey.Document", code: 1, userInfo: [
