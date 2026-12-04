@@ -15,7 +15,7 @@ final class PDFDocumentPreview {
     private(set) var showsFind = false
     private(set) var focusRequest = 0
     var query = "" { didSet { if query != oldValue { requestFind() } } }
-    private(set) var matches: [PDFSelection] = []
+    var matches: [PDFSelection] { isSearching ? [] : findSelections }
     private(set) var activeMatch: Int?
     private(set) var hasSearchableText: Bool?
     private(set) var isSearching = false
@@ -30,7 +30,7 @@ final class PDFDocumentPreview {
     @ObservationIgnored private var textCheck: Task<Void, Never>?
     @ObservationIgnored private var searchRevision: UInt64 = 0
     @ObservationIgnored private var activeSearch: UInt64?
-    @ObservationIgnored private var pendingMatches: [PDFSelection] = []
+    private var findSelections: [PDFSelection] = []
     @ObservationIgnored fileprivate private(set) var retired = false
     @ObservationIgnored private var presentation: UUID?
 
@@ -97,7 +97,7 @@ final class PDFDocumentPreview {
                         guard owner.activeSearch == owner.searchRevision,
                               let selection = note.userInfo?["PDFDocumentFoundSelection"] as? PDFSelection else { return }
                         selection.color = .systemYellow.withAlphaComponent(0.40)
-                        owner.pendingMatches.append(selection)
+                        owner.findSelections.append(selection)
                     },
                     self.observe(.PDFDocumentDidEndFind, object: document) { owner, _ in owner.finishSearch() }
                 ]
@@ -186,8 +186,7 @@ final class PDFDocumentPreview {
 
     private func requestFind() {
         searchRevision &+= 1
-        pendingMatches.removeAll()
-        matches.removeAll()
+        findSelections.removeAll()
         activeMatch = nil
         view?.highlightedSelections = nil
         view?.clearSelection()
@@ -213,10 +212,8 @@ final class PDFDocumentPreview {
         activeSearch = nil
         guard revision == searchRevision else { scheduleFind(); return }
         isSearching = false
-        matches = pendingMatches
-        pendingMatches.removeAll()
-        view?.highlightedSelections = matches
-        if matches.isEmpty { checkForText() } else { hasSearchableText = true }
+        view?.highlightedSelections = findSelections
+        if findSelections.isEmpty { checkForText() } else { hasSearchableText = true }
     }
 
     private func checkForText() {
@@ -246,6 +243,7 @@ final class PDFDocumentPreview {
     }
 
     func navigateMatch(_ forward: Bool) {
+        let matches = matches
         guard let view, !matches.isEmpty else { return }
         if let activeMatch { matches[activeMatch].color = .systemYellow.withAlphaComponent(0.40) }
         let index = if let activeMatch { (activeMatch + (forward ? 1 : matches.count - 1)) % matches.count }
@@ -272,8 +270,7 @@ final class PDFDocumentPreview {
         viewportObservers.removeAll()
         document?.cancelFindString()
         document = nil
-        pendingMatches.removeAll()
-        matches.removeAll()
+        findSelections.removeAll()
     }
 }
 
