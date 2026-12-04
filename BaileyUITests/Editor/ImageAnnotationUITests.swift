@@ -5,6 +5,114 @@ import XCTest
 
 @MainActor
 final class ImageAnnotationUITests: XCTestCase {
+    func testTallAndWideImagesEditAtFitAndAtBothPannedEnds() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                     clipboardIsReadOnly: true, showScrollBars: "Always")
+        let window = app.windows.firstMatch
+        let backing = try XCTUnwrap(NSScreen.main?.backingScaleFactor)
+        for (name, width, height, tall) in [
+            ("SlightlyTall.png", 740, 1120, true),
+            ("Tall.png", 740, 2400, true),
+            ("Wide.png", 2400, 740, false)
+        ] {
+            let file = fixture.root.appending(path: name)
+            let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.setFillColor(gray: 0.95, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+            context.setFillColor(gray: 0.82, alpha: 1)
+            for band in stride(from: 0, to: max(width, height), by: 200) {
+                context.fill(tall ? CGRect(x: 0, y: band, width: width, height: 100)
+                                  : CGRect(x: band, y: 0, width: 100, height: height))
+            }
+            let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(
+                file as CFURL, UTType.png.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
+            XCTAssertTrue(CGImageDestinationFinalize(destination))
+            let original = try Data(contentsOf: file)
+            let row = WorkspaceUITestSupport.fileRow(file, in: window)
+            XCTAssertTrue(row.waitForExistence(timeout: 15), name)
+            row.doubleClick()
+            let viewer = WorkspaceUITestSupport.element("bailey.image.inspector", in: app)
+            XCTAssertTrue(viewer.waitForExistence(timeout: 10), name)
+            viewer.rightClick()
+            WorkspaceUITestSupport.menuItem("Annotate Image", in: app).click()
+            let tool = WorkspaceUITestSupport.element("bailey.annotation.tool.crop", in: app)
+            XCTAssertTrue(tool.waitForExistence(timeout: 5), "Edit eligibility: \(name)")
+            app.typeKey("t", modifierFlags: [])
+            let entry = WorkspaceUITestSupport.element("bailey.annotation.text.entry", in: app)
+            let outside = tall ? CGVector(dx: 0.04, dy: 0.55) : CGVector(dx: 0.55, dy: 0.04)
+            viewer.coordinate(withNormalizedOffset: outside).click()
+            XCTAssertFalse(entry.exists, "\(name): the Fit margin is not image content")
+            func text(_ label: String, at unit: CGVector) {
+                let textTool = WorkspaceUITestSupport.element("bailey.annotation.tool.text", in: app)
+                XCTAssertTrue(textTool.isSelected || (textTool.value as? NSNumber)?.boolValue == true
+                    || textTool.value as? String == "1", "\(name) \(label): Text must still be the active tool")
+                viewer.coordinate(withNormalizedOffset: unit).click()
+                XCTAssertTrue(entry.waitForExistence(timeout: 5), "\(name) \(label): text draft opens")
+                XCTAssertTrue(entry.isHittable, "\(name) \(label): text input is inside viewport")
+                app.typeText(label)
+                XCTAssertEqual(entry.value as? String, label, "\(name) \(label): text gets the keyboard")
+                app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
+                XCTAssertTrue(entry.waitForNonExistence(timeout: 5), "\(name) \(label): text commits")
+            }
+            text("Fit edge", at: tall ? CGVector(dx: 0.5, dy: 0.12) : CGVector(dx: 0.12, dy: 0.5))
+            viewer.rightClick()
+            WorkspaceUITestSupport.menuItem("100%", in: app).click()
+            XCTAssertEqual(viewer.value as? String, "100%")
+            let center = CGVector(dx: 0.45, dy: 0.55)
+            text("Actual center", at: center)
+            viewer.scroll(byDeltaX: tall ? 0 : -4800, deltaY: tall ? -4800 : 0)
+            text("Actual end A", at: center)
+            viewer.scroll(byDeltaX: tall ? 0 : 4800, deltaY: tall ? 4800 : 0)
+            text("Actual end B", at: center)
+            viewer.rightClick()
+            WorkspaceUITestSupport.menuItem("Zoom in", in: app).click()
+            XCTAssertEqual(viewer.value as? String, "125%")
+            text("Zoomed", at: center)
+
+            app.typeKey("p", modifierFlags: [])
+            let start = viewer.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.53))
+            start.click(forDuration: 0.12, thenDragTo: start.withOffset(CGVector(dx: 17, dy: 10)))
+            app.typeKey("v", modifierFlags: [])
+            start.click()
+            XCTAssertTrue(WorkspaceUITestSupport.element("bailey.annotation.strokeWidth", in: app)
+                .waitForExistence(timeout: 5), "\(name): panned pen mark remains selectable")
+            app.typeKey("s", modifierFlags: .command)
+            let sidecar = URL(fileURLWithPath: file.path + ".bailey-annotations.json")
+            let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                FileManager.default.fileExists(atPath: sidecar.path)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 10), .completed)
+            let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: sidecar)) as? [String: Any])
+            let annotations = try XCTUnwrap(json["annotations"] as? [String: Any])
+            let layers = try XCTUnwrap(annotations["layers"] as? [[String: Any]])
+            XCTAssertEqual(layers.compactMap { $0["kind"] as? String },
+                           ["text", "text", "text", "text", "text", "pen"])
+            XCTAssertEqual(layers.filter { $0["kind"] as? String == "text" }.compactMap { $0["text"] as? String },
+                           ["Fit edge", "Actual center", "Actual end A", "Actual end B", "Zoomed"])
+            let coordinateIndex = tall ? 1 : 0
+            let ends = try [2, 3].map { i in
+                try XCTUnwrap(layers[i]["start"] as? [CGFloat])[coordinateIndex]
+            }.sorted()
+            let viewportPoints = tall ? viewer.frame.height : viewer.frame.width
+            let axisPixels = CGFloat(tall ? height : width)
+            XCTAssertGreaterThan(ends[1] - ends[0], axisPixels - viewportPoints * backing - 55,
+                                 "\(name): text is written near opposite ends of the original pixels")
+            let ink = try XCTUnwrap(layers[5]["start"] as? [CGFloat])
+            let lastText = try XCTUnwrap(layers[4]["start"] as? [CGFloat])
+            print("PANNED_IMAGE size=\(width)×\(height) visible=\(viewportPoints)pt pannedText=\(ends)"
+                + " zoomedText=\(lastText) pen=\(ink)")
+            XCTAssertLessThan(abs(ink[coordinateIndex] - lastText[coordinateIndex]), viewportPoints * backing / 3)
+            XCTAssertEqual(try Data(contentsOf: file), original)
+            app.typeKey("w", modifierFlags: .command)
+            XCTAssertTrue(viewer.waitForNonExistence(timeout: 10))
+        }
+    }
+
     func testEveryDrawingToolAndNativeOverflowInDarkAppearance() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
@@ -26,7 +134,7 @@ final class ImageAnnotationUITests: XCTestCase {
         row.doubleClick()
         let viewer = WorkspaceUITestSupport.element("bailey.image.inspector", in: app)
         XCTAssertTrue(viewer.waitForExistence(timeout: 10))
-        viewer.rightClick()
+        XCUIElement.perform(withKeyModifiers: .control) { viewer.click() }
         let annotate = WorkspaceUITestSupport.menuItem("Annotate Image", in: app)
         XCTAssertTrue(annotate.waitForExistence(timeout: 5))
         annotate.click()
@@ -43,10 +151,28 @@ final class ImageAnnotationUITests: XCTestCase {
         for (key, kind) in [("p", "pen"), ("a", "arrow"), ("r", "rectangle"), ("e", "ellipse"),
                             ("b", "blur"), ("m", "pixelate"), ("l", "line"), ("f", "filledRectangle"),
                             ("h", "highlight"), ("s", "spotlight"), ("x", "blackout")] {
-            app.typeKey(key, modifierFlags: [])
             if key == "a" {
-                XCTAssertTrue(WorkspaceUITestSupport.element("bailey.annotation.arrowStyle", in: app)
-                    .waitForExistence(timeout: 5), "Arrow styles belong beside the selected arrow tool")
+                let arrow = WorkspaceUITestSupport.element("bailey.annotation.tool.arrow", in: app)
+                XCTAssertTrue(arrow.isHittable)
+                arrow.click()
+                let styles = WorkspaceUITestSupport.element("bailey.annotation.arrowStyle", in: app)
+                XCTAssertTrue(styles.waitForExistence(timeout: 5),
+                              "Clicking the native tool selects it and shows its styles")
+                let strokeWidth = WorkspaceUITestSupport.element("bailey.annotation.strokeWidth", in: app)
+                XCTAssertTrue(strokeWidth.isHittable)
+                XCTAssertGreaterThanOrEqual(arrow.frame.height, 22)
+                XCTAssertLessThanOrEqual(strokeWidth.frame.height, arrow.frame.height + 4)
+                XCTAssertEqual(strokeWidth.frame.midY, arrow.frame.midY, accuracy: 3)
+                print("ANNOTATION_CONTROLS arrow=\(arrow.frame) strokeWidth=\(strokeWidth.frame)")
+                arrow.click()
+                XCTAssertTrue(styles.exists, "Clicking the active tool again does not deselect it")
+                app.typeKey("r", modifierFlags: [])
+                XCTAssertTrue(styles.waitForNonExistence(timeout: 5),
+                              "Clicking the active segment leaves shortcuts with the canvas")
+                arrow.click()
+                XCTAssertTrue(styles.waitForExistence(timeout: 5))
+            } else {
+                app.typeKey(key, modifierFlags: [])
             }
             draw(at: expected.count)
             expected.append(kind)
@@ -106,7 +232,13 @@ final class ImageAnnotationUITests: XCTestCase {
         XCTAssertLessThan(cropTool.frame.minX, rectangle.frame.minX)
         XCTAssertEqual(cropTool.frame.midY, saveAs.frame.midY, accuracy: 4,
                        "The normal-width toolbar must remain on one row when text styles appear")
-        XCTAssertLessThanOrEqual(saveAs.frame.maxY, viewer.frame.minY + 1)
+        let fileTab = WorkspaceUITestSupport.fileTab(file, in: app.windows.firstMatch)
+        XCTAssertTrue(fileTab.exists)
+        XCTAssertGreaterThanOrEqual(cropTool.frame.minY, fileTab.frame.maxY - 2)
+        XCTAssertGreaterThanOrEqual(cropTool.frame.minX, viewer.frame.minX - 1)
+        XCTAssertLessThanOrEqual(saveAs.frame.maxX, viewer.frame.maxX + 1)
+        XCTAssertLessThanOrEqual(saveAs.frame.maxY, viewer.frame.minY + 1,
+                                 "Annotation controls belong to this pane, not the window toolbar")
         let attachment = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
         attachment.name = "Image annotation toolkit: dark appearance"
         attachment.lifetime = .keepAlways
@@ -136,6 +268,13 @@ final class ImageAnnotationUITests: XCTestCase {
             CGVector(dx: divider.frame.midX - window.frame.minX, dy: divider.frame.midY - window.frame.minY))
         handle.click(forDuration: 0.18, thenDragTo: handle.withOffset(CGVector(dx: max(70, normalWidth - 320), dy: 0)))
         XCTAssertLessThan(viewer.frame.width, normalWidth - 35)
+        more.click()
+        let line = WorkspaceUITestSupport.menuItem("Line", in: app)
+        XCTAssertTrue(line.waitForExistence(timeout: 5))
+        line.click()
+        app.typeKey("a", modifierFlags: [])
+        XCTAssertTrue(arrowStyle.waitForExistence(timeout: 5),
+                      "Selecting from More returns keyboard focus to the canvas")
         let crop = WorkspaceUITestSupport.element("bailey.annotation.tool.crop", in: app)
         XCTAssertTrue(crop.waitForExistence(timeout: 5))
         crop.click()
@@ -392,13 +531,27 @@ final class ImageAnnotationUITests: XCTestCase {
         let last = try XCTUnwrap(layers[0]["end"] as? [CGFloat])
         XCTAssertGreaterThan(last[0], first[0])
         XCTAssertLessThan(last[1], first[1], "The head grip must move independently")
+        let viewportBeforeClose = viewer.frame
         app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(viewer.waitForNonExistence(timeout: 10), "The original tab must actually close")
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         row.doubleClick()
         XCTAssertTrue(viewer.waitForExistence(timeout: 10))
         viewer.rightClick()
         WorkspaceUITestSupport.menuItem("Annotate Image", in: app).click()
         app.typeKey("v", modifierFlags: [])
+        let select = WorkspaceUITestSupport.element("bailey.annotation.tool.select", in: app)
+        let window = app.windows.firstMatch.frame
+        let viewport = viewer.frame
+        let backing = try XCTUnwrap(NSScreen.main?.backingScaleFactor)
+        let scale = min(1 / backing, viewport.width / 800, viewport.height / 600)
+        let x = ((first[0] + last[0]) / 2 + offset[0] - 400) * scale
+        let y = (300 - (first[1] + last[1]) / 2 - offset[1]) * scale
+        print("ARROW_REOPEN window=\(window) viewport=\(viewportBeforeClose)->\(viewport)"
+            + " select=\(String(describing: select.value)) nominal=(0,-45) anchor=(\(x),\(y))")
+        XCTAssertTrue(select.isHittable)
+        XCTAssertTrue(select.isSelected || (select.value as? NSNumber)?.boolValue == true
+            || select.value as? String == "1", "Select must be active before testing the arrow's hit region")
         viewer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             .withOffset(CGVector(dx: 0, dy: -45)).click()
         XCTAssertTrue(styles.waitForExistence(timeout: 5))
@@ -714,8 +867,11 @@ final class ImageAnnotationUITests: XCTestCase {
         let crop = WorkspaceUITestSupport.element("bailey.annotation.tool.crop", in: app)
         let output = WorkspaceUITestSupport.element("bailey.annotation.export", in: app)
         XCTAssertTrue(crop.isHittable && output.isHittable && opacity.isHittable)
+        print("SPOTLIGHT_LAYOUT window=\(app.windows.firstMatch.frame) viewport=\(viewer.frame)"
+            + " available=\(viewer.frame.width - 16) crop=\(crop.frame) slider=\(opacity.frame) save=\(output.frame)")
         XCTAssertEqual(crop.frame.midY, output.frame.midY, accuracy: 4,
                        "Spotlight controls must not wrap a normally sized toolbar")
+        XCTAssertEqual(crop.frame.midY, opacity.frame.midY, accuracy: 4)
         XCTAssertLessThanOrEqual(opacity.frame.maxY, viewer.frame.minY + 1)
         shape.click()
         for title in ["Rectangle", "Rounded Rectangle", "Ellipse"] {

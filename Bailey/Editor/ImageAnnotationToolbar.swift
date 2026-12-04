@@ -11,49 +11,43 @@ struct ImageAnnotationToolbar: View {
         .pixelate, .spotlight, .number, .pen, .freehandHighlighter, .highlight
     ]
     private let compactTools: [ImageAnnotationTool] = [
-        .select, .rectangle, .ellipse, .arrow, .text, .pixelate, .pen
+        .select, .rectangle, .ellipse, .arrow, .text, .pixelate
     ]
+    private let essentialTools: [ImageAnnotationTool] = [.select, .rectangle, .arrow, .pixelate]
 
     var body: some View {
         Group {
             if let crop = document.cropDraft {
-                ViewThatFits(in: .horizontal) {
-                    cropControls(crop)
-                    ScrollView(.horizontal) { cropControls(crop) }
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                fittingControls { cropControls(crop) }
             } else {
-                let reducedTools = compactTools.filter { $0 != .pen }
                 ViewThatFits(in: .horizontal) {
                     inlineToolbar(drawingTools)
                     inlineToolbar(compactTools)
-                    inlineToolbar(reducedTools)
-                    inlineToolbar(reducedTools.filter { $0 != .ellipse })
+                    inlineToolbar(essentialTools)
                     VStack(spacing: 6) {
-                        ViewThatFits(in: .horizontal) {
-                            toolStrip(compactTools)
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 24, maximum: 24), spacing: 3)], spacing: 3) {
-                                toolButton(.crop)
-                                toolButtons(compactTools)
-                            }
-                        }
-                        ViewThatFits(in: .horizontal) {
-                            actions
-                            ScrollView(.horizontal) { actions }
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+                        fittingControls { toolStrip(essentialTools) }
+                        fittingControls { actions }
                     }
                 }
             }
         }
         .disabled(!document.canMutate)
+        .controlSize(.small)
         .buttonStyle(.borderless)
+    }
+
+    private func fittingControls<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        ViewThatFits(in: .horizontal) {
+            content()
+            ScrollView(.horizontal, content: content)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private func inlineToolbar(_ tools: [ImageAnnotationTool]) -> some View {
         HStack(spacing: 0) {
             toolStrip(tools)
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
             actions
         }
     }
@@ -103,14 +97,38 @@ struct ImageAnnotationToolbar: View {
     }
 
     private func toolStrip(_ visible: [ImageAnnotationTool]) -> some View {
-        HStack(spacing: 5) {
-            toolButton(.crop)
-                .padding(2)
-                .background(.primary.opacity(0.06), in: .capsule)
-            HStack(spacing: 2) { toolButtons(visible) }
-                .padding(2)
-                .background(.primary.opacity(0.06), in: .capsule)
+        let active = activeToolbarTool
+        let choices = visible.contains(active) ? visible : Array(visible.dropLast()) + [active]
+        let crop = ImageAnnotationTool.crop
+        return HStack(spacing: 5) {
+            Button {
+                activateTool(crop)
+            } label: {
+                Label(crop.title, systemImage: crop.symbol).labelStyle(.iconOnly)
+            }
+            .buttonStyle(.accessoryBarAction)
+            .help(Text(verbatim: crop.hint))
+            .accessibilityIdentifier("bailey.annotation.tool.crop")
+            .disabled(document.textEdit != nil)
+
+            Picker(String(localized: "Annotation Tools", table: "Editor"),
+                   selection: Binding(get: { activeToolbarTool }, set: activateTool)) {
+                ForEach(choices, id: \.self) { tool in
+                    Label(tool.title, systemImage: tool.symbol)
+                        .labelStyle(.iconOnly)
+                        .tag(tool)
+                        .help(Text(verbatim: tool.hint))
+                        .accessibilityIdentifier("bailey.annotation.tool." + tool.rawValue)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("bailey.annotation.tools")
+            .disabled(document.textEdit != nil)
+
+            moreTools(excluding: choices)
         }
+        .controlSize(.regular)
         .fixedSize()
     }
 
@@ -124,32 +142,14 @@ struct ImageAnnotationToolbar: View {
         focusCanvas()
     }
 
-    private func toolButton(_ tool: ImageAnnotationTool) -> some View {
-        Button {
-            activateTool(tool)
-        } label: {
-            Image(systemName: tool.symbol)
-                .frame(width: 24, height: 24)
-                .background(activeToolbarTool == tool ? Color.accentColor.opacity(0.22) : .clear,
-                            in: .capsule)
-                .contentShape(.rect)
-        }
-        .help(Text(verbatim: tool.hint))
-        .accessibilityLabel(tool.title)
-        .accessibilityAddTraits(activeToolbarTool == tool ? .isSelected : [])
-        .accessibilityIdentifier("bailey.annotation.tool." + tool.rawValue)
-        .disabled(document.textEdit != nil)
-    }
-
-    @ViewBuilder private func toolButtons(_ visible: [ImageAnnotationTool]) -> some View {
+    private func moreTools(excluding visible: [ImageAnnotationTool]) -> some View {
         let overflow = drawingTools.filter { !visible.contains($0) }
-        ForEach(visible, id: \.self) { toolButton($0) }
-        Menu {
+        return Menu {
             ForEach(overflow, id: \.self) { tool in
                 Button {
                     activateTool(tool)
                 } label: {
-                    Label(tool.title, systemImage: activeToolbarTool == tool ? "checkmark" : tool.symbol)
+                    Label(tool.title, systemImage: tool.symbol)
                 }
                 .help(Text(verbatim: tool.hint))
             }
@@ -166,13 +166,10 @@ struct ImageAnnotationToolbar: View {
             Divider()
             Button(String(localized: "Cancel", table: "Editor")) { document.cancel() }
         } label: {
-            let active = overflow.contains(activeToolbarTool)
-            Image(systemName: active ? activeToolbarTool.symbol : "ellipsis.circle")
-                .frame(width: 24, height: 24)
-                .background(active ? Color.accentColor.opacity(0.22) : .clear, in: .capsule)
+            Image(systemName: "ellipsis.circle")
         }
+        .buttonStyle(.accessoryBarAction)
         .menuIndicator(.hidden)
-        .fixedSize()
         .accessibilityLabel(String(localized: "More Annotation Tools", table: "Editor"))
         .accessibilityIdentifier("bailey.annotation.tool.more")
         .disabled(document.textEdit != nil)
@@ -239,7 +236,7 @@ struct ImageAnnotationToolbar: View {
                         .accessibilityLabel(Text(verbatim: title))
                         .accessibilityIdentifier("bailey.annotation.strokeWidth.\(Int(width))")
                     }
-                } label: { strokeSample(document.strokeWidth).resizable().frame(width: 24, height: 24) }
+                } label: { strokeSample(document.strokeWidth, iconSize: 16) }
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .help(String(localized: "Annotation Stroke Width", table: "Editor"))
@@ -283,7 +280,7 @@ struct ImageAnnotationToolbar: View {
                         }
                         .accessibilityLabel(shape.title)
                     }
-                } label: { spotlightSample(document.spotlightShape) }
+                } label: { spotlightSample(document.spotlightShape).resizable().frame(width: 18, height: 15) }
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .accessibilityLabel(String(localized: "Spotlight Shape", table: "Editor"))
@@ -379,9 +376,9 @@ struct ImageAnnotationToolbar: View {
         return Image(nsImage: image)
     }
 
-    private func strokeSample(_ width: CGFloat) -> Image {
+    private func strokeSample(_ width: CGFloat, iconSize: CGFloat = 32) -> Image {
         let thickness = min(7, max(1, (width.squareRoot() * 1.4).rounded(.down)))
-        let image = NSImage(size: NSSize(width: 32, height: 32), flipped: false) { @Sendable rect in
+        let image = NSImage(size: NSSize(width: iconSize, height: iconSize), flipped: false) { @Sendable rect in
             let path = NSBezierPath()
             path.move(to: CGPoint(x: rect.minX + rect.width * 0.25, y: rect.minY + rect.height * 0.25))
             path.line(to: CGPoint(x: rect.minX + rect.width * 0.75, y: rect.minY + rect.height * 0.75))

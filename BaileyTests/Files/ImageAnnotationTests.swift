@@ -18,6 +18,303 @@ private nonisolated final class FailingAnnotationRenderKernel: CIImageProcessorK
 
 @MainActor
 final class ImageAnnotationTests: XCTestCase {
+    func testNativeAnnotationToolbarFitsNormalAndNarrowPaneWidthsWithoutAWindow() {
+        let document = ImageAnnotationDocument(size: CGSize(width: 200, height: 120))
+        document.begin()
+        add(.spotlight, to: document, from: CGPoint(x: 20, y: 20), to: CGPoint(x: 140, y: 90))
+        XCTAssertTrue(document.canEditSpotlightOpacity)
+
+        for scheme in [ColorScheme.light, .dark] {
+            func height(_ width: CGFloat) -> CGFloat {
+                let host = NSHostingView(rootView: ImageAnnotationToolbar(
+                    document: document, focusCanvas: {}, export: {}
+                )
+                .environment(\.colorScheme, scheme)
+                .padding(.horizontal, 8)
+                .frame(width: width)
+                .fixedSize(horizontal: false, vertical: true))
+                XCTAssertNil(host.window)
+                let size = host.fittingSize
+                XCTAssertEqual(size.width, width, accuracy: 1)
+                return size.height
+            }
+            let wide = height(720), normal = height(466), narrow = height(250), tiny = height(110)
+            print("ANNOTATION_TOOLBAR scheme=\(scheme) 720/466/250/110 heights=\(wide)/\(normal)/\(narrow)/\(tiny)")
+            XCTAssertGreaterThan(wide, 10)
+            XCTAssertEqual(normal, wide, accuracy: 2, "A typical pane keeps its toolbar in one row")
+            XCTAssertGreaterThan(narrow, wide, "A narrow pane may wrap controls to a second row")
+            XCTAssertLessThanOrEqual(tiny, narrow + 12, "Tiny panes scroll the rows instead of taking the canvas")
+        }
+    }
+
+    func testNativeCanvasKeepsUnchangedFilteredPixelsDuringAnAppendAndPendingComposition() async throws {
+        let size = CGSize(width: 240, height: 180)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let format = CGImageAlphaInfo.premultipliedLast.rawValue
+        let source = try XCTUnwrap(CGContext(data: nil, width: 240, height: 180, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: space, bitmapInfo: format))
+        for x in stride(from: 0, to: 240, by: 8) {
+            source.setFillColor(red: 0.86, green: x.isMultiple(of: 16) ? 0.1 : 0.4, blue: 0.05, alpha: 1)
+            source.fill(CGRect(x: x, y: 0, width: 8, height: 180))
+        }
+        let poster = try XCTUnwrap(source.makeImage())
+        let document = ImageAnnotationDocument(size: size)
+        document.begin()
+        add(.pixelate, to: document, from: CGPoint(x: 16, y: 60), to: CGPoint(x: 80, y: 120))
+        add(.blackout, to: document, from: CGPoint(x: 130, y: 60), to: CGPoint(x: 190, y: 120))
+        var holdNext = false
+        var failNext = false
+        var renderFailed = false
+        var held: CheckedContinuation<Void, Never>?
+        var completedFrames = 0
+        let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 320, height: 260),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let scroll = RasterScrollView(frame: try XCTUnwrap(window.contentView).bounds,
+            renderAnnotations: { state, poster, detail, region, scale, original in
+                let hold = holdNext, fail = failNext
+                holdNext = false
+                failNext = false
+                let frame = try await ImageAnnotationDrawing.preview(
+                    state, poster: poster, detail: detail, region: region, scale: scale, original: original)
+                if hold { await withCheckedContinuation { held = $0 } }
+                if fail { throw CocoaError(.fileReadCorruptFile) }
+                completedFrames += 1
+                return frame
+            })
+        defer { scroll.retire(); held?.resume(); window.close() }
+        window.contentView = scroll
+        func mount(_ image: CGImage, revision: String, annotations: ImageAnnotationDocument?) {
+            scroll.update(RasterPreview(poster: image, pixelSize: size), loadOriginal: nil,
+                          animationFrame: nil, paused: nil, toggleAnimation: nil, resourceRevision: revision,
+                          viewportPosition: nil, onViewportPositionChange: nil,
+                          annotationFile: nil, annotationDocument: annotations, annotationState: annotations?.canvasState,
+                          annotationSelection: [], cropDraft: nil, annotationEditing: annotations != nil,
+                          canAnnotate: annotations != nil, onFocused: {},
+                          onAnnotationFailure: { renderFailed = $0 }, onDetailFailure: { XCTAssertFalse($0) })
+            scroll.layoutSubtreeIfNeeded()
+        }
+        mount(poster, revision: "one", annotations: document)
+        let canvas = try XCTUnwrap(scroll.documentView)
+        func framePixels() throws -> CGImage {
+            let output = try XCTUnwrap(CGContext(data: nil, width: 240, height: 180, bitsPerComponent: 8,
+                                                 bytesPerRow: 0, space: space, bitmapInfo: format))
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: output, flipped: false)
+            canvas.draw(canvas.bounds)
+            NSGraphicsContext.restoreGraphicsState()
+            return try XCTUnwrap(output.makeImage())
+        }
+        try await waitFor("The original filtered patch has actually published") {
+            guard let frame = try? framePixels(), let color = try? pixel(frame, x: 42, y: 90) else { return false }
+            return completedFrames > 0 && color.redComponent > 0.65
+        }
+        let baseline = try pixel(framePixels(), x: 42, y: 90)
+        func assertOldPixels(_ stage: String, file: StaticString = #filePath, line: UInt = #line) throws {
+            let frame = try framePixels()
+            let before = try pixel(frame, x: 42, y: 90)
+            XCTAssertEqual(before.redComponent, baseline.redComponent, accuracy: 1 / 255, stage, file: file, line: line)
+            XCTAssertEqual(before.greenComponent, baseline.greenComponent, accuracy: 1 / 255, stage, file: file, line: line)
+            XCTAssertEqual(before.blueComponent, baseline.blueComponent, accuracy: 1 / 255, stage, file: file, line: line)
+            let mask = try pixel(frame, x: 172, y: 90)
+            XCTAssertEqual(mask.redComponent, 0, accuracy: 1 / 255, stage, file: file, line: line)
+            XCTAssertEqual(mask.alphaComponent, 1, accuracy: 1 / 255, stage, file: file, line: line)
+        }
+        try assertOldPixels("The published frame is fully opaque in the blackout")
+        func send(_ type: NSEvent.EventType, to point: CGPoint) throws {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: canvas.convert(point, to: nil),
+                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            switch type {
+            case .leftMouseDown: canvas.mouseDown(with: event)
+            case .leftMouseDragged: canvas.mouseDragged(with: event)
+            default: canvas.mouseUp(with: event)
+            }
+        }
+        func exercise(_ tool: ImageAnnotationTool, start: CGPoint, end: CGPoint) async throws {
+            document.tool = tool
+            if tool == .filledRectangle { document.color = .custom(red: 0, green: 90, blue: 231, alpha: 255) }
+            if tool == .blur {
+                XCTAssertNil(document.selectableLayer(at: start, tolerance: 6 / scroll.magnification),
+                             "This gesture must add a layer, not grab an older mask")
+            }
+            let layerCount = document.state.layers.count
+            holdNext = true
+            try send(.leftMouseDown, to: start)
+            try send(.leftMouseDragged, to: end)
+            try assertOldPixels("\(tool) drag must keep the old rendered filter and cover the old blackout")
+            try send(.leftMouseUp, to: end)
+            XCTAssertEqual(document.state.layers.count, layerCount + 1)
+            XCTAssertEqual(document.state.layers.last?.kind.rawValue, tool.rawValue)
+            try await waitFor("The next real composition is intentionally held") { held != nil }
+            try assertOldPixels("\(tool) commit must show the old pixels until the replacement publishes")
+            if tool == .blur {
+                let nextMask = try pixel(framePixels(), x: 94, y: 90)
+                XCTAssertLessThan(nextMask.redComponent, 0.55,
+                                  "The new filter hides its region even before the new frame arrives")
+                XCTAssertEqual(nextMask.redComponent, nextMask.greenComponent, accuracy: 1 / 255)
+                XCTAssertEqual(nextMask.redComponent, nextMask.blueComponent, accuracy: 1 / 255)
+                XCTAssertEqual(nextMask.alphaComponent, 1, accuracy: 1 / 255)
+            }
+            let pending = held
+            let previousCount = completedFrames
+            held = nil
+            pending?.resume()
+            try await waitFor("The held composition has reached the publisher") { completedFrames > previousCount }
+        }
+        try await exercise(.filledRectangle, start: CGPoint(x: 155, y: 74), end: CGPoint(x: 223, y: 106))
+        // Start off the older filter: the redaction tool moves an existing mask when it is grabbed.
+        try await exercise(.blur, start: CGPoint(x: 100, y: 152), end: CGPoint(x: 64, y: 73))
+        XCTAssertEqual(document.state.layers.count, 4)
+        let expected = try await ImageAnnotationDrawing.preview(document.canvasState,
+            poster: .init(image: poster, rect: document.imageBounds), detail: nil,
+            region: document.imageBounds, scale: 1)
+        let updated = try pixel(expected.image, x: 72, y: 90)
+        try await waitFor("The overlap eventually matches the full cumulative filter composition") {
+            guard let frame = try? framePixels(), let current = try? pixel(frame, x: 72, y: 90) else { return false }
+            return abs(current.redComponent - updated.redComponent) < 0.012
+                && abs(current.greenComponent - updated.greenComponent) < 0.012
+        }
+
+        try send(.leftMouseDown, to: CGPoint(x: 87, y: 18))
+        try send(.leftMouseDragged, to: CGPoint(x: 120, y: 44))
+        failNext = true
+        try send(.leftMouseUp, to: CGPoint(x: 120, y: 44))
+        XCTAssertEqual(document.state.layers.count, 5)
+        try await waitFor("A failed filter results in an error, not a published image") { renderFailed }
+        try assertOldPixels("A failed append retains the unchanged filters and blackout")
+        let failedFilter = try pixel(framePixels(), x: 104, y: 29)
+        XCTAssertLessThan(failedFilter.redComponent, 0.55)
+        XCTAssertEqual(failedFilter.redComponent, failedFilter.greenComponent, accuracy: 1 / 255)
+        XCTAssertEqual(failedFilter.alphaComponent, 1, accuracy: 1 / 255)
+
+        document.tool = .select
+        document.select(at: CGPoint(x: 140, y: 90), tolerance: 0, extending: false)
+        XCTAssertEqual(document.selectedLayer?.kind, .blackout)
+        document.moveSelection(by: CGPoint(x: 0, y: 40))
+        holdNext = true
+        mount(poster, revision: "one", annotations: document)
+        try await waitFor("A moved mask is awaiting a different composition") { held != nil }
+        let moving = try framePixels()
+        let unrelatedFilter = try pixel(moving, x: 42, y: 90)
+        print("ANNOTATION_PRESENTATION older unrelated filter during mask move: " +
+              "\(unrelatedFilter.redComponent),\(unrelatedFilter.greenComponent),\(unrelatedFilter.blueComponent)")
+        let latestMask = try pixel(moving, x: 142, y: 135)
+        XCTAssertEqual(latestMask.redComponent, 0, accuracy: 1 / 255)
+        XCTAssertEqual(latestMask.alphaComponent, 1, accuracy: 1 / 255)
+        XCTAssertGreaterThan(try pixel(moving, x: 142, y: 90).redComponent, 0.65,
+                             "A moved mask must not leave stale coverage in the old location")
+
+        let movingResult = held
+        let countWhileMoving = completedFrames
+        held = nil
+        movingResult?.resume()
+        try await waitFor("The changed mask has published") { completedFrames > countWhileMoving }
+
+        document.removeSelection()
+        holdNext = true
+        mount(poster, revision: "one", annotations: document)
+        try await waitFor("Mask removal is awaiting a different composition") { held != nil }
+        XCTAssertGreaterThan(try pixel(framePixels(), x: 142, y: 135).redComponent, 0.65,
+                             "A removed mask must not remain in the previous frame")
+
+        source.setFillColor(red: 0.02, green: 0.8, blue: 0.1, alpha: 1)
+        source.fill(CGRect(origin: .zero, size: size))
+        let nextSource = try XCTUnwrap(source.makeImage())
+        mount(nextSource, revision: "two", annotations: nil)
+        let obsolete = held
+        let previousCount = completedFrames
+        held = nil
+        obsolete?.resume()
+        try await waitFor("The obsolete result has reached the publisher") { completedFrames > previousCount }
+        XCTAssertFalse(renderFailed, "The current source must not inherit an older frame's failure")
+        XCTAssertGreaterThan(try pixel(framePixels(), x: 42, y: 90).greenComponent, 0.7,
+                             "A cached annotation frame from the previous source must never be drawn")
+    }
+
+    func testDenseNativeAnnotationDragKeepsThePublishedFrameWithoutRebuildingAllVectors() async throws {
+        let size = CGSize(width: 640, height: 360)
+        let bounds = CGRect(origin: .zero, size: size)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        func bitmap() throws -> CGContext {
+            try XCTUnwrap(CGContext(data: nil, width: 640, height: 360, bitsPerComponent: 8, bytesPerRow: 0,
+                                    space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        }
+        let original = try bitmap()
+        original.setFillColor(red: 0.85, green: 0.22, blue: 0.1, alpha: 1)
+        original.fill(bounds)
+        let poster = try XCTUnwrap(original.makeImage())
+        let count = ImageAnnotationState.maximumLayers - 2
+        var state = ImageAnnotationState(layers: (0..<count).map { index in
+            let x = CGFloat(210 + index % 41 * 9), y = CGFloat(34 + index % 29 * 9)
+            return .init(kind: .rectangle, start: CGPoint(x: x, y: y), end: CGPoint(x: x + 8, y: y + 8),
+                         color: .black, strokeWidth: 2)
+        })
+        state.layers.append(.init(kind: .pixelate, start: CGPoint(x: 24, y: 64), end: CGPoint(x: 113, y: 210),
+                                  color: .black, strokeWidth: 4))
+        let document = ImageAnnotationDocument(size: size, state: state)
+        document.begin()
+        document.tool = .filledRectangle
+        var start: CheckedContinuation<Void, Never>?
+        var renderPublished = false
+        let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 720, height: 440),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = RasterScrollView(frame: try XCTUnwrap(window.contentView).bounds,
+            renderAnnotations: { state, poster, detail, region, scale, original in
+                await withCheckedContinuation { start = $0 }
+                let frame = try await ImageAnnotationDrawing.preview(
+                    state, poster: poster, detail: detail, region: region, scale: scale, original: original)
+                renderPublished = true
+                return frame
+            })
+        defer { view.retire(); start?.resume(); window.close() }
+        window.contentView = view
+        view.update(RasterPreview(poster: poster, pixelSize: size), loadOriginal: nil,
+                    animationFrame: nil, paused: nil, toggleAnimation: nil, resourceRevision: "dense",
+                    viewportPosition: nil, onViewportPositionChange: nil, annotationFile: nil,
+                    annotationDocument: document, annotationState: document.canvasState, annotationSelection: [],
+                    cropDraft: nil, annotationEditing: true, canAnnotate: true, onFocused: {},
+                    onAnnotationFailure: { XCTAssertFalse($0) }, onDetailFailure: { XCTAssertFalse($0) })
+        view.layoutSubtreeIfNeeded()
+        try await waitFor("Dense preview is intentionally held before publication") { start != nil }
+        let canvas = try XCTUnwrap(view.documentView)
+        for (type, point) in [(NSEvent.EventType.leftMouseDown, CGPoint(x: 125, y: 90)),
+                              (.leftMouseDragged, CGPoint(x: 195, y: 165))] {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: canvas.convert(point, to: nil),
+                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            if type == .leftMouseDown { canvas.mouseDown(with: event) }
+            else { canvas.mouseDragged(with: event) }
+        }
+        let graphics = try bitmap()
+        func drawTimes() -> (median: Double, p95: Double) {
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: graphics, flipped: false)
+            canvas.draw(bounds)
+            let durations = (0..<31).map { _ -> Double in
+                let startTime = ContinuousClock.now
+                canvas.draw(bounds)
+                let time = startTime.duration(to: .now).components
+                return Double(time.seconds) * 1_000 + Double(time.attoseconds) / 1e15
+            }.sorted()
+            return (durations[15], durations[29])
+        }
+        let fallback = drawTimes()
+        let initial = start
+        start = nil
+        initial?.resume()
+        try await waitFor("The dense frame has reached the publisher") { renderPublished }
+        let retained = drawTimes()
+        let frame = try XCTUnwrap(graphics.makeImage())
+        XCTAssertEqual(document.state.layers.count, ImageAnnotationState.maximumLayers - 1)
+        XCTAssertGreaterThan(try pixel(frame, x: 62, y: 108).redComponent, 0.8)
+        XCTAssertLessThan(try pixel(frame, x: 62, y: 108).greenComponent, 0.3)
+        print("ANNOTATION_PRESENTATION 640x360 1023+1 layers, 31 draws, fallback median/p95=" +
+              "\(fallback.median)/\(fallback.p95)ms retained median/p95=\(retained.median)/\(retained.p95)ms")
+    }
+
     private func makeRoot(on volume: URL = FileManager.default.temporaryDirectory) throws -> URL {
         let root = volume.appendingPathComponent("bailey-annotations-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
