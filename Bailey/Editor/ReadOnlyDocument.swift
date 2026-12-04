@@ -31,8 +31,15 @@ nonisolated struct ReadOnlyDocument: Sendable {
         .utf8, .utf16LittleEndian, .utf16BigEndian, .utf32LittleEndian, .utf32BigEndian
     ].compactMap { "<!DOCTYPE".data(using: $0) }
 
+    private static let externalOfficeExtensions: Set<String> = [
+        "doc", "docx", "docm", "dot", "dotx", "dotm",
+        "ppt", "pptm", "pps", "ppsx", "ppsm", "pot", "potx", "potm",
+        "xls", "xlsm", "xlsb", "xlt", "xltx", "xltm",
+    ]
+
     static func isCandidate(_ path: String) -> Bool {
-        ["docx", "pptx", "xlsx", "doc", "ppt", "xls", "pdf"].contains((path as NSString).pathExtension.lowercased())
+        let suffix = (path as NSString).pathExtension.lowercased()
+        return ["pptx", "xlsx", "pdf"].contains(suffix) || externalOfficeExtensions.contains(suffix)
     }
 
     @concurrent static func decode(_ data: Data, path: String) async throws -> Self? {
@@ -51,6 +58,9 @@ nonisolated struct ReadOnlyDocument: Sendable {
             if suffix == "xlsx" { throw CocoaError(.fileReadCorruptFile) }
             return nil
         }
+        // External-only formats never feed an in-app renderer. Leave their
+        // package validation to the app that the user explicitly opens.
+        guard !externalOfficeExtensions.contains(suffix) else { throw Failure.externalOnly }
         guard data.count <= inputLimit else { throw WorkspaceError.tooLarge }
 
         let archive = try Archive(data: data, accessMode: .read)

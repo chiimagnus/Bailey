@@ -33,7 +33,7 @@ struct XLSXDocumentView: View {
                 if let error = data.error {
                     VStack(spacing: 9) {
                         ContentUnavailableView(errorMessage(error), systemImage: "tablecells")
-                        Button(String(localized: "Open in Default Application", table: "Editor"), action: onOpenExternal)
+                        Button(String(localized: "Open in Another Application", table: "Editor"), action: onOpenExternal)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if data.sheet != nil {

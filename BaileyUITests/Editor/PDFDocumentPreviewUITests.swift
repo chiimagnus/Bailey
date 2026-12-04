@@ -95,7 +95,7 @@ import XCTest
 
         open(locked, in: window)
         XCTAssertTrue(window.staticTexts["This PDF is password protected."].waitForExistence(timeout: 10))
-        XCTAssertTrue(window.buttons["Open in Default Application"].exists)
+        XCTAssertTrue(window.buttons["Open in Another Application"].exists)
         XCTAssertFalse(page.exists)
         XCTAssertFalse(query.exists)
         XCTAssertEqual(try Data(contentsOf: pdf), original)
