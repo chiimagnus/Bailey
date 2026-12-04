@@ -1,0 +1,42 @@
+version = 1
+current_task_id = "P1-T1"
+
+[[tasks]]
+id = "P1-T1"
+title = "用同一组文档比较系统和开源预览"
+status = "in_progress"
+plan = "plan-p1.md#p1-t1"
+commit = ""
+note = ""
+
+[[tasks]]
+id = "P1-T2"
+title = "让 Office 进入现有只读文件链"
+status = "pending"
+plan = "plan-p1.md#p1-t2"
+commit = ""
+note = ""
+
+[[tasks]]
+id = "P2-T1"
+title = "按工作表身份读取原始值，不猜测数据"
+status = "pending"
+plan = "plan-p2.md#p2-t1"
+commit = ""
+note = ""
+
+[[tasks]]
+id = "P2-T2"
+title = "在原标签切表、搜索和复制"
+status = "pending"
+plan = "plan-p2.md#p2-t2"
+commit = ""
+note = ""
+
+[[tasks]]
+id = "P2-T3"
+title = "显式导出当前工作表，保持工作簿不变"
+status = "pending"
+plan = "plan-p2.md#p2-t3"
+commit = ""
+note = ""
