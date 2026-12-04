@@ -37,7 +37,8 @@ nonisolated struct ReadOnlyDocument: Sendable {
 
     @concurrent static func decode(_ data: Data, path: String) async throws -> Self? {
         guard isCandidate(path) else { return nil }
-        if (path as NSString).pathExtension.lowercased() == "pdf" {
+        let suffix = (path as NSString).pathExtension.lowercased()
+        if suffix == "pdf" {
             guard data.prefix(1024).range(of: Data("%PDF-".utf8)) != nil else { return nil }
             guard data.count <= inputLimit else { throw WorkspaceError.tooLarge }
             try PDFPreviewPolicy.verify(data)
@@ -46,7 +47,10 @@ nonisolated struct ReadOnlyDocument: Sendable {
         if data.starts(with: [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) {
             throw Failure.externalOnly
         }
-        guard data.starts(with: [0x50, 0x4b, 0x03, 0x04]) else { return nil }
+        guard data.starts(with: [0x50, 0x4b, 0x03, 0x04]) else {
+            if suffix == "xlsx" { throw CocoaError(.fileReadCorruptFile) }
+            return nil
+        }
         guard data.count <= inputLimit else { throw WorkspaceError.tooLarge }
 
         let archive = try Archive(data: data, accessMode: .read)
@@ -75,7 +79,8 @@ nonisolated struct ReadOnlyDocument: Sendable {
         guard let manifest = xml["[Content_Types].xml"],
               let start = xml["_rels/.rels"] else { throw CocoaError(.fileReadCorruptFile) }
         let roots = start.records.filter { $0["Type"]?.hasSuffix("/officeDocument") == true }
-        guard roots.count == 1, let target = roots[0]["Target"],
+        guard roots.count == 1, roots[0]["TargetMode"] == nil || roots[0]["TargetMode"] == "Internal",
+              let target = roots[0]["Target"],
               let part = resolve(target, in: []),
               let declared = manifest.records.first(where: { $0["PartName"] == "/" + part })?["ContentType"] else {
             throw CocoaError(.fileReadCorruptFile)
@@ -90,12 +95,13 @@ nonisolated struct ReadOnlyDocument: Sendable {
             kind = .workbook; root = "workbook"; namespace = "spreadsheetml"
         default: throw Failure.externalOnly
         }
-        guard kind != .workbook || archiveMemberCount(data) == members.count,
+        guard suffix != "xlsx" || kind == .workbook,
+              kind != .workbook || archiveMemberCount(data) == members.count,
               xml[part]?.matches(root, in: namespace) == true else {
             throw CocoaError(.fileReadCorruptFile)
         }
 
-        // QLPreviewView cannot report a renderer error or constrain active parts.
+        // Verify essential child parts before presenting a document.
         let childType = "application/vnd.openxmlformats-officedocument.\(namespace).\(kind == .slides ? "slide" : "worksheet")+xml"
         let childRoot = kind == .slides ? "sld" : "worksheet"
         for record in manifest.records {
@@ -114,6 +120,7 @@ nonisolated struct ReadOnlyDocument: Sendable {
         guard let partName = partComponents.last else { throw CocoaError(.fileReadCorruptFile) }
         let workbookRelationships = (Array(partComponents.dropLast()) + ["_rels", partName + ".rels"]).joined(separator: "/")
         var workbookParts: [String: XLSXPackage.Part] = [:]
+        var workbookIDs: Set<String> = []
         for (name, relationships) in xml where relationships.namespace == relationshipNamespace {
             let components = name.split(separator: "/").map(String.init)
             guard components.count >= 2, components[components.count - 2] == "_rels" else {
@@ -123,7 +130,22 @@ nonisolated struct ReadOnlyDocument: Sendable {
             for relation in relationships.records {
                 try Task.checkCancellation()
                 let mode = relation["TargetMode"]
-                let type = relation["Type"]?.split(separator: "/").last
+                let rawType = relation["Type"]
+                let type = rawType?.split(separator: "/").last
+                let workbookPart = kind == .workbook && name == workbookRelationships
+                let sheetType = kind == .workbook ? rawType.flatMap(XLSXPackage.relationshipType) : nil
+                let id = relation["Id"]
+                if workbookPart {
+                    guard let id, !id.isEmpty, workbookIDs.insert(id).inserted else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                }
+                // The native table reads worksheet members and cached cell
+                // values, never hyperlinks or referenced workbooks. The
+                // Quick Look PPTX route still requires a self-contained file.
+                if workbookPart, sheetType == "externalLink", mode == nil || mode == "Internal" { continue }
+                if kind == .workbook, mode == "External",
+                   sheetType == "externalLinkPath" || sheetType == "hyperlink" { continue }
                 if mode == "External" || type == "externalLink" || type == "oleObject"
                     || type == "package" || type == "vbaProject" || type == "control" {
                     throw Failure.externalContent
@@ -131,14 +153,8 @@ nonisolated struct ReadOnlyDocument: Sendable {
                 guard mode == nil || mode == "Internal",
                       let target = relation["Target"], let resolved = resolve(target, in: base),
                       files.contains(resolved) else { throw CocoaError(.fileReadCorruptFile) }
-                if kind == .workbook, name == workbookRelationships,
-                   let rawType = relation["Type"], let type = XLSXPackage.relationshipType(rawType) {
-                    guard let id = relation["Id"], !id.isEmpty,
-                          workbookParts.updateValue(.init(type: type, path: resolved,
-                                                         projection: xml[resolved]?.spreadsheet?.result),
-                                                    forKey: id) == nil else {
-                        throw CocoaError(.fileReadCorruptFile)
-                    }
+                if workbookPart, let id, let sheetType {
+                    workbookParts[id] = .init(type: sheetType, path: resolved, projection: xml[resolved]?.spreadsheet?.result)
                 }
             }
         }

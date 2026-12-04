@@ -6,7 +6,7 @@ import SwiftUI
 @MainActor
 @Observable
 final class OfficeDocumentPreview {
-    let document: ReadOnlyDocument
+    private let data: Data
     let container = DocumentSurface()
     private(set) var error: String?
     @ObservationIgnored private var preparation: Task<Void, Never>?
@@ -14,14 +14,14 @@ final class OfficeDocumentPreview {
     @ObservationIgnored private var snapshot: URL?
     @ObservationIgnored private var retired = false
 
-    init(_ document: ReadOnlyDocument) { self.document = document }
+    init(data: Data) { self.data = data }
 
     func prepare() {
         guard !retired, preparation == nil, container.subviews.isEmpty else { return }
-        let document = document
+        let data = data
         preparation = Task { [weak self] in
             do {
-                let url = try await Self.writeSnapshot(document)
+                let url = try await Self.writeSnapshot(data)
                 guard !Task.isCancelled, let self, !self.retired else {
                     await Self.removeSnapshot(url)
                     return
@@ -60,14 +60,14 @@ final class OfficeDocumentPreview {
         }
     }
 
-    @concurrent private static func writeSnapshot(_ document: ReadOnlyDocument) async throws -> URL {
+    @concurrent private static func writeSnapshot(_ data: Data) async throws -> URL {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("Bailey-Office-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
-        let url = directory.appendingPathComponent("document." + document.kind.rawValue)
+        let url = directory.appendingPathComponent("document.pptx")
         do {
-            try document.data.write(to: url, options: .atomic)
+            try data.write(to: url, options: .atomic)
             try Task.checkCancellation()
             return url
         } catch {

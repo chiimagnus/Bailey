@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 import ZIPFoundation
 @testable import Bailey
@@ -43,6 +44,20 @@ import ZIPFoundation
         XCTAssertEqual(sheet.cells.count, 21)
     }
 
+    func testUnsupportedXLSXCannotBecomeSourceOrPowerPoint() async throws {
+        let fixture = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("TestFixtures/Documents/deck.pptx")
+        for input in [Data("Not a workbook".utf8), try Data(contentsOf: fixture)] {
+            do {
+                _ = try await ReadOnlyDocument.decode(input, path: "wrong.xlsx")
+                XCTFail("A failed XLSX route must not return source or another native renderer")
+            } catch let error as CocoaError {
+                XCTAssertEqual(error.code, .fileReadCorruptFile)
+            }
+        }
+    }
+
     func testBothDateEpochsAndLeapDayPreserveRawSerial() async throws {
         for date1904 in [false, true] {
             let workbook = try await book(package(date1904: date1904))
@@ -83,7 +98,8 @@ import ZIPFoundation
 
     func testForeignAndAmbiguousRelationsAreRejected() async throws {
         for fixture in [
-            try package(extraRelation: relation("out", "externalLink", "https://example.invalid/remote.xlsx", external: true)),
+            try package(extraRelation: relation("out", "worksheet", "https://example.invalid/remote.xlsx", external: true)),
+            try package(extraRelation: relation("out", "sharedStrings", "https://example.invalid/strings.xml", external: true)),
             try package(extraRelation: relation("out", "worksheet", "../../outside.xml")),
             try package(extraRelation: relation("first", "worksheet", "sheets/two.xml")),
             try package(rows: "<row><c></row>")
@@ -96,6 +112,26 @@ import ZIPFoundation
         }
     }
 
+    func testLocalWorksheetAndFormulaCacheSurviveInertExternalReferenceMetadata() async throws {
+        let external = relation("extensionCache", "externalLink", "external/book.xml")
+        let target = relation("externalSource", "externalLinkPath", "https://example.invalid/source.xlsx", external: true)
+        let hyperlink = relation("link", "hyperlink", "https://example.invalid/link", external: true)
+        let fixture = try package(
+            rows: #"<row r="1"><c r="A1"><f>[1]Sheet1!A1</f><v>9007199254740993</v></c><c r="B1" t="s"><v>1</v></c></row>"#,
+            extraRelation: external,
+            extraMembers: [
+                "custom/external/book.xml": #"<externalLink xmlns="\#(sheetNS)"/>"#,
+                "custom/external/_rels/book.xml.rels": #"<Relationships xmlns="\#(packageRel)">\#(target)</Relationships>"#,
+                "custom/sheets/_rels/first.xml.rels": #"<Relationships xmlns="\#(packageRel)">\#(hyperlink)</Relationships>"#
+            ]
+        )
+        let workbook = try await book(fixture)
+        let sheet = try await workbook.readSheet(workbook.sheets[0])
+        XCTAssertEqual(sheet.cells.count, 2)
+        XCTAssertEqual(sheet.cells[.init(row: 1, column: 1)], .number("9007199254740993"))
+        XCTAssertEqual(sheet.cells[.init(row: 1, column: 2)], .text("富 文 "))
+    }
+
     func testEmptyOrdinarySheetDiffersFromChartsAndHiddenSheets() async throws {
         let workbook = try await book(package(rows: ""))
         let data = try await workbook.readSheet(workbook.sheets[0])
@@ -104,6 +140,39 @@ import ZIPFoundation
             _ = try await book(package(visible: false))
             XCTFail("Charts and hidden sheets are not an empty ordinary table")
         } catch let error as XLSXDataError { XCTAssertEqual(error, .noVisibleWorksheet) }
+    }
+
+    func testWorkspaceSnapshotRestoresTheNativeWorkbookAndOriginalFileIdentity() async throws {
+        let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let project = temporary.appendingPathComponent("Project", isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        let input = temporary.appendingPathComponent("external.xlsx")
+        let bytes = try package()
+        try bytes.write(to: input)
+        let application = WorkspaceApplication()
+        let window = application.makeWindow()
+        defer { window.windowClosed() }
+        XCTAssertTrue(window.openExternalLocalItems([project, input]).isEmpty)
+
+        let snapshot = try JSONEncoder().encode(window.makeWindowSnapshot().snapshot)
+        let restoredApplication = WorkspaceApplication()
+        let restored = restoredApplication.makeWindow()
+        defer { restored.windowClosed() }
+        let decoded = try JSONDecoder().decode(SessionSnapshot.self, from: snapshot)
+        XCTAssertTrue(restored.restore(from: decoded, histories: [:]))
+        let projectModel = try XCTUnwrap(restored.selectedProject)
+        guard case .file(let file) = try XCTUnwrap(projectModel.tabs.first?.content) else { return XCTFail("Missing restored workbook") }
+        XCTAssertEqual(file.path, input.path)
+        XCTAssertNil(file.workspaceIdentity)
+        file.loadIfNeeded()
+        _ = try? await file.waitForText()
+        file.prepareDocumentPreview()
+        XCTAssertNil(file.documentPreview)
+        let workbook = try XCTUnwrap(file.xlsxDataPreview)
+        await workbook.prepare()?.value
+        XCTAssertEqual(workbook.sheet?.cells[.init(row: 1, column: 6)], .number("9007199254740993"))
+        XCTAssertEqual(try Data(contentsOf: input), bytes)
     }
 
     func testProductionFixtureAndTabRetirementUseTheAcceptedVersion() async throws {
@@ -128,7 +197,9 @@ import ZIPFoundation
         let tab = FileTab(path: first.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
         tab.loadIfNeeded()
         _ = try? await tab.waitForText()
-        let retired = try XCTUnwrap(tab.prepareWorkbookData())
+        tab.prepareDocumentPreview()
+        XCTAssertNil(tab.documentPreview, "XLSX must never create a Quick Look presenter")
+        let retired = try XCTUnwrap(tab.xlsxDataPreview)
         let oldTask = retired.prepare()
         tab.updatePath(second.path)
         await oldTask?.value
@@ -137,7 +208,8 @@ import ZIPFoundation
         XCTAssertFalse(retired.isLoading)
         XCTAssertNil(retired.prepare())
         _ = try? await tab.waitForText()
-        let current = try XCTUnwrap(tab.prepareWorkbookData())
+        tab.prepareDocumentPreview()
+        let current = try XCTUnwrap(tab.xlsxDataPreview)
         await current.prepare()?.value
         let liveBook = try XCTUnwrap(current.workbook)
         XCTAssertTrue(liveBook.date1904)
@@ -309,6 +381,135 @@ import ZIPFoundation
         XCTAssertEqual(first.cells[.init(row: 1, column: 6)], .number("9007199254740993"))
     }
 
+    func testLiteralCellSearchUsesDisplayedValuesAndCanReachSparseOffscreenGrid() async throws {
+        let workbook = try await book(package())
+        let table = try await workbook.readSheet(workbook.sheets[0])
+        let last = try await table.findCells("稀疏")
+        let exact = try await table.findCells("1.234")
+        let notRegex = try await table.findCells("1.2[0-9]")
+        let formatted = try await table.findCells("1900-02-29")
+        XCTAssertEqual(last, [.init(row: 1_048_576, column: 16_384)])
+        XCTAssertEqual(exact, [.init(row: 1, column: 18)])
+        XCTAssertTrue(notRegex.isEmpty)
+        XCTAssertEqual(formatted, [.init(row: 1, column: 14)])
+
+        let unicode = try await book(package(rows: #"<row r="1"><c r="A1" t="inlineStr"><is><t>Cafe&#x0301;</t></is></c></row>"#))
+        let unicodeSheet = try await unicode.readSheet(unicode.sheets[0])
+        let equivalent = try await unicodeSheet.findCells("café")
+        XCTAssertEqual(equivalent, [.init(row: 1, column: 1)])
+    }
+
+    func testSelectionCopyKeepsEmptyFieldsAndQuotedLiteralTextWithinBudget() async throws {
+        let workbook = try await book(package())
+        let table = try await workbook.readSheet(workbook.sheets[0])
+        let reverseSelection = XLSXSelection(anchor: .init(row: 2, column: 5), edge: .init(row: 1, column: 4))
+        let tsv = try await table.tabSeparatedValues(in: reverseSelection)
+        XCTAssertEqual(tsv, "\" 内联\n下一行 \"\t内联富文字\n\t")
+        var cells: [XLSXCoordinate: XLSXValue] = [:]
+        let fill = String(repeating: "v", count: 32_767)
+        for row in 1...256 { cells[.init(row: row, column: 1)] = .text(fill) }
+        let last = XLSXCoordinate(row: 257, column: 1)
+        let rectangle = XLSXSelection(anchor: .init(row: 1, column: 1), edge: last)
+        for delta in [-1, 0, 1] {
+            cells[.init(row: 1, column: 1)] = .text(delta < 0 ? String(fill.dropLast()) : fill)
+            cells[last] = .text(delta > 0 ? "q" : "")
+            let boundary = XLSXWorksheet(sheet: table.sheet, cells: cells, extent: last)
+            do {
+                let text = try await boundary.tabSeparatedValues(in: rectangle)
+                XCTAssertLessThanOrEqual(delta, 0)
+                XCTAssertEqual(text.utf8.count, 8 * 1024 * 1024 + delta)
+            } catch let error as XLSXDataError {
+                XCTAssertEqual(delta, 1)
+                XCTAssertEqual(error, .limit)
+            }
+        }
+        do {
+            _ = try await table.tabSeparatedValues(in: XLSXSelection(anchor: .init(row: 1, column: 1),
+                edge: .init(row: 1_048_576, column: 16_384)))
+            XCTFail("Sparse extent must never be expanded to the full rectangular grid")
+        } catch let error as XLSXDataError { XCTAssertEqual(error, .limit) }
+    }
+
+    private final class GridTestWindow: NSWindow {
+        // AppKit still dispatches actions to the real first responder. The host
+        // test runner does not need to steal the user's key window.
+        var acceptsTestKeys = true
+        override var isKeyWindow: Bool { acceptsTestKeys }
+    }
+
+    func testNativeCopyUsesCurrentSheetAndPrivateClipboard() async throws {
+        let source = try package()
+        let decoded = try await ReadOnlyDocument.decode(source, path: "Copy.xlsx")
+        let data = XLSXDataPreview(try XCTUnwrap(decoded))
+        await data.prepare()?.value
+        let workbook = try XCTUnwrap(data.workbook)
+        let window = GridTestWindow(contentRect: .init(x: -800, y: -800, width: 440, height: 260),
+                                    styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let grid = XLSXGridView(frame: window.contentRect(forFrameRect: window.frame))
+        let board = NSPasteboard.withUniqueName()
+        grid.pasteboard = { board }
+        grid.canFocus = { true }
+        grid.isActive = { true }
+        window.contentView = grid
+        defer { data.retire(); window.close(); board.releaseGlobally() }
+        window.orderBack(nil)
+        grid.update(data, theme: Theme.terminal(dark: false), fontSize: 14)
+        grid.layoutSubtreeIfNeeded()
+        grid.reveal(.init(row: 1_048_576, column: 16_384))
+        let lastViewport = grid.scrollView.documentVisibleRect
+        XCTAssertGreaterThan(lastViewport.minX, 1_000_000)
+        XCTAssertGreaterThan(lastViewport.minY, 10_000_000)
+        XCTAssertLessThan(lastViewport.width, 1_000)
+        XCTAssertEqual(DelimitedCellLayout.columnLabel(27), "AA")
+        XCTAssertEqual(DelimitedCellLayout.columnLabel(XLSXCoordinate.maxColumn), "XFD")
+        grid.reveal(.init(row: 1, column: 5))
+        grid.select(.init(row: 1, column: 5), extending: false, bringsFocus: true)
+        XCTAssertTrue(grid.canCopy)
+        XCTAssertTrue(NSApp.sendAction(#selector(NSText.copy(_:)), to: window.firstResponder, from: nil))
+        for _ in 0..<100 where board.string(forType: .string) == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(board.string(forType: .string), "内联富文字")
+        var inspected: String?
+        grid.onInspect = { inspected = $0 }
+        grid.select(.init(row: 1, column: 4), extending: false, bringsFocus: true)
+        grid.inspectSelection()
+        XCTAssertEqual(inspected, " 内联\n下一行 ")
+
+        let stale = try XCTUnwrap(data.copySelection(canPublish: { true }) { result in
+            XCTFail("Changing sheets must cancel unpublished copy: \(result)")
+        })
+        await data.prepare(workbook.sheets[1])?.value
+        await stale.value
+        XCTAssertEqual(board.string(forType: .string), "内联富文字")
+        XCTAssertNil(data.selection)
+        window.acceptsTestKeys = false
+        window.orderOut(nil)
+        XCTAssertFalse(grid.canCopy)
+    }
+
+    func testReplacedQueryAndSheetCannotPublishAnOldMatch() async throws {
+        let decoded = try await ReadOnlyDocument.decode(package(), path: "Find.xlsx")
+        let data = XLSXDataPreview(try XCTUnwrap(decoded))
+        await data.prepare()?.value
+        let workbook = try XCTUnwrap(data.workbook)
+        data.presentFind()
+        data.query = "稀疏"
+        data.query = "1.234"
+        for _ in 0..<100 where !data.searchReady { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(data.searchReady)
+        XCTAssertEqual(data.currentMatch, .init(row: 1, column: 18))
+        XCTAssertEqual(data.selection?.edge, data.currentMatch)
+
+        await data.prepare(workbook.sheets[1])?.value
+        for _ in 0..<100 where !data.searchReady { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(data.searchReady)
+        XCTAssertNil(data.currentMatch)
+        XCTAssertNil(data.selection)
+        data.retire()
+    }
+
     private func book(_ data: Data) async throws -> XLSXWorkbook {
         let decoded = try await ReadOnlyDocument.decode(data, path: "读取.xlsx")
         return try await XLSXWorkbook.read(XCTUnwrap(decoded))
@@ -328,7 +529,7 @@ import ZIPFoundation
     }
 
     private func package(date1904: Bool = false, visible: Bool = true, rows: String? = nil,
-                         extraRelation: String = "") throws -> Data {
+                         extraRelation: String = "", extraMembers: [String: String] = [:]) throws -> Data {
         let index = ["sheets/first.xml", "sheets/two.xml", "hidden.xml", "veryhidden.xml"].map {
             #"<Override PartName="/custom/\#($0)" ContentType="\#(type)worksheet+xml"/>"#
         }.joined()
@@ -361,7 +562,7 @@ import ZIPFoundation
             "custom/sheets/two.xml": worksheet(#"<row r="2"><c r="A2" t="inlineStr"><is><t>真正的第二项</t></is></c></row>"#)
         ]
         let archive = try Archive(accessMode: .create)
-        for (path, xml) in members {
+        for (path, xml) in members.merging(extraMembers, uniquingKeysWith: { _, extra in extra }) {
             let bytes = Data(xml.utf8)
             try archive.addEntry(with: path, type: .file, uncompressedSize: Int64(bytes.count),
                                  compressionMethod: .deflate) { offset, count in

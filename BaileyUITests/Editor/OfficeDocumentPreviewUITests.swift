@@ -4,7 +4,7 @@ import XCTest
 
 @MainActor
 final class OfficeDocumentPreviewUITests: XCTestCase {
-    func testNativePresentationWorkbookAndWordExternalEntry() async throws {
+    func testPPTXWorkbookAndWordUseTheirOwnPresentationRoutes() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -17,18 +17,15 @@ final class OfficeDocumentPreviewUITests: XCTestCase {
         let deck = try copy("deck.pptx")
         let workbook = try copy("workbook.xlsx")
         let word = try copy("document.docx")
+        let csv = try fixture.file("comparison.csv", text: "Text,Value,C\nFIRST-SHEET,17,\nSECOND,24,\n")
+        let broken = try fixture.file("not-a-workbook.xlsx", text: "This is not an Excel document\n")
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
                                                     clipboardIsReadOnly: true)
         let window = app.windows.firstMatch
 
-        let instance = try XCTUnwrap(NSRunningApplication.runningApplications(withBundleIdentifier: "chiimagnus.bailey.dev").first)
-        let bundle = try XCTUnwrap(instance.bundleURL)
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.allowsRunningApplicationSubstitution = false
-        configuration.arguments = app.launchArguments
-        configuration.environment = app.launchEnvironment
-        let recipient = try await NSWorkspace.shared.open([deck], withApplicationAt: bundle, configuration: configuration)
-        XCTAssertEqual(recipient.processIdentifier, instance.processIdentifier)
+        let deckRow = WorkspaceUITestSupport.fileRow(deck, in: window)
+        XCTAssertTrue(deckRow.waitForExistence(timeout: 12))
+        deckRow.doubleClick()
         XCTAssertTrue(WorkspaceUITestSupport.fileTab(deck, in: window).waitForExistence(timeout: 15))
         let firstSlide = window.staticTexts.matching(NSPredicate(format: "value CONTAINS %@", "SLIDE-1-END")).firstMatch
         XCTAssertTrue(firstSlide.waitForExistence(timeout: 15), "Quick Look must expose actual slide content")
@@ -40,12 +37,34 @@ final class OfficeDocumentPreviewUITests: XCTestCase {
         let workbookRow = WorkspaceUITestSupport.fileRow(workbook, in: window)
         XCTAssertTrue(workbookRow.waitForExistence(timeout: 12))
         workbookRow.doubleClick()
-        let firstSheet = window.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", "LAST-CELL-FIRST", "LAST-CELL-FIRST")).firstMatch
-        XCTAssertTrue(firstSheet.waitForExistence(timeout: 15), "The view must display a real workbook cell")
+        let workbookGrid = window.descendants(matching: .any).matching(identifier: "bailey.xlsx.grid").firstMatch
+        let firstSheet = workbookGrid.descendants(matching: .any).matching(identifier: "bailey.xlsx.cell.2.1").firstMatch
+        XCTAssertTrue(firstSheet.waitForExistence(timeout: 15), "The view must display a real workbook cell without a mode switch")
+        XCTAssertEqual(firstSheet.value as? String, "FIRST-SHEET")
+        let a1 = workbookGrid.descendants(matching: .any).matching(identifier: "bailey.xlsx.cell.1.1").firstMatch
+        XCTAssertLessThan(a1.frame.midY, firstSheet.frame.midY, "Accessibility cell positions follow the top-down rows")
+        XCTAssertFalse(window.staticTexts["Show Workbook Layout"].exists)
         let sheet = XCTAttachment(screenshot: window.screenshot())
         sheet.name = "XLSX actual content in Bailey Dev"
         sheet.lifetime = .keepAlways
         add(sheet)
+
+        let csvRow = WorkspaceUITestSupport.fileRow(csv, in: window)
+        XCTAssertTrue(csvRow.waitForExistence(timeout: 12))
+        csvRow.doubleClick()
+        XCTAssertTrue(window.descendants(matching: .any).matching(identifier: "bailey.csv.table").firstMatch
+            .staticTexts["FIRST-SHEET"].waitForExistence(timeout: 10))
+        let csvAppearance = XCTAttachment(screenshot: window.screenshot())
+        csvAppearance.name = "CSV comparison in the same Bailey Dev window"
+        csvAppearance.lifetime = .keepAlways
+        add(csvAppearance)
+
+        let brokenRow = WorkspaceUITestSupport.fileRow(broken, in: window)
+        XCTAssertTrue(brokenRow.waitForExistence(timeout: 12))
+        brokenRow.doubleClick()
+        XCTAssertTrue(window.buttons["Open in Default Application"].waitForExistence(timeout: 12))
+        XCTAssertTrue(window.staticTexts["Could not read file"].exists)
+        XCTAssertFalse(workbookGrid.exists)
 
         let wordRow = WorkspaceUITestSupport.fileRow(word, in: window)
         XCTAssertTrue(wordRow.waitForExistence(timeout: 12))
@@ -54,11 +73,178 @@ final class OfficeDocumentPreviewUITests: XCTestCase {
         XCTAssertTrue(window.staticTexts["This Office document opens in its default application."].exists)
         XCTAssertFalse(firstSheet.exists, "A new file must not inherit the last sheet's render surface")
 
-        let deckTab = WorkspaceUITestSupport.fileTab(deck, in: window)
-        deckTab.click()
-        XCTAssertTrue(firstSlide.waitForExistence(timeout: 12), "Switching back keeps native reading attached to the original tab")
+        let workbookTab = WorkspaceUITestSupport.fileTab(workbook, in: window)
+        workbookTab.click()
+        XCTAssertTrue(firstSheet.waitForExistence(timeout: 12), "Switching back keeps the original worksheet and values")
         for file in [deck, workbook, word] {
             XCTAssertEqual(try Data(contentsOf: file), try Data(contentsOf: sources.appendingPathComponent(file.lastPathComponent)))
         }
+    }
+
+    func testWorksheetDataSwitchAndFindScrollsToActualOffscreenCellInTheSameTab() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("TestFixtures/Documents/workbook-data.xlsx")
+        let workbook = fixture.root.appendingPathComponent("workbook-data.xlsx")
+        try FileManager.default.copyItem(at: source, to: workbook)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let fileRow = WorkspaceUITestSupport.fileRow(workbook, in: window)
+        XCTAssertTrue(fileRow.waitForExistence(timeout: 12))
+        fileRow.doubleClick()
+
+        let originalTab = WorkspaceUITestSupport.fileTab(workbook, in: window)
+        let grid = window.descendants(matching: .any).matching(identifier: "bailey.xlsx.grid").firstMatch
+        let first = grid.descendants(matching: .any).matching(identifier: "bailey.xlsx.cell.1.1").firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 12))
+        XCTAssertEqual(first.value as? String, "ALPHA-FIRST")
+
+        let picker = window.descendants(matching: .any).matching(identifier: "bailey.xlsx.sheetPicker").firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        XCTAssertEqual(picker.label, "Worksheet")
+        let pickerPosition = picker.frame
+        XCTAssertGreaterThanOrEqual(pickerPosition.minY, grid.frame.maxY - 1)
+        XCTAssertLessThan(abs(pickerPosition.minX - grid.frame.minX), 20)
+        picker.click()
+        let second = app.menuItems["Second"].firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 6))
+        second.click()
+        let secondCell = grid.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier == %@ AND value == %@", "bailey.xlsx.cell.1.1", "SECOND-ONLY")).firstMatch
+        XCTAssertTrue(secondCell.waitForExistence(timeout: 12))
+        let far = grid.descendants(matching: .any).matching(identifier: "bailey.xlsx.cell.240.20").firstMatch
+        XCTAssertFalse(far.exists, "The target starts outside both axes of the viewport")
+        let edit = app.menuBars.menuBarItems["Edit"]
+        edit.click()
+        XCTAssertTrue(edit.menuItems["Find…"].isEnabled, "The mounted data grid enables the real Edit menu")
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        app.typeKey("f", modifierFlags: .command)
+        let query = window.textFields["bailey.find.query"]
+        XCTAssertTrue(query.waitForExistence(timeout: 8))
+        try WorkspaceUITestSupport.selectASCIIInputSource()
+        for key in "alpha" { query.typeKey(String(key), modifierFlags: []) }
+        let noMatches = window.staticTexts.matching(identifier: "bailey.find.count")
+            .matching(NSPredicate(format: "label == %@ OR value == %@", "No matches", "No matches")).firstMatch
+        XCTAssertTrue(noMatches.waitForExistence(timeout: 8))
+        query.typeKey("a", modifierFlags: .command)
+        for key in "outside" { query.typeKey(String(key), modifierFlags: []) }
+        XCTAssertTrue(far.waitForExistence(timeout: 12))
+        XCTAssertEqual(far.value as? String, "OUTSIDE-SECOND")
+        XCTAssertEqual(picker.frame, pickerPosition, "The bottom-left sheet picker does not scroll with the worksheet")
+        let result = XCTAttachment(screenshot: window.screenshot())
+        result.name = "Second worksheet with fixed bottom-left selector"
+        result.lifetime = .keepAlways
+        add(result)
+        XCTAssertTrue(originalTab.exists)
+        XCTAssertFalse(window.buttons["bailey.find.replace-toggle"].exists)
+        window.buttons["bailey.find.close"].click()
+        XCTAssertTrue(query.waitForNonExistence(timeout: 5))
+
+        XCTAssertTrue(grid.exists)
+        XCTAssertFalse(window.buttons["bailey.xlsx.showLayout"].exists)
+        XCTAssertTrue(originalTab.exists)
+        XCTAssertEqual(try Data(contentsOf: workbook), try Data(contentsOf: source))
+    }
+
+    func testWorkbookFindDoesNotCrossWindows() async throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("TestFixtures/Documents/workbook-data.xlsx")
+        let original = fixture.root.appendingPathComponent("original.xlsx")
+        let secondRoot = try fixture.file("Independent/.keep", text: "").deletingLastPathComponent()
+        let independent = secondRoot.appendingPathComponent("other.xlsx")
+        try FileManager.default.copyItem(at: source, to: original)
+        try FileManager.default.copyItem(at: source, to: independent)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                     clipboardIsReadOnly: true)
+        let firstID = app.windows.firstMatch.identifier
+        let first = app.windows.matching(identifier: firstID).firstMatch
+        func open(_ file: URL, in target: XCUIElement) {
+            let row = WorkspaceUITestSupport.fileRow(file, in: target)
+            XCTAssertTrue(row.waitForExistence(timeout: 12))
+            row.doubleClick()
+            XCTAssertTrue(target.descendants(matching: .any).matching(identifier: "bailey.xlsx.grid").firstMatch.waitForExistence(timeout: 12))
+        }
+        func find(_ text: String, in target: XCUIElement) throws {
+            app.activate()
+            XCTAssertEqual(app.state, .runningForeground)
+            let menu = app.menuBars.menuBarItems["Edit"]
+            menu.click()
+            XCTAssertTrue(menu.menuItems["Find…"].isEnabled, "The active worksheet in this window must accept Find")
+            app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+            app.typeKey("f", modifierFlags: .command)
+            let query = target.textFields["bailey.find.query"]
+            XCTAssertTrue(query.waitForExistence(timeout: 8))
+            try WorkspaceUITestSupport.selectASCIIInputSource()
+            for key in text { query.typeKey(String(key), modifierFlags: []) }
+            let count = target.staticTexts.matching(identifier: "bailey.find.count")
+                .matching(NSPredicate(format: "value == %@ OR label == %@", "1 of 1", "1 of 1")).firstMatch
+            XCTAssertTrue(count.waitForExistence(timeout: 8))
+        }
+
+        open(original, in: first)
+        try find("first", in: first)
+        app.typeKey("n", modifierFlags: [.command, .shift])
+        let second = app.windows.matching(NSPredicate(format: "identifier != %@", firstID)).firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 15))
+        let active = try XCTUnwrap(NSRunningApplication.runningApplications(withBundleIdentifier: "chiimagnus.bailey.dev").first)
+        let bundle = try XCTUnwrap(active.bundleURL)
+        let config = NSWorkspace.OpenConfiguration()
+        config.allowsRunningApplicationSubstitution = false
+        let recipient = try await NSWorkspace.shared.open([secondRoot], withApplicationAt: bundle, configuration: config)
+        XCTAssertEqual(recipient.processIdentifier, active.processIdentifier)
+        second.descendants(matching: .any).matching(identifier: "bailey.dock.files").firstMatch.click()
+        open(independent, in: second)
+
+        XCTAssertFalse(second.textFields["bailey.find.query"].exists, "Do not reuse a search from another window")
+        XCTAssertFalse(first.textFields["bailey.find.query"].exists, "Do not route to a background window")
+        try find("first", in: second)
+        XCTAssertFalse(first.textFields["bailey.find.query"].exists)
+        XCTAssertEqual(try Data(contentsOf: original), try Data(contentsOf: independent))
+    }
+
+    func testSystemFileDeliveryAndColdRestoreOpenNativeWorkbookDirectly() async throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let project = try fixture.file("Project/.keep", text: "").deletingLastPathComponent()
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("TestFixtures/Documents/workbook-data.xlsx")
+        let workbook = fixture.root.appendingPathComponent("workbook-data.xlsx")
+        try FileManager.default.copyItem(at: source, to: workbook)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: fixture.root, clipboardIsReadOnly: true
+        )
+        let owner = try XCTUnwrap(NSRunningApplication.runningApplications(withBundleIdentifier: "chiimagnus.bailey.dev").first)
+        let bundle = try XCTUnwrap(owner.bundleURL)
+        let config = NSWorkspace.OpenConfiguration()
+        config.allowsRunningApplicationSubstitution = false
+        config.arguments = app.launchArguments
+        config.environment = app.launchEnvironment
+        // A file delivered to an empty Bailey window needs a project. Send a
+        // real folder and workbook in the same Finder-style batch, without
+        // preloading a project that could mask cold-restore failures.
+        let recipient = try await NSWorkspace.shared.open([project, workbook], withApplicationAt: bundle, configuration: config)
+        XCTAssertEqual(recipient.processIdentifier, owner.processIdentifier)
+        let window = app.windows.firstMatch
+        let tab = WorkspaceUITestSupport.fileTab(workbook, in: window)
+        let first = window.descendants(matching: .any).matching(identifier: "bailey.xlsx.cell.1.1").firstMatch
+        XCTAssertTrue(tab.waitForExistence(timeout: 15))
+        XCTAssertTrue(first.waitForExistence(timeout: 12))
+        XCTAssertEqual(first.value as? String, "ALPHA-FIRST")
+
+        let close = window.buttons["_XCUI:CloseWindow"]
+        XCTAssertTrue(close.waitForExistence(timeout: 8))
+        close.click()
+        XCTAssertTrue(window.waitForNonExistence(timeout: 12))
+        app.terminate()
+        app.launch()
+        app.activate()
+        XCTAssertTrue(tab.waitForExistence(timeout: 15))
+        XCTAssertTrue(first.waitForExistence(timeout: 12))
+        XCTAssertEqual(first.value as? String, "ALPHA-FIRST")
+        XCTAssertEqual(try Data(contentsOf: workbook), try Data(contentsOf: source))
     }
 }

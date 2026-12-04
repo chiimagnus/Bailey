@@ -28,6 +28,8 @@
 | --- | --- |
 | 源码／Diff | 大小写 `Aa`、整词（带下划线的 `ab`）、正则 `.*`、选区；可写正文支持替换及保留大小写 `AB` |
 | [CSV／TSV](csv-table.md#查找与替换) | 字面查找；支持三种替换范围 |
+| [XLSX 数据面](file-viewer.md) | 按显示值匹配当前工作表的格，可跳到屏外命中；不查其他工作表 |
+| [PDF](file-viewer.md) | 查找 PDF 的原生文字，不做 OCR 或替换 |
 | [HTML 预览](html-preview.md) | 查找排版后的文字；只报告是否找到 |
 | [Markdown 阅读预览](markdown-preview.md) | 字面查找、命中计数及前后环绕；仅搜索已展开的可见文字 |
 | 终端 | 查找屏幕与滚动历史；见[终端](terminal.md#入口与输入) |
@@ -57,7 +59,8 @@
 
 `TextFindTests`、`DelimitedTablePresentationTests`、`HTMLFilePreviewTests` 验证查询、范围、替换及取消；
 `FindWidgetUITests` 检查真实选区、快捷键、浮层及焦点。
-`SwiftMarkdownSelectionTests`、`SwiftMarkdownLayoutTests` 另验证阅读文字映射、压缩匹配索引、独立查找路由及屏外定位。终端与 Diff 的具体焦点边界由各自功能页维护。
+`SwiftMarkdownSelectionTests`、`SwiftMarkdownLayoutTests` 另验证阅读文字映射、压缩匹配索引、独立查找路由及屏外定位。
+`XLSXDataTests` 与 `OfficeDocumentPreviewUITests` 核对工作表切换取消旧查询、屏外格定位及只读路由。终端与 Diff 的具体焦点边界由各自功能页维护。
 
 - **查找与替换**：`TextFindTests` 验证完整压缩索引、跨页位置、零宽正则、Unicode、取消与只读；
   32 MiB 级密集匹配核对总数、首尾导航、超长单行可见字形绘制与双向横滚像素。

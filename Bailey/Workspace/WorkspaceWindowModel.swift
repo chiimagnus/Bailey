@@ -685,6 +685,11 @@ final class WorkspaceWindowModel {
             focusedMarkdownFind.present()
             return
         }
+        if let focusedXLSX {
+            focusedXLSX.setFindActive(true)
+            focusedXLSX.presentFind()
+            return
+        }
         if let focusedPDF {
             focusedPDF.presentFind()
             return
@@ -700,7 +705,7 @@ final class WorkspaceWindowModel {
     /// Find uses the active pane's text, terminal or read-only preview surface.
     var canFind: Bool {
         guard !isClosed, !isCommandPaletteVisible, attachedWindow?.attachedSheet == nil else { return false }
-        if focusedPDF != nil { return true }
+        if focusedXLSX != nil || focusedPDF != nil { return true }
         if focusedPreviewFile != nil {
             return focusedDelimitedTable != nil || focusedHTMLPreview != nil || focusedMarkdownFind != nil
         }
@@ -712,6 +717,15 @@ final class WorkspaceWindowModel {
             return selectedProject?.dock.activeGroup?.selected?.tabID != nil
         case .browser, .none: return false
         }
+    }
+
+    private var focusedXLSX: XLSXDataPreview? {
+        guard !isClosed, !isCommandPaletteVisible, !isSSHFolderPickerVisible,
+              let window = attachedWindow, window.isKeyWindow, window.attachedSheet == nil,
+              case .file(let file)? = selectedProject?.focusedContent,
+              let data = file.xlsxDataPreview, data.sheet != nil, let grid = data.grid,
+              grid.window === window, grid.available else { return nil }
+        return data
     }
 
     private var focusedPDF: PDFDocumentPreview? {
@@ -759,6 +773,7 @@ final class WorkspaceWindowModel {
             case .session: return .terminal
             case .diff: return .editor
             case .file(let file):
+                if focusedXLSX != nil { return .table }
                 if let preview = focusedPreviewFile {
                     switch preview.previewKind {
                     case .delimited: return .table
