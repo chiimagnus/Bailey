@@ -4,6 +4,51 @@ import CoreText
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
+import Vision
+
+nonisolated enum ImageAnnotationHighlightTargets {
+    @concurrent static func recognize(_ image: CGImage, size: CGSize) async throws -> [CGRect] {
+        var request = RecognizeTextRequest()
+        request.recognitionLevel = .fast
+        request.automaticallyDetectsLanguage = true
+        let observations = try await request.perform(on: image)
+        try Task.checkCancellation()
+        return observations.prefix(512).compactMap { observation in
+            // Fast recognition reports 0.5 for correctly recognized text as well.
+            guard observation.confidence >= 0.5,
+                  let candidate = observation.topCandidates(1).first,
+                  !candidate.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let points = [observation.topLeft, observation.topRight, observation.bottomLeft, observation.bottomRight]
+            let xs = points.map(\.x), ys = points.map(\.y)
+            guard let minX = xs.min(), let maxX = xs.max(), let minY = ys.min(), let maxY = ys.max() else {
+                return nil
+            }
+            let rectangle = CGRect(x: minX * size.width, y: minY * size.height,
+                width: (maxX - minX) * size.width, height: (maxY - minY) * size.height)
+            guard rectangle.width > rectangle.height,
+                  abs(observation.topLeft.y - observation.topRight.y) * size.height < rectangle.height / 2 else {
+                return nil
+            }
+            return rectangle
+        }
+    }
+
+    static func frame(from start: CGPoint, to end: CGPoint, in bounds: CGRect, targets: [CGRect]) -> CGRect? {
+        let rows = targets.filter { line in
+            let expanded = line.insetBy(dx: -line.height * 0.3, dy: -line.height * 0.35)
+            return expanded.contains(start) && abs(start.y - end.y) <= line.height * 0.75
+        }
+        guard let line = rows.min(by: { abs($0.midY - start.y) < abs($1.midY - start.y) }) else { return nil }
+        let width = abs(start.x - end.x)
+        if width < line.height * 0.18 {
+            return line.insetBy(dx: -2, dy: -2).integral.intersection(bounds)
+        }
+        let selected = CGRect(x: min(start.x, end.x), y: line.minY - 2,
+                              width: width, height: line.height + 4)
+        let region = selected.intersection(line.insetBy(dx: -2, dy: -2)).integral.intersection(bounds)
+        return region.width >= 1 && region.height >= 1 ? region : nil
+    }
+}
 
 nonisolated enum ImageAnnotationDrawing {
     private static let filterContext = CIContext(options: [.cacheIntermediates: false])
@@ -41,7 +86,7 @@ nonisolated enum ImageAnnotationDrawing {
         }
     }
 
-    static func drawVector(_ layer: ImageAnnotationLayer, in context: CGContext) {
+    static func drawVector(_ layer: ImageAnnotationLayer, bounds: CGRect, in context: CGContext) {
         guard !layer.kind.filtersPixels else { return }
         context.saveGState()
         defer { context.restoreGState() }
@@ -62,36 +107,75 @@ nonisolated enum ImageAnnotationDrawing {
                 context.addLine(to: layer.end)
                 context.strokePath()
             }
-        case .arrow:
-            let start = layer.start, end = layer.end
-            let dx = end.x - start.x, dy = end.y - start.y
-            let length = hypot(dx, dy)
-            guard length > 0 else { return }
-            let head = min(length * 0.5, max(8, layer.strokeWidth * 4))
-            let base = CGPoint(x: end.x - dx / length * head, y: end.y - dy / length * head)
-            let half = head * 0.42
-            let left = CGPoint(x: base.x - dy / length * half, y: base.y + dx / length * half)
-            let right = CGPoint(x: base.x + dy / length * half, y: base.y - dx / length * half)
-            context.move(to: start)
-            context.addLine(to: base)
+        case .line:
+            context.move(to: layer.start)
+            context.addLine(to: layer.end)
             context.strokePath()
-            context.move(to: end)
-            context.addLine(to: left)
-            context.addLine(to: right)
-            context.closePath()
-            context.fillPath()
+        case .arrow, .openArrow, .doubleArrow, .curvedArrow:
+            let control = layer.kind == .curvedArrow ? layer.curveControl : layer.start
+            let endBase = arrowHead(at: layer.end, from: control,
+                                   width: layer.strokeWidth, open: layer.kind == .openArrow, in: context)
+            let startBase = layer.kind == .doubleArrow ?
+                arrowHead(at: layer.start, from: layer.end, width: layer.strokeWidth, open: false, in: context) :
+                layer.start
+            context.move(to: startBase)
+            if layer.kind == .curvedArrow {
+                context.addQuadCurve(to: endBase, control: control)
+            } else {
+                context.addLine(to: layer.kind == .openArrow ? layer.end : endBase)
+            }
+            context.strokePath()
         case .rectangle:
             context.stroke(layer.bounds)
+        case .filledRectangle:
+            context.fill(layer.bounds)
+        case .highlight:
+            context.setBlendMode(.multiply)
+            context.setAlpha(0.4)
+            context.fill(layer.bounds)
+        case .spotlight:
+            context.setFillColor(CGColor(gray: 0, alpha: 0.48))
+            context.addRects([bounds, layer.bounds])
+            context.fillPath(using: .evenOdd)
+        case .blackout:
+            context.setAllowsAntialiasing(false)
+            context.setFillColor(CGColor(gray: 0, alpha: 1))
+            context.fill(layer.bounds)
         case .ellipse:
             context.strokeEllipse(in: layer.bounds)
         case .text:
             let rect = layer.bounds
+            let style = layer.textStyle ?? .plain
+            let fill: CGColor?
+            let foreground: CGColor
+            switch style {
+            case .darkLabel:
+                fill = ImageAnnotationColor.black.cgColor
+                foreground = ImageAnnotationColor.white.cgColor
+            case .lightLabel:
+                fill = ImageAnnotationColor.white.cgColor
+                foreground = ImageAnnotationColor.black.cgColor
+            case .colorLabel:
+                fill = layer.color.cgColor
+                foreground = (layer.color == .white || layer.color == .yellow ?
+                    ImageAnnotationColor.black : .white).cgColor
+            default:
+                fill = nil
+                foreground = layer.color.cgColor
+            }
+            if let fill {
+                context.setFillColor(fill)
+                context.addPath(CGPath(roundedRect: rect, cornerWidth: 4, cornerHeight: 4, transform: nil))
+                context.fillPath()
+            }
             context.clip(to: rect)
             context.textMatrix = .identity
+            let textRect = rect.insetBy(dx: style.inset, dy: style.inset)
+            guard !textRect.isEmpty else { return }
             let frame = CTFramesetterCreateFrame(
                 CTFramesetterCreateWithAttributedString(attributed(layer.text, size: max(8, layer.strokeWidth * 5),
-                                                                   color: layer.color.cgColor)),
-                CFRange(location: 0, length: 0), CGPath(rect: rect, transform: nil), nil
+                                                                   color: foreground, style: style)),
+                CFRange(location: 0, length: 0), CGPath(rect: textRect, transform: nil), nil
             )
             CTFrameDraw(frame, context)
         case .number:
@@ -108,59 +192,131 @@ nonisolated enum ImageAnnotationDrawing {
         }
     }
 
-    static func textSize(_ text: String, strokeWidth: CGFloat, within maximum: CGSize) -> CGSize {
-        let frame = CTFramesetterCreateWithAttributedString(
-            attributed(text, size: max(8, strokeWidth * 5), color: ImageAnnotationColor.black.cgColor)
-        )
-        let fitted = CTFramesetterSuggestFrameSizeWithConstraints(frame, CFRange(location: 0, length: 0), nil,
-            CGSize(width: maximum.width, height: .greatestFiniteMagnitude), nil)
-        return CGSize(width: min(maximum.width, max(1, ceil(fitted.width) + 2)),
-                      height: max(1, ceil(fitted.height) + 2))
+    private static func arrowHead(at tip: CGPoint, from previous: CGPoint, width: CGFloat,
+                                  open: Bool, in context: CGContext) -> CGPoint {
+        let dx = tip.x - previous.x, dy = tip.y - previous.y
+        let length = hypot(dx, dy)
+        guard length > 0 else { return tip }
+        let head = min(length * 0.45, max(8, width * 4))
+        let base = CGPoint(x: tip.x - dx / length * head, y: tip.y - dy / length * head)
+        let half = head * 0.42
+        context.move(to: CGPoint(x: base.x - dy / length * half, y: base.y + dx / length * half))
+        context.addLine(to: tip)
+        context.addLine(to: CGPoint(x: base.x + dy / length * half, y: base.y - dx / length * half))
+        if open { context.strokePath() }
+        else {
+            context.closePath()
+            context.fillPath()
+        }
+        return base
     }
 
-    private static func attributed(_ text: String, size: CGFloat, color: CGColor) -> CFAttributedString {
-        let font = CTFontCreateWithName("HelveticaNeue" as CFString, size, nil)
-        let attributes: [NSAttributedString.Key: Any] = [
+    static func textSize(_ text: String, strokeWidth: CGFloat, within maximum: CGSize,
+                         style: ImageAnnotationTextStyle = .plain) -> CGSize {
+        let frame = CTFramesetterCreateWithAttributedString(
+            attributed(text, size: max(8, strokeWidth * 5), color: ImageAnnotationColor.black.cgColor, style: style)
+        )
+        let padding = style.inset * 2
+        let fitted = CTFramesetterSuggestFrameSizeWithConstraints(frame, CFRange(location: 0, length: 0), nil,
+            CGSize(width: max(1, maximum.width - padding), height: .greatestFiniteMagnitude), nil)
+        return CGSize(width: min(maximum.width, max(1, ceil(fitted.width) + 2 + padding)),
+                      height: max(1, ceil(fitted.height) + 2 + padding))
+    }
+
+    private static func attributed(_ text: String, size: CGFloat, color: CGColor,
+                                   style: ImageAnnotationTextStyle = .plain) -> CFAttributedString {
+        let face = switch style {
+        case .bold: "HelveticaNeue-Bold"
+        case .monospaced: "Menlo-Regular"
+        default: "HelveticaNeue"
+        }
+        let font = CTFontCreateWithName(face as CFString, size, nil)
+        var attributes: [NSAttributedString.Key: Any] = [
             .init(kCTFontAttributeName as String): font,
             .init(kCTForegroundColorAttributeName as String): color,
         ]
+        if style == .outlined {
+            attributes[.init(kCTStrokeWidthAttributeName as String)] = -2
+            attributes[.init(kCTStrokeColorAttributeName as String)] = CGColor(gray: 0, alpha: 1)
+        }
         return NSAttributedString(string: text, attributes: attributes)
     }
 
     /// Temporary filter outlines are not exported. Until actual composited
     /// pixels arrive, obscure the affected region rather than show raw pixels
     /// as though a redaction had already been rendered.
-    static func drawPending(_ state: ImageAnnotationState, in context: CGContext) {
+    static func drawPending(_ state: ImageAnnotationState, bounds: CGRect, in context: CGContext) {
         for layer in state.layers {
             if layer.kind.filtersPixels {
                 context.saveGState()
                 context.setFillColor(CGColor(gray: 0.35, alpha: 1))
                 context.fill(layer.bounds)
                 context.restoreGState()
-            } else {
-                drawVector(layer, in: context)
+            } else if layer.kind != .blackout {
+                drawVector(layer, bounds: bounds, in: context)
             }
+        }
+        drawBlackouts(state, bounds: bounds, in: context)
+    }
+
+    private static func drawBlackouts(_ state: ImageAnnotationState, bounds: CGRect, in context: CGContext) {
+        for layer in state.layers where layer.kind == .blackout {
+            drawVector(layer, bounds: bounds, in: context)
         }
     }
 
     static func drawGuides(_ state: ImageAnnotationState, selection: Set<UUID>, editing: Bool,
-                           bounds: CGRect, magnification: CGFloat, in context: CGContext) {
+                           magnification: CGFloat, accent: CGColor, in context: CGContext) {
         context.saveGState()
         defer { context.restoreGState() }
-        if let crop = state.crop {
-            context.setFillColor(CGColor(gray: 0, alpha: 0.42))
-            context.addRects([bounds, crop])
-            context.fillPath(using: .evenOdd)
-        }
         guard editing else { return }
         let width = 1 / max(0.05, magnification)
-        context.setStrokeColor(ImageAnnotationColor.blue.cgColor)
+        context.setStrokeColor(accent)
         context.setLineWidth(width)
         context.setLineDash(phase: 0, lengths: [4 * width, 3 * width])
         for layer in state.layers where selection.contains(layer.id) {
             context.stroke(layer.hitBounds.insetBy(dx: -width * 2, dy: -width * 2))
         }
-        if let crop = state.crop { context.stroke(crop) }
+        if selection.count == 1, let layer = state.layers.first(where: { selection.contains($0.id) }) {
+            let points = layer.kind.hasEndpoints ? [layer.start, layer.end] :
+                (layer.bounds.width >= 1 && layer.bounds.height >= 1 ?
+                    ImageCropDrag.handles(in: layer.bounds).map(\.point) : [])
+            drawGrips(points, unit: width, stroke: accent, context: context)
+        }
+    }
+
+    static func drawCrop(_ crop: CGRect, in bounds: CGRect, magnification: CGFloat, context: CGContext) {
+        let unit = 1 / magnification
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.setFillColor(CGColor(gray: 0, alpha: 0.48))
+        context.addRects([bounds, crop])
+        context.fillPath(using: .evenOdd)
+
+        context.setStrokeColor(CGColor(gray: 1, alpha: 0.55))
+        context.setLineWidth(unit)
+        context.stroke(crop.insetBy(dx: unit / 2, dy: unit / 2))
+        for fraction: CGFloat in [1 / 3, 2 / 3] {
+            let x = crop.minX + fraction * crop.width, y = crop.minY + fraction * crop.height
+            context.move(to: CGPoint(x: x, y: crop.minY))
+            context.addLine(to: CGPoint(x: x, y: crop.maxY))
+            context.move(to: CGPoint(x: crop.minX, y: y))
+            context.addLine(to: CGPoint(x: crop.maxX, y: y))
+        }
+        context.strokePath()
+        drawGrips(ImageCropDrag.handles(in: crop).map(\.point), unit: unit,
+                  stroke: CGColor(gray: 0, alpha: 0.65), context: context)
+    }
+
+    private static func drawGrips(_ points: [CGPoint], unit: CGFloat, stroke: CGColor, context: CGContext) {
+        context.setLineDash(phase: 0, lengths: [])
+        context.setStrokeColor(stroke)
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        for point in points {
+            let grip = CGRect(x: point.x - 3 * unit, y: point.y - 3 * unit, width: 6 * unit, height: 6 * unit)
+            context.fill(grip)
+            context.stroke(grip)
+        }
     }
 
     /// Both the onscreen filtered patch and the flat export use this renderer.
@@ -453,7 +609,7 @@ nonisolated enum ImageAnnotationDrawing {
         for (index, layer) in state.layers.enumerated() {
             try Task.checkCancellation()
             if !layer.kind.filtersPixels {
-                drawVector(layer, in: context)
+                if layer.kind != .blackout { drawVector(layer, bounds: layout.imageBounds, in: context) }
                 continue
             }
             guard let region = layout.filterRegions[index] else { continue }
@@ -471,6 +627,7 @@ nonisolated enum ImageAnnotationDrawing {
                 context.restoreGState()
             }
         }
+        drawBlackouts(state, bounds: layout.imageBounds, in: context)
         try Task.checkCancellation()
         guard let image = context.makeImage() else { throw CocoaError(.fileReadCorruptFile) }
         if working == layout.pixels, layout.content == layout.pixels { return image }

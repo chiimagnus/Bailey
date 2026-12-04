@@ -30,6 +30,25 @@ struct ImageInspector: View {
         let demand = AnimationDemand(revision: resourceRevision,
                                      playing: active && paused == false && loadAnimation != nil)
         let document = annotationFile?.imageAnnotations
+        VStack(spacing: 0) {
+            if let document, document.isEditing, annotationFile?.canAnnotateImage == true {
+                VStack(spacing: 0) {
+                    ImageAnnotationToolbar(document: document, focusCanvas: annotationCanvas.focus) {
+                        annotationCanvas.scroll?.exportAnnotations()
+                    }
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                    Divider()
+                }
+                .background(.bar)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            rasterViewport(document: document, paused: paused, demand: demand)
+        }
+    }
+
+    private func rasterViewport(document: ImageAnnotationDocument?, paused: Bool?, demand: AnimationDemand) -> some View {
         RasterViewport(target: annotationCanvas, image: image, loadOriginal: loadOriginal,
                        animationFrame: playback?.image, paused: loadAnimation == nil ? nil : paused,
                        toggleAnimation: playback.map { playback in
@@ -38,7 +57,7 @@ struct ImageInspector: View {
                        resourceRevision: resourceRevision, viewportPosition: viewportPosition,
                        onViewportPositionChange: onViewportPositionChange,
                        annotationFile: annotationFile, annotationDocument: document, annotationState: document?.state,
-                       annotationSelection: document?.selection ?? [],
+                       annotationSelection: document?.canvasSelection ?? [], cropDraft: document?.cropDraft,
                        annotationEditing: document?.isEditing == true,
                        canAnnotate: annotationFile?.canAnnotateImage == true,
                        onFocused: onFocused,
@@ -48,10 +67,17 @@ struct ImageInspector: View {
                 guard demand.playing, let playback, let loadAnimation else { return }
                 await playback.play(automaticallyPlays: automaticallyPlays, load: loadAnimation)
             }
-            .overlay(alignment: .top) {
-                if let document, document.isEditing, annotationFile?.canAnnotateImage == true {
-                    ImageAnnotationToolbar(document: document, focusCanvas: annotationCanvas.focus)
-                        .padding(8)
+            .overlay {
+                if let document, let edit = document.textEdit, annotationFile?.canAnnotateImage == true {
+                    GeometryReader { proxy in
+                        let width = min(270, max(1, proxy.size.width - 12))
+                        let anchor = annotationCanvas.scroll?.annotationPointInViewport(edit.point) ??
+                            CGPoint(x: proxy.size.width / 2, y: proxy.size.height / 2)
+                        ImageAnnotationTextEntry(document: document, focusCanvas: annotationCanvas.focus)
+                            .frame(width: width)
+                            .position(x: min(proxy.size.width - width / 2, max(width / 2, anchor.x + width / 2)),
+                                      y: min(proxy.size.height - 26, max(26, anchor.y + 19)))
+                    }
                 }
             }
             .overlay(alignment: .topTrailing) {
@@ -88,7 +114,7 @@ private final class AnnotationCanvasTarget {
     func focus() {
         guard let scroll else { return }
         scroll.window?.makeFirstResponder(scroll)
-        scroll.invalidateCanvasCursor()
+        scroll.updateAnnotationToolContext()
     }
 }
 
@@ -106,6 +132,7 @@ private struct RasterViewport: NSViewRepresentable {
     let annotationDocument: ImageAnnotationDocument?
     let annotationState: ImageAnnotationState?
     let annotationSelection: Set<UUID>
+    let cropDraft: CGRect?
     let annotationEditing: Bool
     let canAnnotate: Bool
     let onFocused: () -> Void
@@ -124,7 +151,7 @@ private struct RasterViewport: NSViewRepresentable {
                       resourceRevision: resourceRevision, viewportPosition: viewportPosition,
                       onViewportPositionChange: onViewportPositionChange,
                       annotationFile: annotationFile, annotationDocument: annotationDocument, annotationState: annotationState,
-                      annotationSelection: annotationSelection, annotationEditing: annotationEditing,
+                      annotationSelection: annotationSelection, cropDraft: cropDraft, annotationEditing: annotationEditing,
                       canAnnotate: canAnnotate, onFocused: onFocused,
                       onAnnotationFailure: onAnnotationFailure, onDetailFailure: onDetailFailure)
     }
@@ -466,6 +493,8 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
     private var canAnnotate = false
     private var onFocused: (() -> Void)?
     private var onAnnotationFailure: ((Bool) -> Void)?
+    private var cropDrag: ImageCropDrag?
+    private var objectGrip: ImageAnnotationDocument.Grip?
     private var annotationDragStart: CGPoint?
     private var annotationDragTool: ImageAnnotationTool?
     private var penSamples: [CGPoint] = []
@@ -479,6 +508,40 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
     }
     private var annotationDemand: AnnotationDemand?
     private var annotationFailure = false
+    private var highlightTask: Task<Void, Never>?
+    private var highlightTargets: [CGRect]?
+
+    func updateAnnotationToolContext() {
+        invalidateCanvasCursor()
+        guard highlightTargets == nil, highlightTask == nil, canAnnotate,
+              let document = annotationDocument, document.isEditing, document.tool == .highlight,
+              let thumbnail else { return }
+        let revision = resourceRevision, size = document.size
+        highlightTask = Task { [weak self, weak document] in
+            let targets = try? await ImageAnnotationHighlightTargets.recognize(thumbnail, size: size)
+            guard !Task.isCancelled, let self, let document, self.annotationDocument === document,
+                  self.resourceRevision == revision else { return }
+            self.highlightTargets = targets ?? []
+            self.highlightTask = nil
+        }
+    }
+
+    private func resetHighlightTargets() {
+        highlightTask?.cancel()
+        highlightTask = nil
+        highlightTargets = nil
+    }
+
+    private func highlightPoints(_ start: CGPoint, _ end: CGPoint, event: NSEvent,
+                                 document: ImageAnnotationDocument) -> (CGPoint, CGPoint) {
+        guard document.tool == .highlight, !event.modifierFlags.contains(.shift),
+              let highlightTargets,
+              let rect = ImageAnnotationHighlightTargets.frame(from: start, to: end,
+                                                               in: canvas.bounds, targets: highlightTargets) else {
+            return (start, end)
+        }
+        return (rect.origin, CGPoint(x: rect.maxX, y: rect.maxY))
+    }
 
     override func canvasCursor(modifiers: NSEvent.ModifierFlags) -> NSCursor {
         guard !retired, annotationDocument?.textEdit == nil else { return .arrow }
@@ -487,10 +550,47 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
             return super.canvasCursor(modifiers: modifiers)
         }
         switch document.tool {
-        case .select: return .arrow
+        case .select:
+            guard let window else { return .arrow }
+            let point = canvas.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            if let grip = objectGrip ?? document.grip(at: point, tolerance: 7 / magnification) {
+                if case .rectangle(let drag) = grip, case .resize(let x, let y) = drag.target {
+                    return resizeCursor(x: x, y: y)
+                }
+                return .crosshair
+            }
+            if document.state.layers.contains(where: { $0.hit(point, tolerance: 5 / magnification) }) {
+                return annotationDragStart == nil ? .openHand : .closedHand
+            }
+            return .arrow
+        case .crop:
+            guard let crop = document.cropDraft, let window else { return .crosshair }
+            let point = canvas.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            let hit = cropDrag ?? ImageCropDrag(start: point, rect: crop, bounds: canvas.imageBounds,
+                                                tolerance: 7 / magnification)
+            switch hit.target {
+            case .new: return .crosshair
+            case .move: return cropDrag == nil ? .openHand : .closedHand
+            case .resize(let x, let y):
+                return resizeCursor(x: x, y: y)
+            }
         case .text: return .iBeam
         default: return .crosshair
         }
+    }
+
+    private func resizeCursor(x: Int, y: Int) -> NSCursor {
+        let position: NSCursor.FrameResizePosition = switch (x, y) {
+        case (-1, -1): .bottomLeft
+        case (-1, 1): .topLeft
+        case (1, -1): .bottomRight
+        case (1, 1): .topRight
+        case (-1, _): .left
+        case (1, _): .right
+        case (_, -1): .bottom
+        default: .top
+        }
+        return .frameResize(position: position, directions: .all)
     }
 
     override var undoManager: UndoManager? {
@@ -519,6 +619,8 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         switch menuItem.action {
         case #selector(undo(_:)): focusedAnnotationUndoManager?.canUndo == true
         case #selector(redo(_:)): focusedAnnotationUndoManager?.canRedo == true
+        case #selector(toggleAnnotations), #selector(copyAnnotations), #selector(exportAnnotations):
+            annotationDocument?.cropDraft == nil && annotationDocument?.textEdit == nil
         default: true
         }
     }
@@ -539,7 +641,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
                 animationFrame: CGImage?, paused: Bool?, toggleAnimation: (() -> Void)?,
                 resourceRevision: String, viewportPosition: Position?, onViewportPositionChange: ((Position?) -> Void)?,
                 annotationFile: FileTab?, annotationDocument: ImageAnnotationDocument?, annotationState: ImageAnnotationState?,
-                annotationSelection: Set<UUID>, annotationEditing: Bool, canAnnotate: Bool,
+                annotationSelection: Set<UUID>, cropDraft: CGRect?, annotationEditing: Bool, canAnnotate: Bool,
                 onFocused: @escaping () -> Void, onAnnotationFailure: @escaping (Bool) -> Void,
                 onDetailFailure: @escaping (Bool) -> Void) {
         guard !retired, annotationFile?.mountRasterViewport(self, request: resourceRevision) != false else { return }
@@ -548,6 +650,9 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         self.toggleAnimation = toggleAnimation
         self.onFocused = onFocused
         self.onAnnotationFailure = onAnnotationFailure
+        if self.annotationDocument !== annotationDocument || self.annotationFile !== annotationFile {
+            resetHighlightTargets()
+        }
         if self.annotationDocument !== annotationDocument || self.canAnnotate != canAnnotate
             || self.annotationFile !== annotationFile {
             cancelAnnotationDrag()
@@ -561,6 +666,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         self.canAnnotate = canAnnotate
         canvas.annotationEditing = annotationEditing && canAnnotate
         canvas.annotationSelection = annotationSelection
+        canvas.cropDraft = cropDraft
         if canvas.annotationState != annotationState {
             canvas.annotationState = annotationState
             invalidateAnnotationRendering()
@@ -589,19 +695,24 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         let changedResource = self.resourceRevision != resourceRevision
         self.resourceRevision = resourceRevision
         if thumbnail !== image.poster {
+            resetHighlightTargets()
             self.onViewportPositionChange = nil
             resetDetail()
             invalidateAnnotationRendering()
             thumbnail = image.poster
             canvas.image = image.poster
-            canvas.setFrameSize(image.pixelSize)
+            canvas.imageBounds = CGRect(origin: .zero, size: image.pixelSize)
+            updateImageExtent()
             restorePosition(viewportPosition)
         } else if changedResource {
+            resetHighlightTargets()
             cancelOutput()
             cancelAnnotationDrag()
             invalidateAnnotationRendering()
             resetDetail()
         }
+        self.onViewportPositionChange = nil
+        updateImageExtent()
         self.onViewportPositionChange = onViewportPositionChange
         if let paused {
             let frame = animationFrame ?? image.poster
@@ -617,7 +728,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         }
         updateDetailDemand()
         updateAnnotationDemand()
-        invalidateCanvasCursor()
+        updateAnnotationToolContext()
     }
 
     private func cancelOutput() {
@@ -629,16 +740,17 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
 
     @objc private func copyAnnotations() {
         guard annotationDocument?.canMutate == true, canAnnotate, outputTask == nil, outputSheet == nil,
-              let file = annotationFile, annotationDocument?.textEdit == nil else { return }
+              let file = annotationFile, annotationDocument?.textEdit == nil, annotationDocument?.cropDraft == nil else { return }
         let request = file.fileContentRevision
         runOutput(request: request, failureTitle: String(localized: "Could not copy image.", table: "Editor")) {
             try await file.copyAnnotatedImage(request: request)
         }
     }
 
-    @objc private func exportAnnotations() {
+    @objc fileprivate func exportAnnotations() {
         guard annotationDocument?.canMutate == true, canAnnotate, outputTask == nil, outputSheet == nil, let file = annotationFile,
-              let document = annotationDocument, document.textEdit == nil, let window else { return }
+              let document = annotationDocument, document.textEdit == nil, document.cropDraft == nil,
+              let window else { return }
         let request = file.fileContentRevision
         let settings = ImageAnnotationExportSettings(size: document.state.crop?.size ?? document.size)
         let accessory = NSHostingView(rootView: ImageAnnotationExportOptionsView(settings: settings))
@@ -723,19 +835,37 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         syncAnnotationState()
     }
 
+    func annotationPointInViewport(_ point: CGPoint) -> CGPoint {
+        let projected = canvas.convert(point, to: self)
+        return CGPoint(x: projected.x, y: isFlipped ? projected.y : bounds.height - projected.y)
+    }
+
+    private func updateImageExtent() {
+        let rect = canvas.cropDraft == nil ? canvas.annotationState?.crop ?? canvas.imageBounds : canvas.imageBounds
+        guard !rect.isEmpty, canvas.bounds != rect else { return }
+        canvas.setFrameSize(rect.size)
+        canvas.setBoundsOrigin(rect.origin)
+        fit()
+    }
+
     private func syncAnnotationState() {
-        canvas.annotationSelection = annotationDocument?.selection ?? []
+        canvas.cropDraft = annotationDocument?.cropDraft
+        canvas.annotationSelection = annotationDocument?.canvasSelection ?? []
         canvas.annotationEditing = canAnnotate && annotationDocument?.isEditing == true
         let state = annotationDocument?.state
         if canvas.annotationState != state {
             canvas.annotationState = state
             invalidateAnnotationRendering()
         }
+        updateImageExtent()
         updateAnnotationDemand()
-        invalidateCanvasCursor()
+        updateAnnotationToolContext()
     }
 
     private func cancelAnnotationDrag() {
+        cropDrag = nil
+        objectGrip = nil
+        canvas.transientCrop = nil
         annotationDragStart = nil
         annotationDragTool = nil
         penSamples.removeAll(keepingCapacity: true)
@@ -753,21 +883,47 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         window?.makeFirstResponder(self)
         let point = canvas.convert(event.locationInWindow, from: nil)
         guard canvas.bounds.contains(point) else { return }
+        if let crop = document.cropDraft {
+            cropDrag = ImageCropDrag(start: point, rect: crop, bounds: document.imageBounds,
+                                     tolerance: 7 / magnification)
+            updateCanvasCursor(with: event)
+            return
+        }
         if document.tool == .select {
-            if event.clickCount == 2 {
+            if event.clickCount == 1, event.modifierFlags.intersection([.shift, .command]).isEmpty,
+               let grip = document.grip(at: point, tolerance: 7 / magnification) {
+                objectGrip = grip
+            } else if event.clickCount == 2 {
                 document.editSelectedText(at: point)
                 syncAnnotationState()
                 return
+            } else {
+                document.select(at: point, tolerance: 6 / max(magnification, 0.01),
+                                extending: event.modifierFlags.contains(.shift) || event.modifierFlags.contains(.command))
             }
-            document.select(at: point, tolerance: 6 / max(magnification, 0.01),
-                            extending: event.modifierFlags.contains(.shift) || event.modifierFlags.contains(.command))
         }
         annotationDragStart = point
         annotationDragTool = document.tool
         syncAnnotationState()
     }
 
+    private func proposedCrop(with event: NSEvent, document: ImageAnnotationDocument) -> CGRect? {
+        let ratio = document.cropRatio.value(in: document.size) ??
+            (event.modifierFlags.contains(.shift) ? 1 : nil)
+        let snap = event.modifierFlags.contains(.command) ? 0 : 5 / magnification
+        return cropDrag?.proposed(at: canvas.convert(event.locationInWindow, from: nil),
+                                  in: document.imageBounds, ratio: ratio, snap: snap)
+    }
+
     override func mouseDragged(with event: NSEvent) {
+        if cropDrag != nil {
+            if let document = annotationDocument, document.canMutate, document.cropDraft != nil {
+                canvas.transientCrop = proposedCrop(with: event, document: document)
+            } else {
+                cancelAnnotationDrag()
+            }
+            return
+        }
         guard let first = annotationDragStart else {
             super.mouseDragged(with: event)
             return
@@ -781,10 +937,25 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
             }
             penSamples.append(point)
         }
-        canvas.transientAnnotation = document.proposedGesture(from: first, to: point, via: penSamples)
+        if let objectGrip {
+            canvas.transientAnnotation = document.movedGrip(objectGrip, to: point,
+                constrained: event.modifierFlags.contains(.shift))
+        } else {
+            let (start, end) = highlightPoints(first, point, event: event, document: document)
+            canvas.transientAnnotation = document.proposedGesture(from: start, to: end, via: penSamples,
+                constrained: event.modifierFlags.contains(.shift))
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
+        if cropDrag != nil {
+            if let document = annotationDocument, document.cropDraft != nil,
+               let rect = proposedCrop(with: event, document: document) { document.updateCrop(rect) }
+            cancelAnnotationDrag()
+            syncAnnotationState()
+            updateCanvasCursor(with: event)
+            return
+        }
         guard let first = annotationDragStart else {
             super.mouseUp(with: event)
             return
@@ -793,7 +964,16 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         guard annotationDocument?.canMutate == true, canAnnotate, let document = annotationDocument, document.isEditing,
               document.tool == annotationDragTool else { return }
         let previousCount = document.state.layers.count
-        document.commitGesture(from: first, to: canvas.convert(event.locationInWindow, from: nil), via: penSamples)
+        let point = canvas.convert(event.locationInWindow, from: nil)
+        if let objectGrip {
+            if point != first {
+                document.commitGrip(objectGrip, to: point, constrained: event.modifierFlags.contains(.shift))
+            }
+        } else {
+            let (start, end) = highlightPoints(first, point, event: event, document: document)
+            document.commitGesture(from: start, to: end, via: penSamples,
+                constrained: event.modifierFlags.contains(.shift))
+        }
         if document.tool == .pen, previousCount == document.state.layers.count {
             showOutputError(String(localized: "Delete a stroke or export a copy before adding more ink.", table: "Editor"),
                             title: String(localized: "Pen limit reached", table: "Editor"))
@@ -806,14 +986,45 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
             super.keyDown(with: event)
             return
         }
+        let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad, .function])
+        if document.tool == .select, !document.selection.isEmpty {
+            if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "d" {
+                document.duplicateSelection()
+                syncAnnotationState()
+                return
+            }
+            if modifiers.isEmpty || modifiers == .shift {
+                let step: CGFloat = modifiers.contains(.shift) ? 10 : 1
+                let delta: CGPoint? = switch event.keyCode {
+                case 123: CGPoint(x: -step, y: 0)
+                case 124: CGPoint(x: step, y: 0)
+                case 125: CGPoint(x: 0, y: -step)
+                case 126: CGPoint(x: 0, y: step)
+                default: nil
+                }
+                if let delta {
+                    document.moveSelection(by: delta)
+                    syncAnnotationState()
+                    return
+                }
+            }
+        }
         switch event.keyCode {
         case 53:
+            let dragging = annotationDragStart != nil || cropDrag != nil
             cancelAnnotationDrag()
-            document.cancel()
+            if dragging { syncAnnotationState(); return }
+            if document.cropDraft != nil { document.cancelCrop() }
+            else { document.cancel() }
+        case 36, 76:
+            guard document.cropDraft != nil else { super.keyDown(with: event); return }
+            cancelAnnotationDrag()
+            document.applyCrop()
         case 51, 117:
+            guard document.tool == .select else { super.keyDown(with: event); return }
             document.removeSelection()
         default:
-            let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock)
             guard modifiers.isEmpty, let key = event.charactersIgnoringModifiers?.lowercased(),
                   let tool = ImageAnnotationTool.allCases.first(where: { $0.shortcut == key }) else {
                 super.keyDown(with: event)
@@ -865,7 +1076,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
            current.region.contains(visible) { return }
         invalidateAnnotationRendering()
         annotationDemand = next
-        let poster = RasterDetail.Patch(image: thumbnail, rect: canvas.bounds)
+        let poster = RasterDetail.Patch(image: thumbnail, rect: canvas.imageBounds)
         annotationTask = Task { [weak self] in
             do {
                 let patch = try await ImageAnnotationDrawing.preview(state, poster: poster, detail: detail,
@@ -921,6 +1132,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         invalidateAnnotationRendering()
         annotationDocument = nil
         canAnnotate = false
+        resetHighlightTargets()
         canvas.annotationState = nil
         canvas.annotationSelection = []
         canvas.annotationEditing = false
@@ -949,7 +1161,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
     }
 
     private func updateDetailDemand() {
-        let size = canvas.bounds.size
+        let size = canvas.imageBounds.size
         let visible = visibleImageRect
         guard window != nil, hasViewportLayout, !visible.isEmpty, let loadOriginal, let thumbnail,
               size.width * pixelScale > CGFloat(thumbnail.width)
@@ -1051,12 +1263,19 @@ class PreviewCanvasView: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
 
+    override func menu(for event: NSEvent) -> NSMenu? {
+        enclosingScrollView?.menu(for: event)
+    }
+
     override func mouseDown(with event: NSEvent) { enclosingScrollView?.mouseDown(with: event) }
     override func mouseDragged(with event: NSEvent) { enclosingScrollView?.mouseDragged(with: event) }
     override func mouseUp(with event: NSEvent) { enclosingScrollView?.mouseUp(with: event) }
 }
 
 private final class RasterPreviewCanvas: PreviewCanvasView {
+    var imageBounds: CGRect = .zero
+    var cropDraft: CGRect? { didSet { if cropDraft != oldValue { needsDisplay = true } } }
+    var transientCrop: CGRect? { didSet { if transientCrop != oldValue { needsDisplay = true } } }
     var image: CGImage? { didSet { needsDisplay = true } }
     var patch: RasterDetail.Patch? {
         didSet {
@@ -1089,6 +1308,9 @@ private final class RasterPreviewCanvas: PreviewCanvasView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         guard let image, let context = NSGraphicsContext.current?.cgContext else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.clip(to: bounds)
         checker.setFill()
         dirtyRect.fill()
         context.interpolationQuality = .high
@@ -1097,19 +1319,19 @@ private final class RasterPreviewCanvas: PreviewCanvasView {
                 context.saveGState()
                 context.addRects([bounds, patch.rect])
                 context.clip(using: .evenOdd)
-                context.draw(image, in: bounds)
+                context.draw(image, in: imageBounds)
                 context.restoreGState()
             }
             context.draw(patch.image, in: patch.rect)
         } else {
-            context.draw(image, in: bounds)
+            context.draw(image, in: imageBounds)
         }
         if let state = transientAnnotation ?? annotationState {
             if transientAnnotation == nil, let composite = annotationComposite {
                 context.saveGState()
                 context.addRects([bounds, composite.rect])
                 context.clip(using: .evenOdd)
-                ImageAnnotationDrawing.drawPending(state, in: context)
+                ImageAnnotationDrawing.drawPending(state, bounds: imageBounds, in: context)
                 context.restoreGState()
                 context.saveGState()
                 context.clip(to: composite.rect)
@@ -1118,11 +1340,15 @@ private final class RasterPreviewCanvas: PreviewCanvasView {
                 context.draw(composite.image, in: composite.rect)
                 context.restoreGState()
             } else {
-                ImageAnnotationDrawing.drawPending(state, in: context)
+                ImageAnnotationDrawing.drawPending(state, bounds: imageBounds, in: context)
             }
             ImageAnnotationDrawing.drawGuides(state, selection: annotationSelection,
-                editing: annotationEditing, bounds: bounds,
-                magnification: enclosingScrollView?.magnification ?? 1, in: context)
+                editing: annotationEditing, magnification: enclosingScrollView?.magnification ?? 1,
+                accent: NSColor.controlAccentColor.cgColor, in: context)
+        }
+        if let crop = transientCrop ?? cropDraft {
+            ImageAnnotationDrawing.drawCrop(crop, in: imageBounds,
+                magnification: enclosingScrollView?.magnification ?? 1, context: context)
         }
     }
 }

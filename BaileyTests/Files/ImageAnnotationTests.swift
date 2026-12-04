@@ -1,5 +1,6 @@
 import AppKit
 import CoreImage
+import CoreText
 import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
@@ -67,7 +68,23 @@ final class ImageAnnotationTests: XCTestCase {
                      from first: CGPoint, to last: CGPoint) {
         if !document.isEditing { document.begin() }
         document.tool = tool
-        document.commitGesture(from: first, to: last)
+        if tool == .crop {
+            stageCrop(document, from: first, to: last)
+            document.applyCrop()
+        } else {
+            document.commitGesture(from: first, to: last)
+        }
+    }
+
+    private func stageCrop(_ document: ImageAnnotationDocument, from start: CGPoint, to end: CGPoint) {
+        let bounds = document.imageBounds
+        guard let draft = document.cropDraft,
+              let rect = ImageCropDrag(start: start, rect: draft, bounds: bounds, tolerance: 0)
+                .proposed(at: end, in: bounds, ratio: document.cropRatio.value(in: document.size), snap: 0) else {
+            XCTFail("Expected a crop from this drag")
+            return
+        }
+        document.updateCrop(rect)
     }
 
     private func image(_ bytes: Data) throws -> CGImage {
@@ -161,6 +178,87 @@ final class ImageAnnotationTests: XCTestCase {
         XCTAssertEqual(doc.state.layers.count, 1)
         XCTAssertEqual(try Data(contentsOf: path), original)
         XCTAssertFalse(FileManager.default.fileExists(atPath: ImageAnnotationSidecar.path(for: path.path)))
+    }
+
+    func testCropDragIsNotACommittedEdit() {
+        let document = ImageAnnotationDocument(size: CGSize(width: 100, height: 80))
+        document.begin()
+        document.tool = .crop
+        stageCrop(document, from: CGPoint(x: 12, y: 10), to: CGPoint(x: 88, y: 60))
+        XCTAssertNil(document.state.crop)
+        XCTAssertFalse(document.isDirty)
+        XCTAssertFalse(document.undoManager.canUndo)
+        XCTAssertEqual(document.cropDraft, CGRect(x: 12, y: 10, width: 76, height: 50))
+        document.setCropRatio(.square)
+        XCTAssertEqual(document.cropDraft, CGRect(x: 25, y: 10, width: 50, height: 50))
+        document.cancelCrop()
+        XCTAssertEqual(document.tool, .select)
+        XCTAssertNil(document.state.crop)
+        XCTAssertFalse(document.undoManager.canUndo)
+
+        document.tool = .crop
+        document.setCropRatio(.free)
+        stageCrop(document, from: CGPoint(x: 88, y: 60), to: CGPoint(x: 12, y: 10))
+        document.applyCrop()
+        let committed = CGRect(x: 12, y: 10, width: 76, height: 50)
+        XCTAssertEqual(document.state.crop, committed)
+        XCTAssertNil(document.cropDraft)
+        document.undoManager.undo()
+        XCTAssertNil(document.state.crop)
+        document.undoManager.redo()
+        XCTAssertEqual(document.state.crop, committed)
+    }
+
+    func testCropHandlesMoveSnapAndConstrainToOriginalPixels() throws {
+        let image = CGRect(x: 0, y: 0, width: 120, height: 90)
+        let rect = CGRect(x: 20, y: 15, width: 60, height: 50)
+        let corner = ImageCropDrag(start: CGPoint(x: 80, y: 65), rect: rect, bounds: image, tolerance: 3)
+        XCTAssertEqual(corner.proposed(at: CGPoint(x: 118, y: 83), in: image, ratio: nil, snap: 3),
+                       CGRect(x: 20, y: 15, width: 100, height: 68))
+        XCTAssertEqual(corner.proposed(at: CGPoint(x: 118, y: 83), in: image, ratio: nil, snap: 0),
+                       CGRect(x: 20, y: 15, width: 98, height: 68))
+        XCTAssertEqual(corner.proposed(at: CGPoint(x: 125, y: 95), in: image, ratio: nil, snap: 0),
+                       CGRect(x: 20, y: 15, width: 100, height: 75))
+        let square = try XCTUnwrap(corner.proposed(at: CGPoint(x: 118, y: 83), in: image, ratio: 1, snap: 3))
+        XCTAssertEqual(square.size, CGSize(width: 75, height: 75))
+        XCTAssertEqual(square.origin, rect.origin)
+        let mover = ImageCropDrag(start: CGPoint(x: 41, y: 40), rect: rect, bounds: image, tolerance: 3)
+        XCTAssertEqual(mover.proposed(at: CGPoint(x: -20, y: 200), in: image, ratio: nil, snap: 3),
+                       CGRect(x: 0, y: 40, width: 60, height: 50))
+    }
+
+    func testSelectionGripColorWidthMoveAndDuplicateShareUndo() throws {
+        let document = ImageAnnotationDocument(size: CGSize(width: 160, height: 120))
+        add(.rectangle, to: document, from: CGPoint(x: 20, y: 25), to: CGPoint(x: 60, y: 60))
+        document.tool = .select
+        document.select(at: CGPoint(x: 40, y: 40), tolerance: 0, extending: false)
+        let rectangle = try XCTUnwrap(document.selectedLayer)
+        let grip = try XCTUnwrap(document.grip(at: rectangle.end, tolerance: 2))
+        document.commitGrip(grip, to: CGPoint(x: 80, y: 95), constrained: false)
+        XCTAssertEqual(document.selectedLayer?.bounds, CGRect(x: 20, y: 25, width: 60, height: 70))
+        document.color = .blue
+        document.setStrokeWidth(6)
+        XCTAssertEqual(document.selectedLayer?.color, .blue)
+        XCTAssertEqual(document.selectedLayer?.strokeWidth, 6)
+        document.moveSelection(by: CGPoint(x: 10, y: -10))
+        XCTAssertEqual(document.selectedLayer?.bounds.origin, CGPoint(x: 30, y: 15))
+        let beforeCopy = document.state
+        document.duplicateSelection()
+        XCTAssertEqual(document.state.layers.count, 2)
+        XCTAssertNotEqual(document.selectedLayer?.id, rectangle.id)
+        XCTAssertEqual(document.selectedLayer?.color, .blue)
+        document.undoManager.undo()
+        XCTAssertEqual(document.state, beforeCopy)
+        for _ in 0..<4 { document.undoManager.undo() }
+        XCTAssertEqual(document.state.layers, [rectangle])
+
+        add(.arrow, to: document, from: CGPoint(x: 10, y: 20), to: CGPoint(x: 50, y: 20))
+        document.tool = .select
+        document.select(at: CGPoint(x: 30, y: 20), tolerance: 0, extending: false)
+        let tail = try XCTUnwrap(document.grip(at: CGPoint(x: 10, y: 20), tolerance: 2))
+        document.commitGrip(tail, to: CGPoint(x: 7, y: 30), constrained: false)
+        XCTAssertEqual(document.selectedLayer?.start, CGPoint(x: 7, y: 30))
+        XCTAssertEqual(document.selectedLayer?.end, CGPoint(x: 50, y: 20))
     }
 
     func testAllToolsShareOrientedCoordinatesAndOneUndoStack() throws {
@@ -429,7 +527,8 @@ final class ImageAnnotationTests: XCTestCase {
         defer { file.retireContent() }
         let document = try XCTUnwrap(file.imageAnnotations)
         add(.rectangle, to: document, from: CGPoint(x: 15, y: 20), to: CGPoint(x: 50, y: 60))
-        add(.crop, to: document, from: .zero, to: CGPoint(x: 80, y: 80))
+        let farCorner = CGPoint(x: document.size.width, y: document.size.height)
+        add(.crop, to: document, from: farCorner, to: CGPoint(x: 80, y: 80))
         let draft = document.state
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
@@ -713,6 +812,102 @@ final class ImageAnnotationTests: XCTestCase {
                     }
                 }
             }
+        }
+    }
+
+    func testSmartHighlighterUsesRecognizedImagePixelsAndKeepsAnUnmatchedDragFree() async throws {
+        let bounds = CGRect(x: 0, y: 0, width: 660, height: 240)
+        let context = try XCTUnwrap(CGContext(data: nil, width: 660, height: 240, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(bounds)
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: "Image editor",
+            attributes: [.init(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 55, nil)]))
+        context.textMatrix = .identity
+        context.textPosition = CGPoint(x: 40, y: 110)
+        CTLineDraw(line, context)
+        let image = try XCTUnwrap(context.makeImage())
+        let regions = try await ImageAnnotationHighlightTargets.recognize(image, size: bounds.size)
+        let text = try XCTUnwrap(regions.first(where: { $0.contains(CGPoint(x: 100, y: 135)) }),
+                                 "Detected boxes: \(regions)")
+        let drag = try XCTUnwrap(ImageAnnotationHighlightTargets.frame(
+            from: CGPoint(x: 90, y: text.midY), to: CGPoint(x: 225, y: text.midY + 3), in: bounds, targets: regions))
+        XCTAssertEqual(drag.minX, 90)
+        XCTAssertEqual(drag.maxX, 225)
+        XCTAssertEqual(drag.height, text.height + 4, accuracy: 2)
+        XCTAssertTrue(bounds.contains(drag))
+        XCTAssertNil(ImageAnnotationHighlightTargets.frame(
+            from: CGPoint(x: 400, y: 50), to: CGPoint(x: 550, y: 88), in: bounds, targets: regions))
+        XCTAssertNil(ImageAnnotationHighlightTargets.frame(
+            from: CGPoint(x: 100, y: text.midY), to: CGPoint(x: 240, y: 20), in: bounds, targets: regions))
+    }
+
+    func testAdditionalMarksRenderDistinctPixelsAndKeepSolidRedactionLast() async throws {
+        let bounds = CGRect(x: 0, y: 0, width: 200, height: 120)
+        let context = try XCTUnwrap(CGContext(data: nil, width: 200, height: 120, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(bounds)
+        let source = try XCTUnwrap(context.makeImage())
+        let options = ImageAnnotationDrawing.Options(width: 200, height: 120)
+        let original = try await ImageAnnotationDrawing.export(.init(), source: .whole(source), options: options)
+        var outputs: Set<Data> = []
+        let tools: [ImageAnnotationTool] = [
+            .line, .filledRectangle, .highlight, .spotlight, .blackout, .openArrow, .doubleArrow, .curvedArrow
+        ]
+        for tool in tools {
+            let document = ImageAnnotationDocument(size: bounds.size)
+            add(tool, to: document, from: CGPoint(x: 20, y: 30), to: CGPoint(x: 140, y: 90))
+            XCTAssertEqual(document.state.layers.first?.kind.rawValue, tool.rawValue)
+            let bytes = try await ImageAnnotationDrawing.export(document.state, source: .whole(source), options: options)
+            XCTAssertNotEqual(bytes, original, tool.rawValue)
+            XCTAssertTrue(outputs.insert(bytes).inserted, tool.rawValue)
+            let exported = try image(bytes)
+            let center = try pixel(exported, x: 60, y: 60)
+            switch tool {
+            case .highlight:
+                XCTAssertGreaterThan(center.redComponent, 0.85)
+                XCTAssertLessThan(center.blueComponent, 0.85)
+            case .spotlight:
+                XCTAssertGreaterThan(center.redComponent, 0.95)
+                XCTAssertLessThan(try pixel(exported, x: 5, y: 5).redComponent, 0.8)
+            case .blackout:
+                XCTAssertLessThan(center.redComponent, 0.02)
+                XCTAssertEqual(center.alphaComponent, 1, accuracy: 0.01)
+                add(.filledRectangle, to: document, from: CGPoint(x: 40, y: 40), to: CGPoint(x: 70, y: 70))
+                document.color = .blue
+                let patch = try await ImageAnnotationDrawing.preview(document.state,
+                    poster: .init(image: source, rect: bounds), detail: nil, region: bounds, scale: 1)
+                XCTAssertLessThan(try pixel(patch.image, x: 60, y: 60).blueComponent, 0.02)
+            default: break
+            }
+        }
+        let document = ImageAnnotationDocument(size: bounds.size)
+        document.begin()
+        document.tool = .ellipse
+        let square = document.proposedGesture(from: CGPoint(x: 30, y: 30), to: CGPoint(x: 120, y: 60),
+                                               constrained: true).layers.first
+        XCTAssertEqual(square?.bounds.size, CGSize(width: 30, height: 30))
+        var textOutputs: Set<Data> = []
+        for style in ImageAnnotationTextStyle.allCases {
+            let text = ImageAnnotationDocument(size: bounds.size)
+            text.begin()
+            text.tool = .text
+            text.setTextStyle(style)
+            text.commitGesture(from: CGPoint(x: 20, y: 85), to: CGPoint(x: 20, y: 85))
+            text.textEdit?.text = "Text Style"
+            text.commitText()
+            let layer = try XCTUnwrap(text.state.layers.first)
+            XCTAssertEqual(layer.textStyle ?? .plain, style)
+            XCTAssertTrue(text.canvasSelection.isEmpty, "The text tool cannot drag selection handles")
+            text.tool = .select
+            XCTAssertEqual(text.canvasSelection, [layer.id])
+            let encoded = try JSONEncoder().encode(text.state)
+            XCTAssertEqual(try JSONDecoder().decode(ImageAnnotationState.self, from: encoded), text.state)
+            let bytes = try await ImageAnnotationDrawing.export(text.state, source: .whole(source), options: options)
+            XCTAssertTrue(textOutputs.insert(bytes).inserted, style.rawValue)
         }
     }
 
