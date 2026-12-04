@@ -1058,7 +1058,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
 
     private func updateAnnotationDemand() {
         guard window != nil, hasViewportLayout, let state = canvas.annotationState,
-              state.hasFilters, let thumbnail, !visibleImageRect.isEmpty else {
+              !state.layers.isEmpty, let thumbnail, !visibleImageRect.isEmpty else {
             if annotationDemand != nil { invalidateAnnotationRendering() }
             return
         }

@@ -93,8 +93,32 @@ final class ImageAnnotationTests: XCTestCase {
     }
 
     private func pixel(_ image: CGImage, x: Int, y: Int) throws -> NSColor {
-        let bitmap = NSBitmapImageRep(cgImage: image)
-        return try XCTUnwrap(bitmap.colorAt(x: x, y: image.height - 1 - y)?.usingColorSpace(.sRGB))
+        let context = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+            bytesPerRow: 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.interpolationQuality = .none
+        context.setBlendMode(.copy)
+        context.draw(image, in: CGRect(x: -x, y: -y, width: image.width, height: image.height))
+        let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        let alpha = CGFloat(bytes[3]) / 255
+        let scale = alpha > 0 ? 255 * alpha : 1
+        return NSColor(srgbRed: CGFloat(bytes[0]) / scale, green: CGFloat(bytes[1]) / scale,
+                       blue: CGFloat(bytes[2]) / scale, alpha: alpha)
+    }
+
+    func testPixelReadbackPreservesTaggedSRGBAndDisplayP3() throws {
+        for space in ImageAnnotationDrawing.ColorSpace.allCases {
+            let context = try XCTUnwrap(CGContext(data: nil, width: 2, height: 2, bitsPerComponent: 8,
+                bytesPerRow: 0, space: try XCTUnwrap(space.value),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.setFillColor(CGColor(srgbRed: 47.0 / 255, green: 138.0 / 255, blue: 191.0 / 255, alpha: 1))
+            context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+            let image = try XCTUnwrap(context.makeImage())
+            let actual = try pixel(image, x: 0, y: 0)
+            XCTAssertEqual(actual.redComponent, 47.0 / 255, accuracy: 0.006, space.rawValue)
+            XCTAssertEqual(actual.greenComponent, 138.0 / 255, accuracy: 0.006, space.rawValue)
+            XCTAssertEqual(actual.blueComponent, 191.0 / 255, accuracy: 0.006, space.rawValue)
+        }
     }
 
     func testConfirmedExportReplacesOnlyTheAcceptedIndependentFile() async throws {
@@ -225,6 +249,647 @@ final class ImageAnnotationTests: XCTestCase {
         let mover = ImageCropDrag(start: CGPoint(x: 41, y: 40), rect: rect, bounds: image, tolerance: 3)
         XCTAssertEqual(mover.proposed(at: CGPoint(x: -20, y: 200), in: image, ratio: nil, snap: 3),
                        CGRect(x: 0, y: 40, width: 60, height: 50))
+    }
+
+    func testColorPaletteKeepsNamedAndCustomSRGBBytes() throws {
+        XCTAssertEqual(ImageAnnotationColor.allCases.map(\.rawValue),
+                       ["black", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink", "white"])
+        for raw in ["#2F8ABF", "#2F8ABF80", "#00000000", "#FFFFFF"] {
+            let color = try XCTUnwrap(ImageAnnotationColor(rawValue: raw))
+            let encoded = try JSONEncoder().encode(color)
+            XCTAssertEqual(String(decoding: encoded, as: UTF8.self), "\"\(raw)\"")
+            XCTAssertEqual(try JSONDecoder().decode(ImageAnnotationColor.self, from: encoded), color)
+        }
+        for raw in ["#", "2F8ABF", "#GGGGGG", "#12345", "#1234567", "#123456789", "#+12345", "clear", "red\n"] {
+            XCTAssertNil(ImageAnnotationColor(rawValue: raw), raw)
+            XCTAssertThrowsError(try JSONDecoder().decode(ImageAnnotationColor.self,
+                                                        from: JSONEncoder().encode(raw)), raw)
+        }
+        XCTAssertEqual(ImageAnnotationColor(rawValue: "#2f8abf80")?.rawValue, "#2F8ABF80")
+        XCTAssertEqual(ImageAnnotationColor(cgColor: CGColor(srgbRed: 0.2, green: 0.4, blue: 0.6, alpha: 0.5))?.rawValue,
+                       "#33669980")
+        let hex = ["000000", "F83442", "FF8B00", "FFE000", "3FD651", "2DCEC1", "007AFF", "8951FF", "FE2D6B", "FFFFFF"]
+        for (color, expected) in zip(ImageAnnotationColor.allCases, hex) {
+            XCTAssertEqual(ImageAnnotationColor(cgColor: color.cgColor)?.rawValue, "#" + expected)
+            XCTAssertEqual(try JSONDecoder().decode(ImageAnnotationColor.self, from: JSONEncoder().encode(color)), color)
+        }
+    }
+
+    func testCustomColorAlphaSurvivesSidecarPreviewAndBothExportSpaces() async throws {
+        let bounds = CGRect(x: 0, y: 0, width: 160, height: 120)
+        let context = try XCTUnwrap(CGContext(data: nil, width: 160, height: 120, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(bounds)
+        let source = try XCTUnwrap(context.makeImage())
+        let version = WorkspaceFileVersion(data: try png())
+        for alpha in [UInt8(0), 128, 255] {
+            let document = ImageAnnotationDocument(size: bounds.size)
+            document.begin()
+            document.tool = .filledRectangle
+            document.color = .custom(red: 47, green: 138, blue: 191, alpha: alpha)
+            document.commitGesture(from: CGPoint(x: 20, y: 30), to: CGPoint(x: 140, y: 90))
+            let encoded = try await ImageAnnotationSidecar.encode(document.state, version: version, size: bounds.size)
+            XCTAssertEqual(try ImageAnnotationSidecar.decode(encoded, version: version, size: bounds.size), document.state)
+            let preview = try await ImageAnnotationDrawing.preview(document.state,
+                poster: .init(image: source, rect: bounds), detail: nil, region: bounds, scale: 1)
+            let expected = CGFloat(alpha) / 255
+            let value = try pixel(preview.image, x: 60, y: 60)
+            XCTAssertEqual(value.redComponent, 47 / 255 * expected + 1 - expected, accuracy: 0.015)
+            XCTAssertEqual(value.greenComponent, 138 / 255 * expected + 1 - expected, accuracy: 0.015)
+            XCTAssertEqual(value.blueComponent, 191 / 255 * expected + 1 - expected, accuracy: 0.015)
+            for colorSpace in ImageAnnotationDrawing.ColorSpace.allCases {
+                var options = ImageAnnotationDrawing.Options(width: 160, height: 120)
+                options.colorSpace = colorSpace
+                let bytes = try await ImageAnnotationDrawing.export(document.state, source: .whole(source), options: options)
+                let exported = try pixel(image(bytes), x: 60, y: 60)
+                XCTAssertEqual(exported.redComponent, value.redComponent, accuracy: 0.015, colorSpace.rawValue)
+                XCTAssertEqual(exported.greenComponent, value.greenComponent, accuracy: 0.015, colorSpace.rawValue)
+                XCTAssertEqual(exported.blueComponent, value.blueComponent, accuracy: 0.015, colorSpace.rawValue)
+                XCTAssertEqual(exported.alphaComponent, 1, accuracy: 0.005)
+            }
+            add(.blackout, to: document, from: CGPoint(x: 30, y: 40), to: CGPoint(x: 100, y: 80))
+            let redacted = try await ImageAnnotationDrawing.export(document.state, source: .whole(source),
+                options: .init(width: 160, height: 120))
+            let black = try pixel(image(redacted), x: 60, y: 60)
+            XCTAssertLessThan(black.redComponent, 0.005)
+            XCTAssertLessThan(black.greenComponent, 0.005)
+            XCTAssertLessThan(black.blueComponent, 0.005)
+            XCTAssertEqual(black.alphaComponent, 1, accuracy: 0.005)
+        }
+    }
+
+    func testColoredToolsCompositeBeforeConvertingEitherSourceOrOutputSpace() async throws {
+        let bounds = CGRect(x: 0, y: 0, width: 160, height: 120)
+        let tools: [ImageAnnotationTool] = [.pen, .arrow, .rectangle, .ellipse, .text, .number, .line,
+                                           .filledRectangle, .highlight, .openArrow, .doubleArrow, .curvedArrow]
+        let samples = [CGPoint(x: 20, y: 30), CGPoint(x: 25, y: 25), CGPoint(x: 40, y: 40),
+                       CGPoint(x: 60, y: 60), CGPoint(x: 100, y: 70), CGPoint(x: 139, y: 89)]
+        for sourceSpace in ImageAnnotationDrawing.ColorSpace.allCases {
+            let context = try XCTUnwrap(CGContext(data: nil, width: 160, height: 120, bitsPerComponent: 8,
+                bytesPerRow: 0, space: try XCTUnwrap(sourceSpace.value),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.setFillColor(CGColor(gray: 1, alpha: 1))
+            context.fill(bounds)
+            let source = try XCTUnwrap(context.makeImage())
+            for tool in tools {
+                let document = ImageAnnotationDocument(size: bounds.size)
+                document.begin()
+                document.tool = tool
+                document.color = .custom(red: 47, green: 138, blue: 191, alpha: 128)
+                document.commitGesture(from: CGPoint(x: 20, y: 30), to: CGPoint(x: 140, y: 90))
+                if tool == .text { document.textEdit?.text = "RGB"; document.commitText() }
+                XCTAssertEqual(document.state.layers.count, 1)
+                let preview = try await ImageAnnotationDrawing.preview(document.state,
+                    poster: .init(image: source, rect: bounds), detail: nil, region: bounds, scale: 1)
+                for outputSpace in ImageAnnotationDrawing.ColorSpace.allCases {
+                    var options = ImageAnnotationDrawing.Options(width: 160, height: 120)
+                    options.colorSpace = outputSpace
+                    let output = try image(await ImageAnnotationDrawing.export(document.state,
+                        source: .whole(source), options: options))
+                    for point in samples {
+                        let a = try pixel(preview.image, x: Int(point.x), y: Int(point.y))
+                        let b = try pixel(output, x: Int(point.x), y: Int(point.y))
+                        let label = "\(tool.rawValue) \(sourceSpace.rawValue) → \(outputSpace.rawValue) at \(point)"
+                        XCTAssertEqual(a.redComponent, b.redComponent, accuracy: 0.012, label)
+                        XCTAssertEqual(a.greenComponent, b.greenComponent, accuracy: 0.012, label)
+                        XCTAssertEqual(a.blueComponent, b.blueComponent, accuracy: 0.012, label)
+                        XCTAssertEqual(a.alphaComponent, b.alphaComponent, accuracy: 0.005, label)
+                    }
+                }
+            }
+        }
+    }
+
+    func testObservedStrokeWidthsMatchPixelCoverageAtBothScales() throws {
+        for width: CGFloat in [1, 3, 7, 10, 15, 25] {
+            for scale: CGFloat in [1, 2] {
+                let w = Int(200 * scale), h = Int(80 * scale)
+                let context = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+                    bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                context.setFillColor(CGColor(gray: 1, alpha: 1))
+                context.fill(CGRect(x: 0, y: 0, width: w, height: h))
+                context.scaleBy(x: scale, y: scale)
+                let layer = ImageAnnotationLayer(kind: .line, start: CGPoint(x: 20, y: 40),
+                    end: CGPoint(x: 180, y: 40), color: .blue, strokeWidth: width)
+                ImageAnnotationDrawing.drawVector(layer, bounds: CGRect(x: 0, y: 0, width: 200, height: 80), in: context)
+                let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+                var coverage: CGFloat = 0
+                for y in 0..<h {
+                    let index = y * context.bytesPerRow + Int(100 * scale) * 4
+                    coverage += (CGFloat(bytes[index + 2]) - CGFloat(bytes[index])) / 255
+                }
+                XCTAssertEqual(coverage / scale, width, accuracy: 0.02, "\(width) px at \(scale)×")
+                let state = ImageAnnotationState(layers: [layer])
+                XCTAssertEqual(try JSONDecoder().decode(ImageAnnotationState.self, from: JSONEncoder().encode(state))
+                    .validated(in: CGSize(width: 200, height: 80)), state)
+            }
+        }
+    }
+
+    func testTextSizeDoesNotInheritTheLastDrawingStroke() throws {
+        let document = ImageAnnotationDocument(size: CGSize(width: 1200, height: 900))
+        document.begin()
+        document.tool = .line
+        document.setStrokeWidth(25)
+        document.tool = .text
+        document.commitGesture(from: CGPoint(x: 100, y: 700), to: .zero)
+        document.textEdit?.text = "Text"
+        document.commitText()
+        let text = try XCTUnwrap(document.state.layers.last)
+        XCTAssertLessThan(text.bounds.height, 60, "The default 30 pt font must not become a 125 pt font")
+    }
+
+    func testFontSizesKeepStrokeDefaultsPersistAndUndoIndependently() throws {
+        let document = ImageAnnotationDocument(size: CGSize(width: 2000, height: 2000))
+        document.begin()
+        document.tool = .line
+        document.setStrokeWidth(25)
+        document.tool = .text
+        XCTAssertEqual(document.fontSize, 30)
+        document.commitGesture(from: CGPoint(x: 100, y: 1600), to: .zero)
+        document.textEdit?.text = "Ab"
+        document.commitText()
+        let initial = document.state
+        document.tool = .select
+        let bounds = try XCTUnwrap(document.state.layers.first).bounds
+        document.select(at: CGPoint(x: bounds.midX, y: bounds.midY), tolerance: 0, extending: false)
+        for size: CGFloat in [10, 13, 16, 20, 24, 30, 36, 48, 72, 96, 144, 216, 288] {
+            document.setFontSize(size)
+            XCTAssertEqual(try XCTUnwrap(document.selectedLayer).fontSize, size, accuracy: 0.0001)
+            let bytes = try JSONEncoder().encode(document.state)
+            let restored = try JSONDecoder().decode(ImageAnnotationState.self, from: bytes).validated(in: document.size)
+            XCTAssertEqual(restored, document.state)
+        }
+        let beforeInvalid = document.state
+        document.setFontSize(.nan)
+        document.setFontSize(.infinity)
+        XCTAssertEqual(document.state, beforeInvalid)
+        document.setFontSize(48)
+        let sized = document.state
+        document.undoManager.undo()
+        XCTAssertEqual(document.selectedLayer?.fontSize, 288)
+        document.undoManager.redo()
+        XCTAssertEqual(document.state, sized)
+        document.duplicateSelection()
+        XCTAssertEqual(document.selectedLayer?.fontSize, 48)
+        document.undoManager.undo()
+        let restoredBounds = try XCTUnwrap(document.state.layers.first).bounds
+        document.select(at: CGPoint(x: restoredBounds.midX, y: restoredBounds.midY), tolerance: 0, extending: false)
+        document.setTextStyle(.outlined)
+        XCTAssertEqual(document.selectedLayer?.fontSize, 48)
+        document.tool = .line
+        XCTAssertEqual(document.strokeWidth, 25)
+        document.setStrokeWidth(3)
+        document.tool = .text
+        XCTAssertEqual(document.fontSize, 48)
+        XCTAssertNotEqual(document.state, initial)
+    }
+
+    func testTextStyleChoicesMatchTheObservedSevenStyles() {
+        XCTAssertEqual(ImageAnnotationTextStyle.choices.map(\.rawValue),
+                       ["standard", "rounded", "outline", "mono", "box", "monoBox", "roundedBox"])
+    }
+
+    func testOutlinedTextUsesAWhiteOutlineInsteadOfABlackStroke() throws {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 280, height: 180, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let layer = ImageAnnotationLayer(kind: .text, start: CGPoint(x: 20, y: 20),
+            end: CGPoint(x: 260, y: 160), color: .red, strokeWidth: 12, text: "Aa Mm", textStyle: .outline)
+        ImageAnnotationDrawing.drawVector(layer, bounds: CGRect(x: 0, y: 0, width: 280, height: 180), in: context)
+        let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        var white = 0, black = 0, red = 0
+        for y in 0..<180 {
+            for x in 0..<280 {
+                let index = y * context.bytesPerRow + x * 4
+                guard bytes[index + 3] > 240 else { continue }
+                if (0..<3).allSatisfy({ bytes[index + $0] > 240 }) { white += 1 }
+                if (0..<3).allSatisfy({ bytes[index + $0] < 20 }) { black += 1 }
+                if bytes[index] > 200, bytes[index + 1] < 100, bytes[index + 2] < 120 { red += 1 }
+            }
+        }
+        XCTAssertGreaterThan(white, 20)
+        XCTAssertEqual(black, 0)
+        XCTAssertGreaterThan(red, 100)
+    }
+
+    func testOutlinedGlyphFillSurvivesSmallAndLargeFontSizes() throws {
+        func solidRedPixels(_ style: ImageAnnotationTextStyle, size: CGFloat) throws -> Int {
+            let width = Int(size * 8 + 20), height = Int(size * 3 + 20)
+            let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            let layer = ImageAnnotationLayer(kind: .text, start: CGPoint(x: 10, y: 10),
+                end: CGPoint(x: width - 10, y: height - 10), color: .red, strokeWidth: size / 5,
+                text: "Aa Mm", textStyle: style)
+            ImageAnnotationDrawing.drawVector(layer, bounds: CGRect(x: 0, y: 0, width: width, height: height), in: context)
+            let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+            var count = 0
+            for y in 0..<height {
+                for x in 0..<width {
+                    let index = y * context.bytesPerRow + x * 4
+                    if bytes[index] > 200, bytes[index + 1] < 100, bytes[index + 2] < 120, bytes[index + 3] > 240 {
+                        count += 1
+                    }
+                }
+            }
+            return count
+        }
+        for size: CGFloat in [10, 30, 60, 288] {
+            let plain = try solidRedPixels(.standard, size: size)
+            let outlined = try solidRedPixels(.outline, size: size)
+            XCTAssertGreaterThan(plain, 0)
+            XCTAssertGreaterThanOrEqual(outlined, Int(Double(plain) * 0.95), "\(size) pt must retain its colored glyph fill")
+        }
+    }
+
+    func testOutlinedTextDoesNotPaintItsTranslucentGlyphFillTwice() throws {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 360, height: 260, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let color = ImageAnnotationColor.custom(red: 248, green: 52, blue: 66, alpha: 128)
+        let layer = ImageAnnotationLayer(kind: .text, start: CGPoint(x: 20, y: 20),
+            end: CGPoint(x: 340, y: 240), color: color, strokeWidth: 20, text: "█", textStyle: .outline)
+        ImageAnnotationDrawing.drawVector(layer, bounds: CGRect(x: 0, y: 0, width: 360, height: 260), in: context)
+        let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+        var maximumColoredAlpha: CGFloat = 0
+        for y in 0..<260 {
+            for x in 0..<360 {
+                let index = y * context.bytesPerRow + x * 4
+                let alpha = CGFloat(bytes[index + 3]) / 255
+                guard alpha > 0.1,
+                      abs(CGFloat(bytes[index]) / (255 * alpha) - 248.0 / 255) < 0.025,
+                      abs(CGFloat(bytes[index + 1]) / (255 * alpha) - 52.0 / 255) < 0.025,
+                      abs(CGFloat(bytes[index + 2]) / (255 * alpha) - 66.0 / 255) < 0.025 else { continue }
+                maximumColoredAlpha = max(maximumColoredAlpha, alpha)
+            }
+        }
+        XCTAssertGreaterThan(maximumColoredAlpha, 0.49)
+        XCTAssertLessThan(maximumColoredAlpha, 0.52, "Two fills must not turn 50% opacity into 75% opacity")
+    }
+
+    func testTextStyleChangesKeepFontTextIdentityAndUndo() throws {
+        let document = ImageAnnotationDocument(size: CGSize(width: 1200, height: 900))
+        document.begin()
+        document.tool = .text
+        document.setFontSize(48)
+        document.commitGesture(from: CGPoint(x: 100, y: 700), to: .zero)
+        document.textEdit?.text = "样式🙂\nAa Mm"
+        document.commitText()
+        let original = try XCTUnwrap(document.state.layers.first)
+        XCTAssertEqual(original.textStyle, .standard)
+        document.tool = .select
+        document.select(at: CGPoint(x: original.bounds.midX, y: original.bounds.midY), tolerance: 0, extending: false)
+        for style in ImageAnnotationTextStyle.choices {
+            let previous = document.state
+            document.setTextStyle(style)
+            let changed = document.state
+            let layer = try XCTUnwrap(changed.layers.first)
+            XCTAssertEqual(layer.id, original.id)
+            XCTAssertEqual(layer.text, original.text)
+            XCTAssertEqual(layer.fontSize, 48)
+            XCTAssertEqual(layer.textStyle, style)
+            XCTAssertEqual(try JSONDecoder().decode(ImageAnnotationState.self, from: JSONEncoder().encode(changed))
+                .validated(in: document.size), changed)
+            if changed != previous {
+                document.undoManager.undo()
+                XCTAssertEqual(document.state, previous)
+                document.undoManager.redo()
+                XCTAssertEqual(document.state, changed)
+            }
+        }
+    }
+
+    func testBoxAndMonoBoxFollowIndividualLineWidths() throws {
+        for style: ImageAnnotationTextStyle in [.box, .monoBox] {
+            for color: ImageAnnotationColor in [.red, .white] {
+                let document = ImageAnnotationDocument(size: CGSize(width: 400, height: 220))
+                document.begin()
+                document.tool = .text
+                document.color = color
+                document.setTextStyle(style)
+                document.commitGesture(from: CGPoint(x: 30, y: 180), to: .zero)
+                document.textEdit?.text = "MMMM\nI"
+                document.commitText()
+                let layer = try XCTUnwrap(document.state.layers.first)
+                let context = try XCTUnwrap(CGContext(data: nil, width: 400, height: 220, bitsPerComponent: 8,
+                    bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                ImageAnnotationDrawing.drawVector(layer, bounds: document.imageBounds, in: context)
+                let drawn = try XCTUnwrap(context.makeImage())
+                let x = Int(layer.bounds.maxX - 8)
+                let first = try pixel(drawn, x: x, y: Int(layer.bounds.maxY - 20))
+                let second = try pixel(drawn, x: x, y: Int(layer.bounds.minY + 20))
+                XCTAssertGreaterThan(first.alphaComponent, 0.9, "\(style) \(color)")
+                XCTAssertLessThan(second.alphaComponent, 0.3, "The short second line must not get a full-width box")
+                if color == .white {
+                    XCTAssertLessThan(first.redComponent, 0.02)
+                } else {
+                    XCTAssertGreaterThan(first.redComponent, 0.9)
+                    XCTAssertGreaterThan(first.greenComponent, 0.85)
+                }
+            }
+        }
+    }
+
+    func testSavedLabelsKeepTheirBackgroundWhenTooSmallForText() throws {
+        for style: ImageAnnotationTextStyle in [.darkLabel, .lightLabel, .colorLabel] {
+            let context = try XCTUnwrap(CGContext(data: nil, width: 24, height: 24, bitsPerComponent: 8,
+                bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            let layer = ImageAnnotationLayer(kind: .text, start: CGPoint(x: 10, y: 10),
+                end: CGPoint(x: 14, y: 14), color: .red, strokeWidth: 6, text: "小", textStyle: style)
+            ImageAnnotationDrawing.drawVector(layer, bounds: CGRect(x: 0, y: 0, width: 24, height: 24), in: context)
+            let center = try pixel(XCTUnwrap(context.makeImage()), x: 12, y: 12)
+            XCTAssertGreaterThan(center.alphaComponent, 0.9, style.rawValue)
+        }
+    }
+
+    func testSavedLegacyTextStylesRemainReadableEditableAndKeepTheOriginalImage() async throws {
+        let root = try makeRoot()
+        let path = root.appendingPathComponent("saved-text.png")
+        let original = try png(width: 600, height: 600)
+        try original.write(to: path)
+        let fixture = Data("""
+        {"layers":[
+          {"id":"00000000-0000-0000-0000-000000000001","kind":"text","start":[20,20],"end":[280,75],"color":"red","strokeWidth":6,"text":"旧粗体🙂","via":[],"textStyle":"bold"},
+          {"id":"00000000-0000-0000-0000-000000000002","kind":"text","start":[20,90],"end":[280,145],"color":"red","strokeWidth":6,"text":"旧标准🙂","via":[],"textStyle":"plain"},
+          {"id":"00000000-0000-0000-0000-000000000003","kind":"text","start":[20,160],"end":[280,215],"color":"red","strokeWidth":6,"text":"旧等宽🙂","via":[],"textStyle":"monospaced"},
+          {"id":"00000000-0000-0000-0000-000000000004","kind":"text","start":[20,230],"end":[280,285],"color":"red","strokeWidth":6,"text":"旧描边🙂","via":[],"textStyle":"outlined"},
+          {"id":"00000000-0000-0000-0000-000000000005","kind":"text","start":[20,300],"end":[280,355],"color":"red","strokeWidth":6,"text":"旧黑底🙂","via":[],"textStyle":"darkLabel"},
+          {"id":"00000000-0000-0000-0000-000000000006","kind":"text","start":[20,370],"end":[280,425],"color":"red","strokeWidth":6,"text":"旧白底🙂","via":[],"textStyle":"lightLabel"},
+          {"id":"00000000-0000-0000-0000-000000000007","kind":"text","start":[20,440],"end":[280,495],"color":"red","strokeWidth":6,"text":"旧色底🙂","via":[],"textStyle":"colorLabel"},
+          {"id":"00000000-0000-0000-0000-000000000008","kind":"text","start":[20,510],"end":[280,565],"color":"red","strokeWidth":6,"text":"旧默认🙂","via":[]}
+        ]}
+        """.utf8)
+        let version = WorkspaceFileVersion(data: original)
+        let record: [String: Any] = ["schema": 1, "sourceSHA256": version.sha256,
+            "sourceBytes": version.byteCount, "pixelSize": [600, 600],
+            "annotations": try JSONSerialization.jsonObject(with: fixture)]
+        let sidecar = URL(fileURLWithPath: ImageAnnotationSidecar.path(for: path.path))
+        try JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]).write(to: sidecar)
+        let file = try await open(path)
+        defer { file.retireContent() }
+        let document = try XCTUnwrap(file.imageAnnotations)
+        let styles = ["bold", "plain", "monospaced", "outlined", "darkLabel", "lightLabel", "colorLabel"]
+        XCTAssertEqual(document.state.layers.compactMap { $0.textStyle?.rawValue }, styles)
+        XCTAssertTrue(document.state.layers.allSatisfy { $0.text.contains("🙂") })
+        let before = try await file.annotatedImageData(request: file.fileContentRevision,
+            options: .init(width: 600, height: 600))
+        document.begin()
+        XCTAssertNil(document.state.layers.last?.textStyle)
+        document.editSelectedText(at: CGPoint(x: 100, y: 535))
+        XCTAssertEqual(document.textEdit?.id, document.state.layers.last?.id)
+        document.textEdit?.text = "仍可编辑🙂"
+        document.commitText()
+        await file.save()
+        XCTAssertFalse(file.isDirty)
+        let reopened = try await open(path)
+        defer { reopened.retireContent() }
+        let restored = try XCTUnwrap(reopened.imageAnnotations)
+        XCTAssertEqual(restored.state.layers.compactMap { $0.textStyle?.rawValue }, styles)
+        XCTAssertEqual(restored.state.layers.last?.text, "仍可编辑🙂")
+        XCTAssertNil(restored.state.layers.last?.textStyle, "An omitted saved style must not become the new Standard style")
+        let after = try await reopened.annotatedImageData(request: reopened.fileContentRevision,
+            options: .init(width: 600, height: 600))
+        XCTAssertNotEqual(before, after)
+        XCTAssertEqual(try Data(contentsOf: path), original)
+    }
+
+    func testArrowStylesBendGripAndEndpointChangesShareNativeUndo() throws {
+        let document = ImageAnnotationDocument(size: CGSize(width: 800, height: 600))
+        document.begin()
+        document.tool = .arrow
+        document.setArrowStyle(.fancy)
+        document.commitGesture(from: CGPoint(x: 100, y: 200), to: CGPoint(x: 600, y: 200))
+        let first = try XCTUnwrap(document.state.layers.first)
+        XCTAssertEqual(first.arrowStyle, .fancy)
+        document.tool = .rectangle
+        document.tool = .arrow
+        XCTAssertEqual(document.arrowStyle, .fancy)
+        document.tool = .select
+        document.select(at: CGPoint(x: 350, y: 200), tolerance: 0, extending: false)
+        XCTAssertTrue(document.canEditArrowStyle)
+        for style in ImageAnnotationArrowStyle.allCases {
+            document.setArrowStyle(style)
+            XCTAssertEqual(document.selectedLayer?.arrowStyle, style)
+            XCTAssertEqual(document.selectedLayer?.id, first.id)
+        }
+        let beforeCurve = document.state
+        document.setArrowStyle(.curved)
+        let straight = document.state
+        let center = try XCTUnwrap(document.selectedLayer).arrowCurvePoint
+        XCTAssertEqual(center, CGPoint(x: 350, y: 200))
+        let bend = try XCTUnwrap(document.grip(at: center, tolerance: 0))
+        guard case .curve(let bendID) = bend else { return XCTFail("Curved arrows need their own middle grip") }
+        XCTAssertEqual(bendID, first.id)
+        document.commitGrip(bend, to: center, constrained: false)
+        XCTAssertEqual(document.state, straight, "Clicking an unmoved bend grip must not dirty the document")
+        document.undoManager.undo()
+        XCTAssertEqual(document.state, beforeCurve, "An unmoved grip must not add an empty Undo step")
+        document.undoManager.redo()
+        XCTAssertEqual(document.state, straight)
+        document.commitGrip(bend, to: CGPoint(x: 350, y: 280), constrained: false)
+        let curved = document.state
+        XCTAssertEqual(document.selectedLayer?.curveOffset, CGPoint(x: 0, y: 80))
+        XCTAssertTrue(try XCTUnwrap(document.selectedLayer).hit(CGPoint(x: 350, y: 280), tolerance: 0))
+        XCTAssertFalse(try XCTUnwrap(document.selectedLayer).hit(center, tolerance: 0))
+        document.undoManager.undo()
+        XCTAssertEqual(document.state, straight)
+        document.undoManager.redo()
+        XCTAssertEqual(document.state, curved)
+        let end = try XCTUnwrap(document.grip(at: CGPoint(x: 600, y: 200), tolerance: 0))
+        document.commitGrip(end, to: CGPoint(x: 600, y: 140), constrained: false)
+        XCTAssertEqual(document.selectedLayer?.curveOffset, CGPoint(x: 0, y: 80))
+        XCTAssertEqual(document.selectedLayer?.arrowCurvePoint, CGPoint(x: 350, y: 250))
+        document.moveSelection(by: CGPoint(x: 10, y: 10))
+        XCTAssertEqual(document.selectedLayer?.arrowCurvePoint, CGPoint(x: 360, y: 260))
+        document.duplicateSelection()
+        XCTAssertEqual(document.selectedLayer?.arrowStyle, .curved)
+        XCTAssertEqual(document.selectedLayer?.curveOffset, CGPoint(x: 0, y: 80))
+        XCTAssertEqual(document.selectedLayer?.arrowCurvePoint, CGPoint(x: 372, y: 248))
+        let bytes = try JSONEncoder().encode(document.state)
+        XCTAssertEqual(try JSONDecoder().decode(ImageAnnotationState.self, from: bytes).validated(in: document.size), document.state)
+        document.setArrowStyle(.standard)
+        XCTAssertNil(document.selectedLayer?.curveOffset)
+        document.setArrowStyle(.curved)
+        XCTAssertNil(document.selectedLayer?.curveOffset, "Returning to Curved starts straight, as in the reference")
+    }
+
+    func testArrowPathsShareVisibleGeometryHitTestingAndSingleAlphaComposition() throws {
+        var output: Set<Data> = []
+        for style in ImageAnnotationArrowStyle.allCases {
+            let layer = ImageAnnotationLayer(kind: .arrow, start: CGPoint(x: 40, y: 120),
+                end: CGPoint(x: 260, y: 120), color: .custom(red: 248, green: 52, blue: 66, alpha: 128),
+                strokeWidth: 7, arrowStyle: style)
+            let path = try XCTUnwrap(layer.nativeArrowPath)
+            XCTAssertTrue(path.contains(CGPoint(x: 150, y: 120)))
+            XCTAssertTrue(layer.hit(CGPoint(x: 150, y: 120), tolerance: 0))
+            XCTAssertFalse(layer.hit(CGPoint(x: 150, y: 170), tolerance: 0))
+            XCTAssertTrue(layer.hitBounds.contains(path.boundingBoxOfPath))
+            let context = try XCTUnwrap(CGContext(data: nil, width: 320, height: 240, bitsPerComponent: 8,
+                bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            ImageAnnotationDrawing.drawVector(layer, bounds: CGRect(x: 0, y: 0, width: 320, height: 240), in: context)
+            let pixels = Data(bytes: try XCTUnwrap(context.data), count: context.bytesPerRow * 240)
+            XCTAssertTrue(output.insert(pixels).inserted, style.rawValue)
+            let rgba = [UInt8](pixels)
+            let maximumAlpha = stride(from: 3, to: rgba.count, by: 4).map { rgba[$0] }.max() ?? 0
+            XCTAssertGreaterThan(maximumAlpha, 0)
+            XCTAssertLessThanOrEqual(maximumAlpha, 128,
+                                     "Head and shaft must not paint 50% alpha twice")
+            let image = try XCTUnwrap(context.makeImage())
+            let sample = XCTAttachment(image: NSImage(cgImage: image, size: CGSize(width: 320, height: 240)))
+            sample.name = "Arrow style pixels: " + style.rawValue
+            sample.lifetime = .keepAlways
+            add(sample)
+        }
+        let standard = ImageAnnotationLayer(kind: .arrow, start: .zero, end: CGPoint(x: 220, y: 0),
+            color: .red, strokeWidth: 7, arrowStyle: .standard)
+        var fancy = standard
+        fancy.arrowStyle = .fancy
+        XCTAssertTrue(standard.hit(CGPoint(x: 20, y: 1.3), tolerance: 0))
+        XCTAssertFalse(fancy.hit(CGPoint(x: 20, y: 1.3), tolerance: 0))
+        XCTAssertTrue(fancy.hit(CGPoint(x: 180, y: 19.5), tolerance: 0))
+        XCTAssertFalse(standard.hit(CGPoint(x: 180, y: 19.5), tolerance: 0))
+        for width: CGFloat in [1, 7, 25, 128] {
+            for length: CGFloat in [1, 20, 200] {
+                for angle in stride(from: 0.0, to: .pi * 2, by: .pi / 4) {
+                    for style in ImageAnnotationArrowStyle.allCases {
+                        let layer = ImageAnnotationLayer(kind: .arrow, start: CGPoint(x: 300, y: 300),
+                            end: CGPoint(x: 300 + cos(angle) * length, y: 300 + sin(angle) * length),
+                            color: .red, strokeWidth: width, arrowStyle: style)
+                        if hypot(layer.end.x - layer.start.x, layer.end.y - layer.start.y) < 1 {
+                            XCTAssertNil(layer.nativeArrowPath)
+                            continue
+                        }
+                        let box = try XCTUnwrap(layer.nativeArrowPath).boundingBoxOfPath
+                        XCTAssertTrue([box.minX, box.minY, box.maxX, box.maxY].allSatisfy(\.isFinite))
+                        XCTAssertFalse(box.isEmpty)
+                    }
+                }
+            }
+        }
+    }
+
+    func testMaximumArrowLayerRegionRemainsRenderable() async throws {
+        let context = try XCTUnwrap(CGContext(data: nil, width: 2048, height: 1536, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 2048, height: 1536))
+        let image = try XCTUnwrap(context.makeImage())
+        let poster = RasterDetail.Patch(image: image, rect: CGRect(x: 0, y: 0, width: 2048, height: 1536))
+        let layers = (0..<ImageAnnotationState.maximumLayers).map { index in
+            let style = ImageAnnotationArrowStyle.allCases[index % 4]
+            let x = CGFloat(index % 32) * 20 + 2, y = CGFloat(index / 32) * 11 + 4
+            return ImageAnnotationLayer(kind: .arrow, start: CGPoint(x: x, y: y), end: CGPoint(x: x + 14, y: y),
+                color: .red, strokeWidth: 2, arrowStyle: style,
+                curveOffset: style == .curved ? CGPoint(x: 0, y: 3) : nil)
+        }
+        let state = try ImageAnnotationState(layers: layers).validated(in: poster.rect.size)
+        var milliseconds: [Double] = []
+        for cycle in 0..<35 {
+            let start = ContinuousClock.now
+            let patch = try await ImageAnnotationDrawing.preview(state, poster: poster, detail: nil,
+                region: CGRect(x: 0, y: 0, width: 640, height: 360), scale: 1)
+            let elapsed = (ContinuousClock.now - start).components
+            XCTAssertEqual(patch.image.width, 640)
+            XCTAssertEqual(patch.image.height, 360)
+            if cycle >= 5 {
+                milliseconds.append(Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15)
+            }
+        }
+        milliseconds.sort()
+        print("ANNOTATION_ARROWS layers=1024 region=640x360 samples=30 median_ms=\(milliseconds[15]) p95_ms=\(milliseconds[28])")
+    }
+
+    func testArrowMetadataRejectsInvalidOffsetsAndKeepsLegacyArrows() throws {
+        let size = CGSize(width: 800, height: 600)
+        let fixture = Data("""
+        {"layers":[
+          {"id":"10000000-0000-0000-0000-000000000001","kind":"arrow","start":[20,20],"end":[200,50],"color":"red","strokeWidth":3,"text":"","via":[]},
+          {"id":"10000000-0000-0000-0000-000000000002","kind":"openArrow","start":[20,120],"end":[200,150],"color":"red","strokeWidth":3,"text":"","via":[]},
+          {"id":"10000000-0000-0000-0000-000000000003","kind":"doubleArrow","start":[20,220],"end":[200,250],"color":"red","strokeWidth":3,"text":"","via":[]},
+          {"id":"10000000-0000-0000-0000-000000000004","kind":"curvedArrow","start":[20,320],"end":[200,350],"color":"red","strokeWidth":3,"text":"","via":[]}
+        ]}
+        """.utf8)
+        let old = try JSONDecoder().decode(ImageAnnotationState.self, from: fixture).validated(in: size)
+        XCTAssertEqual(old.layers.map(\.kind), [.arrow, .openArrow, .doubleArrow, .curvedArrow])
+        XCTAssertTrue(old.layers.allSatisfy { $0.arrowStyle == nil && $0.curveOffset == nil && $0.nativeArrowPath == nil })
+        XCTAssertEqual(try JSONDecoder().decode(ImageAnnotationState.self, from: JSONEncoder().encode(old)), old)
+        var layer = ImageAnnotationLayer(kind: .arrow, start: CGPoint(x: 20, y: 20),
+            end: CGPoint(x: 200, y: 20), color: .red, strokeWidth: 3, arrowStyle: .curved)
+        for offset in [CGPoint(x: CGFloat.infinity, y: 0), CGPoint(x: 0, y: CGFloat.nan), CGPoint(x: 801, y: 0)] {
+            layer.curveOffset = offset
+            XCTAssertThrowsError(try ImageAnnotationState(layers: [layer]).validated(in: size))
+        }
+        layer.curveOffset = CGPoint(x: 0, y: 30)
+        layer.arrowStyle = .standard
+        XCTAssertThrowsError(try ImageAnnotationState(layers: [layer]).validated(in: size))
+        layer.curveOffset = nil
+        layer.kind = .rectangle
+        XCTAssertThrowsError(try ImageAnnotationState(layers: [layer]).validated(in: size))
+        layer.kind = .arrow
+        layer.end = CGPoint(x: 20.1, y: 20)
+        XCTAssertThrowsError(try ImageAnnotationState(layers: [layer]).validated(in: size))
+        layer.end = CGPoint(x: 200, y: 20)
+        layer.arrowStyle = .curved
+        layer.curveOffset = CGPoint(x: 0, y: 30)
+        layer.mapPoints(from: CGRect(x: 0, y: 0, width: 400, height: 300),
+                        to: CGRect(x: 0, y: 0, width: 800, height: 600))
+        XCTAssertEqual(layer.curveOffset, CGPoint(x: 0, y: 60))
+    }
+
+    func testEmptySelectionDoesNotOfferAnnotationColor() {
+        let document = ImageAnnotationDocument(size: CGSize(width: 160, height: 120))
+        document.begin()
+        XCTAssertFalse(document.canEditColor)
+        document.tool = .rectangle
+        XCTAssertTrue(document.canEditColor)
+        document.commitGesture(from: CGPoint(x: 20, y: 25), to: CGPoint(x: 60, y: 60))
+        document.tool = .select
+        XCTAssertFalse(document.canEditColor)
+        document.select(at: CGPoint(x: 40, y: 40), tolerance: 0, extending: false)
+        XCTAssertTrue(document.canEditColor)
+        document.select(at: CGPoint(x: 150, y: 110), tolerance: 0, extending: false)
+        XCTAssertFalse(document.canEditColor)
+    }
+
+    func testStyleControlsUseTheCommonCapabilitiesOfEverySelectedLayer() {
+        let noColor: Set<ImageAnnotationTool> = [.select, .crop, .blur, .pixelate, .spotlight, .blackout]
+        let noWidth: Set<ImageAnnotationTool> = [.select, .crop, .text, .filledRectangle, .highlight, .spotlight, .blackout]
+        let document = ImageAnnotationDocument(size: CGSize(width: 160, height: 120))
+        document.begin()
+        for tool in ImageAnnotationTool.allCases {
+            document.tool = tool
+            XCTAssertEqual(document.canEditColor, !noColor.contains(tool), tool.rawValue)
+            XCTAssertEqual(document.canEditStrokeWidth, !noWidth.contains(tool), tool.rawValue)
+            XCTAssertEqual(document.canEditTextStyle, tool == .text, tool.rawValue)
+        }
+        document.tool = .select
+        add(.rectangle, to: document, from: CGPoint(x: 10, y: 10), to: CGPoint(x: 40, y: 40))
+        add(.highlight, to: document, from: CGPoint(x: 70, y: 10), to: CGPoint(x: 100, y: 40))
+        add(.blackout, to: document, from: CGPoint(x: 120, y: 10), to: CGPoint(x: 150, y: 40))
+        document.tool = .select
+        document.select(at: CGPoint(x: 20, y: 20), tolerance: 0, extending: false)
+        XCTAssertTrue(document.canEditColor)
+        XCTAssertTrue(document.canEditStrokeWidth)
+        document.select(at: CGPoint(x: 80, y: 20), tolerance: 0, extending: true)
+        XCTAssertTrue(document.canEditColor)
+        XCTAssertFalse(document.canEditStrokeWidth)
+        document.color = .blue
+        XCTAssertEqual(Array(document.state.layers.prefix(2)).map(\.color), [.blue, .blue])
+        document.select(at: CGPoint(x: 130, y: 20), tolerance: 0, extending: true)
+        XCTAssertFalse(document.canEditColor)
+        XCTAssertFalse(document.canEditStrokeWidth)
+        document.removeSelection()
+        XCTAssertFalse(document.canEditColor)
+        XCTAssertFalse(document.canEditStrokeWidth)
+        XCTAssertFalse(document.canEditTextStyle)
     }
 
     func testSelectionGripColorWidthMoveAndDuplicateShareUndo() throws {
@@ -891,7 +1556,7 @@ final class ImageAnnotationTests: XCTestCase {
                                                constrained: true).layers.first
         XCTAssertEqual(square?.bounds.size, CGSize(width: 30, height: 30))
         var textOutputs: Set<Data> = []
-        for style in ImageAnnotationTextStyle.allCases {
+        for style in ImageAnnotationTextStyle.choices {
             let text = ImageAnnotationDocument(size: bounds.size)
             text.begin()
             text.tool = .text
@@ -908,6 +1573,10 @@ final class ImageAnnotationTests: XCTestCase {
             XCTAssertEqual(try JSONDecoder().decode(ImageAnnotationState.self, from: encoded), text.state)
             let bytes = try await ImageAnnotationDrawing.export(text.state, source: .whole(source), options: options)
             XCTAssertTrue(textOutputs.insert(bytes).inserted, style.rawValue)
+            let sample = XCTAttachment(data: bytes, uniformTypeIdentifier: UTType.png.identifier)
+            sample.name = "Text style pixels: " + style.rawValue
+            sample.lifetime = .keepAlways
+            add(sample)
         }
     }
 
@@ -1979,6 +2648,8 @@ final class ImageAnnotationTests: XCTestCase {
             XCTAssertEqual(document.tool, .crop)
         }
         XCTAssertFalse(file.isDirty)
+        try key("")
+        XCTAssertEqual(document.tool, .crop, "An unassigned shortcut must not activate a retired arrow tool")
         try key("P", modifiers: .capsLock)
         try mouse(.leftMouseDown, 110, 90)
         try mouse(.leftMouseDragged, 135, 140)
@@ -2117,6 +2788,65 @@ final class ImageAnnotationTests: XCTestCase {
         try assertPointer(.openHand)
         XCTAssertEqual(try Data(contentsOf: path), original)
         XCTAssertFalse(file.isDirty)
+    }
+
+    func testMountedTranslucentCanvasMatchesExportOnDisplayP3WithoutAFilter() async throws {
+        let root = try makeRoot()
+        let path = root.appendingPathComponent("native-color.png")
+        let original = try png()
+        try original.write(to: path)
+        let file = try await open(path)
+        defer { file.retireContent() }
+        let document = try XCTUnwrap(file.imageAnnotations)
+        document.begin()
+        document.tool = .filledRectangle
+        document.color = .custom(red: 47, green: 138, blue: 191, alpha: 128)
+        document.commitGesture(from: CGPoint(x: 20, y: 30), to: CGPoint(x: 140, y: 90))
+        let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 600, height: 480),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: FileViewerView(file: file).environment(\.appearsActive, true))
+        host.sizingOptions = []
+        window.contentView = host
+        window.orderBack(nil)
+        func find(_ view: NSView) -> PreviewScrollView? {
+            if let scroll = view as? PreviewScrollView { return scroll }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        try await waitFor("Mount native image canvas") {
+            host.layoutSubtreeIfNeeded()
+            return find(host)?.documentView?.bounds.size == document.size
+        }
+        let scroll = try XCTUnwrap(find(host))
+        let canvas = try XCTUnwrap(scroll.documentView)
+        XCTAssertFalse(document.state.hasFilters)
+        let output = try await ImageAnnotationDrawing.export(document.state, source: .whole(image(original)),
+            options: .init(width: 160, height: 120))
+        let expected = try pixel(image(output), x: 60, y: 60)
+        let display = try XCTUnwrap(CGContext(data: nil, width: 160, height: 120, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.displayP3)!,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        var painted: CGImage?
+        try await waitFor("The actual native canvas must match the exported translucent pixels", timeout: .seconds(2)) {
+            host.layoutSubtreeIfNeeded()
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: display, flipped: false)
+            canvas.draw(canvas.bounds)
+            NSGraphicsContext.restoreGraphicsState()
+            painted = display.makeImage()
+            guard let painted, let color = try? pixel(painted, x: 60, y: 60) else { return false }
+            return abs(color.redComponent - expected.redComponent) < 0.012 &&
+                abs(color.greenComponent - expected.greenComponent) < 0.012 &&
+                abs(color.blueComponent - expected.blueComponent) < 0.012
+        }
+        let actual = try pixel(XCTUnwrap(painted), x: 60, y: 60)
+        XCTAssertEqual(actual.redComponent, expected.redComponent, accuracy: 0.012)
+        XCTAssertEqual(actual.greenComponent, expected.greenComponent, accuracy: 0.012)
+        XCTAssertEqual(actual.blueComponent, expected.blueComponent, accuracy: 0.012)
+        window.contentView = NSView()
+        XCTAssertNil(canvas.window)
+        XCTAssertEqual(try Data(contentsOf: path), original)
     }
 
     func testMountedCanvasUsesImageCoordinatesAtDifferentZoomAndNativeUndo() async throws {
