@@ -122,6 +122,88 @@ final class ImageAnnotationUITests: XCTestCase {
         }
     }
 
+    func testNativeAnnotationToolIconsStayCompactInSimplifiedChinese() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let source = fixture.root.appending(path: "工具图标.png")
+        let context = try XCTUnwrap(CGContext(data: nil, width: 480, height: 320, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(red: 0.42, green: 0.63, blue: 0.82, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 480, height: 320))
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(source as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, try XCTUnwrap(context.makeImage()), nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+
+        for theme in ["light", "dark"] {
+            let home = try WorkspaceUITestFixture(in: self)
+            _ = try home.file(".config/bailey-dev/config.toml", text: "theme = \"\(theme)\"\n")
+            let app = try WorkspaceUITestSupport.launch(in: self, language: "zh-Hans", configurationHome: home.root,
+                                                         project: fixture.root, clipboardIsReadOnly: true)
+            let window = app.windows.firstMatch
+            let row = WorkspaceUITestSupport.fileRow(source, in: window)
+            XCTAssertTrue(row.waitForExistence(timeout: 15))
+            row.doubleClick()
+            func control(_ part: String) -> XCUIElement {
+                WorkspaceUITestSupport.element("bailey.annotation." + part, in: app)
+            }
+            func capture(_ state: String) {
+                let attachment = XCTAttachment(screenshot: window.screenshot())
+                attachment.name = "Native annotation toolbar zh-Hans \(theme) \(state)"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+            let viewer = WorkspaceUITestSupport.element("bailey.image.inspector", in: app)
+            XCTAssertTrue(viewer.waitForExistence(timeout: 10))
+            let fullCanvas = viewer.frame
+            XCUIElement.perform(withKeyModifiers: .control) { viewer.click() }
+            let annotate = WorkspaceUITestSupport.menuItem("标注图片", in: app)
+            XCTAssertTrue(annotate.waitForExistence(timeout: 5))
+            annotate.click()
+            let crop = control("tool.crop"), more = control("tool.more"), save = control("export")
+            XCTAssertTrue(crop.waitForExistence(timeout: 5))
+            XCTAssertEqual(viewer.frame, fullCanvas, "Showing the toolbar must not resize the canvas")
+            XCTAssertTrue(fullCanvas.contains(crop.frame), "The toolbar should overlap the canvas")
+            for element in [crop, more, save] { XCTAssertTrue(element.isHittable) }
+            print("ANNOTATION_GLYPHS \(theme) crop=\(crop.frame) more=\(more.frame) save=\(save.frame)")
+            capture("regular select")
+            XCTAssertTrue(more.label.hasPrefix("更多"))
+            XCTAssertEqual(save.label, "另存为…")
+            XCTAssertGreaterThanOrEqual(min(crop.frame.height, more.frame.height), 21)
+            XCTAssertLessThanOrEqual(abs(crop.frame.height - more.frame.height), 3)
+            XCTAssertEqual(crop.frame.midY, more.frame.midY, accuracy: 3)
+            XCTAssertEqual(crop.frame.midY, save.frame.midY, accuracy: 4)
+
+            app.typeKey("t", modifierFlags: [])
+            let size = control("fontSize"), text = control("tool.text")
+            XCTAssertTrue(size.waitForExistence(timeout: 5))
+            XCTAssertTrue(text.isHittable)
+            XCTAssertEqual(text.label, "文字")
+            capture("regular text selected")
+
+            let width = viewer.frame.width
+            let divider = try XCTUnwrap(window.otherElements.matching(identifier: "bailey.dock.divider")
+                .allElementsBoundByIndex.filter { $0.frame.midX < viewer.frame.midX }.max {
+                    $0.frame.midX < $1.frame.midX
+                })
+            let handle = window.coordinate(withNormalizedOffset: .zero).withOffset(
+                CGVector(dx: divider.frame.midX - window.frame.minX, dy: divider.frame.midY - window.frame.minY))
+            handle.click(forDuration: 0.18, thenDragTo: handle.withOffset(CGVector(dx: max(70, width - 320), dy: 0)))
+            XCTAssertLessThan(viewer.frame.width, width - 35)
+            XCTAssertTrue(more.isHittable)
+            XCTAssertTrue(text.isHittable)
+            capture("narrow text selected")
+            more.click()
+            let brush = WorkspaceUITestSupport.menuItem("自由高亮笔", in: app)
+            XCTAssertTrue(brush.waitForExistence(timeout: 5))
+            capture("narrow overflow")
+            brush.click()
+            let lock = control("freehand.canvasLock")
+            XCTAssertTrue(lock.waitForExistence(timeout: 5))
+            app.typeKey("v", modifierFlags: [])
+            XCTAssertTrue(lock.waitForNonExistence(timeout: 5), "Native overflow returns focus to the canvas")
+        }
+    }
+
     func testEveryDrawingToolAndNativeOverflowInDarkAppearance() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
@@ -202,6 +284,12 @@ final class ImageAnnotationUITests: XCTestCase {
             arrowStyle.click()
             let item = WorkspaceUITestSupport.menuItem(title, in: app)
             XCTAssertTrue(item.waitForExistence(timeout: 5))
+            if title == "Arrow at Start" {
+                let attachment = XCTAttachment(screenshot: app.windows.firstMatch.screenshot())
+                attachment.name = "Native arrow direction menu shows icons and selection"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
             item.click()
             XCTAssertEqual(arrowStyle.value as? String, title)
             draw(at: expected.count)
@@ -1578,6 +1666,17 @@ final class ImageAnnotationUITests: XCTestCase {
         app.typeKey("z", modifierFlags: [.command, .shift])
         expectValue(strength, changed)
         capture("Only the selected first redaction changed; the other remains opaque")
+
+        XCUIElement.perform(withKeyModifiers: .shift) { point(74, -39).click() }
+        expectValue(style, "Mixed Styles")
+        style.click()
+        XCTAssertTrue(WorkspaceUITestSupport.menuItem("Pixelate", in: app).waitForExistence(timeout: 5))
+        XCTAssertFalse(WorkspaceUITestSupport.menuItem("Mixed Styles", in: app).exists,
+                       "Mixed selection is a state, not a new redaction style")
+        capture("Native redaction menu shows only actual choices for mixed selection")
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        expectValue(style, "Mixed Styles")
+        save(["pixelate", "blackout"])
 
         redact.click()
         expectValue(style, "Pixelate")

@@ -34,6 +34,7 @@ struct ImageAnnotationToolbar: View {
         .disabled(!document.canMutate)
         .controlSize(.small)
         .buttonStyle(.borderless)
+        .symbolRenderingMode(.monochrome)
     }
 
     private func fittingControls<Content: View>(@ViewBuilder content: () -> Content) -> some View {
@@ -45,9 +46,8 @@ struct ImageAnnotationToolbar: View {
     }
 
     private func inlineToolbar(_ tools: [ImageAnnotationTool]) -> some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 6) {
             toolStrip(tools)
-            Spacer(minLength: 6)
             actions
         }
     }
@@ -149,7 +149,7 @@ struct ImageAnnotationToolbar: View {
                 Button {
                     activateTool(tool)
                 } label: {
-                    Label(tool.title, systemImage: tool.symbol)
+                    Label(tool.title, systemImage: tool.symbol).labelStyle(.titleAndIcon)
                 }
                 .help(Text(verbatim: tool.hint))
             }
@@ -166,9 +166,11 @@ struct ImageAnnotationToolbar: View {
             Divider()
             Button(String(localized: "Cancel", table: "Editor")) { document.cancel() }
         } label: {
-            Image(systemName: "ellipsis.circle")
+            Label(String(localized: "More Annotation Tools", table: "Editor"), systemImage: "ellipsis")
+                .labelStyle(.iconOnly)
         }
         .buttonStyle(.accessoryBarAction)
+        .controlSize(.large)
         .menuIndicator(.hidden)
         .accessibilityLabel(String(localized: "More Annotation Tools", table: "Editor"))
         .accessibilityIdentifier("bailey.annotation.tool.more")
@@ -211,7 +213,10 @@ struct ImageAnnotationToolbar: View {
                             else { Text(style.title) }
                         }
                     }
-                } label: { Image(systemName: "textformat.size") }
+                } label: {
+                    Label(String(localized: "Annotation Text Style", table: "Editor"), systemImage: "paintbrush")
+                        .labelStyle(.iconOnly)
+                }
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .accessibilityLabel(String(localized: "Annotation Text Style", table: "Editor"))
@@ -250,11 +255,9 @@ struct ImageAnnotationToolbar: View {
                 let selected = document.arrowDirection
                 Menu {
                     ForEach(ImageAnnotationArrowDirection.allCases, id: \.self) { direction in
-                        Button {
+                        menuChoice(direction.title, symbol: direction.symbol, selected: selected == direction) {
                             document.setArrowDirection(direction)
                             focusCanvas()
-                        } label: {
-                            Label(direction.title, systemImage: selected == direction ? "checkmark" : direction.symbol)
                         }
                     }
                 } label: { Image(systemName: selected?.symbol ?? "arrow.up.right") }
@@ -306,14 +309,12 @@ struct ImageAnnotationToolbar: View {
                 let selected = document.redactionStyle
                 Menu {
                     ForEach(ImageAnnotationTool.redactionChoices, id: \.self) { style in
-                        Button {
+                        menuChoice(style.redactionStyleTitle, symbol: style.redactionStyleSymbol, selected: selected == style) {
                             document.setRedactionStyle(style)
                             focusCanvas()
-                        } label: {
-                            Label(style.redactionStyleTitle, systemImage: style == selected ? "checkmark" : style.symbol)
                         }
                     }
-                } label: { Image(systemName: selected?.symbol ?? "square.grid.3x3") }
+                } label: { Image(systemName: selected?.redactionStyleSymbol ?? ImageAnnotationTool.pixelate.symbol) }
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .accessibilityLabel(String(localized: "Redaction Style", table: "Editor"))
@@ -341,7 +342,7 @@ struct ImageAnnotationToolbar: View {
                     document.toggleFreehandCanvasLock()
                     focusCanvas()
                 } label: {
-                    Image(systemName: locked ? "lock.fill" : "lock.open.fill")
+                    Image(systemName: locked ? "lock" : "lock.open")
                 }
                 .help(title)
                 .accessibilityLabel(title)
@@ -362,6 +363,12 @@ struct ImageAnnotationToolbar: View {
                 .disabled(document.textEdit != nil)
         }
         .fixedSize()
+    }
+
+    private func menuChoice(_ title: String, symbol: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Toggle(isOn: Binding(get: { selected }, set: { _ in action() })) {
+            Label(title, systemImage: symbol).labelStyle(.titleAndIcon)
+        }
     }
 
     private func spotlightSample(_ shape: ImageAnnotationSpotlightShape) -> Image {
@@ -653,22 +660,26 @@ extension ImageAnnotationTool {
     fileprivate var symbol: String {
         switch self {
         case .select: "cursorarrow"
-        case .pen: "pencil.tip"
+        case .pen: "pencil"
         case .arrow: "arrow.up.right"
         case .rectangle: "rectangle"
         case .ellipse: "circle"
-        case .text: "textformat"
+        case .text: "character.cursor.ibeam"
         case .number: "1.circle"
         case .blur: "drop"
-        case .pixelate: "square.grid.3x3"
+        case .pixelate: "eye.slash"
         case .crop: "crop"
         case .line: "line.diagonal"
-        case .filledRectangle: "rectangle.fill"
+        case .filledRectangle: "square.fill"
         case .highlight: "highlighter"
-        case .freehandHighlighter: "pencil.and.scribble"
-        case .spotlight: "scope"
-        case .blackout: "eye.slash"
+        case .freehandHighlighter: "scribble.variable"
+        case .spotlight: "rectangle.center.inset.filled"
+        case .blackout: "rectangle.fill"
         }
+    }
+
+    fileprivate var redactionStyleSymbol: String {
+        self == .pixelate ? "square.grid.3x3" : symbol
     }
 
     fileprivate var redactionStyleTitle: String {

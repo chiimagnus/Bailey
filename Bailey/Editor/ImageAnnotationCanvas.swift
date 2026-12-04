@@ -325,37 +325,33 @@ struct SwiftUIImageAnnotationCanvas: View {
     private var bounds: CGRect { document.cropDraft == nil ? document.canvasState.crop ?? document.imageBounds : document.imageBounds }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if annotating {
-                VStack(spacing: 0) {
-                    ImageAnnotationToolbar(document: document, focusCanvas: focus, export: export)
-                        .frame(maxWidth: .infinity)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                    Divider()
-                }
-                .background(.bar)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-            GeometryReader { proxy in
-                let shape = Shape(extent: bounds, size: proxy.size, backingScale: displayScale, installed: viewport.installed)
-                let layout = viewport.layout
-                let request = RegionRequest(mountedRevision: viewport.mountedRevision,
-                                            visible: viewport.hasLayout ? layout.visibleContentRect : .zero,
-                                            extent: bounds, pixelScale: viewport.hasLayout ? layout.pixelScale : 1,
-                                            state: visibleAnnotations)
+        GeometryReader { proxy in
+            let shape = Shape(extent: bounds, size: proxy.size, backingScale: displayScale, installed: viewport.installed)
+            let layout = viewport.layout
+            let request = RegionRequest(mountedRevision: viewport.mountedRevision,
+                                        visible: viewport.hasLayout ? layout.visibleContentRect : .zero,
+                                        extent: bounds, pixelScale: viewport.hasLayout ? layout.pixelScale : 1,
+                                        state: visibleAnnotations)
+            ZStack(alignment: .topLeading) {
                 canvas(layout, size: proxy.size)
-                    .onChange(of: shape, initial: true) { _, new in
-                        viewport.reshape(extent: new.extent, viewport: new.size, displayScale: new.backingScale,
-                                         restored: viewportPosition)
-                    }
-                    .onChange(of: request, initial: true) { _, new in updateRendering(new) }
-                    .onChange(of: viewport.details.patch.map { ObjectIdentifier($0.image) }) { _, _ in
-                        updateRendering(request)
-                    }
-                    .overlay { textEditor(layout, size: proxy.size) }
-                    .overlay(alignment: .bottom) { displayError }
+                if annotating {
+                    ImageAnnotationToolbar(document: document, focusCanvas: focus, export: export)
+                        .padding(6)
+                        .background(.bar, in: .rect(cornerRadius: 8))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(6)
+                }
             }
+            .onChange(of: shape, initial: true) { _, new in
+                viewport.reshape(extent: new.extent, viewport: new.size, displayScale: new.backingScale,
+                                 restored: viewportPosition)
+            }
+            .onChange(of: request, initial: true) { _, new in updateRendering(new) }
+            .onChange(of: viewport.details.patch.map { ObjectIdentifier($0.image) }) { _, _ in
+                updateRendering(request)
+            }
+            .overlay { textEditor(layout, size: proxy.size) }
+            .overlay(alignment: .bottom) { displayError }
         }
         .task(id: revision) {
             viewport.install(file: file, revision: revision, window: window())
