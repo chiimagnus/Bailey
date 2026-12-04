@@ -1683,9 +1683,7 @@ final class FileTab: nonisolated Identifiable {
         guard let document = imageAnnotations, canAnnotateImage, request == fileContentRevision else {
             throw WorkspaceError.changedExternally
         }
-        let size = document.state.crop?.size ?? document.size
-        let options = ImageAnnotationDrawing.Options(width: Int(size.width), height: Int(size.height))
-        let png = try await annotatedImageData(request: request, options: options)
+        let png = try await annotatedImageData(request: request, options: document.fullSizePNGOptions)
         try Task.checkCancellation()
         pasteboard.clearContents()
         guard pasteboard.setData(png, forType: .png) else { throw CocoaError(.fileWriteUnknown) }

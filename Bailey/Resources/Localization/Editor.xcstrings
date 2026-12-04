@@ -1021,46 +1021,6 @@
         }
       }
     },
-    "Format" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "格式"
-          }
-        }
-      }
-    },
-    "Export preserves aspect ratio and does not modify the original image." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "导出保持宽高比，不修改原图。"
-          }
-        }
-      }
-    },
-    "Invalid image export settings." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "图片导出设置无效。"
-          }
-        }
-      }
-    },
-    "Export a flattened image without modifying the original or its annotations." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "导出合成后的图片，不修改原图及其标注。"
-          }
-        }
-      }
-    },
     "Replace existing export?" : {
       "localizations" : {
         "zh-Hans" : {
@@ -1087,16 +1047,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "无法导出图片。"
-          }
-        }
-      }
-    },
-    "Continue" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "继续"
           }
         }
       }

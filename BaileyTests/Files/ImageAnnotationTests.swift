@@ -315,6 +315,74 @@ final class ImageAnnotationTests: XCTestCase {
               "\(fallback.median)/\(fallback.p95)ms retained median/p95=\(retained.median)/\(retained.p95)ms")
     }
 
+    func testSwitchingImageTabsCannotPublishTheFormerCopyAfterTheNewOne() async throws {
+        let folder = try makeRoot()
+        let firstURL = folder.appending(path: "First.png")
+        let secondURL = folder.appending(path: "Second.png")
+        let firstBytes = try png(width: 90, height: 60)
+        let secondBytes = try png(width: 140, height: 110)
+        try firstBytes.write(to: firstURL)
+        try secondBytes.write(to: secondURL)
+        let first = try await open(firstURL)
+        let second = try await open(secondURL)
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally(); first.retireContent(); second.retireContent() }
+
+        var firstCopy: CheckedContinuation<Void, Never>?
+        var formerCopyReturned = false
+        var formerCopyWasCancelled = false
+        let output = ImageAnnotationOutput(copyImage: { file, revision, destination in
+            let former = file === first
+            defer { if former { formerCopyReturned = true } }
+            if former {
+                await withCheckedContinuation { firstCopy = $0 }
+                formerCopyWasCancelled = Task.isCancelled
+            }
+            try await file.copyAnnotatedImage(request: revision, to: destination)
+        })
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 360, height: 240),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let scroll = RasterScrollView(frame: try XCTUnwrap(window.contentView).bounds, annotationOutput: output)
+        defer { scroll.retire(); firstCopy?.resume(); window.close() }
+        window.contentView = scroll
+        func mount(_ file: FileTab) throws {
+            guard case .image(let image) = file.content else {
+                return XCTFail("The synthetic tab must be an image")
+            }
+            let document = try XCTUnwrap(file.imageAnnotations)
+            scroll.update(image, loadOriginal: nil, animationFrame: nil, paused: nil, toggleAnimation: nil,
+                          resourceRevision: file.fileContentRevision, viewportPosition: nil,
+                          onViewportPositionChange: nil, annotationFile: file, annotationDocument: document,
+                          annotationState: document.canvasState, annotationSelection: [], cropDraft: nil,
+                          annotationEditing: false, canAnnotate: true, onFocused: {},
+                          onAnnotationFailure: { XCTAssertFalse($0) }, onDetailFailure: { XCTAssertFalse($0) })
+        }
+        try mount(first)
+        output.copy(first, to: pasteboard)
+        try await waitFor("The former tab's real copy is held before its original read") { firstCopy != nil }
+        try mount(second)
+        output.copy(second, to: pasteboard)
+        try await waitFor("The newly mounted tab publishes to the same pasteboard") {
+            pasteboard.data(forType: .png) != nil && !output.isBusy
+        }
+        let currentBytes = try XCTUnwrap(pasteboard.data(forType: .png))
+        let currentImage = try image(currentBytes)
+        XCTAssertEqual(currentImage.width, 140)
+        XCTAssertEqual(currentImage.height, 110)
+
+        let old = firstCopy
+        firstCopy = nil
+        old?.resume()
+        try await waitFor("The formerly suspended copy has returned") { formerCopyReturned }
+        await Task.yield()
+        XCTAssertTrue(formerCopyWasCancelled)
+        XCTAssertEqual(pasteboard.data(forType: .png), currentBytes)
+        XCTAssertNil(output.notice)
+        XCTAssertEqual(try Data(contentsOf: firstURL), firstBytes)
+        XCTAssertEqual(try Data(contentsOf: secondURL), secondBytes)
+    }
+
     private func makeRoot(on volume: URL = FileManager.default.temporaryDirectory) throws -> URL {
         let root = volume.appendingPathComponent("bailey-annotations-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)

@@ -19,6 +19,7 @@ struct ImageInspector: View {
     @State private var detailUnavailable = false
     @State private var annotationRenderFailed = false
     @State private var annotationCanvas = AnnotationCanvasTarget()
+    @State private var annotationOutput = ImageAnnotationOutput()
 
     private struct AnimationDemand: Hashable {
         let revision: String
@@ -46,10 +47,11 @@ struct ImageInspector: View {
             }
             rasterViewport(document: document, paused: paused, demand: demand)
         }
+        .imageAnnotationOutput(annotationOutput)
     }
 
     private func rasterViewport(document: ImageAnnotationDocument?, paused: Bool?, demand: AnimationDemand) -> some View {
-        RasterViewport(target: annotationCanvas, image: image, loadOriginal: loadOriginal,
+        RasterViewport(target: annotationCanvas, output: annotationOutput, image: image, loadOriginal: loadOriginal,
                        animationFrame: playback?.image, paused: loadAnimation == nil ? nil : paused,
                        toggleAnimation: playback.map { playback in
                            { playback.togglePause(automaticallyPlays: automaticallyPlays) }
@@ -120,6 +122,7 @@ private final class AnnotationCanvasTarget {
 
 private struct RasterViewport: NSViewRepresentable {
     let target: AnnotationCanvasTarget
+    let output: ImageAnnotationOutput
     let image: RasterPreview
     let loadOriginal: (() async throws -> RasterDetail)?
     let animationFrame: CGImage?
@@ -140,7 +143,7 @@ private struct RasterViewport: NSViewRepresentable {
     let onDetailFailure: (Bool) -> Void
 
     func makeNSView(context: Context) -> RasterScrollView {
-        let scroll = RasterScrollView(frame: .zero)
+        let scroll = RasterScrollView(frame: .zero, annotationOutput: output)
         target.scroll = scroll
         return scroll
     }
@@ -489,8 +492,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
     private lazy var annotationMenuItem = NSMenuItem(title: "", action: #selector(toggleAnnotations), keyEquivalent: "")
     private weak var annotationDocument: ImageAnnotationDocument?
     private weak var annotationFile: FileTab?
-    private var outputTask: Task<Void, Never>?
-    private weak var outputSheet: NSWindow?
+    private weak var annotationOutput: ImageAnnotationOutput?
     private lazy var copyMenuItem = NSMenuItem(title: String(localized: "Copy Annotated Image", table: "Editor"),
                                               action: #selector(copyAnnotations), keyEquivalent: "")
     private lazy var exportMenuItem = NSMenuItem(title: String(localized: "Export Annotated Image…", table: "Editor"),
@@ -624,8 +626,10 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         switch menuItem.action {
         case #selector(undo(_:)): focusedAnnotationUndoManager?.canUndo == true
         case #selector(redo(_:)): focusedAnnotationUndoManager?.canRedo == true
-        case #selector(toggleAnnotations), #selector(copyAnnotations), #selector(exportAnnotations):
+        case #selector(toggleAnnotations):
             annotationDocument?.cropDraft == nil && annotationDocument?.textEdit == nil
+        case #selector(copyAnnotations), #selector(exportAnnotations):
+            canOutputAnnotations && annotationOutput?.isBusy == false
         default: true
         }
     }
@@ -635,9 +639,10 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
     }, renderAnnotations: @escaping RenderAnnotations = { state, poster, detail, region, scale, original in
         try await ImageAnnotationDrawing.preview(state, poster: poster, detail: detail,
                                                  region: region, scale: scale, original: original)
-    }) {
+    }, annotationOutput: ImageAnnotationOutput? = nil) {
         self.renderDetail = renderDetail
         self.renderAnnotations = renderAnnotations
+        self.annotationOutput = annotationOutput
         super.init(frame: frame)
         documentView = canvas
         setAccessibilityIdentifier("bailey.image.inspector")
@@ -665,7 +670,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         if self.annotationDocument !== annotationDocument || self.canAnnotate != canAnnotate
             || self.annotationFile !== annotationFile {
             cancelAnnotationDrag()
-            cancelOutput()
+            annotationOutput?.cancel()
         }
         if self.annotationFile?.graphicViewport === self, self.annotationFile !== annotationFile {
             self.annotationFile?.graphicViewport = nil
@@ -715,7 +720,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
             restorePosition(viewportPosition)
         } else if changedResource {
             resetHighlightTargets()
-            cancelOutput()
+            annotationOutput?.cancel()
             cancelAnnotationDrag()
             invalidateAnnotationRendering(keepingComposite: false)
             resetDetail()
@@ -740,99 +745,19 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         updateAnnotationToolContext()
     }
 
-    private func cancelOutput() {
-        outputTask?.cancel()
-        outputTask = nil
-        if let sheet = outputSheet { sheet.sheetParent?.endSheet(sheet, returnCode: .cancel) }
-        outputSheet = nil
+    private var canOutputAnnotations: Bool {
+        annotationDocument?.canMutate == true && canAnnotate &&
+            annotationDocument?.textEdit == nil && annotationDocument?.cropDraft == nil
     }
 
     @objc private func copyAnnotations() {
-        guard annotationDocument?.canMutate == true, canAnnotate, outputTask == nil, outputSheet == nil,
-              let file = annotationFile, annotationDocument?.textEdit == nil, annotationDocument?.cropDraft == nil else { return }
-        let request = file.fileContentRevision
-        runOutput(request: request, failureTitle: String(localized: "Could not copy image.", table: "Editor")) {
-            try await file.copyAnnotatedImage(request: request)
-        }
+        guard canOutputAnnotations, let file = annotationFile else { return }
+        annotationOutput?.copy(file)
     }
 
     @objc fileprivate func exportAnnotations() {
-        guard annotationDocument?.canMutate == true, canAnnotate, outputTask == nil, outputSheet == nil, let file = annotationFile,
-              let document = annotationDocument, document.textEdit == nil, document.cropDraft == nil,
-              let window else { return }
-        let request = file.fileContentRevision
-        let settings = ImageAnnotationExportSettings(size: document.state.crop?.size ?? document.size)
-        let accessory = NSHostingView(rootView: ImageAnnotationExportOptionsView(settings: settings))
-        accessory.frame.size = accessory.fittingSize
-        let alert = NSAlert()
-        alert.messageText = String(localized: "Export Annotated Image…", table: "Editor")
-        alert.accessoryView = accessory
-        alert.addButton(withTitle: String(localized: "Continue", table: "Editor"))
-        alert.addButton(withTitle: String(localized: "Cancel", table: "Editor"))
-        outputSheet = alert.window
-        alert.beginSheetModal(for: window) { [weak self, weak file] response in
-            guard let self, let file, self.annotationFile === file, self.resourceRevision == request else { return }
-            self.outputSheet = nil
-            guard response == .alertFirstButtonReturn else { return }
-            guard let options = settings.options else {
-                self.showOutputError(String(localized: "Invalid image export settings.", table: "Editor"))
-                return
-            }
-            let panel = NSSavePanel()
-            panel.allowedContentTypes = [options.format.type]
-            panel.canCreateDirectories = true
-            panel.nameFieldStringValue = (file.name as NSString).deletingPathExtension + "-annotated." + options.format.fileExtension
-            panel.message = String(localized: "Export a flattened image without modifying the original or its annotations.", table: "Editor")
-            self.outputSheet = panel
-            panel.beginSheetModal(for: window) { [weak self, weak file] response in
-                guard let self, let file, self.annotationFile === file, self.resourceRevision == request else { return }
-                self.outputSheet = nil
-                guard response == .OK, let destination = panel.url else { return }
-                self.runOutput(request: request, failureTitle: String(localized: "Could not export image.", table: "Editor")) { [weak self] in
-                    let target = try await file.prepareAnnotationExport(request: request, options: options, to: destination)
-                    guard let self, !Task.isCancelled, self.resourceRevision == request else { return }
-                    if target.replacesExistingFile {
-                        let confirmation = NSAlert()
-                        confirmation.alertStyle = .warning
-                        confirmation.messageText = String(localized: "Replace existing export?", table: "Editor")
-                        confirmation.informativeText = target.path
-                        confirmation.addButton(withTitle: String(localized: "Replace", table: "Editor"))
-                        confirmation.addButton(withTitle: String(localized: "Cancel", table: "Editor"))
-                        self.outputSheet = confirmation.window
-                        let response = await confirmation.beginSheetModal(for: window)
-                        guard self.outputSheet === confirmation.window, !Task.isCancelled,
-                              self.resourceRevision == request else { return }
-                        self.outputSheet = nil
-                        guard response == .alertFirstButtonReturn else { return }
-                    }
-                    try await file.exportAnnotatedImage(request: request, options: options, to: destination,
-                                                        confirmedTarget: target)
-                }
-            }
-        }
-    }
-
-    private func runOutput(request: String, failureTitle: String,
-                           _ operation: @escaping @MainActor () async throws -> Void) {
-        outputTask = Task { @MainActor [weak self] in
-            do {
-                try await operation()
-            } catch {
-                if !Task.isCancelled, self?.resourceRevision == request {
-                    self?.showOutputError(error.localizedDescription, title: failureTitle)
-                }
-            }
-            if !Task.isCancelled, self?.resourceRevision == request { self?.outputTask = nil }
-        }
-    }
-
-    private func showOutputError(_ message: String,
-                                 title: String = String(localized: "Could not export image.", table: "Editor")) {
-        guard let window else { return }
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = message
-        alert.beginSheetModal(for: window) { _ in }
+        guard canOutputAnnotations, let file = annotationFile, let window else { return }
+        annotationOutput?.chooseDestination(file, in: window)
     }
 
     @objc private func toggleAnnotations() {
@@ -992,7 +917,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
                 constrained: event.modifierFlags.contains(.shift))
         }
         if addingStroke, previousCount == document.state.layers.count {
-            showOutputError(String(localized: "Delete a stroke or export a copy before adding more ink.", table: "Editor"),
+            annotationOutput?.report(String(localized: "Delete a stroke or export a copy before adding more ink.", table: "Editor"),
                             title: String(localized: "Stroke limit reached", table: "Editor"))
         }
     }
@@ -1144,7 +1069,7 @@ final class RasterScrollView: PreviewScrollView, NSMenuItemValidation {
         annotationMenuItem.menu?.removeItem(annotationMenuItem)
         copyMenuItem.menu?.removeItem(copyMenuItem)
         exportMenuItem.menu?.removeItem(exportMenuItem)
-        cancelOutput()
+        annotationOutput?.cancel()
         if annotationFile?.graphicViewport === self { annotationFile?.graphicViewport = nil }
         annotationFile = nil
         cancelAnnotationDrag()

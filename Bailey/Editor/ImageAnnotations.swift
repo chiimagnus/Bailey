@@ -1139,6 +1139,11 @@ final class ImageAnnotationDocument {
         undoManager.groupsByEvent = false
     }
 
+    var fullSizePNGOptions: ImageAnnotationDrawing.Options {
+        let extent = state.crop?.size ?? size
+        return .init(width: Int(extent.width), height: Int(extent.height))
+    }
+
     var isEditing: Bool { checkpoint != nil }
     var isDirty: Bool { state != savedState }
 
