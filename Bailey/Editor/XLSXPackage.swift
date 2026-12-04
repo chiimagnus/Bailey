@@ -155,7 +155,8 @@ nonisolated struct XLSXPackage: Sendable {
             case ("worksheet", 2, "row") where nodes[1] == "sheetData",
                  ("worksheet", 2, "mergeCell") where nodes[1] == "mergeCells",
                  ("worksheet", 5, "r") where nodes[1] == "sheetData" && nodes[2] == "row" && nodes[4] == "is",
-                 ("sst", 1, "si"), ("sst", 2, "r") where nodes[1] == "si":
+                 ("sst", 2, "r") where nodes[1] == "si",
+                 ("sst", 1, "si"):
                 guard actual == namespace else { result.failure = .malformed; return }
             case ("worksheet", 3, "c") where nodes[1] == "sheetData" && nodes[2] == "row":
                 cells += 1
