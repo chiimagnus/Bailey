@@ -24,12 +24,15 @@ struct HTMLFilePreview: View {
                         Button(String(localized: "Show Source", table: "Editor"), action: onShowSource)
                     }
                 } else {
-                    HTMLPreviewMount(preview: preview, onFocused: onFocused)
-                        .overlay(alignment: .topTrailing) {
-                            if preview.showsFind {
-                                HTMLPreviewFindBar(preview: preview, canFocus: canFocus, onFocused: onFocused)
-                            }
+                    BrowserPageSurface(
+                        webView: preview.webView, isRetired: { preview.isRetired },
+                        onFocused: onFocused, onDetach: preview.suspend
+                    )
+                    .overlay(alignment: .topTrailing) {
+                        if preview.showsFind {
+                            HTMLPreviewFindBar(preview: preview, canFocus: canFocus, onFocused: onFocused)
                         }
+                    }
                 }
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -66,64 +69,6 @@ private struct HTMLPreviewFindBar: View {
     }
 }
 
-struct HTMLPreviewMount: NSViewRepresentable {
-    let preview: HTMLPreview
-    let onFocused: () -> Void
-
-    func makeCoordinator() -> HTMLPreview { preview }
-
-    func makeNSView(context: Context) -> NSView {
-        let host = NSView()
-        guard !preview.isRetired else { return host }
-        let webView = preview.webView
-        webView.removeFromSuperview()
-        host.addSubview(webView)
-        webView.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            webView.leadingAnchor.constraint(equalTo: host.leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: host.trailingAnchor),
-            webView.topAnchor.constraint(equalTo: host.topAnchor),
-            webView.bottomAnchor.constraint(equalTo: host.bottomAnchor),
-        ])
-        return host
-    }
-
-    func updateNSView(_ host: NSView, context: Context) {
-        guard !preview.isRetired, preview.webView.superview === host else { return }
-        preview.webView.onFocused = onFocused
-    }
-
-    static func dismantleNSView(_ host: NSView, coordinator: HTMLPreview) {
-        guard coordinator.webView.superview === host else { return }
-        coordinator.webView.onFocused = nil
-        coordinator.suspend()
-        coordinator.webView.removeFromSuperview()
-    }
-}
-
-final class HTMLPreviewWebView: WKWebView {
-    var onFocused: (() -> Void)?
-    override var isEditable: Bool { false }
-
-    override func mouseDown(with event: NSEvent) {
-        onFocused?()
-        super.mouseDown(with: event)
-    }
-
-    override func rightMouseDown(with event: NSEvent) {
-        onFocused?()
-        super.rightMouseDown(with: event)
-    }
-
-    override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
-        super.willOpenMenu(menu, with: event)
-        for item in menu.items where item.action != #selector(NSText.copy(_:))
-            && item.action != #selector(NSText.selectAll(_:)) {
-            menu.removeItem(item)
-        }
-    }
-}
-
 @Observable
 final class HTMLPreview: NSObject, WKNavigationDelegate {
     private struct Revision: Equatable {
@@ -137,7 +82,7 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
         }
     }
 
-    let webView: HTMLPreviewWebView
+    let webView: BrowserWebView
     @ObservationIgnored private(set) var isRetired = false
     private(set) var failed = false
     private(set) var showsFind = false
@@ -164,6 +109,7 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
     @ObservationIgnored private var nextNavigationURL: URL?
     @ObservationIgnored private var attempt: UInt = 0
     @ObservationIgnored private var scrollToRestore: CGPoint?
+    @ObservationIgnored private var installedContentRules = false
 
     var hasRefreshableAssets: Bool { !failed && handler.hasRequestedAssets }
     var mountedAssetDirectory: String? {
@@ -184,24 +130,10 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
     override init() {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
-        configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.setURLSchemeHandler(handler, forURLScheme: HTMLPreviewScheme.scheme)
-        configuration.userContentController.addUserScript(WKUserScript(
-            source: """
-            document.querySelectorAll('[contenteditable]').forEach(node => node.removeAttribute('contenteditable'));
-            const textTypes = new Set(['text', 'search', 'url', 'tel', 'email', 'password', 'number']);
-            document.querySelectorAll('input, textarea, select, button').forEach(node => {
-                if (node.tagName === 'TEXTAREA' || (node.tagName === 'INPUT' && textTypes.has(node.type))) {
-                    node.readOnly = true;
-                } else {
-                    node.disabled = true;
-                }
-            });
-            """,
-            injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .defaultClient
-        ))
-        webView = HTMLPreviewWebView(frame: .zero, configuration: configuration)
+        webView = BrowserWebView(frame: .zero, configuration: configuration)
+        webView.usesReadOnlyContextMenu = true
         super.init()
         webView.navigationDelegate = self
     }
@@ -234,7 +166,6 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
         do {
             if editing { try await Task.sleep(for: .milliseconds(120)) }
             guard let rules = try await Self.contentRules.value else { throw URLError(.cannotLoadFromNetwork) }
-            try Task.checkCancellation()
             let data = try await Self.documentBytes(text)
             try Task.checkCancellation()
             guard self.attempt == attempt, isCurrent() else { return }
@@ -249,8 +180,10 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
                 }
             }
             let url = try handler.install(document: data, resource: resource)
-            webView.configuration.userContentController.removeAllContentRuleLists()
-            webView.configuration.userContentController.add(rules)
+            if !installedContentRules {
+                webView.configuration.userContentController.add(rules)
+                installedContentRules = true
+            }
             failed = false
             nextNavigationURL = url
             navigation = webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData))
@@ -350,15 +283,16 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
     func suspend() {
         guard !isRetired else { return }
         showsFind = false
-        invalidateFind()
         if webView.isLoading || handler.isLoading || navigation == nil {
             let previous = revision
             let scroll = scrollToRestore
             invalidate()
             revision = previous
             scrollToRestore = scroll
+        } else {
+            invalidateFind()
+            handler.enabled = false
         }
-        handler.enabled = false
     }
 
     func retire() {
@@ -368,7 +302,7 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
         showsFind = false
         findQuery = ""
         webView.navigationDelegate = nil
-        webView.onFocused = nil
+        webView.clearSurfaceCallbacks()
         invalidate()
         findTask = nil
         webView.removeFromSuperview()
@@ -388,18 +322,15 @@ final class HTMLPreview: NSObject, WKNavigationDelegate {
         handler.invalidate()
     }
 
-    func webView(
-        _ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
-        preferences: WKWebpagePreferences
-    ) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
-        preferences.allowsContentJavaScript = false
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async
+        -> WKNavigationActionPolicy {
         guard let url = nextNavigationURL, action.request.url == url,
               action.navigationType == .other, action.targetFrame?.isMainFrame == true,
               !action.shouldPerformDownload else {
-            return (.cancel, preferences)
+            return .cancel
         }
         nextNavigationURL = nil
-        return (.allow, preferences)
+        return .allow
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async
@@ -443,13 +374,15 @@ private final class HTMLPreviewScheme: NSObject, WKURLSchemeHandler {
     static let scheme = "bailey-preview"
     private static let policy = [
         "default-src 'none'",
+        "script-src \(scheme): 'unsafe-inline'",
+        "connect-src \(scheme):",
         "style-src \(scheme): 'unsafe-inline'",
         "img-src \(scheme):",
         "font-src \(scheme):",
         "base-uri 'none'",
         "form-action 'none'",
         "frame-ancestors 'none'",
-        "sandbox allow-same-origin",
+        "sandbox allow-same-origin allow-scripts",
     ].joined(separator: "; ")
     private static let concurrentReads = 4
     private static let resourceLimit = 128
@@ -509,7 +442,13 @@ private final class HTMLPreviewScheme: NSObject, WKURLSchemeHandler {
         var components = URLComponents()
         components.scheme = Self.scheme
         components.host = UUID().uuidString.lowercased()
-        components.path = resource.path
+        if let directory = resource.directory, LocalPathScope.contains(resource.path, in: directory) {
+            // The WebKit origin represents the authorized directory, not the filesystem root.
+            let prefixLength = directory.hasSuffix("/") ? directory.count - 1 : directory.count
+            components.path = "/" + resource.path.dropFirst(prefixLength).drop(while: { $0 == "/" })
+        } else {
+            components.path = resource.path
+        }
         guard let url = components.url else { throw URLError(.badURL) }
         documentURL = url
         self.document = document
@@ -537,7 +476,7 @@ private final class HTMLPreviewScheme: NSObject, WKURLSchemeHandler {
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
         guard enabled, let url = task.request.url, task.request.httpMethod == "GET",
               url.scheme == Self.scheme, url.host == documentURL?.host, url.port == nil,
-              url.user == nil, url.password == nil, url.query == nil else {
+              url.user == nil, url.password == nil else {
             task.didFailWithError(URLError(.noPermissionsToReadFile))
             return
         }
@@ -546,15 +485,17 @@ private final class HTMLPreviewScheme: NSObject, WKURLSchemeHandler {
             respond(to: task, at: url, data: document, type: "text/html; charset=UTF-8")
             return
         }
-        guard remainingReads > 0, remainingBytes > 0,
+        guard remainingReads > 0, remainingBytes > 0, let directory = resource?.directory,
               let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.path,
-              url != documentURL,
+              path.hasPrefix("/"), url != documentURL,
               let asset = HTMLPreviewAsset(path: path) else {
             task.didFailWithError(URLError(.resourceUnavailable))
             return
         }
+        // The query is part of the web URL, never part of a local filename.
+        let candidate = (directory.hasSuffix("/") ? String(directory.dropLast()) : directory) + path
         remainingReads -= 1
-        pending.append((task, path, asset))
+        pending.append((task, candidate, asset))
         startReads()
     }
 
@@ -623,7 +564,7 @@ private final class HTMLPreviewScheme: NSObject, WKURLSchemeHandler {
 }
 
 private nonisolated enum HTMLPreviewAsset {
-    case style, svg, raster(String), font(String, [UInt8])
+    case style, script, json, svg, raster(String), font(String, [UInt8])
 
     struct Payload: Sendable {
         let data: Data
@@ -635,6 +576,8 @@ private nonisolated enum HTMLPreviewAsset {
     init?(path: String) {
         switch (path as NSString).pathExtension.lowercased() {
         case "css": self = .style
+        case "js", "mjs": self = .script
+        case "json": self = .json
         case "svg": self = .svg
         case "png": self = .raster("png")
         case "jpeg", "jpg": self = .raster("jpeg")
@@ -651,6 +594,7 @@ private nonisolated enum HTMLPreviewAsset {
     var byteLimit: Int {
         switch self {
         case .style: 1 << 20
+        case .script, .json: 8 << 20
         case .svg: SVGArtwork.byteLimit
         case .font: 4 << 20
         case .raster: 16 << 20
@@ -660,6 +604,8 @@ private nonisolated enum HTMLPreviewAsset {
     var contentType: String {
         switch self {
         case .style: "text/css; charset=UTF-8"
+        case .script: "text/javascript; charset=UTF-8"
+        case .json: "application/json"
         case .svg: "image/svg+xml"
         case .raster(let format): "image/\(format)"
         case .font(let format, _): "font/\(format)"
@@ -681,6 +627,8 @@ private nonisolated enum HTMLPreviewAsset {
                   !css.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("<") else {
                 throw CocoaError(.fileReadCorruptFile)
             }
+        case .script, .json:
+            break
         case .svg:
             let validated = try SVGArtwork.webPreviewDocument(data)
             return Payload(data: validated, byteCost: max(data.count, validated.count), rasterPixels: 0, version: version)

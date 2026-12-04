@@ -91,13 +91,12 @@ final class HTMLFilePreviewTests: XCTestCase {
         defer { file.retireContent() }
         try await file.waitForText()
 
-        // Static preview must retain its security settings even after a normal
-        // Browser is opened for the same file.
-        let staticPreview = try await display(file, in: directory)
-        let staticScript = try await staticPreview.evaluateJavaScript(
+        // Running HTML in the editor must keep its own scoped page and data store.
+        let editorPage = try await display(file, in: directory)
+        let editorScript = try await editorPage.evaluateJavaScript(
             "document.getElementById('script').textContent", contentWorld: .defaultClient
         ) as? String
-        XCTAssertEqual(staticScript, "not run")
+        XCTAssertEqual(editorScript, "ran Saved")
 
         let host = NSHostingView(rootView: FileViewerView(file: file, resourceDirectory: directory.path))
         host.sizingOptions = []
@@ -135,10 +134,10 @@ final class HTMLFilePreviewTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: path), original)
         XCTAssertTrue(file.isDirty)
         XCTAssertEqual(file.text, draft)
-        let staticScriptAfter = try await staticPreview.evaluateJavaScript(
+        let editorScriptAfter = try await editorPage.evaluateJavaScript(
             "document.getElementById('script').textContent", contentWorld: .defaultClient
         ) as? String
-        XCTAssertEqual(staticScriptAfter, "not run")
+        XCTAssertEqual(editorScriptAfter, "ran Saved")
 
         // Explicit save-and-run must persist the draft before running it.
         let second = try await project.openHTMLInBrowser(file, saveFirst: true) { true }
@@ -216,7 +215,6 @@ final class HTMLFilePreviewTests: XCTestCase {
             <div style="height:1500px"></div>
             <h1 id="revision">\(revision)</h1>
             <div style="height:3000px"></div>
-            <script>document.getElementById('revision').textContent = 'SCRIPT RAN'</script>
             """
         }
         let original = Data(source("Original").utf8)
@@ -569,6 +567,30 @@ final class HTMLFilePreviewTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: overURL), bytes)
     }
 
+    func testPageExecutesRelativeAndProjectRootScripts() async throws {
+        let root = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let pages = root.appendingPathComponent("pages", isDirectory: true)
+        try FileManager.default.createDirectory(at: pages, withIntermediateDirectories: true)
+        try Data("document.getElementById('status').textContent += ' relative'".utf8)
+            .write(to: pages.appendingPathComponent("relative.js"))
+        try Data("document.getElementById('status').textContent += ' root'".utf8)
+            .write(to: root.appendingPathComponent("root.js"))
+        let file = try await open("""
+            <!doctype html><h1 id="status">Ready</h1>
+            <script>document.getElementById('status').textContent += ' inline'</script>
+            <script src="relative.js?v=1"></script>
+            <script src="/root.js"></script>
+            """, in: pages)
+        XCTAssertFalse(file.showsFilePreview)
+        XCTAssertNil(file.htmlPreview, "Opening a source file must not load or execute its page")
+        let webView = try await display(file, in: root)
+        let status = try await webView.evaluateJavaScript(
+            "document.getElementById('status').textContent", contentWorld: .defaultClient
+        ) as? String
+        XCTAssertEqual(status, "Ready inline relative root")
+    }
+
     func testNestedCSSAndImagesUseEachStylesheetsOwnDirectory() async throws {
         let root = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -588,14 +610,16 @@ final class HTMLFilePreviewTests: XCTestCase {
         try svg.write(to: root.appendingPathComponent("outside.svg"))
         try FileManager.default.createSymbolicLink(at: project.appendingPathComponent("outside.svg"),
                                                     withDestinationURL: root.appendingPathComponent("outside.svg"))
+        let pages = project.appendingPathComponent("pages")
+        try FileManager.default.createDirectory(at: pages, withIntermediateDirectories: false)
         let file = try await open("""
-            <!doctype html><link rel="stylesheet" href="styles/base.css">
+            <!doctype html><link rel="stylesheet" href="/styles/base.css?v=2">
             <p id="layout">Native   preview</p>
-            <img src="矢量%20%23%25.svg" alt="relative">
-            <img src="../outside.svg" alt="outside">
-            <img src="outside.svg" alt="symbolic link">
-            <img src="矢量%20%23%25.svg?variant=other" alt="query">
-            """, in: project)
+            <img src="../矢量%20%23%25.svg" alt="relative">
+            <img src="../../outside.svg" alt="outside">
+            <img src="/outside.svg" alt="symbolic link">
+            <img src="/矢量%20%23%25.svg?variant=other" alt="query">
+            """, in: pages)
         let webView = try await display(file, in: project)
         let style = try await webView.evaluateJavaScript("""
             [getComputedStyle(document.querySelector('p')).color,
@@ -606,7 +630,7 @@ final class HTMLFilePreviewTests: XCTestCase {
         let widths = try await webView.evaluateJavaScript(
             "Array.from(document.images, img => img.naturalWidth)", contentWorld: .defaultClient
         ) as? [Int]
-        XCTAssertEqual(widths, [31, 0, 0, 0])
+        XCTAssertEqual(widths, [31, 0, 0, 31])
         let image = try await webView.evaluateJavaScript("""
             const style = getComputedStyle(document.querySelector('p')).backgroundImage;
             style.includes('矢量') || style.includes('%E7%9F%A2')
@@ -670,14 +694,14 @@ final class HTMLFilePreviewTests: XCTestCase {
         XCTAssertEqual(color, "rgb(12, 34, 56)")
         let imageWidths = "Array.from(document.images, img => img.naturalWidth)"
         let initial = try await webView.evaluateJavaScript(imageWidths, contentWorld: .defaultClient) as? [Int]
-        XCTAssertEqual(initial, [31, 0, 0, 0, 11, 0, 11, 0, 11, 0, 0, 0])
+        XCTAssertEqual(initial, [31, 0, 0, 0, 11, 0, 11, 0, 11, 11, 0, 0])
 
         try FileManager.default.moveItem(at: ownImage, to: project.appendingPathComponent("own.svg"))
         let reopened = FileTab(path: file.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
         try await reopened.waitForText()
         let nextView = try await display(reopened, in: project)
         let afterMove = try await nextView.evaluateJavaScript(imageWidths, contentWorld: .defaultClient) as? [Int]
-        XCTAssertEqual(afterMove, [0, 0, 0, 0, 11, 0, 11, 0, 11, 0, 0, 0])
+        XCTAssertEqual(afterMove, [0, 0, 0, 0, 11, 0, 11, 0, 11, 11, 0, 0])
         let status = try await nextView.evaluateJavaScript("""
             [document.querySelector('p').textContent, document.images[0].alt]
             """, contentWorld: .defaultClient) as? [String]
@@ -726,7 +750,7 @@ final class HTMLFilePreviewTests: XCTestCase {
         XCTAssertEqual(result, ["fulfilled", "loaded", "rejected", "true", "true"])
     }
 
-    func testActiveContentAndExternalRequestsStayInTheStaticPreview() async throws {
+    func testPageRunsScriptsButKeepsRequestsInsideTheProject() async throws {
         let root = try makeDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let parameters = NWParameters.tcp
@@ -761,9 +785,12 @@ final class HTMLFilePreviewTests: XCTestCase {
                     font-family: BlockedNetworkFont;
                     background-image: image-set(url("\(endpoint)/image-set") 1x, url("\(endpoint)/image-set-2x") 2x); }
             </style>
-            <h1 id="status" contenteditable="true">static</h1>
-            <script>document.querySelector('#status').textContent = 'script ran';</script>
-            <img src="\(endpoint)/img" onerror="document.querySelector('#status').textContent = 'event ran';">
+            <h1 id="status" contenteditable="true">not run</h1>
+            <script>
+                document.querySelector('#status').textContent = 'script ran';
+                fetch('\(endpoint)/fetch').catch(() => {});
+            </script>
+            <img src="\(endpoint)/img">
             <img srcset="\(endpoint)/srcset 1x" alt="network">
             <img src="\(outside.absoluteString)" alt="file">
             <img src="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='9'%20height='9'/%3E">
@@ -783,7 +810,6 @@ final class HTMLFilePreviewTests: XCTestCase {
             </form>
             <a id="new-window" target="_blank" href="\(endpoint)/new-window">New window</a>
             <a id="navigate" href="\(endpoint)/navigate">Open remote URL</a>
-            <a id="javascript" href="javascript:document.querySelector('#status').textContent='link ran'">Script URL</a>
             <a id="download" href="\(endpoint)/download" download="preview-probe.txt">Download</a>
             """, in: root)
         let original = try Data(contentsOf: URL(fileURLWithPath: file.path))
@@ -793,7 +819,7 @@ final class HTMLFilePreviewTests: XCTestCase {
             [document.querySelector('h1').textContent, String(document.querySelector('h1').isContentEditable),
              String(document.querySelector('input').readOnly), document.baseURI]
             """, contentWorld: .defaultClient) as? [String]
-        XCTAssertEqual(state, ["static", "false", "true", url.absoluteString])
+        XCTAssertEqual(state, ["script ran", "true", "false", url.absoluteString])
         let controls = try await webView.evaluateJavaScript("""
             document.querySelector('label').click();
             document.querySelector('#radio').click();
@@ -803,7 +829,7 @@ final class HTMLFilePreviewTests: XCTestCase {
              ...Array.from(document.querySelectorAll('#checked, #radio, #slider, #color, #file, #select, #reset, #submit'),
                            node => String(node.disabled))]
             """, contentWorld: .defaultClient) as? [String]
-        XCTAssertEqual(controls, ["false", "false", "true"] + Array(repeating: "true", count: 8))
+        XCTAssertEqual(controls, ["true", "true", "false"] + Array(repeating: "false", count: 8))
         let widths = try await webView.evaluateJavaScript(
             "Array.from(document.images, img => img.naturalWidth)", contentWorld: .defaultClient
         ) as? [Int]
@@ -827,18 +853,25 @@ final class HTMLFilePreviewTests: XCTestCase {
             document.querySelector('form').requestSubmit();
             document.querySelector('#new-window').click();
             document.querySelector('#navigate').click();
-            document.querySelector('#javascript').click();
             document.querySelector('#download').click();
             """, contentWorld: .defaultClient)
+        XCTAssertEqual(webView.url, url)
+        let draft = file.text.replacingOccurrences(of: "script ran", with: "draft script ran")
+        file.replaceFixtureText(draft)
+        await file.showHTMLPreview(request: file.textPreviewRequestID, in: root.path)
+        try await waitUntil { webView.url != url && !webView.isLoading }
+        XCTAssertTrue(file.htmlPreview?.webView === webView)
+        let refreshedURL = try XCTUnwrap(webView.url)
+
         let quiet = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in probe.count > 0 }, object: nil)
         quiet.isInverted = true
         await fulfillment(of: [quiet], timeout: 1)
         XCTAssertEqual(probe.count, 0)
-        XCTAssertEqual(webView.url, url)
+        XCTAssertEqual(webView.url, refreshedURL)
         let status = try await webView.evaluateJavaScript("document.querySelector('#status').textContent", contentWorld: .defaultClient) as? String
-        XCTAssertEqual(status, "static")
+        XCTAssertEqual(status, "draft script ran")
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: file.path)), original)
-        XCTAssertFalse(file.isDirty)
+        XCTAssertTrue(file.isDirty)
         let positiveControl = NWConnection(host: "127.0.0.1", port: try XCTUnwrap(listener.port), using: .tcp)
         positiveControl.start(queue: .main)
         defer { positiveControl.cancel() }
@@ -2161,7 +2194,9 @@ final class HTMLFilePreviewTests: XCTestCase {
                               request: request, assets: assets, isCurrent: { true })
         XCTAssertFalse(native.isLoading, "A retained retired render caller cannot start a fresh load")
         XCTAssertNotEqual(native.url?.scheme, "bailey-preview")
-        let staleHost = NSHostingView(rootView: HTMLPreviewMount(preview: preview, onFocused: {}))
+        let staleHost = NSHostingView(rootView: BrowserPageSurface(
+            webView: native, isRetired: { preview.isRetired }, onFocused: {}, onDetach: preview.suspend
+        ))
         window.contentView = staleHost
         staleHost.layoutSubtreeIfNeeded()
         XCTAssertNil(native.superview, "An obsolete representable cannot remount the retired native view")
@@ -2293,7 +2328,7 @@ final class HTMLFilePreviewTests: XCTestCase {
         XCTAssertEqual(widths, Array(repeating: 34, count: 12))
     }
 
-    func testTerminatedWebContentCancelsReadsAndRecoversOnTheSameStaticView() async throws {
+    func testTerminatedWebContentCancelsReadsAndRecoversOnTheSamePage() async throws {
         let source = """
             <!doctype html><title>Static preview</title><p id="status">Original</p>
             <script>document.getElementById('status').textContent = 'Ran script'</script>
@@ -2341,7 +2376,7 @@ final class HTMLFilePreviewTests: XCTestCase {
         let status = try await webView.evaluateJavaScript(
             "document.getElementById('status').textContent", contentWorld: .defaultClient
         ) as? String
-        XCTAssertEqual(status, "Original")
+        XCTAssertEqual(status, "Ran script")
         let widths = try await webView.evaluateJavaScript(
             "Array.from(document.images, img => img.naturalWidth)", contentWorld: .defaultClient
         ) as? [Int]

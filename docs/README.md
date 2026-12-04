@@ -56,7 +56,7 @@
 | --- | --- | --- |
 | [markdown-preview.md](features/markdown-preview.md) | Markdown 阅读、源码定位、富内容与选择 | 阅读排版、语义、导航或渲染改变 |
 | [csv-table.md](features/csv-table.md) | CSV／TSV 原生表格、编辑和批量操作 | 分隔解析、表格交互或数据投影改变 |
-| [html-preview.md](features/html-preview.md) | HTML 静态排版、安全资源与显式浏览器运行 | 静态渲染、资源限制或运行入口改变 |
+| [html-preview.md](features/html-preview.md) | HTML 页面的编辑器运行、资源范围与浏览器 | 页面运行、资源限制或入口改变 |
 | [svg-preview.md](features/svg-preview.md) | SVG 矢量显示、缩放与 PNG 输出 | 矢量解析、几何、渲染或导出改变 |
 | [image-preview.md](features/image-preview.md) | 栅格解码、图形视口与 GIF | 图片解码、缩放或动画改变 |
 | [image-annotations.md](features/image-annotations.md) | 图片标注、旁车与合成输出 | 标注、版本、配对或输出改变 |

@@ -27,8 +27,7 @@ final class HTMLExplicitBrowserUITests: XCTestCase {
         func heading(_ text: String) -> XCUIElement {
             window.webViews.firstMatch.staticTexts.matching(identifier: text).firstMatch
         }
-        XCTAssertTrue(heading("Saved revision").waitForExistence(timeout: 10))
-        XCTAssertFalse(heading("Saved revision executed").exists)
+        XCTAssertTrue(heading("Saved revision executed").waitForExistence(timeout: 10))
 
         editor.click()
         editor.typeKey("a", modifierFlags: .command)
@@ -36,12 +35,11 @@ final class HTMLExplicitBrowserUITests: XCTestCase {
         XCTAssertTrue(NSPasteboard.general.setString(draft, forType: .string))
         editor.typeKey("v", modifierFlags: .command)
         XCTAssertEqual(editor.value as? String, draft)
-        XCTAssertTrue(heading("Draft revision").waitForExistence(timeout: 10))
-        XCTAssertFalse(heading("Draft revision executed").exists)
+        XCTAssertTrue(heading("Draft revision executed").waitForExistence(timeout: 10))
         XCTAssertEqual(try Data(contentsOf: file), Data(saved.utf8),
                        "Refreshing the preview while editing must not publish the draft")
 
-        tab.rightClick()
+        tab.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5)).rightClick()
         let runSaved = WorkspaceUITestSupport.menuItem("Open Saved HTML in Browser", in: menu)
         XCTAssertTrue(runSaved.waitForExistence(timeout: 5))
         runSaved.click()
@@ -53,9 +51,9 @@ final class HTMLExplicitBrowserUITests: XCTestCase {
         tab.click()
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         XCTAssertEqual(editor.value as? String, draft)
-        XCTAssertTrue(heading("Draft revision").waitForExistence(timeout: 10))
+        XCTAssertTrue(heading("Draft revision executed").waitForExistence(timeout: 10))
         XCTAssertEqual(try Data(contentsOf: file), Data(saved.utf8))
-        tab.rightClick()
+        tab.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.5)).rightClick()
         let saveAndRun = WorkspaceUITestSupport.menuItem("Save and Open HTML in Browser", in: menu)
         XCTAssertTrue(saveAndRun.waitForExistence(timeout: 5))
         saveAndRun.click()

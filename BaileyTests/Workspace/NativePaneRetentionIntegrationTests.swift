@@ -664,6 +664,50 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         XCTAssertTrue(browser.webView === native)
     }
 
+    func testSharedBrowserSurfaceKeepsTheNewHostWhenMovingBetweenWindows() async throws {
+        let browser = BrowserTab(initialFocus: .none)
+        defer { browser.retireContent() }
+        let native = browser.webView
+
+        func makeWindow() -> NSWindow {
+            let window = NSWindow(contentRect: .init(x: 0, y: 0, width: 400, height: 300),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            return window
+        }
+
+        let source = makeWindow()
+        let destination = makeWindow()
+        defer { destination.close(); source.close() }
+        var focused = ""
+        var sourceDetaches = 0
+        source.contentView = NSHostingView(rootView: BrowserPageSurface(
+            webView: native, isRetired: { browser.isRetired },
+            onFocused: { focused = "source" }, onDetach: { sourceDetaches += 1 }
+        ))
+        source.orderBack(nil)
+        try await settle { native.window === source }
+        native.loadHTMLString("<title>Moving page</title><input id='draft'>", baseURL: nil)
+        try await settle { native.title == "Moving page" && !native.isLoading }
+        _ = try await native.evaluateJavaScript("document.getElementById('draft').value = 'unsaved'")
+
+        destination.contentView = NSHostingView(rootView: BrowserPageSurface(
+            webView: native, isRetired: { browser.isRetired }, onFocused: { focused = "destination" }
+        ))
+        destination.orderBack(nil)
+        try await settle { native.window === destination }
+        source.contentView = nil
+        source.close()
+
+        native.onFocused?()
+        XCTAssertEqual(focused, "destination")
+        XCTAssertEqual(sourceDetaches, 0, "The obsolete host must not suspend the live page")
+        XCTAssertTrue(native.window === destination)
+        XCTAssertEqual(native.title, "Moving page")
+        let draft = try await native.evaluateJavaScript("document.getElementById('draft').value") as? String
+        XCTAssertEqual(draft, "unsaved")
+    }
+
     func testClosedBrowserRetiresNativePageBeforeHostDismantles() async throws {
         let project = Project(customDirectory: "/fixture/browser", layout: .init())
         let browser = project.newBrowserTab(initialFocus: .none)

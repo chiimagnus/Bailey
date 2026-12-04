@@ -3,6 +3,44 @@ import XCTest
 
 @MainActor
 final class HTMLFilePreviewUITests: XCTestCase {
+    func testHTMLShortcutRunsProjectPageInItsFileTab() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let source = """
+            <!doctype html><link rel="stylesheet" href="/assets/preview.css?v=2">
+            <h1 id="title">Script not yet run</h1><p class="sentinel">Missing project stylesheet</p>
+            <script src="relative.js"></script><script src="/assets/root.js?v=2"></script>
+            """
+        let file = try fixture.file("项目预览.HTM", text: source)
+        _ = try fixture.file("relative.js", text: "document.getElementById('title').textContent = 'Relative JS';")
+        _ = try fixture.file("assets/root.js", text: "document.getElementById('title').textContent += ' and project-root JS';")
+        _ = try fixture.file("assets/preview.css", text: ".sentinel { display: none; }")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.doubleClick()
+        let editor = window.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10), window.debugDescription)
+        editor.click()
+        let tab = WorkspaceUITestSupport.fileTab(file, in: window)
+        XCTAssertTrue(tab.exists)
+        let page = window.webViews.firstMatch
+        XCTAssertFalse(page.exists)
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        let heading = page.staticTexts["Relative JS and project-root JS"]
+        XCTAssertTrue(heading.waitForExistence(timeout: 10))
+        XCTAssertTrue(page.staticTexts["Missing project stylesheet"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(tab.exists)
+        XCTAssertEqual(window.buttons.matching(identifier: "bailey.tab.file").count, 1)
+        heading.click()
+        app.typeKey("v", modifierFlags: [.command, .shift])
+        XCTAssertTrue(page.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertEqual(editor.value as? String, source)
+        XCTAssertEqual(try Data(contentsOf: file), Data(source.utf8))
+    }
+
     func testBackgroundTabMenuAndSystemShortcutKeepTheirOwnWindowTargets() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
@@ -118,7 +156,7 @@ final class HTMLFilePreviewUITests: XCTestCase {
             <!doctype html>
             <style>body { background: #dbe8fa; } h1 { color: #143558; }</style>
             <h1>WebKit layout acceptance</h1>
-            <script>document.querySelector('h1').textContent='Script must not execute';</script>
+            <script>document.querySelector('h1').dataset.executed = 'yes';</script>
             """
         let file = try fixture.file("布局.HTM", text: source)
         let app = try WorkspaceUITestSupport.launch(
@@ -144,14 +182,19 @@ final class HTMLFilePreviewUITests: XCTestCase {
         XCTAssertTrue(webView.waitForExistence(timeout: 10), window.debugDescription)
         let heading = webView.staticTexts.matching(identifier: "WebKit layout acceptance").firstMatch
         XCTAssertTrue(heading.waitForExistence(timeout: 10), webView.debugDescription)
-        XCTAssertFalse(webView.staticTexts["Script must not execute"].exists)
         XCTAssertFalse(editor.exists)
 
         let tab = WorkspaceUITestSupport.fileTab(file, in: window)
         tab.rightClick()
         let split = WorkspaceUITestSupport.menuItem("Show Side by Side", in: app)
-        XCTAssertTrue(split.waitForExistence(timeout: 5))
-        XCUIElement.perform(withKeyModifiers: .option) { split.click() }
+        XCUIElement.perform(withKeyModifiers: .option) {
+            XCTAssertTrue(split.waitForExistence(timeout: 5))
+            XCTAssertTrue(split.isEnabled)
+        }
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(split.waitForNonExistence(timeout: 5))
+        heading.click()
+        app.typeKey("v", modifierFlags: [.command, .shift, .option])
         XCTAssertTrue(heading.waitForExistence(timeout: 10))
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         XCTAssertEqual(editor.value as? String, source)
