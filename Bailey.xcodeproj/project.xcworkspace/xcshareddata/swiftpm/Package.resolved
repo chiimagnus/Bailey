@@ -1,5 +1,5 @@
 {
-  "originHash" : "5e3e59eabc673a283719a47d35e678eba19760d236ed9ad0870cbe5ef58e859a",
+  "originHash" : "92d1bb2e2e876762ca4fcf77b37c23d612de64715af7d6022b46f814f136e3b4",
   "pins" : [
     {
       "identity" : "fuzzymatch",
@@ -53,6 +53,15 @@
       "state" : {
         "revision" : "0b5c2cfaaec8d6193db206f675048eeb5ce95f71",
         "version" : "0.1.0"
+      }
+    },
+    {
+      "identity" : "xmlcoder",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/maxdesiatov/XMLCoder.git",
+      "state" : {
+        "revision" : "42f62383dbcd074440cb1f6a750b9c02df9e7325",
+        "version" : "0.18.2"
       }
     },
     {

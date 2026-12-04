@@ -80,6 +80,7 @@ final class FileTab: nonisolated Identifiable {
     private(set) var content: Content
     private(set) var mediaPlayer: AVPlayer?
     private(set) var documentPreview: OfficeDocumentPreview?
+    private(set) var xlsxDataPreview: XLSXDataPreview?
     private(set) var pdfPreview: PDFDocumentPreview?
     private(set) var mediaSleeping = false
     @ObservationIgnored private var mediaEnvironmentObservation: NativeMediaEnvironmentObservation?
@@ -1178,11 +1179,19 @@ final class FileTab: nonisolated Identifiable {
         }
     }
 
+    func prepareWorkbookData() -> XLSXDataPreview? {
+        guard !isRetired, case .document(let document) = content, document.kind == .workbook else { return nil }
+        if xlsxDataPreview == nil { xlsxDataPreview = XLSXDataPreview(document) }
+        return xlsxDataPreview
+    }
+
     private func retireDocumentPreview() {
         documentPreview?.retire()
         pdfPreview?.retire()
+        xlsxDataPreview?.retire()
         documentPreview = nil
         pdfPreview = nil
+        xlsxDataPreview = nil
     }
 
     func reopen(using encoding: TextFileEncoding?) {

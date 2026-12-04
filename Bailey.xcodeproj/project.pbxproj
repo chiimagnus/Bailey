@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		BC1000000000000000000093 /* CoreXLSXData in Frameworks */ = {isa = PBXBuildFile; productRef = BC1000000000000000000092 /* CoreXLSXData */; };
 		BC1000000000000000000083 /* ZIPFoundation in Frameworks */ = {isa = PBXBuildFile; productRef = BC1000000000000000000082 /* ZIPFoundation */; };
 		BC1000000000000000000073 /* RasterRegions in Frameworks */ = {isa = PBXBuildFile; productRef = BC1000000000000000000072 /* RasterRegions */; };
 		BC1000000000000000000043 /* MermaidRender in Frameworks */ = {isa = PBXBuildFile; productRef = BC1000000000000000000042 /* MermaidRender */; };
@@ -77,6 +78,7 @@
 				BC1000000000000000000033 /* SwiftDraw in Frameworks */,
 				BC1000000000000000000073 /* RasterRegions in Frameworks */,
 				BC1000000000000000000083 /* ZIPFoundation in Frameworks */,
+				BC1000000000000000000093 /* CoreXLSXData in Frameworks */,
 				BC1000000000000000000053 /* Markdown in Frameworks */,
 				BC1000000000000000000063 /* SwiftUIMath in Frameworks */,
 				BC1000000000000000000043 /* MermaidRender in Frameworks */,
@@ -150,6 +152,7 @@
 			name = Bailey;
 			packageProductDependencies = (
 				BC1000000000000000000082 /* ZIPFoundation */,
+				BC1000000000000000000092 /* CoreXLSXData */,
 				AA10000000000000000000B1 /* GhosttyTerminal */,
 				AA10000000000000000000B3 /* GhosttyTheme */,
 				BB80000000000000000000A1 /* TreeSitterResource */,
@@ -223,6 +226,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				BC1000000000000000000081 /* XCRemoteSwiftPackageReference "ZIPFoundation" */,
+				BC1000000000000000000091 /* XCLocalSwiftPackageReference "Vendor/CoreXLSXData" */,
 				AA10000000000000000000B0 /* XCRemoteSwiftPackageReference "libghostty-spm" */,
 				AA30000000000000000000A0 /* XCLocalSwiftPackageReference "Vendor/TreeSitterTSX" */,
 				AA70000000000000000000A0 /* XCLocalSwiftPackageReference "Vendor/Neon" */,
@@ -536,6 +540,10 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
+		BC1000000000000000000091 /* XCLocalSwiftPackageReference "Vendor/CoreXLSXData" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Vendor/CoreXLSXData;
+		};
 		BC1000000000000000000051 /* XCLocalSwiftPackageReference "Vendor/swift-markdown" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = Vendor/swift-markdown;
@@ -612,6 +620,11 @@
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		BC1000000000000000000092 /* CoreXLSXData */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = BC1000000000000000000091 /* XCLocalSwiftPackageReference "Vendor/CoreXLSXData" */;
+			productName = CoreXLSXData;
+		};
 		BC1000000000000000000082 /* ZIPFoundation */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = BC1000000000000000000081 /* XCRemoteSwiftPackageReference "ZIPFoundation" */;

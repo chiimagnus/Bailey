@@ -43,6 +43,8 @@ SVG 共用 [本地 SwiftDraw](../Vendor/SwiftDraw/README.md)；版本、许可�
 PPTX、XLSX 版式使用系统 Quick Look，只读取由本机后端确认的私有快照。
 固定 [ZIPFoundation 0.9.21](https://github.com/weichsel/ZIPFoundation/tree/e7048f0569f0ba37df26f8357f560b9d25e9a284)
 负责 ZIP 成员读取，Bailey 校验实际展开量、CRC、包内 XML 和关系；不传入外部资源或主动内容。
+XLSX 数据读取复用 [CoreXLSX 数据解码子集](../Vendor/CoreXLSXData/README.md)及 XMLCoder。
+它只解码已校验的包内数据成员，不使用上游 ZIP 和默认部件路径。
 Word 由系统默认应用打开，不打包 Office 渲染引擎。
 PDF 使用系统 Core Graphics 检查文档边界，并用 PDFKit 阅读和搜索，不引入第三方 PDF 依赖。
 
@@ -133,6 +135,8 @@ bun scripts/generate-material-file-icons.ts /path/to/vscode-material-icon-theme
 | JetBrains Mono | [OFL](../Bailey/Resources/Fonts/OFL.txt) |
 | Nerd Fonts | [许可证原文](../Bailey/Resources/Fonts/LICENSE-nerd-fonts.txt) |
 | ZIPFoundation | [源码](https://github.com/weichsel/ZIPFoundation) · [MIT](../Bailey/Resources/Licenses/LICENSE-zipfoundation.txt) |
+| CoreXLSX 数据解码 | [固定源码与本地补丁](../Vendor/CoreXLSXData/README.md) · [Apache 2.0](../Bailey/Resources/Licenses/LICENSE-corexlsx.txt) |
+| XMLCoder | [源码](https://github.com/CoreOffice/XMLCoder) · [MIT](../Bailey/Resources/Licenses/LICENSE-xmlcoder.txt) |
 | Ghostty / Swift packages | [Package.resolved](../Bailey.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved) · 许可证随上游源码维护 |
 | Tree-sitter TSX | [来源与固定提交](#语法解析与-diff) |
 | swift-markdown | [固定源码与本地入口](../Vendor/swift-markdown/README.md) · [Apache-2.0](../Bailey/Resources/Licenses/LICENSE-swift-markdown.txt) |
