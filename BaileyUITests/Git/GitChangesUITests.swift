@@ -1255,6 +1255,160 @@ final class GitChangesUITests: XCTestCase {
                        Data(" M alpha.txt\n M beta.txt\n".utf8))
     }
 
+    func testSlowFetchKeepsCurrentReadsAndAnotherProjectsStageAvailable() throws {
+        try exerciseSlowGitTransfer(push: false)
+    }
+
+    func testSlowPushKeepsCurrentReadsAndAnotherProjectsStageAvailable() throws {
+        try exerciseSlowGitTransfer(push: true)
+    }
+
+    private func exerciseSlowGitTransfer(push: Bool) throws {
+        let first = try WorkspaceUITestFixture(in: self)
+        let second = try WorkspaceUITestFixture(in: self)
+        let firstFile = try first.file("first-transfer.txt", text: "A committed\n")
+        let secondFile = try second.file("second-transfer.txt", text: "B committed\n")
+        try first.initializeGit()
+        try second.initializeGit()
+        let transport = try WorkspaceUITestFixture(in: self, baseDirectory: first.root.appendingPathComponent(".git"))
+        try transport.git(["init", "--bare", "-q", "-b", "main"])
+        try first.git(["remote", "add", "origin", transport.root.path])
+        try first.git(["push", "-qu", "origin", "main"])
+        let action = push ? "Push" : "Fetch"
+        let receivedReference: URL
+        if push {
+            try Data("A pushed baseline\n".utf8).write(to: firstFile)
+            try first.git(["add", "first-transfer.txt"])
+            try first.git(["commit", "-qm", "Push fixture target"])
+            try transport.git(["config", "core.filesRefLockTimeout", "90000"])
+            receivedReference = transport.root.appendingPathComponent("refs/heads/main")
+        } else {
+            let original = String(decoding: try transport.git(["rev-parse", "refs/heads/main"]),
+                                  as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            try transport.git(["update-ref", "refs/heads/received-during-transfer", original])
+            try first.git(["config", "core.filesRefLockTimeout", "90000"])
+            receivedReference = first.root.appendingPathComponent(".git/refs/remotes/origin/received-during-transfer")
+        }
+        // Use Git's real native, bounded ref-lock wait; no executable test
+        // scripts or alternate transports are allowed in the GUI sandbox.
+        let lock = receivedReference.appendingPathExtension("lock")
+        try FileManager.default.createDirectory(at: lock.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        let upstreamBefore = try? Data(contentsOf: receivedReference)
+        try Data().write(to: lock, options: .withoutOverwriting)
+        var fixtureOwnsLock = true
+        defer { if fixtureOwnsLock { try? FileManager.default.removeItem(at: lock) } }
+        try Data("A changed\n".utf8).write(to: firstFile)
+        try Data("B changed\n".utf8).write(to: secondFile)
+
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: first.root)
+        let window = app.windows.firstMatch
+        let projectDock = WorkspaceUITestSupport.element("bailey.dock.projects", in: app)
+        func select(_ fixture: WorkspaceUITestFixture) throws {
+            guard app.state == .runningForeground else {
+                throw NSError(domain: "GitTransferUITest", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: "Bailey Dev must own the foreground before selecting a project"
+                ])
+            }
+            projectDock.click()
+            let row = window.descendants(matching: .any).matching(identifier: "bailey.project.row")
+                .matching(NSPredicate(format: "label CONTAINS %@", fixture.root.lastPathComponent)).firstMatch
+            guard row.waitForExistence(timeout: 10) else {
+                throw NSError(domain: "GitTransferUITest", code: 2, userInfo: [
+                    NSLocalizedDescriptionKey: "The exact fixture project row did not appear"
+                ])
+            }
+            row.click()
+            guard awaitGit(12, { row.isSelected && app.state == .runningForeground }) else {
+                throw NSError(domain: "GitTransferUITest", code: 3, userInfo: [
+                    NSLocalizedDescriptionKey: "The exact fixture project was not selected in the foreground"
+                ])
+            }
+            let gitDock = window.buttons["bailey.dock.git"]
+            if !gitDock.isSelected { app.typeKey("g", modifierFlags: [.command, .shift]) }
+        }
+        func awaitGit(_ timeout: TimeInterval = 12, _ condition: @escaping () -> Bool) -> Bool {
+            let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
+            return XCTWaiter.wait(for: [expectation], timeout: timeout) == .completed
+        }
+        app.typeKey("a", modifierFlags: [.command, .shift])
+        try WorkspaceUITestSupport.choose(second.root, in: app, window: window)
+        try select(first)
+        let rowA = WorkspaceUITestSupport.fileRow(firstFile, in: window, relativeTo: first.root)
+        let rowB = WorkspaceUITestSupport.fileRow(secondFile, in: window, relativeTo: second.root)
+        guard rowA.waitForExistence(timeout: 20) else { return XCTFail("Missing first Git change") }
+        let more = window.descendants(matching: .any).matching(identifier: "bailey.git.more-actions").firstMatch
+        guard more.waitForExistence(timeout: 10) else { return XCTFail("Missing Git transfer menu") }
+        let stageAll = app.menuItems["Stage All Changes"]
+        let fileMenu = app.menuBars.menuBarItems["File"]
+        fileMenu.click()
+        XCTAssertTrue(stageAll.waitForExistence(timeout: 8))
+        XCTAssertTrue(stageAll.isEnabled)
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        more.click()
+        let transfer = app.menuItems[action]
+        guard transfer.waitForExistence(timeout: 6), transfer.isEnabled else {
+            return XCTFail("Git \(action) must be available before the transfer starts")
+        }
+        transfer.click()
+        fileMenu.click()
+        XCTAssertTrue(stageAll.waitForExistence(timeout: 8))
+        XCTAssertFalse(stageAll.isEnabled, "A conflicting write in A must stay disabled")
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        XCTAssertFalse(window.buttons["Show Git Output"].exists, "The native transfer must be waiting, not failed")
+        XCTAssertEqual(try? Data(contentsOf: receivedReference), upstreamBefore)
+        let during = try first.file("during-transfer.txt", text: "A watcher refresh\n")
+        XCTAssertTrue(WorkspaceUITestSupport.fileRow(during, in: window, relativeTo: first.root)
+            .waitForExistence(timeout: 10), "Git Changes should refresh while the transfer is held")
+        XCTAssertTrue((try first.git(["diff", "--cached", "--name-only"])).isEmpty)
+        let headBadge = window.buttons["main, Worktree"]
+        if headBadge.waitForExistence(timeout: 8) {
+            headBadge.click()
+            let historicalRow = window.descendants(matching: .any)
+                .matching(identifier: "bailey.git.history.file")
+                .matching(NSPredicate(format: "label ENDSWITH %@", ", first-transfer.txt")).firstMatch
+            XCTAssertTrue(historicalRow.waitForExistence(timeout: 10),
+                          "Committed file details remain navigable while the ref update waits")
+        } else {
+            XCTFail("Missing Graph head while the transfer is running")
+        }
+
+        try select(second)
+        guard rowB.waitForExistence(timeout: 15) else {
+            return XCTFail("Independent project did not show its own Git change before A finished")
+        }
+        XCTAssertFalse(rowA.exists)
+        app.typeKey("e", modifierFlags: [.command, .shift])
+        fileMenu.click()
+        XCTAssertTrue(stageAll.waitForExistence(timeout: 8))
+        XCTAssertTrue(stageAll.isEnabled, "B's File menu must not inherit A's busy state")
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        app.typeKey("y", modifierFlags: [.command, .shift])
+        XCTAssertTrue(awaitGit { (try? second.git(["show", ":second-transfer.txt"])) == Data("B changed\n".utf8) })
+        XCTAssertTrue(FileManager.default.fileExists(atPath: lock.path))
+        XCTAssertEqual(try? Data(contentsOf: receivedReference), upstreamBefore)
+        XCTAssertFalse(window.buttons["Show Git Output"].exists)
+        XCTAssertTrue((try first.git(["diff", "--cached", "--name-only"])).isEmpty)
+
+        try FileManager.default.removeItem(at: lock)
+        fixtureOwnsLock = false
+        let firstHead = try first.git(["rev-parse", "HEAD"])
+        XCTAssertTrue(awaitGit {
+            let ref = push
+                ? try? transport.git(["rev-parse", "refs/heads/main"])
+                : try? first.git(["rev-parse", "refs/remotes/origin/received-during-transfer"])
+            return ref == firstHead
+        }, "Wait for the real transport result, not just the release marker")
+        XCTAssertEqual(try second.git(["show", ":second-transfer.txt"]), Data("B changed\n".utf8))
+        try select(first)
+        XCTAssertTrue(rowA.waitForExistence(timeout: 12))
+        XCTAssertFalse(rowB.exists)
+        fileMenu.click()
+        XCTAssertTrue(stageAll.waitForExistence(timeout: 8))
+        XCTAssertTrue(stageAll.isEnabled)
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+    }
+
     func testChangingProjectsCannotDisplayOrWriteTheFormerGitRepository() throws {
         let firstFixture = try WorkspaceUITestFixture(in: self)
         let first = try firstFixture.file("first-change.txt", text: "first committed\n")
