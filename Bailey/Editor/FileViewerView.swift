@@ -243,6 +243,7 @@ final class FileTab: nonisolated Identifiable {
         graphicViewportPosition = nil
         invalidateReload()
         retireMedia()
+        versionPreviewMedia = nil
         retireDocumentPreview()
         content = .loading
         retireNativeEditor()
@@ -423,6 +424,10 @@ final class FileTab: nonisolated Identifiable {
     // explicitly opened document is an ordinary file tab.
     @ObservationIgnored private var openingReadDirectory: String?
     @ObservationIgnored private var backend: WorkspaceBackend
+    @ObservationIgnored private var versionResource: PreviewResource?
+    @ObservationIgnored private var readVersionPreviewBytes: (@Sendable (Int) async throws -> Data)?
+    @ObservationIgnored private var versionPreviewMedia: MarkdownMedia.Accepted?
+
     /// The workspace this file belongs to: nil for this Mac, else the machine
     /// it was opened from. Part of the tab's identity, so the same path on two
     /// machines is two tabs, and a file opened locally is never read-only.
@@ -675,6 +680,8 @@ final class FileTab: nonisolated Identifiable {
     }
 
     var canPreviewMarkdown: Bool { canPreviewFile && previewKind == .markdown }
+
+    var isGitVersionPreview: Bool { versionResource != nil }
 
     var offersTextEncoding: Bool {
         switch content {
@@ -956,6 +963,7 @@ final class FileTab: nonisolated Identifiable {
     }
 
     func previewResource(in directory: String?) -> PreviewResource {
+        if let versionResource { return versionResource }
         let authorized = previewAssetDirectory(in: directory)
         if previewKind == .markdown,
            let cached = cachedMarkdownResource, cached.path == path, cached.directory == authorized {
@@ -1139,7 +1147,7 @@ final class FileTab: nonisolated Identifiable {
     }
 
     var canOpenDocumentExternally: Bool {
-        !isRetired && !deletedFromWorkspace && workspaceIdentity == nil && backend is LocalWorkspaceBackend
+        !isRetired && !deletedFromWorkspace && versionResource == nil && workspaceIdentity == nil && backend is LocalWorkspaceBackend
             && ReadOnlyDocument.isCandidate(path)
     }
 
@@ -1271,6 +1279,58 @@ final class FileTab: nonisolated Identifiable {
         observeNativeEdits()
     }
 
+    static func supportsVersionPreview(_ path: String) -> Bool {
+        let suffix = (path as NSString).pathExtension.lowercased()
+        return FilePreviewKind(path: path) != nil || imageExtensionHints.contains(suffix)
+            || ReadOnlyDocument.isCandidate(path) || NativeMedia.candidate(suffix) != nil
+    }
+
+    nonisolated static func versionPreviewLimit(for path: String) -> Int {
+        let suffix = (path as NSString).pathExtension.lowercased()
+        if suffix == "pdf" { return ReadOnlyDocument.pdfInputLimit }
+        if imageExtensionHints.contains(suffix) { return maxImageBytes }
+        if NativeMedia.candidate(suffix) != nil { return 64 << 20 }
+        return maxTextBytes
+    }
+
+    /// Versions use the file renderer but never create a writable workspace tab.
+    static func versionPreview(
+        data: Data, resource: PreviewResource, workspaceIdentity: String?,
+        encoding: TextFileEncoding? = nil, read: @escaping @Sendable (Int) async throws -> Data
+    ) async throws -> FileTab {
+        let suffix = (resource.path as NSString).pathExtension.lowercased()
+        let tab = FileTab(path: resource.path, backend: resource.backend, workspaceIdentity: workspaceIdentity)
+        tab.versionResource = resource
+        tab.readVersionPreviewBytes = read
+        tab.readOnlyReason = String(localized: "Read-only Git preview", table: "Git")
+        if NativeMedia.candidate(suffix) != nil {
+            let staged = try await MarkdownMedia.loadSnapshot(data, pathExtension: suffix)
+            try Task.checkCancellation()
+            tab.versionPreviewMedia = staged
+            tab.content = .media(staged.media)
+            tab.installMedia(staged.media)
+            return tab
+        }
+        let loaded = try await decodeContent(data, path: resource.path, backend: resource.backend,
+                                             override: encoding, version: nil, allowsAnnotations: false)
+        let geometry: (paragraphs: [SourceContentStorage.Paragraph], index: SourceContentStorage.InitialIndex)?
+        if case .text = loaded.content { geometry = await prepareNativeGeometry(loaded.text) }
+        else { geometry = nil }
+        try Task.checkCancellation()
+        tab.content = loaded.content
+        tab.savedText = loaded.text
+        tab.savedSourceVersion = loaded.sourceVersion
+        tab.savedTextPreservesOriginalBytes = loaded.textPreservesOriginalBytes
+        if let encoding = loaded.encoding { tab.fileEncoding = encoding }
+        if case .text = loaded.content {
+            tab.installNativeDocument(loaded.text, paragraphs: geometry?.paragraphs ?? [], index: geometry?.index)
+            tab.previewOverride = true
+        } else if case .image(let image) = loaded.content, image.animationFrameCount > 1 {
+            tab.gifPlayback = GIFPlayback()
+        }
+        return tab
+    }
+
     // MARK: - Remote workspace
 
     func waitForText() async throws {
@@ -1365,6 +1425,7 @@ final class FileTab: nonisolated Identifiable {
 
     func refreshWhenSelected() {
         hasReadDemand = true
+        if versionResource != nil { return }
         if readOnlyReason != nil, let workspaceIdentity {
             SSHHostWorkspaces.retryConnection(for: workspaceIdentity, path: path)
             return
@@ -1381,7 +1442,7 @@ final class FileTab: nonisolated Identifiable {
     }
 
     func watchLocalContent() async {
-        guard workspaceIdentity == nil else { return }
+        guard versionResource == nil, workspaceIdentity == nil else { return }
         let expectedPath = path
         await GitFileEventWatcher.watchContent(files: [expectedPath]) { [weak self] in
             guard let self, self.path == expectedPath, self.canReplaceBrowsingTab else { return }
@@ -1801,7 +1862,8 @@ final class FileTab: nonisolated Identifiable {
         let target = backend
         let sourcePath = path
         let size = preview.pixelSize
-        let original = try await Self.readOriginalImage(sourcePath, backend: target, version: version) { bytes, source in
+        let sourceBytes = try await target.read(path: sourcePath, maxBytes: version.byteCount)
+        let original = try await Self.decodeOriginalImage(sourceBytes, version: version) { bytes, source in
             try RasterPreview.original(bytes, source: source, size: size)
         }
         let bytes = try await ImageAnnotationDrawing.export(snapshot, source: original, options: options)
@@ -2313,7 +2375,9 @@ final class FileTab: nonisolated Identifiable {
     private func imageRequest<Output: Sendable>(
         _ decode: @escaping @Sendable (Data, sending CGImageSource) throws -> Output
     ) -> (() async throws -> Output)? {
-        guard readOnlyReason == nil, let version = savedSourceVersion else { return nil }
+        guard (readOnlyReason == nil || readVersionPreviewBytes != nil),
+              let version = savedSourceVersion else { return nil }
+        let reader = readVersionPreviewBytes
         let backend = self.backend
         let path = self.path
         let target = targetGeneration
@@ -2324,7 +2388,9 @@ final class FileTab: nonisolated Identifiable {
             try Task.checkCancellation()
             let id = UUID()
             let task = Task {
-                try await Self.readOriginalImage(path, backend: backend, version: version, decode: decode)
+                let bytes = if let reader { try await reader(version.byteCount) }
+                            else { try await backend.read(path: path, maxBytes: version.byteCount) }
+                return try await Self.decodeOriginalImage(bytes, version: version, decode: decode)
             }
             self?.originalImageTask?.cancel()
             self?.originalImageTask = (id, { task.cancel() })
@@ -2343,11 +2409,10 @@ final class FileTab: nonisolated Identifiable {
         }
     }
 
-    @concurrent private static func readOriginalImage<Output: Sendable>(
-        _ path: String, backend: WorkspaceBackend, version: WorkspaceFileVersion,
+    @concurrent private static func decodeOriginalImage<Output: Sendable>(
+        _ bytes: Data, version: WorkspaceFileVersion,
         decode: @Sendable (Data, sending CGImageSource) throws -> Output
     ) async throws -> Output {
-        let bytes = try await backend.read(path: path, maxBytes: version.byteCount)
         try Task.checkCancellation()
         guard version.matches(bytes) else { throw WorkspaceError.changedExternally }
         try Task.checkCancellation()
@@ -2433,6 +2498,15 @@ final class FileTab: nonisolated Identifiable {
             reusingSourceVersion?.byteCount == data.count ? WorkspaceFileVersion(data: data) : nil
         )
         if let version, version == reusingSourceVersion { return nil }
+        return try await decodeContent(data, path: path, backend: backend, override: override,
+                                       version: version, allowsAnnotations: true)
+    }
+
+    @concurrent private static func decodeContent(
+        _ data: Data, path: String, backend: WorkspaceBackend, override: TextFileEncoding?,
+        version: WorkspaceFileVersion?, allowsAnnotations: Bool
+    ) async throws -> LoadedContent {
+        let suffix = (path as NSString).pathExtension.lowercased()
         if (suffix == "svg" || suffix == "svgz"), data.starts(with: [0x1f, 0x8b, 0x08]) {
             return LoadedContent(
                 content: .unavailable(String(localized: "Compressed SVG is not supported. Open an uncompressed SVG file.",
@@ -2447,7 +2521,7 @@ final class FileTab: nonisolated Identifiable {
                     throw CocoaError(.fileReadCorruptFile)
                 }
                 let version = version ?? WorkspaceFileVersion(data: data)
-                let annotations = preview.animationFrameCount <= 1
+                let annotations = allowsAnnotations && preview.animationFrameCount <= 1
                     ? await ImageAnnotationSidecar.load(image: path, backend: backend, version: version, size: preview.pixelSize)
                     : nil
                 return LoadedContent(
@@ -2535,7 +2609,7 @@ struct FileViewerView: View {
             switch file.content {
             case .text:
                 VStack(spacing: 0) {
-                    if let reason = file.readOnlyReason {
+                    if !file.isGitVersionPreview, let reason = file.readOnlyReason {
                         RemoteReadOnlyBanner(message: reason)
                             .frame(height: 22)
                     }

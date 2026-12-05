@@ -2042,11 +2042,11 @@ struct RecentCommitsView: View {
                         Button(String(localized: "View File at Revision", table: "Git")) {
                             fileAction(commit, file, .viewRevision)
                         }
-                        .disabled(isBinaryFile(commit, file))
+                        .disabled(isBinaryFile(commit, file) && !FileTab.supportsVersionPreview(file.path))
                         Button(String(localized: "Compare with Working File", table: "Git")) {
                             fileAction(commit, file, .compareWorktree)
                         }
-                        .disabled(isBinaryFile(commit, file))
+                        .disabled(isBinaryFile(commit, file) && !FileTab.supportsVersionPreview(file.path))
                         Button(String(localized: "Open Working File", table: "Git")) {
                             fileAction(commit, file, .openWorkingFile)
                         }

@@ -157,6 +157,10 @@ final class Project: nonisolated Identifiable {
     func filePreviewToggle(for tab: PaneTab) -> (
         mode: FilePreviewMode, title: String, canToggle: Bool, canShowSideBySide: Bool
     )? {
+        if case .diff(let diff) = tab.content, diff.supportsVersionPreview {
+            let mode: FilePreviewMode = diff.showsVersionPreview ? .source : .preview
+            return (mode, mode.title, true, false)
+        }
         guard case .file(let file) = tab.content, let kind = file.previewKind else { return nil }
         let current = filePreviewMode(for: tab)
         let mode: FilePreviewMode = current == .source ? .preview : .source
@@ -175,8 +179,13 @@ final class Project: nonisolated Identifiable {
     }
 
     func setFilePreviewMode(_ mode: FilePreviewMode, for tab: PaneTab) {
-        guard tabs.contains(where: { $0 === tab }), case .file(let file) = tab.content,
-              file.setFilePreview(mode == .preview) else { return }
+        guard tabs.contains(where: { $0 === tab }) else { return }
+        if case .diff(let diff) = tab.content {
+            guard mode != .sideBySide, diff.supportsVersionPreview else { return }
+            diff.showsVersionPreview = mode == .preview
+            return
+        }
+        guard case .file(let file) = tab.content, file.setFilePreview(mode == .preview) else { return }
         if mode == .sideBySide { keepBrowsingTab(tab.id) }
         dock.setFilePreview(of: tab.id, visible: mode == .sideBySide)
     }

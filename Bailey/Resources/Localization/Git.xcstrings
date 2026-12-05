@@ -1,6 +1,24 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Before" : {
+      "localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "旧版"}}}
+    },
+    "After" : {
+      "localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "新版"}}}
+    },
+    "Saved Worktree" : {
+      "localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "工作区（已保存）"}}}
+    },
+    "Read-only Git preview" : {
+      "localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "Git 版本预览（只读）"}}}
+    },
+    "File not present in this version" : {
+      "localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "此版本没有这个文件"}}}
+    },
+    "Preview Unavailable" : {
+      "localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "无法预览"}}}
+    },
     "Stage" : {
       "localizations": {
         "zh-Hans": {

@@ -5,6 +5,17 @@ nonisolated struct PreviewResource: Sendable {
     let directory: String?
     let backend: any WorkspaceBackend
 
+    /// An immutable repository tree/index, not permission to read a like-named local file.
+    let readVersion: (@Sendable (String, Int) async throws -> Data)?
+
+    init(path: String, directory: String?, backend: any WorkspaceBackend,
+         readVersion: (@Sendable (String, Int) async throws -> Data)? = nil) {
+        self.path = path
+        self.directory = directory
+        self.backend = backend
+        self.readVersion = readVersion
+    }
+
     struct AssetVersion: Sendable {
         let bytes: WorkspaceFileVersion
         let localFile: LocalWorkspaceBackend.ReadableFile?
@@ -58,7 +69,8 @@ nonisolated struct PreviewResource: Sendable {
             throw CocoaError(.fileReadNoPermission)
         }
         if components.path.hasPrefix("/") {
-            let root = try await repository.resolve(for: path, backend: backend)
+            let root = if readVersion != nil { directory }
+                       else { try await repository.resolve(for: path, backend: backend) }
             let candidate = root + components.path
             guard let lexical = LocalPathScope.lexicalPath(candidate),
                   LocalPathScope.contains(lexical, in: root) else {
@@ -102,7 +114,10 @@ nonisolated struct PreviewResource: Sendable {
     ) async throws -> (replacement: Data?, version: AssetVersion) {
         let bytes: Data
         let localFile: LocalWorkspaceBackend.ReadableFile?
-        if let backend = backend as? LocalWorkspaceBackend {
+        if readVersion != nil {
+            bytes = try await readScoped(candidate, directory: directory, maxBytes: maxBytes)
+            localFile = nil
+        } else if let backend = backend as? LocalWorkspaceBackend {
             let sample = try await backend.revalidatePreviewFile(
                 candidate, maxBytes: maxBytes, confinedTo: directory, previous: previous?.localFile)
             if let data = sample.data {
@@ -126,6 +141,13 @@ nonisolated struct PreviewResource: Sendable {
 
     // Preserve symlink/.. until the backend resolves the actual file.
     private func readScoped(_ candidate: String, directory: String, maxBytes: Int, prefixOnly: Bool = false) async throws -> Data {
+        if let readVersion {
+            guard let normalized = LocalPathScope.lexicalPath(candidate),
+                  normalized != directory, LocalPathScope.contains(normalized, in: directory) else {
+                throw CocoaError(.fileReadNoPermission)
+            }
+            return try await readVersion(normalized, maxBytes)
+        }
         if let local = backend as? LocalWorkspaceBackend {
             return try await local.read(path: candidate, maxBytes: maxBytes, confinedTo: directory, prefixOnly: prefixOnly)
         }
@@ -133,6 +155,7 @@ nonisolated struct PreviewResource: Sendable {
     }
 
     func resolvedNavigation(_ action: MarkdownNavigation) async throws -> (path: String, location: MarkdownFileLocation?) {
+        guard readVersion == nil else { throw CocoaError(.fileReadNoPermission) }
         let candidate: String
         let directory: String
         switch action {

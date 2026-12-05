@@ -1625,6 +1625,56 @@ final class GitChangesUITests: XCTestCase {
             "Mark Resolved must not silently commit or cancel the ongoing merge")
     }
 
+    func testGitPreviewRendersBothStagedMarkdownVersionsAndReturnsToSource() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let note = try fixture.file("note.md", text: "# Committed preview\n\nBASE_VERSION_BODY\n")
+        try fixture.initializeGit()
+        try "# Indexed preview\n\nINDEX_VERSION_BODY\n".write(to: note, atomically: true, encoding: .utf8)
+        try fixture.git(["add", "--", "note.md"])
+        try "# Saved worktree\n\nUNSTAGED_VERSION_BODY\n".write(to: note, atomically: true, encoding: .utf8)
+        let expectedIndex = try fixture.git(["show", ":note.md"])
+
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let window = app.windows.firstMatch
+        let staged = WorkspaceUITestSupport.fileRow(note, in: window, relativeTo: fixture.root)
+        XCTAssertTrue(staged.waitForExistence(timeout: 25))
+        staged.click()
+        let diffTab = window.buttons.matching(identifier: "bailey.tab.diff").firstMatch
+        XCTAssertTrue(diffTab.waitForExistence(timeout: 15))
+        diffTab.click()
+        let source = window.scrollViews.containing(.textView, identifier: "bailey.diff.canonical").firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        let sourceViewport = source.frame
+        diffTab.rightClick()
+        let tabMenu = app.menus.containing(.menuItem, identifier: "Close Others").firstMatch
+        let showPreview = WorkspaceUITestSupport.menuItem("Show Preview", in: tabMenu)
+        XCTAssertTrue(showPreview.waitForExistence(timeout: 8))
+        XCTAssertTrue(showPreview.isEnabled)
+        showPreview.click()
+        XCTAssertTrue(window.staticTexts["BASE_VERSION_BODY"].firstMatch.waitForExistence(timeout: 15))
+        let indexed = window.staticTexts["INDEX_VERSION_BODY"].firstMatch
+        XCTAssertTrue(indexed.waitForExistence(timeout: 15))
+        XCTAssertFalse(window.staticTexts["UNSTAGED_VERSION_BODY"].exists)
+        let reader = window.descendants(matching: .any).matching(identifier: "bailey.markdown.preview").firstMatch
+        XCTAssertTrue(reader.waitForExistence(timeout: 10))
+        XCTAssertEqual(reader.frame.minY, sourceViewport.minY, accuracy: 1, "No header may take space from the document")
+        XCTAssertEqual(reader.frame.maxY, sourceViewport.maxY, accuracy: 1, "No footer may take space from the document")
+        XCTAssertFalse(window.buttons["bailey.diff.version-preview"].exists)
+        indexed.click()
+        let fileMenu = app.menuBars.menuBarItems["File"]
+        fileMenu.click()
+        let showSource = WorkspaceUITestSupport.menuItem("Show Source", in: fileMenu)
+        XCTAssertTrue(showSource.waitForExistence(timeout: 8))
+        XCTAssertTrue(showSource.isEnabled)
+        showSource.click()
+        XCTAssertTrue(reader.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        let bytes = try fixture.git(["show", ":note.md"])
+        XCTAssertEqual(bytes, expectedIndex)
+        XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), "# Saved worktree\n\nUNSTAGED_VERSION_BODY\n")
+    }
+
     func testFolderInlineStageAndUnstageAreScopedToThatDirectory() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let insideA = try fixture.file("selected/a.txt", text: "A old\n")
