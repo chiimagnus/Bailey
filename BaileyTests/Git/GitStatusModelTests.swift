@@ -379,36 +379,54 @@ final class GitStatusModelTests: XCTestCase {
             model.displayChanges(filter: filter, mode: .tree, closed: [])
         }
         XCTAssertNotNil(tree().file(path: first, sections: [.unstaged]))
-        model.toggleChangeFolder("src")
+        model.toggleChangeFolder("src", section: .unstaged)
         XCTAssertNil(tree().file(path: first, sections: [.unstaged]))
         XCTAssertNotNil(tree().file(path: sibling, sections: [.unstaged]))
 
         model.stageEntries(model.changedEntries.filter { $0.path == first })
         try await wait { model.stagedEntries.map(\.path) == [first] && !model.isBusy && !model.isRefreshing }
         XCTAssertEqual(git(["diff", "--cached", "--name-only"]), first)
-        XCTAssertEqual(tree().stagedRows.map(\.row.path), ["src"], "A folded ancestor still represents the compact destination")
+        XCTAssertNotNil(tree().file(path: first, sections: [.staged]), "Partial staging adds a new independent row")
         XCTAssertNil(tree().file(path: second, sections: [.unstaged]))
-        XCTAssertNil(tree("a.txt").file(path: first, sections: [.staged]))
-        XCTAssertNotNil(model.displayChanges(filter: "", mode: .list, closed: []).file(path: first, sections: [.staged]))
+        XCTAssertNil(tree("b.txt").file(path: second, sections: [.unstaged]), "Filtering must not unfold a compact ancestor")
 
         try write(first, "worktree after stage")
         model.refresh()
         try await wait { model.changedEntries.contains(where: { $0.path == first }) && !model.isRefreshing }
-        XCTAssertNil(tree().file(path: first, sections: [.unstaged]))
-        model.toggleChangeFolder("src")
+        model.toggleChangeFolder("src", section: .unstaged)
         let expanded = tree()
         XCTAssertNotNil(expanded.file(path: first, sections: [.staged]))
         XCTAssertNotNil(expanded.file(path: first, sections: [.unstaged]))
         XCTAssertNotEqual(expanded.file(path: first, sections: [.staged])?.row.id,
                           expanded.file(path: first, sections: [.unstaged])?.row.id)
 
-        model.toggleChangeFolder("src")
+        model.toggleChangeFolder("src/one", section: .staged)
+        XCTAssertNil(tree().file(path: first, sections: [.staged]))
+        XCTAssertNotNil(tree().file(path: first, sections: [.unstaged]))
+        model.toggleChangeFolder("src", section: .unstaged)
+        XCTAssertNil(tree().file(path: first, sections: [.unstaged]))
+        model.toggleChangeFolder("src/one", section: .staged)
+        XCTAssertNotNil(tree().file(path: first, sections: [.staged]))
+        XCTAssertNil(tree().file(path: first, sections: [.unstaged]),
+                     "Opening a staged folder must not open its simultaneously visible unstaged counterpart")
+
         model.unstageEntries(model.stagedEntries)
         try await wait { model.stagedEntries.isEmpty && !model.isBusy && !model.isRefreshing }
         XCTAssertEqual(git(["diff", "--cached", "--name-only"]), "")
-        XCTAssertNil(tree().file(path: first, sections: [.unstaged]))
+        XCTAssertNil(tree().file(path: first, sections: [.unstaged]),
+                     "Moving into an existing destination must not override the destination")
         XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(first), encoding: .utf8),
                        "worktree after stage")
+
+        _ = git(["add", "--", "src"])
+        model.refresh()
+        try await wait { model.stagedEntries.count == 2 && !model.isRefreshing }
+        XCTAssertEqual(tree().stagedRows.map(\.row.path), ["src"], "An exclusive move carries the folded ancestor")
+        XCTAssertNil(tree("a.txt").file(path: first, sections: [.staged]))
+        XCTAssertNotNil(model.displayChanges(filter: "", mode: .list, closed: []).file(path: first, sections: [.staged]))
+        model.unstageEntries(model.stagedEntries)
+        try await wait { model.stagedEntries.isEmpty && !model.isBusy && !model.isRefreshing }
+        XCTAssertNil(tree().file(path: first, sections: [.unstaged]))
 
         let checkout = model.repoRoot
         let subfolder = root.appendingPathComponent("src")
@@ -482,20 +500,20 @@ final class GitStatusModelTests: XCTestCase {
         model.toggleCollapsedFolder(GitStatusModel.historyFolderPrefix(model.repoRoot) + "abcd:ignored")
         XCTAssertEqual(model.displayChanges(filter: "", mode: .tree, closed: []).revision,
                        first.revision, "Graph folder state must not rebuild Changes")
-        model.toggleChangeFolder("src")
+        model.toggleChangeFolder("src", section: .unstaged)
         let folded = model.displayChanges(filter: "", mode: .tree, closed: [])
         XCTAssertLessThan(folded.changedRows.count, first.changedRows.count)
         XCTAssertEqual(folded.changedCount, count)
         XCTAssertNil(folded.file(path: "src/group-57/file-5700.txt", sections: [.unstaged]))
         XCTAssertNil(folded.selections.ordered([end, startKey]))
-        model.toggleChangeFolder("src")
+        model.toggleChangeFolder("src", section: .unstaged)
         XCTAssertEqual(model.displayChanges(filter: "", mode: .tree, closed: []).selections,
                        first.selections)
         let foldStart = CFAbsoluteTimeGetCurrent()
         for _ in 0..<5 {
-            model.toggleChangeFolder("src")
+            model.toggleChangeFolder("src", section: .unstaged)
             XCTAssertEqual(model.displayChanges(filter: "", mode: .tree, closed: []).changedRows.count, 1)
-            model.toggleChangeFolder("src")
+            model.toggleChangeFolder("src", section: .unstaged)
             XCTAssertEqual(model.displayChanges(filter: "", mode: .tree, closed: []).selections, first.selections)
         }
         let foldMS = (CFAbsoluteTimeGetCurrent() - foldStart) * 1_000
@@ -1315,9 +1333,10 @@ final class GitStatusModelTests: XCTestCase {
 
         let collapseChanged = expectation(description: "Scoped Git folder state is observed")
         withObservationTracking({ _ = model.collapsedFolders }) { collapseChanged.fulfill() }
-        model.toggleChangeFolder("docs")
+        let folderKey = GitStatusModel.historyFolderPrefix(model.repoRoot) + "head:docs"
+        model.toggleCollapsedFolder(folderKey)
         await fulfillment(of: [collapseChanged], timeout: 1)
-        XCTAssertTrue(model.collapsedFolders.contains(GitStatusModel.worktreeFolderPrefix(model.repoRoot) + "docs"))
+        XCTAssertTrue(model.collapsedFolders.contains(folderKey))
         model.sync(root: root, scope: "ssh:fixture")
         try await wait { model.hasResolvedStatus && !model.isRefreshing }
         XCTAssertTrue(model.commitMessage.isEmpty)
@@ -3934,6 +3953,33 @@ final class GitStatusModelTests: XCTestCase {
             .checkedOutWorktrees.count, 3, "Clean linked worktrees must keep a badge")
         XCTAssertTrue(model.changedEntries.contains { $0.path == "tracked.txt" })
         XCTAssertEqual(try git(["status", "--porcelain", "--untracked-files=all"], at: detached), "")
+
+        let folder = "fold:另一个"
+        let file = folder + "/a"
+        try FileManager.default.createDirectory(at: other.appendingPathComponent(folder), withIntermediateDirectories: true)
+        try Data("first".utf8).write(to: other.appendingPathComponent(file))
+        model.refresh()
+        try await wait { !model.isRefreshing && model.otherWorktrees.contains { $0.path == gitOther && $0.entries.contains { $0.path == file } } }
+        let beforeKey = GitStatusModel.ChangeSection.unstaged.folderPrefix(in: gitOther) + folder
+        let afterKey = GitStatusModel.ChangeSection.staged.folderPrefix(in: gitOther) + folder
+        model.toggleCollapsedFolder(beforeKey)
+        XCTAssertTrue(model.collapsedFolders.contains(beforeKey))
+        _ = try git(["add", "--", file], at: other)
+        model.refresh()
+        try await wait { !model.isRefreshing && model.otherWorktrees.contains { $0.path == gitOther && $0.entries.contains { $0.path == file && $0.isStaged } } }
+        XCTAssertTrue(model.collapsedFolders.contains(afterKey))
+        XCTAssertFalse(model.collapsedFolders.contains(beforeKey))
+
+        model.sync(root: other.path)
+        try await wait { model.canUseCurrentStatus && !model.isRefreshing }
+        XCTAssertNil(model.displayChanges(filter: "", mode: .tree, closed: []).file(path: file, sections: [.staged]),
+                     "The same section in the linked checkout must consume the Graph's disclosure")
+        try Data("second".utf8).write(to: other.appendingPathComponent(file))
+        model.refresh()
+        try await wait { model.changedEntries.contains { $0.path == file } && !model.isRefreshing }
+        let both = model.displayChanges(filter: "", mode: .tree, closed: [])
+        XCTAssertNil(both.file(path: file, sections: [.staged]))
+        XCTAssertNotNil(both.file(path: file, sections: [.unstaged]))
     }
 
     func testDetachedWorktreeHistoryIncludesCleanDirtyAndSharedHeadsOnBothBackends() async throws {
@@ -4994,7 +5040,8 @@ final class GitStatusModelTests: XCTestCase {
         }
         let expectedHistory = model.recentCommits
         model.commitMessage = "unsaved draft for project 0"
-        model.toggleChangeFolder("Sources")
+        let folderKey = GitStatusModel.historyFolderPrefix(model.repoRoot) + "head:Sources"
+        model.toggleCollapsedFolder(folderKey)
         model.sync(root: roots[1].path)
         try await wait { model.hasCurrentHistory && !model.isRefreshing }
         model.sync(root: roots[0].path)
@@ -5024,7 +5071,7 @@ final class GitStatusModelTests: XCTestCase {
         try await wait { model.hasCurrentHistory && !model.isRefreshing }
         XCTAssertEqual(model.recentCommits, Array(expectedHistory.prefix(30)))
         XCTAssertEqual(model.commitMessage, "unsaved draft for project 0")
-        XCTAssertEqual(model.collapsedFolders, [GitStatusModel.worktreeFolderPrefix(model.repoRoot) + "Sources"])
+        XCTAssertEqual(model.collapsedFolders, [folderKey])
         model.syncSelectedProject(project: nil) { _ in false }
         model.sync(root: roots[6].path)
         XCTAssertFalse(model.hasResolvedStatus, "Closing the last workspace must release snapshots")

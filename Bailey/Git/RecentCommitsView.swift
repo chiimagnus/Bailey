@@ -136,7 +136,8 @@ struct RecentCommitsView: View {
     private let themeChanges = Theme.changes
     @Environment(\.colorScheme) private var colorScheme
     @Binding private var expandedCommitIDs: Set<String>
-    @Binding private var collapsedFolders: Set<String>
+    private let readCollapsedFolders: () -> Set<String>
+    private let toggleFolder: (String) -> Void
     @State private var requestedLastCommit: String?
     @State private var viewportWidth: CGFloat = 0
     @State private var displayCache = GraphDisplayCache()
@@ -225,7 +226,8 @@ struct RecentCommitsView: View {
         fileAction: @escaping (Commit, Commit.FileChange, HistoricalFileAction) -> Void,
         isBinaryFile: @escaping (Commit, Commit.FileChange) -> Bool,
         expandedCommitIDs: Binding<Set<String>>,
-        collapsedFolders: Binding<Set<String>>,
+        collapsedFolders: @escaping () -> Set<String>,
+        toggleFolder: @escaping (String) -> Void,
         viewMode: GitViewMode,
         fontScale: CGFloat,
         hasMoreCommits: Bool,
@@ -278,7 +280,8 @@ struct RecentCommitsView: View {
         self.fileAction = fileAction
         self.isBinaryFile = isBinaryFile
         _expandedCommitIDs = expandedCommitIDs
-        _collapsedFolders = collapsedFolders
+        self.readCollapsedFolders = collapsedFolders
+        self.toggleFolder = toggleFolder
         self.viewMode = viewMode
         self.fontScale = fontScale
         self.hasMoreCommits = hasMoreCommits
@@ -778,27 +781,28 @@ struct RecentCommitsView: View {
             _ worktree: GitStatusModel.WorktreeChanges, commit: Commit, index: Int,
             key: GraphDisplayKey, to rows: inout [GraphRow]
         ) {
-            let sections: [(name: String, label: String, staged: Bool, entries: [GitStatusModel.Entry])] = [
-                ("merge", String(localized: "MERGE CHANGES", table: "Sidebar"), false,
-                    worktree.entries.filter(\.isConflict)),
-                ("staged", String(localized: "STAGED CHANGES", table: "Sidebar"), true,
-                    worktree.entries.filter { !$0.isConflict && $0.staged != "." && $0.staged != "?" }),
-                ("changes", String(localized: "CHANGES", table: "Sidebar"), false,
-                    worktree.entries.filter { !$0.isConflict && $0.unstaged != "." })
+            let sections: [(name: String, kind: GitStatusModel.ChangeSection, label: String)] = [
+                ("merge", .merge, String(localized: "MERGE CHANGES", table: "Sidebar")),
+                ("staged", .staged, String(localized: "STAGED CHANGES", table: "Sidebar")),
+                ("changes", .unstaged, String(localized: "CHANGES", table: "Sidebar"))
             ]
-            let disclosurePrefix = GitStatusModel.worktreeFolderPrefix(worktree.path)
-            for section in sections where !section.entries.isEmpty {
+            let worktreePrefix = GitStatusModel.worktreeFolderPrefix(worktree.path)
+            for section in sections {
+                let entries = worktree.entries.filter { section.kind.contains($0) }
+                guard !entries.isEmpty else { continue }
+                let staged = section.kind == .staged
                 let parentID = key.prefix + commit.id
                 rows.append(GraphRow(id: parentID + "\u{0}section\u{0}" + section.name,
-                    commitIndex: index, content: .section(label: section.label, count: section.entries.count)))
+                    commitIndex: index, content: .section(label: section.label, count: entries.count)))
                 func displayRow(_ entry: GitStatusModel.Entry) -> TreeDisplayModel.Row {
                     .init(name: entry.fileName, path: entry.path, isDirectory: false,
-                          status: .init(RecentCommitsView.worktreeDisplayStatus(entry, staged: section.staged)))
+                          status: .init(RecentCommitsView.worktreeDisplayStatus(entry, staged: staged)))
                 }
                 if key.mode == .tree {
-                    let sectionKey = disclosurePrefix + section.name
+                    let sectionKey = worktreePrefix + section.name
+                    let disclosurePrefix = section.kind.folderPrefix(in: worktree.path)
                     let projection = worktreeRows(
-                        section.entries, section: sectionKey, collapsed: key.collapsed,
+                        entries, section: sectionKey, collapsed: key.collapsed,
                         disclosurePrefix: disclosurePrefix, row: displayRow
                     )
                     var parents: [(path: String, id: String)] = []
@@ -818,17 +822,17 @@ struct RecentCommitsView: View {
                                 id: GraphRow.worktreeID(parentID, section: section.name, path: entry.path),
                                 commitIndex: index, parent: parent,
                                 content: .worktreeFile(worktree, entry, row: node, section: section.name,
-                                                      staged: section.staged, showDirectory: false)))
+                                                      staged: staged, showDirectory: false)))
                         }
                     }
                 } else {
-                    for entry in section.entries {
+                    for entry in entries {
                         if Task.isCancelled { return }
                         rows.append(GraphRow(
                             id: GraphRow.worktreeID(parentID, section: section.name, path: entry.path),
                             commitIndex: index, parent: parentID,
                             content: .worktreeFile(worktree, entry, row: displayRow(entry), section: section.name,
-                                                  staged: section.staged, showDirectory: true)))
+                                                  staged: staged, showDirectory: true)))
                     }
                 }
             }
@@ -853,7 +857,7 @@ struct RecentCommitsView: View {
     private var displayKey: GraphDisplayKey {
         let expanded = expandedCommitIDs
         let historyPrefix = GitStatusModel.historyFolderPrefix(repoRoot)
-        let collapsed = viewMode == .tree ? Set(collapsedFolders.filter { key in
+        let collapsed = viewMode == .tree ? Set(readCollapsedFolders().filter { key in
             if key.hasPrefix("worktree:"), let separator = key.firstIndex(of: "\u{0}") {
                 return expanded.contains(String(key[..<separator]))
             }
@@ -1066,16 +1070,10 @@ struct RecentCommitsView: View {
         )
     }
 
-    private func toggleFolder(_ key: String) {
-        if !collapsedFolders.insert(key).inserted {
-            collapsedFolders.remove(key)
-        }
-    }
-
     private func isRequestedExpanded(_ row: GraphRow, commit: Commit) -> Bool {
         switch row.content {
         case .commit: expandedCommitIDs.contains(commit.id)
-        case .folder(_, let key): !collapsedFolders.contains(key)
+        case .folder(_, let key): !readCollapsedFolders().contains(key)
         default: false
         }
     }

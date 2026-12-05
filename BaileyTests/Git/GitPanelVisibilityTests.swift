@@ -449,18 +449,20 @@ final class GitPanelVisibilityTests: XCTestCase {
         }
         // Measure switching separately from disclosure and accessibility enumeration.
         // The exact syntax qualification above is not part of switching latency.
+        func setFixtureFolders(folded: Bool) {
+            let folders: [(String, GitStatusModel.ChangeSection)] = [("Resources", .unstaged), ("StagedResources", .staged)]
+            let keys = model.collapsedFolders
+            for (path, section) in folders where keys.contains(section.folderPrefix(in: model.repoRoot) + path) != folded {
+                model.toggleChangeFolder(path, section: section)
+            }
+        }
         for pass in 0..<2 {
             for cycle in 0..<cycles {
                 let fixture = fixtures[cycle % projectCount]
                 let start = ProcessInfo.processInfo.systemUptime
                 manager.selectProject(id: fixture.project.id)
                 manager.syncGitStatus(model)
-                let folders = Set(["Resources", "StagedResources"].map { GitStatusModel.worktreeFolderPrefix(model.repoRoot) + $0 })
-                if pass == 1 {
-                    model.collapsedFolders.formUnion(folders)
-                } else {
-                    model.collapsedFolders.subtract(folders)
-                }
+                setFixtureFolders(folded: pass == 1)
                 layout()
                 XCTAssertEqual(manager.selectedProjectID, fixture.project.id)
                 XCTAssertTrue(fixture.files.last?.0.editorView === fixture.files.last?.1)
@@ -478,7 +480,7 @@ final class GitPanelVisibilityTests: XCTestCase {
             let start = ProcessInfo.processInfo.systemUptime
             manager.selectProject(id: fixture.project.id)
             manager.syncGitStatus(model)
-            model.collapsedFolders.subtract(["Resources", "StagedResources"].map { GitStatusModel.worktreeFolderPrefix(model.repoRoot) + $0 })
+            setFixtureFolders(folded: false)
             let selected = ProcessInfo.processInfo.systemUptime
             layout()
             let firstLayout = ProcessInfo.processInfo.systemUptime

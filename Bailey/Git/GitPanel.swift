@@ -61,12 +61,6 @@ struct GitPanel: View {
     @State private var mergeCollapsed = false
     @State private var stagedCollapsed = false
     @State private var changesCollapsed = false
-    private var collapsedFoldersBinding: Binding<Set<String>> {
-        Binding(
-            get: { model.collapsedFolders },
-            set: { model.collapsedFolders = $0 }
-        )
-    }
     @State private var historyCollapsed = false
     @State private var remoteURLs: [String: String] = [:]
     private var remoteLookupID: String {
@@ -1983,7 +1977,11 @@ struct GitPanel: View {
                                 model.isHistoricalBinaryFile(commit: commit, path: file.path)
                             },
                             expandedCommitIDs: expandedCommitIDsBinding,
-                            collapsedFolders: collapsedFoldersBinding,
+                            collapsedFolders: { model.collapsedFolders },
+                            toggleFolder: { key in
+                                guard hasCurrentPanelTarget else { return }
+                                model.toggleCollapsedFolder(key)
+                            },
                             viewMode: settings.gitViewMode,
                             fontScale: panelFontScale,
                             hasMoreCommits: model.hasMoreRecentCommits,
@@ -2388,7 +2386,7 @@ struct GitPanel: View {
             guard let current, rows[current].row.isDirectory else { return false }
             let row = rows[current]
             if !row.row.isExpanded {
-                model.toggleChangeFolder(row.row.path)
+                model.toggleChangeFolder(row.row.path, section: row.kind)
             } else if current + 1 < rows.count,
                       rows[current + 1].row.path.hasPrefix(row.row.path + "/") {
                 selectedChange = selection(for: rows[current + 1])
@@ -2397,7 +2395,7 @@ struct GitPanel: View {
             guard !extending, let current else { return false }
             let row = rows[current]
             if row.row.isDirectory && row.row.isExpanded {
-                model.toggleChangeFolder(row.row.path)
+                model.toggleChangeFolder(row.row.path, section: row.kind)
             } else if let parent = rows[..<current].last(where: {
                 $0.kind == row.kind && $0.row.isDirectory
                     && row.row.path.hasPrefix($0.row.path + "/")
@@ -2408,7 +2406,7 @@ struct GitPanel: View {
             guard !extending, let current else { return false }
             if rows[current].row.isDirectory {
                 let row = rows[current]
-                model.toggleChangeFolder(row.row.path)
+                model.toggleChangeFolder(row.row.path, section: row.kind)
             } else {
                 browseGitChange(rows[current])
             }
@@ -2491,7 +2489,7 @@ struct GitPanel: View {
             toggle: {
                 guard hasCurrentPanelTarget else { return }
                 if selectGitChangeForPointer(key) { return }
-                model.toggleChangeFolder(item.path)
+                model.toggleChangeFolder(item.path, section: kind)
                 if isGitActive { keyboardOwner.focus() }
             }
         ) { active in
@@ -2530,7 +2528,7 @@ struct GitPanel: View {
             onClick: {
                 guard hasCurrentPanelTarget else { return }
                 if selectGitChangeForPointer(cursor) { return }
-                model.toggleChangeFolder(row.path)
+                model.toggleChangeFolder(row.path, section: kind)
                 if isGitActive { keyboardOwner.focus() }
             },
             onContextClick: { focusContextChange(context) },

@@ -66,7 +66,7 @@ final class GitGraphPresentationTests: XCTestCase {
         XCTAssertNil(third.presentation(for: key(commits, repository: "/other")))
     }
 
-    func testWorktreeDisclosureSharesSectionsButNotOtherCheckoutsOrHistory() async throws {
+    func testWorktreeDisclosureIsolatesSectionsOtherCheckoutsAndHistory() async throws {
         let file = "src/nested/a.swift"
         let current = GitStatusModel.WorktreeChanges(path: "/repo", branch: "main", headOID: "head",
             entries: [.init(path: file, staged: "M", unstaged: "M"),
@@ -91,20 +91,19 @@ final class GitGraphPresentationTests: XCTestCase {
         let folded = key(commits, expanded: expanded, collapsed: [collapse], historicalFiles: history)
         let next = try await prepare(folded, previous: first)
         let rows = try XCTUnwrap(next.presentation(for: folded)).display.navigation
-        XCTAssertFalse(rows.contains { row in
-            if case .worktreeFile(let worktree, _, _, _, _, _) = row.content {
-                return worktree.path == current.path
-            }
-            return false
-        })
-        let foldedCurrentFolders = rows.filter { row in
-            commits[row.commitIndex].worktree?.path == current.path && {
-                if case .folder(let node, _) = row.content { return node.path == "src" && !node.isExpanded }
-                return false
-            }()
+        let visibleCurrentFiles = rows.compactMap { row -> String? in
+            if case .worktreeFile(let worktree, let entry, _, _, _, _) = row.content,
+               worktree.path == current.path { return entry.path }
+            return nil
         }
-        XCTAssertEqual(foldedCurrentFolders.count, 3)
-        XCTAssertEqual(Set(foldedCurrentFolders.map(\.id)).count, 3, "Distinct sections keep distinct row identities")
+        XCTAssertEqual(visibleCurrentFiles.sorted(), [file, file, "src/peer.swift"].sorted(),
+                       "Collapsing the conflict folder keeps staged and unstaged rows visible")
+        XCTAssertEqual(rows.filter { row in
+            guard commits[row.commitIndex].worktree?.path == current.path,
+                  case .folder(let node, _) = row.content
+            else { return false }
+            return !node.isExpanded
+        }.count, 1)
         XCTAssertEqual(rows.filter { row in
             if case .worktreeFile(let worktree, _, _, _, _, _) = row.content { return worktree.path == linked.path }
             return false

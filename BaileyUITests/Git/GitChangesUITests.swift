@@ -1729,6 +1729,46 @@ final class GitChangesUITests: XCTestCase {
                        Data(" M outside/c.txt\n M selected/a.txt\n M selected/b.txt\n".utf8))
     }
 
+    func testSameFolderDisclosureRemainsIndependentAcrossSections() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let staged = try fixture.file("shared/staged.txt", text: "base\n")
+        let unstaged = try fixture.file("shared/working.txt", text: "base\n")
+        try fixture.initializeGit()
+        try "staged\n".write(to: staged, atomically: true, encoding: .utf8)
+        try fixture.git(["add", "--", "shared/staged.txt"])
+        try "working\n".write(to: unstaged, atomically: true, encoding: .utf8)
+        let index = try fixture.git(["diff", "--cached"])
+        let working = try fixture.git(["diff"])
+
+        let app = try WorkspaceUITestSupport.launch(in: self, project: fixture.root)
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let window = app.windows.firstMatch
+        let folders = window.descendants(matching: .any).matching(identifier: "bailey.tree.folder")
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "shared,"))
+        let stagedFolder = folders.element(boundBy: 0)
+        let worktreeFolder = folders.element(boundBy: 1)
+        let stagedChild = WorkspaceUITestSupport.fileRow(staged, in: window, relativeTo: fixture.root)
+        let worktreeChild = WorkspaceUITestSupport.fileRow(unstaged, in: window, relativeTo: fixture.root)
+        XCTAssertTrue(stagedChild.waitForExistence(timeout: 25))
+        XCTAssertTrue(worktreeChild.waitForExistence(timeout: 10))
+        XCTAssertTrue(worktreeFolder.exists)
+
+        stagedFolder.click()
+        XCTAssertTrue(stagedChild.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(worktreeChild.exists)
+        worktreeFolder.click()
+        XCTAssertTrue(worktreeChild.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(stagedChild.exists)
+        app.typeKey(XCUIKeyboardKey.rightArrow.rawValue, modifierFlags: [])
+        XCTAssertTrue(worktreeChild.waitForExistence(timeout: 5))
+        XCTAssertFalse(stagedChild.exists, "Keyboard disclosure in Changes must not affect Staged")
+        stagedFolder.click()
+        XCTAssertTrue(stagedChild.waitForExistence(timeout: 5))
+        XCTAssertTrue(worktreeChild.exists)
+        XCTAssertEqual(try fixture.git(["diff", "--cached"]), index)
+        XCTAssertEqual(try fixture.git(["diff"]), working)
+    }
+
     func testFolderStageAndUnstageTouchesOnlyNestedSelectedDirectory() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let first = try fixture.file("selected/a.txt", text: "A original\n")

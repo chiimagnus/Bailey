@@ -134,6 +134,18 @@ final class GitStatusModel {
     nonisolated enum ChangeSection: String, Hashable, Sendable, CaseIterable {
         case merge, staged, unstaged
 
+        func contains(_ entry: Entry) -> Bool {
+            switch self {
+            case .merge: entry.isConflict
+            case .staged: !entry.isConflict && entry.isStaged
+            case .unstaged: !entry.isConflict && entry.unstaged != "."
+            }
+        }
+
+        func folderPrefix(in root: String) -> String {
+            GitStatusModel.worktreeFolderPrefix(root) + rawValue + "\u{0}"
+        }
+
         nonisolated func status(_ entry: Entry) -> Character {
             switch self {
             case .merge: "U"
@@ -1016,8 +1028,7 @@ final class GitStatusModel {
     func displayChanges(
         filter: String, mode: GitViewMode, closed: Set<ChangeSection>
     ) -> ChangeDisplay {
-        let disclosurePrefix = Self.worktreeFolderPrefix(repoRoot)
-        let folders = mode == .tree ? Set(collapsedFolders.filter { $0.hasPrefix(disclosurePrefix) }) : []
+        let folders = mode == .tree ? worktreeFolderKeys(at: repoRoot) : []
         let sourceKey = ChangeSourceKey(
             scope: currentScope, repository: repoRoot, entriesRevision: changeEntriesRevision,
             filter: filter.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1043,7 +1054,10 @@ final class GitStatusModel {
         }
         func rows(_ section: ChangeSection) -> [ChangeItem] {
             guard !closed.contains(section) else { return [] }
-            return changeSourceCache!.sections[section]!.rows(mode: mode, folders: folders, disclosurePrefix: disclosurePrefix)
+            let prefix = section.folderPrefix(in: repoRoot)
+            return changeSourceCache!.sections[section]!.rows(
+                mode: mode, folders: Set(folders.filter { $0.hasPrefix(prefix) }), disclosurePrefix: prefix
+            )
         }
         let mergeCount = changeSourceCache!.sections[.merge]!.entries.count
         let stagedCount = changeSourceCache!.sections[.staged]!.entries.count
@@ -1646,13 +1660,75 @@ final class GitStatusModel {
     @ObservationIgnored private var localWatcherForeground = true
     private static let recentCommitPageSize = 30
     private var recentCommitLimit = recentCommitPageSize
-    // The same checkout can be reached through a subdirectory or another
-    // worktree's Graph. Folder keys contain the real checkout or history root.
-    private var collapsedFoldersByMachine: [String: Set<String>] = [:]
+    private struct WorktreeFolderDisclosure: Equatable {
+        var visible: Set<ChangeSection>
+        var folded: Set<ChangeSection> = []
+
+        mutating func reconcile(_ sections: Set<ChangeSection>) {
+            let leaving = visible.subtracting(sections)
+            let arriving = sections.subtracting(visible)
+            // Only a newly appearing row can inherit from a disappearing row.
+            // Rows that survive keep their own disclosure.
+            if leaving.count == 1, arriving.count == 1,
+               let source = leaving.first, let destination = arriving.first, folded.contains(source) {
+                folded.insert(destination)
+            }
+            folded.formIntersection(sections)
+            visible = sections
+        }
+    }
+
+    private var worktreeFoldersByMachine: [String: [String: [String: WorktreeFolderDisclosure]]] = [:]
+    private var historyFoldersByMachine: [String: Set<String>] = [:]
+
+    private func worktreeFolderKeys(at root: String) -> Set<String> {
+        guard let folders = worktreeFoldersByMachine[workspaceScope]?[root] else { return [] }
+        return Set(folders.flatMap { path, state in
+            state.folded.map { $0.folderPrefix(in: root) + path }
+        })
+    }
 
     var collapsedFolders: Set<String> {
-        get { collapsedFoldersByMachine[workspaceScope] ?? [] }
-        set { collapsedFoldersByMachine[workspaceScope] = newValue }
+        var keys = historyFoldersByMachine[workspaceScope] ?? []
+        guard let worktrees = worktreeFoldersByMachine[workspaceScope] else { return keys }
+        for root in worktrees.keys {
+            keys.formUnion(worktreeFolderKeys(at: root))
+        }
+        return keys
+    }
+
+    private func folderSections(in worktree: WorktreeChanges, paths: Set<String>) -> [String: Set<ChangeSection>] {
+        if paths.count == 1, let path = paths.first {
+            let prefix = path + "/"
+            let entries = worktree.entries.lazy.filter { $0.path.hasPrefix(prefix) }
+            let sections = Set(ChangeSection.allCases.filter { section in entries.contains(where: section.contains) })
+            return sections.isEmpty ? [:] : [path: sections]
+        }
+        var result: [String: Set<ChangeSection>] = [:]
+        for entry in worktree.entries {
+            var path = entry.path[...]
+            while let slash = path.lastIndex(of: "/") {
+                path = path[..<slash]
+                let directory = String(path)
+                if paths.contains(directory) {
+                    for section in ChangeSection.allCases where section.contains(entry) {
+                        result[directory, default: []].insert(section)
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private func reconcileWorktreeFolders(_ worktree: WorktreeChanges) {
+        guard let folders = worktreeFoldersByMachine[workspaceScope]?[worktree.path], !folders.isEmpty else { return }
+        let sections = folderSections(in: worktree, paths: Set(folders.keys))
+        var next = folders
+        for (path, var state) in folders {
+            state.reconcile(sections[path] ?? [])
+            next[path] = state.folded.isEmpty ? nil : state
+        }
+        if next != folders { worktreeFoldersByMachine[workspaceScope]?[worktree.path] = next }
     }
 
     nonisolated static func worktreeFolderPrefix(_ root: String) -> String {
@@ -1663,14 +1739,30 @@ final class GitStatusModel {
         "commit:" + root + "\u{0}"
     }
 
-    func toggleChangeFolder(_ path: String) {
-        toggleCollapsedFolder(Self.worktreeFolderPrefix(repoRoot) + path)
+    func toggleChangeFolder(_ path: String, section: ChangeSection) {
+        toggleCollapsedFolder(section.folderPrefix(in: repoRoot) + path)
     }
 
     func toggleCollapsedFolder(_ key: String) {
-        var folders = collapsedFolders
-        if !folders.insert(key).inserted { folders.remove(key) }
-        collapsedFolders = folders
+        if key.hasPrefix("worktree:") {
+            let parts = key.split(separator: "\u{0}", maxSplits: 2)
+            guard parts.count == 3, let section = ChangeSection(rawValue: String(parts[1])) else { return }
+            let root = String(parts[0].dropFirst("worktree:".count))
+            let path = String(parts[2])
+            guard let worktree = currentWorktree?.path == root ? currentWorktree : otherWorktrees.first(where: { $0.path == root }),
+                  let visible = folderSections(in: worktree, paths: [path])[path],
+                  visible.contains(section)
+            else { return }
+            var state = worktreeFoldersByMachine[workspaceScope]?[root]?[path]
+                ?? WorktreeFolderDisclosure(visible: visible)
+            if !state.folded.insert(section).inserted { state.folded.remove(section) }
+            worktreeFoldersByMachine[workspaceScope, default: [:]][root, default: [:]][path] =
+                state.folded.isEmpty ? nil : state
+        } else {
+            var folders = historyFoldersByMachine[workspaceScope] ?? []
+            if !folders.insert(key).inserted { folders.remove(key) }
+            historyFoldersByMachine[workspaceScope] = folders
+        }
     }
 
     /// Only in-flight reservations are shared. Each window owns its UI state.
@@ -4529,7 +4621,7 @@ final class GitStatusModel {
             if statusError != nil { statusError = nil }
             applyRepository(result, presentation: presentation.rebound(
                 to: contextGeneration, verified: !fromCache
-            ))
+            ), verified: !fromCache)
         }
     }
 
@@ -4554,7 +4646,7 @@ final class GitStatusModel {
         if !hasCurrentHistory { hasCurrentHistory = true }
     }
 
-    private func applyRepository(_ result: StatusResult, presentation: StatusPresentation) {
+    private func applyRepository(_ result: StatusResult, presentation: StatusPresentation, verified: Bool) {
         if needsCoreVerification { needsCoreVerification = false }
         if result.detailsCompleted {
             if fullDetailError != result.detailError { fullDetailError = result.detailError }
@@ -4601,6 +4693,10 @@ final class GitStatusModel {
             branch: result.branch == "detached HEAD" ? nil : result.branch,
             headOID: result.headOID, entries: result.entries, isCurrent: true
         )
+        if verified {
+            reconcileWorktreeFolders(current)
+            for worktree in result.worktrees ?? [] { reconcileWorktreeFolders(worktree) }
+        }
         if currentWorktree != current { currentWorktree = current }
         if let worktrees = result.worktrees, otherWorktrees != worktrees {
             otherWorktrees = worktrees
