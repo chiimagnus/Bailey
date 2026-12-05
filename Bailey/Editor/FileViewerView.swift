@@ -74,7 +74,7 @@ final class FileTab: nonisolated Identifiable {
         case loading
     }
 
-    typealias OpenNativeMedia = @Sendable (String, NativeMedia?, String?) async throws -> NativeMedia
+    typealias OpenNativeMedia = @Sendable (String, String?) async throws -> NativeMedia
 
     @ObservationIgnored private let openNativeMedia: OpenNativeMedia
     private(set) var content: Content
@@ -1264,7 +1264,7 @@ final class FileTab: nonisolated Identifiable {
         workspaceIdentity: String?,
         openingReadDirectory: String? = nil,
         parseMarkdown: @escaping (String) async throws -> MarkdownDocument = MarkdownDocument.parse,
-        openNativeMedia: @escaping OpenNativeMedia = NativeMedia.open(_:reusing:confinedTo:)
+        openNativeMedia: @escaping OpenNativeMedia = NativeMedia.open(_:confinedTo:)
     ) {
         self.path = path
         self.openingReadDirectory = openingReadDirectory
@@ -2132,21 +2132,22 @@ final class FileTab: nonisolated Identifiable {
             }
             // Reject a known replaced source before loading or decoding the
             // new asset, not after that potentially slow validation finishes.
-            var reusableMedia = currentMedia
-            if let currentMedia, !(await NativeMedia.stillIdentifies(expectedPath, media: currentMedia)) {
+            if let currentMedia {
+                if await NativeMedia.stillIdentifies(expectedPath, media: currentMedia, confinedTo: openingReadDirectory) {
+                    return
+                }
                 guard !Task.isCancelled, let self, self.reloadGeneration == generation,
                       !self.isDirty, self.readOnlyReason == nil else { return }
                 self.retireMedia()
                 self.content = .loading
                 self.reloadRevision &+= 1
-                reusableMedia = nil
             }
             let loaded: LoadedContent?
             do {
                 loaded = try await Self.readContent(
                     path: expectedPath, backend: backend, override: textRead.override,
                     reusingSourceVersion: reusableSourceVersion,
-                    isLocal: isLocal, currentMedia: reusableMedia, confinedTo: openingReadDirectory,
+                    isLocal: isLocal, confinedTo: openingReadDirectory,
                     openNativeMedia: openNativeMedia
                 )
             } catch {
@@ -2440,7 +2441,7 @@ final class FileTab: nonisolated Identifiable {
     /// Nil means the current stable text was checked against identical raw bytes.
     @concurrent private static func readContent(
         path: String, backend: WorkspaceBackend, override: TextFileEncoding?, reusingSourceVersion: WorkspaceFileVersion?,
-        isLocal: Bool, currentMedia: NativeMedia?, confinedTo directory: String?, openNativeMedia: OpenNativeMedia
+        isLocal: Bool, confinedTo directory: String?, openNativeMedia: OpenNativeMedia
     ) async throws -> LoadedContent? {
         guard !path.utf8.contains(0) else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(EINVAL))
@@ -2450,7 +2451,7 @@ final class FileTab: nonisolated Identifiable {
             let content: Content
             if isLocal, backend is LocalWorkspaceBackend {
                 do {
-                    content = .media(try await openNativeMedia(path, currentMedia, directory))
+                    content = .media(try await openNativeMedia(path, directory))
                 } catch NativeMedia.Failure.unsupported {
                     content = .unavailable(String(localized: "This media file is damaged or uses an unsupported format.", table: "Editor"))
                 } catch WorkspaceError.changedExternally {

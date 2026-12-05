@@ -29,16 +29,18 @@ nonisolated struct NativeMedia: Sendable {
         }
     }
 
-    @concurrent static func stillIdentifies(_ path: String, media: Self) async -> Bool {
-        guard let source = try? LocalWorkspaceBackend.readableFile(at: path, includingDataGeneration: true) else { return false }
+    @concurrent static func stillIdentifies(
+        _ path: String, media: Self, confinedTo directory: String? = nil
+    ) async -> Bool {
+        guard let source = try? LocalWorkspaceBackend.readableFile(
+            at: path, includingDataGeneration: true, confinedTo: directory
+        ) else { return false }
         return source.hasSameData(as: media.source)
     }
 
-    @concurrent static func open(_ path: String, reusing current: Self? = nil,
-                                 confinedTo directory: String? = nil) async throws -> Self {
+    @concurrent static func open(_ path: String, confinedTo directory: String? = nil) async throws -> Self {
         let source = try LocalWorkspaceBackend.readableFile(at: path, includingDataGeneration: true, confinedTo: directory)
         let url = URL(fileURLWithPath: source.path)
-        if let current, source.hasSameData(as: current.source) { return current }
         let asset = AVURLAsset(url: url, options: [
             AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue,
         ])

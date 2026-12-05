@@ -43,10 +43,10 @@ final class NativeMediaFileTests: XCTestCase {
 
         init(holdFirst: Bool = true) { self.holdFirst = holdFirst }
 
-        func open(_ path: String, _ current: NativeMedia?, _ directory: String?) async throws -> NativeMedia {
+        func open(_ path: String, _ directory: String?) async throws -> NativeMedia {
             starts += 1
             let request = starts
-            let loaded = try await NativeMedia.open(path, reusing: current, confinedTo: directory)
+            let loaded = try await NativeMedia.open(path, confinedTo: directory)
             if holdFirst, request == 1, !released {
                 held = true
                 await withCheckedContinuation { first = $0 }
@@ -142,7 +142,6 @@ final class NativeMediaFileTests: XCTestCase {
 
         project.selectTab(pane.id)
         try await waitUntil {
-            guard await gate.completions[acceptedStarts + 1] != nil else { return false }
             host.layoutSubtreeIfNeeded()
             return self.mountedView(AVPlayerView.self, in: host)?.player === player
         }
@@ -150,6 +149,8 @@ final class NativeMediaFileTests: XCTestCase {
         XCTAssertTrue(player.currentItem === item)
         XCTAssertEqual(player.currentTime().seconds, 0.75, accuracy: 0.02)
         XCTAssertEqual(player.rate, 0, "Remount must not unexpectedly resume playback.")
+        let remountStarts = await gate.starts
+        XCTAssertEqual(remountStarts, acceptedStarts, "Unchanged media must not reopen on remount.")
         XCTAssertEqual(try Data(contentsOf: url), newBytes)
     }
 
@@ -1993,7 +1994,7 @@ final class NativeMediaFileTests: XCTestCase {
         XCTAssertEqual(setxattr(url.path, "com.example.BaileyTest", &value, 1, 0, 0), 0)
         let identifies = await NativeMedia.stillIdentifies(url.path, media: media)
         XCTAssertFalse(identifies)
-        let reopened = try await NativeMedia.open(url.path, reusing: media)
+        let reopened = try await NativeMedia.open(url.path)
         XCTAssertFalse(reopened.asset === media.asset)
     }
 
@@ -2009,8 +2010,8 @@ final class NativeMediaFileTests: XCTestCase {
         try await load(tab)
         let oldPlayer = try XCTUnwrap(tab.mediaPlayer)
         guard case .media(let media) = tab.content else { return XCTFail("Missing initial source") }
-        let unchanged = try await NativeMedia.open(url.path, reusing: media)
-        XCTAssertTrue(unchanged.asset === media.asset)
+        let unchanged = await NativeMedia.stillIdentifies(url.path, media: media)
+        XCTAssertTrue(unchanged)
 
         let timestamp = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)
         let replacement = directory.appending(path: "new.wav")
