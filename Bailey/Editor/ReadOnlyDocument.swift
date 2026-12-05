@@ -68,8 +68,14 @@ nonisolated struct ReadOnlyDocument: Sendable {
         // External-only formats never feed an in-app renderer. Leave their
         // package validation to the app that the user explicitly opens.
         guard !externalOfficeExtensions.contains(suffix) else { throw Failure.externalOnly }
-        guard data.count <= inputLimit else { throw WorkspaceError.tooLarge }
+        return try await office(data, suffix: suffix, expandedBudget: expandedLimit, memberBudget: 4096,
+                                chartValuesOnly: false).document
+    }
 
+    @concurrent private static func office(_ data: Data, suffix: String, expandedBudget: Int, memberBudget: Int,
+                                          chartValuesOnly: Bool) async throws
+        -> (document: Self, expanded: Int, members: Int) {
+        guard data.count <= inputLimit else { throw WorkspaceError.tooLarge }
         let archive = try Archive(data: data, accessMode: .read)
         var members: Set<String> = []
         var files: Set<String> = []
@@ -78,15 +84,15 @@ nonisolated struct ReadOnlyDocument: Sendable {
         for entry in archive {
             try Task.checkCancellation()
             let name = entry.path
-            guard members.count < 4096, members.insert(name).inserted,
+            guard members.count < memberBudget, members.insert(name).inserted,
                   !name.contains("\\"), !name.split(separator: "/").contains(".."),
                   !name.hasPrefix("/"), entry.type != .symlink else {
                 throw CocoaError(.fileReadCorruptFile)
             }
             let isXML = name.hasSuffix(".xml") || name.hasSuffix(".rels")
-            var remaining = expandedLimit - expanded
+            var remaining = expandedBudget - expanded
             let bytes = try verifiedMember(entry, in: archive, remaining: &remaining, collect: isXML)
-            expanded = expandedLimit - remaining
+            expanded = expandedBudget - remaining
             if entry.type == .file {
                 files.insert(name)
                 if isXML { xml[name] = try parseXML(bytes, name: name) }
@@ -99,8 +105,15 @@ nonisolated struct ReadOnlyDocument: Sendable {
         guard roots.count == 1, roots[0]["TargetMode"] == nil || roots[0]["TargetMode"] == "Internal",
               let target = roots[0]["Target"],
               let part = resolve(target, in: []),
-              let declared = manifest.records.first(where: { $0["PartName"] == "/" + part })?["ContentType"] else {
+              let declared = contentType(part, manifest: manifest) else {
             throw CocoaError(.fileReadCorruptFile)
+        }
+        if chartValuesOnly,
+           declared != "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml" {
+            throw Failure.externalContent
+        }
+        if chartValuesOnly, xml.values.contains(where: { $0.hasCalculatedContent || $0.isChart || $0.root == "chartsheet" }) {
+            throw Failure.externalContent
         }
         let kind: Kind
         let root: String
@@ -147,13 +160,18 @@ nonisolated struct ReadOnlyDocument: Sendable {
         guard let partName = partComponents.last else { throw CocoaError(.fileReadCorruptFile) }
         let workbookRelationships = (Array(partComponents.dropLast()) + ["_rels", partName + ".rels"]).joined(separator: "/")
         var workbookParts: [String: XLSXPackage.Part] = [:]
-        var workbookIDs: Set<String> = []
+        var totalMembers = members.count
+        var chartWorkbooks: [String: Set<String>] = [:]
         for (name, relationships) in xml where relationships.namespace == relationshipNamespace {
             let components = name.split(separator: "/").map(String.init)
             guard components.count >= 2, components[components.count - 2] == "_rels" else {
                 throw CocoaError(.fileReadCorruptFile)
             }
+            guard let relationshipFile = components.last, relationshipFile.hasSuffix(".rels") else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
             let base = Array(components.dropLast(2))
+            var relationshipIDs: Set<String> = []
             for relation in relationships.records {
                 try Task.checkCancellation()
                 let mode = relation["TargetMode"]
@@ -163,10 +181,11 @@ nonisolated struct ReadOnlyDocument: Sendable {
                 let standardType = rawType.flatMap(XLSXPackage.relationshipType)
                 let sheetType = kind == .workbook ? standardType : nil
                 let id = relation["Id"]
-                if workbookPart {
-                    guard let id, !id.isEmpty, workbookIDs.insert(id).inserted else {
-                        throw CocoaError(.fileReadCorruptFile)
-                    }
+                guard let id, !id.isEmpty, relationshipIDs.insert(id).inserted else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                if chartValuesOnly, mode == "External" || standardType == "externalLink" {
+                    throw Failure.externalContent
                 }
                 // The native table reads worksheet members and cached cell
                 // values, never hyperlinks or referenced workbooks. The
@@ -178,6 +197,36 @@ nonisolated struct ReadOnlyDocument: Sendable {
                 // isolated reader strips link activation and external images.
                 if kind == .word, mode == "External",
                    standardType == "hyperlink" || standardType == "image" { continue }
+                if (kind == .slides || kind == .word), standardType == "package",
+                   mode == nil || mode == "Internal" {
+                    let source = (base + [String(relationshipFile.dropLast(5))]).joined(separator: "/")
+                    guard contentType(source, manifest: manifest) == "application/vnd.openxmlformats-officedocument.drawingml.chart+xml",
+                          let chart = xml[source], chart.isChart, chart.chartWorkbookReferences == [id],
+                          let target = relation["Target"], let resolved = resolve(target, in: base),
+                          files.contains(resolved),
+                          contentType(resolved, manifest: manifest) == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                          let entry = archive[resolved] else { throw Failure.externalContent }
+                    if chartWorkbooks[resolved] == nil {
+                        var remaining = Int(entry.uncompressedSize)
+                        let bytes = try verifiedMember(entry, in: archive, remaining: &remaining, collect: true)
+                        let nested = try await office(bytes, suffix: "xlsx", expandedBudget: expandedBudget - expanded,
+                                                      memberBudget: memberBudget - totalMembers, chartValuesOnly: true)
+                        guard let package = nested.document.xlsxPackage else { throw Failure.externalContent }
+                        _ = try package.index()
+                        chartWorkbooks[resolved] = Set(package.workbook.workbookSheets.compactMap(\.name).map {
+                            $0.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+                        })
+                        for part in package.relationships.values where part.type == "worksheet" {
+                            try package.checkSheet(part.path)
+                        }
+                        expanded += nested.expanded
+                        totalMembers += nested.members
+                    }
+                    guard let sheets = chartWorkbooks[resolved], chart.referencesAreLocal(in: sheets) else {
+                        throw Failure.externalContent
+                    }
+                    continue
+                }
                 if mode == "External" || type == "externalLink" || type == "oleObject"
                     || type == "package" || type == "vbaProject" || type == "control" {
                     throw Failure.externalContent
@@ -185,7 +234,7 @@ nonisolated struct ReadOnlyDocument: Sendable {
                 guard mode == nil || mode == "Internal",
                       let target = relation["Target"], let resolved = resolve(target, in: base),
                       files.contains(resolved) else { throw CocoaError(.fileReadCorruptFile) }
-                if workbookPart, let id, let sheetType {
+                if workbookPart, let sheetType {
                     workbookParts[id] = .init(type: sheetType, path: resolved, projection: xml[resolved]?.spreadsheet?.result)
                 }
             }
@@ -196,7 +245,15 @@ nonisolated struct ReadOnlyDocument: Sendable {
         } else {
             package = nil
         }
-        return Self(kind: kind, data: data, xlsxPackage: package)
+        return (Self(kind: kind, data: data, xlsxPackage: package), expanded, totalMembers)
+    }
+
+    private static func contentType(_ path: String, manifest: PackageXML) -> String? {
+        let overrides = manifest.records.filter { $0["PartName"] == "/" + path }
+        if !overrides.isEmpty { return overrides.count == 1 ? overrides[0]["ContentType"] : nil }
+        let suffix = (path as NSString).pathExtension
+        let defaults = manifest.records.filter { $0["Extension"]?.caseInsensitiveCompare(suffix) == .orderedSame }
+        return defaults.count == 1 ? defaults[0]["ContentType"] : nil
     }
 
     static func verifiedMember(_ entry: Entry, in archive: Archive, remaining: inout Int, collect: Bool) throws -> Data {
@@ -289,6 +346,15 @@ nonisolated struct ReadOnlyDocument: Sendable {
         var root = ""
         var namespace = ""
         var records: [[String: String]] = []
+        var chartWorkbookReferences: [String?] = []
+        private var chartReferences: [String] = []
+        private var referenceDepth: Int?
+        var hasCalculatedContent = false
+        var isChart: Bool {
+            root == "chartSpace" && ["http://schemas.openxmlformats.org/drawingml/2006/chart",
+                                    "http://purl.oclc.org/ooxml/drawingml/chart"].contains(namespace)
+        }
+        private var nesting = 0
         var spreadsheet: XLSXPackage.InspectPart?
         private var prefixes: [String: [String]] = [:]
         private let byteCount: Int
@@ -307,7 +373,54 @@ nonisolated struct ReadOnlyDocument: Sendable {
         }
 
         func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+            nesting -= 1
+            if referenceDepth == nesting { referenceDepth = nil }
             spreadsheet?.end()
+        }
+
+        func referencesAreLocal(in sheets: Set<String>) -> Bool {
+            for reference in chartReferences {
+                var source = reference.trimmingCharacters(in: .whitespacesAndNewlines)
+                if source.hasPrefix("("), source.hasSuffix(")") { source.removeFirst(); source.removeLast() }
+                var areas: [String] = [], area = "", quoted = false
+                for character in source {
+                    if character == "'" { quoted.toggle() }
+                    if character == ",", !quoted { areas.append(area); area = "" }
+                    else { area.append(character) }
+                }
+                guard !quoted else { return false }
+                areas.append(area)
+                var sheet: String?
+                for item in areas {
+                    var range = item.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let separator = range.lastIndex(of: "!") {
+                        var name = String(range[..<separator])
+                        if name.hasPrefix("'"), name.hasSuffix("'") {
+                            name.removeFirst(); name.removeLast()
+                            name = name.replacingOccurrences(of: "''", with: "'")
+                        } else if name.contains("'") { return false }
+                        guard name.rangeOfCharacter(from: CharacterSet(charactersIn: "[]:/\\?*")) == nil else { return false }
+                        sheet = name.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+                        range = String(range[range.index(after: separator)...])
+                    }
+                    guard let sheet, sheets.contains(sheet) else { return false }
+                    let ends = range.split(separator: ":", omittingEmptySubsequences: false)
+                    guard (1...2).contains(ends.count), ends.allSatisfy({ endpoint in
+                        guard endpoint.range(of: #"^\$?[A-Za-z]{1,3}\$?[1-9][0-9]{0,6}$"#,
+                                             options: .regularExpression) != nil else { return false }
+                        return (try? XLSXCoordinate(endpoint.replacingOccurrences(of: "$", with: "").uppercased())) != nil
+                    }) else { return false }
+                }
+            }
+            return true
+        }
+
+        func parser(_ parser: XMLParser, foundCharacters string: String) {
+            if referenceDepth != nil { chartReferences[chartReferences.count - 1].append(string) }
+        }
+
+        func parser(_ parser: XMLParser, foundCDATA CDATABlock: Data) {
+            if referenceDepth != nil { chartReferences[chartReferences.count - 1].append(String(decoding: CDATABlock, as: UTF8.self)) }
         }
 
         func matches(_ name: String, in family: String) -> Bool {
@@ -318,6 +431,7 @@ nonisolated struct ReadOnlyDocument: Sendable {
         func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
                     qualifiedName qName: String?, attributes attributeDict: [String: String]) {
             if Task.isCancelled { parser.abortParsing(); return }
+            defer { nesting += 1 }
             if root.isEmpty {
                 root = elementName
                 namespace = namespaceURI ?? ""
@@ -326,6 +440,24 @@ nonisolated struct ReadOnlyDocument: Sendable {
                         || (namespace == typeNamespace && namespaceURI == namespace
                             && (elementName == "Override" || elementName == "Default")) {
                 records.append(attributeDict)
+            }
+            if [XLSXPackage.transitional, XLSXPackage.strict].contains(namespaceURI ?? ""),
+               ["f", "definedName", "formula", "formula1", "formula2", "calculatedColumnFormula",
+                "totalsRowFormula", "connections", "queryTable", "pivotCacheDefinition"].contains(elementName) {
+                hasCalculatedContent = true
+            }
+            if isChart, namespaceURI == namespace, elementName == "f" {
+                chartReferences.append("")
+                referenceDepth = nesting
+            }
+            if isChart, nesting == 1, namespaceURI == namespace, elementName == "externalData" {
+                let ids = attributeDict.compactMap { name, value -> String? in
+                    guard name.hasSuffix(":id"), let prefix = name.split(separator: ":").first,
+                          let uri = prefixes[String(prefix)]?.last,
+                          XLSXPackage.relationshipPrefixes.contains(uri + "/") else { return nil }
+                    return value
+                }
+                chartWorkbookReferences.append(ids.count == 1 ? ids[0] : nil)
             }
             spreadsheet?.start(elementName, namespace: namespaceURI ?? "", attributes: attributeDict, prefixes: prefixes)
         }

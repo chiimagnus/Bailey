@@ -41,7 +41,11 @@ import ZIPFoundation
     }
 
     private func modifyingPackage(_ name: String, _ additions: [String: Data]) throws -> Data {
-        let original = try Archive(data: Data(contentsOf: fixture(name)), accessMode: .read)
+        try modifyingPackage(Data(contentsOf: fixture(name)), additions)
+    }
+
+    private func modifyingPackage(_ data: Data, _ additions: [String: Data]) throws -> Data {
+        let original = try Archive(data: data, accessMode: .read)
         let copy = try Archive(accessMode: .create)
         func append(_ name: String, _ data: Data) throws {
             try copy.addEntry(with: name, type: .file, uncompressedSize: Int64(data.count),
@@ -57,6 +61,191 @@ import ZIPFoundation
         }
         for (name, data) in additions { try append(name, data) }
         return try XCTUnwrap(copy.data)
+    }
+
+    func testNativeChartsWithEmbeddedValueWorkbooksUseThePresentationTab() async throws {
+        for name in ["PPTX/generated-chart.pptx", "PPTX/one-chart.pptx", "PPTX/four-charts.pptx"] {
+            let source = try Data(contentsOf: fixture(name))
+            let document = try await ReadOnlyDocument.decode(source, path: name)
+            XCTAssertEqual(document?.kind, .slides)
+            let url = try directory().appendingPathComponent("chart.pptx")
+            try source.write(to: url)
+            let file = await load(url)
+            defer { file.retireContent() }
+            file.prepareDocumentPreview()
+            XCTAssertNotNil(file.documentPreview)
+            XCTAssertNil(file.xlsxDataPreview)
+            XCTAssertFalse(file.offersExternalDocumentFallback)
+            XCTAssertEqual(try Data(contentsOf: url), source)
+        }
+    }
+
+    func testChartPackagesDoNotAdmitOtherEmbeddingsOrActiveWorkbookContent() async throws {
+        let original = try Data(contentsOf: fixture("PPTX/generated-chart.pptx"))
+        let archive = try Archive(data: original, accessMode: .read)
+        func part(_ name: String) throws -> Data {
+            var bytes = Data()
+            _ = try archive.extract(XCTUnwrap(archive[name])) { bytes.append($0) }
+            return bytes
+        }
+        let embeddedPath = "ppt/embeddings/Microsoft_Excel_Sheet1.xlsx"
+        let embedded = try part(embeddedPath)
+        let nested = try Archive(data: embedded, accessMode: .read)
+        func inner(_ name: String) throws -> String {
+            var bytes = Data()
+            _ = try nested.extract(XCTUnwrap(nested[name])) { bytes.append($0) }
+            return try XCTUnwrap(String(data: bytes, encoding: .utf8))
+        }
+        let manifest = try inner("[Content_Types].xml")
+        let worksheet = try inner("xl/worksheets/sheet1.xml")
+        let workbook = try inner("xl/workbook.xml")
+        let formula = worksheet.replacingOccurrences(of: "</row>", with: #"<c r="Z1"><f>1+1</f><v>2</v></c></row>"#,
+                                                      range: worksheet.range(of: "</row>"))
+        let named = workbook.replacingOccurrences(of: "</workbook>", with:
+            #"<definedNames><definedName name="computed">2+2</definedName></definedNames></workbook>"#)
+        let link = #"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="remote" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.invalid/workbook" TargetMode="External"/></Relationships>"#
+        let chart = try XCTUnwrap(String(data: part("ppt/charts/chart1.xml"), encoding: .utf8))
+        let slideRelations = try XCTUnwrap(String(data: part("ppt/slides/_rels/slide1.xml.rels"), encoding: .utf8))
+        let arbitrary = slideRelations.replacingOccurrences(of: "</Relationships>", with:
+            #"<Relationship Id="arbitrary" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/package" Target="../embeddings/Microsoft_Excel_Sheet1.xlsx"/></Relationships>"#)
+        let outerManifest = try XCTUnwrap(String(data: part("[Content_Types].xml"), encoding: .utf8))
+        let outerRelations = try XCTUnwrap(String(data: part("ppt/charts/_rels/chart1.xml.rels"), encoding: .utf8))
+        let cases: [[String: Data]] = [
+            [embeddedPath: Data("not an XLSX package".utf8)],
+            [embeddedPath: try Data(contentsOf: fixture("document.docx"))],
+            [embeddedPath: try modifyingPackage(embedded, ["[Content_Types].xml": Data(manifest.replacingOccurrences(
+                of: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
+                with: "application/vnd.ms-excel.sheet.macroEnabled.main+xml").utf8)])],
+            [embeddedPath: try modifyingPackage(embedded, ["xl/worksheets/sheet1.xml": Data(formula.utf8)])],
+            [embeddedPath: try modifyingPackage(embedded, ["xl/workbook.xml": Data(named.utf8)])],
+            [embeddedPath: try modifyingPackage(embedded, ["xl/worksheets/_rels/sheet1.xml.rels": Data(link.utf8)])],
+            ["ppt/charts/chart1.xml": Data(chart.replacingOccurrences(of: #"r:id="rId1""#, with: #"r:id="absent""#).utf8)],
+            ["ppt/slides/_rels/slide1.xml.rels": Data(arbitrary.utf8)],
+            ["[Content_Types].xml": Data(outerManifest.replacingOccurrences(of:
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\"", with: "application/octet-stream\"").utf8)],
+            ["ppt/charts/_rels/chart1.xml.rels": Data(outerRelations.replacingOccurrences(of:
+                "../embeddings/Microsoft_Excel_Sheet1.xlsx", with: "../../../outside.xlsx").utf8)]
+        ]
+        for changes in cases {
+            do {
+                _ = try await ReadOnlyDocument.decode(modifyingPackage(original, changes), path: "unsafe-chart.pptx")
+                XCTFail("Only the chart's bounded, self-contained value workbook may reach native preview")
+            } catch { }
+        }
+    }
+
+    func testEmbeddedChartBudgetsIncludeNestedBytesAndSharedTargetsOnlyOnce() async throws {
+        let original = try Data(contentsOf: fixture("PPTX/generated-chart.pptx"))
+        let archive = try Archive(data: original, accessMode: .read)
+        let path = "ppt/embeddings/Microsoft_Excel_Sheet1.xlsx"
+        var embedded = Data()
+        _ = try archive.extract(XCTUnwrap(archive[path])) { embedded.append($0) }
+        let nested = try Archive(data: embedded, accessMode: .read)
+        var manifest = Data()
+        _ = try nested.extract(XCTUnwrap(nested["[Content_Types].xml"])) { manifest.append($0) }
+        let types = try XCTUnwrap(String(data: manifest, encoding: .utf8)).replacingOccurrences(of: "</Types>", with:
+            #"<Default Extension="bin" ContentType="application/octet-stream"/></Types>"#)
+        func expanded(_ data: Data) throws -> Int {
+            try Archive(data: data, accessMode: .read).reduce(0) { $0 + Int($1.uncompressedSize) }
+        }
+        func padded(_ length: Int) throws -> (bytes: Data, expanded: Int) {
+            let inner = try modifyingPackage(embedded, ["padding.bin": Data(repeating: 0, count: length),
+                                                        "[Content_Types].xml": Data(types.utf8)])
+            let outer = try modifyingPackage(original, [path: inner])
+            return (outer, try expanded(outer) + expanded(inner))
+        }
+        var padding = ReadOnlyDocument.expandedLimit - (try expanded(original) + expanded(embedded)) - 1_024
+        var exact = try padded(padding)
+        for _ in 0..<6 where exact.expanded != ReadOnlyDocument.expandedLimit {
+            padding += ReadOnlyDocument.expandedLimit - exact.expanded
+            exact = try padded(padding)
+        }
+        XCTAssertEqual(exact.expanded, ReadOnlyDocument.expandedLimit)
+        XCTAssertLessThan(exact.bytes.count, ReadOnlyDocument.inputLimit)
+        let accepted = try await ReadOnlyDocument.decode(exact.bytes, path: "exact-chart.pptx")
+        XCTAssertEqual(accepted?.kind, .slides)
+        let over = try padded(padding + 1)
+        XCTAssertGreaterThan(over.expanded, ReadOnlyDocument.expandedLimit)
+        do {
+            _ = try await ReadOnlyDocument.decode(over.bytes, path: "over-chart.pptx")
+            XCTFail("Nested expansion must share the outer package budget")
+        } catch { }
+
+        let four = try Data(contentsOf: fixture("PPTX/four-charts.pptx"))
+        let fourArchive = try Archive(data: four, accessMode: .read)
+        func fourPart(_ name: String) throws -> Data {
+            var bytes = Data()
+            _ = try fourArchive.extract(XCTUnwrap(fourArchive[name])) { bytes.append($0) }
+            return bytes
+        }
+        var entries = Dictionary(uniqueKeysWithValues: (0..<3_300).map { ("count/\($0).bin", Data()) })
+        entries["[Content_Types].xml"] = Data(types.utf8)
+        let shared = try modifyingPackage(embedded, entries)
+        var changes = [path: shared]
+        for i in 2...4 {
+            let name = "ppt/charts/_rels/chart\(i).xml.rels"
+            let rels = try XCTUnwrap(String(data: fourPart(name), encoding: .utf8))
+            changes[name] = Data(rels.replacingOccurrences(of: "Microsoft_Excel_Sheet\(i).xlsx",
+                                                          with: "Microsoft_Excel_Sheet1.xlsx").utf8)
+        }
+        let repeated = try await ReadOnlyDocument.decode(modifyingPackage(four, changes), path: "shared-chart.pptx")
+        XCTAssertEqual(repeated?.kind, .slides, "The same physical workbook must not be charged four times")
+        let members = Dictionary(uniqueKeysWithValues: (0..<2_100).map { ("count/\($0).bin", Data()) })
+        let many = try modifyingPackage(embedded, members.merging(["[Content_Types].xml": Data(types.utf8)]) { _, last in last })
+        let tooMany = try modifyingPackage(four, [path: many, "ppt/embeddings/Microsoft_Excel_Sheet2.xlsx": many])
+        do {
+            _ = try await ReadOnlyDocument.decode(tooMany, path: "too-many-chart.pptx")
+            XCTFail("Member counts must include distinct nested packages")
+        } catch { }
+    }
+
+    func testChartRangesStayWithinTheEmbeddedWorkbookWithoutLosingQuotedUnions() async throws {
+        let original = try Data(contentsOf: fixture("PPTX/generated-chart.pptx"))
+        func member(_ data: Data, _ path: String) throws -> Data {
+            let archive = try Archive(data: data, accessMode: .read)
+            var bytes = Data()
+            _ = try archive.extract(XCTUnwrap(archive[path])) { bytes.append($0) }
+            return bytes
+        }
+        let embeddedPath = "ppt/embeddings/Microsoft_Excel_Sheet1.xlsx"
+        let embedded = try member(original, embeddedPath)
+        let book = try XCTUnwrap(String(data: member(embedded, "xl/workbook.xml"), encoding: .utf8))
+            .replacingOccurrences(of: "</sheets>", with: #"<sheet name="O'Brien, 原始!" sheetId="2" state="hidden" r:id="extra"/></sheets>"#)
+        let relations = try XCTUnwrap(String(data: member(embedded, "xl/_rels/workbook.xml.rels"), encoding: .utf8))
+            .replacingOccurrences(of: "</Relationships>", with: #"<Relationship Id="extra" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/second.xml"/></Relationships>"#)
+        let manifest = try XCTUnwrap(String(data: member(embedded, "[Content_Types].xml"), encoding: .utf8))
+            .replacingOccurrences(of: "</Types>", with: #"<Override PartName="/xl/worksheets/second.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>"#)
+        let twoSheets = try modifyingPackage(embedded, ["xl/workbook.xml": Data(book.utf8),
+            "xl/_rels/workbook.xml.rels": Data(relations.utf8), "[Content_Types].xml": Data(manifest.utf8),
+            "xl/worksheets/second.xml": try member(embedded, "xl/worksheets/sheet1.xml")])
+        let chart = try XCTUnwrap(String(data: member(original, "ppt/charts/chart1.xml"), encoding: .utf8))
+        let first = try XCTUnwrap(chart.range(of: #"(?<=<c:f>).*?(?=</c:f>)"#, options: .regularExpression))
+        let valid = ["Sheet1!$A$1", "sheet1!a1:b4", "'O''Brien, 原始!'!$A$1:$B$4",
+                     "(Sheet1!A1:A3,'O''Brien, 原始!'!B1:B3)", "Sheet1!A1:A2,C1:C2"]
+        for reference in valid {
+            let replacement = chart.replacingCharacters(in: first, with: reference)
+            let bytes = try modifyingPackage(original, [embeddedPath: twoSheets,
+                                                        "ppt/charts/chart1.xml": Data(replacement.utf8)])
+            let document = try await ReadOnlyDocument.decode(bytes, path: "local-chart.pptx")
+            XCTAssertEqual(document?.kind, .slides, reference)
+        }
+        for reference in ["[other.xlsx]Sheet1!A1", "'https://example.invalid/book.xlsx'!A1", "Missing!A1",
+                          "SUM(Sheet1!A1:A4)", "Sheet1!A0", "Sheet1!XFE1", "Sheet1!A1048577",
+                          "'O'Brien, 原始!'!A1", "Sheet1!$$A1", "Sheet1!A1,"] {
+            let replacement = chart.replacingCharacters(in: first, with: reference)
+            do {
+                _ = try await ReadOnlyDocument.decode(modifyingPackage(original, [embeddedPath: twoSheets,
+                    "ppt/charts/chart1.xml": Data(replacement.utf8)]), path: "unresolved-chart.pptx")
+                XCTFail("A chart range cannot select an external, unknown, or ambiguous source: \(reference)")
+            } catch { }
+        }
+        let cdata = chart.replacingCharacters(in: first, with: "<![CDATA[Sheet1!$A$1]]>")
+        let utf16 = cdata.replacingOccurrences(of: "encoding='UTF-8'", with: "encoding='UTF-16'")
+            .replacingOccurrences(of: "encoding=\"UTF-8\"", with: "encoding=\"UTF-16\"")
+        let utf16Bytes = Data([0xff, 0xfe]) + (try XCTUnwrap(utf16.data(using: .utf16LittleEndian)))
+        let document = try await ReadOnlyDocument.decode(modifyingPackage(original, [embeddedPath: twoSheets,
+            "ppt/charts/chart1.xml": utf16Bytes]), path: "utf16-chart.pptx")
+        XCTAssertEqual(document?.kind, .slides)
     }
 
     func testMalformedSlideAndExternalImageNeverReachQuickLook() async throws {
