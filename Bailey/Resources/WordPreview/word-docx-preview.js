@@ -8847,18 +8847,41 @@
             const className = classNames.length ? classNames.join(" ") : undefined;
             return this.h({ tagName: "article", className, style, children: extraChildren });
         }
+        inheritHeaderFooterRefs(sections) {
+            const refs = new Map();
+            const inherit = (local, previous) => local?.length
+                ? ["first", "even", "default"].map(type => local.find(ref => ref.type === type)
+                    ?? previous.find(ref => ref.type === type)).filter(ref => ref != null)
+                : previous;
+            let header = [];
+            let footer = [];
+            for (const { sectProps } of sections) {
+                if (refs.has(sectProps))
+                    continue;
+                header = inherit(sectProps.headerRefs, header);
+                footer = inherit(sectProps.footerRefs, footer);
+                refs.set(sectProps, { header, footer });
+            }
+            return refs;
+        }
         renderSections(document) {
             const result = [];
             this.processElement(document);
             const sections = this.splitBySection(document.children, document.props);
             const pages = this.groupByPageBreaks(sections);
-            let prevProps = null;
+            const refs = this.inheritHeaderFooterRefs(sections);
+            let previousPage = [];
+            let pageNumber = 0;
+            const firstOfSection = (props) => !previousPage.some(section => section.sectProps === props);
             for (let i = 0, l = pages.length; i < l; i++) {
                 this.currentFootnoteIds = [];
                 const section = pages[i][0];
                 let props = section.sectProps;
+                const newSection = firstOfSection(props);
+                const restartAt = newSection ? props.pageNumber?.start : null;
+                pageNumber = restartAt ?? (pageNumber + 1);
                 const pageElement = this.createPageElement(this.className, props, document.cssStyle, result.length);
-                this.options.renderHeaders && this.renderHeaderFooter(props.headerRefs, props, result.length, prevProps != props, pageElement);
+                this.options.renderHeaders && this.renderHeaderFooter(refs.get(props).header, props, pageNumber, newSection, pageElement);
                 for (const sect of pages[i]) {
                     var contentElement = this.createSectionContent(sect.sectProps);
                     this.currentSectProps = sect.sectProps;
@@ -8875,19 +8898,16 @@
                     const notes = this.renderNotes(this.currentEndnoteIds, this.endnoteMap);
                     notes && pageElement.appendChild(notes);
                 }
-                this.options.renderFooters && this.renderHeaderFooter(props.footerRefs, props, result.length, prevProps != props, pageElement);
+                this.options.renderFooters && this.renderHeaderFooter(refs.get(props).footer, props, pageNumber, firstOfSection(props), pageElement);
                 result.push(pageElement);
-                prevProps = props;
+                previousPage = pages[i];
             }
             return result;
         }
         renderHeaderFooter(refs, props, page, firstOfSection, into) {
-            if (!refs)
-                return;
             const evenAndOdd = this.document?.settingsPart?.settings?.evenAndOddHeaders === true;
-            var ref = (props.titlePage && firstOfSection ? refs.find(x => x.type == "first") : null)
-                ?? (evenAndOdd && page % 2 == 1 ? refs.find(x => x.type == "even") : null)
-                ?? refs.find(x => x.type == "default");
+            const type = props.titlePage && firstOfSection ? "first" : evenAndOdd && page % 2 === 0 ? "even" : "default";
+            const ref = refs.find(ref => ref.type === type);
             var part = ref && this.document.findPartByRelId(ref.id, this.document.documentPart);
             if (part) {
                 this.currentPart = part;

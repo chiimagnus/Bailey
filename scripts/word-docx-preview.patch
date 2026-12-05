@@ -169,7 +169,7 @@ index 116f4c9..9253a70 100644
          // xfrm-derived left/top; strip that so it sits flush in the
          // foreignObject.
 diff --git a/src/html-renderer.ts b/src/html-renderer.ts
-index 862e62e..0967424 100644
+index 862e62e..2276296 100644
 --- a/src/html-renderer.ts
 +++ b/src/html-renderer.ts
 @@ -16,7 +16,7 @@ import {
@@ -181,23 +181,110 @@ index 862e62e..0967424 100644
  import { Border } from './document/border';
  import { WmlRun } from './document/run';
  import { WmlBookmarkStart } from './document/bookmarks';
-@@ -1137,12 +1137,18 @@ export class HtmlRenderer {
+@@ -1037,23 +1037,46 @@ export class HtmlRenderer {
+ 		return this.h({ tagName: "article", className, style, children: extraChildren }) ;
+ 	}
+ 
++	private inheritHeaderFooterRefs(sections: Section[]): Map<SectionProperties, { header: FooterHeaderReference[], footer: FooterHeaderReference[] }> {
++		const refs = new Map<SectionProperties, { header: FooterHeaderReference[], footer: FooterHeaderReference[] }>();
++		const inherit = (local: FooterHeaderReference[], previous: FooterHeaderReference[]) => local?.length
++			? ["first", "even", "default"].map(type => local.find(ref => ref.type === type)
++				?? previous.find(ref => ref.type === type)).filter(ref => ref != null)
++			: previous;
++		let header: FooterHeaderReference[] = [];
++		let footer: FooterHeaderReference[] = [];
++		for (const { sectProps } of sections) {
++			if (refs.has(sectProps)) continue;
++			header = inherit(sectProps.headerRefs, header);
++			footer = inherit(sectProps.footerRefs, footer);
++			refs.set(sectProps, { header, footer });
++		}
++		return refs;
++	}
++
+ 	renderSections(document: DocumentElement): HTMLElement[] {
+ 		const result = [];
+ 
+ 		this.processElement(document);
+ 		const sections = this.splitBySection(document.children, document.props);
+ 		const pages = this.groupByPageBreaks(sections);
+-		let prevProps = null;
++		const refs = this.inheritHeaderFooterRefs(sections);
++		let previousPage: Section[] = [];
++		let pageNumber = 0;
++		const firstOfSection = (props: SectionProperties) => !previousPage.some(section => section.sectProps === props);
+ 
+ 		for (let i = 0, l = pages.length; i < l; i++) {			
+ 			this.currentFootnoteIds = [];
+ 
+ 			const section = pages[i][0];
+ 			let props = section.sectProps;
++			const newSection = firstOfSection(props);
++			const restartAt = newSection ? props.pageNumber?.start : null;
++			pageNumber = restartAt ?? (pageNumber + 1);
+ 			const pageElement = this.createPageElement(this.className, props, document.cssStyle, result.length);
+ 
+-			this.options.renderHeaders && this.renderHeaderFooter(props.headerRefs, props,
+-				result.length, prevProps != props, pageElement);
++			this.options.renderHeaders && this.renderHeaderFooter(refs.get(props).header, props,
++				pageNumber, newSection, pageElement);
+ 
+ 			for (const sect of pages[i]) {
+ 				var contentElement = this.createSectionContent(sect.sectProps);
+@@ -1077,29 +1100,22 @@ export class HtmlRenderer {
+ 				notes && pageElement.appendChild(notes);
+ 			}
+ 
+-			this.options.renderFooters && this.renderHeaderFooter(props.footerRefs, props,
+-				result.length, prevProps != props, pageElement);
++			this.options.renderFooters && this.renderHeaderFooter(refs.get(props).footer, props,
++				pageNumber, firstOfSection(props), pageElement);
+ 
+ 			result.push(pageElement);
+-			prevProps = props;
++			previousPage = pages[i];
+ 		}
+ 
+ 		return result;
+ 	}
+ 
+ 	renderHeaderFooter(refs: FooterHeaderReference[], props: SectionProperties, page: number, firstOfSection: boolean, into: HTMLElement) {
+-		if (!refs) return;
+-
+-		// The "even" reference only activates when settings.xml opts in with
+-		// <w:evenAndOddHeaders/>. Without that flag, Word uses the default
+-		// header/footer on every page regardless of parity. Previously we
+-		// unconditionally picked "even" on odd page indices, which broke
+-		// documents whose even reference was dormant metadata.
++		// Microsoft Word selects an inherited part of the same type. An
++		// undefined first/even part means blank, not the ordinary header.
+ 		const evenAndOdd = this.document?.settingsPart?.settings?.evenAndOddHeaders === true;
+-
+-		var ref = (props.titlePage && firstOfSection ? refs.find(x => x.type == "first") : null)
+-			?? (evenAndOdd && page % 2 == 1 ? refs.find(x => x.type == "even") : null)
+-			?? refs.find(x => x.type == "default");
++		const type = props.titlePage && firstOfSection ? "first" : evenAndOdd && page % 2 === 0 ? "even" : "default";
++		const ref = refs.find(ref => ref.type === type);
+ 
+ 		var part = ref && this.document.findPartByRelId(ref.id, this.document.documentPart) as BaseHeaderFooterPart;
+ 
+@@ -1137,12 +1153,18 @@ export class HtmlRenderer {
  	}
  
  	isPageBreakSection(prev: SectionProperties, next: SectionProperties): boolean {
 -		if (!prev) return false;
 -		if (!next) return false;
 +		if (!prev || !next || prev === next) return false;
- 
--		return prev.pageSize?.orientation != next.pageSize?.orientation
--			|| prev.pageSize?.width != next.pageSize?.width
--			|| prev.pageSize?.height != next.pageSize?.height;
++
 +		// Section type describes where this section starts, relative to
 +		// its predecessor. Even/odd sections still start on a new page;
 +		// parity may depend on pagination that the HTML view cannot infer.
 +		const type = next.type ?? SectionType.NextPage;
 +		if (type !== SectionType.Continuous && type !== SectionType.NextColumn) return true;
-+
+ 
+-		return prev.pageSize?.orientation != next.pageSize?.orientation
+-			|| prev.pageSize?.width != next.pageSize?.width
+-			|| prev.pageSize?.height != next.pageSize?.height;
 +		const size = prev.pageSize;
 +		const nextSize = next.pageSize;
 +		return !!size && !!nextSize && (size.orientation !== nextSize.orientation
@@ -205,7 +292,7 @@ index 862e62e..0967424 100644
  	}
  
  	splitBySection(elements: OpenXmlElement[], defaultProps: SectionProperties): Section[] {
-@@ -1150,12 +1156,10 @@ export class HtmlRenderer {
+@@ -1150,12 +1172,10 @@ export class HtmlRenderer {
  		var result = [current];
  
  		for (let elem of elements) {
@@ -222,7 +309,7 @@ index 862e62e..0967424 100644
  					current.pageBreak = true;
  					current = { sectProps: null, elements: [], pageBreak: false };
  					result.push(current);
-@@ -1220,17 +1224,17 @@ export class HtmlRenderer {
+@@ -1220,17 +1240,17 @@ export class HtmlRenderer {
  	}
  
  	groupByPageBreaks(sections: Section[]): Section[][] {
@@ -248,7 +335,7 @@ index 862e62e..0967424 100644
  		}
  
  		return result.filter(x => x.length > 0);
-@@ -3370,10 +3374,7 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
+@@ -3370,10 +3390,7 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
  		try {
  			const themePalette = this.document?.themePart?.theme?.colorScheme?.colors ?? null;
  			const svg = renderChartSvg(part.chart, { themePalette });
@@ -260,7 +347,7 @@ index 862e62e..0967424 100644
  			// Post-attach rAF hook — measures legend labels via getBBox
  			// once the SVG is connected and moves the legend below the
  			// plot area when any label overflows the inline budget.
-@@ -3388,6 +3389,16 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
+@@ -3388,6 +3405,16 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
  		}
  	}
  
@@ -277,7 +364,7 @@ index 862e62e..0967424 100644
  	// ChartEx dispatch. For the two chartEx kinds we actually render as
  	// SVG (sunburst, treemap) we hand off to the chart renderer. For
  	// every other kind (waterfall / funnel / histogram / pareto /
-@@ -3440,11 +3451,8 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
+@@ -3440,11 +3467,8 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
  						break;
  				}
  				if (svg) {

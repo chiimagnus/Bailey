@@ -403,6 +403,76 @@ final class WordDocumentPreviewTests: XCTestCase {
         }
     }
 
+    func testSectionHeadersAndFootersInheritOnlyTheRequestedPageType() async throws {
+        let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        func refs(_ type: String, _ slot: String) -> String {
+            ["header", "footer"].map { #"<w:\#($0)Reference r:id="\#($0)-\#(slot)" w:type="\#(type)"/>"# }.joined()
+        }
+        func section(_ start: Int, _ references: String, titlePage: Bool = false) -> String {
+            #"""
+            \#(references)<w:type w:val="nextPage"/><w:pgSz w:w="11906" w:h="16838"/>
+            <w:pgNumType w:start="\#(start)"/>\#(titlePage ? "<w:titlePg/>" : "")
+            """#
+        }
+        func paragraph(_ name: String, sectionEnd: String? = nil, breakAfter: Bool = false) -> String {
+            let properties = sectionEnd.map { "<w:pPr><w:sectPr>\($0)</w:sectPr></w:pPr>" } ?? ""
+            let pageBreak = breakAfter ? #"<w:r><w:br w:type="page"/></w:r>"# : ""
+            return #"<w:p>\#(properties)<w:r><w:t>\#(name)</w:t></w:r>\#(pageBreak)</w:p>"#
+        }
+        let body = [
+            paragraph("A1", breakAfter: true), paragraph("A2", breakAfter: true),
+            paragraph("A3", sectionEnd: section(1, refs("default", "body"), titlePage: true)),
+            paragraph("B1", breakAfter: true), paragraph("B2", breakAfter: true),
+            paragraph("B3", sectionEnd: section(5, refs("first", "cover") + refs("even", "even"), titlePage: true)),
+            paragraph("C1", breakAfter: true),
+            paragraph("C2", sectionEnd: section(7, #"<w:footerReference r:id="footer-empty" w:type="default"/>"#)),
+            paragraph("D1")
+        ].joined()
+        let lastSection = section(2, "", titlePage: true)
+        var relationship = ""
+        var extra = [String: Data]()
+        for (kind, tag) in [("header", "hdr"), ("footer", "ftr")] {
+            for slot in ["body", "cover", "even", "empty"] where kind != "header" || slot != "empty" {
+                let id = "\(kind)-\(slot)"
+                let text = slot == "empty" ? "" : id
+                let xml = #"<w:\#(tag) xmlns:w="\#(w)">\#(paragraph(text))</w:\#(tag)>"#
+                extra["word/\(id).xml"] = Data(xml.utf8)
+                relationship += #"<Relationship Id="\#(id)" Type="\#(r)/\#(kind)" Target="\#(id).xml"/>"#
+            }
+        }
+        for even in ["1", "false", nil] {
+            var entries = extra
+            var relationships = relationship
+            if let even {
+                let xml = #"<w:settings xmlns:w="\#(w)"><w:evenAndOddHeaders w:val="\#(even)"/></w:settings>"#
+                entries["word/settings.xml"] = Data(xml.utf8)
+                relationships += #"<Relationship Id="settings" Type="\#(r)/settings" Target="settings.xml"/>"#
+            }
+            let bytes = try package(body: body, relationships: relationships, extra: entries, section: lastSection)
+            let validated = try await ReadOnlyDocument.decode(bytes, path: "sections.docx")
+            let (preview, window, web) = try await mount(XCTUnwrap(validated).data)
+            defer { preview.retire(); window.close() }
+            let rendered = try await web.evaluateJavaScript("""
+                [...document.querySelectorAll('section.docx')].map(p => ['header','article','footer']
+                    .map(tag => p.querySelector(tag)?.textContent.trim() ?? '(missing)'))
+                """) as? [[String]]
+            let evenPages = even == "1"
+            XCTAssertNil(preview.limitation)
+            XCTAssertEqual(rendered, [
+                ["(missing)", "A1", "(missing)"],
+                evenPages ? ["(missing)", "A2", "(missing)"] : ["header-body", "A2", "footer-body"],
+                ["header-body", "A3", "footer-body"],
+                ["header-cover", "B1", "footer-cover"],
+                evenPages ? ["header-even", "B2", "footer-even"] : ["header-body", "B2", "footer-body"],
+                ["header-body", "B3", "footer-body"],
+                ["header-body", "C1", ""],
+                evenPages ? ["header-even", "C2", "footer-even"] : ["header-body", "C2", ""],
+                ["header-cover", "D1", "footer-cover"]
+            ], "evenAndOddHeaders=\(even ?? "unspecified")")
+        }
+    }
+
     func testMalformedInputFailsAndRetirementCannotRestartPreparation() async throws {
         let preview = WordDocumentPreview(data: Data("not a Word ZIP".utf8))
         preview.prepare()
