@@ -11,13 +11,14 @@
   以文档的明确分页与分节边界组织页面，不推测 Word 的自动分页。
   按 DrawingML 的绘图尺寸呈现普通和扩展图表的 SVG 表面。
   根据分节设置继承同类型的页眉页脚，并区分首页、奇偶页和显式空白。
+  已保存的页边界和总页数吻合时，页眉页脚才按该节显示普通十进制页码；其他字段沿用缓存。
   不直接编辑生成文件。
 - JSZip 3.10.2：npm 发行包中的 `dist/jszip.min.js`，使用 MIT 许可选项。
   保留 JSZip 及实际发行 bundle 所含依赖的许可，不从 CDN 加载。
 - `word-reader.js` 是 Bailey 的阅读装配：接受已验证的文档字节，等待实际图片解码并报告特定缺失，
   不执行宏或 altChunk，不打开外部程序。
 
-- `word-docx-preview.js`: SHA-256 `c26d43e449fcf32910226f0b92515c775a13f22bf92ad2153778f3c771a9dd4b`, 518,658 bytes.
+- `word-docx-preview.js`: SHA-256 `e74054281786b79a0cd9b2a5ac07294e187aef145afbb27b033e89790c99201c`, 520,196 bytes.
 - `word-jszip.min.js`: SHA-256 `7f839b2d4688b845c105ebf5d2f9803075f91ea0fe72bdaac176c3a04dd3d2c1`, 97,781 bytes.
 
 许可见 `Resources/Licenses/LICENSE-word-*`。

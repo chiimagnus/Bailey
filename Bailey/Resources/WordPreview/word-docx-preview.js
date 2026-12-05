@@ -3890,7 +3890,7 @@
             const result = {
                 type: DomType.SimpleField,
                 instruction: globalXmlParser.attr(node, "instr"),
-                lock: globalXmlParser.boolAttr(node, "lock", false),
+                lock: globalXmlParser.boolAttr(node, "fldLock", false),
                 dirty: globalXmlParser.boolAttr(node, "dirty", false),
                 parent,
                 children: [],
@@ -4031,7 +4031,7 @@
                         const fldChar = {
                             type: DomType.ComplexField,
                             charType,
-                            lock: globalXmlParser.boolAttr(c, "lock", false),
+                            lock: globalXmlParser.boolAttr(c, "fldLock", false),
                             dirty: globalXmlParser.boolAttr(c, "dirty", false)
                         };
                         if (charType === "begin") {
@@ -8870,6 +8870,9 @@
             const sections = this.splitBySection(document.children, document.props);
             const pages = this.groupByPageBreaks(sections);
             const refs = this.inheritHeaderFooterRefs(sections);
+            const hasSavedPagination = pages.length > 1 && !this.options.experimentalPageBreaks
+                && this.document?.extendedPropsPart?.props?.pages === pages.length
+                && sections.every(({ sectProps }) => sectProps.type !== SectionType.EvenPage && sectProps.type !== SectionType.OddPage);
             let previousPage = [];
             let pageNumber = 0;
             const firstOfSection = (props) => !previousPage.some(section => section.sectProps === props);
@@ -8881,7 +8884,7 @@
                 const restartAt = newSection ? props.pageNumber?.start : null;
                 pageNumber = restartAt ?? (pageNumber + 1);
                 const pageElement = this.createPageElement(this.className, props, document.cssStyle, result.length);
-                this.options.renderHeaders && this.renderHeaderFooter(refs.get(props).header, props, pageNumber, newSection, pageElement);
+                this.options.renderHeaders && this.renderHeaderFooter(refs.get(props).header, props, pageNumber, newSection, pageElement, hasSavedPagination);
                 for (const sect of pages[i]) {
                     var contentElement = this.createSectionContent(sect.sectProps);
                     this.currentSectProps = sect.sectProps;
@@ -8898,13 +8901,13 @@
                     const notes = this.renderNotes(this.currentEndnoteIds, this.endnoteMap);
                     notes && pageElement.appendChild(notes);
                 }
-                this.options.renderFooters && this.renderHeaderFooter(refs.get(props).footer, props, pageNumber, firstOfSection(props), pageElement);
+                this.options.renderFooters && this.renderHeaderFooter(refs.get(props).footer, props, pageNumber, firstOfSection(props), pageElement, hasSavedPagination);
                 result.push(pageElement);
                 previousPage = pages[i];
             }
             return result;
         }
-        renderHeaderFooter(refs, props, page, firstOfSection, into) {
+        renderHeaderFooter(refs, props, page, firstOfSection, into, hasSavedPagination) {
             const evenAndOdd = this.document?.settingsPart?.settings?.evenAndOddHeaders === true;
             const type = props.titlePage && firstOfSection ? "first" : evenAndOdd && page % 2 === 0 ? "even" : "default";
             const ref = refs.find(ref => ref.type === type);
@@ -8915,7 +8918,12 @@
                     this.processElement(part.rootElement);
                     this.usedHederFooterParts.push(part.path);
                 }
+                const numbering = props.pageNumber;
+                if (hasSavedPagination && (!numbering?.format || numbering.format === "decimal") && !numbering?.chapStyle) {
+                    this.headerFooterPageNumber = page;
+                }
                 const [el] = this.renderElements([part.rootElement], into);
+                this.headerFooterPageNumber = undefined;
                 if (props?.pageMargins) {
                     if (part.rootElement.type === DomType.Header) {
                         el.style.marginTop = `calc(${props.pageMargins.header} - ${props.pageMargins.top})`;
@@ -9819,18 +9827,20 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
             }
             const beginRun = elems[group.beginIdx];
             let ffData;
+            let locked = false;
             if (beginRun && beginRun.type === DomType.Run && beginRun.children) {
                 for (const c of beginRun.children) {
                     if (c.type === DomType.ComplexField) {
                         const fc = c;
-                        if (fc.charType === 'begin' && fc.ffData) {
+                        if (fc.charType === 'begin') {
                             ffData = fc.ffData;
+                            locked = fc.lock;
                             break;
                         }
                     }
                 }
             }
-            const wrapped = this.wrapFieldResult(rendered, parsed, ffData);
+            const wrapped = this.wrapFieldResult(rendered, parsed, ffData, locked);
             if (unterminated) {
                 return [this.h({ tagName: '#comment', children: ['docxjs: unterminated field'] }), ...wrapped];
             }
@@ -9839,10 +9849,21 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
         renderSimpleField(elem) {
             const parsed = parseFieldInstruction(elem.instruction);
             const children = this.renderElements(elem.children) ?? [];
-            return this.wrapFieldResult(children, parsed);
+            return this.wrapFieldResult(children, parsed, undefined, elem.lock);
         }
-        wrapFieldResult(children, parsed, ffData) {
+        wrapFieldResult(children, parsed, ffData, locked = false) {
             const code = parsed.code;
+            if (code === "PAGE" && !locked && this.headerFooterPageNumber != null && children?.length === 1) {
+                const tokens = parsed.tokens;
+                const keepsFormat = !tokens.length || (tokens.length === 2 && tokens[0] === "\\*"
+                    && ["ARABIC", "MERGEFORMAT", "CHARFORMAT"].includes(tokens[1].toUpperCase()));
+                let text = children[0];
+                while (text.childNodes.length === 1)
+                    text = text.firstChild;
+                if (keepsFormat && text.nodeType === Node.TEXT_NODE && /^\s*\d+\s*$/.test(text.nodeValue)) {
+                    text.nodeValue = text.nodeValue.replace(/\d+/, String(this.headerFooterPageNumber));
+                }
+            }
             if (code === 'HYPERLINK') {
                 if (!children || children.length === 0)
                     return children ?? [];

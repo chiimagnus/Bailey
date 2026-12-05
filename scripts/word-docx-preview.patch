@@ -77,9 +77,27 @@ index 1e6a0bf..6a50ec7 100644
          targetMode: xml.attr(e, "TargetMode")
      });
 diff --git a/src/document-parser.ts b/src/document-parser.ts
-index 8defdcd..5849491 100644
+index 8defdcd..afe53aa 100644
 --- a/src/document-parser.ts
 +++ b/src/document-parser.ts
+@@ -985,7 +985,7 @@ export class DocumentParser {
+ 		const result: WmlFieldSimple = {
+ 			type: DomType.SimpleField,
+ 			instruction: xml.attr(node, "instr"),
+-			lock: xml.boolAttr(node, "lock", false),
++			lock: xml.boolAttr(node, "fldLock", false),
+ 			dirty: xml.boolAttr(node, "dirty", false),
+ 			parent,
+ 			children: [],
+@@ -1161,7 +1161,7 @@ export class DocumentParser {
+ 					const fldChar: WmlFieldChar = {
+ 						type: DomType.ComplexField,
+ 						charType,
+-						lock: xml.boolAttr(c, "lock", false),
++						lock: xml.boolAttr(c, "fldLock", false),
+ 						dirty: xml.boolAttr(c, "dirty", false)
+ 					};
+ 					// Legacy form fields (FORMTEXT / FORMCHECKBOX / FORMDROPDOWN)
 @@ -1677,6 +1677,14 @@ export class DocumentParser {
  			}
  		}
@@ -169,7 +187,7 @@ index 116f4c9..9253a70 100644
          // xfrm-derived left/top; strip that so it sits flush in the
          // foreignObject.
 diff --git a/src/html-renderer.ts b/src/html-renderer.ts
-index 862e62e..2276296 100644
+index 862e62e..6fca2ad 100644
 --- a/src/html-renderer.ts
 +++ b/src/html-renderer.ts
 @@ -16,7 +16,7 @@ import {
@@ -181,7 +199,7 @@ index 862e62e..2276296 100644
  import { Border } from './document/border';
  import { WmlRun } from './document/run';
  import { WmlBookmarkStart } from './document/bookmarks';
-@@ -1037,23 +1037,46 @@ export class HtmlRenderer {
+@@ -1037,23 +1037,53 @@ export class HtmlRenderer {
  		return this.h({ tagName: "article", className, style, children: extraChildren }) ;
  	}
  
@@ -202,6 +220,8 @@ index 862e62e..2276296 100644
 +		return refs;
 +	}
 +
++	private headerFooterPageNumber?: number;
++
  	renderSections(document: DocumentElement): HTMLElement[] {
  		const result = [];
  
@@ -210,6 +230,11 @@ index 862e62e..2276296 100644
  		const pages = this.groupByPageBreaks(sections);
 -		let prevProps = null;
 +		const refs = this.inheritHeaderFooterRefs(sections);
++		// Reuse explicit, saved pagination only. A flowing web preview
++		// can't recalculate Word's automatic pagination or parity blanks.
++		const hasSavedPagination = pages.length > 1 && !this.options.experimentalPageBreaks
++			&& this.document?.extendedPropsPart?.props?.pages === pages.length
++			&& sections.every(({ sectProps }) => sectProps.type !== SectionType.EvenPage && sectProps.type !== SectionType.OddPage);
 +		let previousPage: Section[] = [];
 +		let pageNumber = 0;
 +		const firstOfSection = (props: SectionProperties) => !previousPage.some(section => section.sectProps === props);
@@ -227,18 +252,18 @@ index 862e62e..2276296 100644
 -			this.options.renderHeaders && this.renderHeaderFooter(props.headerRefs, props,
 -				result.length, prevProps != props, pageElement);
 +			this.options.renderHeaders && this.renderHeaderFooter(refs.get(props).header, props,
-+				pageNumber, newSection, pageElement);
++				pageNumber, newSection, pageElement, hasSavedPagination);
  
  			for (const sect of pages[i]) {
  				var contentElement = this.createSectionContent(sect.sectProps);
-@@ -1077,29 +1100,22 @@ export class HtmlRenderer {
+@@ -1077,29 +1107,23 @@ export class HtmlRenderer {
  				notes && pageElement.appendChild(notes);
  			}
  
 -			this.options.renderFooters && this.renderHeaderFooter(props.footerRefs, props,
 -				result.length, prevProps != props, pageElement);
 +			this.options.renderFooters && this.renderHeaderFooter(refs.get(props).footer, props,
-+				pageNumber, firstOfSection(props), pageElement);
++				pageNumber, firstOfSection(props), pageElement, hasSavedPagination);
  
  			result.push(pageElement);
 -			prevProps = props;
@@ -248,7 +273,7 @@ index 862e62e..2276296 100644
  		return result;
  	}
  
- 	renderHeaderFooter(refs: FooterHeaderReference[], props: SectionProperties, page: number, firstOfSection: boolean, into: HTMLElement) {
+-	renderHeaderFooter(refs: FooterHeaderReference[], props: SectionProperties, page: number, firstOfSection: boolean, into: HTMLElement) {
 -		if (!refs) return;
 -
 -		// The "even" reference only activates when settings.xml opts in with
@@ -256,6 +281,8 @@ index 862e62e..2276296 100644
 -		// header/footer on every page regardless of parity. Previously we
 -		// unconditionally picked "even" on odd page indices, which broke
 -		// documents whose even reference was dormant metadata.
++	renderHeaderFooter(refs: FooterHeaderReference[], props: SectionProperties, page: number, firstOfSection: boolean, into: HTMLElement,
++		hasSavedPagination: boolean) {
 +		// Microsoft Word selects an inherited part of the same type. An
 +		// undefined first/even part means blank, not the ordinary header.
  		const evenAndOdd = this.document?.settingsPart?.settings?.evenAndOddHeaders === true;
@@ -268,7 +295,20 @@ index 862e62e..2276296 100644
  
  		var part = ref && this.document.findPartByRelId(ref.id, this.document.documentPart) as BaseHeaderFooterPart;
  
-@@ -1137,12 +1153,18 @@ export class HtmlRenderer {
+@@ -1109,7 +1133,12 @@ export class HtmlRenderer {
+ 				this.processElement(part.rootElement);
+ 				this.usedHederFooterParts.push(part.path);
+ 			}
++			const numbering = props.pageNumber;
++			if (hasSavedPagination && (!numbering?.format || numbering.format === "decimal") && !numbering?.chapStyle) {
++				this.headerFooterPageNumber = page;
++			}
+ 			const [el] = this.renderElements([part.rootElement], into) as HTMLElement[];
++			this.headerFooterPageNumber = undefined;
+ 
+ 			if (props?.pageMargins) {
+ 				if (part.rootElement.type === DomType.Header) {
+@@ -1137,12 +1166,18 @@ export class HtmlRenderer {
  	}
  
  	isPageBreakSection(prev: SectionProperties, next: SectionProperties): boolean {
@@ -292,7 +332,7 @@ index 862e62e..2276296 100644
  	}
  
  	splitBySection(elements: OpenXmlElement[], defaultProps: SectionProperties): Section[] {
-@@ -1150,12 +1172,10 @@ export class HtmlRenderer {
+@@ -1150,12 +1185,10 @@ export class HtmlRenderer {
  		var result = [current];
  
  		for (let elem of elements) {
@@ -309,7 +349,7 @@ index 862e62e..2276296 100644
  					current.pageBreak = true;
  					current = { sectProps: null, elements: [], pageBreak: false };
  					result.push(current);
-@@ -1220,17 +1240,17 @@ export class HtmlRenderer {
+@@ -1220,17 +1253,17 @@ export class HtmlRenderer {
  	}
  
  	groupByPageBreaks(sections: Section[]): Section[][] {
@@ -335,7 +375,61 @@ index 862e62e..2276296 100644
  		}
  
  		return result.filter(x => x.length > 0);
-@@ -3370,10 +3390,7 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
+@@ -2435,18 +2468,20 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
+ 		// needing another walk of elems.
+ 		const beginRun = elems[group.beginIdx];
+ 		let ffData: FormFieldData | undefined;
++		let locked = false;
+ 		if (beginRun && beginRun.type === DomType.Run && beginRun.children) {
+ 			for (const c of beginRun.children) {
+ 				if (c.type === DomType.ComplexField) {
+ 					const fc = c as WmlFieldChar;
+-					if (fc.charType === 'begin' && fc.ffData) {
++					if (fc.charType === 'begin') {
+ 						ffData = fc.ffData;
++						locked = fc.lock;
+ 						break;
+ 					}
+ 				}
+ 			}
+ 		}
+-		const wrapped = this.wrapFieldResult(rendered, parsed, ffData);
++		const wrapped = this.wrapFieldResult(rendered, parsed, ffData, locked);
+ 		if (unterminated) {
+ 			// Marker comment for debugging. Hard-coded string — no DOCX
+ 			// interpolation into the comment body.
+@@ -2461,7 +2496,7 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
+ 		// <w:fldSimple> carries the instruction on an attribute, not a
+ 		// fldChar — so there's no ffData to pass through here. Legacy form
+ 		// fields always ship as complex fields in the wild.
+-		return this.wrapFieldResult(children, parsed);
++		return this.wrapFieldResult(children, parsed, undefined, elem.lock);
+ 	}
+ 
+ 	// Wraps the rendered cached-result nodes based on the parsed instruction.
+@@ -2473,8 +2508,20 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
+ 	// USERINITIALS render the cached result verbatim (Word already resolved
+ 	// the value; the structure is inside the cached nodes). All other codes
+ 	// also render as-is.
+-	private wrapFieldResult(children: Node[], parsed: ParsedFieldInstruction, ffData?: FormFieldData): Node[] {
++	private wrapFieldResult(children: Node[], parsed: ParsedFieldInstruction, ffData?: FormFieldData, locked = false): Node[] {
+ 		const code = parsed.code;
++		if (code === "PAGE" && !locked && this.headerFooterPageNumber != null && children?.length === 1) {
++			const tokens = parsed.tokens;
++			const keepsFormat = !tokens.length || (tokens.length === 2 && tokens[0] === "\\*"
++				&& ["ARABIC", "MERGEFORMAT", "CHARFORMAT"].includes(tokens[1].toUpperCase()));
++			// Preserve the run and its styling; unfamiliar numbering
++			// formats, field switches, or compound results stay cached.
++			let text = children[0];
++			while (text.childNodes.length === 1) text = text.firstChild;
++			if (keepsFormat && text.nodeType === Node.TEXT_NODE && /^\s*\d+\s*$/.test(text.nodeValue)) {
++				text.nodeValue = text.nodeValue.replace(/\d+/, String(this.headerFooterPageNumber));
++			}
++		}
+ 		if (code === 'HYPERLINK') {
+ 			if (!children || children.length === 0) return children ?? [];
+ 			return this.wrapHyperlinkFieldResult(children, parsed);
+@@ -3370,10 +3417,7 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
  		try {
  			const themePalette = this.document?.themePart?.theme?.colorScheme?.colors ?? null;
  			const svg = renderChartSvg(part.chart, { themePalette });
@@ -347,7 +441,7 @@ index 862e62e..2276296 100644
  			// Post-attach rAF hook — measures legend labels via getBBox
  			// once the SVG is connected and moves the legend below the
  			// plot area when any label overflows the inline budget.
-@@ -3388,6 +3405,16 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
+@@ -3388,6 +3432,16 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
  		}
  	}
  
@@ -364,7 +458,7 @@ index 862e62e..2276296 100644
  	// ChartEx dispatch. For the two chartEx kinds we actually render as
  	// SVG (sunburst, treemap) we hand off to the chart renderer. For
  	// every other kind (waterfall / funnel / histogram / pareto /
-@@ -3440,11 +3467,8 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
+@@ -3440,11 +3494,8 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
  						break;
  				}
  				if (svg) {

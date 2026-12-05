@@ -502,6 +502,79 @@ final class WordDocumentPreviewTests: XCTestCase {
         }
     }
 
+    func testPageFieldsReadKnownSavedPaginationWithoutChangingOtherCachedResults() async throws {
+        let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        let pr = "http://schemas.openxmlformats.org/package/2006/relationships"
+        let style = #"<w:r><w:rPr><w:b/></w:rPr><w:t>99</w:t></w:r>"#
+        func simple(_ code: String, _ cache: String, locked: Bool = false) -> String {
+            #"<w:fldSimple w:instr="\#(code)" w:fldLock="\#(locked ? 1 : 0)">\#(cache)</w:fldSimple>"#
+        }
+        func complex(_ code: String, locked: Bool = false) -> String {
+            #"""
+            <w:r><w:fldChar w:fldCharType="begin" w:fldLock="\#(locked ? 1 : 0)"/></w:r>
+            <w:r><w:instrText>\#(code)</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>
+            \#(style)<w:r><w:fldChar w:fldCharType="end"/></w:r>
+            """#
+        }
+        func p(_ text: String, _ field: String) -> String {
+            #"<w:p><w:r><w:t>\#(text):</w:t></w:r>\#(field)</w:p>"#
+        }
+        let rows = [
+            p("SIMPLE", simple("PAGE", style)), p("COMPLEX", complex(#"PAGE \* MERGEFORMAT"#)),
+            p("FIXED SIMPLE", simple("PAGE", style, locked: true)), p("FIXED COMPLEX", complex("PAGE", locked: true)),
+            p("ROMAN", simple(#"PAGE \* ROMAN"#, #"<w:r><w:t>IV</w:t></w:r>"#)),
+            p("TOTAL", simple("NUMPAGES", style)), p("REF", simple("PAGEREF place", style))
+        ].joined()
+        let footer = #"<w:ftr xmlns:w="\#(w)">\#(rows)</w:ftr>"#
+        let relation = #"<Relationship Id="foot" Type="\#(r)/footer" Target="footer.xml"/>"#
+        let pageBreak = #"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#
+        let firstSection = #"""
+            <w:footerReference w:type="default" r:id="foot"/><w:type w:val="nextPage"/><w:pgNumType w:start="4"/>
+            """#
+        let firstBody = p("BODY", simple("PAGE", style)) + pageBreak
+            + #"<w:p><w:pPr><w:sectPr>\#(firstSection)</w:sectPr></w:pPr><w:r><w:t>A2</w:t></w:r></w:p>"#
+        let body = firstBody + p("BODY", simple("PAGE", style)) + pageBreak + p("END", simple("PAGE", style))
+        for (storedPages, format, sectionBreak) in [
+            (4, "decimal", "nextPage"), (4, "upperRoman", "nextPage"),
+            (5, "decimal", "nextPage"), (nil, "decimal", "nextPage"), (4, "decimal", "evenPage")
+        ] {
+            var extra = ["word/footer.xml": Data(footer.utf8)]
+            if let storedPages {
+                let roots = #"""
+                    <Relationships xmlns="\#(pr)"><Relationship Id="root" Type="\#(r)/officeDocument" Target="word/document.xml"/>
+                    <Relationship Id="app" Type="\#(r)/extended-properties" Target="docProps/app.xml"/></Relationships>
+                    """#
+                extra["_rels/.rels"] = Data(roots.utf8)
+                extra["docProps/app.xml"] = Data(#"""
+                    <Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">
+                    <Pages>\#(storedPages)</Pages></Properties>
+                    """#.utf8)
+            }
+            let lastSection = #"<w:type w:val="\#(sectionBreak)"/><w:pgNumType w:start="9" w:fmt="\#(format)"/>"#
+            let bytes = try package(body: body, relationships: relation, extra: extra, section: lastSection)
+            let validated = try await ReadOnlyDocument.decode(bytes, path: "page-fields.docx")
+            let (preview, window, web) = try await mount(XCTUnwrap(validated).data)
+            defer { preview.retire(); window.close() }
+            let rendered = try await web.evaluateJavaScript("""
+                ({ footers: [...document.querySelectorAll('section.docx > footer')].map(p => [...p.querySelectorAll('p')].map(r => r.textContent.trim())),
+                   bold: [...document.querySelectorAll('section.docx > footer')].map(p => p.querySelector('p span:last-child')?.style.fontWeight),
+                   bodies: document.querySelector('#word-document').innerText.match(/BODY:99|END:99/g) })
+                """) as? [String: Any]
+            let numbers: [Int]
+            if storedPages != 4 || sectionBreak == "evenPage" {
+                numbers = [99, 99, 99, 99]
+            } else {
+                numbers = format == "decimal" ? [4, 5, 9, 10] : [4, 5, 99, 99]
+            }
+            XCTAssertEqual(rendered?["footers"] as? [[String]], numbers.map {
+                ["SIMPLE:\($0)", "COMPLEX:\($0)", "FIXED SIMPLE:99", "FIXED COMPLEX:99", "ROMAN:IV", "TOTAL:99", "REF:99"]
+            })
+            XCTAssertEqual(rendered?["bold"] as? [String], Array(repeating: "bold", count: 4))
+            XCTAssertEqual(rendered?["bodies"] as? [String], ["BODY:99", "BODY:99", "END:99"])
+        }
+    }
+
     func testMalformedInputFailsAndRetirementCannotRestartPreparation() async throws {
         let preview = WordDocumentPreview(data: Data("not a Word ZIP".utf8))
         preview.prepare()
