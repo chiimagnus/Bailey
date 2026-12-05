@@ -7,13 +7,14 @@
   对应源码：https://github.com/loadfix/docxjs/tree/e04c420dcc11829e5fe71139e585515bcb0901e1/src
   Apache-2.0。对固定源码应用 [Bailey 补丁](../../../scripts/word-docx-preview.patch)，
   使两种 OOXML 都按声明的关系读取部件，并统一分组绘图的尺寸、文字和图片坐标；
+  按 BOM 识别 UTF-8／UTF-16 XML，二进制资源仍按原字节读取。
   不直接编辑生成文件。
 - JSZip 3.10.2：npm 发行包中的 `dist/jszip.min.js`，使用 MIT 许可选项。
   保留 JSZip 及实际发行 bundle 所含依赖的许可，不从 CDN 加载。
 - `word-reader.js` 是 Bailey 的阅读装配：接受已验证的文档字节，等待实际图片解码并报告特定缺失，
   不执行宏或 altChunk，不打开外部程序。
 
-- `word-docx-preview.js`: SHA-256 `2fffc40b8ce445dec49cac5f097a38f5b3fff70186929e99124e7e04139c617b`, 516,519 bytes.
+- `word-docx-preview.js`: SHA-256 `ba6ee70ac1ccdb09c63130c29fa1c0f95502266680dbe51c21013439ba1feeec`, 516,944 bytes.
 - `word-jszip.min.js`: SHA-256 `7f839b2d4688b845c105ebf5d2f9803075f91ea0fe72bdaac176c3a04dd3d2c1`, 97,781 bytes.
 
 许可见 `Resources/Licenses/LICENSE-word-*`。

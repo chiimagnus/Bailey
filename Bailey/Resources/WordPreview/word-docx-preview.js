@@ -397,7 +397,16 @@
             return this._zip.generateAsync({ type });
         }
         load(path, type = "string") {
-            return this.get(path)?.async(type) ?? Promise.resolve(null);
+            const file = this.get(path);
+            if (!file)
+                return Promise.resolve(null);
+            if (type !== "string")
+                return file.async(type);
+            return file.async("uint8array").then((bytes) => {
+                const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le"
+                    : bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : "utf-8";
+                return new TextDecoder(encoding).decode(bytes);
+            });
         }
         async loadRelationships(path = null) {
             let relsPath = `_rels/.rels`;

@@ -253,6 +253,52 @@ final class WordDocumentPreviewTests: XCTestCase {
         XCTAssertTrue((geometry?["reading"] as? String)?.hasSuffix("AFTER-GROUP") == true)
     }
 
+    func testWordPreservesUTF16XMLAndRelationshipsWithoutChangingOtherParts() async throws {
+        let original = try Data(contentsOf: fixture("document.docx"))
+        let source = try Archive(data: original, accessMode: .read)
+
+        for littleEndianBody in [true, false] {
+            let copy = try Archive(accessMode: .create)
+            for entry in source where entry.type == .file {
+                var bytes = Data()
+                _ = try source.extract(entry) { bytes.append($0) }
+                if entry.path.hasSuffix(".xml") || entry.path.hasSuffix(".rels") {
+                    let text = try XCTUnwrap(String(data: bytes, encoding: .utf8)).replacingOccurrences(
+                        of: #"^<\?xml[^?]*\?>"#, with: "", options: .regularExpression
+                    )
+                    let littleEndian = entry.path.hasSuffix(".xml") == littleEndianBody
+                    let xml = #"<?xml version="1.0" encoding="UTF-16"?>"# + text
+                    bytes = Data(littleEndian ? [0xff, 0xfe] : [0xfe, 0xff])
+                    bytes.append(try XCTUnwrap(xml.data(using: littleEndian ? .utf16LittleEndian : .utf16BigEndian)))
+                }
+                let entryBytes = bytes
+                try copy.addEntry(with: entry.path, type: .file, uncompressedSize: Int64(entryBytes.count),
+                                  compressionMethod: .deflate) { offset, length in
+                    entryBytes.subdata(in: Int(offset)..<(Int(offset) + length))
+                }
+            }
+            let encoded = try XCTUnwrap(copy.data)
+            let validated = try await ReadOnlyDocument.decode(encoded, path: "UTF16.docx")
+            let document = try XCTUnwrap(validated)
+            XCTAssertEqual(document.data, encoded)
+            let (preview, window, web) = try await mount(document.data)
+            defer { preview.retire(); window.close() }
+            XCTAssertNil(preview.limitation)
+            let actual = try await web.evaluateJavaScript("""
+                ({text:document.getElementById('word-document').innerText,
+                  math:[...document.querySelectorAll('math')].map(e=>e.textContent),
+                  images:[...document.images].map(e=>e.naturalWidth)})
+                """) as? [String: Any]
+            let text = try XCTUnwrap(actual?["text"] as? String)
+            XCTAssertTrue(text.contains("PAGE-1-START 中文段落"))
+            XCTAssertTrue(text.contains("PAGE-3-END"))
+            XCTAssertEqual((actual?["math"] as? [String])?.filter { $0.contains("σ") }.count, 3)
+            XCTAssertEqual(actual?["images"] as? [Int], [500, 500, 500])
+        }
+        XCTAssertEqual(try Data(contentsOf: fixture("document.docx")), original)
+    }
+
+
     func testMalformedInputFailsAndRetirementCannotRestartPreparation() async throws {
         let preview = WordDocumentPreview(data: Data("not a Word ZIP".utf8))
         preview.prepare()
