@@ -7531,7 +7531,9 @@ final class NativeDiffTabTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = DiffViewPreferences(defaults: defaults)
         let aBackend = DiffWorkspaceFixture()
-        let bBackend = DiffWorkspaceFixture()
+        let bText = "different B document"
+        let bBytes = Data(bText.utf8)
+        let bBackend = DiffWorkspaceFixture(contents: bBytes)
         let a = DiffTab(repoRoot: "/fixture", path: "A.txt", source: .worktree,
                         untracked: true, origPath: nil, backend: aBackend,
                         workspaceIdentity: nil, preferences: preferences)
@@ -7553,9 +7555,10 @@ final class NativeDiffTabTests: XCTestCase {
                         workspaceIdentity: nil, preferences: preferences)
         selection.selected = b
         try await wait { await bBackend.reading }
-        await bBackend.finishRead(with: Data("different B document".utf8))
+        await bBackend.finishRead(with: bBytes)
         try await wait { b.display != nil && self.findNativeSurface(in: host) === b.nativeSurface && b.nativeSurface != nil }
-        XCTAssertNotEqual(a.newContent, b.newContent)
+        XCTAssertEqual(a.newContent, "baseline😀\r\n")
+        XCTAssertEqual(b.newContent, bText)
 
         selection.selected = a
         try await wait { self.findNativeSurface(in: host)?.diff === a }

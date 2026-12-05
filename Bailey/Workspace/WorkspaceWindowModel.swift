@@ -700,7 +700,8 @@ final class WorkspaceWindowModel {
         switch selectedProject?.focusedContent {
         case .session(let session): session.find.present()
         case .file(let file): file.textFind.present()
-        case .diff(let diff): diff.nativeSurface?.presentFind()
+        case .diff(let diff) where !diff.showsVersionPreview: diff.nativeSurface?.presentFind()
+        case .diff: break
         case .browser, .none: break
         }
     }
@@ -714,7 +715,7 @@ final class WorkspaceWindowModel {
         }
         switch selectedProject?.focusedContent {
         case .session: return true
-        case .diff(let diff): return diff.canPresentNativeContent
+        case .diff(let diff): return !diff.showsVersionPreview && diff.canPresentNativeContent
         case .file(let file):
             guard case .text = file.content else { return false }
             return selectedProject?.dock.activeGroup?.selected?.tabID != nil
@@ -722,10 +723,18 @@ final class WorkspaceWindowModel {
         }
     }
 
+    private var focusedRenderedFile: FileTab? {
+        switch selectedProject?.focusedContent {
+        case .file(let file): return file
+        case .diff(let diff) where diff.showsVersionPreview: return diff.focusedVersionFile
+        default: return nil
+        }
+    }
+
     private var focusedXLSX: XLSXDataPreview? {
         guard !isClosed, !isCommandPaletteVisible, !isSSHFolderPickerVisible,
               let window = attachedWindow, window.isKeyWindow, window.attachedSheet == nil,
-              case .file(let file)? = selectedProject?.focusedContent,
+              let file = focusedRenderedFile,
               let data = file.xlsxDataPreview, data.sheet != nil, let grid = data.grid,
               grid.window === window, grid.available else { return nil }
         return data
@@ -769,13 +778,17 @@ final class WorkspaceWindowModel {
     private var focusedPDF: PDFDocumentPreview? {
         guard !isClosed, !isCommandPaletteVisible, !isSSHFolderPickerVisible,
               let window = attachedWindow, window.isKeyWindow, window.attachedSheet == nil,
-              case .file(let file)? = selectedProject?.focusedContent,
+              let file = focusedRenderedFile,
               let preview = file.pdfPreview, preview.pageCount > 0, let view = preview.view,
               view.window === window, !view.isHiddenOrHasHiddenAncestor else { return nil }
         return preview
     }
 
     private var focusedPreviewFile: FileTab? {
+        if case .diff(let diff)? = selectedProject?.focusedContent, diff.showsVersionPreview {
+            guard let file = diff.focusedVersionFile, file.canPreviewFile else { return nil }
+            return file
+        }
         guard let project = selectedProject, let tab = project.focusedTab,
               case .file(let file) = tab.content, file.canPreviewFile,
               let item = project.dock.activeGroup?.selected,
@@ -1077,7 +1090,7 @@ final class WorkspaceWindowModel {
 
     private var activeFilePreviewTarget: (Project, PaneTab)? {
         guard let project = selectedProject, project.dock.contextTarget == nil,
-              let tab = focusedFileMenuTab else { return nil }
+              let tab = focusedDocumentMenuTab else { return nil }
         return (project, tab)
     }
 

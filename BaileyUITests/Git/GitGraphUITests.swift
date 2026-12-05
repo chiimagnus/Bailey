@@ -1958,6 +1958,45 @@ final class GitGraphUITests: XCTestCase {
         XCTAssertEqual(try fixture.git(["status", "--porcelain=v1"]), Data())
     }
 
+    func testGitHistoryDisplaysBinaryVersionsWithNoWorkingFile() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let image = fixture.root.appendingPathComponent("history-photo.png")
+        func png(_ width: Int) throws -> Data {
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width,
+                pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            for x in 0..<width { for y in 0..<2 { bitmap.setColor(.systemRed, atX: x, y: y) } }
+            return try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        }
+        try png(3).write(to: image)
+        try fixture.initializeGit()
+        try png(7).write(to: image)
+        try fixture.git(["add", "--", "history-photo.png"])
+        try fixture.git(["commit", "-qm", "Historical binary preview"])
+        try FileManager.default.removeItem(at: image)
+
+        let app = try launchGraph(fixture, language: "en")
+        let commit = app.buttons["Historical binary preview"]
+        XCTAssertTrue(commit.waitForExistence(timeout: 25))
+        commit.click()
+        let row = historicalFile("history-photo.png", in: app)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.click()
+        let window = app.windows.firstMatch
+        let images = window.scrollViews.matching(identifier: "bailey.image.inspector")
+        XCTAssertTrue(images.element(boundBy: 1).waitForExistence(timeout: 20))
+        XCTAssertEqual(images.count, 2)
+
+        row.rightClick()
+        let revision = app.menuItems["View File at Revision"].firstMatch
+        XCTAssertTrue(revision.waitForExistence(timeout: 8))
+        XCTAssertTrue(revision.isEnabled)
+        revision.click()
+        XCTAssertTrue(images.firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(images.element(boundBy: 1).waitForNonExistence(timeout: 10))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: image.path))
+    }
+
     func testOtherWorktreeStagedAndWorkingFilesPreserveDistinctDiffBaselines() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         _ = try fixture.file("other-stage.txt", text: "committed\n")

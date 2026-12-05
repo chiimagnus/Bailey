@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 @testable import Bailey
 
@@ -85,6 +86,256 @@ final class NativeGitHistoryFileTests: XCTestCase {
             guard Date() < deadline else { throw WorkspaceError.timedOut }
             try await Task.sleep(for: .milliseconds(18))
         }
+    }
+
+    private func requireVersionFile(
+        _ diff: DiffTab, before: Bool = false, file: StaticString = #filePath, line: UInt = #line
+    ) async throws -> FileTab {
+        switch try await diff.readVersionPreview(before: before) {
+        case .file(let preview): return preview
+        case .missing: XCTFail("Version was unexpectedly absent", file: file, line: line)
+        case .failed(let message): XCTFail(message, file: file, line: line)
+        }
+        throw WorkspaceError.notFound
+    }
+
+    func testVersionPreviewPinsMarkdownAssetsToHistoryAndIndex() async throws {
+        let root = try repository(objectFormat: "sha256")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("docs")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let note = "docs/说明.md"
+        let asset = root.appendingPathComponent("figure.png")
+        func write(_ version: String) throws {
+            try Data(("# " + version + "\n\n![image](../figure.png)\n").utf8)
+                .write(to: root.appendingPathComponent(note))
+            try Data(version.utf8).write(to: asset)
+        }
+
+        try write("commit")
+        try FileManager.default.createSymbolicLink(
+            atPath: root.appendingPathComponent("alias.png").path, withDestinationPath: "figure.png")
+        _ = try git(["add", "."], in: root)
+        _ = try git(["commit", "-qm", "initial"], in: root)
+        let revision = try git(["rev-parse", "HEAD"], in: root)
+        try write("staged")
+        _ = try git(["add", "."], in: root)
+        try write("working")
+
+        let index = DiffTab(repoRoot: root.path, path: note, source: .staged, untracked: false,
+                            origPath: nil, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        let working = DiffTab(repoRoot: root.path, path: note, source: .worktree, untracked: false,
+                              origPath: nil, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await wait { !index.isLoading && !working.isLoading }
+        let prior = try await requireVersionFile(index, before: true)
+        let staged = try await requireVersionFile(index)
+        let saved = try await requireVersionFile(working)
+        defer { prior.retireContent(); staged.retireContent(); saved.retireContent() }
+        XCTAssertTrue(prior.text.hasPrefix("# commit"))
+        XCTAssertTrue(staged.text.hasPrefix("# staged"))
+        XCTAssertTrue(saved.text.hasPrefix("# working"))
+        XCTAssertFalse(saved.canSaveWithEncoding)
+        XCTAssertFalse(staged.canOpenDocumentExternally)
+        XCTAssertEqual(index.newContent, staged.text, "The native Diff must still have its exact source")
+        let url = try XCTUnwrap(URL(string: "../figure.png"))
+        let savedImage = try await saved.previewResource(in: nil).read(url, maxBytes: 100)
+        XCTAssertEqual(savedImage, Data("working".utf8))
+
+        _ = try git(["add", "figure.png"], in: root)
+        _ = try git(["commit", "-qm", "later"], in: root)
+        try write("new worktree")
+        let priorImage = try await prior.previewResource(in: nil).read(url, maxBytes: 100)
+        let stagedImage = try await staged.previewResource(in: nil).read(url, maxBytes: 100)
+        XCTAssertEqual(priorImage, Data("commit".utf8))
+        XCTAssertEqual(stagedImage, Data("staged".utf8))
+        let rootRelative = try XCTUnwrap(URL(string: "/figure.png?raw=true"))
+        let rootImage = try await staged.previewResource(in: nil).read(rootRelative, maxBytes: 100)
+        XCTAssertEqual(rootImage, stagedImage)
+        for preview in [prior, staged] {
+            do {
+                _ = try await preview.previewResource(in: nil).read(URL(string: "/alias.png")!, maxBytes: 100)
+                XCTFail("Historical and staged preview must not follow a Git symlink")
+            } catch WorkspaceError.notFound {}
+        }
+        do {
+            _ = try await prior.previewResource(in: nil).read(URL(string: "../../outside.png")!, maxBytes: 100)
+            XCTFail("A historic preview must not read an escaped path")
+        } catch {}
+        do {
+            _ = try await prior.previewResource(in: nil).read(url, maxBytes: 2)
+            XCTFail("Asset byte budget cannot be bypassed")
+        } catch {}
+        let historical = DiffTab(repoRoot: root.path, path: note, source: .revision(hash: revision),
+                                untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await wait { !historical.isLoading }
+        let raw = try await requireVersionFile(historical)
+        XCTAssertEqual(raw.text, prior.text)
+        let dirty = try git(["-c", "core.quotePath=false", "diff", "--name-only"], in: root)
+        XCTAssertEqual(Set(dirty.split(separator: "\n").map(String.init)), [note, "figure.png"])
+        XCTAssertTrue(try git(["diff", "--cached", "--name-only"], in: root).isEmpty)
+    }
+
+    func testVersionPreviewRendersBinaryImageAndReadOnlyTableAcrossChanges() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        func png(_ width: Int) throws -> Data {
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4,
+                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            for x in 0..<width { for y in 0..<2 { bitmap.setColor(.systemBlue, atX: x, y: y) } }
+            return try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        }
+        let image = root.appendingPathComponent("old.png")
+        let table = root.appendingPathComponent("table.csv")
+        let svg = root.appendingPathComponent("graphic.svg")
+        try png(2).write(to: image)
+        try Data("label,value\ncommitted,1\n".utf8).write(to: table)
+        try Data("<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><rect width='10' height='10' fill='blue'/></svg>".utf8)
+            .write(to: svg)
+        _ = try git(["add", "."], in: root)
+        _ = try git(["commit", "-qm", "before"], in: root)
+        let base = try git(["rev-parse", "HEAD"], in: root)
+        _ = try git(["mv", "old.png", "new.png"], in: root)
+        try png(5).write(to: root.appendingPathComponent("new.png"))
+        _ = try git(["add", "new.png"], in: root)
+        _ = try git(["rm", "graphic.svg"], in: root)
+        _ = try git(["commit", "-qm", "after"], in: root)
+        let head = try git(["rev-parse", "HEAD"], in: root)
+
+        func diff(_ path: String, _ source: DiffTab.Source, old: String? = nil) -> DiffTab {
+            DiffTab(repoRoot: root.path, path: path, source: source, untracked: false,
+                    origPath: old, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        }
+        let imageDiff = diff("new.png", .commit(hash: head, parent: base, status: "R"), old: "old.png")
+        let deleted = diff("graphic.svg", .commit(hash: head, parent: base, status: "D"))
+        try await wait { !imageDiff.isLoading && !deleted.isLoading }
+        let old = try await requireVersionFile(imageDiff, before: true)
+        let new = try await requireVersionFile(imageDiff)
+        guard case .image(let a) = old.content, case .image(let b) = new.content else {
+            return XCTFail("Both Git blobs must reach the original image decoder")
+        }
+        XCTAssertEqual(a.pixelSize.width, 2)
+        XCTAssertEqual(b.pixelSize.width, 5)
+        XCTAssertFalse(old.canAnnotateImage || new.canAnnotateImage)
+        guard case .missing = try await deleted.readVersionPreview(before: false) else {
+            return XCTFail("A deletion is absent, not an empty preview")
+        }
+        let artwork = try await requireVersionFile(deleted, before: true)
+        await artwork.showSVGPreview(request: artwork.textPreviewRequestID)
+        XCTAssertNotNil(artwork.svgPreview?.drawing)
+
+        let csv = diff("table.csv", .revision(hash: base))
+        try await wait { !csv.isLoading }
+        let grid = try await requireVersionFile(csv)
+        let snapshot = try await grid.delimitedSnapshot()
+        let accepted = try XCTUnwrap(snapshot)
+        XCTAssertTrue(grid.text.contains("committed,1"))
+        XCTAssertFalse(grid.canEditDelimited(accepted))
+        XCTAssertTrue(try git(["status", "--porcelain"], in: root).isEmpty)
+    }
+
+    func testTinyLFSAnimationReadsFramesFromEachVersion() async throws {
+        let root = try lfsRepository(customStorage: true, objectFormat: "sha256")
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try git(["lfs", "track", "*.gif"], in: root)
+        let image = root.appendingPathComponent("tiny.gif")
+        // Two real 1×1 frames: the payload is smaller than its Git LFS pointer.
+        let bytes = try XCTUnwrap(Data(base64Encoded:
+            "R0lGODlhAQABAIAAAAAAAP///yH5BAAKAAAALAAAAAABAAEAAAICRAEAIfkEAAoAAAAsAAAAAAEAAQAAAgJMAQA7"))
+        try bytes.write(to: image)
+        _ = try git(["add", "."], in: root)
+        _ = try git(["commit", "-qm", "tiny LFS gif"], in: root)
+        let head = try git(["rev-parse", "HEAD"], in: root)
+        let pointer = try git(["show", "HEAD:tiny.gif"], in: root)
+        XCTAssertTrue(pointer.hasPrefix("version https://git-lfs.github.com/spec/v1"))
+        XCTAssertGreaterThan(pointer.utf8.count, bytes.count)
+        // Exercise the saved-worktree pointer as well, without invoking a smudge filter.
+        try Data((pointer + "\n").utf8).write(to: image)
+
+        for source: DiffTab.Source in [.revision(hash: head), .staged, .worktree] {
+            let diff = DiffTab(repoRoot: root.path, path: "tiny.gif", source: source,
+                               untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared,
+                               workspaceIdentity: nil)
+            try await wait { !diff.isLoading }
+            let preview = try await requireVersionFile(diff)
+            defer { preview.retireContent() }
+            let request = try XCTUnwrap(preview.gifFramesRequest())
+            let frames = try await request()
+            XCTAssertEqual(frames.count, 2)
+            let first = try await frames.read(0)
+            let last = try await frames.read(1)
+            XCTAssertEqual(last.image.width, 1)
+            let firstPixel = try XCTUnwrap(NSBitmapImageRep(cgImage: first.image).colorAt(x: 0, y: 0))
+            let lastPixel = try XCTUnwrap(NSBitmapImageRep(cgImage: last.image).colorAt(x: 0, y: 0))
+            XCTAssertNotEqual(firstPixel, lastPixel)
+        }
+        XCTAssertEqual(try Data(contentsOf: image), Data((pointer + "\n").utf8))
+    }
+
+    func testGitVersionPreviewUsesNativeOfficePDFAndAudioPolicies() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixtures = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("TestFixtures/Documents")
+        let supported: [(String, ReadOnlyDocument.Kind)] = [
+            ("document.docx", .word), ("deck.pptx", .slides),
+            ("workbook.xlsx", .workbook), ("document.pdf", .pdf)
+        ]
+        for (name, _) in supported {
+            try FileManager.default.copyItem(at: fixtures.appendingPathComponent(name),
+                                             to: root.appendingPathComponent(URL(fileURLWithPath: name).lastPathComponent))
+        }
+        try FileManager.default.copyItem(at: fixtures.appendingPathComponent("PDF/document-action.pdf"),
+                                         to: root.appendingPathComponent("unsafe.pdf"))
+        var wave = Data("RIFF".utf8)
+        func word(_ n: UInt16) { wave.append(UInt8(truncatingIfNeeded: n)); wave.append(UInt8(n >> 8)) }
+        func dword(_ n: UInt32) { word(UInt16(truncatingIfNeeded: n)); word(UInt16(n >> 16)) }
+        dword(36 + 1_600)
+        wave.append(Data("WAVEfmt ".utf8)); dword(16); word(1); word(1)
+        dword(8_000); dword(16_000); word(2); word(16)
+        wave.append(Data("data".utf8)); dword(1_600); wave.append(Data(repeating: 0, count: 1_600))
+        try wave.write(to: root.appendingPathComponent("sound.wav"))
+        _ = try git(["add", "."], in: root)
+        _ = try git(["commit", "-qm", "binary documents"], in: root)
+        let head = try git(["rev-parse", "HEAD"], in: root)
+        func revision(_ path: String) -> DiffTab {
+            DiffTab(repoRoot: root.path, path: path, source: .revision(hash: head), untracked: false,
+                    origPath: nil, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        }
+        for (name, expected) in supported {
+            let diff = revision(URL(fileURLWithPath: name).lastPathComponent)
+            try await wait { !diff.isLoading }
+            let preview = try await requireVersionFile(diff)
+            defer { preview.retireContent() }
+            guard case .document(let document) = preview.content else {
+                XCTFail("The native document loader must recognize " + name)
+                continue
+            }
+            XCTAssertEqual(document.kind, expected)
+            XCTAssertFalse(preview.canOpenDocumentExternally)
+            preview.prepareDocumentPreview()
+            switch expected {
+            case .word: XCTAssertNotNil(preview.wordPreview)
+            case .slides: XCTAssertNotNil(preview.documentPreview)
+            case .workbook: XCTAssertNotNil(preview.xlsxDataPreview)
+            case .pdf: XCTAssertNotNil(preview.pdfPreview)
+            }
+        }
+        let unsafe = revision("unsafe.pdf")
+        try await wait { !unsafe.isLoading }
+        let rejected = try await requireVersionFile(unsafe)
+        guard case .unavailable = rejected.content else { return XCTFail("Active PDF content was not rejected") }
+
+        let audio = revision("sound.wav")
+        try await wait { !audio.isLoading }
+        let playable = try await requireVersionFile(audio)
+        defer { playable.retireContent() }
+        guard case .media(let native) = playable.content else { return XCTFail("WAV must use native playback") }
+        XCTAssertEqual(native.kind, .audio)
+        XCTAssertNotNil(playable.mediaPlayer)
+        XCTAssertNotEqual(native.asset.url.path, root.appendingPathComponent("sound.wav").path)
+        XCTAssertTrue(try git(["status", "--porcelain"], in: root).isEmpty)
     }
 
     func testRevisionRemainsReadonlyWhenSharedPreferencesEnableEditing() async throws {

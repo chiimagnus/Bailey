@@ -1070,17 +1070,17 @@ struct DockTabGroupView: View {
     @ViewBuilder
     private func projectTabMenu(_ tab: PaneTab) -> some View {
         let tabID = tab.id
-        if case .file(let file) = tab.content {
-            let previewToggle = project.filePreviewToggle(for: tab)
-            let hasActiveDocument = isProjectActive && project.focusedTab?.id == tabID
-            if let previewToggle {
-                Button(previewToggle.title) {
-                    guard let current = focusedFileMenuTab(tabID) else { return }
-                    project.toggleFilePreview(for: current)
-                }
-                .keyboardShortcut(FilePreviewMode.toggleShortcut)
-                .disabled(!hasActiveDocument || !previewToggle.canToggle)
-                .modifierKeyAlternate(.option) {
+        let previewToggle = project.filePreviewToggle(for: tab)
+        let hasActiveDocument = isProjectActive && project.focusedTab?.id == tabID
+        if let previewToggle {
+            let toggle = Button(previewToggle.title) {
+                guard isProjectActive, let current = currentMenuTab(tabID), project.focusedTab === current else { return }
+                project.toggleFilePreview(for: current)
+            }
+            .keyboardShortcut(FilePreviewMode.toggleShortcut)
+            .disabled(!hasActiveDocument || !previewToggle.canToggle)
+            if case .file = tab.content {
+                toggle.modifierKeyAlternate(.option) {
                     Button(FilePreviewMode.sideBySide.title) {
                         guard let current = focusedFileMenuTab(tabID) else { return }
                         project.showFilePreviewSideBySide(for: current)
@@ -1088,7 +1088,12 @@ struct DockTabGroupView: View {
                     .keyboardShortcut(FilePreviewMode.sideBySideShortcut)
                     .disabled(!hasActiveDocument || !previewToggle.canShowSideBySide)
                 }
+            } else {
+                toggle
+                Divider()
             }
+        }
+        if case .file(let file) = tab.content {
             if file.offersExternalDocumentFallback {
                 Button(String(localized: "Open in Another Application", table: "Editor")) {
                     guard case .file(let current)? = currentMenuTab(tabID)?.content else { return }

@@ -92,6 +92,13 @@ final class DiffTab: nonisolated Identifiable {
             }
         }
 
+        var hasWorktreeAfter: Bool {
+            switch self {
+            case .worktree, .revisionWorktree: true
+            case .staged, .commit, .revision: false
+            }
+        }
+
         var isPlainRevision: Bool {
             if case .revision = self { return true }
             return false
@@ -107,6 +114,8 @@ final class DiffTab: nonisolated Identifiable {
     /// The single source of truth for a worktree, index, historical diff, or revision.
     /// Different sources of the same path own different native tabs and snapshots.
     let source: Source
+    var showsVersionPreview = false
+    weak var focusedVersionFile: FileTab?
     var untracked: Bool {
         didSet { if untracked != oldValue { onSnapshotChange?() } }
     }
@@ -335,6 +344,9 @@ final class DiffTab: nonisolated Identifiable {
         self.source = source
         self.untracked = untracked
         self.origPath = origPath
+        if FileTab.supportsVersionPreview(path), FilePreviewKind(path: path) == nil {
+            showsVersionPreview = true
+        }
         reload()
     }
 
@@ -352,11 +364,11 @@ final class DiffTab: nonisolated Identifiable {
     }
 
     var canChangeLayout: Bool {
-        hasLoadedContent && !source.isPlainRevision && (hasChanges || isEditing)
+        !showsVersionPreview && hasLoadedContent && !source.isPlainRevision && (hasChanges || isEditing)
     }
 
     var offersTextEncoding: Bool {
-        canChangeLayout || (!hasLoadedContent && error != nil)
+        !showsVersionPreview && (canChangeLayout || (!hasLoadedContent && error != nil))
     }
 
     var canReopenWithEncoding: Bool {
@@ -499,6 +511,7 @@ final class DiffTab: nonisolated Identifiable {
         let oldPath = origPath ?? path
         let source = source
         let chosenEncoding = preferredEncoding
+        let endpoints = VersionEndpoints(source, path: path, oldPath: oldPath)
 
         let backend = self.backend
 
@@ -525,37 +538,37 @@ final class DiffTab: nonisolated Identifiable {
                     return result.text
                 }
                 switch source {
-                case .commit(let hash, let parent, let status):
-                    if status != "A", let parent {
+                case .commit:
+                    if !endpoints.before.isEmpty {
                         let previous = await Self.requiredGitContent(
-                            .tree(revision: parent, path: oldPath), in: root,
+                            endpoints.before, in: root,
                             backend: backend, override: chosenEncoding)
                         old = take((previous.text, previous.error))
                         oldEncoding = previous.encoding
                     }
-                    if status == "D" {
+                    if !endpoints.requireAfter {
                         let deleted = await Self.firstGitContent(
-                            [.tree(revision: hash, path: path)], in: root,
+                            endpoints.after, in: root,
                             backend: backend, override: chosenEncoding
                         )
                         newFromGit = take((deleted.text, deleted.error))
                         newFromGitEncoding = deleted.encoding
                     } else {
                         let next = await Self.requiredGitContent(
-                            .tree(revision: hash, path: path), in: root,
+                            endpoints.after, in: root,
                             backend: backend, override: chosenEncoding)
                         newFromGit = take((next.text, next.error))
                         newFromGitEncoding = next.encoding
                     }
-                case .revision(let hash):
+                case .revision:
                     let revision = await Self.requiredGitContent(
-                        .tree(revision: hash, path: path), in: root,
+                        endpoints.after, in: root,
                         backend: backend, override: chosenEncoding)
                     newFromGit = take((revision.text, revision.error))
                     newFromGitEncoding = revision.encoding
                 case .revisionWorktree(let hash):
                     let revision = await Self.requiredGitContent(
-                        .tree(revision: hash, path: path), in: root,
+                        endpoints.before, in: root,
                         backend: backend, override: chosenEncoding)
                     old = take((revision.text, revision.error))
                     oldEncoding = revision.encoding
@@ -570,11 +583,11 @@ final class DiffTab: nonisolated Identifiable {
                     }
                 case .staged:
                     async let previous = Self.firstGitContent(
-                        [.tree(revision: "HEAD", path: oldPath)], in: root,
+                        endpoints.before, in: root,
                         backend: backend, override: chosenEncoding
                     )
                     async let indexed = Self.firstGitContent(
-                        [.index(path: path, stages: [0])], in: root,
+                        endpoints.after, in: root,
                         backend: backend, override: chosenEncoding
                     )
                     let (earlier, staged) = await (previous, indexed)
@@ -613,9 +626,7 @@ final class DiffTab: nonisolated Identifiable {
                     }
                 case .worktree:
                     let earlier = await Self.firstGitContent(
-                        [.index(path: oldPath, stages: [0, 2, 1]),
-                         .tree(revision: "HEAD", path: oldPath)],
-                        in: root, backend: backend, override: chosenEncoding
+                        endpoints.before, in: root, backend: backend, override: chosenEncoding
                     )
                     unmerged = earlier.isUnmerged
                     old = take((earlier.text, earlier.error))
@@ -1417,13 +1428,15 @@ final class DiffTab: nonisolated Identifiable {
         return .content(oid: loadedOID, text: document.text, root: root)
     }
 
-    private nonisolated enum GitContent {
+    private nonisolated enum GitContent: Error {
         case missing
         case content(TextFileEncoding.Document, oid: String, isLFS: Bool)
         case binary
         case tooLarge
         case failed(String)
     }
+
+    private nonisolated static let lfsPointerLimit = 1024
 
     private nonisolated enum LFSPointer: Sendable {
         case valid(sha256: String, size: Int)
@@ -1435,7 +1448,7 @@ final class DiffTab: nonisolated Identifiable {
     private nonisolated static func lfsPointer(in blob: Data) -> LFSPointer? {
         let signature = "version https://git-lfs.github.com/spec/v1\n"
         guard blob.starts(with: Data(signature.utf8)) else { return nil }
-        guard blob.count <= 1024, let text = String(data: blob, encoding: .utf8) else {
+        guard blob.count <= lfsPointerLimit, let text = String(data: blob, encoding: .utf8) else {
             return .invalid
         }
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
@@ -1454,9 +1467,9 @@ final class DiffTab: nonisolated Identifiable {
     }
 
     private nonisolated static func cachedLFSObject(
-        sha256: String, size: Int, in root: String, backend: WorkspaceBackend
-    ) async -> (data: Data?, failure: GitContent?) {
-        guard size <= maxBytes else { return (nil, .tooLarge) }
+        sha256: String, size: Int, in root: String, backend: WorkspaceBackend, limit: Int
+    ) async -> Result<Data, GitContent> {
+        guard size <= limit else { return .failure(.tooLarge) }
         // `git lfs env` is local metadata only: unlike `cat-file --filters`,
         // it never downloads missing LFS media. It respects custom lfs.storage.
         let info = await GitCommandExecution.runData(
@@ -1465,11 +1478,11 @@ final class DiffTab: nonisolated Identifiable {
         guard info.status == 0, let environment = String(data: info.stdout, encoding: .utf8) else {
             let unavailable = String(localized: "Git LFS is unavailable", table: "Git")
             let reason = info.stderr.isEmpty ? unavailable : unavailable + ": " + info.stderr
-            return (nil, .failed(reason))
+            return .failure(.failed(reason))
         }
         let prefix = "LocalMediaDir="
         guard let entry = environment.split(separator: "\n").first(where: { $0.hasPrefix(prefix) }) else {
-            return (nil, .failed(String(localized: "Git LFS did not report its local media directory", table: "Git")))
+            return .failure(.failed(String(localized: "Git LFS did not report its local media directory", table: "Git")))
         }
         var directory = String(entry.dropFirst(prefix.count))
         if !directory.hasPrefix("/") {
@@ -1481,31 +1494,31 @@ final class DiffTab: nonisolated Identifiable {
             )
             guard let converted, converted.status == 0,
                   let path = String(data: converted.stdout, encoding: .utf8) else {
-                return (nil, .failed(String(localized: "Unable to resolve Git LFS media directory", table: "Git")))
+                return .failure(.failed(String(localized: "Unable to resolve Git LFS media directory", table: "Git")))
             }
             directory = path.trimmingCharacters(in: .newlines)
         }
         guard directory.hasPrefix("/") else {
-            return (nil, .failed(String(localized: "Git LFS reported an unsupported media directory path", table: "Git")))
+            return .failure(.failed(String(localized: "Git LFS reported an unsupported media directory path", table: "Git")))
         }
         let media = (directory as NSString).appendingPathComponent(
             "\(sha256.prefix(2))/\(sha256.dropFirst(2).prefix(2))/\(sha256)"
         )
         let bytes: Data
         do {
-            bytes = try await backend.read(path: media, maxBytes: maxBytes)
+            bytes = try await backend.read(path: media, maxBytes: limit)
         } catch WorkspaceError.notFound {
-            return (nil, .failed(String(localized: "Git LFS object is not cached locally; run git lfs fetch to obtain it", table: "Git")))
+            return .failure(.failed(String(localized: "Git LFS object is not cached locally; run git lfs fetch to obtain it", table: "Git")))
         } catch WorkspaceError.tooLarge {
-            return (nil, .tooLarge)
+            return .failure(.tooLarge)
         } catch {
-            return (nil, .failed(String(localized: "Unable to read Git LFS object", table: "Git") + ": " + error.localizedDescription))
+            return .failure(.failed(String(localized: "Unable to read Git LFS object", table: "Git") + ": " + error.localizedDescription))
         }
         let version = WorkspaceFileVersion(data: bytes)
         guard version.byteCount == size, version.sha256 == sha256 else {
-            return (nil, .failed(String(localized: "Git LFS object failed size or SHA-256 verification", table: "Git")))
+            return .failure(.failed(String(localized: "Git LFS object failed size or SHA-256 verification", table: "Git")))
         }
-        return (bytes, nil)
+        return .success(bytes)
     }
 
     /// Resolve path metadata once; reading a stable OID must not follow a
@@ -1519,6 +1532,243 @@ final class DiffTab: nonisolated Identifiable {
             case .index(let path, _), .tree(_, let path): path
             }
         }
+    }
+
+    private nonisolated struct VersionEndpoints {
+        var before: [GitLocation] = []
+        var after: [GitLocation] = []
+        var requireBefore = false
+        var requireAfter = false
+
+        init(_ source: Source, path: String, oldPath: String) {
+            switch source {
+            case .worktree:
+                before = [.index(path: oldPath, stages: [0, 2, 1]), .tree(revision: "HEAD", path: oldPath)]
+            case .staged:
+                before = [.tree(revision: "HEAD", path: oldPath)]
+                after = [.index(path: path, stages: [0])]
+            case .commit(let hash, let parent, let status):
+                if let parent, status != "A" {
+                    before = [.tree(revision: parent, path: oldPath)]
+                    requireBefore = true
+                }
+                after = [.tree(revision: hash, path: path)]
+                requireAfter = status != "D"
+            case .revision(let hash):
+                after = [.tree(revision: hash, path: path)]
+                requireAfter = true
+            case .revisionWorktree(let hash):
+                before = [.tree(revision: hash, path: path)]
+                requireBefore = true
+            }
+        }
+    }
+
+    enum VersionPreview {
+        case file(FileTab)
+        case missing
+        case failed(String)
+
+        func retire() {
+            if case .file(let file) = self { file.retireContent() }
+        }
+    }
+
+    var supportsVersionPreview: Bool {
+        FileTab.supportsVersionPreview(path) || origPath.map(FileTab.supportsVersionPreview) == true
+    }
+
+    var versionPreviewRevision: UInt { reloadGeneration }
+
+    /// Read the requested side without asking the worktree for a versioned blob.
+    func readVersionPreview(before: Bool) async throws -> VersionPreview {
+        guard !isRetired else { throw CancellationError() }
+        if let readOnlyReason { return .failed(readOnlyReason) }
+        let root = repoRoot, backend = backend
+        let generation = reloadGeneration
+        let endpoints = VersionEndpoints(source, path: path, oldPath: origPath ?? path)
+        let locations = before ? endpoints.before : endpoints.after
+        let required = before ? endpoints.requireBefore : endpoints.requireAfter
+        var file: FileTab?
+        do {
+            if !locations.isEmpty {
+                file = try await Self.previewBlob(
+                    locations, required: required, root: root, backend: backend,
+                    workspace: workspaceIdentity, encoding: preferredEncoding
+                )
+            } else if !before && source.isLive {
+                var destination: String? = path
+                if case .revisionWorktree(let from) = source {
+                    switch await GitHistoricalFileLocator.resolve(root: root, path: path, revision: from, backend: backend) {
+                    case .found(let current): destination = current
+                    case .missing: destination = nil
+                    case .failed(let message): throw VersionReadError(message)
+                    }
+                }
+                if let destination {
+                    let absolute = (root as NSString).appendingPathComponent(destination)
+                    let resource = PreviewResource(path: absolute, directory: root, backend: backend)
+                    let read: @Sendable (Int) async throws -> Data = { limit in
+                        let raw = try await resource.read(path: absolute, maxBytes: max(limit, Self.lfsPointerLimit))
+                        return try await Self.resolveLFS(raw, in: root, backend: backend, limit: limit)
+                            .mapError(VersionReadError.init).get().data
+                    }
+                    do {
+                        file = try await FileTab.versionPreview(resource: resource, workspaceIdentity: workspaceIdentity,
+                                                               encoding: preferredEncoding, read: read)
+                    } catch WorkspaceError.notFound {
+                        // A missing worktree path is an absent side; a failed LFS read is not.
+                    }
+                }
+            }
+            guard !Task.isCancelled, !isRetired, reloadGeneration == generation else {
+                file?.retireContent()
+                throw CancellationError()
+            }
+            return file.map(VersionPreview.file) ?? .missing
+        } catch {
+            try Task.checkCancellation()
+            guard !isRetired, reloadGeneration == generation else { throw CancellationError() }
+            if error is CancellationError { throw error }
+            return .failed(error.localizedDescription)
+        }
+    }
+
+    private nonisolated struct VersionReadError: LocalizedError {
+        let errorDescription: String?
+        init(_ message: String) { errorDescription = message }
+        init(_ failure: GitContent) {
+            switch failure {
+            case .failed(let message): self.init(message)
+            case .tooLarge: self.init(String(localized: "File is too large to open", table: "Workspace"))
+            default: self.init(String(localized: "Unable to read Git content", table: "Git"))
+            }
+        }
+    }
+
+    private static func previewBlob(
+        _ locations: [GitLocation], required: Bool, root: String, backend: WorkspaceBackend,
+        workspace: String?, encoding: TextFileEncoding?
+    ) async throws -> FileTab? {
+        for location in locations {
+            let object = await gitObject(location, in: root, backend: backend)
+            try Task.checkCancellation()
+            if let error = object.error { throw VersionReadError(error) }
+            guard let oid = object.oid else {
+                if object.isUnmerged && locations.count == 1 {
+                    throw VersionReadError(String(localized: "Unresolved merge conflict", table: "Git"))
+                }
+                continue
+            }
+            guard object.regularMode != nil else { throw CocoaError(.fileReadUnsupportedScheme) }
+            let path = (root as NSString).appendingPathComponent(location.path)
+            let readsAssets: Bool = FilePreviewKind(path: path) == .markdown || FilePreviewKind(path: path) == .html
+            let assets: GitPreviewAssets?
+            if readsAssets {
+                switch location {
+                case .tree(let revision, _):
+                    let tree = try await previewTree(revision, root: root, backend: backend)
+                    let pinned = await gitObject(.tree(revision: tree, path: location.path), in: root, backend: backend)
+                    guard pinned.error == nil, pinned.regularMode != nil, pinned.oid == oid else {
+                        throw WorkspaceError.changedExternally
+                    }
+                    assets = .tree(tree)
+                case .index(_, let stages):
+                    do {
+                        let index = try await previewIndex(root: root, backend: backend, stages: stages)
+                        guard index[Data(location.path.utf8)] == oid else { throw WorkspaceError.changedExternally }
+                        assets = .index(index)
+                    } catch WorkspaceError.tooLarge {
+                        assets = nil
+                    }
+                }
+            } else {
+                assets = nil
+            }
+            let resource = PreviewResource(path: path, directory: root, backend: backend) { relative, limit in
+                guard let assets else { throw CocoaError(.fileReadNoPermission) }
+                let blob: String?
+                switch assets {
+                case .tree(let tree):
+                    let item = await gitObject(.tree(revision: tree, path: relative), in: root, backend: backend)
+                    if let failure = item.error { throw VersionReadError(failure) }
+                    blob = item.regularMode == nil ? nil : item.oid
+                case .index(let index):
+                    blob = index[Data(relative.utf8)]
+                }
+                guard let blob else { throw WorkspaceError.notFound }
+                return try await previewBytes(blob, root: root, backend: backend, limit: limit)
+            }
+            return try await FileTab.versionPreview(resource: resource, workspaceIdentity: workspace,
+                                                   encoding: encoding) { limit in
+                try await previewBytes(oid, root: root, backend: backend, limit: limit)
+            }
+        }
+        if required { throw VersionReadError(String(localized: "Selected Git revision does not contain this file", table: "Git")) }
+        return nil
+    }
+
+    private nonisolated enum GitPreviewAssets: Sendable {
+        case tree(String)
+        case index([Data: String])
+    }
+
+    private nonisolated static func validBlobID(_ oid: String) -> Bool {
+        (oid.utf8.count == 40 || oid.utf8.count == 64)
+            && oid.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    private nonisolated static func previewTree(
+        _ revision: String, root: String, backend: WorkspaceBackend
+    ) async throws -> String {
+        let result = await GitCommandExecution.runData(
+            ["rev-parse", "--verify", "--end-of-options", revision + "^{tree}"],
+            in: root, timeout: 15, stdoutLimit: 128, backend: backend
+        )
+        let oid = String(decoding: result.stdout.dropLast(), as: UTF8.self)
+        guard result.status == 0, result.stdout.last == 10, validBlobID(oid) else {
+            throw VersionReadError(String(localized: "Unable to read Git content", table: "Git"))
+        }
+        return oid
+    }
+
+    private nonisolated static func previewIndex(
+        root: String, backend: WorkspaceBackend, stages: [Int]
+    ) async throws -> [Data: String] {
+        // Pin resource OIDs once. Reading a later index for an image could
+        // otherwise render a dependency belonging to a different staged version.
+        let result = await GitCommandExecution.runData(
+            ["ls-files", "--stage", "-z"], in: root, timeout: 25,
+            stdoutLimit: 16 << 20, backend: backend
+        )
+        if result.status == -3 { throw WorkspaceError.tooLarge }
+        guard result.status == 0, result.stdout.isEmpty || result.stdout.last == 0 else {
+            throw VersionReadError(String(localized: "Unable to read Git content", table: "Git"))
+        }
+        var versions: [Data: (rank: Int, oid: String)] = [:]
+        for record in result.stdout.split(separator: 0) {
+            try Task.checkCancellation()
+            guard let tab = record.firstIndex(of: 9),
+                  let header = String(bytes: record[..<tab], encoding: .utf8) else {
+                throw VersionReadError(String(localized: "Incomplete Git content", table: "Git"))
+            }
+            let fields = header.split(separator: " ")
+            guard fields.count == 3, let stage = Int(fields[2]), validBlobID(String(fields[1])) else {
+                throw VersionReadError(String(localized: "Incomplete Git content", table: "Git"))
+            }
+            guard let rank = stages.firstIndex(of: stage) else { continue }
+            let path = Data(record[record.index(after: tab)...])
+            if let previous = versions[path], previous.rank <= rank { continue }
+            // An index symlink or gitlink never resolves through the worktree.
+            versions[path] = (rank, fields[0] == "100644" || fields[0] == "100755" ? String(fields[1]) : "")
+        }
+        return versions.compactMapValues { $0.oid.isEmpty ? nil : $0.oid }
+    }
+
+    private nonisolated static func previewBytes(
+        _ oid: String, root: String, backend: WorkspaceBackend, limit: Int
+    ) async throws -> Data {
+        try await gitBlob(oid, in: root, backend: backend, limit: limit).mapError(VersionReadError.init).get().data
     }
 
     private nonisolated static func firstGitContent(
@@ -1546,10 +1796,13 @@ final class DiffTab: nonisolated Identifiable {
     }
 
     private nonisolated static func requiredGitContent(
-        _ location: GitLocation, in root: String, backend: WorkspaceBackend,
+        _ locations: [GitLocation], in root: String, backend: WorkspaceBackend,
         override: TextFileEncoding?
     ) async -> (text: String, error: String?, oid: String?,
                  encoding: TextFileEncoding?, isLFS: Bool) {
+        guard let location = locations.first else {
+            return ("", String(localized: "Selected Git revision does not contain this file", table: "Git"), nil, nil, false)
+        }
         let result = await gitContent(location, in: root, backend: backend, override: override)
         switch result.content {
         case .content(let document, let oid, let isLFS):
@@ -1572,56 +1825,65 @@ final class DiffTab: nonisolated Identifiable {
         let selection = if let object { object } else { await gitObject(location, in: root, backend: backend) }
         if let error = selection.error { return (.failed(error), selection.isUnmerged) }
         guard let oid = selection.oid else { return (.missing, selection.isUnmerged) }
-        // Read the immutable OID through the same Git environment as metadata.
-        // One bounded --batch exchange returns type, size and complete bytes.
-        let result = await GitCommandExecution.runData(
-            ["cat-file", "--batch"], in: root, timeout: 60,
-            stdoutLimit: maxBytes + 128, stdin: Data((oid + "\n").utf8), backend: backend
-        )
-        if result.status == -3 { return (.tooLarge, selection.isUnmerged) }
-        let failure = String(localized: "Unable to read Git content", table: "Git")
-        guard result.status == 0 else {
-            return (.failed(result.stderr.isEmpty ? failure : result.stderr), selection.isUnmerged)
-        }
-        let data = result.stdout
-        guard let headerEnd = data.firstIndex(of: 10), headerEnd <= 128,
-              let header = String(bytes: data[..<headerEnd], encoding: .utf8) else {
-            return (.failed(failure), selection.isUnmerged)
-        }
-        let fields = header.split(separator: " ")
-        guard fields.count == 3, fields[0] == oid, fields[1] == "blob",
-              let byteCount = Int(fields[2]), byteCount >= 0 else {
-            return (.failed(failure), selection.isUnmerged)
-        }
-        guard byteCount <= maxBytes else { return (.tooLarge, selection.isUnmerged) }
-        let start = headerEnd + 1
-        guard data.count == start + byteCount + 1, data.last == 10 else {
-            return (.failed(String(localized: "Incomplete Git content", table: "Git")), selection.isUnmerged)
-        }
-        var blob = Data(data[start..<(start + byteCount)])
-        let pointer = lfsPointer(in: blob)
-        if let pointer {
-            switch pointer {
-            case .invalid:
-                return (.failed(String(localized: "Invalid Git LFS pointer", table: "Git")), selection.isUnmerged)
-            case .valid(let digest, let size):
-                let local = await cachedLFSObject(
-                    sha256: digest, size: size, in: root, backend: backend
-                )
-                if let failure = local.failure { return (failure, selection.isUnmerged) }
-                guard let content = local.data else {
-                    return (.failed(String(localized: "Unable to read Git LFS object", table: "Git")), selection.isUnmerged)
-                }
-                blob = content
-            }
+        let blob: Data, isLFS: Bool
+        switch await gitBlob(oid, in: root, backend: backend, limit: maxBytes) {
+        case .success(let loaded): (blob, isLFS) = loaded
+        case .failure(let failure): return (failure, selection.isUnmerged)
         }
         switch await TextFileEncoding.decode(blob, path: location.path, backend: backend, override: override) {
         case .success(let document):
-            return (.content(document, oid: oid, isLFS: pointer != nil), selection.isUnmerged)
+            return (.content(document, oid: oid, isLFS: isLFS), selection.isUnmerged)
         case .failure(.binary):
             return (.binary, selection.isUnmerged)
         case .failure(let failure):
             return (.failed(failure.message), selection.isUnmerged)
+        }
+    }
+
+    private nonisolated static func gitBlob(
+        _ oid: String, in root: String, backend: WorkspaceBackend, limit: Int
+    ) async -> Result<(data: Data, isLFS: Bool), GitContent> {
+        // Read the immutable OID through the same Git environment as metadata.
+        // One bounded --batch exchange returns type, size and complete bytes.
+        let rawLimit = max(limit, lfsPointerLimit)
+        let result = await GitCommandExecution.runData(
+            ["cat-file", "--batch"], in: root, timeout: 60,
+            stdoutLimit: rawLimit + 128, stdin: Data((oid + "\n").utf8), backend: backend
+        )
+        if result.status == -3 { return .failure(.tooLarge) }
+        let failure = String(localized: "Unable to read Git content", table: "Git")
+        guard result.status == 0 else {
+            return .failure(.failed(result.stderr.isEmpty ? failure : result.stderr))
+        }
+        let data = result.stdout
+        guard let headerEnd = data.firstIndex(of: 10), headerEnd <= 128,
+              let header = String(bytes: data[..<headerEnd], encoding: .utf8) else {
+            return .failure(.failed(failure))
+        }
+        let fields = header.split(separator: " ")
+        guard fields.count == 3, fields[0] == oid, fields[1] == "blob",
+              let byteCount = Int(fields[2]), byteCount >= 0 else {
+            return .failure(.failed(failure))
+        }
+        guard byteCount <= rawLimit else { return .failure(.tooLarge) }
+        let start = headerEnd + 1
+        guard data.count == start + byteCount + 1, data.last == 10 else {
+            return .failure(.failed(String(localized: "Incomplete Git content", table: "Git")))
+        }
+        return await resolveLFS(Data(data[start..<(start + byteCount)]), in: root, backend: backend, limit: limit)
+    }
+
+    private nonisolated static func resolveLFS(
+        _ bytes: Data, in root: String, backend: WorkspaceBackend, limit: Int
+    ) async -> Result<(data: Data, isLFS: Bool), GitContent> {
+        switch lfsPointer(in: bytes) {
+        case nil:
+            return bytes.count <= limit ? .success((bytes, false)) : .failure(.tooLarge)
+        case .invalid:
+            return .failure(.failed(String(localized: "Invalid Git LFS pointer", table: "Git")))
+        case .valid(let digest, let size):
+            return await cachedLFSObject(sha256: digest, size: size, in: root, backend: backend, limit: limit)
+                .map { ($0, true) }
         }
     }
 
@@ -1705,8 +1967,7 @@ final class DiffTab: nonisolated Identifiable {
                 oid = String(fields[2])
                 stage = 0
             }
-            guard (oid.count == 40 || oid.count == 64),
-                  oid.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+            guard validBlobID(oid) else {
                 return (nil, false, String(localized: "Unable to read Git content", table: "Git"), nil)
             }
             let regularMode = fields[0] == "100644" || fields[0] == "100755" ? String(fields[0]) : nil
@@ -2020,11 +2281,13 @@ struct DiffViewerView: View {
             if let saveError = diff.saveError {
                 saveErrorBar(saveError)
             }
-            if let error = diff.error, diff.hasLoadedContent {
+            if let error = diff.error, diff.hasLoadedContent, !diff.showsVersionPreview {
                 readErrorBar(error)
             }
             Group {
-                if let error = diff.error, !diff.hasLoadedContent {
+                if diff.showsVersionPreview && diff.supportsVersionPreview {
+                    DiffVersionPreviewView(diff: diff, isFocused: isFocused, canFocus: canFocus, onFocused: onFocused)
+                } else if let error = diff.error, !diff.hasLoadedContent {
                     placeholder(icon: "exclamationmark.triangle", text: error)
                 } else if !diff.hasChanges && !diff.source.isPlainRevision && !diff.isEditing {
                     if diff.isLoading {

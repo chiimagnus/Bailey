@@ -5,12 +5,16 @@ import SwiftUI
 nonisolated enum MarkdownMedia {
     @concurrent static func stage(_ url: URL, from resource: PreviewResource) async throws -> URL {
         let bytes = try await resource.read(url, maxBytes: 64 << 20)
+        return try stage(bytes, pathExtension: url.pathExtension)
+    }
+
+    private static func stage(_ bytes: Data, pathExtension: String) throws -> URL {
         try Task.checkCancellation()
         let folder = FileManager.default.temporaryDirectory.appending(path: "Bailey-Markdown-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
         do {
-            let destination = folder.appending(path: "media").appendingPathExtension(url.pathExtension)
+            let destination = folder.appending(path: "media").appendingPathExtension(pathExtension)
             try bytes.write(to: destination, options: .atomic)
             try Task.checkCancellation()
             return destination
@@ -38,6 +42,18 @@ nonisolated enum MarkdownMedia {
         }
 
         deinit { removeStaging() }
+    }
+
+    @concurrent static func loadSnapshot(_ bytes: Data, pathExtension: String) async throws -> Accepted {
+        let file = try stage(bytes, pathExtension: pathExtension)
+        do {
+            let media = try await NativeMedia.open(file.path)
+            try Task.checkCancellation()
+            return Accepted(url: file, stagedFile: file, media: media)
+        } catch {
+            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+            throw error
+        }
     }
 
     @concurrent static func load(_ candidates: [URL], from resource: PreviewResource) async throws -> Accepted {
