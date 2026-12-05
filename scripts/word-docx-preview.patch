@@ -38,3 +38,80 @@ index 1e6a0bf..6a50ec7 100644
          target: xml.attr(e, "Target"),
          targetMode: xml.attr(e, "TargetMode")
      });
+diff --git a/src/document-parser.ts b/src/document-parser.ts
+index 8defdcd..48a0ff5 100644
+--- a/src/document-parser.ts
++++ b/src/document-parser.ts
+@@ -2627,6 +2627,7 @@ export class DocumentParser {
+ 
+ 		if (xfrm) {
+ 			result.rotation = xml.intAttr(xfrm, "rot", 0) / 60000;
++			result.xfrm = this.parseXfrm(xfrm);
+ 
+ 			for (var n of xml.elements(xfrm)) {
+ 				switch (n.localName) {
+diff --git a/src/document/dom.ts b/src/document/dom.ts
+index 450e3c6..b5660d9 100644
+--- a/src/document/dom.ts
++++ b/src/document/dom.ts
+@@ -325,6 +325,7 @@ export interface WmlTableCell extends OpenXmlElement {
+ 
+ export interface IDomImage extends OpenXmlElement {
+     src: string;
++    xfrm?: { x: number; y: number; cx: number; cy: number };
+     srcRect: number[];
+     rotation: number;
+     // wp:docPr/@descr, pic:cNvPr/@descr, or a:blip/@descr. Accessibility
+diff --git a/src/drawing/shapes.ts b/src/drawing/shapes.ts
+index 116f4c9..9253a70 100644
+--- a/src/drawing/shapes.ts
++++ b/src/drawing/shapes.ts
+@@ -1162,25 +1162,27 @@ export function renderShapeGroup(
+     wrapper.style.width = `${widthPx.toFixed(2)}px`;
+     wrapper.style.height = `${heightPx.toFixed(2)}px`;
+ 
+-    // SVG coordinates stay in EMU so child xfrm values (also EMU) map
+-    // 1:1 into the viewBox. Only the outer wrapper converts to px.
++    // Use CSS pixels throughout. The foreignObject contains HTML with
++    // CSS-sized fonts, strokes and insets; an EMU-sized viewBox shrinks
++    // those lengths by 9525 even though the drawing boxes look correct.
+     const chOff = group.childOffset ?? { x: 0, y: 0, cx: group.xfrm?.cx ?? 0, cy: group.xfrm?.cy ?? 0 };
+     const svg = document.createElementNS(ns.svg, 'svg');
+     svg.setAttribute('xmlns', ns.svg);
+     svg.setAttribute(
+         'viewBox',
+-        `${chOff.x} ${chOff.y} ${chOff.cx} ${chOff.cy}`,
++        `${emuToPx(chOff.x)} ${emuToPx(chOff.y)} ${emuToPx(chOff.cx)} ${emuToPx(chOff.cy)}`,
+     );
+     svg.setAttribute('width', '100%');
+     svg.setAttribute('height', '100%');
++    // OOXML maps the child extent independently in each axis.
++    svg.setAttribute('preserveAspectRatio', 'none');
+     svg.style.overflow = 'visible';
+ 
+     // We render each child into a <foreignObject> so the child's own
+     // HTML (an <svg> wrapper from renderShape, or an <img> from the
+     // pic branch) sits at the right position inside the group's
+-    // viewBox-defined coord space. Using the child's xfrm directly
+-    // gives it the group-local EMU position; the viewBox maps that to
+-    // the wrapper pixels.
++    // viewBox-defined coordinate space. Convert the child transform
++    // to the same CSS pixel units used by the group's viewBox.
+     for (const child of group.children ?? []) {
+         const node = renderChild(child);
+         if (!node) continue;
+@@ -1190,10 +1192,10 @@ export function renderShapeGroup(
+         const cy = (child as any).xfrm?.cy ?? chOff.cy;
+ 
+         const fo = document.createElementNS(ns.svg, 'foreignObject');
+-        fo.setAttribute('x', String(x));
+-        fo.setAttribute('y', String(y));
+-        fo.setAttribute('width', String(cx));
+-        fo.setAttribute('height', String(cy));
++        fo.setAttribute('x', String(emuToPx(x)));
++        fo.setAttribute('y', String(emuToPx(y)));
++        fo.setAttribute('width', String(emuToPx(cx)));
++        fo.setAttribute('height', String(emuToPx(cy)));
+         // The child already carries absolute positioning with its own
+         // xfrm-derived left/top; strip that so it sits flush in the
+         // foreignObject.

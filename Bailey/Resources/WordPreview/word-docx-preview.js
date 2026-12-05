@@ -5161,6 +5161,7 @@
             result.cssStyle["position"] = "relative";
             if (xfrm) {
                 result.rotation = globalXmlParser.intAttr(xfrm, "rot", 0) / 60000;
+                result.xfrm = this.parseXfrm(xfrm);
                 for (var n of globalXmlParser.elements(xfrm)) {
                     switch (n.localName) {
                         case "ext":
@@ -6949,9 +6950,10 @@
         const chOff = group.childOffset ?? { x: 0, y: 0, cx: group.xfrm?.cx ?? 0, cy: group.xfrm?.cy ?? 0 };
         const svg = document.createElementNS(ns.svg, 'svg');
         svg.setAttribute('xmlns', ns.svg);
-        svg.setAttribute('viewBox', `${chOff.x} ${chOff.y} ${chOff.cx} ${chOff.cy}`);
+        svg.setAttribute('viewBox', `${emuToPx(chOff.x)} ${emuToPx(chOff.y)} ${emuToPx(chOff.cx)} ${emuToPx(chOff.cy)}`);
         svg.setAttribute('width', '100%');
         svg.setAttribute('height', '100%');
+        svg.setAttribute('preserveAspectRatio', 'none');
         svg.style.overflow = 'visible';
         for (const child of group.children ?? []) {
             const node = renderChild(child);
@@ -6962,10 +6964,10 @@
             const cx = child.xfrm?.cx ?? chOff.cx;
             const cy = child.xfrm?.cy ?? chOff.cy;
             const fo = document.createElementNS(ns.svg, 'foreignObject');
-            fo.setAttribute('x', String(x));
-            fo.setAttribute('y', String(y));
-            fo.setAttribute('width', String(cx));
-            fo.setAttribute('height', String(cy));
+            fo.setAttribute('x', String(emuToPx(x)));
+            fo.setAttribute('y', String(emuToPx(y)));
+            fo.setAttribute('width', String(emuToPx(cx)));
+            fo.setAttribute('height', String(emuToPx(cy)));
             if (node instanceof HTMLElement) {
                 node.style.position = 'relative';
                 node.style.left = '0';

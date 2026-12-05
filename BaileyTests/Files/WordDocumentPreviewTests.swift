@@ -191,6 +191,68 @@ final class WordDocumentPreviewTests: XCTestCase {
         add(attachment)
     }
 
+    func testNestedDrawingGroupPreservesItsTextAndPictureBounds() async throws {
+        let source = try Archive(url: fixture("document.docx"), accessMode: .read)
+        let entry = try XCTUnwrap(source["word/media/image1.png"])
+        var png = Data()
+        _ = try source.extract(entry) { png.append($0) }
+
+        let body = #"""
+            <w:p xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+                 xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+                 xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"
+                 xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"
+                 xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
+              <w:r><w:drawing><wp:inline><wp:extent cx="2286000" cy="1143000"/>
+                <wp:docPr id="1" name="Group"/><a:graphic>
+                  <a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><wpg:wgp>
+                    <wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="2286000" cy="1143000"/>
+                      <a:chOff x="0" y="0"/><a:chExt cx="1143000" cy="1143000"/></a:xfrm></wpg:grpSpPr>
+                    <wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm><a:off x="571500" y="238125"/><a:ext cx="523875" cy="381000"/>
+                      <a:chOff x="47625" y="66675"/><a:chExt cx="523875" cy="381000"/></a:xfrm></wpg:grpSpPr>
+                      <wps:wsp><wps:spPr><a:xfrm><a:off x="47625" y="66675"/><a:ext cx="523875" cy="381000"/></a:xfrm>
+                        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom></wps:spPr>
+                        <wps:txbx><w:txbxContent><w:p><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>NESTED</w:t></w:r></w:p></w:txbxContent></wps:txbx>
+                        <wps:bodyPr/></wps:wsp>
+                    </wpg:wgp>
+                    <pic:pic><pic:nvPicPr><pic:cNvPr id="3" name="Grouped image" descr="Grouped image"/><pic:cNvPicPr/></pic:nvPicPr>
+                      <pic:blipFill><a:blip r:embed="image"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>
+                      <pic:spPr><a:xfrm><a:off x="238125" y="666750"/><a:ext cx="190500" cy="95250"/></a:xfrm>
+                        <a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>
+                  </wpg:wgp></a:graphicData>
+                </a:graphic></wp:inline></w:drawing></w:r>
+            </w:p><w:p><w:r><w:t>AFTER-GROUP</w:t></w:r></w:p>
+            """#
+        let relation = #"<Relationship Id="image" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/image.png"/>"#
+        let bytes = try package(body: body, relationships: relation, extra: ["word/media/image.png": png])
+        let document = try await ReadOnlyDocument.decode(bytes, path: "group.docx")
+        let (preview, window, web) = try await mount(XCTUnwrap(document).data)
+        defer { preview.retire(); window.close() }
+        let geometry = try await web.evaluateJavaScript("""
+            (() => {
+                const outer = document.querySelector('.docx-shape-group');
+                const inner = outer.querySelector('.docx-shape-group');
+                const image = outer.querySelector('img');
+                const label = inner.querySelector('.docx-shape-text span');
+                const group = outer.getBoundingClientRect();
+                const box = e => {
+                    const b = e.getBoundingClientRect();
+                    return [b.left-group.left, b.top-group.top, b.width, b.height];
+                };
+                return {group:box(outer), nested:box(inner), picture:box(image.closest('foreignObject')),
+                        pixels:image.naturalWidth, label:label.textContent, text:box(label),
+                        reading:document.querySelector('article').innerText};
+            })()
+            """) as? [String: Any]
+        XCTAssertEqual(geometry?["group"] as? [Double], [0, 0, 240, 120])
+        XCTAssertEqual(geometry?["nested"] as? [Double], [120, 25, 110, 40])
+        XCTAssertEqual(geometry?["picture"] as? [Double], [50, 70, 40, 10])
+        XCTAssertEqual(geometry?["pixels"] as? Int, 500)
+        XCTAssertEqual(geometry?["label"] as? String, "NESTED")
+        XCTAssertGreaterThan((geometry?["text"] as? [Double])?[3] ?? 0, 10, "Grouped text must actually be readable")
+        XCTAssertTrue((geometry?["reading"] as? String)?.hasSuffix("AFTER-GROUP") == true)
+    }
+
     func testMalformedInputFailsAndRetirementCannotRestartPreparation() async throws {
         let preview = WordDocumentPreview(data: Data("not a Word ZIP".utf8))
         preview.prepare()
