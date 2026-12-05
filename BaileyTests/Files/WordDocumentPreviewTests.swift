@@ -358,8 +358,21 @@ final class WordDocumentPreviewTests: XCTestCase {
                 <c:legend><c:legendPos val="b"/></c:legend></c:chart>
             </c:chartSpace>
             """#
+        let contentTypes = #"""
+            <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+              <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+              <Default Extension="xlsx" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"/>
+              <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+              <Override PartName="/word/charts/chart.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>
+            </Types>
+            """#
+        let chartRelationships = #"""
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="data"
+              Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/package" Target="../embeddings/book.xlsx"/></Relationships>
+            """#
         for (width, height, mode) in [(4_500_000, 2_800_000, "inline"), (1_800_000, 1_440_000, "inline"),
-                                      (2_700_000, 1_900_000, "table"), (4_500_000, 2_800_000, "floating")] {
+                                      (2_700_000, 1_900_000, "table"), (4_500_000, 2_800_000, "floating"),
+                                      (4_500_000, 2_800_000, "embedded-workbook")] {
             let kind = mode == "floating" ? "anchor" : "inline"
             let positioning = mode == "floating" ? #"""
                 <wp:positionH relativeFrom="page"><wp:posOffset>300000</wp:posOffset></wp:positionH>
@@ -375,9 +388,25 @@ final class WordDocumentPreviewTests: XCTestCase {
                 <w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc>\#(drawing)</w:tc></w:tr></w:tbl>
                 """# : drawing
             let body = container + #"<w:p><w:r><w:t>AFTER-CHART</w:t></w:r></w:p>"#
-            let bytes = try package(body: body, relationships: rel, extra: ["word/charts/chart.xml": Data(chart.utf8)])
+            var extra = ["[Content_Types].xml": Data(contentTypes.utf8), "word/charts/chart.xml": Data(chart.utf8)]
+            if mode == "embedded-workbook" {
+                let externalData = #"""
+                    <c:externalData xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:id="data">
+                      <c:autoUpdate val="0"/>
+                    </c:externalData></c:chartSpace>
+                    """#
+                let wiredChart = chart
+                    .replacingOccurrences(of: "<c:strRef>", with: "<c:strRef><c:f>'First 中文'!$A$2:$A$3</c:f>")
+                    .replacingOccurrences(of: "<c:numRef>", with: "<c:numRef><c:f>'First 中文'!$B$2:$B$3</c:f>")
+                    .replacingOccurrences(of: "</c:chartSpace>", with: externalData)
+                extra["word/charts/chart.xml"] = Data(wiredChart.utf8)
+                extra["word/charts/_rels/chart.xml.rels"] = Data(chartRelationships.utf8)
+                extra["word/embeddings/book.xlsx"] = try Data(contentsOf: fixture("workbook.xlsx"))
+            }
+            let bytes = try package(body: body, relationships: rel, extra: extra)
             let validated = try await ReadOnlyDocument.decode(bytes, path: "chart.docx")
-            let (preview, window, web) = try await mount(XCTUnwrap(validated).data)
+            XCTAssertEqual(validated?.data, bytes, mode)
+            let (preview, window, web) = try await mount(XCTUnwrap(validated, mode).data)
             defer { preview.retire(); window.close() }
             XCTAssertNil(preview.limitation)
             let rendered = try await web.evaluateJavaScript("""
