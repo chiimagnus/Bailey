@@ -52,7 +52,6 @@ enum Theme {
     @MainActor static let changes = ThemeChanges()
 
     /// Use the catalog's own palette and name for the shipping defaults.
-    /// The default selection still keeps the native Projects material.
     nonisolated static let defaultDarkDefinition = catalogDefault(named: defaultDarkThemeName, dark: true)
     nonisolated static let defaultLightDefinition = catalogDefault(named: defaultLightThemeName, dark: false)
 
@@ -170,7 +169,6 @@ enum Theme {
     }
 
     static var background: NSColor { dynamic { $0.backgroundNSColor } }
-    static var sidebar: NSColor { dynamic { $0.sidebarNSColor } }
     static var accent: NSColor { dynamic { $0.accentNSColor } }
 
     /// Hairline separators, derived from the theme's own palette so they
@@ -212,8 +210,7 @@ enum Theme {
 /// terminal colors as hex strings; window chrome derives its palette here.
 /// Nonisolated so the dynamic color providers can resolve on any thread.
 nonisolated extension GhosttyThemeDefinition {
-    /// Whether this is one of bailey's built-in Default themes, which keep the
-    /// pre-theme chrome (material sidebar, label-based hairlines).
+    /// Whether this is one of the default palettes used by material and divider rules.
     var isBaileyDefault: Bool {
         name == Theme.defaultDarkThemeName || name == Theme.defaultLightThemeName
     }
@@ -244,17 +241,6 @@ nonisolated extension GhosttyThemeDefinition {
     /// foreground, as fallbacks for palettes that don't define one.
     var accentNSColor: NSColor {
         (palette[4] ?? cursorColor).map(Self.nsColor) ?? foregroundNSColor
-    }
-
-    /// Sidebar fill: bailey's built-in Default themes keep the GitHub
-    /// canvas-inset shades the app shipped with; every other theme uses its
-    /// own background so the sidebars blend with the rest of the window —
-    /// a derived darker shade reads as broken for themes whose background
-    /// isn't already near-black.
-    var sidebarNSColor: NSColor {
-        if name == Theme.defaultDarkThemeName { return Self.nsColor("010409") }
-        if name == Theme.defaultLightThemeName { return Self.nsColor("f6f8fa") }
-        return backgroundNSColor
     }
 
     /// `background` blended toward `foreground`; used for the editor's line

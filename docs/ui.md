@@ -44,11 +44,10 @@ Bailey 是自由组装的 AI IDE，以原生终端工作区支持开发者使用
 | [WindowChrome.swift](../Bailey/UI/Components/WindowChrome.swift) | 原生窗口接入与窗口外壳 |
 
 外观支持系统、浅色、深色。工作区与终端共用所选配色，每种外观各自保存。
-默认直接使用 GitHub Light Default 和 GitHub Dark Default，保留 Projects 原生材质；
-其他主题按各自的 Ghostty 配色呈现。
-动态主题改变应更新现有原生表面，而不是重新创建内容。
-Dock 根背景与 Files／Git 侧栏按当前外观从已选主题直接解析颜色，
-避免缓存的动态 `NSColor` 在换色后残留旧背景；Projects、工具栏与编辑器无需切换面板即可同步更新。
+默认直接使用 GitHub Light Default 和 GitHub Dark Default，其他主题按各自的 Ghostty 配色呈现。
+Dock 根按实际外观解析并绘制唯一工作区底色。Files、Git、Projects 与空面板继承该底色，不再各画一层；
+图谱轨道的遮罩与对比度也按同一底色计算。终端、编辑器等原生内容表面按各自契约同步主题。
+动态配色应更新现有表面，不重新创建内容；不要让缓存的动态 `NSColor` 留下旧底色。
 主题变更的观察必须覆盖实际绘制背景的子树；原生 Diff 分栏线每次渲染都重算 `CGColor`，
 不得依赖创建时颜色。内置 Default 与自定义主题互切也必须即时生效。
 

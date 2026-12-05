@@ -2095,7 +2095,7 @@ struct GitGraphPalette {
     private let disconnected: NSColor
 
     init(theme: GhosttyThemeDefinition) {
-        let background = theme.sidebarNSColor.usingColorSpace(.sRGB) ?? theme.sidebarNSColor
+        let background = theme.backgroundNSColor.usingColorSpace(.sRGB) ?? theme.backgroundNSColor
         let foreground = theme.foregroundNSColor.usingColorSpace(.sRGB) ?? theme.foregroundNSColor
         let fallback = Self.contrast(foreground, background) >= 2.5
             ? foreground : (Self.luminance(background) >= 0.18 ? NSColor.black : .white)
@@ -2212,7 +2212,7 @@ struct CommitGraphRails: View {
         let palette = GitGraphPalette.resolved(theme: theme)
         Canvas { context, size in
             let middle = size.height / 2
-            let backdrop = Color(nsColor: theme.sidebarNSColor)
+            let backdrop = Color(nsColor: theme.backgroundNSColor)
             let separation = StrokeStyle(
                 lineWidth: min(4, max(2, laneSpacing - 0.6)) * fontScale,
                 lineCap: .round, lineJoin: .round

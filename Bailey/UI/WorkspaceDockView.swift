@@ -1054,7 +1054,6 @@ struct DockTabGroupView: View {
         }
         .font(.system(size: 12))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: Theme.background))
         .onDrop(of: [UTType.fileURL.identifier], delegate: FinderWindowDrop(
             manager: manager,
             destination: (projectID: project.id, groupID: group.id)

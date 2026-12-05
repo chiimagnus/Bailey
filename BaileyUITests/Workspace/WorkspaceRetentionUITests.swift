@@ -507,6 +507,76 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertLessThan(distance(restoredAyu.toolbar, before.toolbar), 0.012)
     }
 
+    func testGitHubLightFilesAndGitUseTheWorkspaceCanvas() throws {
+        try assertFileAndGitCanvas(appearance: "light", changeToDark: true)
+    }
+
+    func testGitHubDarkFilesAndGitUseTheWorkspaceCanvas() throws {
+        try assertFileAndGitCanvas(appearance: "dark")
+    }
+
+    func testCustomPaletteFilesAndGitUseTheWorkspaceCanvas() throws {
+        try assertFileAndGitCanvas(appearance: "light", palette: "Ayu Light")
+    }
+
+    private func assertFileAndGitCanvas(appearance: String, palette: String? = nil,
+                                       changeToDark: Bool = false) throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("workspace/example.swift", text: "let stable = true\n")
+        var config = "theme = \"\(appearance)\"\n"
+        if let palette { config += "theme-\(appearance) = \"\(palette)\"\n" }
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: config)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: fixture.root,
+            project: fixture.root.appendingPathComponent("workspace")
+        )
+        let main = app.windows.matching(identifier: "main-AppWindow-1").firstMatch
+        XCTAssertTrue(main.waitForExistence(timeout: 12))
+        XCTAssertTrue(main.buttons["Add Panel"].waitForExistence(timeout: 12))
+
+        func sample() throws -> [NSColor] {
+            let data = try XCTUnwrap(main.screenshot().image.tiffRepresentation)
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: data))
+            let scale = CGFloat(bitmap.pixelsWide) / main.frame.width
+            return try [50, 350, 780].map { x in
+                let pixel = bitmap.colorAt(x: Int(CGFloat(x) * scale), y: Int(250 * scale))
+                return try XCTUnwrap(pixel?.usingColorSpace(.sRGB))
+            }
+        }
+        func delta(_ a: NSColor, _ b: NSColor) -> CGFloat {
+            max(abs(a.redComponent - b.redComponent), abs(a.greenComponent - b.greenComponent),
+                abs(a.blueComponent - b.blueComponent))
+        }
+
+        func check(_ context: String) throws -> NSColor {
+            app.typeKey("e", modifierFlags: [.command, .shift])
+            XCTAssertTrue(WorkspaceUITestSupport.fileRow(file, in: main).waitForExistence(timeout: 12))
+            let filesPixels = try sample()
+            XCTAssertLessThan(delta(filesPixels[0], filesPixels[1]), 0.012, context)
+            XCTAssertLessThan(delta(filesPixels[2], filesPixels[1]), 0.012, "Files: " + context)
+            app.typeKey("g", modifierFlags: [.command, .shift])
+            XCTAssertTrue(main.staticTexts["No Git Repository"].waitForExistence(timeout: 12))
+            let gitPixels = try sample()
+            XCTAssertLessThan(delta(gitPixels[2], gitPixels[1]), 0.012, "Git: " + context)
+            return gitPixels[1]
+        }
+        let initial = try check(palette ?? "GitHub Default: " + appearance)
+        guard changeToDark else { return }
+
+        app.typeKey(",", modifierFlags: .command)
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        XCTAssertTrue(settings.waitForExistence(timeout: 12))
+        let darkTab = settings.descendants(matching: .tab)["Dark"].firstMatch
+        XCTAssertTrue(darkTab.waitForExistence(timeout: 12))
+        darkTab.click()
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 12))
+        let dark = try sample()
+        XCTAssertLessThan(delta(dark[0], dark[1]), 0.012, "Projects repaints with the shared canvas")
+        XCTAssertLessThan(delta(dark[2], dark[1]), 0.012, "Git repaints without switching panel")
+        XCTAssertGreaterThan(delta(initial, dark[1]), 0.5, "Both actual appearance palettes must have been visible")
+    }
+
     func testEmptyDockGroupRepaintsWhenSwitchingFromBuiltInToCatalogPalette() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         _ = try fixture.file("workspace/example.swift", text: "let stable = true\n")
