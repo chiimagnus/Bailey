@@ -349,6 +349,27 @@ import ZIPFoundation
         XCTAssertEqual(table.cells[.init(row: 1, column: 3)], .formulaWithoutResult)
     }
 
+    func testFormulaWithoutSavedResultIsVisibleButDoesNotBecomeData() async throws {
+        let workbook = try await book(package(rows: #"""
+          <row r="1"><c r="A1"><f>1+1</f></c><c r="B1"><v>0</v></c><c r="C1" t="str"><v/></c></row>
+          """#))
+        let sheet = try await workbook.readSheet(workbook.sheets[0])
+        let missing = try XCTUnwrap(sheet.cells[.init(row: 1, column: 1)])
+        XCTAssertEqual(missing, .formulaWithoutResult)
+        XCTAssertFalse(missing.displayText.isEmpty, "An unavailable formula result is not an empty cell")
+        XCTAssertNotEqual(missing.displayText, "0")
+        XCTAssertEqual(sheet.cells[.init(row: 1, column: 2)]?.displayText, "0")
+        XCTAssertEqual(sheet.cells[.init(row: 1, column: 3)]?.displayText, "")
+        let statusMatches = try await sheet.findCells(missing.displayText)
+        XCTAssertTrue(statusMatches.isEmpty, "A translated status is not worksheet data")
+        let selected = XLSXSelection(anchor: .init(row: 1, column: 1), edge: .init(row: 1, column: 3))
+        let copied = try await sheet.tabSeparatedValues(in: selected)
+        XCTAssertEqual(copied, "\t0\t")
+        let csv = try await sheet.csvExport()
+        XCTAssertEqual(String(decoding: csv.bytes, as: UTF8.self), ",0,")
+        XCTAssertTrue(csv.hasAmbiguousEmptyValues)
+    }
+
     func testEarlyEndOfArchiveEnumerationCannotAcceptPartialWorkbook() async throws {
         var data = try package()
         let footer = try XCTUnwrap(data.range(of: Data([0x50, 0x4b, 0x05, 0x06]), options: .backwards)).lowerBound
@@ -622,6 +643,18 @@ import ZIPFoundation
         await stale.value
         XCTAssertEqual(board.string(forType: .string), "内联富文字")
         XCTAssertNil(data.selection)
+        await data.prepare(workbook.sheets[0])?.value
+        grid.update(data, theme: Theme.terminal(dark: false), fontSize: 14)
+        grid.select(.init(row: 1, column: 10), extending: false, bringsFocus: true)
+        inspected = nil
+        grid.inspectSelection()
+        XCTAssertEqual(inspected, XLSXValue.formulaWithoutResult.displayText)
+        XCTAssertFalse(try XCTUnwrap(inspected).isEmpty)
+        grid.copySelection()
+        for _ in 0..<100 where board.string(forType: .string) != "" {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(board.string(forType: .string), "", "Copy must not contain the preview status")
         window.acceptsTestKeys = false
         window.orderOut(nil)
         XCTAssertFalse(grid.canCopy)

@@ -18,7 +18,7 @@ extension XLSXWorksheet {
         var matches: [XLSXCoordinate] = []
         for (coordinate, value) in cells {
             try Task.checkCancellation()
-            if value.displayText.range(of: query, options: .caseInsensitive) != nil {
+            if value.dataText.range(of: query, options: .caseInsensitive) != nil {
                 matches.append(coordinate)
             }
         }
@@ -72,7 +72,7 @@ extension XLSXWorksheet {
                 if let value = cells[XLSXCoordinate(row: row, column: column)] {
                     // A final one-column empty record needs quotes to remain
                     // a record rather than looking like an empty file or terminator.
-                    let text = value.displayText
+                    let text = value.dataText
                     let explicitEmptyRecord = separator == .comma && columns.count == 1
                         && row == rows.upperBound && text.isEmpty
                     let field = DelimitedTableMutation.escape(text, separator: separator, quoted: explicitEmptyRecord)

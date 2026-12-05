@@ -8,8 +8,15 @@ nonisolated enum XLSXValue: Equatable, Sendable {
     case date(raw: String, text: String)
     case formulaWithoutResult
 
-    /// One presentation contract for the grid, search, and delimited output.
     var displayText: String {
+        if case .formulaWithoutResult = self {
+            return String(localized: "No saved result", table: "Editor")
+        }
+        return dataText
+    }
+
+    /// Translated preview statuses must not become search results or exported data.
+    var dataText: String {
         switch self {
         case .text(let text), .number(let text), .error(let text), .date(_, let text): text
         case .boolean(let value): value ? "TRUE" : "FALSE"

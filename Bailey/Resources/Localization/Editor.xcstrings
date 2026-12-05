@@ -1,6 +1,16 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "No saved result" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无已保存结果"
+          }
+        }
+      }
+    },
     "Export Worksheet as CSV…" : {
       "localizations" : {
         "zh-Hans" : {
