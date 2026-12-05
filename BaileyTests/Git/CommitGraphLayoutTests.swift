@@ -153,7 +153,7 @@ final class CommitGraphLayoutTests: XCTestCase {
                 }
             }
             .frame(width: width, height: rowHeight * CGFloat(history.count) + expansionHeight)
-            .background(Color(nsColor: theme.sidebarNSColor))
+            .background(Color(nsColor: theme.backgroundNSColor))
             .environment(\.colorScheme, dark ? .dark : .light)
             let renderer = ImageRenderer(content: content)
             renderer.scale = 2

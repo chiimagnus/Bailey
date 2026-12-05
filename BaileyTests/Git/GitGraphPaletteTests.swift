@@ -68,7 +68,7 @@ final class GitGraphPaletteTests: XCTestCase {
                     Int(rgb.blueComponent * 255))
             })
             XCTAssertEqual(unique.count, 12, "\(theme.name) must distinguish all twelve lanes")
-            let backdrop = theme.sidebarNSColor
+            let backdrop = theme.backgroundNSColor
             for (index, fill) in palette.colors.enumerated() {
                 XCTAssertGreaterThanOrEqual(contrast(fill, backdrop), 2.49,
                     "\(theme.name) lane \(index) must be visible on sidebar")

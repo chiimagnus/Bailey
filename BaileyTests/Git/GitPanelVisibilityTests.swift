@@ -1140,7 +1140,7 @@ final class GitPanelVisibilityTests: XCTestCase {
                      openCommitDiff: { _, _ in })
                 .environment(\.panelFontScale, scale)
                 .environment(\.colorScheme, dark ? .dark : .light)
-                .background(Color(nsColor: Theme.terminal(dark: dark).sidebarNSColor))
+                .background(Color(nsColor: Theme.terminal(dark: dark).backgroundNSColor))
         }
         let window = NSWindow(
             contentRect: NSRect(x: -2000, y: -2000, width: 320, height: 900),
