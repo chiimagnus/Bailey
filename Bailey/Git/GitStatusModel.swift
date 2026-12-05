@@ -17,7 +17,11 @@ final class GitStatusModel {
     @ObservationIgnored private var inactiveObserver: AnyCancellable?
     @ObservationIgnored private var connectionObserver: AnyCancellable?
 
-    init() {
+    private let operations: RunningOperations
+    private let operationOwner = UUID()
+
+    init(operations: RunningOperations = RunningOperations()) {
+        self.operations = operations
         activeObserver = NotificationCenter.default.publisher(
             for: NSApplication.didBecomeActiveNotification
         ).sink { [weak self] _ in
@@ -1660,29 +1664,51 @@ final class GitStatusModel {
         collapsedFolders = folders
     }
 
+    /// Only in-flight reservations are shared. Each window owns its UI state.
+    @MainActor
+    @Observable
+    final class RunningOperations {
+        struct Reservation {
+            let owner: UUID
+            let operation: Operation
+            let permitsReads: Bool
+        }
+
+        fileprivate var byRepository: [String: Reservation] = [:]
+        private let didFinish: @MainActor (String, UUID) -> Void
+
+        init(didFinish: @escaping @MainActor (String, UUID) -> Void = { _, _ in }) {
+            self.didFinish = didFinish
+        }
+
+        fileprivate func finish(_ id: UUID, scope: String) -> Bool {
+            guard let entry = byRepository[scope], entry.operation.id == id else { return false }
+            byRepository[scope] = nil
+            didFinish(scope, entry.owner)
+            return true
+        }
+    }
+
     /// Common Git directories join aliases and linked worktrees, while the
     /// workspace scope separates the same path on different machines.
     private var gitCommonDirectory: String?
-    private var runningOperations: [String: (operation: Operation, permitsReads: Bool)] = [:]
     private var currentOperationScope: String {
         workspaceScope + "\u{0}" + (gitCommonDirectory ?? repoRoot)
     }
-    private var runningOperationID: UUID? { runningOperations[currentOperationScope]?.operation.id }
-    var canRefresh: Bool {
-        runningOperations[currentOperationScope]?.permitsReads ?? true
-    }
+    private var runningOperationID: UUID? { operations.byRepository[currentOperationScope]?.operation.id }
+    var canRefresh: Bool { operations.byRepository[currentOperationScope]?.permitsReads ?? true }
 
     private func beginOperation(_ value: Operation, permitsReads: Bool = false) -> String {
         let scope = currentOperationScope
-        runningOperations[scope] = (value, permitsReads)
+        operations.byRepository[scope] = .init(owner: operationOwner, operation: value, permitsReads: permitsReads)
         operation = value
         return scope
     }
 
-    private func finishOperation(_ id: UUID, scope: String) -> Bool {
-        guard runningOperations[scope]?.operation.id == id else { return false }
-        runningOperations[scope] = nil
-        return true
+    func anotherWindowFinishedGitOperation(in scope: String, owner: UUID) {
+        guard owner != operationOwner, currentOperationScope == scope, !rootPath.isEmpty else { return }
+        invalidateStatusRefresh()
+        refresh()
     }
     var totalChangeCount: Int {
         mergeEntries.count + stagedEntries.count + changedEntries.count
@@ -3148,7 +3174,7 @@ final class GitStatusModel {
             try? FileManager.default.removeItem(at: temporary)
             return (error, output)
         }.value
-        guard finishOperation(operationID, scope: operationScope) else { return }
+        guard operations.finish(operationID, scope: operationScope) else { return }
         guard contextGeneration == generation, panelTargetIdentity == panelIdentity else {
             refresh()
             return
@@ -3594,7 +3620,7 @@ final class GitStatusModel {
         ), permitsReads: permitsReads)
 
         let backend = backend
-        Task { [weak self] in
+        Task { [weak self, operations] in
             let isCurrent: @MainActor () -> Bool = { [weak self] in
                 guard let self else { return false }
                 return self.contextGeneration == generation
@@ -3917,7 +3943,7 @@ final class GitStatusModel {
                 )
             }.value
 
-            guard let self, self.finishOperation(operationID, scope: operationScope) else { return }
+            guard operations.finish(operationID, scope: operationScope), let self else { return }
             guard self.contextGeneration == generation,
                   self.panelTargetIdentity == expectedPanelTarget,
                   self.operation?.id == operationID else {
@@ -3926,7 +3952,10 @@ final class GitStatusModel {
                 // to Trash) must never continue in the newly selected context.
                 completion?(false)
                 if self.operation?.id == operationID { self.operation = nil }
-                self.refresh()
+                if self.currentOperationScope == operationScope {
+                    self.invalidateStatusRefresh()
+                    self.refresh()
+                }
                 return
             }
             // Reads started during a transfer are intermediate snapshots, not
@@ -4019,7 +4048,7 @@ final class GitStatusModel {
         ))
 
         let backend = backend
-        Task { [weak self] in
+        Task { [weak self, operations] in
             let result = await Task.detached(priority: .userInitiated) {
                 guard await (isCurrentTarget?() ?? true) else {
                     return TrashResult(
@@ -4072,7 +4101,7 @@ final class GitStatusModel {
                 return TrashResult(moved: moved, failure: failure)
             }.value
 
-            guard let self, self.finishOperation(operationID, scope: operationScope) else {
+            guard operations.finish(operationID, scope: operationScope), let self else {
                 completion?(false)
                 return
             }
@@ -4535,7 +4564,9 @@ final class GitStatusModel {
         }
         if !isRepo { isRepo = true }
         gitCommonDirectory = result.gitCommonDirectory
-        if let active = runningOperations[currentOperationScope] { operation = active.operation }
+        if let active = operations.byRepository[currentOperationScope], active.owner == operationOwner {
+            operation = active.operation
+        }
         if branch != result.branch { branch = result.branch }
         if headOID != result.headOID { headOID = result.headOID }
         if hasHead != result.hasHead { hasHead = result.hasHead }

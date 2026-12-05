@@ -7,6 +7,11 @@ import Foundation
 @MainActor
 final class WorkspaceApplication {
     private var windows: [WorkspaceWindowModel] = []
+    lazy var gitOperations = GitStatusModel.RunningOperations { [weak self] scope, owner in
+        for window in self?.windows ?? [] {
+            window.git.anotherWindowFinishedGitOperation(in: scope, owner: owner)
+        }
+    }
     /// A process-local capability for Files clipboard and internal drag payloads.
     let fileTransferToken = UUID()
     private struct FileClipboardIntent {

@@ -7,7 +7,7 @@ struct ContentView: View {
     let manager: WorkspaceWindowModel
     @Environment(\.colorScheme) private var colorScheme
     private var tabSwitcher: TabSwitcherController { manager.tabSwitcher }
-    @State private var git = GitStatusModel()
+    private var git: GitStatusModel { manager.git }
 
     var body: some View {
         let _ = themeChanges.revision

@@ -153,6 +153,80 @@ final class GitConcurrentProjectTests: XCTestCase {
         model.sync(root: "")
     }
 
+    func testTwoActualWindowsCannotRaceToOverwriteTheSameBranchUpstream() async throws {
+        let fixture = try Repositories()
+        defer { fixture.cleanUp() }
+        let root = try fixture.repository("publisher")
+        let first = fixture.folder.appendingPathComponent("first-endpoint.git")
+        let second = fixture.folder.appendingPathComponent("second-endpoint.git")
+        let heldAt = fixture.folder.appendingPathComponent("push-started")
+        let release = fixture.folder.appendingPathComponent("push-release")
+        for (name, endpoint) in [("first", first), ("second", second)] {
+            _ = try fixture.git(["init", "--bare", "-q", "-b", "main", endpoint.path], in: root)
+            _ = try fixture.git(["remote", "add", name, endpoint.path], in: root)
+        }
+        let hooks = fixture.folder.appendingPathComponent("hooks")
+        try FileManager.default.createDirectory(at: hooks, withIntermediateDirectories: true)
+        let script = hooks.appendingPathComponent("pre-push")
+        try """
+            #!/bin/sh
+            if [ "$1" = first ]; then
+                : > '\(heldAt.path)'
+                n=0
+                while [ "$n" -lt 600 ]; do
+                    [ ! -e '\(release.path)' ] || exit 0
+                    /bin/sleep 0.05
+                    n=$((n + 1))
+                done
+                exit 1
+            fi
+            """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        _ = try fixture.git(["config", "core.hooksPath", hooks.path], in: root)
+        defer { try? Data().write(to: release) }
+
+        let application = WorkspaceApplication(persistence: .transient)
+        var firstWindow: WorkspaceWindowModel? = application.makeWindow()
+        let secondWindow = application.makeWindow()
+        defer { firstWindow?.windowClosed(); secondWindow.windowClosed() }
+        func attach(_ window: WorkspaceWindowModel) {
+            let project = Project(customDirectory: root.path, layout: window.dockLayout)
+            window.projects = [project]
+            window.selectedProjectID = project.id
+        }
+        attach(try XCTUnwrap(firstWindow))
+        attach(secondWindow)
+        var a = firstWindow?.git
+        weak var formerModel = a
+        let b = secondWindow.git
+        try XCTUnwrap(firstWindow).syncGitStatus(XCTUnwrap(a))
+        secondWindow.syncGitStatus(b)
+        try await wait { a?.canUseCurrentReferences == true && b.canUseCurrentReferences
+            && a?.isRefreshing == false && !b.isRefreshing }
+        a?.publish(to: "first")
+        try await wait { FileManager.default.fileExists(atPath: heldAt.path) }
+        XCTAssertTrue(a?.isBusy == true)
+        XCTAssertNil(b.operation, "The other window shows no private operation log")
+        firstWindow?.windowClosed()
+        firstWindow = nil
+        a = nil
+        XCTAssertNil(formerModel, "The command must not require its window to stay alive")
+        XCTAssertTrue(b.isBusy, "The other window shares the same branch config and refs")
+        b.publish(to: "second")
+        XCTAssertTrue(b.isBusy, "The reservation must survive closing its owner")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: second.appendingPathComponent("refs/heads/main").path),
+                       "A second publisher must not change the upstream while the first is held")
+        try Data().write(to: release)
+        try await wait { !b.isBusy && !b.isRefreshing && b.hasUpstream }
+        XCTAssertEqual(try fixture.git(["config", "branch.main.remote"], in: root), "first")
+        XCTAssertNil(b.operation)
+        XCTAssertNil(b.lastError)
+        b.publish(to: "second")
+        try await wait { !b.isBusy && !b.isRefreshing && b.operation?.state == .succeeded }
+        XCTAssertEqual(try fixture.git(["config", "branch.main.remote"], in: root), "second")
+        b.sync(root: "")
+    }
+
     func testSeparateWindowModelCanOperateAnIndependentRepository() async throws {
         let fixture = try Repositories()
         defer { fixture.cleanUp() }
@@ -408,7 +482,7 @@ final class GitConcurrentProjectTests: XCTestCase {
     private func wait(_ predicate: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(10)
         while !predicate() {
-            guard Date() < deadline else { XCTFail("Git concurrency fixture did not settle"); return }
+            guard Date() < deadline else { throw WorkspaceError.timedOut }
             try await Task.sleep(for: .milliseconds(20))
         }
     }
