@@ -299,6 +299,49 @@ final class WordDocumentPreviewTests: XCTestCase {
     }
 
 
+    func testPageBoundariesFollowTheIncomingSectionAndParagraphBreak() async throws {
+        let portrait = #"<w:pgSz w:w="11906" w:h="16838"/>"#
+        let landscape = #"<w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/>"#
+        let before = #"""
+            <w:p><w:pPr><w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:pPr>
+                 <w:r><w:t>BEFORE</w:t></w:r></w:p>
+            """#
+        let after = #"<w:p><w:r><w:t>AFTER</w:t></w:r></w:p>"#
+        func pages(body: String, section: String) async throws -> [[String]] {
+            let bytes = try package(body: body, section: section)
+            let validated = try await ReadOnlyDocument.decode(bytes, path: "sections.docx")
+            let (preview, window, web) = try await mount(XCTUnwrap(validated).data)
+            defer { preview.retire(); window.close() }
+            let value = try await web.evaluateJavaScript("""
+                [...document.querySelectorAll('section.docx')].map(page => [
+                    page.style.width, page.style.minHeight,
+                    [...page.querySelectorAll('article p')].map(p=>p.textContent).join('|')
+                ])
+                """) as? [[String]]
+            return try XCTUnwrap(value)
+        }
+        let portraitPage = ["595.3pt", "841.9pt", "BEFORE"]
+        let separate = [portraitPage, ["595.3pt", "841.9pt", "AFTER"]]
+        let continuous = [["595.3pt", "841.9pt", "BEFORE|AFTER"]]
+        let defaults = try await pages(body: before + after, section: portrait)
+        XCTAssertEqual(defaults, separate, "Omitting a section type means start on the next page")
+        for type in ["nextPage", "oddPage", "evenPage", "continuous", "nextColumn"] {
+            let actual = try await pages(body: before + after, section: #"<w:type w:val="\#(type)"/>"# + portrait)
+            XCTAssertEqual(actual, ["continuous", "nextColumn"].contains(type) ? continuous : separate, type)
+        }
+        let changedPaper = try await pages(body: before + after, section: #"<w:type w:val="continuous"/>"# + landscape)
+        XCTAssertEqual(changedPaper, [portraitPage, ["841.9pt", "595.3pt", "AFTER"]])
+        let directBreak = #"""
+            <w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>BEFORE</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>AFTER</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pageBreakBefore w:val="false"/></w:pPr><w:r><w:t>CONTINUES</w:t></w:r></w:p>
+            """#
+        let actual = try await pages(body: directBreak, section: portrait)
+        XCTAssertEqual(actual, [portraitPage, ["595.3pt", "841.9pt", "AFTER|CONTINUES"]],
+                       "The first heading does not create a leading blank page")
+    }
+
+
     func testMalformedInputFailsAndRetirementCannotRestartPreparation() async throws {
         let preview = WordDocumentPreview(data: Data("not a Word ZIP".utf8))
         preview.prepare()

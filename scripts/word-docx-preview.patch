@@ -138,3 +138,83 @@ index 116f4c9..9253a70 100644
          // The child already carries absolute positioning with its own
          // xfrm-derived left/top; strip that so it sits flush in the
          // foreignObject.
+diff --git a/src/html-renderer.ts b/src/html-renderer.ts
+index 862e62e..c487475 100644
+--- a/src/html-renderer.ts
++++ b/src/html-renderer.ts
+@@ -16,7 +16,7 @@ import {
+ } from './utils';
+ import { computePixelToPoint, updateTabStop } from './javascript';
+ import { FontTablePart } from './font-table/font-table';
+-import { FooterHeaderReference, SectionProperties } from './document/section';
++import { FooterHeaderReference, SectionProperties, SectionType } from './document/section';
+ import { Border } from './document/border';
+ import { WmlRun } from './document/run';
+ import { WmlBookmarkStart } from './document/bookmarks';
+@@ -1137,12 +1137,18 @@ export class HtmlRenderer {
+ 	}
+ 
+ 	isPageBreakSection(prev: SectionProperties, next: SectionProperties): boolean {
+-		if (!prev) return false;
+-		if (!next) return false;
++		if (!prev || !next || prev === next) return false;
+ 
+-		return prev.pageSize?.orientation != next.pageSize?.orientation
+-			|| prev.pageSize?.width != next.pageSize?.width
+-			|| prev.pageSize?.height != next.pageSize?.height;
++		// Section type describes where this section starts, relative to
++		// its predecessor. Even/odd sections still start on a new page;
++		// parity may depend on pagination that the HTML view cannot infer.
++		const type = next.type ?? SectionType.NextPage;
++		if (type !== SectionType.Continuous && type !== SectionType.NextColumn) return true;
++
++		const size = prev.pageSize;
++		const nextSize = next.pageSize;
++		return !!size && !!nextSize && (size.orientation !== nextSize.orientation
++			|| size.width !== nextSize.width || size.height !== nextSize.height);
+ 	}
+ 
+ 	splitBySection(elements: OpenXmlElement[], defaultProps: SectionProperties): Section[] {
+@@ -1150,12 +1156,10 @@ export class HtmlRenderer {
+ 		var result = [current];
+ 
+ 		for (let elem of elements) {
+-			if (elem.type == DomType.Paragraph) {
+-				const s = this.findStyle((elem as WmlParagraph).styleName);
+-
+-				if (s?.paragraphProps?.pageBreakBefore) {
+-					// TODO(correctness): see SECURITY_REVIEW.md #7
+-					current.sectProps = sectProps;
++			if (this.options.breakPages && current.elements.length && elem.type === DomType.Paragraph) {
++				const p = elem as WmlParagraph;
++				const style = this.findStyle(p.styleName);
++				if (p.pageBreakBefore ?? style?.paragraphProps?.pageBreakBefore) {
+ 					current.pageBreak = true;
+ 					current = { sectProps: null, elements: [], pageBreak: false };
+ 					result.push(current);
+@@ -1220,17 +1224,17 @@ export class HtmlRenderer {
+ 	}
+ 
+ 	groupByPageBreaks(sections: Section[]): Section[][] {
+-		let current = [];
+-		let prev: SectionProperties;
++		let current: Section[] = [];
++		let previous: Section | undefined;
+ 		const result: Section[][] = [current];
+ 
+-		for (let s of sections) {
+-			current.push(s);
+-
+-			if (this.options.ignoreLastRenderedPageBreak || s.pageBreak || this.isPageBreakSection(prev, s.sectProps))
++		for (const section of sections) {
++			if (this.options.breakPages && previous && (previous.pageBreak
++				|| this.isPageBreakSection(previous.sectProps, section.sectProps))) {
+ 				result.push(current = []);
+-
+-			prev = s.sectProps;
++			}
++			current.push(section);
++			previous = section;
+ 		}
+ 
+ 		return result.filter(x => x.length > 0);

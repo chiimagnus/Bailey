@@ -8911,22 +8911,24 @@
             return elem.break == "page";
         }
         isPageBreakSection(prev, next) {
-            if (!prev)
+            if (!prev || !next || prev === next)
                 return false;
-            if (!next)
-                return false;
-            return prev.pageSize?.orientation != next.pageSize?.orientation
-                || prev.pageSize?.width != next.pageSize?.width
-                || prev.pageSize?.height != next.pageSize?.height;
+            const type = next.type ?? SectionType.NextPage;
+            if (type !== SectionType.Continuous && type !== SectionType.NextColumn)
+                return true;
+            const size = prev.pageSize;
+            const nextSize = next.pageSize;
+            return !!size && !!nextSize && (size.orientation !== nextSize.orientation
+                || size.width !== nextSize.width || size.height !== nextSize.height);
         }
         splitBySection(elements, defaultProps) {
             var current = { sectProps: null, elements: [], pageBreak: false };
             var result = [current];
             for (let elem of elements) {
-                if (elem.type == DomType.Paragraph) {
-                    const s = this.findStyle(elem.styleName);
-                    if (s?.paragraphProps?.pageBreakBefore) {
-                        current.sectProps = sectProps;
+                if (this.options.breakPages && current.elements.length && elem.type === DomType.Paragraph) {
+                    const p = elem;
+                    const style = this.findStyle(p.styleName);
+                    if (p.pageBreakBefore ?? style?.paragraphProps?.pageBreakBefore) {
                         current.pageBreak = true;
                         current = { sectProps: null, elements: [], pageBreak: false };
                         result.push(current);
@@ -8981,13 +8983,15 @@
         }
         groupByPageBreaks(sections) {
             let current = [];
-            let prev;
+            let previous;
             const result = [current];
-            for (let s of sections) {
-                current.push(s);
-                if (this.options.ignoreLastRenderedPageBreak || s.pageBreak || this.isPageBreakSection(prev, s.sectProps))
+            for (const section of sections) {
+                if (this.options.breakPages && previous && (previous.pageBreak
+                    || this.isPageBreakSection(previous.sectProps, section.sectProps))) {
                     result.push(current = []);
-                prev = s.sectProps;
+                }
+                current.push(section);
+                previous = section;
             }
             return result.filter(x => x.length > 0);
         }
