@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Darwin
 import Dispatch
 import Foundation
 import Observation
@@ -1691,9 +1692,9 @@ final class GitStatusModel {
 
     /// Common Git directories join aliases and linked worktrees, while the
     /// workspace scope separates the same path on different machines.
-    private var gitCommonDirectory: String?
+    private var gitCommonDirectoryIdentity: String?
     private var currentOperationScope: String {
-        workspaceScope + "\u{0}" + (gitCommonDirectory ?? repoRoot)
+        workspaceScope + "\u{0}" + (gitCommonDirectoryIdentity ?? repoRoot)
     }
     private var runningOperationID: UUID? { operations.byRepository[currentOperationScope]?.operation.id }
     var canRefresh: Bool { operations.byRepository[currentOperationScope]?.permitsReads ?? true }
@@ -3175,8 +3176,9 @@ final class GitStatusModel {
             return (error, output)
         }.value
         guard operations.finish(operationID, scope: operationScope) else { return }
-        guard contextGeneration == generation, panelTargetIdentity == panelIdentity else {
-            refresh()
+        guard currentOperationScope == operationScope, contextGeneration == generation,
+              panelTargetIdentity == panelIdentity else {
+            if currentOperationScope == operationScope { refresh() }
             return
         }
         let finished = Date()
@@ -3944,7 +3946,8 @@ final class GitStatusModel {
             }.value
 
             guard operations.finish(operationID, scope: operationScope), let self else { return }
-            guard self.contextGeneration == generation,
+            guard self.currentOperationScope == operationScope,
+                  self.contextGeneration == generation,
                   self.panelTargetIdentity == expectedPanelTarget,
                   self.operation?.id == operationID else {
                 // The command may have completed in the old repository, but
@@ -4105,10 +4108,10 @@ final class GitStatusModel {
                 completion?(false)
                 return
             }
-            guard self.contextGeneration == generation,
+            guard self.currentOperationScope == operationScope, self.contextGeneration == generation,
                   self.operation?.id == operationID else {
                 completion?(false)
-                self.refresh()
+                if self.currentOperationScope == operationScope { self.refresh() }
                 return
             }
             let finishedAt = Date()
@@ -4315,6 +4318,8 @@ final class GitStatusModel {
 
     // MARK: - Status
 
+    private nonisolated static let commonDirectoryArguments = ["rev-parse", "--path-format=absolute", "--git-common-dir"]
+
     private nonisolated static let stashListArguments = [
         "stash", "list", "-z", "--format=%gd%x00%H%x00%gs%x00%P%x00%an%x00%ct"
     ]
@@ -4455,7 +4460,7 @@ final class GitStatusModel {
         ignoredPaths = []
         repositoryOperation = nil
         invalidateStatusRefresh()
-        gitCommonDirectory = nil
+        gitCommonDirectoryIdentity = nil
         operation = failedOperation
         lastError = failedError
         statusError = nil
@@ -4548,7 +4553,9 @@ final class GitStatusModel {
             if historyPageError != nil { historyPageError = nil }
             if result.coreMetadata == nil, hasCurrentReferences { hasCurrentReferences = false }
         }
-        let changed = repositoryIdentity != result.topLevel || headOID != result.headOID
+        let storageChanged = gitCommonDirectoryIdentity != nil
+            && gitCommonDirectoryIdentity != result.gitCommonDirectoryIdentity
+        let changed = storageChanged || repositoryIdentity != result.topLevel || headOID != result.headOID
             || branch != result.branch || repositoryOperation != result.repositoryOperation
             || (result.coreMetadata.map { $0.refsByName != refsByName || $0.remotes != remotes } ?? false)
         if changed {
@@ -4562,8 +4569,12 @@ final class GitStatusModel {
             clearDetails()
             ignoredPaths = []
         }
+        if storageChanged {
+            operation = nil
+            lastError = nil
+        }
         if !isRepo { isRepo = true }
-        gitCommonDirectory = result.gitCommonDirectory
+        gitCommonDirectoryIdentity = result.gitCommonDirectoryIdentity
         if let active = operations.byRepository[currentOperationScope], active.owner == operationOwner {
             operation = active.operation
         }
@@ -4668,7 +4679,7 @@ final class GitStatusModel {
         var behind = 0
         var topLevel = ""
         var gitDirectory: String?
-        var gitCommonDirectory: String?
+        var gitCommonDirectoryIdentity: String?
         var entries: [Entry] = []
         var ignoredPaths: Set<String> = []
         var ignoredLoaded = false
@@ -4700,7 +4711,7 @@ final class GitStatusModel {
 
         nonisolated func matchesCore(_ other: StatusResult) -> Bool {
             topLevel == other.topLevel && gitDirectory == other.gitDirectory
-                && gitCommonDirectory == other.gitCommonDirectory && branch == other.branch
+                && gitCommonDirectoryIdentity == other.gitCommonDirectoryIdentity && branch == other.branch
                 && headOID == other.headOID && hasHead == other.hasHead
                 && upstream == other.upstream && ahead == other.ahead && behind == other.behind
                 && repositoryOperation == other.repositoryOperation
@@ -4754,7 +4765,6 @@ final class GitStatusModel {
         let plainStatusArguments = ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]
         let statusArguments = kind == .full ? plainStatusArguments + ["--ignored=matching"] : plainStatusArguments
         let gitDirectoryArguments = ["rev-parse", "--absolute-git-dir"]
-        let commonDirectoryArguments = ["rev-parse", "--path-format=absolute", "--git-common-dir"]
         let coreArguments = [["rev-parse", "--show-toplevel"], statusArguments,
                              gitDirectoryArguments, commonDirectoryArguments]
         var prefetched = await prefetchedSnapshotCommands(
@@ -4842,13 +4852,26 @@ final class GitStatusModel {
                 common, fallback: String(localized: "Unable to read Git status.", table: "Git")
             ))
         }
-        let commonPath = strippingTrailingLineEnding(common.stdout)
-        guard !commonPath.utf8.contains(0),
-              commonPath.hasPrefix("/") || (commonPath.count >= 3 && commonPath.first?.isLetter == true
-                                             && commonPath.dropFirst().hasPrefix(":/")) else {
-            return .failed(String(localized: "Git returned an empty repository path.", table: "Git"))
+        let commonIdentity: String?
+        if remote {
+            let identity = strippingTrailingLineEnding(common.stdout)
+            let parts = identity.split(separator: ":", omittingEmptySubsequences: false)
+            if parts.count == 2, let device = UInt64(parts[0]), let inode = UInt64(parts[1]), inode > 0 {
+                commonIdentity = "\(device):\(inode)"
+            } else {
+                commonIdentity = nil
+            }
+        } else {
+            let commonPath = strippingTrailingLineEnding(common.stdout)
+            var info = Darwin.stat()
+            commonIdentity = !commonPath.utf8.contains(0) && commonPath.hasPrefix("/")
+                && stat(commonPath, &info) == 0 && (info.st_mode & UInt16(S_IFMT)) == UInt16(S_IFDIR)
+                ? "\(info.st_dev):\(info.st_ino)" : nil
         }
-        result.gitCommonDirectory = commonPath
+        guard let commonIdentity else {
+            return .failed(String(localized: "Unable to read Git status.", table: "Git"))
+        }
+        result.gitCommonDirectoryIdentity = commonIdentity
         do {
             result.repositoryOperation = try await detectRepositoryOperation(
                 gitDirectory: path, backend: backend, deadline: deadline
@@ -5115,11 +5138,15 @@ final class GitStatusModel {
         guard !(backend is LocalWorkspaceBackend), !argumentSets.isEmpty else { return [:] }
         let tag = UUID().uuidString
         let commands = argumentSets.enumerated().map { index, args in
-            (
-                name: "command-\(index)",
-                command: "env GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1 LC_ALL=C git "
-                    + args.map(RemoteCommands.quote).joined(separator: " ") + " 2>&1"
-            )
+            let git = "env GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1 LC_ALL=C git "
+                + args.map(RemoteCommands.quote).joined(separator: " ") + " 2>&1"
+            // Git can preserve the caller's spelling on a case-insensitive host.
+            // Resolve physical identity without a separate SSH round trip.
+            let command = args == commonDirectoryArguments
+                ? "p=$(\(git) && printf .) && p=${p%?} && p=${p%'\n'} && test -d \"$p\" "
+                    + "&& { stat -L -c '%d:%i' -- \"$p\" 2>/dev/null || stat -L -f '%d:%i' -- \"$p\"; }"
+                : git
+            return (name: "command-\(index)", command: command)
         }
         // The first batch resolves an arbitrary cwd; detail batches already
         // have the verified repository root and avoid rediscovering it.

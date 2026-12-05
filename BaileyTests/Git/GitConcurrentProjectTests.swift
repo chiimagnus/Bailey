@@ -233,10 +233,20 @@ final class GitConcurrentProjectTests: XCTestCase {
         let first = try fixture.repository("first")
         let second = try fixture.repository("second")
         let held = try fixture.hold(.fetch, in: first)
-        let a = GitStatusModel()
-        let b = GitStatusModel()
-        a.sync(root: first.path)
-        b.sync(root: second.path)
+        let application = WorkspaceApplication(persistence: .transient)
+        let firstWindow = application.makeWindow()
+        let secondWindow = application.makeWindow()
+        defer { firstWindow.windowClosed(); secondWindow.windowClosed() }
+        let projectA = Project(customDirectory: first.path, layout: firstWindow.dockLayout)
+        let projectB = Project(customDirectory: second.path, layout: secondWindow.dockLayout)
+        firstWindow.projects = [projectA]
+        secondWindow.projects = [projectB]
+        firstWindow.selectedProjectID = projectA.id
+        secondWindow.selectedProjectID = projectB.id
+        let a = firstWindow.git
+        let b = secondWindow.git
+        firstWindow.syncGitStatus(a)
+        secondWindow.syncGitStatus(b)
         try await wait { a.canUseCurrentReferences && b.canUseCurrentReferences && !a.isRefreshing && !b.isRefreshing }
         held.start(in: a)
         try await wait { held.hasStarted }
@@ -476,6 +486,90 @@ final class GitConcurrentProjectTests: XCTestCase {
         XCTAssertEqual(model.lastError, error)
         XCTAssertEqual(LocalPathScope.physicalPath(model.repoRoot), LocalPathScope.physicalPath(second.path))
         XCTAssertEqual(try fixture.git(["tag", "--list"], in: second), "")
+        model.sync(root: "")
+    }
+
+    func testMixedPullAndPushDefersTheSameRepositorySnapshotUntilItFinishes() async throws {
+        let fixture = try Repositories()
+        defer { fixture.cleanUp() }
+        let root = try fixture.repository("mixed-sync")
+        let held = try fixture.hold(.fetch, in: root)
+        let model = GitStatusModel()
+        model.sync(root: root.path)
+        try await wait { model.canUseCurrentReferences && !model.isRefreshing }
+        model.syncChanges()
+        try await wait { held.hasStarted }
+        XCTAssertTrue(model.isBusy)
+        XCTAssertFalse(model.canRefresh, "Pull can touch the index and worktree, unlike pure Fetch/Push")
+        try Data("changed during pull\n".utf8).write(to: root.appendingPathComponent("during-mixed.txt"))
+        model.refresh(kind: .indexOnly)
+        XCTAssertFalse(model.isRefreshing)
+        XCTAssertFalse(model.changedEntries.contains { $0.path == "during-mixed.txt" })
+        XCTAssertFalse(held.hasReleased)
+        try held.release()
+        try await wait { !model.isBusy && !model.isRefreshing && model.operation?.state == .succeeded }
+        XCTAssertTrue(model.changedEntries.contains { $0.path == "during-mixed.txt" })
+        XCTAssertEqual(try fixture.git(["diff", "--cached", "--name-only"], in: root), "")
+        model.sync(root: "")
+    }
+
+    func testMalformedCommonDirectoryIdentityKeepsTheCachedRepositoryReadOnly() async throws {
+        let fixture = try Repositories()
+        defer { fixture.cleanUp() }
+        let root = try fixture.repository("spaces and ' apostrophe")
+        try Data("not staged\n".utf8).write(to: root.appendingPathComponent("untouched.txt"))
+        let backend = DiscardRemoteWorkspaceFixture()
+        let model = GitStatusModel()
+        model.sync(root: root.path, backend: backend, scope: "ssh:malformed-identity")
+        try await wait { model.canUseCurrentReferences && !model.isRefreshing }
+        let oldHead = try XCTUnwrap(model.headOID)
+        await backend.corruptCommonDirectoryIdentity(true)
+        model.refresh()
+        try await wait { !model.isRefreshing && model.statusError != nil }
+        XCTAssertEqual(model.headOID, oldHead)
+        XCTAssertFalse(model.canUseCurrentStatus)
+        model.stageAll()
+        XCTAssertEqual(try fixture.git(["diff", "--cached", "--name-only"], in: root), "")
+        await backend.corruptCommonDirectoryIdentity(false)
+        model.refresh()
+        try await wait { model.canUseCurrentStatus && !model.isRefreshing }
+        model.stageAll()
+        try await wait { !model.isBusy && !model.isRefreshing && !model.stagedEntries.isEmpty }
+        XCTAssertEqual(try fixture.git(["diff", "--cached", "--name-only"], in: root), "untouched.txt")
+        model.sync(root: "")
+    }
+
+    func testReplacingTheGitDirectoryCannotKeepTheOldOperationInTheSamePath() async throws {
+        let fixture = try Repositories()
+        defer { fixture.cleanUp() }
+        let root = try fixture.repository("replaced")
+        let held = try fixture.hold(.fetch, in: root)
+        try held.prepare(failing: true)
+        let model = GitStatusModel()
+        model.sync(root: root.path)
+        try await wait { model.canUseCurrentReferences && !model.isRefreshing }
+        let originalHead = try XCTUnwrap(model.headOID)
+        held.start(in: model)
+        try await wait { held.hasStarted }
+        let oldOperation = try XCTUnwrap(model.operation?.id)
+        let metadata = root.appendingPathComponent(".git")
+        let replacement = fixture.folder.appendingPathComponent("replacement.git")
+        try FileManager.default.copyItem(at: metadata, to: replacement)
+        try FileManager.default.moveItem(at: metadata, to: fixture.folder.appendingPathComponent("old.git"))
+        try FileManager.default.moveItem(at: replacement, to: metadata)
+        model.refresh()
+        try await wait { !model.isBusy && !model.isRefreshing && model.canUseCurrentReferences }
+        XCTAssertEqual(model.headOID, originalHead)
+        XCTAssertFalse(held.hasReleased)
+        XCTAssertNotEqual(model.operation?.id, oldOperation,
+                          "The old operation must not remain attached to a replacement at the same path")
+
+        try held.release()
+        try await wait { held.hasReleased }
+        model.refresh()
+        try await wait { !model.isRefreshing && model.canUseCurrentReferences }
+        XCTAssertNil(model.operation)
+        XCTAssertNil(model.lastError)
         model.sync(root: "")
     }
 
