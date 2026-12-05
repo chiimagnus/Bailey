@@ -63,6 +63,100 @@ import ZIPFoundation
         return try XCTUnwrap(copy.data)
     }
 
+    private func currentMouseEvent(_ type: NSEvent.EventType, flags: NSEvent.ModifierFlags = [],
+                                   in window: NSWindow) throws {
+        let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: NSPoint(x: 100, y: 100),
+            modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        NSApp.postEvent(event, atStart: true)
+        let mask = NSEvent.EventTypeMask(rawValue: 1 << type.rawValue)
+        _ = try XCTUnwrap(NSApp.nextEvent(matching: mask, until: Date(), inMode: .default, dequeue: true))
+    }
+
+    func testDocumentContentClickActivatesItsGroupBeforeCheckingNativeInput() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        defer { try? currentMouseEvent(.leftMouseUp, in: window) }
+        let surface = DocumentSurface(frame: window.contentView!.bounds)
+        window.contentView = surface
+        let content = NSView(frame: surface.bounds)
+        surface.install(content)
+        var active = false
+        surface.canFocus = { active }
+        surface.onFocused = { active = true }
+        try currentMouseEvent(.leftMouseDown, in: window)
+        XCTAssertTrue(surface.hitTest(NSPoint(x: 100, y: 100)) === content)
+        XCTAssertTrue(active, "An actual first content click must be allowed to activate an inactive group")
+        active = false
+        surface.onFocused = {}
+        XCTAssertNil(surface.hitTest(NSPoint(x: 100, y: 100)), "Rejected or stale activation must not admit native input")
+    }
+
+    func testDocumentContextHoverAndOtherWindowHitTestsDoNotActivateContent() throws {
+        let bounds = NSRect(x: 0, y: 0, width: 400, height: 300)
+        let window = NSWindow(contentRect: bounds, styleMask: [.titled], backing: .buffered, defer: false)
+        let other = NSWindow(contentRect: bounds, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        other.isReleasedWhenClosed = false
+        defer { window.close(); other.close() }
+        defer { try? currentMouseEvent(.leftMouseUp, in: window) }
+        let surface = DocumentSurface(frame: bounds)
+        window.contentView = surface
+        surface.install(NSView(frame: bounds))
+        surface.canFocus = { true }
+        var requests = 0
+        surface.onFocused = { requests += 1 }
+        for (type, flags) in [(NSEvent.EventType.rightMouseDown, NSEvent.ModifierFlags()),
+                              (.leftMouseDown, .control), (.mouseMoved, []), (.leftMouseUp, [])] {
+            try currentMouseEvent(type, flags: flags, in: window)
+            XCTAssertNotNil(surface.hitTest(NSPoint(x: 100, y: 100)))
+            XCTAssertEqual(requests, 0)
+        }
+        try currentMouseEvent(.leftMouseDown, in: other)
+        _ = surface.hitTest(NSPoint(x: 100, y: 100))
+        XCTAssertEqual(requests, 0, "A hit test while another window handles its click is not an activation")
+        try currentMouseEvent(.leftMouseDown, in: window)
+        XCTAssertNil(surface.hitTest(NSPoint(x: -20, y: -20)))
+        surface.isHidden = true
+        XCTAssertNil(surface.hitTest(NSPoint(x: 100, y: 100)))
+        XCTAssertEqual(requests, 0)
+    }
+
+    func testNativePresentationKeepsItsSingleViewportAndDoesNotFocusDuringResize() async throws {
+        let owner = OfficeDocumentPreview(data: try Data(contentsOf: fixture("deck.pptx")))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 680, height: 480),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { owner.retire(); window.close() }
+        let root = NSView(frame: window.contentView!.bounds)
+        let editor = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 400))
+        root.addSubview(editor)
+        owner.container.frame = NSRect(x: 100, y: 0, width: 580, height: 480)
+        owner.container.autoresizingMask = [.width, .height]
+        root.addSubview(owner.container)
+        window.contentView = root
+        window.makeFirstResponder(editor)
+        var requests = 0
+        owner.container.onFocused = { requests += 1 }
+        owner.prepare()
+        let deadline = ContinuousClock.now + .seconds(10)
+        while owner.container.subviews.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let preview = try XCTUnwrap(owner.container.subviews.first as? QLPreviewView)
+        for size in [NSSize(width: 680, height: 480), .init(width: 900, height: 700), .init(width: 480, height: 800)] {
+            window.setContentSize(size)
+            root.layoutSubtreeIfNeeded()
+            XCTAssertEqual(owner.container.subviews.count, 1)
+            XCTAssertTrue(preview.superview === owner.container)
+            XCTAssertEqual(preview.frame, owner.container.bounds)
+            XCTAssertTrue(window.firstResponder === editor)
+            XCTAssertEqual(requests, 0)
+        }
+    }
+
     func testNativeChartsWithEmbeddedValueWorkbooksUseThePresentationTab() async throws {
         for name in ["PPTX/generated-chart.pptx", "PPTX/one-chart.pptx", "PPTX/four-charts.pptx"] {
             let source = try Data(contentsOf: fixture(name))
@@ -605,6 +699,38 @@ import ZIPFoundation
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: snapshot.deletingLastPathComponent().path))
         XCTAssertTrue(owner.container.subviews.isEmpty)
+    }
+
+    func testNativePresentationReleasesItsResponderOnUnmountAndRetirement() async throws {
+        let owner = OfficeDocumentPreview(data: try Data(contentsOf: fixture("deck.pptx")))
+        let bounds = NSRect(x: 0, y: 0, width: 680, height: 480)
+        let window = NSWindow(contentRect: bounds, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { owner.retire(); window.close() }
+        let root = NSView(frame: bounds)
+        let editor = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 400))
+        root.addSubview(editor)
+        owner.container.frame = NSRect(x: 100, y: 0, width: 580, height: 480)
+        root.addSubview(owner.container)
+        window.contentView = root
+        owner.prepare()
+        let deadline = ContinuousClock.now + .seconds(10)
+        while owner.container.subviews.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let preview = try XCTUnwrap(owner.container.subviews.first as? QLPreviewView)
+        XCTAssertTrue(preview.acceptsFirstResponder)
+        window.makeFirstResponder(preview)
+        XCTAssertTrue(window.firstResponder === preview)
+        owner.container.removeFromSuperview()
+        XCTAssertFalse(window.firstResponder === preview, "A hidden presentation cannot retain the window's key input")
+        root.addSubview(owner.container)
+        window.makeFirstResponder(editor)
+        owner.prepare()
+        XCTAssertTrue(window.firstResponder === editor, "Remounting does not manufacture new focus intent")
+        window.makeFirstResponder(preview)
+        owner.retire()
+        XCTAssertFalse(window.firstResponder === preview, "Closing a presentation must release the native responder")
     }
 
     func testRemoteNamesakeNeverReceivesLocalDocumentPreview() async throws {

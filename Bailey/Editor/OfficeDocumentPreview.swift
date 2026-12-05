@@ -99,12 +99,20 @@ final class DocumentSurface: NSView {
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        if let event = NSApp.currentEvent, event.type == .leftMouseDown,
-           !event.modifierFlags.contains(.control) {
-            guard canFocus() else { return nil }
+        guard let hit = super.hitTest(point) else { return nil }
+        if let window, let event = NSApp.currentEvent, event.window === window,
+           event.type == .leftMouseDown, !event.modifierFlags.contains(.control) {
             onFocused()
+            guard canFocus() else { return nil }
+            if let preview = surface as? QLPreviewView, preview.window === window,
+               window.isKeyWindow, preview.acceptsFirstResponder {
+                var responder = window.firstResponder as? NSView
+                if let fieldEditor = responder as? NSTextView, fieldEditor.isFieldEditor,
+                   let control = fieldEditor.delegate as? NSView { responder = control }
+                if responder?.isDescendant(of: preview) != true { window.makeFirstResponder(preview) }
+            }
         }
-        return super.hitTest(point)
+        return hit
     }
 }
 

@@ -4,6 +4,197 @@ import XCTest
 
 @MainActor
 final class OfficeDocumentPreviewUITests: XCTestCase {
+    func testFirstPresentationContentClickReceivesNativePageKeys() throws {
+        try verifyFirstPresentationContentClick(scrollBars: "Always")
+    }
+
+    func testPresentationKeysWithAutomaticSystemScrollBars() throws {
+        try verifyFirstPresentationContentClick(scrollBars: "Automatic")
+    }
+
+    func testPresentationKeysWithScrollingOnlySystemScrollBars() throws {
+        try verifyFirstPresentationContentClick(scrollBars: "WhenScrolling")
+    }
+
+    private func verifyFirstPresentationContentClick(scrollBars: String) throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("TestFixtures/Documents/deck.pptx")
+        let deck = fixture.root.appendingPathComponent("deck.pptx")
+        try FileManager.default.copyItem(at: source, to: deck)
+        _ = try fixture.file("other.txt", text: "An unrelated file tree item")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true, showScrollBars: scrollBars)
+        let window = app.windows.firstMatch
+        window.buttons["bailey.dock.files"].click()
+        let row = WorkspaceUITestSupport.fileRow(deck, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 12))
+        row.doubleClick()
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(deck, in: window).waitForExistence(timeout: 15))
+        XCTAssertTrue(window.staticTexts["Page 1"].waitForExistence(timeout: 15))
+        let preview = window.otherElements["PDF Preview"]
+        XCTAssertTrue(preview.exists)
+        app.activate()
+        preview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        app.typeKey(XCUIKeyboardKey.pageDown, modifierFlags: [])
+        let moved = window.staticTexts["Page 2"].waitForExistence(timeout: 8)
+        let capture = XCTAttachment(screenshot: window.screenshot())
+        capture.name = "Native presentation after first content click and Page Down"
+        capture.lifetime = .keepAlways
+        add(capture)
+        let hierarchy = XCTAttachment(string: window.debugDescription)
+        hierarchy.name = "Native presentation focus hierarchy"
+        hierarchy.lifetime = .keepAlways
+        add(hierarchy)
+        XCTAssertTrue(moved, "The first content click must hand page navigation to the native preview, not the file tree")
+        let second = window.staticTexts["Page 2"]
+        let secondY = second.frame.minY
+        app.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: [])
+        let down = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.staticTexts["Page 3"].exists || (second.exists && second.frame.minY < secondY - 1)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [down], timeout: 4), .completed)
+        app.typeKey(XCUIKeyboardKey.upArrow, modifierFlags: [])
+        app.typeKey(XCUIKeyboardKey.pageUp, modifierFlags: [])
+        XCTAssertTrue(window.staticTexts["Page 1"].waitForExistence(timeout: 8))
+        app.typeKey(XCUIKeyboardKey.pageUp, modifierFlags: [])
+        XCTAssertTrue(window.staticTexts["Page 1"].exists)
+        XCTAssertTrue(row.isSelected, "Native page keys must not change the file tree selection")
+        XCTAssertEqual(try Data(contentsOf: deck), try Data(contentsOf: source))
+    }
+
+    func testFirstPresentationScrollbarDragReachesBothEndsAndSurvivesRemountAndResize() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("TestFixtures/Documents/deck.pptx")
+        let deck = fixture.root.appendingPathComponent("deck.pptx")
+        try FileManager.default.copyItem(at: source, to: deck)
+        let other = try fixture.file("other.txt", text: "Another document")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true, showScrollBars: "Always")
+        let window = app.windows.firstMatch
+        app.activate()
+        XCTAssertEqual(app.state, .runningForeground)
+        window.buttons["bailey.dock.files"].click()
+        let row = WorkspaceUITestSupport.fileRow(deck, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 12))
+        row.doubleClick()
+        XCTAssertTrue(window.staticTexts["Page 1"].waitForExistence(timeout: 15))
+        let preview = window.otherElements["PDF Preview"]
+        func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+            let frame = preview.frame
+            let origin = window.frame.origin
+            return window.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.minX + frame.width * x - origin.x,
+                                     dy: frame.minY + frame.height * y - origin.y))
+        }
+        app.activate()
+        point(0.985, 0.08).click(forDuration: 0.25, thenDragTo: point(0.985, 0.93))
+        XCTAssertTrue(window.staticTexts["Page 3"].waitForExistence(timeout: 10), "The first thumb drag must reach the actual last slide")
+        WorkspaceUITestSupport.fileRow(other, in: window).doubleClick()
+        let tab = WorkspaceUITestSupport.fileTab(deck, in: window)
+        XCTAssertTrue(tab.waitForExistence(timeout: 8))
+        tab.click()
+        XCTAssertTrue(window.staticTexts["Page 3"].waitForExistence(timeout: 10), "Remounting a retained preview must not reset its page")
+        let originalWidth = preview.frame.width
+        app.activate()
+        XCTAssertEqual(app.state, .runningForeground)
+        window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1)).withOffset(CGVector(dx: -1, dy: -1))
+            .click(forDuration: 0.25, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.86, dy: 0.88)))
+        let resized = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.exists && preview.exists && preview.frame.width < originalWidth - 20
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 8), .completed)
+        XCTAssertTrue(window.staticTexts["Page 3"].exists)
+        point(0.985, 0.90).click(forDuration: 0.25, thenDragTo: point(0.985, 0.05))
+        XCTAssertTrue(window.staticTexts["Page 1"].waitForExistence(timeout: 10))
+        let capture = XCTAttachment(screenshot: window.screenshot())
+        capture.name = "System presentation scrollbar after resize and return to first slide"
+        capture.lifetime = .keepAlways
+        add(capture)
+        point(0.5, 0.5).scroll(byDeltaX: 0, deltaY: -3000)
+        XCTAssertTrue(window.staticTexts["Page 3"].waitForExistence(timeout: 8))
+        app.typeKey(XCUIKeyboardKey.pageDown, modifierFlags: [])
+        XCTAssertTrue(window.staticTexts["Page 3"].exists)
+        XCTAssertEqual(try Data(contentsOf: deck), try Data(contentsOf: source))
+    }
+
+    func testFirstNativeWordAndPDFClicksPreserveTheirOwnKeysAndContextMenus() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("TestFixtures/Documents")
+        func copy(_ name: String) throws -> URL {
+            let url = fixture.root.appendingPathComponent(name)
+            try FileManager.default.copyItem(at: sources.appendingPathComponent(name), to: url)
+            return url
+        }
+        let word = try copy("document.docx")
+        let pdf = try copy("document.pdf")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        window.buttons["bailey.dock.files"].click()
+        func open(_ url: URL) {
+            let row = WorkspaceUITestSupport.fileRow(url, in: window)
+            XCTAssertTrue(row.waitForExistence(timeout: 12))
+            row.doubleClick()
+            XCTAssertTrue(WorkspaceUITestSupport.fileTab(url, in: window).waitForExistence(timeout: 12))
+        }
+        func point(_ element: XCUIElement) -> XCUICoordinate {
+            let frame = element.frame
+            let origin = window.frame.origin
+            return window.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX - origin.x, dy: frame.midY - origin.y))
+        }
+        open(word)
+        let reader = window.descendants(matching: .any).matching(identifier: "bailey.word.preview").firstMatch
+        XCTAssertTrue(reader.waitForExistence(timeout: 15))
+        let last = reader.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@",
+                                                          "PAGE-3-END", "PAGE-3-END")).firstMatch
+        XCTAssertTrue(last.waitForExistence(timeout: 15))
+        let oldY = last.frame.minY
+        point(reader).click()
+        app.typeKey(XCUIKeyboardKey.pageDown, modifierFlags: [])
+        let wordMoved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            last.frame.minY < oldY - 20
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [wordMoved], timeout: 8), .completed)
+
+        open(pdf)
+        let text = window.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS %@ OR value CONTAINS %@", "PAGE-1-SEARCH-NEEDLE", "PAGE-1-SEARCH-NEEDLE")).firstMatch
+        XCTAssertTrue(text.waitForExistence(timeout: 15))
+        window.buttons["bailey.dock.files"].click()
+        func findIsEnabled() -> Bool {
+            let edit = app.menuBars.menuBarItems["Edit"]
+            edit.click()
+            let enabled = edit.menuItems["Find…"].isEnabled
+            app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+            return enabled
+        }
+        XCTAssertFalse(findIsEnabled())
+        XCUIElement.perform(withKeyModifiers: .control) { point(text).click() }
+        let context = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.menus.allElementsBoundByIndex.contains { $0.frame.width > 0 && $0.frame.height > 0 }
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [context], timeout: 4), .completed)
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        XCTAssertFalse(findIsEnabled(), "Control-click must not activate a background document group")
+        let before = text.frame.minY
+        point(text).click()
+        XCTAssertTrue(findIsEnabled(), "One ordinary content click activates the PDF's existing command target")
+        app.typeKey(XCUIKeyboardKey.pageDown, modifierFlags: [])
+        let pdfMoved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !text.exists || text.frame.minY < before - 20
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [pdfMoved], timeout: 8), .completed)
+        for file in [word, pdf] {
+            XCTAssertEqual(try Data(contentsOf: file), try Data(contentsOf: sources.appendingPathComponent(file.lastPathComponent)))
+        }
+    }
+
     func testPPTXWorkbookAndWordUseTheirOwnPresentationRoutes() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
