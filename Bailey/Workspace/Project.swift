@@ -366,6 +366,15 @@ final class Project: nonisolated Identifiable {
                  directSourceOpen: true)
     }
 
+    @discardableResult
+    func openWebLink(_ url: URL, settings: AppSettings = .shared,
+                     openInSystemBrowser: (URL) -> Bool = { NSWorkspace.shared.open($0) }) -> Bool {
+        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else { return false }
+        if settings.openWebLinksInDefaultBrowser { return openInSystemBrowser(url) }
+        newBrowserTab(initialURL: url.absoluteString, initialFocus: .webContent)
+        return true
+    }
+
     func openMarkdownLink(_ action: MarkdownNavigation, from file: FileTab, origin: DockItem, in sourceGroup: UUID,
                           isCurrent: @escaping () -> Bool, settings: AppSettings = .shared,
                           openInSystemBrowser: (URL) -> Bool = { NSWorkspace.shared.open($0) }) async -> Bool {
@@ -397,10 +406,7 @@ final class Project: nonisolated Identifiable {
         if let url, let scheme = url.scheme?.lowercased() {
             switch scheme {
             case "http", "https":
-                guard url.host != nil else { return false }
-                if settings.openWebLinksInDefaultBrowser { return openInSystemBrowser(url) }
-                newBrowserTab(initialURL: url.absoluteString, initialFocus: .webContent)
-                return true
+                return openWebLink(url, settings: settings, openInSystemBrowser: openInSystemBrowser)
             case "mailto": return NSWorkspace.shared.open(url)
             case "file" where action.fromSource: break
             default: return false

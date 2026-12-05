@@ -1,0 +1,473 @@
+diff --git a/rollup.config.mjs b/rollup.config.mjs
+index f4e1ea6..7f240f7 100644
+--- a/rollup.config.mjs
++++ b/rollup.config.mjs
+@@ -7,6 +7,7 @@ const output = {
+  * docx-preview <https://github.com/VolodymyrBaydalka/docxjs>
+  * Released under Apache License 2.0  <https://github.com/VolodymyrBaydalka/docxjs/blob/master/LICENSE>
+  * Copyright Volodymyr Baydalka
++ * Bailey modifications: maintained in scripts/word-docx-preview.patch.
+  */`,
+ 	sourcemap: true,
+ }
+diff --git a/src/charts/render.ts b/src/charts/render.ts
+index 17f080f..bdbd49d 100644
+--- a/src/charts/render.ts
++++ b/src/charts/render.ts
+@@ -106,6 +106,10 @@ export function renderChart(model: ChartModel, options?: RenderChartOptions): SV
+     const doc: Document = document;
+     const svg = doc.createElementNS(SVG_NS, "svg") as SVGElement;
+     svg.setAttribute("viewBox", `0 0 ${VIEW_W} ${VIEW_H}`);
++    // The shrink-to-fit Word drawing wrapper needs the SVG's intrinsic
++    // size. Without it, WebKit resolves a flex-sized chart to zero.
++    svg.setAttribute("width", String(VIEW_W));
++    svg.setAttribute("height", String(VIEW_H));
+     svg.setAttribute("role", "img");
+     svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
+     svg.style.maxWidth = "100%";
+diff --git a/src/common/open-xml-package.ts b/src/common/open-xml-package.ts
+index 159048f..dd2951b 100644
+--- a/src/common/open-xml-package.ts
++++ b/src/common/open-xml-package.ts
+@@ -34,7 +34,17 @@ export class OpenXmlPackage {
+     }
+ 
+     load(path: string, type: JSZip.OutputType = "string"): Promise<any> {
+-        return this.get(path)?.async(type) ?? Promise.resolve(null);
++        const file = this.get(path);
++        if (!file) return Promise.resolve(null);
++        if (type !== "string") return file.async(type);
++
++        return file.async("uint8array").then((bytes: Uint8Array) => {
++            // OPC permits UTF-8 and BOM-marked UTF-16. JSZip's string
++            // output is UTF-8 only, so preserve the package encoding here.
++            const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le"
++                : bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : "utf-8";
++            return new TextDecoder(encoding).decode(bytes);
++        });
+     }
+ 
+     async loadRelationships(path: string = null): Promise<Relationship[]> {
+diff --git a/src/common/relationship.ts b/src/common/relationship.ts
+index 1e6a0bf..6a50ec7 100644
+--- a/src/common/relationship.ts
++++ b/src/common/relationship.ts
+@@ -62,10 +62,22 @@ export enum RelationshipTypes {
+     CustomXmlProps = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps",
+ }
+ 
++// ISO/IEC 29500 Strict and Transitional use different identifiers for
++// the same office-document relationship roles. Normalize at the package
++// boundary, so consumers use the declared main and related parts.
++const strictOfficeRelationships = "http://purl.oclc.org/ooxml/officeDocument/relationships/";
++const transitionalOfficeRelationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
++
++function normalizeRelationshipType(type: string): string {
++    return type?.startsWith(strictOfficeRelationships)
++        ? transitionalOfficeRelationships + type.slice(strictOfficeRelationships.length)
++        : type;
++}
++
+ export function parseRelationships(root: Element, xml: XmlParser): Relationship[] {
+     return xml.elements(root).map(e => <Relationship>{
+         id: xml.attr(e, "Id"),
+-        type: xml.attr(e, "Type"),
++        type: normalizeRelationshipType(xml.attr(e, "Type")),
+         target: xml.attr(e, "Target"),
+         targetMode: xml.attr(e, "TargetMode")
+     });
+diff --git a/src/document-parser.ts b/src/document-parser.ts
+index 8defdcd..afe53aa 100644
+--- a/src/document-parser.ts
++++ b/src/document-parser.ts
+@@ -985,7 +985,7 @@ export class DocumentParser {
+ 		const result: WmlFieldSimple = {
+ 			type: DomType.SimpleField,
+ 			instruction: xml.attr(node, "instr"),
+-			lock: xml.boolAttr(node, "lock", false),
++			lock: xml.boolAttr(node, "fldLock", false),
+ 			dirty: xml.boolAttr(node, "dirty", false),
+ 			parent,
+ 			children: [],
+@@ -1161,7 +1161,7 @@ export class DocumentParser {
+ 					const fldChar: WmlFieldChar = {
+ 						type: DomType.ComplexField,
+ 						charType,
+-						lock: xml.boolAttr(c, "lock", false),
++						lock: xml.boolAttr(c, "fldLock", false),
+ 						dirty: xml.boolAttr(c, "dirty", false)
+ 					};
+ 					// Legacy form fields (FORMTEXT / FORMCHECKBOX / FORMDROPDOWN)
+@@ -1677,6 +1677,14 @@ export class DocumentParser {
+ 			}
+ 		}
+ 
++		// A floating drawing can reserve a zero-sized flow box. The chart
++		// still uses its own declared wp:extent, like images and other
++		// DrawingML content. Read it before applying the wrapping mode.
++		for (const child of result.children) {
++			if (child.type === DomType.Chart || child.type === DomType.ChartEx)
++				child.cssStyle = { width: result.cssStyle.width, height: result.cssStyle.height };
++		}
++
+ 		// Validate DOCX-derived enums against the allowlists before they reach any
+ 		// CSS string — the browser does not sanitise CSS property values.
+ 		const safeWrapText = wrapText && WRAP_TEXT_ALLOWED.has(wrapText) ? wrapText : null;
+@@ -2627,6 +2635,7 @@ export class DocumentParser {
+ 
+ 		if (xfrm) {
+ 			result.rotation = xml.intAttr(xfrm, "rot", 0) / 60000;
++			result.xfrm = this.parseXfrm(xfrm);
+ 
+ 			for (var n of xml.elements(xfrm)) {
+ 				switch (n.localName) {
+diff --git a/src/document/dom.ts b/src/document/dom.ts
+index 450e3c6..b5660d9 100644
+--- a/src/document/dom.ts
++++ b/src/document/dom.ts
+@@ -325,6 +325,7 @@ export interface WmlTableCell extends OpenXmlElement {
+ 
+ export interface IDomImage extends OpenXmlElement {
+     src: string;
++    xfrm?: { x: number; y: number; cx: number; cy: number };
+     srcRect: number[];
+     rotation: number;
+     // wp:docPr/@descr, pic:cNvPr/@descr, or a:blip/@descr. Accessibility
+diff --git a/src/drawing/shapes.ts b/src/drawing/shapes.ts
+index 116f4c9..9253a70 100644
+--- a/src/drawing/shapes.ts
++++ b/src/drawing/shapes.ts
+@@ -1162,25 +1162,27 @@ export function renderShapeGroup(
+     wrapper.style.width = `${widthPx.toFixed(2)}px`;
+     wrapper.style.height = `${heightPx.toFixed(2)}px`;
+ 
+-    // SVG coordinates stay in EMU so child xfrm values (also EMU) map
+-    // 1:1 into the viewBox. Only the outer wrapper converts to px.
++    // Use CSS pixels throughout. The foreignObject contains HTML with
++    // CSS-sized fonts, strokes and insets; an EMU-sized viewBox shrinks
++    // those lengths by 9525 even though the drawing boxes look correct.
+     const chOff = group.childOffset ?? { x: 0, y: 0, cx: group.xfrm?.cx ?? 0, cy: group.xfrm?.cy ?? 0 };
+     const svg = document.createElementNS(ns.svg, 'svg');
+     svg.setAttribute('xmlns', ns.svg);
+     svg.setAttribute(
+         'viewBox',
+-        `${chOff.x} ${chOff.y} ${chOff.cx} ${chOff.cy}`,
++        `${emuToPx(chOff.x)} ${emuToPx(chOff.y)} ${emuToPx(chOff.cx)} ${emuToPx(chOff.cy)}`,
+     );
+     svg.setAttribute('width', '100%');
+     svg.setAttribute('height', '100%');
++    // OOXML maps the child extent independently in each axis.
++    svg.setAttribute('preserveAspectRatio', 'none');
+     svg.style.overflow = 'visible';
+ 
+     // We render each child into a <foreignObject> so the child's own
+     // HTML (an <svg> wrapper from renderShape, or an <img> from the
+     // pic branch) sits at the right position inside the group's
+-    // viewBox-defined coord space. Using the child's xfrm directly
+-    // gives it the group-local EMU position; the viewBox maps that to
+-    // the wrapper pixels.
++    // viewBox-defined coordinate space. Convert the child transform
++    // to the same CSS pixel units used by the group's viewBox.
+     for (const child of group.children ?? []) {
+         const node = renderChild(child);
+         if (!node) continue;
+@@ -1190,10 +1192,10 @@ export function renderShapeGroup(
+         const cy = (child as any).xfrm?.cy ?? chOff.cy;
+ 
+         const fo = document.createElementNS(ns.svg, 'foreignObject');
+-        fo.setAttribute('x', String(x));
+-        fo.setAttribute('y', String(y));
+-        fo.setAttribute('width', String(cx));
+-        fo.setAttribute('height', String(cy));
++        fo.setAttribute('x', String(emuToPx(x)));
++        fo.setAttribute('y', String(emuToPx(y)));
++        fo.setAttribute('width', String(emuToPx(cx)));
++        fo.setAttribute('height', String(emuToPx(cy)));
+         // The child already carries absolute positioning with its own
+         // xfrm-derived left/top; strip that so it sits flush in the
+         // foreignObject.
+diff --git a/src/html-renderer.ts b/src/html-renderer.ts
+index 862e62e..6fca2ad 100644
+--- a/src/html-renderer.ts
++++ b/src/html-renderer.ts
+@@ -16,7 +16,7 @@ import {
+ } from './utils';
+ import { computePixelToPoint, updateTabStop } from './javascript';
+ import { FontTablePart } from './font-table/font-table';
+-import { FooterHeaderReference, SectionProperties } from './document/section';
++import { FooterHeaderReference, SectionProperties, SectionType } from './document/section';
+ import { Border } from './document/border';
+ import { WmlRun } from './document/run';
+ import { WmlBookmarkStart } from './document/bookmarks';
+@@ -1037,23 +1037,53 @@ export class HtmlRenderer {
+ 		return this.h({ tagName: "article", className, style, children: extraChildren }) ;
+ 	}
+ 
++	private inheritHeaderFooterRefs(sections: Section[]): Map<SectionProperties, { header: FooterHeaderReference[], footer: FooterHeaderReference[] }> {
++		const refs = new Map<SectionProperties, { header: FooterHeaderReference[], footer: FooterHeaderReference[] }>();
++		const inherit = (local: FooterHeaderReference[], previous: FooterHeaderReference[]) => local?.length
++			? ["first", "even", "default"].map(type => local.find(ref => ref.type === type)
++				?? previous.find(ref => ref.type === type)).filter(ref => ref != null)
++			: previous;
++		let header: FooterHeaderReference[] = [];
++		let footer: FooterHeaderReference[] = [];
++		for (const { sectProps } of sections) {
++			if (refs.has(sectProps)) continue;
++			header = inherit(sectProps.headerRefs, header);
++			footer = inherit(sectProps.footerRefs, footer);
++			refs.set(sectProps, { header, footer });
++		}
++		return refs;
++	}
++
++	private headerFooterPageNumber?: number;
++
+ 	renderSections(document: DocumentElement): HTMLElement[] {
+ 		const result = [];
+ 
+ 		this.processElement(document);
+ 		const sections = this.splitBySection(document.children, document.props);
+ 		const pages = this.groupByPageBreaks(sections);
+-		let prevProps = null;
++		const refs = this.inheritHeaderFooterRefs(sections);
++		// Reuse explicit, saved pagination only. A flowing web preview
++		// can't recalculate Word's automatic pagination or parity blanks.
++		const hasSavedPagination = pages.length > 1 && !this.options.experimentalPageBreaks
++			&& this.document?.extendedPropsPart?.props?.pages === pages.length
++			&& sections.every(({ sectProps }) => sectProps.type !== SectionType.EvenPage && sectProps.type !== SectionType.OddPage);
++		let previousPage: Section[] = [];
++		let pageNumber = 0;
++		const firstOfSection = (props: SectionProperties) => !previousPage.some(section => section.sectProps === props);
+ 
+ 		for (let i = 0, l = pages.length; i < l; i++) {			
+ 			this.currentFootnoteIds = [];
+ 
+ 			const section = pages[i][0];
+ 			let props = section.sectProps;
++			const newSection = firstOfSection(props);
++			const restartAt = newSection ? props.pageNumber?.start : null;
++			pageNumber = restartAt ?? (pageNumber + 1);
+ 			const pageElement = this.createPageElement(this.className, props, document.cssStyle, result.length);
+ 
+-			this.options.renderHeaders && this.renderHeaderFooter(props.headerRefs, props,
+-				result.length, prevProps != props, pageElement);
++			this.options.renderHeaders && this.renderHeaderFooter(refs.get(props).header, props,
++				pageNumber, newSection, pageElement, hasSavedPagination);
+ 
+ 			for (const sect of pages[i]) {
+ 				var contentElement = this.createSectionContent(sect.sectProps);
+@@ -1077,29 +1107,23 @@ export class HtmlRenderer {
+ 				notes && pageElement.appendChild(notes);
+ 			}
+ 
+-			this.options.renderFooters && this.renderHeaderFooter(props.footerRefs, props,
+-				result.length, prevProps != props, pageElement);
++			this.options.renderFooters && this.renderHeaderFooter(refs.get(props).footer, props,
++				pageNumber, firstOfSection(props), pageElement, hasSavedPagination);
+ 
+ 			result.push(pageElement);
+-			prevProps = props;
++			previousPage = pages[i];
+ 		}
+ 
+ 		return result;
+ 	}
+ 
+-	renderHeaderFooter(refs: FooterHeaderReference[], props: SectionProperties, page: number, firstOfSection: boolean, into: HTMLElement) {
+-		if (!refs) return;
+-
+-		// The "even" reference only activates when settings.xml opts in with
+-		// <w:evenAndOddHeaders/>. Without that flag, Word uses the default
+-		// header/footer on every page regardless of parity. Previously we
+-		// unconditionally picked "even" on odd page indices, which broke
+-		// documents whose even reference was dormant metadata.
++	renderHeaderFooter(refs: FooterHeaderReference[], props: SectionProperties, page: number, firstOfSection: boolean, into: HTMLElement,
++		hasSavedPagination: boolean) {
++		// Microsoft Word selects an inherited part of the same type. An
++		// undefined first/even part means blank, not the ordinary header.
+ 		const evenAndOdd = this.document?.settingsPart?.settings?.evenAndOddHeaders === true;
+-
+-		var ref = (props.titlePage && firstOfSection ? refs.find(x => x.type == "first") : null)
+-			?? (evenAndOdd && page % 2 == 1 ? refs.find(x => x.type == "even") : null)
+-			?? refs.find(x => x.type == "default");
++		const type = props.titlePage && firstOfSection ? "first" : evenAndOdd && page % 2 === 0 ? "even" : "default";
++		const ref = refs.find(ref => ref.type === type);
+ 
+ 		var part = ref && this.document.findPartByRelId(ref.id, this.document.documentPart) as BaseHeaderFooterPart;
+ 
+@@ -1109,7 +1133,12 @@ export class HtmlRenderer {
+ 				this.processElement(part.rootElement);
+ 				this.usedHederFooterParts.push(part.path);
+ 			}
++			const numbering = props.pageNumber;
++			if (hasSavedPagination && (!numbering?.format || numbering.format === "decimal") && !numbering?.chapStyle) {
++				this.headerFooterPageNumber = page;
++			}
+ 			const [el] = this.renderElements([part.rootElement], into) as HTMLElement[];
++			this.headerFooterPageNumber = undefined;
+ 
+ 			if (props?.pageMargins) {
+ 				if (part.rootElement.type === DomType.Header) {
+@@ -1137,12 +1166,18 @@ export class HtmlRenderer {
+ 	}
+ 
+ 	isPageBreakSection(prev: SectionProperties, next: SectionProperties): boolean {
+-		if (!prev) return false;
+-		if (!next) return false;
++		if (!prev || !next || prev === next) return false;
++
++		// Section type describes where this section starts, relative to
++		// its predecessor. Even/odd sections still start on a new page;
++		// parity may depend on pagination that the HTML view cannot infer.
++		const type = next.type ?? SectionType.NextPage;
++		if (type !== SectionType.Continuous && type !== SectionType.NextColumn) return true;
+ 
+-		return prev.pageSize?.orientation != next.pageSize?.orientation
+-			|| prev.pageSize?.width != next.pageSize?.width
+-			|| prev.pageSize?.height != next.pageSize?.height;
++		const size = prev.pageSize;
++		const nextSize = next.pageSize;
++		return !!size && !!nextSize && (size.orientation !== nextSize.orientation
++			|| size.width !== nextSize.width || size.height !== nextSize.height);
+ 	}
+ 
+ 	splitBySection(elements: OpenXmlElement[], defaultProps: SectionProperties): Section[] {
+@@ -1150,12 +1185,10 @@ export class HtmlRenderer {
+ 		var result = [current];
+ 
+ 		for (let elem of elements) {
+-			if (elem.type == DomType.Paragraph) {
+-				const s = this.findStyle((elem as WmlParagraph).styleName);
+-
+-				if (s?.paragraphProps?.pageBreakBefore) {
+-					// TODO(correctness): see SECURITY_REVIEW.md #7
+-					current.sectProps = sectProps;
++			if (this.options.breakPages && current.elements.length && elem.type === DomType.Paragraph) {
++				const p = elem as WmlParagraph;
++				const style = this.findStyle(p.styleName);
++				if (p.pageBreakBefore ?? style?.paragraphProps?.pageBreakBefore) {
+ 					current.pageBreak = true;
+ 					current = { sectProps: null, elements: [], pageBreak: false };
+ 					result.push(current);
+@@ -1220,17 +1253,17 @@ export class HtmlRenderer {
+ 	}
+ 
+ 	groupByPageBreaks(sections: Section[]): Section[][] {
+-		let current = [];
+-		let prev: SectionProperties;
++		let current: Section[] = [];
++		let previous: Section | undefined;
+ 		const result: Section[][] = [current];
+ 
+-		for (let s of sections) {
+-			current.push(s);
+-
+-			if (this.options.ignoreLastRenderedPageBreak || s.pageBreak || this.isPageBreakSection(prev, s.sectProps))
++		for (const section of sections) {
++			if (this.options.breakPages && previous && (previous.pageBreak
++				|| this.isPageBreakSection(previous.sectProps, section.sectProps))) {
+ 				result.push(current = []);
+-
+-			prev = s.sectProps;
++			}
++			current.push(section);
++			previous = section;
+ 		}
+ 
+ 		return result.filter(x => x.length > 0);
+@@ -2435,18 +2468,20 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
+ 		// needing another walk of elems.
+ 		const beginRun = elems[group.beginIdx];
+ 		let ffData: FormFieldData | undefined;
++		let locked = false;
+ 		if (beginRun && beginRun.type === DomType.Run && beginRun.children) {
+ 			for (const c of beginRun.children) {
+ 				if (c.type === DomType.ComplexField) {
+ 					const fc = c as WmlFieldChar;
+-					if (fc.charType === 'begin' && fc.ffData) {
++					if (fc.charType === 'begin') {
+ 						ffData = fc.ffData;
++						locked = fc.lock;
+ 						break;
+ 					}
+ 				}
+ 			}
+ 		}
+-		const wrapped = this.wrapFieldResult(rendered, parsed, ffData);
++		const wrapped = this.wrapFieldResult(rendered, parsed, ffData, locked);
+ 		if (unterminated) {
+ 			// Marker comment for debugging. Hard-coded string — no DOCX
+ 			// interpolation into the comment body.
+@@ -2461,7 +2496,7 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
+ 		// <w:fldSimple> carries the instruction on an attribute, not a
+ 		// fldChar — so there's no ffData to pass through here. Legacy form
+ 		// fields always ship as complex fields in the wild.
+-		return this.wrapFieldResult(children, parsed);
++		return this.wrapFieldResult(children, parsed, undefined, elem.lock);
+ 	}
+ 
+ 	// Wraps the rendered cached-result nodes based on the parsed instruction.
+@@ -2473,8 +2508,20 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
+ 	// USERINITIALS render the cached result verbatim (Word already resolved
+ 	// the value; the structure is inside the cached nodes). All other codes
+ 	// also render as-is.
+-	private wrapFieldResult(children: Node[], parsed: ParsedFieldInstruction, ffData?: FormFieldData): Node[] {
++	private wrapFieldResult(children: Node[], parsed: ParsedFieldInstruction, ffData?: FormFieldData, locked = false): Node[] {
+ 		const code = parsed.code;
++		if (code === "PAGE" && !locked && this.headerFooterPageNumber != null && children?.length === 1) {
++			const tokens = parsed.tokens;
++			const keepsFormat = !tokens.length || (tokens.length === 2 && tokens[0] === "\\*"
++				&& ["ARABIC", "MERGEFORMAT", "CHARFORMAT"].includes(tokens[1].toUpperCase()));
++			// Preserve the run and its styling; unfamiliar numbering
++			// formats, field switches, or compound results stay cached.
++			let text = children[0];
++			while (text.childNodes.length === 1) text = text.firstChild;
++			if (keepsFormat && text.nodeType === Node.TEXT_NODE && /^\s*\d+\s*$/.test(text.nodeValue)) {
++				text.nodeValue = text.nodeValue.replace(/\d+/, String(this.headerFooterPageNumber));
++			}
++		}
+ 		if (code === 'HYPERLINK') {
+ 			if (!children || children.length === 0) return children ?? [];
+ 			return this.wrapHyperlinkFieldResult(children, parsed);
+@@ -3370,10 +3417,7 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
+ 		try {
+ 			const themePalette = this.document?.themePart?.theme?.colorScheme?.colors ?? null;
+ 			const svg = renderChartSvg(part.chart, { themePalette });
+-			const wrapper = this.createElement("span");
+-			wrapper.className = `${this.className}-chart`;
+-			wrapper.style.display = "inline-block";
+-			wrapper.appendChild(svg);
++			const wrapper = this.makeChartSurface(elem, svg);
+ 			// Post-attach rAF hook — measures legend labels via getBBox
+ 			// once the SVG is connected and moves the legend below the
+ 			// plot area when any label overflows the inline budget.
+@@ -3388,6 +3432,16 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
+ 		}
+ 	}
+ 
++	private makeChartSurface(elem: DrawingChart | DrawingChartEx, svg: SVGElement): HTMLElement {
++		const wrapper = this.toHTML(elem, ns.html, "div", [svg]);
++		wrapper.classList.add(`${this.className}-chart`);
++		// The nested SVG fills the document's drawing extent without
++		// depending on shrink-to-fit sizing in the surrounding paragraph.
++		svg.style.width = "100%";
++		svg.style.height = "100%";
++		return wrapper;
++	}
++
+ 	// ChartEx dispatch. For the two chartEx kinds we actually render as
+ 	// SVG (sunburst, treemap) we hand off to the chart renderer. For
+ 	// every other kind (waterfall / funnel / histogram / pareto /
+@@ -3440,11 +3494,8 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
+ 						break;
+ 				}
+ 				if (svg) {
+-					const wrapper = this.createElement("span");
+-					wrapper.className = `${this.className}-chart`;
+-					wrapper.style.display = "inline-block";
++					const wrapper = this.makeChartSurface(elem, svg);
+ 					wrapper.setAttribute("data-chart-kind", chart.kind);
+-					wrapper.appendChild(svg);
+ 					return wrapper;
+ 				}
+ 			} catch {

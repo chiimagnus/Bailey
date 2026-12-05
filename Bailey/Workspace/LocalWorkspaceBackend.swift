@@ -167,6 +167,60 @@ nonisolated final class LocalWorkspaceBackend: WorkspaceBackend {
         return try Self.readSync(path: candidate, maxBytes: maxBytes, confinedTo: root, prefixOnly: prefixOnly)
     }
 
+    /// Capture a large preview without reading the original twice or retaining a heap copy.
+    @concurrent func readMappedSnapshot(
+        path: String, confinedTo directory: String?, maxBytes: Int,
+        prefixCount: Int, acceptsPrefix: @Sendable (Data) -> Bool
+    ) async throws -> (data: Data, version: WorkspaceFileVersion)? {
+        let scope = try directory.map { try Self.confinedCandidate(path, in: $0) }
+        let input = try Self.openForReading(scope?.candidate ?? path)
+        defer { try? input.close() }
+        if let scope, try !LocalPathScope.contains(Self.pathOfOpenFile(input), in: scope.root) {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        let before = LocalFileIdentity(try Self.regularFileStat(input))
+        let prefix = try Self.readBytes(from: input, fileLength: UInt64(before.size),
+                                        maxBytes: prefixCount, prefixOnly: true)
+        guard acceptsPrefix(prefix) else { return nil }
+        guard before.size <= maxBytes else { throw WorkspaceError.tooLarge }
+
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent("Bailey-Document-" + UUID().uuidString)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false,
+                                    attributes: [.posixPermissions: 0o700])
+        defer { try? manager.removeItem(at: folder) }
+        let snapshot = folder.appendingPathComponent("snapshot")
+        guard manager.createFile(atPath: snapshot.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let output = try FileHandle(forWritingTo: snapshot)
+        defer { try? output.close() }
+        var digest = SHA256()
+        try output.write(contentsOf: prefix)
+        digest.update(data: prefix)
+        var copied = prefix.count
+        while copied < before.size {
+            try Task.checkCancellation()
+            let wanted = min(65_536, Int(before.size) - copied)
+            guard let bytes = try input.read(upToCount: wanted), !bytes.isEmpty else {
+                throw WorkspaceError.changedExternally
+            }
+            try output.write(contentsOf: bytes)
+            digest.update(data: bytes)
+            copied += bytes.count
+        }
+        try output.close()
+        try Task.checkCancellation()
+        guard LocalFileIdentity(try Self.regularFileStat(input)) == before,
+              let current = try? Self.canonicalPath(path),
+              LocalFileIdentity.read(current) == before else { throw WorkspaceError.changedExternally }
+        if let scope, !LocalPathScope.contains(current, in: scope.root) { throw CocoaError(.fileReadNoPermission) }
+
+        // Unlink the private file before returning; the mapping owns the accepted bytes.
+        let bytes = try Data(contentsOf: snapshot, options: .alwaysMapped)
+        return (bytes, WorkspaceFileVersion(byteCount: copied, digest: digest.finalize()))
+    }
+
     @concurrent func revalidatePreviewFile(
         _ path: String, maxBytes: Int, confinedTo directory: String, previous: ReadableFile?
     ) async throws -> (data: Data?, file: ReadableFile) {
@@ -372,6 +426,109 @@ nonisolated final class LocalWorkspaceBackend: WorkspaceBackend {
 
     @concurrent func writeNewFile(path: String, data: Data) async throws {
         try Self.writeStaged(path: path, data: data, ifUnchanged: nil)
+    }
+
+    nonisolated struct ExportSource: Sendable {
+        let path: String
+        let directory: String?
+        let acceptedFile: ReadableFile
+        let version: WorkspaceFileVersion
+    }
+
+    @concurrent static func captureExportSource(at path: String, confinedTo directory: String?,
+                                                version: WorkspaceFileVersion) async throws -> ExportSource {
+        let file = try readableFile(at: path, confinedTo: directory)
+        guard file.identity.size == version.byteCount else { throw WorkspaceError.changedExternally }
+        return ExportSource(path: path, directory: directory, acceptedFile: file, version: version)
+    }
+
+    static func validateExportSource(_ source: ExportSource) throws {
+        let opened = try readableFile(at: source.path, confinedTo: source.directory)
+        guard opened.path == source.acceptedFile.path,
+              opened.identity.refersToSameEntry(as: source.acceptedFile.identity) else {
+            throw WorkspaceError.changedExternally
+        }
+        _ = try verifyCurrentVersion(path: opened.path, expected: source.version)
+        let current = try readableFile(at: source.path, confinedTo: source.directory)
+        guard current.path == opened.path, current.identity == opened.identity else {
+            throw WorkspaceError.changedExternally
+        }
+    }
+
+    /// Pins the directory selected in a save panel. The final rename can
+    /// never follow a pathname that an independent writer redirected.
+    nonisolated final class NewFileDestination: Sendable {
+        fileprivate let parent: String
+        fileprivate let name: String
+        fileprivate let descriptor: Int32
+        fileprivate let identity: LocalFileIdentity
+
+        fileprivate init(parent: String, name: String, descriptor: Int32, identity: LocalFileIdentity) {
+            self.parent = parent
+            self.name = name
+            self.descriptor = descriptor
+            self.identity = identity
+        }
+
+        deinit { _ = Darwin.close(descriptor) }
+    }
+
+    static func captureNewFileDestination(_ url: URL) throws -> NewFileDestination {
+        let name = url.lastPathComponent
+        let parent = url.deletingLastPathComponent().path
+        guard url.isFileURL, url.host == nil || url.host == "localhost",
+              !name.isEmpty, name != ".", name != "..", !name.contains("/"),
+              !name.utf8.contains(0), !parent.utf8.contains(0) else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        let fd = parent.withCString { Darwin.open($0, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NONBLOCK) }
+        guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        do {
+            var info = Darwin.stat()
+            guard fstat(fd, &info) == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+            let identity = LocalFileIdentity(info)
+            if name.withCString({ fstatat(fd, $0, &info, AT_SYMLINK_NOFOLLOW) }) == 0 {
+                throw CocoaError(.fileWriteFileExists)
+            }
+            guard errno == ENOENT else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+            return NewFileDestination(parent: parent, name: name, descriptor: fd, identity: identity)
+        } catch {
+            _ = Darwin.close(fd)
+            throw error
+        }
+    }
+
+    @concurrent func writeNewFile(to destination: NewFileDestination, data: Data,
+                                  validateSource: @Sendable () throws -> Void) async throws {
+        try Task.checkCancellation()
+        let directory = destination.descriptor
+        let temporary = ".bailey-export-" + UUID().uuidString
+        let fd = temporary.withCString {
+            openat(directory, $0, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode_t(0o600))
+        }
+        guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var published = false
+        defer {
+            if !published { _ = temporary.withCString { unlinkat(directory, $0, 0) } }
+        }
+        try output.write(contentsOf: data)
+        try output.synchronize()
+        try output.close()
+        try Self.publicationLock.withLock {
+            try validateSource()
+            try Task.checkCancellation()
+            var current = Darwin.stat()
+            guard destination.parent.withCString({ fstatat(AT_FDCWD, $0, &current, 0) }) == 0,
+                  destination.identity.refersToSameEntry(as: LocalFileIdentity(current)) else {
+                throw WorkspaceError.changedExternally
+            }
+            let result = temporary.withCString { from in
+                destination.name.withCString { to in renameatx_np(directory, from, directory, to, UInt32(RENAME_EXCL)) }
+            }
+            guard result == 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+            published = true
+        }
     }
 
     /// A file chosen for export. Existing bytes and entry identity are captured

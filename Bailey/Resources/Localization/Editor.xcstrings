@@ -1,6 +1,146 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "No saved result" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无已保存结果"
+          }
+        }
+      }
+    },
+    "Export Worksheet as CSV…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将工作表导出为 CSV…"
+          }
+        }
+      }
+    },
+    "Export Worksheet as CSV" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将工作表导出为 CSV"
+          }
+        }
+      }
+    },
+    "Empty cells, empty text, and formulas without a saved result become empty CSV fields." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "空白单元格、空字符串和没有缓存结果的公式都会导出为空字段。"
+          }
+        }
+      }
+    },
+    "This worksheet is too large to export." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工作表太大，无法导出。"
+          }
+        }
+      }
+    },
+    "The workbook or destination changed. Try exporting the current worksheet again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工作簿或目标位置已变化，请重新导出当前工作表。"
+          }
+        }
+      }
+    },
+    "A file already exists at that location. Choose a new name." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该位置已有同名文件，请换一个名称。"
+          }
+        }
+      }
+    },
+    "Could not export this worksheet." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法导出工作表。"
+          }
+        }
+      }
+    },
+    "Worksheet" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工作表"
+          }
+        }
+      }
+    },
+    "Show Cell Value" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看单元格内容"
+          }
+        }
+      }
+    },
+    "This selection is too large to copy." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选区过大，无法复制。"
+          }
+        }
+      }
+    },
+    "This worksheet is too large to read." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "工作表过大，无法读取。"
+          }
+        }
+      }
+    },
+    "Could not read worksheet data." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取工作表数据。"
+          }
+        }
+      }
+    },
+    "This workbook has no visible worksheets." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此工作簿没有可见的普通工作表。"
+          }
+        }
+      }
+    },
     "Standard" : {
       "localizations" : {
         "zh-Hans" : {
@@ -107,6 +247,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "粉色"
+          }
+        }
+      }
+    },
+    "Fit Width" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "适合宽度"
           }
         }
       }
@@ -697,6 +847,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "绿色"
+          }
+        }
+      }
+    },
+    "Previous Page" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上一页"
           }
         }
       }
@@ -1441,6 +1601,16 @@
         }
       }
     },
+    "No searchable text" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无可查找文字"
+          }
+        }
+      }
+    },
     "No table rows to display." : {
       "localizations" : {
         "zh-Hans" : {
@@ -1941,6 +2111,16 @@
         }
       }
     },
+    "Next Page" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下一页"
+          }
+        }
+      }
+    },
     "No headings" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2032,6 +2212,26 @@
       }
     },
     "Zoom out" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "缩小"
+          }
+        }
+      }
+    },
+    "Zoom In" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "放大"
+          }
+        }
+      }
+    },
+    "Zoom Out" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -2218,6 +2418,118 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "此文件已删除。请在关闭前复制未保存的内容。"
+          }
+        }
+      }
+    },
+    "Could not preview this document." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not preview this document."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法预览此文档。"
+          }
+        }
+      }
+    },
+    "Document preview is only available for files on this Mac." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Document preview is only available for files on this Mac."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文档预览仅支持此 Mac 上的文件。"
+          }
+        }
+      }
+    },
+    "This Office document can only be opened in another application." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This Office document can only be opened in another application."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 Office 文档需用其他应用打开。"
+          }
+        }
+      }
+    },
+    "This PDF is password protected." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 PDF 受密码保护。"
+          }
+        }
+      }
+    },
+    "This document contains external or active content." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This document contains external or active content."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文档包含外部资源或主动内容。"
+          }
+        }
+      }
+    },
+    "Open in Another Application" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open in Another Application"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用其他应用打开"
+          }
+        }
+      }
+    },
+    "No other installed application can open this document." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No other installed application can open this document."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此 Mac 未安装其他能打开该文档的应用。"
           }
         }
       }

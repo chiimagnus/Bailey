@@ -379,6 +379,7 @@ struct DockTabGroupView: View {
     @State private var mountedTabItems: Set<DockItem> = []
     @State private var dragGestureItem: DockItem?
     @State private var markdownOutlineTab: UUID?
+    @State private var pdfPaneHost = PDFPaneHost()
     @GestureState private var isTabDragging = false
     @Environment(\.controlActiveState) private var controlActiveState
 
@@ -957,10 +958,18 @@ struct DockTabGroupView: View {
                     presentationWindow: { [weak manager] in manager?.attachedWindow },
                     resourceDirectory: resourceDirectory(for: tab),
                     rendersOnlyPreview: active == .filePreview(id),
+                    pdfPaneHost: pdfPaneHost,
                     onMarkdownLink: { [weak project, canFocusProject, groupID = group.id] file, url in
                         guard let project else { return false }
                         return await project.openMarkdownLink(url, from: file, origin: origin, in: groupID,
                                                        isCurrent: canFocusProject)
+                    },
+                    onPDFLink: { [weak project, canFocusGroup, groupID = group.id] file, url in
+                        guard let project, canFocusGroup(),
+                              project.dock.root.group(id: groupID)?.selected == .tab(id),
+                              let tab = project.tabs.first(where: { $0.id == id }),
+                              case .file(let current) = tab.content, current === file else { return }
+                        _ = project.openWebLink(url)
                     },
                     onRevealFileSource: {
                         guard manager.selectedProject === project,
@@ -1078,6 +1087,23 @@ struct DockTabGroupView: View {
                     }
                     .keyboardShortcut(FilePreviewMode.sideBySideShortcut)
                     .disabled(!hasActiveDocument || !previewToggle.canShowSideBySide)
+                }
+            }
+            if file.offersExternalDocumentFallback {
+                Button(String(localized: "Open in Another Application", table: "Editor")) {
+                    guard case .file(let current)? = currentMenuTab(tabID)?.content else { return }
+                    Task { @MainActor in
+                        do {
+                            try await current.openDocumentExternally {
+                                currentMenuTab(tabID)?.content.id == current.id
+                            }
+                        } catch is CancellationError {
+                            return
+                        } catch {
+                            guard currentMenuTab(tabID)?.content.id == current.id else { return }
+                            WorkspaceNativeDialogs.showError(error, in: manager.attachedWindow)
+                        }
+                    }
                 }
             }
             if file.canPreviewFile, file.previewKind == .html {

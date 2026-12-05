@@ -1,5 +1,5 @@
 {
-  "originHash" : "0a7d605a07c541aac0e4651d625f82ef9da75b2100d9f5db5824a3b8f9f3e782",
+  "originHash" : "92d1bb2e2e876762ca4fcf77b37c23d612de64715af7d6022b46f814f136e3b4",
   "pins" : [
     {
       "identity" : "fuzzymatch",
@@ -56,12 +56,30 @@
       }
     },
     {
+      "identity" : "xmlcoder",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/maxdesiatov/XMLCoder.git",
+      "state" : {
+        "revision" : "42f62383dbcd074440cb1f6a750b9c02df9e7325",
+        "version" : "0.18.2"
+      }
+    },
+    {
       "identity" : "yams",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/jpsim/Yams",
       "state" : {
         "revision" : "a27b21e0c81c5bf42049b897a62aaf387e80f279",
         "version" : "6.2.2"
+      }
+    },
+    {
+      "identity" : "zipfoundation",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/weichsel/ZIPFoundation.git",
+      "state" : {
+        "revision" : "e7048f0569f0ba37df26f8357f560b9d25e9a284",
+        "version" : "0.9.21"
       }
     }
   ],

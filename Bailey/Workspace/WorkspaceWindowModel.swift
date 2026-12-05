@@ -685,6 +685,15 @@ final class WorkspaceWindowModel {
             focusedMarkdownFind.present()
             return
         }
+        if let focusedXLSX {
+            focusedXLSX.setFindActive(true)
+            focusedXLSX.presentFind()
+            return
+        }
+        if let focusedPDF {
+            focusedPDF.presentFind()
+            return
+        }
         switch selectedProject?.focusedContent {
         case .session(let session): session.find.present()
         case .file(let file): file.textFind.present()
@@ -696,6 +705,7 @@ final class WorkspaceWindowModel {
     /// Find uses the active pane's text, terminal or read-only preview surface.
     var canFind: Bool {
         guard !isClosed, !isCommandPaletteVisible, attachedWindow?.attachedSheet == nil else { return false }
+        if focusedXLSX != nil || focusedPDF != nil { return true }
         if focusedPreviewFile != nil {
             return focusedDelimitedTable != nil || focusedHTMLPreview != nil || focusedMarkdownFind != nil
         }
@@ -707,6 +717,59 @@ final class WorkspaceWindowModel {
             return selectedProject?.dock.activeGroup?.selected?.tabID != nil
         case .browser, .none: return false
         }
+    }
+
+    private var focusedXLSX: XLSXDataPreview? {
+        guard !isClosed, !isCommandPaletteVisible, !isSSHFolderPickerVisible,
+              let window = attachedWindow, window.isKeyWindow, window.attachedSheet == nil,
+              case .file(let file)? = selectedProject?.focusedContent,
+              let data = file.xlsxDataPreview, data.sheet != nil, let grid = data.grid,
+              grid.window === window, grid.available else { return nil }
+        return data
+    }
+
+    var showsWorksheetCSVExport: Bool {
+        guard case .file(let file)? = selectedProject?.focusedContent else { return false }
+        return file.xlsxDataPreview != nil
+    }
+
+    var canExportWorksheetCSV: Bool { focusedXLSX?.isExportingCSV == false }
+
+    func exportWorksheetCSV() {
+        guard let data = focusedXLSX, let window = attachedWindow,
+              case .file(let file)? = selectedProject?.focusedContent else { return }
+        data.runCSVExport { [weak self, weak file, weak data, weak window] in
+            guard let self, let file, let data, let window else { return }
+            @MainActor func ownsSelection() -> Bool {
+                guard self.attachedWindow === window, case .file(let active)? = self.selectedProject?.focusedContent else {
+                    return false
+                }
+                return file === active && file.xlsxDataPreview === data
+            }
+            do {
+                let request = try await file.worksheetCSVExportRequest(for: data)
+                guard ownsSelection(), window.attachedSheet == nil,
+                      let destination = try await request.chooseDestination(in: window),
+                      ownsSelection(), request.isCurrent() else { return }
+                let source = request.source
+                try await LocalWorkspaceBackend.shared.writeNewFile(to: destination, data: request.csv.bytes) {
+                    try LocalWorkspaceBackend.validateExportSource(source)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                if !Task.isCancelled, ownsSelection() { XLSXCSVExportRequest.showError(error, in: window) }
+            }
+        }
+    }
+
+    private var focusedPDF: PDFDocumentPreview? {
+        guard !isClosed, !isCommandPaletteVisible, !isSSHFolderPickerVisible,
+              let window = attachedWindow, window.isKeyWindow, window.attachedSheet == nil,
+              case .file(let file)? = selectedProject?.focusedContent,
+              let preview = file.pdfPreview, preview.pageCount > 0, let view = preview.view,
+              view.window === window, !view.isHiddenOrHasHiddenAncestor else { return nil }
+        return preview
     }
 
     private var focusedPreviewFile: FileTab? {
@@ -745,6 +808,7 @@ final class WorkspaceWindowModel {
             case .session: return .terminal
             case .diff: return .editor
             case .file(let file):
+                if focusedXLSX != nil { return .table }
                 if let preview = focusedPreviewFile {
                     switch preview.previewKind {
                     case .delimited: return .table
@@ -782,12 +846,15 @@ final class WorkspaceWindowModel {
     }
 
     var canZoomContent: Bool {
-        focusedFontRole != nil || focusedZoomWebView != nil || focusedGraphicZoomView != nil || focusedAnnotationZoomView != nil
+        focusedFontRole != nil || focusedPDF != nil || focusedZoomWebView != nil
+            || focusedGraphicZoomView != nil || focusedAnnotationZoomView != nil
     }
 
     func zoomContent(_ action: ContentZoomAction, settings: AppSettings = .shared) {
         if let role = focusedFontRole {
             settings.adjustFontSize(role, action: action)
+        } else if let focusedPDF {
+            focusedPDF.zoom(action)
         } else if let webView = focusedZoomWebView {
             webView.pageZoom = action.pageZoom(webView.pageZoom)
         } else if let view = focusedAnnotationZoomView {

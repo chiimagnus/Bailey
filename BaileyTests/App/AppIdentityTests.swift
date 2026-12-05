@@ -18,8 +18,8 @@ final class AppIdentityTests: XCTestCase {
         let declarations = try XCTUnwrap(Bundle.main.object(
             forInfoDictionaryKey: "CFBundleDocumentTypes"
         ) as? [[String: Any]])
-        XCTAssertEqual(declarations.count, 4, "Text, image, media, and folder each have a distinct role")
         var types = Set<String>()
+        var viewers = Set<String>()
         for entry in declarations {
             XCTAssertEqual(entry["LSHandlerRank"] as? String,
                            AppIdentity.isDevelopment ? "None" : "Alternate",
@@ -29,9 +29,7 @@ final class AppIdentityTests: XCTestCase {
             XCTAssertNil(entry["CFBundleTypeExtensions"])
             let utis = try XCTUnwrap(entry["LSItemContentTypes"] as? [String])
             XCTAssertFalse(utis.isEmpty)
-            if utis.contains("public.audio") || utis.contains("public.movie") {
-                XCTAssertEqual(entry["CFBundleTypeRole"] as? String, "Viewer")
-            }
+            if entry["CFBundleTypeRole"] as? String == "Viewer" { viewers.formUnion(utis) }
             types.formUnion(utis)
         }
         XCTAssertTrue(types.contains("public.text"))
@@ -39,8 +37,22 @@ final class AppIdentityTests: XCTestCase {
         XCTAssertTrue(types.contains("public.audio"))
         XCTAssertTrue(types.contains("public.movie"))
         XCTAssertTrue(types.contains("public.folder"))
-        XCTAssertFalse(types.contains("public.data"),
-                       "A broad data handler is not an implicit binary editor")
+        let officeFormatViewers: Set<String> = [
+            "com.adobe.pdf",
+            "com.microsoft.word.doc", "com.microsoft.word.dot",
+            "org.openxmlformats.wordprocessingml.document", "org.openxmlformats.wordprocessingml.document.macroenabled",
+            "org.openxmlformats.wordprocessingml.template", "org.openxmlformats.wordprocessingml.template.macroenabled",
+            "com.microsoft.powerpoint.ppt", "com.microsoft.powerpoint.pps", "com.microsoft.powerpoint.pot",
+            "org.openxmlformats.presentationml.presentation", "org.openxmlformats.presentationml.presentation.macroenabled",
+            "org.openxmlformats.presentationml.slideshow", "org.openxmlformats.presentationml.slideshow.macroenabled",
+            "org.openxmlformats.presentationml.template", "org.openxmlformats.presentationml.template.macroenabled",
+            "com.microsoft.excel.xls", "com.microsoft.excel.xlt", "com.microsoft.excel.sheet.binary.macroenabled",
+            "org.openxmlformats.spreadsheetml.sheet", "org.openxmlformats.spreadsheetml.sheet.macroenabled",
+            "org.openxmlformats.spreadsheetml.template", "org.openxmlformats.spreadsheetml.template.macroenabled",
+        ]
+        XCTAssertEqual(viewers, officeFormatViewers.union(["public.image", "public.audio", "public.movie", "public.folder"]))
+        XCTAssertEqual(types.subtracting(viewers), ["public.text"],
+                       "Binary and document families must not claim an editor role")
         XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "CFBundleIdentifier") as? String,
                        AppIdentity.bundleIdentifier)
         let services = try XCTUnwrap(Bundle.main.object(

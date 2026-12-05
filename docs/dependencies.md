@@ -38,6 +38,17 @@ SVG 共用 [本地 SwiftDraw](../Vendor/SwiftDraw/README.md)；版本、许可�
 仅负责版本化栅格数据的原像素区域提取。Xcode 通过本地 SwiftPM 包编译，压缩依赖仅为 SDK zlib，
 不依赖 Homebrew 或额外安装；更新依赖时同时执行原像素专项、Debug／Release 构建及验签。
 
+### Office 只读预览
+
+PowerPoint 版式使用系统 Quick Look，只读取由本机后端确认的私有快照。
+固定 [ZIPFoundation 0.9.21](https://github.com/weichsel/ZIPFoundation/tree/e7048f0569f0ba37df26f8357f560b9d25e9a284)
+负责 ZIP 成员读取，Bailey 校验实际展开量、CRC、包内 XML 和关系；不传入外部资源或主动内容。
+XLSX 数据读取复用 [CoreXLSX 数据解码子集](../Vendor/CoreXLSXData/README.md)及 XMLCoder。
+它只解码已校验的包内数据成员，不使用上游 ZIP 和默认部件路径。
+Word 使用固定版本的 [docxjs 与 JSZip](../Bailey/Resources/WordPreview/WORD-PREVIEW-SOURCE.md)，
+只在禁止联网的非持久 WebKit 视图渲染已验证的本机文档。相关资源随 App 分发，不请求 CDN。
+PDF 使用系统 Core Graphics 检查文档边界，并用 PDFKit 阅读和搜索，不引入第三方 PDF 依赖。
+
 ### Markdown HTML 源码映射
 
 行内与块 HTML 复用 [本地 SwiftSoup](../Vendor/SwiftSoup/README.md) 的分词和节点原文区间；
@@ -124,6 +135,10 @@ bun scripts/generate-material-file-icons.ts /path/to/vscode-material-icon-theme
 | Material Icon Theme | [来源与固定提交](../Bailey/Resources/MaterialFileIcons/NOTICE-material-icon-theme.txt) · [许可证原文](../Bailey/Resources/MaterialFileIcons/LICENSE-material-icon-theme.txt) |
 | JetBrains Mono | [OFL](../Bailey/Resources/Fonts/OFL.txt) |
 | Nerd Fonts | [许可证原文](../Bailey/Resources/Fonts/LICENSE-nerd-fonts.txt) |
+| ZIPFoundation | [源码](https://github.com/weichsel/ZIPFoundation) · [MIT](../Bailey/Resources/Licenses/LICENSE-zipfoundation.txt) |
+| Word 读取器 | [固定来源与完整性](../Bailey/Resources/WordPreview/WORD-PREVIEW-SOURCE.md) · [docxjs](../Bailey/Resources/Licenses/LICENSE-word-docxjs.txt) · [JSZip](../Bailey/Resources/Licenses/LICENSE-word-jszip.txt) · [分发依赖](../Bailey/Resources/Licenses/LICENSE-word-jszip-dependencies.txt) |
+| CoreXLSX 数据解码 | [固定源码与本地补丁](../Vendor/CoreXLSXData/README.md) · [Apache 2.0](../Bailey/Resources/Licenses/LICENSE-corexlsx.txt) |
+| XMLCoder | [源码](https://github.com/CoreOffice/XMLCoder) · [MIT](../Bailey/Resources/Licenses/LICENSE-xmlcoder.txt) |
 | Ghostty / Swift packages | [Package.resolved](../Bailey.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved) · 许可证随上游源码维护 |
 | Tree-sitter TSX | [来源与固定提交](#语法解析与-diff) |
 | swift-markdown | [固定源码与本地入口](../Vendor/swift-markdown/README.md) · [Apache-2.0](../Bailey/Resources/Licenses/LICENSE-swift-markdown.txt) |

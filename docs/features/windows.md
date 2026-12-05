@@ -52,8 +52,8 @@ Files 面板则依据行／根标题／留白准确把文件或目录**复制进
 若用户已切换项目或原组已消失，拒绝该投放，不能无声改投另一个项目或默认组。
 内部 Dock 标签移动只走 `DockTabDragCoordinator`，不伪装 Finder 文件 URL。
 
-系统文件入口使用同一份 `Info.plist` 的 `CFBundleDocumentTypes` 将文本、
-图片和目录注册为 **Alternate**（备用程序）。
+系统文件入口使用同一份 `Info.plist` 的 `CFBundleDocumentTypes` 将文本、图片、
+音视频、明确列出的 Office 格式、PDF 和目录注册为 **Alternate**（备用程序）。
 `BaileyApplicationDelegate` 在 AppKit 启动阶段注册唯一的 `kAEOpenDocuments` 处理器，
 从系统 Apple Event 的文件列表还原**整个批次**，再交给 `WorkspaceApplication.openExternalFiles`。
 不能只依靠 SwiftUI `.onOpenURL`（只传第一个文件，且导致另建工作区窗口），
@@ -88,6 +88,8 @@ Projects、Files、Git 只保留固定入口，不参与动态列表与前后切
 「文件」菜单提供 Stage All Changes（⇧⌘Y）、Diff 布局（⌥⌘U）与提交（⌘Return）；
 启用与执行目标分别遵循 [Git Changes](git-changes.md)和 [Diff](diff.md)，不另写业务规则。
 当前文本的[重新打开和保存编码](editor.md#读取与编码)也在「文件」菜单中。
+Office 与 PDF 只读文档不启用文本保存、编码和源码／预览切换；不能在 Bailey 查看时，标签右键可用其他应用打开原文件。
+⌘F 和窗口缩放命令只作用于当前分栏中正在阅读的 PDF。
 菜单中的工作面板显示文件类型图标和浏览器 favicon（`README.md` 等 `.md` 文件统一显示 Markdown 图标）；
 项目图标区分本机与 SSH；菜单显式使用标题＋图标样式，避免 macOS 27 默认隐藏。
 工作面板与项目列表都显示全部条目。工作面板按 Dock 顺序排列，仅前九项使用 ⌃1–9；

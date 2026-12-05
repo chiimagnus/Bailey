@@ -2,3 +2,8 @@
 Vendor/swift-cmark/src/** whitespace=-blank-at-eol,-blank-at-eof
 Vendor/swift-cmark/extensions/** whitespace=-blank-at-eol,-blank-at-eof
 Vendor/swift-markdown/Sources/** whitespace=-blank-at-eol,-blank-at-eof
+Bailey/Resources/WordPreview/word-docx-preview.js whitespace=-blank-at-eol
+scripts/word-docx-preview.patch whitespace=-blank-at-eol,-space-before-tab
+
+# Preserve PDF fixture bytes, including fixed-width cross-reference entries.
+TestFixtures/Documents/**/*.pdf binary
