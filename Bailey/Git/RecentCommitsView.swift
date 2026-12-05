@@ -189,6 +189,7 @@ struct RecentCommitsView: View {
     let remoteAction: (Reference, Commit, RemoteAction) -> Void
     let tagAction: (Reference, Commit, TagAction) -> Void
     let isAnnotatedTag: (String) -> Bool
+    let canReadTagDetails: Bool
     let canFetchRemoteBranch: (Reference) -> Bool
     let createBranch: (Commit) -> Void
     let addTag: (Commit) -> Void
@@ -236,6 +237,7 @@ struct RecentCommitsView: View {
         remoteAction: @escaping (Reference, Commit, RemoteAction) -> Void,
         tagAction: @escaping (Reference, Commit, TagAction) -> Void,
         isAnnotatedTag: @escaping (String) -> Bool,
+        canReadTagDetails: Bool,
         canFetchRemoteBranch: @escaping (Reference) -> Bool,
         createBranch: @escaping (Commit) -> Void,
         addTag: @escaping (Commit) -> Void,
@@ -288,6 +290,7 @@ struct RecentCommitsView: View {
         self.remoteAction = remoteAction
         self.tagAction = tagAction
         self.isAnnotatedTag = isAnnotatedTag
+        self.canReadTagDetails = canReadTagDetails
         self.canFetchRemoteBranch = canFetchRemoteBranch
         self.createBranch = createBranch
         self.addTag = addTag
@@ -1921,7 +1924,7 @@ struct RecentCommitsView: View {
                 Button(String(localized: "View Tag Details", table: "Git")) {
                     tagAction(reference, commit, .details)
                 }
-                .disabled(!canActOnCommit)
+                .disabled(!canReadTagDetails)
             }
             Button(String(localized: "Delete Tag…", table: "Git")) {
                 tagAction(reference, commit, .delete)

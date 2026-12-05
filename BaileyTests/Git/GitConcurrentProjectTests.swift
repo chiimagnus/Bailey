@@ -4,6 +4,12 @@ import XCTest
 
 @MainActor
 final class GitConcurrentProjectTests: XCTestCase {
+    func testUnresolvedProjectDoesNotDisableTheRetryThatRediscoversItsRoot() {
+        let model = GitStatusModel()
+        XCTAssertTrue(model.rootPath.isEmpty)
+        XCTAssertTrue(model.canRefresh)
+    }
+
     func testIndependentProjectCanRefreshAndStageWhileAnotherFetchIsRunning() async throws {
         try await independentOperation(.fetch)
     }
@@ -54,6 +60,8 @@ final class GitConcurrentProjectTests: XCTestCase {
         try await wait { !model.isBusy && !model.isRefreshing && model.canUseCurrentStatus }
         XCTAssertEqual(LocalPathScope.physicalPath(model.repoRoot), LocalPathScope.physicalPath(second.path))
         XCTAssertEqual(model.branch, "main")
+        XCTAssertTrue(model.remotes.isEmpty)
+        XCTAssertNil(model.refsByName["refs/remotes/origin/fetched-during-switch"])
         XCTAssertNil(model.lastError, "Late results from the first operation cannot overwrite the selected repository")
         // Wait for the original process as well before removing its disposable repository.
         model.sync(root: first.path)
@@ -194,6 +202,206 @@ final class GitConcurrentProjectTests: XCTestCase {
         try await wait { held.hasReleased && !model.isRefreshing }
         model.sync(root: root.path, backend: backend, scope: "ssh:first-fixture")
         try await wait { !model.isBusy && !model.isRefreshing && model.canUseCurrentStatus }
+        model.sync(root: "")
+    }
+
+    func testFetchPermitsStatusHistoryAndTagReadsButNotAnotherMutation() async throws {
+        try await networkReadAccess(.fetch)
+    }
+
+    func testPushPermitsStatusHistoryAndTagReadsButNotAnotherMutation() async throws {
+        try await networkReadAccess(.push)
+    }
+
+    private func networkReadAccess(_ command: HeldRemote.Command) async throws {
+        let fixture = try Repositories()
+        defer { fixture.cleanUp() }
+        let root = try fixture.repository("history")
+        for index in 0..<35 {
+            try Data("revision \(index)\n".utf8).write(to: root.appendingPathComponent("history.txt"))
+            _ = try fixture.git(["add", "history.txt"], in: root)
+            _ = try fixture.git(["commit", "-qm", "item \(index)", "-m", "body \(index)"], in: root)
+        }
+        _ = try fixture.git(["-c", "tag.gpgsign=false", "tag", "-a", "fixture", "-m", "saved tag"], in: root)
+        let held = try fixture.hold(command, in: root)
+        let model = GitStatusModel()
+        model.sync(root: root.path)
+        try await wait { model.canUseCurrentHistory && !model.isRefreshing }
+        XCTAssertTrue(model.hasMoreRecentCommits)
+        let commit = try XCTUnwrap(model.recentCommits.first { $0.subject == "item 34" })
+        let target = model.actionTarget()
+        held.start(in: model)
+        try await wait { held.hasStarted }
+
+        // Fixed Git objects remain readable during a network transfer.
+        let body = await model.readCommitMessage(for: commit, target: target)
+        XCTAssertEqual(body, "body 34")
+        model.loadHistoricalFiles(for: commit)
+        try await wait { model.historicalFiles(for: commit) != nil }
+        XCTAssertEqual(model.historicalFiles(for: commit)?.map(\.path), ["history.txt"])
+        let tag = await model.tagDetails(named: "fixture", target: target)
+        XCTAssertEqual(tag?.message, "saved tag")
+        XCTAssertTrue(model.isBusy)
+
+        try Data("new change\n".utf8).write(to: root.appendingPathComponent("during-network.txt"))
+        model.refresh(kind: .indexOnly)
+        XCTAssertTrue(model.loadMoreCommits(), "History paging must not wait for a network transfer")
+        let deadline = Date().addingTimeInterval(2)
+        while Date() < deadline && (!model.changedEntries.contains { $0.path == "during-network.txt" }
+                                    || model.recentCommits.count <= 30 || model.isRefreshing) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(model.changedEntries.contains { $0.path == "during-network.txt" })
+        XCTAssertGreaterThan(model.recentCommits.count, 30)
+        XCTAssertTrue(model.isBusy)
+        XCTAssertFalse(held.hasReleased)
+        // Ref/index/worktree mutations remain serialized in this repository.
+        model.stageAll()
+        XCTAssertEqual(try fixture.git(["diff", "--cached", "--name-only"], in: root), "")
+        try held.release()
+        try await wait { held.hasReleased && !model.isBusy && !model.isRefreshing }
+        XCTAssertTrue(model.changedEntries.contains { $0.path == "during-network.txt" })
+        XCTAssertGreaterThan(model.recentCommits.count, 30)
+        model.sync(root: "")
+    }
+
+    func testTagDetailsKeepTheSelectedObjectWhenItsRefMovesDuringTheRead() async throws {
+        try await changedTagDuringRead(deleting: false)
+    }
+
+    func testTagDetailsKeepTheSelectedObjectWhenItsRefIsDeletedDuringTheRead() async throws {
+        try await changedTagDuringRead(deleting: true)
+    }
+
+    private func changedTagDuringRead(deleting: Bool) async throws {
+        let fixture = try Repositories()
+        defer { fixture.cleanUp() }
+        let root = try fixture.repository("tag")
+        let original = try fixture.git(["rev-parse", "HEAD"], in: root)
+        _ = try fixture.git(["-c", "tag.gpgsign=false", "tag", "-a", "fixture", "-m", "original tag"], in: root)
+        let object = try fixture.git(["rev-parse", "refs/tags/fixture"], in: root)
+        _ = try fixture.git(["commit", "--allow-empty", "-qm", "new tip"], in: root)
+        let backend = DiscardRemoteWorkspaceFixture()
+        let model = GitStatusModel()
+        model.sync(root: root.path, backend: backend, scope: "ssh:tag-fixture")
+        try await wait { model.canUseCurrentHistory && !model.isRefreshing }
+        let target = model.actionTarget()
+        await backend.suspendNextGitRequest()
+        let reading = Task { await model.tagDetails(named: "fixture", target: target) }
+        for _ in 0..<200 {
+            if await backend.awaitingGit { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let suspended = await backend.awaitingGit
+        XCTAssertTrue(suspended)
+        if deleting {
+            _ = try fixture.git(["tag", "-d", "fixture"], in: root)
+        } else {
+            _ = try fixture.git(["-c", "tag.gpgsign=false", "tag", "-f", "-a", "fixture", "-m", "new tag"], in: root)
+        }
+        await backend.releaseGitRequest()
+        let details = await reading.value
+        XCTAssertEqual(details?.objectOID, object)
+        XCTAssertEqual(details?.message, "original tag")
+        XCTAssertEqual(details?.commitOID, original,
+                       "The annotation and peeled commit must come from the same captured object")
+        XCTAssertNil(model.lastError)
+        model.refresh()
+        try await wait { !model.isRefreshing }
+        if deleting {
+            let missing = await model.tagDetails(named: "fixture", target: model.actionTarget())
+            XCTAssertNil(missing)
+        }
+        model.sync(root: "")
+    }
+
+    func testFinishedFetchDiscardsAnIntermediateStatusReadBeforeFinalRefresh() async throws {
+        let fixture = try Repositories()
+        defer { fixture.cleanUp() }
+        let root = try fixture.repository("snapshot")
+        let held = try fixture.hold(.fetch, in: root)
+        let backend = DiscardRemoteWorkspaceFixture()
+        let model = GitStatusModel()
+        model.sync(root: root.path, backend: backend, scope: "ssh:snapshot-fixture")
+        try await wait { model.canUseCurrentHistory && !model.isRefreshing }
+        held.start(in: model)
+        try await wait { held.hasStarted }
+        await backend.suspendHistoryResponse()
+        model.refresh()
+        for _ in 0..<200 {
+            if await backend.historyWaiting { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let waiting = await backend.historyWaiting
+        XCTAssertTrue(waiting)
+        _ = try fixture.git(["commit", "--allow-empty", "-qm", "updated during fetch"], in: root)
+        let finalOID = try fixture.git(["rev-parse", "HEAD"], in: root)
+        try held.release()
+        try await wait { !model.isBusy && !model.isRefreshing && model.headOID == finalOID }
+        XCTAssertEqual(model.recentCommits.first?.hash, finalOID)
+        await backend.releaseHistory()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(model.headOID, finalOID)
+        XCTAssertEqual(model.recentCommits.first?.hash, finalOID)
+        XCTAssertEqual(model.operation?.state, .succeeded)
+        model.sync(root: "")
+    }
+
+    func testTagReadFailureDoesNotReplaceTheCommandReceipt() async throws {
+        let fixture = try Repositories()
+        defer { fixture.cleanUp() }
+        let root = try fixture.repository("tag-error")
+        _ = try fixture.git(["-c", "tag.gpgsign=false", "tag", "-a", "fixture", "-m", "annotation"], in: root)
+        let backend = DiscardRemoteWorkspaceFixture()
+        let model = GitStatusModel()
+        model.sync(root: root.path, backend: backend, scope: "ssh:tag-error")
+        try await wait { model.canUseCurrentReferences && !model.isRefreshing }
+        model.createTag(named: "invalid tag", at: try fixture.git(["rev-parse", "HEAD"], in: root),
+                        type: .lightweight, message: "", replacing: nil, target: model.actionTarget())
+        try await wait { !model.isBusy && !model.isRefreshing }
+        let receipt = try XCTUnwrap(model.operation)
+        let error = model.lastError
+        await backend.setGitUnavailable(true)
+        let details = await model.tagDetails(named: "fixture", target: model.actionTarget())
+        XCTAssertNil(details)
+        XCTAssertEqual(model.operation?.id, receipt.id)
+        XCTAssertEqual(model.lastError, error)
+        model.sync(root: "")
+    }
+
+    func testLateTagReadCannotOverwriteTheNextProjectError() async throws {
+        let fixture = try Repositories()
+        defer { fixture.cleanUp() }
+        let first = try fixture.repository("tag-first")
+        let second = try fixture.repository("tag-second")
+        _ = try fixture.git(["-c", "tag.gpgsign=false", "tag", "-a", "fixture", "-m", "first annotation"], in: first)
+        let backend = DiscardRemoteWorkspaceFixture()
+        let model = GitStatusModel()
+        model.sync(root: first.path, backend: backend, scope: "ssh:tag-first")
+        try await wait { model.canUseCurrentReferences && !model.isRefreshing }
+        await backend.suspendNextGitRequest()
+        let target = model.actionTarget()
+        let reading = Task { await model.tagDetails(named: "fixture", target: target) }
+        for _ in 0..<200 {
+            if await backend.awaitingGit { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let waiting = await backend.awaitingGit
+        XCTAssertTrue(waiting)
+        model.sync(root: second.path)
+        try await wait { model.canUseCurrentReferences && !model.isRefreshing }
+        model.createTag(named: "invalid tag", at: try fixture.git(["rev-parse", "HEAD"], in: second),
+                        type: .lightweight, message: "", replacing: nil, target: model.actionTarget())
+        try await wait { !model.isBusy && !model.isRefreshing }
+        let receipt = try XCTUnwrap(model.operation)
+        let error = model.lastError
+        await backend.releaseGitRequest()
+        let details = await reading.value
+        XCTAssertNil(details)
+        XCTAssertEqual(model.operation?.id, receipt.id)
+        XCTAssertEqual(model.lastError, error)
+        XCTAssertEqual(LocalPathScope.physicalPath(model.repoRoot), LocalPathScope.physicalPath(second.path))
+        XCTAssertEqual(try fixture.git(["tag", "--list"], in: second), "")
         model.sync(root: "")
     }
 

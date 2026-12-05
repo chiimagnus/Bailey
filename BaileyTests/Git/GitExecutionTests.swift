@@ -573,6 +573,16 @@ final class GitExecutionTests: XCTestCase {
         XCTAssertEqual(result.stderr, String(localized: "Git output exceeded the allowed size.", table: "Git"))
     }
 
+    func testStringCommandForwardsReadOnlyObjectPolicyToTheRemoteBackend() async {
+        let backend = GitBackendFixture()
+        _ = await GitCommandExecution.run(
+            ["status", "-z"], in: "/repo", environment: ["GIT_NO_LAZY_FETCH": "1"], backend: backend
+        )
+        let environment = await backend.environment
+        XCTAssertEqual(environment?["GIT_NO_LAZY_FETCH"], "1")
+        XCTAssertEqual(environment?["GIT_OPTIONAL_LOCKS"], "0")
+    }
+
     func testRemoteBackendMapping() async {
         let backend = GitBackendFixture()
         let result = await GitCommandExecution.runData(["status", "-z"], in: "/repo", timeout: 3, backend: backend)

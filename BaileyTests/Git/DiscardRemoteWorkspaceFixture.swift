@@ -19,6 +19,7 @@ actor DiscardRemoteWorkspaceFixture: WorkspaceBackend {
     private var pauseHistory = false
     private var pauseRefs = false
     private var pauseHistoryMain = false
+    private var pauseHistoryResponse = false
     private var emptyNextBatch = false
     private(set) var requestTimeouts: [TimeInterval?] = []
     private(set) var commands: [String] = []
@@ -47,6 +48,7 @@ actor DiscardRemoteWorkspaceFixture: WorkspaceBackend {
     func suspendRefSnapshotRequest() { pauseRefs = true }
     func omitNextBatch() { emptyNextBatch = true }
     func suspendHistory() { pauseHistoryMain = true }
+    func suspendHistoryResponse() { pauseHistoryResponse = true }
     func releaseHistory() {
         pausedHistory?.resume()
         pausedHistory = nil
@@ -138,10 +140,16 @@ actor DiscardRemoteWorkspaceFixture: WorkspaceBackend {
             commandInput = stdin
         }
         let localArguments = argv.map { $0.replacingOccurrences(of: "stat -c %s --", with: "stat -f %z --") }
-        return try await LocalWorkspaceBackend.shared.run(
+        let result = try await LocalWorkspaceBackend.shared.run(
             argv: ["/usr/bin/env"] + localArguments, cwd: cwd, env: variables,
             stdin: commandInput, timeout: timeout
         )
+        if pauseHistoryResponse, historyRequest {
+            pauseHistoryResponse = false
+            historyWaiting = true
+            await withCheckedContinuation { pausedHistory = $0 }
+        }
+        return result
     }
 
     func delete(paths: [String]) async throws {

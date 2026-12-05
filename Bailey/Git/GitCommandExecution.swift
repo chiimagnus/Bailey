@@ -107,9 +107,9 @@ nonisolated enum GitCommandExecution {
 
     @concurrent static func run(
         _ args: [String], in dir: String, timeout: TimeInterval? = nil,
-        backend: WorkspaceBackend
+        environment: [String: String] = [:], backend: WorkspaceBackend
     ) async -> (status: Int32, stdout: String, stderr: String) {
-        let result = await runData(args, in: dir, timeout: timeout, backend: backend)
+        let result = await runData(args, in: dir, timeout: timeout, environment: environment, backend: backend)
         return (result.status, String(data: result.stdout, encoding: .utf8) ?? "", result.stderr)
     }
 

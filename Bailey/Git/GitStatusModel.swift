@@ -1663,21 +1663,24 @@ final class GitStatusModel {
     /// Common Git directories join aliases and linked worktrees, while the
     /// workspace scope separates the same path on different machines.
     private var gitCommonDirectory: String?
-    private var runningOperations: [String: Operation] = [:]
+    private var runningOperations: [String: (operation: Operation, permitsReads: Bool)] = [:]
     private var currentOperationScope: String {
         workspaceScope + "\u{0}" + (gitCommonDirectory ?? repoRoot)
     }
-    private var runningOperationID: UUID? { runningOperations[currentOperationScope]?.id }
+    private var runningOperationID: UUID? { runningOperations[currentOperationScope]?.operation.id }
+    var canRefresh: Bool {
+        runningOperations[currentOperationScope]?.permitsReads ?? true
+    }
 
-    private func beginOperation(_ value: Operation) -> String {
+    private func beginOperation(_ value: Operation, permitsReads: Bool = false) -> String {
         let scope = currentOperationScope
-        runningOperations[scope] = value
+        runningOperations[scope] = (value, permitsReads)
         operation = value
         return scope
     }
 
     private func finishOperation(_ id: UUID, scope: String) -> Bool {
-        guard runningOperations[scope]?.id == id else { return false }
+        guard runningOperations[scope]?.operation.id == id else { return false }
         runningOperations[scope] = nil
         return true
     }
@@ -1880,13 +1883,13 @@ final class GitStatusModel {
             do { try await Task.sleep(for: .seconds(5)) }
             catch { return }
             guard !Task.isCancelled, currentScope == scope else { return }
-            if isBusy { continue }
+            if !canRefresh { continue }
             while isRefreshing {
                 do { try await Task.sleep(for: .milliseconds(250)) }
                 catch { return }
                 guard !Task.isCancelled, currentScope == scope else { return }
             }
-            if !isBusy { refresh() }
+            if canRefresh { refresh() }
         }
     }
 
@@ -1953,7 +1956,7 @@ final class GitStatusModel {
         let generation = contextGeneration
         let commitLimit = recentCommitLimit
         guard !root.isEmpty else { return }
-        guard !isRefreshing, !isBusy else {
+        guard !isRefreshing, canRefresh else {
             queueRefresh(kind)
             return
         }
@@ -2100,7 +2103,7 @@ final class GitStatusModel {
     @discardableResult
     func loadMoreCommits() -> Bool {
         guard isRepo, hasMoreRecentCommits,
-              !isLoadingMoreCommits, !isBusy else { return false }
+              !isLoadingMoreCommits, canRefresh else { return false }
         recentCommitLimit += Self.recentCommitPageSize
         isLoadingMoreCommits = true
         if isRefreshing {
@@ -3307,17 +3310,20 @@ final class GitStatusModel {
             return nil
         }
         let generation = contextGeneration
+        let directory = repoRoot
+        let backend = backend
         let object = await GitCommandExecution.run(
-            ["cat-file", "-p", selected.oid], in: repoRoot, backend: backend
+            ["cat-file", "-p", selected.oid], in: directory,
+            environment: ["GIT_NO_LAZY_FETCH": "1"], backend: backend
         )
         let commit = await GitCommandExecution.run(
-            ["rev-parse", refName + "^{commit}"], in: repoRoot, backend: backend
+            ["rev-parse", selected.oid + "^{commit}"], in: directory,
+            environment: ["GIT_NO_LAZY_FETCH": "1"], backend: backend
         )
         guard generation == contextGeneration, isCurrent(target, requiresStableHead: false),
               refsByName[refName]?.oid == selected.oid else { return nil }
         guard object.status == 0, commit.status == 0,
               let boundary = object.stdout.range(of: "\n\n") else {
-            failImmediately(String(localized: "Unable to read the selected annotated tag.", table: "Git"))
             return nil
         }
         let header = String(object.stdout[..<boundary.lowerBound])
@@ -3331,7 +3337,8 @@ final class GitStatusModel {
         let verification: TagDetails.Verification
         if signatureRange != nil {
             let check = await GitCommandExecution.run(
-                ["verify-tag", refName], in: repoRoot, backend: backend
+                ["verify-tag", selected.oid], in: directory,
+                environment: ["GIT_NO_LAZY_FETCH": "1"], backend: backend
             )
             guard generation == contextGeneration, isCurrent(target, requiresStableHead: false),
                   refsByName[refName]?.oid == selected.oid else { return nil }
@@ -3575,6 +3582,8 @@ final class GitStatusModel {
         let operationID = UUID()
         invalidateStatusRefresh()
         lastError = nil
+        let permitsReads = terminalAction == nil && squashHistory == nil && hunkMutation == nil
+            && commands.allSatisfy { ["fetch", "push"].contains($0.first ?? "") }
         let operationScope = beginOperation(Operation(
             id: operationID,
             label: label,
@@ -3582,7 +3591,7 @@ final class GitStatusModel {
             output: "",
             startedAt: Date(),
             finishedAt: nil
-        ))
+        ), permitsReads: permitsReads)
 
         let backend = backend
         Task { [weak self] in
@@ -3920,6 +3929,9 @@ final class GitStatusModel {
                 self.refresh()
                 return
             }
+            // Reads started during a transfer are intermediate snapshots, not
+            // the final repository state. Discard them before the final refresh.
+            if permitsReads { self.invalidateStatusRefresh() }
             let finishedAt = Date()
             if let failureCode = batch.failureCode {
                 self.lastError = batch.failureMessage
@@ -4523,7 +4535,7 @@ final class GitStatusModel {
         }
         if !isRepo { isRepo = true }
         gitCommonDirectory = result.gitCommonDirectory
-        if let active = runningOperations[currentOperationScope] { operation = active }
+        if let active = runningOperations[currentOperationScope] { operation = active.operation }
         if branch != result.branch { branch = result.branch }
         if headOID != result.headOID { headOID = result.headOID }
         if hasHead != result.hasHead { hasHead = result.hasHead }
@@ -4729,7 +4741,10 @@ final class GitStatusModel {
                 result = prefetched[args.joined(separator: " ")]
                     ?? (-1, "", String(localized: "Unable to read Git status.", table: "Git"))
             } else {
-                result = await GitCommandExecution.run(args, in: directory, timeout: remaining, backend: backend)
+                result = await GitCommandExecution.run(
+                    args, in: directory, timeout: remaining,
+                    environment: ["GIT_NO_LAZY_FETCH": "1"], backend: backend
+                )
             }
             if result.status == -2 {
                 let command = args.first ?? "unknown"
@@ -5034,7 +5049,8 @@ final class GitStatusModel {
             let run: (status: Int32, stdout: String, stderr: String)
             if backend is LocalWorkspaceBackend {
                 run = await GitCommandExecution.run(
-                    args, in: root, timeout: remaining, backend: backend
+                    args, in: root, timeout: remaining,
+                    environment: ["GIT_NO_LAZY_FETCH": "1"], backend: backend
                 )
             } else {
                 run = batched[args.joined(separator: " ")] ?? (-1, "", "")
@@ -5070,7 +5086,7 @@ final class GitStatusModel {
         let commands = argumentSets.enumerated().map { index, args in
             (
                 name: "command-\(index)",
-                command: "env GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 LC_ALL=C git "
+                command: "env GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1 LC_ALL=C git "
                     + args.map(RemoteCommands.quote).joined(separator: " ") + " 2>&1"
             )
         }
