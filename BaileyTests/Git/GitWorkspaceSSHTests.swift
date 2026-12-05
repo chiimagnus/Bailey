@@ -13,6 +13,123 @@ final class GitWorkspaceSSHTests: XCTestCase {
         XCTAssertNil(model.lastError, model.lastError ?? "")
     }
 
+    func testAuthorizedWindowsCaseAliasesDoNotBypassAnInFlightRepositoryOperation() async throws {
+        guard let host = ProcessInfo.processInfo.environment["BAILEY_P4_TEST_SSH_HOST"] else {
+            throw XCTSkip("Requires an authorized Git for Windows SSH fixture")
+        }
+        let socket = "/tmp/bailey-case-ssh-\(UUID().uuidString.prefix(12)).sock"
+        let backend = SSHWorkspaceBackend(runner: SSHHostCommandRunner(host: host, socket: socket), timeout: 25)
+        let created = try await backend.run(argv: ["mktemp", "-d", "/tmp/bailey-git-case-XXXXXX"],
+                                            cwd: nil, env: nil, stdin: nil, timeout: 25)
+        let root = String(decoding: created.stdout, as: UTF8.self).trimmingCharacters(in: .newlines)
+        guard created.status == 0, (root as NSString).deletingLastPathComponent == "/tmp",
+              (root as NSString).lastPathComponent.hasPrefix("bailey-git-case-") else {
+            throw WorkspaceError.notFound
+        }
+        let repo = root + "/Repo With Space"
+        let alias = root + "/REPO WITH SPACE"
+        let model = GitStatusModel()
+
+        func shell(_ script: String) async throws -> String {
+            let result = try await backend.run(argv: ["sh", "-s"], cwd: root, env: nil,
+                                               stdin: Data(script.utf8), timeout: 25)
+            guard result.status == 0 else {
+                throw NSError(domain: "BaileyWindowsGitFixture", code: Int(result.status),
+                              userInfo: [NSLocalizedDescriptionKey: String(decoding: result.stderr, as: UTF8.self)])
+            }
+            return String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .newlines)
+        }
+
+        func git(_ args: [String], in path: String) async throws -> String {
+            let response = await GitCommandExecution.run(args, in: path, timeout: 10, backend: backend)
+            guard response.status == 0 else {
+                throw NSError(domain: "BaileyWindowsGitFixture", code: Int(response.status),
+                              userInfo: [NSLocalizedDescriptionKey: response.stderr])
+            }
+            return response.stdout.trimmingCharacters(in: .newlines)
+        }
+
+        func eventually(_ check: () async throws -> Bool) async throws {
+            let end = Date().addingTimeInterval(15)
+            while try await !check() {
+                guard Date() < end else { throw WorkspaceError.timedOut }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+
+        func cleanup() async {
+            _ = try? await shell(": > release")
+            model.sync(root: "")
+            do { try await backend.delete(paths: [root]) }
+            catch { XCTFail("Test-owned Windows Git fixture cleanup failed: \(error)") }
+            _ = try? await Task.detached {
+                try ProcessRemoteCommandRunner.launch(sshPath: "/usr/bin/ssh",
+                    arguments: ["-S", socket, "-O", "exit", host], stdin: nil, timeout: 5)
+            }.value
+        }
+
+        do {
+            _ = try await shell("""
+                set -eu
+                git init -q -b main 'Repo With Space'
+                git init -q --bare 'peer.git'
+                cd 'Repo With Space'
+                git config user.name 'Fixture Tester'
+                git config user.email fixture@invalid
+                git config commit.gpgsign false
+                git config core.hooksPath /dev/null
+                git commit --allow-empty -qm baseline
+                git remote add origin ../peer.git
+                git push -qu origin main
+                mkdir .git/fixture-hooks
+                printf '%s\n' '#!/bin/sh' ': > ../started' 'n=0' \\
+                  'while [ ! -e ../release ] && [ "$n" -lt 900 ]; do sleep .1; n=$((n + 1)); done' \\
+                  'test -e ../release' > .git/fixture-hooks/pre-push
+                chmod +x .git/fixture-hooks/pre-push
+                git config core.hooksPath .git/fixture-hooks
+                git commit --allow-empty -qm 'held push'
+                printf 'not staged\n' > candidate.txt
+                """)
+            let firstPath = try await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], in: repo)
+            let aliasPath = try await git(["rev-parse", "--path-format=absolute", "--git-common-dir"], in: alias)
+            let both = try await shell("stat -L -c '%d:%i' -- 'Repo With Space/.git' 'REPO WITH SPACE/.git'")
+                .split(separator: "\n")
+            XCTAssertEqual(both.count, 2)
+            XCTAssertEqual(both.first, both.last)
+            XCTAssertNotEqual(firstPath, aliasPath, "Test precondition: Git reports both spellings")
+
+            model.sync(root: repo, backend: backend, scope: "ssh:" + host)
+            try await eventually { model.canUseCurrentReferences && !model.isRefreshing }
+            model.push()
+            try await eventually { try await backend.stat(path: root + "/started") != nil }
+            XCTAssertTrue(model.isBusy)
+            model.sync(root: alias, backend: backend, scope: "ssh:" + host)
+            try await eventually { model.canUseCurrentReferences && !model.isRefreshing }
+            let sameReservation = model.isBusy
+            XCTAssertTrue(sameReservation, "The case alias is the same physical common directory")
+            model.stageAll()
+            if !sameReservation {
+                try await eventually { !model.isBusy && !model.isRefreshing }
+            }
+            let staged = try await git(["diff", "--cached", "--name-only"], in: alias)
+            XCTAssertTrue(staged.isEmpty, "An alias must not permit writes into the same real index")
+            _ = try await shell(": > release")
+            let pushed = try await git(["rev-parse", "HEAD"], in: repo)
+            try await eventually { try await git(["rev-parse", "refs/remotes/origin/main"], in: repo) == pushed }
+            try await eventually { !model.isBusy && !model.isRefreshing && model.canUseCurrentStatus }
+            if sameReservation {
+                model.stageAll()
+                try await eventually { !model.isBusy && !model.isRefreshing }
+                let stagedAfterRelease = try await git(["diff", "--cached", "--name-only"], in: alias)
+                XCTAssertEqual(stagedAfterRelease, "candidate.txt")
+            }
+            await cleanup()
+        } catch {
+            await cleanup()
+            throw error
+        }
+    }
+
     func testAuthorizedSSHWorktreeCreationAndRemovalPreservesBranch() async throws {
         guard let host = ProcessInfo.processInfo.environment["BAILEY_P4_TEST_SSH_HOST"] else {
             throw XCTSkip("Set BAILEY_P4_TEST_SSH_HOST to an authorized dedicated SSH test host")

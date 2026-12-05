@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Darwin
 import Dispatch
 import Foundation
 import Observation
@@ -17,7 +18,11 @@ final class GitStatusModel {
     @ObservationIgnored private var inactiveObserver: AnyCancellable?
     @ObservationIgnored private var connectionObserver: AnyCancellable?
 
-    init() {
+    private let operations: RunningOperations
+    private let operationOwner = UUID()
+
+    init(operations: RunningOperations = RunningOperations()) {
+        self.operations = operations
         activeObserver = NotificationCenter.default.publisher(
             for: NSApplication.didBecomeActiveNotification
         ).sink { [weak self] _ in
@@ -1562,8 +1567,8 @@ final class GitStatusModel {
     private var fullDetailError: String?
     private var historyPageError: String?
     var detailError: String? { historyPageError ?? fullDetailError }
-    /// True while a user-initiated Git operation runs.
-    private(set) var isBusy = false
+    /// Only operations in the selected repository block its actions.
+    var isBusy: Bool { runningOperationID != nil }
     private(set) var operation: Operation?
     var lastError: String?
 
@@ -1660,9 +1665,52 @@ final class GitStatusModel {
         collapsedFolders = folders
     }
 
-    /// Keeps a mutation globally exclusive even if the terminal changes cwd
-    /// while its Git process is still running.
-    private var runningOperationID: UUID?
+    /// Only in-flight reservations are shared. Each window owns its UI state.
+    @MainActor
+    @Observable
+    final class RunningOperations {
+        struct Reservation {
+            let owner: UUID
+            let operation: Operation
+            let permitsReads: Bool
+        }
+
+        fileprivate var byRepository: [String: Reservation] = [:]
+        private let didFinish: @MainActor (String, UUID) -> Void
+
+        init(didFinish: @escaping @MainActor (String, UUID) -> Void = { _, _ in }) {
+            self.didFinish = didFinish
+        }
+
+        fileprivate func finish(_ id: UUID, scope: String) -> Bool {
+            guard let entry = byRepository[scope], entry.operation.id == id else { return false }
+            byRepository[scope] = nil
+            didFinish(scope, entry.owner)
+            return true
+        }
+    }
+
+    /// Common Git directories join aliases and linked worktrees, while the
+    /// workspace scope separates the same path on different machines.
+    private var gitCommonDirectoryIdentity: String?
+    private var currentOperationScope: String {
+        workspaceScope + "\u{0}" + (gitCommonDirectoryIdentity ?? repoRoot)
+    }
+    private var runningOperationID: UUID? { operations.byRepository[currentOperationScope]?.operation.id }
+    var canRefresh: Bool { operations.byRepository[currentOperationScope]?.permitsReads ?? true }
+
+    private func beginOperation(_ value: Operation, permitsReads: Bool = false) -> String {
+        let scope = currentOperationScope
+        operations.byRepository[scope] = .init(owner: operationOwner, operation: value, permitsReads: permitsReads)
+        operation = value
+        return scope
+    }
+
+    func anotherWindowFinishedGitOperation(in scope: String, owner: UUID) {
+        guard owner != operationOwner, currentOperationScope == scope, !rootPath.isEmpty else { return }
+        invalidateStatusRefresh()
+        refresh()
+    }
     var totalChangeCount: Int {
         mergeEntries.count + stagedEntries.count + changedEntries.count
     }
@@ -1862,13 +1910,13 @@ final class GitStatusModel {
             do { try await Task.sleep(for: .seconds(5)) }
             catch { return }
             guard !Task.isCancelled, currentScope == scope else { return }
-            if isBusy { continue }
+            if !canRefresh { continue }
             while isRefreshing {
                 do { try await Task.sleep(for: .milliseconds(250)) }
                 catch { return }
                 guard !Task.isCancelled, currentScope == scope else { return }
             }
-            if !isBusy { refresh() }
+            if canRefresh { refresh() }
         }
     }
 
@@ -1935,7 +1983,7 @@ final class GitStatusModel {
         let generation = contextGeneration
         let commitLimit = recentCommitLimit
         guard !root.isEmpty else { return }
-        guard !isRefreshing, !isBusy else {
+        guard !isRefreshing, canRefresh else {
             queueRefresh(kind)
             return
         }
@@ -2082,7 +2130,7 @@ final class GitStatusModel {
     @discardableResult
     func loadMoreCommits() -> Bool {
         guard isRepo, hasMoreRecentCommits,
-              !isLoadingMoreCommits, !isBusy else { return false }
+              !isLoadingMoreCommits, canRefresh else { return false }
         recentCommitLimit += Self.recentCommitPageSize
         isLoadingMoreCommits = true
         if isRefreshing {
@@ -3026,12 +3074,10 @@ final class GitStatusModel {
         let panelIdentity = panelTargetIdentity
         let root = repoRoot
         let backend = backend
-        runningOperationID = operationID
-        isBusy = true
         lastError = nil
-        operation = Operation(id: operationID,
+        let operationScope = beginOperation(Operation(id: operationID,
                               label: String(localized: "Create Archive", table: "Git"),
-                              state: .running, output: "", startedAt: Date(), finishedAt: nil)
+                              state: .running, output: "", startedAt: Date(), finishedAt: nil))
         let current: @MainActor () -> Bool = { [weak self] in
             guard let self else { return false }
             return self.contextGeneration == generation
@@ -3129,11 +3175,10 @@ final class GitStatusModel {
             try? FileManager.default.removeItem(at: temporary)
             return (error, output)
         }.value
-        guard runningOperationID == operationID else { return }
-        runningOperationID = nil
-        isBusy = false
-        guard contextGeneration == generation, panelTargetIdentity == panelIdentity else {
-            refresh()
+        guard operations.finish(operationID, scope: operationScope) else { return }
+        guard currentOperationScope == operationScope, contextGeneration == generation,
+              panelTargetIdentity == panelIdentity else {
+            if currentOperationScope == operationScope { refresh() }
             return
         }
         let finished = Date()
@@ -3293,17 +3338,20 @@ final class GitStatusModel {
             return nil
         }
         let generation = contextGeneration
+        let directory = repoRoot
+        let backend = backend
         let object = await GitCommandExecution.run(
-            ["cat-file", "-p", selected.oid], in: repoRoot, backend: backend
+            ["cat-file", "-p", selected.oid], in: directory,
+            environment: ["GIT_NO_LAZY_FETCH": "1"], backend: backend
         )
         let commit = await GitCommandExecution.run(
-            ["rev-parse", refName + "^{commit}"], in: repoRoot, backend: backend
+            ["rev-parse", selected.oid + "^{commit}"], in: directory,
+            environment: ["GIT_NO_LAZY_FETCH": "1"], backend: backend
         )
         guard generation == contextGeneration, isCurrent(target, requiresStableHead: false),
               refsByName[refName]?.oid == selected.oid else { return nil }
         guard object.status == 0, commit.status == 0,
               let boundary = object.stdout.range(of: "\n\n") else {
-            failImmediately(String(localized: "Unable to read the selected annotated tag.", table: "Git"))
             return nil
         }
         let header = String(object.stdout[..<boundary.lowerBound])
@@ -3317,7 +3365,8 @@ final class GitStatusModel {
         let verification: TagDetails.Verification
         if signatureRange != nil {
             let check = await GitCommandExecution.run(
-                ["verify-tag", refName], in: repoRoot, backend: backend
+                ["verify-tag", selected.oid], in: directory,
+                environment: ["GIT_NO_LAZY_FETCH": "1"], backend: backend
             )
             guard generation == contextGeneration, isCurrent(target, requiresStableHead: false),
                   refsByName[refName]?.oid == selected.oid else { return nil }
@@ -3560,20 +3609,20 @@ final class GitStatusModel {
 
         let operationID = UUID()
         invalidateStatusRefresh()
-        runningOperationID = operationID
-        isBusy = true
         lastError = nil
-        operation = Operation(
+        let permitsReads = terminalAction == nil && squashHistory == nil && hunkMutation == nil
+            && commands.allSatisfy { ["fetch", "push"].contains($0.first ?? "") }
+        let operationScope = beginOperation(Operation(
             id: operationID,
             label: label,
             state: .running,
             output: "",
             startedAt: Date(),
             finishedAt: nil
-        )
+        ), permitsReads: permitsReads)
 
         let backend = backend
-        Task { [weak self] in
+        Task { [weak self, operations] in
             let isCurrent: @MainActor () -> Bool = { [weak self] in
                 guard let self else { return false }
                 return self.contextGeneration == generation
@@ -3896,10 +3945,9 @@ final class GitStatusModel {
                 )
             }.value
 
-            guard let self, self.runningOperationID == operationID else { return }
-            self.runningOperationID = nil
-            self.isBusy = false
-            guard self.contextGeneration == generation,
+            guard operations.finish(operationID, scope: operationScope), let self else { return }
+            guard self.currentOperationScope == operationScope,
+                  self.contextGeneration == generation,
                   self.panelTargetIdentity == expectedPanelTarget,
                   self.operation?.id == operationID else {
                 // The command may have completed in the old repository, but
@@ -3907,9 +3955,15 @@ final class GitStatusModel {
                 // to Trash) must never continue in the newly selected context.
                 completion?(false)
                 if self.operation?.id == operationID { self.operation = nil }
-                self.refresh()
+                if self.currentOperationScope == operationScope {
+                    self.invalidateStatusRefresh()
+                    self.refresh()
+                }
                 return
             }
+            // Reads started during a transfer are intermediate snapshots, not
+            // the final repository state. Discard them before the final refresh.
+            if permitsReads { self.invalidateStatusRefresh() }
             let finishedAt = Date()
             if let failureCode = batch.failureCode {
                 self.lastError = batch.failureMessage
@@ -3990,16 +4044,14 @@ final class GitStatusModel {
         let generation = contextGeneration
         let operationID = UUID()
         invalidateStatusRefresh()
-        runningOperationID = operationID
-        isBusy = true
         lastError = nil
-        operation = Operation(
+        let operationScope = beginOperation(Operation(
             id: operationID, label: label, state: .running, output: "",
             startedAt: Date(), finishedAt: nil
-        )
+        ))
 
         let backend = backend
-        Task { [weak self] in
+        Task { [weak self, operations] in
             let result = await Task.detached(priority: .userInitiated) {
                 guard await (isCurrentTarget?() ?? true) else {
                     return TrashResult(
@@ -4052,16 +4104,14 @@ final class GitStatusModel {
                 return TrashResult(moved: moved, failure: failure)
             }.value
 
-            guard let self, self.runningOperationID == operationID else {
+            guard operations.finish(operationID, scope: operationScope), let self else {
                 completion?(false)
                 return
             }
-            self.runningOperationID = nil
-            self.isBusy = false
-            guard self.contextGeneration == generation,
+            guard self.currentOperationScope == operationScope, self.contextGeneration == generation,
                   self.operation?.id == operationID else {
                 completion?(false)
-                self.refresh()
+                if self.currentOperationScope == operationScope { self.refresh() }
                 return
             }
             let finishedAt = Date()
@@ -4268,6 +4318,8 @@ final class GitStatusModel {
 
     // MARK: - Status
 
+    private nonisolated static let commonDirectoryArguments = ["rev-parse", "--path-format=absolute", "--git-common-dir"]
+
     private nonisolated static let stashListArguments = [
         "stash", "list", "-z", "--format=%gd%x00%H%x00%gs%x00%P%x00%an%x00%ct"
     ]
@@ -4408,7 +4460,7 @@ final class GitStatusModel {
         ignoredPaths = []
         repositoryOperation = nil
         invalidateStatusRefresh()
-        isBusy = runningOperationID != nil
+        gitCommonDirectoryIdentity = nil
         operation = failedOperation
         lastError = failedError
         statusError = nil
@@ -4501,7 +4553,9 @@ final class GitStatusModel {
             if historyPageError != nil { historyPageError = nil }
             if result.coreMetadata == nil, hasCurrentReferences { hasCurrentReferences = false }
         }
-        let changed = repositoryIdentity != result.topLevel || headOID != result.headOID
+        let storageChanged = gitCommonDirectoryIdentity != nil
+            && gitCommonDirectoryIdentity != result.gitCommonDirectoryIdentity
+        let changed = storageChanged || repositoryIdentity != result.topLevel || headOID != result.headOID
             || branch != result.branch || repositoryOperation != result.repositoryOperation
             || (result.coreMetadata.map { $0.refsByName != refsByName || $0.remotes != remotes } ?? false)
         if changed {
@@ -4515,7 +4569,15 @@ final class GitStatusModel {
             clearDetails()
             ignoredPaths = []
         }
+        if storageChanged {
+            operation = nil
+            lastError = nil
+        }
         if !isRepo { isRepo = true }
+        gitCommonDirectoryIdentity = result.gitCommonDirectoryIdentity
+        if let active = operations.byRepository[currentOperationScope], active.owner == operationOwner {
+            operation = active.operation
+        }
         if branch != result.branch { branch = result.branch }
         if headOID != result.headOID { headOID = result.headOID }
         if hasHead != result.hasHead { hasHead = result.hasHead }
@@ -4617,6 +4679,7 @@ final class GitStatusModel {
         var behind = 0
         var topLevel = ""
         var gitDirectory: String?
+        var gitCommonDirectoryIdentity: String?
         var entries: [Entry] = []
         var ignoredPaths: Set<String> = []
         var ignoredLoaded = false
@@ -4647,7 +4710,8 @@ final class GitStatusModel {
         }
 
         nonisolated func matchesCore(_ other: StatusResult) -> Bool {
-            topLevel == other.topLevel && branch == other.branch
+            topLevel == other.topLevel && gitDirectory == other.gitDirectory
+                && gitCommonDirectoryIdentity == other.gitCommonDirectoryIdentity && branch == other.branch
                 && headOID == other.headOID && hasHead == other.hasHead
                 && upstream == other.upstream && ahead == other.ahead && behind == other.behind
                 && repositoryOperation == other.repositoryOperation
@@ -4701,7 +4765,8 @@ final class GitStatusModel {
         let plainStatusArguments = ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]
         let statusArguments = kind == .full ? plainStatusArguments + ["--ignored=matching"] : plainStatusArguments
         let gitDirectoryArguments = ["rev-parse", "--absolute-git-dir"]
-        let coreArguments = [["rev-parse", "--show-toplevel"], statusArguments, gitDirectoryArguments]
+        let coreArguments = [["rev-parse", "--show-toplevel"], statusArguments,
+                             gitDirectoryArguments, commonDirectoryArguments]
         var prefetched = await prefetchedSnapshotCommands(
             in: root, argumentSets: coreArguments, discoverRoot: true,
             backend: backend, deadline: deadline
@@ -4717,7 +4782,10 @@ final class GitStatusModel {
                 result = prefetched[args.joined(separator: " ")]
                     ?? (-1, "", String(localized: "Unable to read Git status.", table: "Git"))
             } else {
-                result = await GitCommandExecution.run(args, in: directory, timeout: remaining, backend: backend)
+                result = await GitCommandExecution.run(
+                    args, in: directory, timeout: remaining,
+                    environment: ["GIT_NO_LAZY_FETCH": "1"], backend: backend
+                )
             }
             if result.status == -2 {
                 let command = args.first ?? "unknown"
@@ -4778,6 +4846,32 @@ final class GitStatusModel {
         }
         let path = strippingTrailingLineEnding(gitDir.stdout)
         result.gitDirectory = path
+        let common = await statusGit(commonDirectoryArguments, in: resolvedRoot)
+        guard common.status == 0 else {
+            return .failed(gitFailureMessage(
+                common, fallback: String(localized: "Unable to read Git status.", table: "Git")
+            ))
+        }
+        let commonIdentity: String?
+        if remote {
+            let identity = strippingTrailingLineEnding(common.stdout)
+            let parts = identity.split(separator: ":", omittingEmptySubsequences: false)
+            if parts.count == 2, let device = UInt64(parts[0]), let inode = UInt64(parts[1]), inode > 0 {
+                commonIdentity = "\(device):\(inode)"
+            } else {
+                commonIdentity = nil
+            }
+        } else {
+            let commonPath = strippingTrailingLineEnding(common.stdout)
+            var info = Darwin.stat()
+            commonIdentity = !commonPath.utf8.contains(0) && commonPath.hasPrefix("/")
+                && stat(commonPath, &info) == 0 && (info.st_mode & UInt16(S_IFMT)) == UInt16(S_IFDIR)
+                ? "\(info.st_dev):\(info.st_ino)" : nil
+        }
+        guard let commonIdentity else {
+            return .failed(String(localized: "Unable to read Git status.", table: "Git"))
+        }
+        result.gitCommonDirectoryIdentity = commonIdentity
         do {
             result.repositoryOperation = try await detectRepositoryOperation(
                 gitDirectory: path, backend: backend, deadline: deadline
@@ -5009,7 +5103,8 @@ final class GitStatusModel {
             let run: (status: Int32, stdout: String, stderr: String)
             if backend is LocalWorkspaceBackend {
                 run = await GitCommandExecution.run(
-                    args, in: root, timeout: remaining, backend: backend
+                    args, in: root, timeout: remaining,
+                    environment: ["GIT_NO_LAZY_FETCH": "1"], backend: backend
                 )
             } else {
                 run = batched[args.joined(separator: " ")] ?? (-1, "", "")
@@ -5043,11 +5138,15 @@ final class GitStatusModel {
         guard !(backend is LocalWorkspaceBackend), !argumentSets.isEmpty else { return [:] }
         let tag = UUID().uuidString
         let commands = argumentSets.enumerated().map { index, args in
-            (
-                name: "command-\(index)",
-                command: "env GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 LC_ALL=C git "
-                    + args.map(RemoteCommands.quote).joined(separator: " ") + " 2>&1"
-            )
+            let git = "env GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1 LC_ALL=C git "
+                + args.map(RemoteCommands.quote).joined(separator: " ") + " 2>&1"
+            // Git can preserve the caller's spelling on a case-insensitive host.
+            // Resolve physical identity without a separate SSH round trip.
+            let command = args == commonDirectoryArguments
+                ? "p=$(\(git) && printf .) && p=${p%?} && p=${p%'\n'} && test -d \"$p\" "
+                    + "&& { stat -L -c '%d:%i' -- \"$p\" 2>/dev/null || stat -L -f '%d:%i' -- \"$p\"; }"
+                : git
+            return (name: "command-\(index)", command: command)
         }
         // The first batch resolves an arbitrary cwd; detail batches already
         // have the verified repository root and avoid rediscovering it.

@@ -96,10 +96,12 @@ final class WorkspaceWindowModel {
     @ObservationIgnored private var browserRestoration: Task<Void, Never>?
 
     let application: WorkspaceApplication
+    let git: GitStatusModel
 
     /// Constructing a SwiftUI State value must not register or consume a saved window.
     init(application: WorkspaceApplication) {
         self.application = application
+        git = GitStatusModel(operations: application.gitOperations)
         dockLayout = DockWindowLayout()
     }
 

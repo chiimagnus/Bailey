@@ -1156,7 +1156,7 @@ struct GitPanel: View {
               let project, manager.selectedProject === project else { return }
         let context = project.panelContext
         guard model.matchesPanelTarget(context.identity),
-              !model.isBusy, let selected = model.refsByName["refs/tags/" + reference.name],
+              (!model.isBusy || action == .details), let selected = model.refsByName["refs/tags/" + reference.name],
               reference.objectOID == selected.oid,
               model.recentCommits.contains(where: {
                   $0.hash == commit.hash && $0.references.contains(reference)
@@ -1177,8 +1177,15 @@ struct GitPanel: View {
         case .details:
             guard selected.objectType == "tag" else { return }
             Task { @MainActor in
-                guard let details = await model.tagDetails(named: name, target: target),
-                      isCurrent() else { return }
+                let details = await model.tagDetails(named: name, target: target)
+                guard isCurrent() else { return }
+                guard let details else {
+                    let error = NSError(domain: "BaileyGitTag", code: 1, userInfo: [
+                        NSLocalizedDescriptionKey: String(localized: "Unable to read the selected annotated tag.", table: "Git")
+                    ])
+                    WorkspaceNativeDialogs.showError(error, in: window)
+                    return
+                }
                 let verification: String
                 switch details.verification {
                 case .unsigned: verification = String(localized: "Unsigned", table: "Git")
@@ -2000,6 +2007,7 @@ struct GitPanel: View {
                                 presentTagAction(ref, commit: commit, action: action)
                             },
                             isAnnotatedTag: model.isAnnotatedTag,
+                            canReadTagDetails: model.canUseCurrentHistory && model.repositoryOperation == nil,
                             canFetchRemoteBranch: { ref in
                                 guard let selected = model.remoteBranch(named: ref.name) else { return false }
                                 return model.branches.contains(selected.branch)
@@ -3111,7 +3119,7 @@ struct GitPanel: View {
                 Button(String(localized: "Retry", table: "Sidebar")) { manager.syncGitStatus(model) }
                     .buttonStyle(.borderless)
                     .controlSize(.small)
-                    .disabled(model.isBusy || model.isRefreshing)
+                    .disabled(!model.canRefresh || model.isRefreshing)
             }
             Text(verbatim: message)
                 .panelFont(size: 10)
@@ -3142,7 +3150,7 @@ struct GitPanel: View {
             Button(String(localized: "Retry", table: "Sidebar")) { manager.syncGitStatus(model) }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
-                .disabled(model.isBusy || model.isResolvingInitialStatus)
+                .disabled(!model.canRefresh || model.isResolvingInitialStatus)
             Spacer()
         }
         .padding(.horizontal, 18)

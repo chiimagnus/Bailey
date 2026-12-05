@@ -12,6 +12,7 @@ actor DiscardRemoteWorkspaceFixture: WorkspaceBackend {
     private var failRefSnapshot = false
     private var failRemoteList = false
     private var failGitDirectory = false
+    private var sendsMalformedCommonDirectoryIdentity = false
     private var failRead = false
     private var failOperationMarker = false
     private var failWorktreeList = false
@@ -19,6 +20,7 @@ actor DiscardRemoteWorkspaceFixture: WorkspaceBackend {
     private var pauseHistory = false
     private var pauseRefs = false
     private var pauseHistoryMain = false
+    private var pauseHistoryResponse = false
     private var emptyNextBatch = false
     private(set) var requestTimeouts: [TimeInterval?] = []
     private(set) var commands: [String] = []
@@ -39,6 +41,7 @@ actor DiscardRemoteWorkspaceFixture: WorkspaceBackend {
     func setRefSnapshotUnavailable(_ value: Bool) { failRefSnapshot = value }
     func setRemoteListUnavailable(_ value: Bool) { failRemoteList = value }
     func setGitDirectoryUnavailable(_ value: Bool) { failGitDirectory = value }
+    func corruptCommonDirectoryIdentity(_ value: Bool) { sendsMalformedCommonDirectoryIdentity = value }
     func setReadUnavailable(_ value: Bool) { failRead = value }
     func setOperationMarkerUnavailable(_ value: Bool) { failOperationMarker = value }
     func setWorktreeListUnavailable(_ value: Bool) { failWorktreeList = value }
@@ -47,6 +50,7 @@ actor DiscardRemoteWorkspaceFixture: WorkspaceBackend {
     func suspendRefSnapshotRequest() { pauseRefs = true }
     func omitNextBatch() { emptyNextBatch = true }
     func suspendHistory() { pauseHistoryMain = true }
+    func suspendHistoryResponse() { pauseHistoryResponse = true }
     func releaseHistory() {
         pausedHistory?.resume()
         pausedHistory = nil
@@ -111,7 +115,8 @@ actor DiscardRemoteWorkspaceFixture: WorkspaceBackend {
         var variables = ProcessInfo.processInfo.environment
         for (key, value) in env ?? [:] { variables[key] = value }
         let commandInput: Data?
-        if (failHistoryLog || failStashList || failIgnoredStatus || failRefSnapshot || failRemoteList || failGitDirectory),
+        if (failHistoryLog || failStashList || failIgnoredStatus || failRefSnapshot || failRemoteList
+            || failGitDirectory || sendsMalformedCommonDirectoryIdentity),
            let stdin, let script = String(data: stdin, encoding: .utf8) {
             var failing = script
             if failHistoryLog {
@@ -133,15 +138,27 @@ actor DiscardRemoteWorkspaceFixture: WorkspaceBackend {
                 failing = failing.replacingOccurrences(of: " LC_ALL=C git 'rev-parse' '--absolute-git-dir' ",
                                                         with: " LC_ALL=C git 'invalid-test-git-dir' ")
             }
+            if sendsMalformedCommonDirectoryIdentity {
+                failing = failing.replacingOccurrences(
+                    of: "stat -L -c '%d:%i' -- \"$p\"",
+                    with: "printf 'device:not-an-inode\\n'"
+                )
+            }
             commandInput = Data(failing.utf8)
         } else {
             commandInput = stdin
         }
         let localArguments = argv.map { $0.replacingOccurrences(of: "stat -c %s --", with: "stat -f %z --") }
-        return try await LocalWorkspaceBackend.shared.run(
+        let result = try await LocalWorkspaceBackend.shared.run(
             argv: ["/usr/bin/env"] + localArguments, cwd: cwd, env: variables,
             stdin: commandInput, timeout: timeout
         )
+        if pauseHistoryResponse, historyRequest {
+            pauseHistoryResponse = false
+            historyWaiting = true
+            await withCheckedContinuation { pausedHistory = $0 }
+        }
+        return result
     }
 
     func delete(paths: [String]) async throws {
