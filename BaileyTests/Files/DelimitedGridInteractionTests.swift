@@ -1899,7 +1899,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
             let host = NSHostingView(rootView: FileViewerView(file: file))
             window.contentView = host
             window.orderBack(nil)
-            Theme.reloadSelection(light: "Default Light", dark: previousDark)
+            Theme.reloadSelection(light: Theme.defaultLightThemeName, dark: previousDark)
             let grid = try await self.grid(in: host, showing: "Item")
             grid.table.onEdit(.init(row: 0, column: 1))
 

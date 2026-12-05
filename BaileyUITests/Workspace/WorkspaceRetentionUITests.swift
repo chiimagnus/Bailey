@@ -480,7 +480,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let lightPicker = settings.popUpButtons.element(boundBy: 2)
         XCTAssertTrue(lightPicker.waitForExistence(timeout: 12))
         lightPicker.click()
-        let defaultLight = lightPicker.menuItems["Default Light"]
+        let defaultLight = lightPicker.menuItems["GitHub Light Default"]
         XCTAssertTrue(defaultLight.waitForExistence(timeout: 12))
         defaultLight.click()
         app.typeKey("w", modifierFlags: .command)
@@ -499,7 +499,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(settings.waitForNonExistence(timeout: 12))
         let restoredAyu = try sample()
         let lastShot = XCTAttachment(screenshot: main.screenshot())
-        lastShot.name = "Blank browser restored from Default Light to Ayu Light"
+        lastShot.name = "Blank browser restored from GitHub Light Default to Ayu Light"
         lastShot.lifetime = .keepAlways
         add(lastShot)
         XCTAssertLessThan(distance(restoredAyu.projects, before.projects), 0.012)
@@ -512,7 +512,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         _ = try fixture.file("workspace/example.swift", text: "let stable = true\n")
         _ = try fixture.file(".config/bailey-dev/config.toml", text: """
             theme = "light"
-            theme-light = "Default Light"
+            theme-light = "GitHub Light Default"
             theme-dark = "Adwaita Dark"
             """)
         let app = try WorkspaceUITestSupport.launch(
@@ -546,7 +546,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
                 abs(a.greenComponent - b.greenComponent),
                 abs(a.blueComponent - b.blueComponent))
         }
-        let before = try capture("Empty Dock panel, Default Light")
+        let before = try capture("Empty Dock panel, GitHub Light Default")
 
         app.typeKey(",", modifierFlags: .command)
         let settings = WorkspaceUITestSupport.settingsWindow(in: app)
@@ -571,7 +571,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let fixture = try WorkspaceUITestFixture(in: self)
         _ = try fixture.file(".config/bailey-dev/config.toml", text: """
             theme = "light"
-            theme-light = "Default Light"
+            theme-light = "GitHub Light Default"
             theme-dark = "Adwaita Dark"
             """)
         let app = try WorkspaceUITestSupport.launch(
@@ -601,7 +601,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
                 abs(a.greenComponent - b.greenComponent),
                 abs(a.blueComponent - b.blueComponent))
         }
-        let initial = try sample("No-project window, Default Light")
+        let initial = try sample("No-project window, GitHub Light Default")
 
         app.typeKey(",", modifierFlags: .command)
         let settings = WorkspaceUITestSupport.settingsWindow(in: app)
@@ -646,7 +646,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         _ = try fixture.file(".config/bailey-dev/config.toml", text: """
             theme = "dark"
             theme-dark = "Adwaita Dark"
-            theme-light = "Default Light"
+            theme-light = "GitHub Light Default"
             """)
         let app = try WorkspaceUITestSupport.launch(
             in: self, language: "en", configurationHome: fixture.root,
@@ -704,21 +704,21 @@ final class WorkspaceRetentionUITests: XCTestCase {
         }
 
         let customDark = try capture("Custom Adwaita Dark")
-        selectInSettings("Default Dark", pickerIndex: 1)
-        let builtInDark = try capture("Built-in Default Dark after Adwaita")
+        selectInSettings("GitHub Dark Default", pickerIndex: 1)
+        let builtInDark = try capture("Built-in GitHub Dark Default after Adwaita")
         for index in 0..<3 {
             XCTAssertGreaterThan(distance(customDark[index], builtInDark[index]), 0.04,
                                  "Area \(index) retained the previous custom dark background")
         }
 
         selectInSettings("Light")
-        let builtInLight = try capture("Built-in Default Light after Default Dark")
+        let builtInLight = try capture("Built-in GitHub Light Default after GitHub Dark Default")
         for index in 0..<3 {
             XCTAssertGreaterThan(distance(builtInDark[index], builtInLight[index]), 0.4)
         }
 
         selectInSettings("Ayu Light", pickerIndex: 2)
-        let customLight = try capture("Custom Ayu Light after built-in Default Light")
+        let customLight = try capture("Custom Ayu Light after built-in GitHub Light Default")
         XCTAssertGreaterThan(distance(builtInLight[1], customLight[1]), 0.012)
         XCTAssertLessThan(distance(customLight[0], customLight[1]), 0.012)
         XCTAssertLessThan(distance(customLight[2], customLight[1]), 0.012)
