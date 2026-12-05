@@ -46,21 +46,15 @@ final class ThemeChanges {
 /// `NSColor` properties derive window chrome from the same palette and adapt
 /// to the system appearance.
 enum Theme {
-    nonisolated static let defaultDarkThemeName = "Default Dark"
-    nonisolated static let defaultLightThemeName = "Default Light"
+    nonisolated static let defaultDarkThemeName = "GitHub Dark Default"
+    nonisolated static let defaultLightThemeName = "GitHub Light Default"
 
     @MainActor static let changes = ThemeChanges()
 
-    /// Bailey's built-in themes: the GitHub Default palettes under bailey's own
-    /// names. Selecting one keeps the project sidebar's native translucent
-    /// material (see `ProjectsPanelView`); picking the catalog originals — or any
-    /// other theme — paints the flat theme shade instead.
-    nonisolated static let defaultDarkDefinition = baileyDefault(
-        named: defaultDarkThemeName, from: "GitHub Dark Default", dark: true
-    )
-    nonisolated static let defaultLightDefinition = baileyDefault(
-        named: defaultLightThemeName, from: "GitHub Light Default", dark: false
-    )
+    /// Use the catalog's own palette and name for the shipping defaults.
+    /// The default selection still keeps the native Projects material.
+    nonisolated static let defaultDarkDefinition = catalogDefault(named: defaultDarkThemeName, dark: true)
+    nonisolated static let defaultLightDefinition = catalogDefault(named: defaultLightThemeName, dark: false)
 
     /// Shared app and terminal palettes. Each appearance has 29 catalog themes
     /// plus Bailey's default, keeping each picker capped at 30 choices.
@@ -128,8 +122,7 @@ enum Theme {
         "Tomorrow",
     ]
 
-    /// Bailey's Default comes first; the duplicate GitHub Default catalog rows
-    /// are intentionally omitted because the built-ins use those palettes.
+    /// The GitHub default comes first and appears only once.
     nonisolated static let commonDarkThemes: [GhosttyThemeDefinition] =
         [defaultDarkDefinition] + GhosttyThemeCatalog.allThemes.filter {
             $0.isDark && commonDarkCatalogThemeNames.contains($0.name)
@@ -176,23 +169,6 @@ enum Theme {
         selection.withLock { dark ? $0.dark : $0.light }
     }
 
-    /// A copy of a catalog theme under a bailey-owned name.
-    private nonisolated static func baileyDefault(
-        named name: String, from catalogName: String, dark: Bool
-    ) -> GhosttyThemeDefinition {
-        let base = fallback(named: catalogName, dark: dark)
-        return GhosttyThemeDefinition(
-            name: name,
-            background: base.background,
-            foreground: base.foreground,
-            cursorColor: base.cursorColor,
-            cursorText: base.cursorText,
-            selectionBackground: base.selectionBackground,
-            selectionForeground: base.selectionForeground,
-            palette: base.palette
-        )
-    }
-
     static var background: NSColor { dynamic { $0.backgroundNSColor } }
     static var sidebar: NSColor { dynamic { $0.sidebarNSColor } }
     static var accent: NSColor { dynamic { $0.accentNSColor } }
@@ -223,7 +199,7 @@ enum Theme {
     }
 
     /// Last-resort definition should a default name ever leave the catalog.
-    private nonisolated static func fallback(named name: String, dark: Bool) -> GhosttyThemeDefinition {
+    private nonisolated static func catalogDefault(named name: String, dark: Bool) -> GhosttyThemeDefinition {
         GhosttyThemeCatalog.theme(named: name) ?? GhosttyThemeDefinition(
             name: name,
             background: dark ? "0d1117" : "ffffff",

@@ -356,6 +356,20 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertFalse(saved.cursorBlinking)
     }
 
+    func testFormerDefaultNamesResolveToTheNamedGitHubDefaults() throws {
+        try """
+        theme-dark = "Default Dark"
+        theme-light = "Default Light"
+        """.write(to: configURL, atomically: true, encoding: .utf8)
+        let settings = AppSettings(configURL: configURL)
+        XCTAssertEqual(settings.themeDark, "GitHub Dark Default")
+        XCTAssertEqual(settings.themeLight, "GitHub Light Default")
+        settings.themeDark = "Dracula"
+        let restored = AppSettings(configURL: configURL)
+        XCTAssertEqual(restored.themeDark, "Dracula")
+        XCTAssertEqual(restored.themeLight, "GitHub Light Default")
+    }
+
     func testThemeRevisionInvalidatesObserversAndUpdatesNativePalette() {
         let settings = AppSettings(configURL: configURL)
         let previousLight = Theme.terminal(dark: false).name

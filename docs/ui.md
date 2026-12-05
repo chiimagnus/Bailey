@@ -43,8 +43,9 @@ Bailey 是自由组装的 AI IDE，以原生终端工作区支持开发者使用
 | [WorkspaceChrome.swift](../Bailey/UI/Components/WorkspaceChrome.swift) | 标签、工具按钮及其共享外壳 |
 | [WindowChrome.swift](../Bailey/UI/Components/WindowChrome.swift) | 原生窗口接入与窗口外壳 |
 
-外观支持系统、浅色、深色。终端和周边 UI 从选择的 Ghostty 主题解析，
-Bailey 内置 Default 主题保留既有材质效果，其他主题按对应颜色呈现；
+外观支持系统、浅色、深色。工作区与终端共用所选配色，每种外观各自保存。
+默认直接使用 GitHub Light Default 和 GitHub Dark Default，保留 Projects 原生材质；
+其他主题按各自的 Ghostty 配色呈现。
 动态主题改变应更新现有原生表面，而不是重新创建内容。
 Dock 根背景与 Files／Git 侧栏按当前外观从已选主题直接解析颜色，
 避免缓存的动态 `NSColor` 在换色后残留旧背景；Projects、工具栏与编辑器无需切换面板即可同步更新。
@@ -152,11 +153,9 @@ Dock 标签的右键目标仅在菜单期间优先作为 ⌘W 的关闭目标。
 设置窗口采用 SwiftUI 单实例 `Window` 和 `NavigationSplitView`。左侧为分类，
 右侧的原生工具栏显示前进、后退及当前分类，表单内容独立滚动。具体设置见 [settings.md](features/settings.md)。
 
-侧栏选中行使用 Ghostty 主题强调色，标题为白色、图标使用 `Color.primary`；
-未选中图标及两栏背景也随主题变化。普通文字、下拉菜单和按钮保持正文色，强调色只用于选中行、
-滑块与开关，不向整个窗口应用 `.tint`。SwiftUI 直接使用解析后的主题颜色，切换主题时不得保留旧色；
-内置 Default 主题保留原生材质。System／Light／Dark 在 macOS 27 起使用 `.tabs`，
-旧系统使用 `.segmented`。
+设置窗口沿用系统背景、侧栏及强调色，不随工作区配色改变。
+System／Light／Dark 在 macOS 27 起使用 `.tabs`，旧系统使用 `.segmented`。
+明暗配色各有 30 个选项，各自的 GitHub 默认款放在第一项，不另列重复的别名。
 
 偏好和 Git 布局使用 SwiftUI；端口转发面板与终端加粗预览沿用现有后端，不另建控件体系。
 

@@ -1,4 +1,5 @@
 import AppKit
+import GhosttyTheme
 import SwiftUI
 import XCTest
 @testable import Bailey
@@ -19,6 +20,20 @@ final class GitGraphPaletteTests: XCTestCase {
         let a = luminance(first)
         let b = luminance(second)
         return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+    }
+
+    func testDefaultNamesResolveTheOriginalCatalogPalettesWithoutDuplicates() throws {
+        for (dark, name, choices) in [
+            (true, "GitHub Dark Default", Theme.commonDarkThemes),
+            (false, "GitHub Light Default", Theme.commonLightThemes)
+        ] {
+            let catalog = try XCTUnwrap(GhosttyThemeCatalog.theme(named: name))
+            XCTAssertEqual(Theme.definition(named: name), catalog)
+            XCTAssertEqual(choices.first, catalog)
+            XCTAssertEqual(choices.count, 30)
+            XCTAssertEqual(choices.filter { $0.name == name }.count, 1)
+            XCTAssertEqual(catalog.isDark, dark)
+        }
     }
 
     func testGraphPaletteFollowsGhosttyANSIColors() {
@@ -89,8 +104,8 @@ final class GitGraphPaletteTests: XCTestCase {
             (true, "Catppuccin Macchiato", "Dracula"),
             (false, "Rose Pine Dawn", "Ayu Light"),
         ] {
-            Theme.reloadSelection(light: dark ? "Default Light" : first,
-                                  dark: dark ? first : "Default Dark")
+            Theme.reloadSelection(light: dark ? Theme.defaultLightThemeName : first,
+                                  dark: dark ? first : Theme.defaultDarkThemeName)
             let rail = CommitGraphLayout.Rail(lane: 0, color: 0)
             let host = NSHostingView(rootView: CommitGraphRails(
                 bottomRails: [rail], fontScale: 1, laneSpacing: 9
@@ -113,8 +128,8 @@ final class GitGraphPaletteTests: XCTestCase {
                 return bitmap
             }
             let before = try capture()
-            Theme.reloadSelection(light: dark ? "Default Light" : second,
-                                  dark: dark ? second : "Default Dark")
+            Theme.reloadSelection(light: dark ? Theme.defaultLightThemeName : second,
+                                  dark: dark ? second : Theme.defaultDarkThemeName)
             var changed = 0
             let repainted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 guard let after = try? capture() else { return false }

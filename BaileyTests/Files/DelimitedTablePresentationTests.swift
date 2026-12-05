@@ -1087,7 +1087,7 @@ final class DelimitedTablePresentationTests: XCTestCase {
                 XCTAssertEqual(grid.table.documentColumns[4].width, 194)
                 XCTAssertEqual(grid.scrollView.contentView.bounds.origin, origin)
                 XCTAssertEqual(file.textPreviewRequestID, revision)
-                if name == "Default Light" || name == "Dracula" { try capture(expected: expected, name: name) }
+                if name == Theme.defaultLightThemeName || name == "Dracula" { try capture(expected: expected, name: name) }
             }
         }
         grid.cancelEditing()

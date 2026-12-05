@@ -4883,8 +4883,8 @@ final class FileTreeTests: XCTestCase {
         let folder = TreeDisplayModel.Row(name: "scripts", path: "/fixture/scripts", isDirectory: true)
         let compact = TreeDisplayModel.Row(name: "bin", path: "/fixture/tools/bin", isDirectory: true,
                                            compactPrefix: [.init(name: "tools", path: "/fixture/tools")])
-        let themes = [("Default Dark", true), ("TokyoNight", true), ("Nord", true),
-                      ("Default Light", false), ("iTerm2 Solarized Light", false)]
+        let themes = [(Theme.defaultDarkThemeName, true), ("TokyoNight", true), ("Nord", true),
+                      (Theme.defaultLightThemeName, false), ("iTerm2 Solarized Light", false)]
         func distance(_ a: NSColor, _ b: NSColor) -> CGFloat {
             abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent)
                 + abs(a.blueComponent - b.blueComponent)
