@@ -650,10 +650,11 @@ struct RecentCommitsView: View {
                         ? key.historicalFiles[commit.hash]
                         : commit.stash.flatMap { key.stashFiles[$0.oid] }
                     guard case .loaded = state else { return nil }
-                    return "commit:" + commit.id
+                    return GitStatusModel.historyFolderPrefix(key.repository) + commit.id
                 })
                 let worktreeSections = Set(expanded.compactMap(\.worktree).flatMap { worktree in
-                    ["merge", "staged", "changes"].map { "worktree:" + worktree.path + ":" + $0 }
+                    let prefix = GitStatusModel.worktreeFolderPrefix(worktree.path)
+                    return ["merge", "staged", "changes"].map { prefix + $0 }
                 })
                 historical = historical.filter { historySections.contains($0.key) }
                 worktrees = worktrees.filter { worktreeSections.contains($0.key) }
@@ -680,13 +681,13 @@ struct RecentCommitsView: View {
 
         mutating func worktreeRows(
             _ files: [GitStatusModel.Entry], section: String, collapsed: Set<String>,
-            row: (GitStatusModel.Entry) -> TreeDisplayModel.Row
+            disclosurePrefix: String, row: (GitStatusModel.Entry) -> TreeDisplayModel.Row
         ) -> (nodes: [TreeDisplayModel.Row], byPath: [String: GitStatusModel.Entry]) {
             if worktrees[section]?.files != files {
                 worktrees[section] = FileIndex(files, section: section, row: row)
             }
             let index = worktrees[section]!
-            return (index.tree.rows(collapsed: collapsed), index.byPath)
+            return (index.tree.rows(collapsed: collapsed, disclosurePrefix: disclosurePrefix), index.byPath)
         }
 
         private static func folderID(_ commitID: String, section: String, path: String) -> String {
@@ -742,7 +743,7 @@ struct RecentCommitsView: View {
                     content: .placeholder(String(localized: "No changed files", table: "Git"))))
             } else if key.mode == .tree
                 && (commit.stash == nil || Set(files.map(\.path)).count == files.count) {
-                let section = "commit:" + commit.id
+                let section = GitStatusModel.historyFolderPrefix(key.repository) + commit.id
                 let projection = historyRows(files, section: section, collapsed: key.collapsed,
                                                            row: RecentCommitsView.displayRow)
                 var parents: [(path: String, id: String)] = []
@@ -785,6 +786,7 @@ struct RecentCommitsView: View {
                 ("changes", String(localized: "CHANGES", table: "Sidebar"), false,
                     worktree.entries.filter { !$0.isConflict && $0.unstaged != "." })
             ]
+            let disclosurePrefix = GitStatusModel.worktreeFolderPrefix(worktree.path)
             for section in sections where !section.entries.isEmpty {
                 let parentID = key.prefix + commit.id
                 rows.append(GraphRow(id: parentID + "\u{0}section\u{0}" + section.name,
@@ -794,9 +796,10 @@ struct RecentCommitsView: View {
                           status: .init(RecentCommitsView.worktreeDisplayStatus(entry, staged: section.staged)))
                 }
                 if key.mode == .tree {
-                    let sectionKey = "worktree:" + worktree.path + ":" + section.name
+                    let sectionKey = disclosurePrefix + section.name
                     let projection = worktreeRows(
-                        section.entries, section: sectionKey, collapsed: key.collapsed, row: displayRow
+                        section.entries, section: sectionKey, collapsed: key.collapsed,
+                        disclosurePrefix: disclosurePrefix, row: displayRow
                     )
                     var parents: [(path: String, id: String)] = []
                     for node in projection.nodes {
@@ -808,7 +811,7 @@ struct RecentCommitsView: View {
                         if node.isDirectory {
                             let rowID = Self.folderID(parentID, section: section.name, path: node.path)
                             rows.append(GraphRow(id: rowID, commitIndex: index, parent: parent,
-                                content: .folder(node, key: sectionKey + ":" + node.path)))
+                                content: .folder(node, key: disclosurePrefix + node.path)))
                             parents.append((node.path, rowID))
                         } else if let entry = projection.byPath[node.path] {
                             rows.append(GraphRow(
@@ -848,11 +851,18 @@ struct RecentCommitsView: View {
     }
 
     private var displayKey: GraphDisplayKey {
-        GraphDisplayKey(
+        let expanded = expandedCommitIDs
+        let historyPrefix = GitStatusModel.historyFolderPrefix(repoRoot)
+        let collapsed = viewMode == .tree ? Set(collapsedFolders.filter { key in
+            if key.hasPrefix("worktree:"), let separator = key.firstIndex(of: "\u{0}") {
+                return expanded.contains(String(key[..<separator]))
+            }
+            return key.hasPrefix(historyPrefix)
+        }) : []
+        return GraphDisplayKey(
             scope: selectionScope, repository: repoRoot, commits: commits,
             historicalFiles: historicalFilesByOID, stashFiles: stashFilesByOID,
-            expanded: expandedCommitIDs,
-            collapsed: Set(collapsedFolders.filter { $0.hasPrefix("commit:") || $0.hasPrefix("worktree:") }),
+            expanded: expanded, collapsed: collapsed,
             mode: viewMode, commitsWithMessage: Set(commitMessages.compactMap { $0.value.isEmpty ? nil : $0.key })
         )
     }

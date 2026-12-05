@@ -1678,6 +1678,10 @@ final class GitChangesUITests: XCTestCase {
         commit.click()
         XCTAssertFalse(buttons(stageTitles).firstMatch.exists)
 
+        let child = WorkspaceUITestSupport.fileRow(insideA, in: window, relativeTo: fixture.root)
+        XCTAssertTrue(child.waitForExistence(timeout: 10))
+        folder.click()
+        XCTAssertTrue(child.waitForNonExistence(timeout: 5), "The user can fold the unstaged folder")
         folder.hover()
         XCTAssertTrue(buttons(stageTitles).firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(stageAll.exists || discardAll.exists)
@@ -1698,6 +1702,7 @@ final class GitChangesUITests: XCTestCase {
         folder.hover()
         let unstageTitles = ["Unstage Changes", "取消暂存更改"]
         XCTAssertTrue(buttons(unstageTitles).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(child.exists, "The staged folder must not reopen after a real index write")
         let unstage = try XCTUnwrap(inlineAction(unstageTitles, on: folder),
                                     "The hovered staged folder must offer inline Unstage after the index changes")
         XCTAssertTrue(unstage.isHittable)
@@ -1707,6 +1712,14 @@ final class GitChangesUITests: XCTestCase {
                 && (try? fixture.git(["show", ":selected/b.txt"])) == Data("B old\n".utf8)
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [unstaged], timeout: 25), .completed)
+        let returnedFolder = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            folder.hover()
+            return inlineAction(stageTitles, on: folder)?.exists == true
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [returnedFolder], timeout: 15), .completed)
+        XCTAssertFalse(child.exists, "Unstage must preserve the same disclosure")
+        folder.click()
+        XCTAssertTrue(child.waitForExistence(timeout: 10), "The user can still reopen the folder")
         XCTAssertEqual(try fixture.git(["show", ":outside/c.txt"]), Data("C old\n".utf8))
         XCTAssertEqual(try Data(contentsOf: outside), Data("C new\n".utf8))
         XCTAssertEqual(try Data(contentsOf: insideA), Data("A new\n".utf8))

@@ -981,10 +981,7 @@ final class GitStatusModel {
             pathFlags = prepared?.pathFlags ?? StatusPresentation.Section.summarizePaths(entries)
         }
 
-        mutating func rows(mode: GitViewMode, collapsed: Set<String>) -> [ChangeItem] {
-            let folders = mode == .tree ? Set(collapsed.filter {
-                $0.hasPrefix(section.rawValue + ":")
-            }) : []
+        mutating func rows(mode: GitViewMode, folders: Set<String>, disclosurePrefix: String) -> [ChangeItem] {
             if let projection, projection.mode == mode, projection.folders == folders {
                 return projection.rows
             }
@@ -1000,7 +997,7 @@ final class GitStatusModel {
                     positions = Dictionary(entries.enumerated().map { ($0.element.path, $0.offset) },
                                            uniquingKeysWith: { first, _ in first })
                 }
-                rows = tree!.rows(collapsed: folders).compactMap { row in
+                rows = tree!.rows(collapsed: folders, disclosurePrefix: disclosurePrefix).compactMap { row in
                     if row.isDirectory { return ChangeItem(kind: section, row: row, entry: nil) }
                     guard let position = positions[row.path] else { return nil }
                     return ChangeItem(kind: section, row: row, entry: entries[position])
@@ -1019,9 +1016,8 @@ final class GitStatusModel {
     func displayChanges(
         filter: String, mode: GitViewMode, closed: Set<ChangeSection>
     ) -> ChangeDisplay {
-        let folders = mode == .tree ? Set(collapsedFolders.filter {
-            $0.hasPrefix("merge:") || $0.hasPrefix("staged:") || $0.hasPrefix("unstaged:")
-        }) : []
+        let disclosurePrefix = Self.worktreeFolderPrefix(repoRoot)
+        let folders = mode == .tree ? Set(collapsedFolders.filter { $0.hasPrefix(disclosurePrefix) }) : []
         let sourceKey = ChangeSourceKey(
             scope: currentScope, repository: repoRoot, entriesRevision: changeEntriesRevision,
             filter: filter.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1047,7 +1043,7 @@ final class GitStatusModel {
         }
         func rows(_ section: ChangeSection) -> [ChangeItem] {
             guard !closed.contains(section) else { return [] }
-            return changeSourceCache!.sections[section]!.rows(mode: mode, collapsed: folders)
+            return changeSourceCache!.sections[section]!.rows(mode: mode, folders: folders, disclosurePrefix: disclosurePrefix)
         }
         let mergeCount = changeSourceCache!.sections[.merge]!.entries.count
         let stagedCount = changeSourceCache!.sections[.staged]!.entries.count
@@ -1650,13 +1646,25 @@ final class GitStatusModel {
     @ObservationIgnored private var localWatcherForeground = true
     private static let recentCommitPageSize = 30
     private var recentCommitLimit = recentCommitPageSize
-    /// Folding a Git directory is navigation state, not part of a status
-    /// refresh. Key by machine and root so different repositories stay apart.
-    private var collapsedFoldersByRoot: [String: Set<String>] = [:]
+    // The same checkout can be reached through a subdirectory or another
+    // worktree's Graph. Folder keys contain the real checkout or history root.
+    private var collapsedFoldersByMachine: [String: Set<String>] = [:]
 
     var collapsedFolders: Set<String> {
-        get { collapsedFoldersByRoot[scopedRoot] ?? [] }
-        set { collapsedFoldersByRoot[scopedRoot] = newValue }
+        get { collapsedFoldersByMachine[workspaceScope] ?? [] }
+        set { collapsedFoldersByMachine[workspaceScope] = newValue }
+    }
+
+    nonisolated static func worktreeFolderPrefix(_ root: String) -> String {
+        "worktree:" + root + "\u{0}"
+    }
+
+    nonisolated static func historyFolderPrefix(_ root: String) -> String {
+        "commit:" + root + "\u{0}"
+    }
+
+    func toggleChangeFolder(_ path: String) {
+        toggleCollapsedFolder(Self.worktreeFolderPrefix(repoRoot) + path)
     }
 
     func toggleCollapsedFolder(_ key: String) {

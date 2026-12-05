@@ -251,15 +251,27 @@ nonisolated enum TreeDisplayModel {
             subtreeEnds = ends
         }
 
-        func rows(collapsed: Set<String>) -> [Row] {
+        func rows(collapsed: Set<String>, disclosurePrefix: String? = nil) -> [Row] {
             guard !collapsed.isEmpty else { return expandedRows }
+            let prefix = disclosurePrefix ?? self.prefix
             // Disclosure walks only visible rows and jumps over a folded
             // subtree; no rebuilding or visiting its hidden descendants.
             var result: [Row] = []
             var index = 0
             while index < expandedRows.count {
                 var row = expandedRows[index]
-                if row.isDirectory, collapsed.contains(prefix + row.path) {
+                if row.isDirectory, let folded = row.compactPrefix.firstIndex(where: {
+                    collapsed.contains(prefix + $0.path)
+                }) {
+                    // A different section or filter may compact a folded ancestor.
+                    // Keep that ancestor actionable, without walking its hidden children.
+                    let folder = row.compactPrefix[folded]
+                    row = Row(name: folder.name, path: folder.path, isDirectory: true,
+                              isSymlink: folder.isSymlink, depth: row.depth,
+                              compactPrefix: Array(row.compactPrefix[..<folded]),
+                              status: row.status, namespace: row.namespace)
+                    index = subtreeEnds[index]
+                } else if row.isDirectory, collapsed.contains(prefix + row.path) {
                     row.isExpanded = false
                     index = subtreeEnds[index]
                 } else {

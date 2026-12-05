@@ -455,7 +455,7 @@ final class GitPanelVisibilityTests: XCTestCase {
                 let start = ProcessInfo.processInfo.systemUptime
                 manager.selectProject(id: fixture.project.id)
                 manager.syncGitStatus(model)
-                let folders: Set<String> = ["unstaged:Resources", "staged:StagedResources"]
+                let folders = Set(["Resources", "StagedResources"].map { GitStatusModel.worktreeFolderPrefix(model.repoRoot) + $0 })
                 if pass == 1 {
                     model.collapsedFolders.formUnion(folders)
                 } else {
@@ -478,7 +478,7 @@ final class GitPanelVisibilityTests: XCTestCase {
             let start = ProcessInfo.processInfo.systemUptime
             manager.selectProject(id: fixture.project.id)
             manager.syncGitStatus(model)
-            model.collapsedFolders.subtract(["unstaged:Resources", "staged:StagedResources"])
+            model.collapsedFolders.subtract(["Resources", "StagedResources"].map { GitStatusModel.worktreeFolderPrefix(model.repoRoot) + $0 })
             let selected = ProcessInfo.processInfo.systemUptime
             layout()
             let firstLayout = ProcessInfo.processInfo.systemUptime
@@ -719,7 +719,7 @@ final class GitPanelVisibilityTests: XCTestCase {
         let nativeViews = views(host).count
         print("GIT_GRAPH_SCALE files=\(count) first_expand=\(elapsed) native_views=\(nativeViews)")
         XCTAssertLessThan(nativeViews, 1_000, "The expanded commit must not mount thousands of offscreen file rows")
-        let key = "commit:" + commit.id + ":folder"
+        let key = GitStatusModel.historyFolderPrefix(model.repoRoot) + commit.id + ":folder"
         for _ in 0..<2 {
             model.toggleCollapsedFolder(key)
             try await waitFor { (scroll.documentView?.frame.height ?? .infinity) < before + 150 }
