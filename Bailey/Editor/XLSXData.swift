@@ -110,12 +110,22 @@ nonisolated struct XLSXWorkbook: Sendable {
                     throw XLSXDataError.malformed
                 }
             }
+            if number == nil, let reference = row.cells.lazy.compactMap(\.reference).first {
+                number = try XLSXCoordinate(reference).row
+            }
+            var previousColumn = 0
             for cell in row.cells {
                 try Task.checkCancellation()
-                let at = try XLSXCoordinate(cell.reference)
-                let expected = number ?? at.row
-                guard expected == at.row, seen.insert(at).inserted else { throw XLSXDataError.malformed }
-                number = expected
+                guard let number else { throw XLSXDataError.malformed }
+                let at: XLSXCoordinate
+                if let reference = cell.reference {
+                    at = try XLSXCoordinate(reference)
+                } else {
+                    guard previousColumn < XLSXCoordinate.maxColumn else { throw XLSXDataError.malformed }
+                    at = XLSXCoordinate(row: number, column: previousColumn + 1)
+                }
+                guard number == at.row, seen.insert(at).inserted else { throw XLSXDataError.malformed }
+                previousColumn = at.column
                 if let payload = try value(cell) { cells[at] = payload }
             }
             if let number, !rows.insert(number).inserted { throw XLSXDataError.malformed }

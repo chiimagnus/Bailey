@@ -35,7 +35,7 @@ public enum CellType: String, Decodable {
  [wiki.ucl.ac.uk](https://wiki.ucl.ac.uk/display/~ucftpw2/2013/10/22/Using+git+for+version+control+of+Excel+spreadsheets+-+part+2+of+3).
  */
 public struct Cell: Decodable {
-  public let reference: String
+  public let reference: String?
   public let type: CellType?
   public let styleIndex: Int?
 

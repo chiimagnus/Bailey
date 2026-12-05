@@ -85,8 +85,7 @@ import ZIPFoundation
             #"<c r="A1" t="b"><v>35</v></c>"#,
             #"<c r="A1"><v>3.2oops</v></c>"#,
             #"<c r="A1" s="900"><v>2</v></c>"#,
-            #"<c r="A1"><v>2</v><v>3</v></c>"#,
-            #"<c><v>2</v></c>"#
+            #"<c r="A1"><v>2</v><v>3</v></c>"#
         ] {
             do {
                 let workbook = try await book(package(rows: #"<row r="1">"# + cells + "</row>"))
@@ -368,6 +367,88 @@ import ZIPFoundation
         let csv = try await sheet.csvExport()
         XCTAssertEqual(String(decoding: csv.bytes, as: UTF8.self), ",0,")
         XCTAssertTrue(csv.hasAmbiguousEmptyValues)
+    }
+
+    func testOmittedCellReferencesFollowTheirKnownRowAndPreviousColumn() async throws {
+        let workbook = try await book(package(rows: #"""
+          <row r="1"><c><v>10</v></c><c r="C1"><v>30</v></c><c><v>40</v></c></row>
+          <row><c><v>50</v></c><c r="C7"><v>70</v></c><c><v>80</v></c></row>
+          <row r="1048576"><c r="XFC1048576"><v>90</v></c><c><v>100</v></c></row>
+          """#))
+        let sheet = try await workbook.readSheet(workbook.sheets[0])
+        for (row, column, expected) in [(1, 1, "10"), (1, 3, "30"), (1, 4, "40"),
+                                        (7, 1, "50"), (7, 3, "70"), (7, 4, "80"),
+                                        (1048576, 16383, "90"), (1048576, 16384, "100")] {
+            XCTAssertEqual(sheet.cells[.init(row: row, column: column)], .number(expected))
+        }
+        XCTAssertNil(sheet.cells[.init(row: 1, column: 2)])
+        XCTAssertEqual(sheet.extent, .init(row: 1048576, column: 16384))
+    }
+
+    func testOptionalReferencesUseTheNativeTabForBothOOXMLNamespaces() async throws {
+        for strict in [false, true] {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let source = try package(rows:
+                #"<row r="1"><c><f>1+1</f></c><c r="C1"><v>42</v></c><c><v>43</v></c></row>"#, strict: strict)
+            let url = root.appendingPathComponent("optional.xlsx")
+            try source.write(to: url)
+            let tab = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+            tab.loadIfNeeded()
+            _ = try? await tab.waitForText()
+            tab.prepareDocumentPreview()
+            defer { tab.retireContent() }
+            XCTAssertNil(tab.documentPreview, "A valid workbook must not enter Quick Look")
+            let preview = try XCTUnwrap(tab.xlsxDataPreview)
+            await preview.prepare()?.value
+            XCTAssertNil(preview.error)
+            XCTAssertEqual(preview.sheet?.cells[.init(row: 1, column: 3)], .number("42"))
+            XCTAssertEqual(preview.sheet?.cells[.init(row: 1, column: 4)], .number("43"))
+            let window = GridTestWindow(contentRect: .init(x: -800, y: -800, width: 600, height: 260),
+                                        styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            let grid = XLSXGridView(frame: window.contentRect(forFrameRect: window.frame))
+            grid.canFocus = { true }
+            grid.isActive = { true }
+            window.contentView = grid
+            defer { grid.detach(); window.close() }
+            window.orderBack(nil)
+            grid.update(preview, theme: Theme.terminal(dark: false), fontSize: 17)
+            var inspected: String?
+            grid.onInspect = { inspected = $0 }
+            grid.select(.init(row: 1, column: 1), extending: false, bringsFocus: true)
+            grid.inspectSelection()
+            XCTAssertEqual(inspected, XLSXValue.formulaWithoutResult.displayText)
+            grid.select(.init(row: 1, column: 4), extending: false, bringsFocus: true)
+            grid.inspectSelection()
+            XCTAssertEqual(inspected, "43")
+            XCTAssertEqual(try Data(contentsOf: url), source)
+        }
+    }
+
+    func testInferredCellReferencesStillRejectAmbiguousAndOutOfRangePositions() async throws {
+        for rows in [
+            #"<row><c><v>1</v></c></row>"#,
+            #"<row r="1"><c><v>1</v></c><c r="A1"><v>2</v></c></row>"#,
+            #"<row r="1"><c r="A2"><v>1</v></c><c><v>2</v></c></row>"#,
+            #"<row r="1048576"><c r="XFD1048576"><v>1</v></c><c><v>2</v></c></row>"#,
+            #"<row r="1048577"><c><v>1</v></c></row>"#,
+            #"<row r="0"><c><v>1</v></c></row>"#,
+            #"<row><c r="C7"><v>1</v></c><c r="A8"><v>2</v></c></row>"#
+        ] {
+            do {
+                let workbook = try await book(package(rows: rows))
+                _ = try await workbook.readSheet(workbook.sheets[0])
+                XCTFail("Unknown, conflicting, or out-of-range coordinates must not shift cells: \(rows)")
+            } catch { }
+        }
+        let workbook = try await book(package(rows:
+            #"<row r="1"><c r="C1"><v>3</v></c><c><v>4</v></c><c r="A1"><v>1</v></c><c><v>2</v></c></row>"#))
+        let sheet = try await workbook.readSheet(workbook.sheets[0])
+        for column in 1...4 {
+            XCTAssertEqual(sheet.cells[.init(row: 1, column: column)], .number(String(column)))
+        }
     }
 
     func testEarlyEndOfArchiveEnumerationCannotAcceptPartialWorkbook() async throws {
@@ -700,7 +781,7 @@ import ZIPFoundation
     }
 
     private func package(date1904: Bool = false, visible: Bool = true, rows: String? = nil,
-                         extraRelation: String = "", extraMembers: [String: String] = [:]) throws -> Data {
+                         extraRelation: String = "", extraMembers: [String: String] = [:], strict: Bool = false) throws -> Data {
         let index = ["sheets/first.xml", "sheets/two.xml", "hidden.xml", "veryhidden.xml"].map {
             #"<Override PartName="/custom/\#($0)" ContentType="\#(type)worksheet+xml"/>"#
         }.joined()
@@ -734,7 +815,9 @@ import ZIPFoundation
         ]
         let archive = try Archive(accessMode: .create)
         for (path, xml) in members.merging(extraMembers, uniquingKeysWith: { _, extra in extra }) {
-            let bytes = Data(xml.utf8)
+            let encoded = strict ? xml.replacingOccurrences(of: sheetNS, with: XLSXPackage.strict)
+                .replacingOccurrences(of: relationshipNS, with: "http://purl.oclc.org/ooxml/officeDocument/relationships") : xml
+            let bytes = Data(encoded.utf8)
             try archive.addEntry(with: path, type: .file, uncompressedSize: Int64(bytes.count),
                                  compressionMethod: .deflate) { offset, count in
                 bytes.subdata(in: Int(offset)..<(Int(offset) + count))
