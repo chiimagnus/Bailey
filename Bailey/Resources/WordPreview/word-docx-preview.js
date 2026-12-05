@@ -4433,6 +4433,10 @@
                         break;
                 }
             }
+            for (const child of result.children) {
+                if (child.type === DomType.Chart || child.type === DomType.ChartEx)
+                    child.cssStyle = { width: result.cssStyle.width, height: result.cssStyle.height };
+            }
             const safeWrapText = wrapText && WRAP_TEXT_ALLOWED.has(wrapText) ? wrapText : null;
             const safeRelativeH = RELATIVE_FROM_ALLOWED.has(posX.relative) ? posX.relative : "page";
             const floatFromWrapText = (wt, align) => {
@@ -7028,6 +7032,8 @@
         const doc = document;
         const svg = doc.createElementNS(SVG_NS, "svg");
         svg.setAttribute("viewBox", `0 0 ${VIEW_W} ${VIEW_H}`);
+        svg.setAttribute("width", String(VIEW_W));
+        svg.setAttribute("height", String(VIEW_H));
         svg.setAttribute("role", "img");
         svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
         svg.style.maxWidth = "100%";
@@ -10401,16 +10407,20 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
             try {
                 const themePalette = this.document?.themePart?.theme?.colorScheme?.colors ?? null;
                 const svg = renderChart(part.chart, { themePalette });
-                const wrapper = this.createElement("span");
-                wrapper.className = `${this.className}-chart`;
-                wrapper.style.display = "inline-block";
-                wrapper.appendChild(svg);
+                const wrapper = this.makeChartSurface(elem, svg);
                 scheduleLegendOverflowAdjust(svg);
                 return wrapper;
             }
             catch {
                 return fallback;
             }
+        }
+        makeChartSurface(elem, svg) {
+            const wrapper = this.toHTML(elem, ns.html, "div", [svg]);
+            wrapper.classList.add(`${this.className}-chart`);
+            svg.style.width = "100%";
+            svg.style.height = "100%";
+            return wrapper;
         }
         renderChartEx(elem) {
             const fallback = this.createElement("div");
@@ -10442,11 +10452,8 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
                             break;
                     }
                     if (svg) {
-                        const wrapper = this.createElement("span");
-                        wrapper.className = `${this.className}-chart`;
-                        wrapper.style.display = "inline-block";
+                        const wrapper = this.makeChartSurface(elem, svg);
                         wrapper.setAttribute("data-chart-kind", chart.kind);
-                        wrapper.appendChild(svg);
                         return wrapper;
                     }
                 }

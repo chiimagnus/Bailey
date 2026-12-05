@@ -9,13 +9,14 @@
   使两种 OOXML 都按声明的关系读取部件，并统一分组绘图的尺寸、文字和图片坐标；
   按 BOM 识别 UTF-8／UTF-16 XML，二进制资源仍按原字节读取。
   以文档的明确分页与分节边界组织页面，不推测 Word 的自动分页。
+  按 DrawingML 的绘图尺寸呈现普通和扩展图表的 SVG 表面。
   不直接编辑生成文件。
 - JSZip 3.10.2：npm 发行包中的 `dist/jszip.min.js`，使用 MIT 许可选项。
   保留 JSZip 及实际发行 bundle 所含依赖的许可，不从 CDN 加载。
 - `word-reader.js` 是 Bailey 的阅读装配：接受已验证的文档字节，等待实际图片解码并报告特定缺失，
   不执行宏或 altChunk，不打开外部程序。
 
-- `word-docx-preview.js`: SHA-256 `aff17b1795a70927f790e406c573a114f2a1567170011efb572dc2f018c27ae1`, 517,283 bytes.
+- `word-docx-preview.js`: SHA-256 `cda05eea1d5a0e2121455fe14ba9fa9d114d46631b11aeebeaa954ca88bca9e3`, 517,589 bytes.
 - `word-jszip.min.js`: SHA-256 `7f839b2d4688b845c105ebf5d2f9803075f91ea0fe72bdaac176c3a04dd3d2c1`, 97,781 bytes.
 
 许可见 `Resources/Licenses/LICENSE-word-*`。

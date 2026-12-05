@@ -10,6 +10,21 @@ index f4e1ea6..7f240f7 100644
   */`,
  	sourcemap: true,
  }
+diff --git a/src/charts/render.ts b/src/charts/render.ts
+index 17f080f..bdbd49d 100644
+--- a/src/charts/render.ts
++++ b/src/charts/render.ts
+@@ -106,6 +106,10 @@ export function renderChart(model: ChartModel, options?: RenderChartOptions): SV
+     const doc: Document = document;
+     const svg = doc.createElementNS(SVG_NS, "svg") as SVGElement;
+     svg.setAttribute("viewBox", `0 0 ${VIEW_W} ${VIEW_H}`);
++    // The shrink-to-fit Word drawing wrapper needs the SVG's intrinsic
++    // size. Without it, WebKit resolves a flex-sized chart to zero.
++    svg.setAttribute("width", String(VIEW_W));
++    svg.setAttribute("height", String(VIEW_H));
+     svg.setAttribute("role", "img");
+     svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
+     svg.style.maxWidth = "100%";
 diff --git a/src/common/open-xml-package.ts b/src/common/open-xml-package.ts
 index 159048f..dd2951b 100644
 --- a/src/common/open-xml-package.ts
@@ -62,10 +77,25 @@ index 1e6a0bf..6a50ec7 100644
          targetMode: xml.attr(e, "TargetMode")
      });
 diff --git a/src/document-parser.ts b/src/document-parser.ts
-index 8defdcd..48a0ff5 100644
+index 8defdcd..5849491 100644
 --- a/src/document-parser.ts
 +++ b/src/document-parser.ts
-@@ -2627,6 +2627,7 @@ export class DocumentParser {
+@@ -1677,6 +1677,14 @@ export class DocumentParser {
+ 			}
+ 		}
+ 
++		// A floating drawing can reserve a zero-sized flow box. The chart
++		// still uses its own declared wp:extent, like images and other
++		// DrawingML content. Read it before applying the wrapping mode.
++		for (const child of result.children) {
++			if (child.type === DomType.Chart || child.type === DomType.ChartEx)
++				child.cssStyle = { width: result.cssStyle.width, height: result.cssStyle.height };
++		}
++
+ 		// Validate DOCX-derived enums against the allowlists before they reach any
+ 		// CSS string — the browser does not sanitise CSS property values.
+ 		const safeWrapText = wrapText && WRAP_TEXT_ALLOWED.has(wrapText) ? wrapText : null;
+@@ -2627,6 +2635,7 @@ export class DocumentParser {
  
  		if (xfrm) {
  			result.rotation = xml.intAttr(xfrm, "rot", 0) / 60000;
@@ -139,7 +169,7 @@ index 116f4c9..9253a70 100644
          // xfrm-derived left/top; strip that so it sits flush in the
          // foreignObject.
 diff --git a/src/html-renderer.ts b/src/html-renderer.ts
-index 862e62e..c487475 100644
+index 862e62e..0967424 100644
 --- a/src/html-renderer.ts
 +++ b/src/html-renderer.ts
 @@ -16,7 +16,7 @@ import {
@@ -218,3 +248,45 @@ index 862e62e..c487475 100644
  		}
  
  		return result.filter(x => x.length > 0);
+@@ -3370,10 +3374,7 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
+ 		try {
+ 			const themePalette = this.document?.themePart?.theme?.colorScheme?.colors ?? null;
+ 			const svg = renderChartSvg(part.chart, { themePalette });
+-			const wrapper = this.createElement("span");
+-			wrapper.className = `${this.className}-chart`;
+-			wrapper.style.display = "inline-block";
+-			wrapper.appendChild(svg);
++			const wrapper = this.makeChartSurface(elem, svg);
+ 			// Post-attach rAF hook — measures legend labels via getBBox
+ 			// once the SVG is connected and moves the legend below the
+ 			// plot area when any label overflows the inline budget.
+@@ -3388,6 +3389,16 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
+ 		}
+ 	}
+ 
++	private makeChartSurface(elem: DrawingChart | DrawingChartEx, svg: SVGElement): HTMLElement {
++		const wrapper = this.toHTML(elem, ns.html, "div", [svg]);
++		wrapper.classList.add(`${this.className}-chart`);
++		// The nested SVG fills the document's drawing extent without
++		// depending on shrink-to-fit sizing in the surrounding paragraph.
++		svg.style.width = "100%";
++		svg.style.height = "100%";
++		return wrapper;
++	}
++
+ 	// ChartEx dispatch. For the two chartEx kinds we actually render as
+ 	// SVG (sunburst, treemap) we hand off to the chart renderer. For
+ 	// every other kind (waterfall / funnel / histogram / pareto /
+@@ -3440,11 +3451,8 @@ section.${c} { width: auto !important; max-width: 100%; min-width: 0; box-sizing
+ 						break;
+ 				}
+ 				if (svg) {
+-					const wrapper = this.createElement("span");
+-					wrapper.className = `${this.className}-chart`;
+-					wrapper.style.display = "inline-block";
++					const wrapper = this.makeChartSurface(elem, svg);
+ 					wrapper.setAttribute("data-chart-kind", chart.kind);
+-					wrapper.appendChild(svg);
+ 					return wrapper;
+ 				}
+ 			} catch {

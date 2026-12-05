@@ -298,7 +298,6 @@ final class WordDocumentPreviewTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: fixture("document.docx")), original)
     }
 
-
     func testPageBoundariesFollowTheIncomingSectionAndParagraphBreak() async throws {
         let portrait = #"<w:pgSz w:w="11906" w:h="16838"/>"#
         let landscape = #"<w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/>"#
@@ -341,6 +340,68 @@ final class WordDocumentPreviewTests: XCTestCase {
                        "The first heading does not create a leading blank page")
     }
 
+    func testCachedWordChartsPaintSeriesAtTheDrawingExtent() async throws {
+        let drawingNamespace = "http://schemas.openxmlformats.org/drawingml/2006"
+        let rel = #"<Relationship Id="chart" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="charts/chart.xml"/>"#
+        let chart = #"""
+            <c:chartSpace xmlns:c="\#(drawingNamespace)/chart" xmlns:a="\#(drawingNamespace)/main">
+              <c:chart><c:title><c:tx><c:rich><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Native chart sample</a:t></a:r></a:p></c:rich></c:tx></c:title>
+                <c:plotArea><c:barChart><c:barDir val="col"/><c:grouping val="clustered"/><c:ser>
+                  <c:idx val="0"/><c:order val="0"/><c:tx><c:v>Confirmed readings</c:v></c:tx>
+                  <c:cat><c:strRef><c:strCache><c:ptCount val="2"/><c:pt idx="0"><c:v>ALPHA CHART</c:v></c:pt>
+                    <c:pt idx="1"><c:v>BETA CHART</c:v></c:pt></c:strCache></c:strRef></c:cat>
+                  <c:val><c:numRef><c:numCache><c:formatCode>General</c:formatCode><c:ptCount val="2"/>
+                    <c:pt idx="0"><c:v>17</c:v></c:pt><c:pt idx="1"><c:v>29</c:v></c:pt></c:numCache></c:numRef></c:val>
+                </c:ser><c:axId val="101"/><c:axId val="102"/></c:barChart>
+                <c:catAx><c:axId val="101"/><c:scaling/><c:axPos val="b"/><c:crossAx val="102"/></c:catAx>
+                <c:valAx><c:axId val="102"/><c:scaling/><c:axPos val="l"/><c:crossAx val="101"/></c:valAx></c:plotArea>
+                <c:legend><c:legendPos val="b"/></c:legend></c:chart>
+            </c:chartSpace>
+            """#
+        for (width, height, mode) in [(4_500_000, 2_800_000, "inline"), (1_800_000, 1_440_000, "inline"),
+                                      (2_700_000, 1_900_000, "table"), (4_500_000, 2_800_000, "floating")] {
+            let kind = mode == "floating" ? "anchor" : "inline"
+            let positioning = mode == "floating" ? #"""
+                <wp:positionH relativeFrom="page"><wp:posOffset>300000</wp:posOffset></wp:positionH>
+                <wp:positionV relativeFrom="page"><wp:posOffset>400000</wp:posOffset></wp:positionV><wp:wrapNone/>
+                """# : ""
+            let drawing = #"""
+                <w:p xmlns:wp="\#(drawingNamespace)/wordprocessingDrawing" xmlns:a="\#(drawingNamespace)/main" xmlns:c="\#(drawingNamespace)/chart">
+                  <w:r><w:drawing><wp:\#(kind)>\#(positioning)<wp:extent cx="\#(width)" cy="\#(height)"/><wp:docPr id="9" name="Chart"/>
+                    <a:graphic><a:graphicData uri="\#(drawingNamespace)/chart"><c:chart r:id="chart"/></a:graphicData></a:graphic>
+                  </wp:\#(kind)></w:drawing></w:r></w:p>
+                """#
+            let container = mode == "table" ? #"""
+                <w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc>\#(drawing)</w:tc></w:tr></w:tbl>
+                """# : drawing
+            let body = container + #"<w:p><w:r><w:t>AFTER-CHART</w:t></w:r></w:p>"#
+            let bytes = try package(body: body, relationships: rel, extra: ["word/charts/chart.xml": Data(chart.utf8)])
+            let validated = try await ReadOnlyDocument.decode(bytes, path: "chart.docx")
+            let (preview, window, web) = try await mount(XCTUnwrap(validated).data)
+            defer { preview.retire(); window.close() }
+            XCTAssertNil(preview.limitation)
+            let rendered = try await web.evaluateJavaScript("""
+                (() => {
+                    const svg = document.querySelector('.docx-chart svg');
+                    const {width, height} = svg.getBoundingClientRect();
+                    return {width,height,labels:[...svg.querySelectorAll('text')].map(e=>e.textContent),
+                            heights:[...svg.querySelectorAll('rect')].map(e=>Number(e.getAttribute('height'))),
+                            after:document.querySelector('article:last-of-type').innerText.includes('AFTER-CHART')}
+                })()
+                """) as? [String: Any]
+            let result = try XCTUnwrap(rendered)
+            XCTAssertEqual(result["width"] as? Double ?? 0, Double(width) / 9525, accuracy: 0.1, mode)
+            XCTAssertEqual(result["height"] as? Double ?? 0, Double(height) / 9525, accuracy: 0.1, mode)
+            let labels = try XCTUnwrap(result["labels"] as? [String])
+            for token in ["Native chart sample", "ALPHA CHART", "BETA CHART", "Confirmed readings"] {
+                XCTAssertTrue(labels.contains(token), token)
+            }
+            let bars = try XCTUnwrap(result["heights"] as? [Double])
+            XCTAssertGreaterThanOrEqual(bars.count, 2)
+            if bars.count >= 2 { XCTAssertEqual(bars[0] / bars[1], 17.0 / 29, accuracy: 0.001) }
+            XCTAssertEqual(result["after"] as? Bool, true)
+        }
+    }
 
     func testMalformedInputFailsAndRetirementCannotRestartPreparation() async throws {
         let preview = WordDocumentPreview(data: Data("not a Word ZIP".utf8))
