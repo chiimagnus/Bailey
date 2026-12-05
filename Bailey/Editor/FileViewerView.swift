@@ -1285,7 +1285,7 @@ final class FileTab: nonisolated Identifiable {
             || ReadOnlyDocument.isCandidate(path) || NativeMedia.candidate(suffix) != nil
     }
 
-    nonisolated static func versionPreviewLimit(for path: String) -> Int {
+    private nonisolated static func versionPreviewLimit(for path: String) -> Int {
         let suffix = (path as NSString).pathExtension.lowercased()
         if suffix == "pdf" { return ReadOnlyDocument.pdfInputLimit }
         if imageExtensionHints.contains(suffix) { return maxImageBytes }
@@ -1295,13 +1295,14 @@ final class FileTab: nonisolated Identifiable {
 
     /// Versions use the file renderer but never create a writable workspace tab.
     static func versionPreview(
-        data: Data, resource: PreviewResource, workspaceIdentity: String?,
-        encoding: TextFileEncoding? = nil, read: @escaping @Sendable (Int) async throws -> Data
+        resource: PreviewResource, workspaceIdentity: String?,
+        encoding: TextFileEncoding?, read: @escaping @Sendable (Int) async throws -> Data
     ) async throws -> FileTab {
+        let data = try await read(versionPreviewLimit(for: resource.path))
+        try Task.checkCancellation()
         let suffix = (resource.path as NSString).pathExtension.lowercased()
         let tab = FileTab(path: resource.path, backend: resource.backend, workspaceIdentity: workspaceIdentity)
         tab.versionResource = resource
-        tab.readVersionPreviewBytes = read
         tab.readOnlyReason = String(localized: "Read-only Git preview", table: "Git")
         if NativeMedia.candidate(suffix) != nil {
             let staged = try await MarkdownMedia.loadSnapshot(data, pathExtension: suffix)
@@ -1325,8 +1326,9 @@ final class FileTab: nonisolated Identifiable {
         if case .text = loaded.content {
             tab.installNativeDocument(loaded.text, paragraphs: geometry?.paragraphs ?? [], index: geometry?.index)
             tab.previewOverride = true
-        } else if case .image(let image) = loaded.content, image.animationFrameCount > 1 {
-            tab.gifPlayback = GIFPlayback()
+        } else if case .image(let image) = loaded.content {
+            tab.readVersionPreviewBytes = read
+            if image.animationFrameCount > 1 { tab.gifPlayback = GIFPlayback() }
         }
         return tab
     }

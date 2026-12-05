@@ -5,8 +5,8 @@ nonisolated struct PreviewResource: Sendable {
     let directory: String?
     let backend: any WorkspaceBackend
 
-    /// An immutable repository tree/index, not permission to read a like-named local file.
-    let readVersion: (@Sendable (String, Int) async throws -> Data)?
+    /// Takes a scoped repository-relative path, never a worktree path.
+    private let readVersion: (@Sendable (String, Int) async throws -> Data)?
 
     init(path: String, directory: String?, backend: any WorkspaceBackend,
          readVersion: (@Sendable (String, Int) async throws -> Data)? = nil) {
@@ -146,7 +146,8 @@ nonisolated struct PreviewResource: Sendable {
                   normalized != directory, LocalPathScope.contains(normalized, in: directory) else {
                 throw CocoaError(.fileReadNoPermission)
             }
-            return try await readVersion(normalized, maxBytes)
+            let prefix = directory.hasSuffix("/") ? directory : directory + "/"
+            return try await readVersion(String(normalized.dropFirst(prefix.count)), maxBytes)
         }
         if let local = backend as? LocalWorkspaceBackend {
             return try await local.read(path: candidate, maxBytes: maxBytes, confinedTo: directory, prefixOnly: prefixOnly)

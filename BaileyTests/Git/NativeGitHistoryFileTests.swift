@@ -113,6 +113,8 @@ final class NativeGitHistoryFileTests: XCTestCase {
         }
 
         try write("commit")
+        try FileManager.default.createSymbolicLink(
+            atPath: root.appendingPathComponent("alias.png").path, withDestinationPath: "figure.png")
         _ = try git(["add", "."], in: root)
         _ = try git(["commit", "-qm", "initial"], in: root)
         let revision = try git(["rev-parse", "HEAD"], in: root)
@@ -149,6 +151,12 @@ final class NativeGitHistoryFileTests: XCTestCase {
         let rootRelative = try XCTUnwrap(URL(string: "/figure.png?raw=true"))
         let rootImage = try await staged.previewResource(in: nil).read(rootRelative, maxBytes: 100)
         XCTAssertEqual(rootImage, stagedImage)
+        for preview in [prior, staged] {
+            do {
+                _ = try await preview.previewResource(in: nil).read(URL(string: "/alias.png")!, maxBytes: 100)
+                XCTFail("Historical and staged preview must not follow a Git symlink")
+            } catch WorkspaceError.notFound {}
+        }
         do {
             _ = try await prior.previewResource(in: nil).read(URL(string: "../../outside.png")!, maxBytes: 100)
             XCTFail("A historic preview must not read an escaped path")
@@ -224,6 +232,44 @@ final class NativeGitHistoryFileTests: XCTestCase {
         XCTAssertTrue(grid.text.contains("committed,1"))
         XCTAssertFalse(grid.canEditDelimited(accepted))
         XCTAssertTrue(try git(["status", "--porcelain"], in: root).isEmpty)
+    }
+
+    func testTinyLFSAnimationReadsFramesFromEachVersion() async throws {
+        let root = try lfsRepository(customStorage: true, objectFormat: "sha256")
+        defer { try? FileManager.default.removeItem(at: root) }
+        _ = try git(["lfs", "track", "*.gif"], in: root)
+        let image = root.appendingPathComponent("tiny.gif")
+        // Two real 1×1 frames: the payload is smaller than its Git LFS pointer.
+        let bytes = try XCTUnwrap(Data(base64Encoded:
+            "R0lGODlhAQABAIAAAAAAAP///yH5BAAKAAAALAAAAAABAAEAAAICRAEAIfkEAAoAAAAsAAAAAAEAAQAAAgJMAQA7"))
+        try bytes.write(to: image)
+        _ = try git(["add", "."], in: root)
+        _ = try git(["commit", "-qm", "tiny LFS gif"], in: root)
+        let head = try git(["rev-parse", "HEAD"], in: root)
+        let pointer = try git(["show", "HEAD:tiny.gif"], in: root)
+        XCTAssertTrue(pointer.hasPrefix("version https://git-lfs.github.com/spec/v1"))
+        XCTAssertGreaterThan(pointer.utf8.count, bytes.count)
+        // Exercise the saved-worktree pointer as well, without invoking a smudge filter.
+        try Data((pointer + "\n").utf8).write(to: image)
+
+        for source: DiffTab.Source in [.revision(hash: head), .staged, .worktree] {
+            let diff = DiffTab(repoRoot: root.path, path: "tiny.gif", source: source,
+                               untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared,
+                               workspaceIdentity: nil)
+            try await wait { !diff.isLoading }
+            let preview = try await requireVersionFile(diff)
+            defer { preview.retireContent() }
+            let request = try XCTUnwrap(preview.gifFramesRequest())
+            let frames = try await request()
+            XCTAssertEqual(frames.count, 2)
+            let first = try await frames.read(0)
+            let last = try await frames.read(1)
+            XCTAssertEqual(last.image.width, 1)
+            let firstPixel = try XCTUnwrap(NSBitmapImageRep(cgImage: first.image).colorAt(x: 0, y: 0))
+            let lastPixel = try XCTUnwrap(NSBitmapImageRep(cgImage: last.image).colorAt(x: 0, y: 0))
+            XCTAssertNotEqual(firstPixel, lastPixel)
+        }
+        XCTAssertEqual(try Data(contentsOf: image), Data((pointer + "\n").utf8))
     }
 
     func testGitVersionPreviewUsesNativeOfficePDFAndAudioPolicies() async throws {
