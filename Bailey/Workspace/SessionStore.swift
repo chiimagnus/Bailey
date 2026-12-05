@@ -37,6 +37,7 @@ nonisolated struct SessionSnapshot: Codable, Equatable, Sendable {
     var projects: [ProjectSnapshot]
     var selectedProjectIndex: Int?
     var layout: DockNode
+    var gitWorktreeFolders: GitStatusModel.WorktreeFolderSnapshot? = nil
 }
 
 /// Persisted top level: one `SessionSnapshot` per open window, in

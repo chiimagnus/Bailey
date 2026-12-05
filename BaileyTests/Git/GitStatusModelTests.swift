@@ -345,6 +345,194 @@ final class GitStatusModelTests: XCTestCase {
         XCTAssertEqual(Set(model.changedEntries.map(\.path)), ["first.txt", "second.txt"])
     }
 
+    func testWindowRestoresGitFoldersIndependentlyAndReconcilesOfflineStaging() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for directory in ["same", "移动"] {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(directory), withIntermediateDirectories: true)
+        }
+        func git(_ args: [String]) {
+            let result = GitCommandExecution.run(["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"] + args,
+                                                in: root.path)
+            XCTAssertEqual(result.status, 0, result.stderr)
+        }
+        func write(_ path: String, _ text: String) throws {
+            try Data(text.utf8).write(to: root.appendingPathComponent(path))
+        }
+        let staged = "same/staged.txt"
+        let working = "same/working.txt"
+        let moving = "移动/file.txt"
+        git(["init", "-q", "-b", "main"])
+        for path in [staged, working, moving] { try write(path, "base\n") }
+        git(["add", "."])
+        git(["-c", "user.name=Bailey", "-c", "user.email=test@invalid", "commit", "-qm", "base"])
+        for path in [staged, working, moving] { try write(path, "changed\n") }
+        git(["add", "--", staged])
+
+        let app = WorkspaceApplication()
+        let source = app.makeWindow()
+        source.addLocalFolders([root])
+        func load(_ window: WorkspaceWindowModel, scope: String = "local") async throws {
+            window.git.sync(root: root.path, scope: scope)
+            try await wait { window.git.canUseCurrentStatus && window.git.totalChangeCount == 3 && !window.git.isRefreshing }
+        }
+        func visible(_ window: WorkspaceWindowModel, _ path: String, _ section: GitStatusModel.ChangeSection) -> Bool {
+            window.git.displayChanges(filter: "", mode: .tree, closed: []).file(path: path, sections: [section]) != nil
+        }
+        try await load(source)
+        source.git.toggleChangeFolder("same", section: .staged)
+        source.git.toggleChangeFolder("移动", section: .unstaged)
+        XCTAssertFalse(visible(source, staged, .staged))
+        XCTAssertTrue(visible(source, working, .unstaged))
+        XCTAssertFalse(visible(source, moving, .unstaged))
+
+        let other = app.makeWindow()
+        try await load(other)
+        XCTAssertTrue(visible(other, staged, .staged), "Independent windows must not share disclosure")
+        other.windowClosed()
+
+        let bytes = try JSONEncoder().encode(source.makeWindowSnapshot().snapshot)
+        let saved = try JSONDecoder().decode(SessionSnapshot.self, from: bytes)
+        source.windowClosed()
+        source.git.sync(root: "")
+        git(["add", "--", moving])
+
+        let reopened = app.makeWindow()
+        defer { reopened.git.sync(root: ""); reopened.windowClosed() }
+        try await load(reopened)
+        XCTAssertFalse(visible(reopened, staged, .staged), "Last window reopen must preserve Staged disclosure")
+        XCTAssertTrue(visible(reopened, working, .unstaged))
+        XCTAssertFalse(visible(reopened, moving, .staged), "A verified move while closed inherits disclosure exactly once")
+
+        let cold = WorkspaceApplication().makeWindow()
+        defer { cold.git.sync(root: ""); cold.windowClosed() }
+        var updates = 0
+        cold.git.onWorktreeFolderSnapshotChange = { updates += 1 }
+        XCTAssertTrue(cold.restore(from: saved, histories: [:]))
+        XCTAssertEqual(updates, 0, "Loading saved state does not request a rewrite")
+        try await load(cold, scope: "ssh:other-machine")
+        XCTAssertTrue(visible(cold, staged, .staged), "An identical path on a different machine must not inherit disclosure")
+        try await load(cold)
+        XCTAssertFalse(visible(cold, staged, .staged), "New model must restore the encoded Staged folder")
+        XCTAssertTrue(visible(cold, working, .unstaged))
+        XCTAssertFalse(visible(cold, moving, .staged))
+        XCTAssertEqual(updates, 1, "Persist the accepted cross-section migration")
+        cold.git.refresh()
+        try await wait { !cold.git.isRefreshing }
+        XCTAssertEqual(updates, 1, "An unchanged refresh must not schedule another snapshot")
+
+        cold.git.toggleChangeFolder("same", section: .staged)
+        cold.git.toggleChangeFolder("移动", section: .staged)
+        XCTAssertEqual(updates, 3)
+        XCTAssertNil(cold.makeWindowSnapshot().snapshot.gitWorktreeFolders, "No empty scopes are stored")
+        let reopenedExpanded = WorkspaceApplication().makeWindow()
+        defer { reopenedExpanded.git.sync(root: ""); reopenedExpanded.windowClosed() }
+        XCTAssertTrue(reopenedExpanded.restore(from: cold.makeWindowSnapshot().snapshot, histories: [:]))
+        try await load(reopenedExpanded)
+        XCTAssertTrue(visible(reopenedExpanded, staged, .staged))
+        XCTAssertTrue(visible(reopenedExpanded, moving, .staged))
+    }
+
+    func testChangeFolderDisclosureSurvivesStagingAndCompaction() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let model = GitStatusModel()
+        defer {
+            model.sync(root: "")
+            try? FileManager.default.removeItem(at: root)
+        }
+        func git(_ args: [String]) -> String {
+            let result = GitCommandExecution.run(["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"] + args,
+                                                 in: root.path)
+            XCTAssertEqual(result.status, 0, result.stderr)
+            return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        func write(_ path: String, _ value: String) throws {
+            let file = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(value.utf8).write(to: file)
+        }
+        _ = git(["init", "-q", "-b", "main"])
+        let first = "src/one/a.txt"
+        let second = "src/two/b.txt"
+        let sibling = "src-other/c.txt"
+        for path in [first, second, sibling] { try write(path, "base") }
+        _ = git(["add", "."])
+        _ = git(["-c", "user.name=Bailey", "-c", "user.email=test@invalid", "commit", "-qm", "base"])
+        for path in [first, second, sibling] { try write(path, "index candidate") }
+        model.sync(root: root.path)
+        try await wait { model.canUseCurrentStatus && model.changedEntries.count == 3 && !model.isRefreshing }
+
+        func tree(_ filter: String = "") -> GitStatusModel.ChangeDisplay {
+            model.displayChanges(filter: filter, mode: .tree, closed: [])
+        }
+        XCTAssertNotNil(tree().file(path: first, sections: [.unstaged]))
+        model.toggleChangeFolder("src", section: .unstaged)
+        XCTAssertNil(tree().file(path: first, sections: [.unstaged]))
+        XCTAssertNotNil(tree().file(path: sibling, sections: [.unstaged]))
+
+        model.stageEntries(model.changedEntries.filter { $0.path == first })
+        try await wait { model.stagedEntries.map(\.path) == [first] && !model.isBusy && !model.isRefreshing }
+        XCTAssertEqual(git(["diff", "--cached", "--name-only"]), first)
+        XCTAssertNotNil(tree().file(path: first, sections: [.staged]), "Partial staging adds a new independent row")
+        XCTAssertNil(tree().file(path: second, sections: [.unstaged]))
+        XCTAssertNil(tree("b.txt").file(path: second, sections: [.unstaged]), "Filtering must not unfold a compact ancestor")
+
+        try write(first, "worktree after stage")
+        model.refresh()
+        try await wait { model.changedEntries.contains(where: { $0.path == first }) && !model.isRefreshing }
+        model.toggleChangeFolder("src", section: .unstaged)
+        let expanded = tree()
+        XCTAssertNotNil(expanded.file(path: first, sections: [.staged]))
+        XCTAssertNotNil(expanded.file(path: first, sections: [.unstaged]))
+        XCTAssertNotEqual(expanded.file(path: first, sections: [.staged])?.row.id,
+                          expanded.file(path: first, sections: [.unstaged])?.row.id)
+
+        model.toggleChangeFolder("src/one", section: .staged)
+        XCTAssertNil(tree().file(path: first, sections: [.staged]))
+        XCTAssertNotNil(tree().file(path: first, sections: [.unstaged]))
+        model.toggleChangeFolder("src", section: .unstaged)
+        XCTAssertNil(tree().file(path: first, sections: [.unstaged]))
+        model.toggleChangeFolder("src/one", section: .staged)
+        XCTAssertNotNil(tree().file(path: first, sections: [.staged]))
+        XCTAssertNil(tree().file(path: first, sections: [.unstaged]),
+                     "Opening a staged folder must not open its simultaneously visible unstaged counterpart")
+
+        model.unstageEntries(model.stagedEntries)
+        try await wait { model.stagedEntries.isEmpty && !model.isBusy && !model.isRefreshing }
+        XCTAssertEqual(git(["diff", "--cached", "--name-only"]), "")
+        XCTAssertNil(tree().file(path: first, sections: [.unstaged]),
+                     "Moving into an existing destination must not override the destination")
+        XCTAssertEqual(try String(contentsOf: root.appendingPathComponent(first), encoding: .utf8),
+                       "worktree after stage")
+
+        _ = git(["add", "--", "src"])
+        model.refresh()
+        try await wait { model.stagedEntries.count == 2 && !model.isRefreshing }
+        XCTAssertEqual(tree().stagedRows.map(\.row.path), ["src"], "An exclusive move carries the folded ancestor")
+        XCTAssertNil(tree("a.txt").file(path: first, sections: [.staged]))
+        XCTAssertNotNil(model.displayChanges(filter: "", mode: .list, closed: []).file(path: first, sections: [.staged]))
+        model.unstageEntries(model.stagedEntries)
+        try await wait { model.stagedEntries.isEmpty && !model.isBusy && !model.isRefreshing }
+        XCTAssertNil(tree().file(path: first, sections: [.unstaged]))
+
+        let checkout = model.repoRoot
+        let subfolder = root.appendingPathComponent("src")
+        model.sync(root: subfolder.path)
+        try await wait { model.canUseCurrentStatus && !model.isRefreshing }
+        XCTAssertEqual(model.repoRoot, checkout)
+        XCTAssertNil(tree().file(path: first, sections: [.unstaged]),
+                     "Opening the same checkout through a subdirectory must preserve disclosure")
+
+        model.sync(root: subfolder.path, scope: "ssh:fixture")
+        try await wait { model.canUseCurrentStatus && !model.isRefreshing }
+        XCTAssertNotNil(tree().file(path: first, sections: [.unstaged]),
+                        "The same checkout path on another machine has independent disclosure")
+        model.sync(root: root.path)
+        try await wait { model.canUseCurrentStatus && !model.isRefreshing }
+        XCTAssertNil(tree().file(path: first, sections: [.unstaged]))
+    }
+
     func testLargeChangeTreeIsBuiltOnlyWhenItsActualInputsChange() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("Bailey-Git-Scale-\(UUID().uuidString)")
@@ -397,23 +585,23 @@ final class GitStatusModelTests: XCTestCase {
         XCTAssertLessThan(cachedMS, 1_000, "250 cursor moves must not rebuild the Git tree")
         print("GIT_CHANGE_SCALE entries=\(count) reused_250_ms=\(cachedMS)")
 
-        model.toggleCollapsedFolder("commit:abcd:ignored")
+        model.toggleCollapsedFolder(GitStatusModel.historyFolderPrefix(model.repoRoot) + "abcd:ignored")
         XCTAssertEqual(model.displayChanges(filter: "", mode: .tree, closed: []).revision,
                        first.revision, "Graph folder state must not rebuild Changes")
-        model.toggleCollapsedFolder("unstaged:src")
+        model.toggleChangeFolder("src", section: .unstaged)
         let folded = model.displayChanges(filter: "", mode: .tree, closed: [])
         XCTAssertLessThan(folded.changedRows.count, first.changedRows.count)
         XCTAssertEqual(folded.changedCount, count)
         XCTAssertNil(folded.file(path: "src/group-57/file-5700.txt", sections: [.unstaged]))
         XCTAssertNil(folded.selections.ordered([end, startKey]))
-        model.toggleCollapsedFolder("unstaged:src")
+        model.toggleChangeFolder("src", section: .unstaged)
         XCTAssertEqual(model.displayChanges(filter: "", mode: .tree, closed: []).selections,
                        first.selections)
         let foldStart = CFAbsoluteTimeGetCurrent()
         for _ in 0..<5 {
-            model.toggleCollapsedFolder("unstaged:src")
+            model.toggleChangeFolder("src", section: .unstaged)
             XCTAssertEqual(model.displayChanges(filter: "", mode: .tree, closed: []).changedRows.count, 1)
-            model.toggleCollapsedFolder("unstaged:src")
+            model.toggleChangeFolder("src", section: .unstaged)
             XCTAssertEqual(model.displayChanges(filter: "", mode: .tree, closed: []).selections, first.selections)
         }
         let foldMS = (CFAbsoluteTimeGetCurrent() - foldStart) * 1_000
@@ -1233,9 +1421,10 @@ final class GitStatusModelTests: XCTestCase {
 
         let collapseChanged = expectation(description: "Scoped Git folder state is observed")
         withObservationTracking({ _ = model.collapsedFolders }) { collapseChanged.fulfill() }
-        model.toggleCollapsedFolder("docs")
+        let folderKey = GitStatusModel.historyFolderPrefix(model.repoRoot) + "head:docs"
+        model.toggleCollapsedFolder(folderKey)
         await fulfillment(of: [collapseChanged], timeout: 1)
-        XCTAssertTrue(model.collapsedFolders.contains("docs"))
+        XCTAssertTrue(model.collapsedFolders.contains(folderKey))
         model.sync(root: root, scope: "ssh:fixture")
         try await wait { model.hasResolvedStatus && !model.isRefreshing }
         XCTAssertTrue(model.commitMessage.isEmpty)
@@ -3852,6 +4041,33 @@ final class GitStatusModelTests: XCTestCase {
             .checkedOutWorktrees.count, 3, "Clean linked worktrees must keep a badge")
         XCTAssertTrue(model.changedEntries.contains { $0.path == "tracked.txt" })
         XCTAssertEqual(try git(["status", "--porcelain", "--untracked-files=all"], at: detached), "")
+
+        let folder = "fold:另一个"
+        let file = folder + "/a"
+        try FileManager.default.createDirectory(at: other.appendingPathComponent(folder), withIntermediateDirectories: true)
+        try Data("first".utf8).write(to: other.appendingPathComponent(file))
+        model.refresh()
+        try await wait { !model.isRefreshing && model.otherWorktrees.contains { $0.path == gitOther && $0.entries.contains { $0.path == file } } }
+        let beforeKey = GitStatusModel.ChangeSection.unstaged.folderPrefix(in: gitOther) + folder
+        let afterKey = GitStatusModel.ChangeSection.staged.folderPrefix(in: gitOther) + folder
+        model.toggleCollapsedFolder(beforeKey)
+        XCTAssertTrue(model.collapsedFolders.contains(beforeKey))
+        _ = try git(["add", "--", file], at: other)
+        model.refresh()
+        try await wait { !model.isRefreshing && model.otherWorktrees.contains { $0.path == gitOther && $0.entries.contains { $0.path == file && $0.isStaged } } }
+        XCTAssertTrue(model.collapsedFolders.contains(afterKey))
+        XCTAssertFalse(model.collapsedFolders.contains(beforeKey))
+
+        model.sync(root: other.path)
+        try await wait { model.canUseCurrentStatus && !model.isRefreshing }
+        XCTAssertNil(model.displayChanges(filter: "", mode: .tree, closed: []).file(path: file, sections: [.staged]),
+                     "The same section in the linked checkout must consume the Graph's disclosure")
+        try Data("second".utf8).write(to: other.appendingPathComponent(file))
+        model.refresh()
+        try await wait { model.changedEntries.contains { $0.path == file } && !model.isRefreshing }
+        let both = model.displayChanges(filter: "", mode: .tree, closed: [])
+        XCTAssertNil(both.file(path: file, sections: [.staged]))
+        XCTAssertNotNil(both.file(path: file, sections: [.unstaged]))
     }
 
     func testDetachedWorktreeHistoryIncludesCleanDirtyAndSharedHeadsOnBothBackends() async throws {
@@ -4912,7 +5128,8 @@ final class GitStatusModelTests: XCTestCase {
         }
         let expectedHistory = model.recentCommits
         model.commitMessage = "unsaved draft for project 0"
-        model.collapsedFolders = ["unstaged:Sources"]
+        let folderKey = GitStatusModel.historyFolderPrefix(model.repoRoot) + "head:Sources"
+        model.toggleCollapsedFolder(folderKey)
         model.sync(root: roots[1].path)
         try await wait { model.hasCurrentHistory && !model.isRefreshing }
         model.sync(root: roots[0].path)
@@ -4942,7 +5159,7 @@ final class GitStatusModelTests: XCTestCase {
         try await wait { model.hasCurrentHistory && !model.isRefreshing }
         XCTAssertEqual(model.recentCommits, Array(expectedHistory.prefix(30)))
         XCTAssertEqual(model.commitMessage, "unsaved draft for project 0")
-        XCTAssertEqual(model.collapsedFolders, ["unstaged:Sources"])
+        XCTAssertEqual(model.collapsedFolders, [folderKey])
         model.syncSelectedProject(project: nil) { _ in false }
         model.sync(root: roots[6].path)
         XCTAssertFalse(model.hasResolvedStatus, "Closing the last workspace must release snapshots")

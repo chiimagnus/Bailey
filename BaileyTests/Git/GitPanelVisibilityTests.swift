@@ -449,18 +449,20 @@ final class GitPanelVisibilityTests: XCTestCase {
         }
         // Measure switching separately from disclosure and accessibility enumeration.
         // The exact syntax qualification above is not part of switching latency.
+        func setFixtureFolders(folded: Bool) {
+            let folders: [(String, GitStatusModel.ChangeSection)] = [("Resources", .unstaged), ("StagedResources", .staged)]
+            let keys = model.collapsedFolders
+            for (path, section) in folders where keys.contains(section.folderPrefix(in: model.repoRoot) + path) != folded {
+                model.toggleChangeFolder(path, section: section)
+            }
+        }
         for pass in 0..<2 {
             for cycle in 0..<cycles {
                 let fixture = fixtures[cycle % projectCount]
                 let start = ProcessInfo.processInfo.systemUptime
                 manager.selectProject(id: fixture.project.id)
                 manager.syncGitStatus(model)
-                let folders: Set<String> = ["unstaged:Resources", "staged:StagedResources"]
-                if pass == 1 {
-                    model.collapsedFolders.formUnion(folders)
-                } else {
-                    model.collapsedFolders.subtract(folders)
-                }
+                setFixtureFolders(folded: pass == 1)
                 layout()
                 XCTAssertEqual(manager.selectedProjectID, fixture.project.id)
                 XCTAssertTrue(fixture.files.last?.0.editorView === fixture.files.last?.1)
@@ -478,7 +480,7 @@ final class GitPanelVisibilityTests: XCTestCase {
             let start = ProcessInfo.processInfo.systemUptime
             manager.selectProject(id: fixture.project.id)
             manager.syncGitStatus(model)
-            model.collapsedFolders.subtract(["unstaged:Resources", "staged:StagedResources"])
+            setFixtureFolders(folded: false)
             let selected = ProcessInfo.processInfo.systemUptime
             layout()
             let firstLayout = ProcessInfo.processInfo.systemUptime
@@ -719,7 +721,7 @@ final class GitPanelVisibilityTests: XCTestCase {
         let nativeViews = views(host).count
         print("GIT_GRAPH_SCALE files=\(count) first_expand=\(elapsed) native_views=\(nativeViews)")
         XCTAssertLessThan(nativeViews, 1_000, "The expanded commit must not mount thousands of offscreen file rows")
-        let key = "commit:" + commit.id + ":folder"
+        let key = GitStatusModel.historyFolderPrefix(model.repoRoot) + commit.id + ":folder"
         for _ in 0..<2 {
             model.toggleCollapsedFolder(key)
             try await waitFor { (scroll.documentView?.frame.height ?? .infinity) < before + 150 }

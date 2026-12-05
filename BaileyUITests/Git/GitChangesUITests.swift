@@ -1678,6 +1678,10 @@ final class GitChangesUITests: XCTestCase {
         commit.click()
         XCTAssertFalse(buttons(stageTitles).firstMatch.exists)
 
+        let child = WorkspaceUITestSupport.fileRow(insideA, in: window, relativeTo: fixture.root)
+        XCTAssertTrue(child.waitForExistence(timeout: 10))
+        folder.click()
+        XCTAssertTrue(child.waitForNonExistence(timeout: 5), "The user can fold the unstaged folder")
         folder.hover()
         XCTAssertTrue(buttons(stageTitles).firstMatch.waitForExistence(timeout: 5))
         XCTAssertFalse(stageAll.exists || discardAll.exists)
@@ -1698,6 +1702,7 @@ final class GitChangesUITests: XCTestCase {
         folder.hover()
         let unstageTitles = ["Unstage Changes", "取消暂存更改"]
         XCTAssertTrue(buttons(unstageTitles).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(child.exists, "The staged folder must not reopen after a real index write")
         let unstage = try XCTUnwrap(inlineAction(unstageTitles, on: folder),
                                     "The hovered staged folder must offer inline Unstage after the index changes")
         XCTAssertTrue(unstage.isHittable)
@@ -1707,6 +1712,14 @@ final class GitChangesUITests: XCTestCase {
                 && (try? fixture.git(["show", ":selected/b.txt"])) == Data("B old\n".utf8)
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [unstaged], timeout: 25), .completed)
+        let returnedFolder = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            folder.hover()
+            return inlineAction(stageTitles, on: folder)?.exists == true
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [returnedFolder], timeout: 15), .completed)
+        XCTAssertFalse(child.exists, "Unstage must preserve the same disclosure")
+        folder.click()
+        XCTAssertTrue(child.waitForExistence(timeout: 10), "The user can still reopen the folder")
         XCTAssertEqual(try fixture.git(["show", ":outside/c.txt"]), Data("C old\n".utf8))
         XCTAssertEqual(try Data(contentsOf: outside), Data("C new\n".utf8))
         XCTAssertEqual(try Data(contentsOf: insideA), Data("A new\n".utf8))
@@ -1714,6 +1727,107 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), head)
         XCTAssertEqual(try fixture.git(["status", "--porcelain=v1"]),
                        Data(" M outside/c.txt\n M selected/a.txt\n M selected/b.txt\n".utf8))
+    }
+
+    func testSameFolderDisclosureRemainsIndependentAcrossSections() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let staged = try fixture.file("shared/staged.txt", text: "base\n")
+        let unstaged = try fixture.file("shared/working.txt", text: "base\n")
+        try fixture.initializeGit()
+        try "staged\n".write(to: staged, atomically: true, encoding: .utf8)
+        try fixture.git(["add", "--", "shared/staged.txt"])
+        try "working\n".write(to: unstaged, atomically: true, encoding: .utf8)
+        let index = try fixture.git(["diff", "--cached"])
+        let working = try fixture.git(["diff"])
+
+        let app = try WorkspaceUITestSupport.launch(in: self, project: fixture.root)
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let window = app.windows.firstMatch
+        let folders = window.descendants(matching: .any).matching(identifier: "bailey.tree.folder")
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "shared,"))
+        let stagedFolder = folders.element(boundBy: 0)
+        let worktreeFolder = folders.element(boundBy: 1)
+        let stagedChild = WorkspaceUITestSupport.fileRow(staged, in: window, relativeTo: fixture.root)
+        let worktreeChild = WorkspaceUITestSupport.fileRow(unstaged, in: window, relativeTo: fixture.root)
+        XCTAssertTrue(stagedChild.waitForExistence(timeout: 25))
+        XCTAssertTrue(worktreeChild.waitForExistence(timeout: 10))
+        XCTAssertTrue(worktreeFolder.exists)
+
+        stagedFolder.click()
+        XCTAssertTrue(stagedChild.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(worktreeChild.exists)
+        worktreeFolder.click()
+        XCTAssertTrue(worktreeChild.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(stagedChild.exists)
+        app.typeKey(XCUIKeyboardKey.rightArrow.rawValue, modifierFlags: [])
+        XCTAssertTrue(worktreeChild.waitForExistence(timeout: 5))
+        XCTAssertFalse(stagedChild.exists, "Keyboard disclosure in Changes must not affect Staged")
+        stagedFolder.click()
+        XCTAssertTrue(stagedChild.waitForExistence(timeout: 5))
+        XCTAssertTrue(worktreeChild.exists)
+        XCTAssertEqual(try fixture.git(["diff", "--cached"]), index)
+        XCTAssertEqual(try fixture.git(["diff"]), working)
+    }
+
+    func testGitFolderDisclosureSurvivesLastWindowReopenAndNormalQuit() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let staged = try fixture.file("shared/staged.txt", text: "base\n")
+        let working = try fixture.file("shared/working.txt", text: "base\n")
+        try fixture.initializeGit()
+        try "staged\n".write(to: staged, atomically: true, encoding: .utf8)
+        try fixture.git(["add", "--", "shared/staged.txt"])
+        try "working\n".write(to: working, atomically: true, encoding: .utf8)
+        let index = try fixture.git(["diff", "--cached"])
+        let disk = try fixture.git(["diff"])
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        app.launchEnvironment.removeValue(forKey: "BAILEY_UI_TEST_PROJECT")
+
+        func showGit() -> XCUIElement {
+            let window = app.windows.firstMatch
+            XCTAssertTrue(window.waitForExistence(timeout: 20))
+            window.buttons["bailey.dock.git"].firstMatch.click()
+            return window
+        }
+        func folders(_ window: XCUIElement) -> [XCUIElement] {
+            let query = window.descendants(matching: .any).matching(identifier: "bailey.tree.folder")
+                .matching(NSPredicate(format: "label BEGINSWITH %@", "shared,"))
+            XCTAssertTrue(query.element(boundBy: 1).waitForExistence(timeout: 25))
+            return query.allElementsBoundByIndex.sorted { $0.frame.minY < $1.frame.minY }
+        }
+        func child(_ url: URL, in window: XCUIElement) -> XCUIElement {
+            WorkspaceUITestSupport.fileRow(url, in: window, relativeTo: fixture.root)
+        }
+
+        let first = showGit()
+        XCTAssertTrue(child(staged, in: first).waitForExistence(timeout: 25))
+        try XCTUnwrap(folders(first).first).click()
+        XCTAssertTrue(child(staged, in: first).waitForNonExistence(timeout: 8))
+        XCTAssertTrue(child(working, in: first).exists)
+
+        first.buttons["_XCUI:CloseWindow"].click()
+        let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in app.windows.count == 0 }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 15), .completed)
+        app.typeKey("n", modifierFlags: [.command, .shift])
+        let reopened = showGit()
+        _ = folders(reopened)
+        XCTAssertTrue(child(working, in: reopened).waitForExistence(timeout: 15))
+        XCTAssertFalse(child(staged, in: reopened).exists, "Reopening the last native window restores its Staged fold")
+
+        try XCTUnwrap(folders(reopened).first).click()
+        XCTAssertTrue(child(staged, in: reopened).waitForExistence(timeout: 8))
+        try XCTUnwrap(folders(reopened).last).click()
+        XCTAssertTrue(child(working, in: reopened).waitForNonExistence(timeout: 8))
+        app.typeKey("q", modifierFlags: .command)
+        let stopped = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in app.state == .notRunning }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [stopped], timeout: 20), .completed)
+        app.launch()
+        app.activate()
+        let restarted = showGit()
+        _ = folders(restarted)
+        XCTAssertTrue(child(staged, in: restarted).waitForExistence(timeout: 15))
+        XCTAssertFalse(child(working, in: restarted).exists, "Normal relaunch restores the latest independent Changes fold")
+        XCTAssertEqual(try fixture.git(["diff", "--cached"]), index)
+        XCTAssertEqual(try fixture.git(["diff"]), disk)
     }
 
     func testFolderStageAndUnstageTouchesOnlyNestedSelectedDirectory() throws {

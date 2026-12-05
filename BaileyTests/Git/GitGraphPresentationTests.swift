@@ -15,11 +15,11 @@ final class GitGraphPresentationTests: XCTestCase {
 
     private func key(
         _ commits: [Commit], scope: String = "local", repository: String = "/repo",
-        expanded: Set<String> = [], messages: Set<String> = [],
+        expanded: Set<String> = [], messages: Set<String> = [], collapsed: Set<String> = [],
         historicalFiles: [String: GitStatusModel.HistoryFilesState] = [:]
     ) -> Key {
         .init(scope: scope, repository: repository, commits: commits,
-              historicalFiles: historicalFiles, stashFiles: [:], expanded: expanded, collapsed: [], mode: .tree,
+              historicalFiles: historicalFiles, stashFiles: [:], expanded: expanded, collapsed: collapsed, mode: .tree,
               commitsWithMessage: messages)
     }
 
@@ -64,6 +64,51 @@ final class GitGraphPresentationTests: XCTestCase {
         XCTAssertEqual(final.display.runs.first?.id, firstRun)
         XCTAssertNil(third.presentation(for: key(commits, scope: "ssh:other")))
         XCTAssertNil(third.presentation(for: key(commits, repository: "/other")))
+    }
+
+    func testWorktreeDisclosureIsolatesSectionsOtherCheckoutsAndHistory() async throws {
+        let file = "src/nested/a.swift"
+        let current = GitStatusModel.WorktreeChanges(path: "/repo", branch: "main", headOID: "head",
+            entries: [.init(path: file, staged: "M", unstaged: "M"),
+                      .init(path: "src/peer.swift", staged: ".", unstaged: "M"),
+                      .init(path: "src/conflict.swift", staged: "U", unstaged: "U", isConflict: true)], isCurrent: true)
+        let linked = GitStatusModel.WorktreeChanges(path: "/checkout:two", branch: "test", headOID: "head",
+            entries: [.init(path: file, staged: "M", unstaged: "M")], isCurrent: false)
+        let commits = GitStatusModel.graphCommits([commit("head")], stashes: [], worktrees: [current, linked])
+        let history = ["head": GitStatusModel.HistoryFilesState.loaded([
+            Commit.FileChange(status: "M", path: file, originalPath: nil),
+        ])]
+        let expanded = Set(commits.map(\.id))
+        let baseline = key(commits, expanded: expanded, historicalFiles: history)
+        let first = try await prepare(baseline)
+        let visible = try XCTUnwrap(first.presentation(for: baseline)).display.navigation
+        let collapse = try XCTUnwrap(visible.compactMap { row -> String? in
+            guard commits[row.commitIndex].worktree?.path == current.path,
+                  case .folder(let node, let disclosure) = row.content, node.path == "src"
+            else { return nil }
+            return disclosure
+        }.first)
+        let folded = key(commits, expanded: expanded, collapsed: [collapse], historicalFiles: history)
+        let next = try await prepare(folded, previous: first)
+        let rows = try XCTUnwrap(next.presentation(for: folded)).display.navigation
+        let visibleCurrentFiles = rows.compactMap { row -> String? in
+            if case .worktreeFile(let worktree, let entry, _, _, _, _) = row.content,
+               worktree.path == current.path { return entry.path }
+            return nil
+        }
+        XCTAssertEqual(visibleCurrentFiles.sorted(), [file, file, "src/peer.swift"].sorted(),
+                       "Collapsing the conflict folder keeps staged and unstaged rows visible")
+        XCTAssertEqual(rows.filter { row in
+            guard commits[row.commitIndex].worktree?.path == current.path,
+                  case .folder(let node, _) = row.content
+            else { return false }
+            return !node.isExpanded
+        }.count, 1)
+        XCTAssertEqual(rows.filter { row in
+            if case .worktreeFile(let worktree, _, _, _, _, _) = row.content { return worktree.path == linked.path }
+            return false
+        }.count, 2)
+        XCTAssertTrue(rows.contains { if case .historicalFile = $0.content { return true }; return false })
     }
 
     func testExpandedCommitInsertsDetailsWithoutAddingAKeyboardStop() async throws {
