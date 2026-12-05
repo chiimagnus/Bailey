@@ -40,13 +40,20 @@ final class WordDocumentPreviewTests: XCTestCase {
         if !condition() { throw CocoaError(.fileReadUnknown) }
     }
 
-    private func package(body: String, relationships: String = "", extra: [String: Data] = [:]) throws -> Data {
+    private func package(body: String, relationships: String = "", extra: [String: Data] = [:],
+                         documentPath: String = "word/document.xml", section: String = "",
+                         strict: Bool = false) throws -> Data {
         let archive = try Archive(accessMode: .create)
+        let w = strict ? "http://purl.oclc.org/ooxml/wordprocessingml/main" : "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        let m = strict ? "http://purl.oclc.org/ooxml/officeDocument/math" : "http://schemas.openxmlformats.org/officeDocument/2006/math"
+        let r = strict ? "http://purl.oclc.org/ooxml/officeDocument/relationships" : "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        let partPath = (documentPath as NSString).deletingLastPathComponent
+        let partName = (documentPath as NSString).lastPathComponent
         let entries: [String: Data] = [
-            "[Content_Types].xml": Data(#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.utf8),
-            "_rels/.rels": Data(#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.utf8),
-            "word/document.xml": Data("<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><w:body>\(body)<w:sectPr/></w:body></w:document>".utf8),
-            "word/_rels/document.xml.rels": Data("<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\(relationships)</Relationships>".utf8)
+            "[Content_Types].xml": Data(#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/\#(documentPath)" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.utf8),
+            "_rels/.rels": Data(#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="\#(r)/officeDocument" Target="\#(documentPath)"/></Relationships>"#.utf8),
+            documentPath: Data(#"<w:document xmlns:w="\#(w)" xmlns:m="\#(m)" xmlns:r="\#(r)"><w:body>\#(body)<w:sectPr>\#(section)</w:sectPr></w:body></w:document>"#.utf8),
+            partPath + "/_rels/" + partName + ".rels": Data(#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\#(relationships)</Relationships>"#.utf8)
         ].merging(extra) { _, next in next }
         for (name, bytes) in entries {
             try archive.addEntry(with: name, type: .file, uncompressedSize: Int64(bytes.count), compressionMethod: .deflate) { offset, length in
@@ -54,6 +61,66 @@ final class WordDocumentPreviewTests: XCTestCase {
             }
         }
         return try XCTUnwrap(archive.data)
+    }
+
+    func testStrictAndTransitionalWordResolveTheDeclaredMainAndRelatedParts() async throws {
+        let body = #"""
+            <w:p><w:r><w:t>READ-START</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r>
+             <w:r><w:endnoteReference w:id="2"/></w:r>
+             <m:oMath><m:f><m:num><m:r><m:t>F</m:t></m:r></m:num><m:den><m:r><m:t>A</m:t></m:r></m:den></m:f></m:oMath></w:p>
+            <w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3200"/></w:tblGrid><w:tr>
+             <w:tc><w:tcPr><w:tcW w:w="3200" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>BODY-CELL</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+            <w:p><w:r><w:t>READ-END</w:t></w:r></w:p>
+            """#
+        let section = #"<w:headerReference w:type="default" r:id="header"/><w:footerReference w:type="default" r:id="footer"/>"#
+        for strict in [false, true] {
+            let w = strict ? "http://purl.oclc.org/ooxml/wordprocessingml/main" : "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            let r = strict ? "http://purl.oclc.org/ooxml/officeDocument/relationships" : "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+            for path in ["word/document.xml", "publication/story.xml"] {
+                let directory = (path as NSString).deletingLastPathComponent
+                let parts = [
+                    ("header", "hdr", "<w:p><w:r><w:t>PAGE-HEADER</w:t></w:r></w:p>"),
+                    ("footer", "ftr", "<w:p><w:r><w:t>PAGE-FOOTER</w:t></w:r></w:p>"),
+                    ("footnotes", "footnotes", #"<w:footnote w:id="1"><w:p><w:r><w:t>REAL-FOOTNOTE</w:t></w:r></w:p></w:footnote>"#),
+                    ("endnotes", "endnotes", #"<w:endnote w:id="2"><w:p><w:r><w:t>REAL-ENDNOTE</w:t></w:r></w:p></w:endnote>"#)
+                ]
+                let relationships = parts.map { name, _, _ in
+                    #"<Relationship Id="\#(name)" Type="\#(r)/\#(name)" Target="\#(name).xml"/>"#
+                }.joined()
+                let extra = Dictionary(uniqueKeysWithValues: parts.map { name, tag, content in
+                    (directory + "/" + name + ".xml", Data(#"<w:\#(tag) xmlns:w="\#(w)">\#(content)</w:\#(tag)>"#.utf8))
+                })
+                let bytes = try package(body: body, relationships: relationships, extra: extra,
+                                        documentPath: path, section: section, strict: strict)
+                let validated = try await ReadOnlyDocument.decode(bytes, path: "document.docx")
+                let document = try XCTUnwrap(validated)
+                XCTAssertEqual(document.kind, .word)
+                XCTAssertEqual(document.data, bytes)
+                let (preview, window, web) = try await mount(document.data)
+                defer { preview.retire(); window.close() }
+                XCTAssertNil(preview.limitation)
+                let actual = try await web.evaluateJavaScript("""
+                    ({
+                        header: document.querySelector('header')?.textContent,
+                        footer: document.querySelector('footer')?.textContent,
+                        body: document.querySelector('article')?.textContent,
+                        cell: document.querySelector('td')?.textContent,
+                        fraction: document.querySelector('math mfrac')?.textContent,
+                        notes: document.getElementById('word-document').textContent
+                    })
+                    """) as? [String: String]
+                let fixture = "strict=\(strict), part=\(path)"
+                XCTAssertEqual(actual?["header"], "PAGE-HEADER", fixture)
+                XCTAssertEqual(actual?["footer"], "PAGE-FOOTER", fixture)
+                XCTAssertEqual(actual?["cell"], "BODY-CELL", fixture)
+                XCTAssertEqual(actual?["fraction"], "FA", fixture)
+                XCTAssertTrue(actual?["body"]?.hasPrefix("READ-START") == true, fixture)
+                XCTAssertTrue(actual?["body"]?.hasSuffix("READ-END") == true, fixture)
+                for note in ["REAL-FOOTNOTE", "REAL-ENDNOTE"] {
+                    XCTAssertTrue(actual?["notes"]?.contains(note) == true, "\(fixture): \(note)")
+                }
+            }
+        }
     }
 
     func testRealChinesePagesMathematicsAndEmbeddedImagesAreLoadedBeforeReady() async throws {

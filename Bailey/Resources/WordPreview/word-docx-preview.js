@@ -3,6 +3,7 @@
  * docx-preview <https://github.com/VolodymyrBaydalka/docxjs>
  * Released under Apache License 2.0  <https://github.com/VolodymyrBaydalka/docxjs/blob/master/LICENSE>
  * Copyright Volodymyr Baydalka
+ * Bailey modifications: maintained in scripts/word-docx-preview.patch.
  */
 (function (global, factory) {
     typeof exports === 'object' && typeof module !== 'undefined' ? factory(exports, require('jszip')) :
@@ -43,10 +44,17 @@
         RelationshipTypes["CustomXml"] = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml";
         RelationshipTypes["CustomXmlProps"] = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXmlProps";
     })(RelationshipTypes || (RelationshipTypes = {}));
+    const strictOfficeRelationships = "http://purl.oclc.org/ooxml/officeDocument/relationships/";
+    const transitionalOfficeRelationships = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+    function normalizeRelationshipType(type) {
+        return type?.startsWith(strictOfficeRelationships)
+            ? transitionalOfficeRelationships + type.slice(strictOfficeRelationships.length)
+            : type;
+    }
     function parseRelationships(root, xml) {
         return xml.elements(root).map(e => ({
             id: xml.attr(e, "Id"),
-            type: xml.attr(e, "Type"),
+            type: normalizeRelationshipType(xml.attr(e, "Type")),
             target: xml.attr(e, "Target"),
             targetMode: xml.attr(e, "TargetMode")
         }));
