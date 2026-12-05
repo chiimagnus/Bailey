@@ -720,12 +720,12 @@ struct RecentCommitsView: View {
                     case .failed(let message):
                         rows.append(GraphRow(id: id + "\u{0}detail", commitIndex: index,
                                              content: .placeholder(message, secondary: true)))
-                    default:
-                        let message = commit.stash == nil
-                            ? String(localized: "Loading commit changes…", table: "Git")
-                            : String(localized: "Loading stash changes…", table: "Git")
-                        rows.append(GraphRow(id: id + "\u{0}detail", commitIndex: index,
-                            content: .placeholder(message, secondary: true)))
+                    case .loading, nil:
+                        if commit.stash != nil {
+                            rows.append(GraphRow(id: id + "\u{0}detail", commitIndex: index,
+                                content: .placeholder(String(localized: "Loading stash changes…", table: "Git"),
+                                                      secondary: true)))
+                        }
                     }
                 }
             }

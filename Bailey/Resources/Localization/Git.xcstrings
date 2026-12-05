@@ -621,16 +621,6 @@
         }
       }
     },
-    "Loading commit changes…" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在加载提交变更…"
-          }
-        }
-      }
-    },
     "Changes were staged, but Git did not report a successful commit. Review the changes before trying again." : {
       "localizations" : {
         "zh-Hans" : {
