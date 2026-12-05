@@ -1637,14 +1637,23 @@ final class GitChangesUITests: XCTestCase {
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
         app.typeKey("g", modifierFlags: [.command, .shift])
         let window = app.windows.firstMatch
-        let staged = WorkspaceUITestSupport.fileRow(note, in: window, relativeTo: fixture.root)
-        XCTAssertTrue(staged.waitForExistence(timeout: 25))
-        staged.click()
-        let diffTab = window.buttons.matching(identifier: "bailey.tab.diff").firstMatch
+        let rows = window.descendants(matching: .any).matching(identifier: "bailey.tree.file")
+            .matching(NSPredicate(format: "label ENDSWITH %@", ", note.md"))
+        XCTAssertTrue(rows.element(boundBy: 1).waitForExistence(timeout: 25))
+        rows.element(boundBy: 0).click()
+        let diffTab = window.buttons.matching(identifier: "bailey.tab.diff").matching(NSPredicate(
+            format: "label CONTAINS %@ AND label CONTAINS %@", "note.md", "Staged"
+        )).firstMatch
         XCTAssertTrue(diffTab.waitForExistence(timeout: 15))
         diffTab.click()
-        let source = window.scrollViews.containing(.textView, identifier: "bailey.diff.canonical").firstMatch
-        XCTAssertTrue(source.waitForExistence(timeout: 10))
+        // The user may have either Unified or Split as the default source layout.
+        let unified = window.scrollViews.containing(.textView, identifier: "bailey.diff.canonical").firstMatch
+        let split = window.scrollViews.containing(.textView, identifier: "bailey.diff.readonly-new").firstMatch
+        let rendered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in unified.exists || split.exists }, object: nil)
+        guard XCTWaiter.wait(for: [rendered], timeout: 10) == .completed else {
+            return XCTFail("The staged Diff must show a native source pane before opening its preview.")
+        }
+        let source = unified.exists ? unified : split
         let sourceViewport = source.frame
         diffTab.rightClick()
         let tabMenu = app.menus.containing(.menuItem, identifier: "Close Others").firstMatch
