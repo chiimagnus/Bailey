@@ -345,6 +345,94 @@ final class GitStatusModelTests: XCTestCase {
         XCTAssertEqual(Set(model.changedEntries.map(\.path)), ["first.txt", "second.txt"])
     }
 
+    func testWindowRestoresGitFoldersIndependentlyAndReconcilesOfflineStaging() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for directory in ["same", "移动"] {
+            try FileManager.default.createDirectory(at: root.appendingPathComponent(directory), withIntermediateDirectories: true)
+        }
+        func git(_ args: [String]) {
+            let result = GitCommandExecution.run(["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"] + args,
+                                                in: root.path)
+            XCTAssertEqual(result.status, 0, result.stderr)
+        }
+        func write(_ path: String, _ text: String) throws {
+            try Data(text.utf8).write(to: root.appendingPathComponent(path))
+        }
+        let staged = "same/staged.txt"
+        let working = "same/working.txt"
+        let moving = "移动/file.txt"
+        git(["init", "-q", "-b", "main"])
+        for path in [staged, working, moving] { try write(path, "base\n") }
+        git(["add", "."])
+        git(["-c", "user.name=Bailey", "-c", "user.email=test@invalid", "commit", "-qm", "base"])
+        for path in [staged, working, moving] { try write(path, "changed\n") }
+        git(["add", "--", staged])
+
+        let app = WorkspaceApplication()
+        let source = app.makeWindow()
+        source.addLocalFolders([root])
+        func load(_ window: WorkspaceWindowModel, scope: String = "local") async throws {
+            window.git.sync(root: root.path, scope: scope)
+            try await wait { window.git.canUseCurrentStatus && window.git.totalChangeCount == 3 && !window.git.isRefreshing }
+        }
+        func visible(_ window: WorkspaceWindowModel, _ path: String, _ section: GitStatusModel.ChangeSection) -> Bool {
+            window.git.displayChanges(filter: "", mode: .tree, closed: []).file(path: path, sections: [section]) != nil
+        }
+        try await load(source)
+        source.git.toggleChangeFolder("same", section: .staged)
+        source.git.toggleChangeFolder("移动", section: .unstaged)
+        XCTAssertFalse(visible(source, staged, .staged))
+        XCTAssertTrue(visible(source, working, .unstaged))
+        XCTAssertFalse(visible(source, moving, .unstaged))
+
+        let other = app.makeWindow()
+        try await load(other)
+        XCTAssertTrue(visible(other, staged, .staged), "Independent windows must not share disclosure")
+        other.windowClosed()
+
+        let bytes = try JSONEncoder().encode(source.makeWindowSnapshot().snapshot)
+        let saved = try JSONDecoder().decode(SessionSnapshot.self, from: bytes)
+        source.windowClosed()
+        source.git.sync(root: "")
+        git(["add", "--", moving])
+
+        let reopened = app.makeWindow()
+        defer { reopened.git.sync(root: ""); reopened.windowClosed() }
+        try await load(reopened)
+        XCTAssertFalse(visible(reopened, staged, .staged), "Last window reopen must preserve Staged disclosure")
+        XCTAssertTrue(visible(reopened, working, .unstaged))
+        XCTAssertFalse(visible(reopened, moving, .staged), "A verified move while closed inherits disclosure exactly once")
+
+        let cold = WorkspaceApplication().makeWindow()
+        defer { cold.git.sync(root: ""); cold.windowClosed() }
+        var updates = 0
+        cold.git.onWorktreeFolderSnapshotChange = { updates += 1 }
+        XCTAssertTrue(cold.restore(from: saved, histories: [:]))
+        XCTAssertEqual(updates, 0, "Loading saved state does not request a rewrite")
+        try await load(cold, scope: "ssh:other-machine")
+        XCTAssertTrue(visible(cold, staged, .staged), "An identical path on a different machine must not inherit disclosure")
+        try await load(cold)
+        XCTAssertFalse(visible(cold, staged, .staged), "New model must restore the encoded Staged folder")
+        XCTAssertTrue(visible(cold, working, .unstaged))
+        XCTAssertFalse(visible(cold, moving, .staged))
+        XCTAssertEqual(updates, 1, "Persist the accepted cross-section migration")
+        cold.git.refresh()
+        try await wait { !cold.git.isRefreshing }
+        XCTAssertEqual(updates, 1, "An unchanged refresh must not schedule another snapshot")
+
+        cold.git.toggleChangeFolder("same", section: .staged)
+        cold.git.toggleChangeFolder("移动", section: .staged)
+        XCTAssertEqual(updates, 3)
+        XCTAssertNil(cold.makeWindowSnapshot().snapshot.gitWorktreeFolders, "No empty scopes are stored")
+        let reopenedExpanded = WorkspaceApplication().makeWindow()
+        defer { reopenedExpanded.git.sync(root: ""); reopenedExpanded.windowClosed() }
+        XCTAssertTrue(reopenedExpanded.restore(from: cold.makeWindowSnapshot().snapshot, histories: [:]))
+        try await load(reopenedExpanded)
+        XCTAssertTrue(visible(reopenedExpanded, staged, .staged))
+        XCTAssertTrue(visible(reopenedExpanded, moving, .staged))
+    }
+
     func testChangeFolderDisclosureSurvivesStagingAndCompaction() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

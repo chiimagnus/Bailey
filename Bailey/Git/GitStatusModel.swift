@@ -131,7 +131,7 @@ final class GitStatusModel {
         }
     }
 
-    nonisolated enum ChangeSection: String, Hashable, Sendable, CaseIterable {
+    nonisolated enum ChangeSection: String, Codable, Hashable, Sendable, CaseIterable {
         case merge, staged, unstaged
 
         func contains(_ entry: Entry) -> Bool {
@@ -1660,7 +1660,7 @@ final class GitStatusModel {
     @ObservationIgnored private var localWatcherForeground = true
     private static let recentCommitPageSize = 30
     private var recentCommitLimit = recentCommitPageSize
-    private struct WorktreeFolderDisclosure: Equatable {
+    nonisolated struct WorktreeFolderDisclosure: Codable, Equatable, Sendable {
         var visible: Set<ChangeSection>
         var folded: Set<ChangeSection> = []
 
@@ -1678,8 +1678,29 @@ final class GitStatusModel {
         }
     }
 
-    private var worktreeFoldersByMachine: [String: [String: [String: WorktreeFolderDisclosure]]] = [:]
+    // Machine → checkout → repository-relative directory. Keep visible
+    // sections with each fold so the first verified refresh can detect moves.
+    typealias WorktreeFolderSnapshot = [String: [String: [String: WorktreeFolderDisclosure]]]
+
+    private var worktreeFoldersByMachine: WorktreeFolderSnapshot = [:]
     private var historyFoldersByMachine: [String: Set<String>] = [:]
+    @ObservationIgnored var onWorktreeFolderSnapshotChange: (() -> Void)?
+
+    var worktreeFolderSnapshot: WorktreeFolderSnapshot? {
+        worktreeFoldersByMachine.isEmpty ? nil : worktreeFoldersByMachine
+    }
+
+    func restoreWorktreeFolders(_ snapshot: WorktreeFolderSnapshot?) {
+        worktreeFoldersByMachine = snapshot ?? [:]
+    }
+
+    private func setWorktreeFolders(_ folders: [String: WorktreeFolderDisclosure], at root: String) {
+        var roots = worktreeFoldersByMachine[workspaceScope] ?? [:]
+        guard folders != (roots[root] ?? [:]) else { return }
+        roots[root] = folders.isEmpty ? nil : folders
+        worktreeFoldersByMachine[workspaceScope] = roots.isEmpty ? nil : roots
+        onWorktreeFolderSnapshotChange?()
+    }
 
     private func worktreeFolderKeys(at root: String) -> Set<String> {
         guard let folders = worktreeFoldersByMachine[workspaceScope]?[root] else { return [] }
@@ -1728,7 +1749,7 @@ final class GitStatusModel {
             state.reconcile(sections[path] ?? [])
             next[path] = state.folded.isEmpty ? nil : state
         }
-        if next != folders { worktreeFoldersByMachine[workspaceScope]?[worktree.path] = next }
+        setWorktreeFolders(next, at: worktree.path)
     }
 
     nonisolated static func worktreeFolderPrefix(_ root: String) -> String {
@@ -1753,11 +1774,11 @@ final class GitStatusModel {
                   let visible = folderSections(in: worktree, paths: [path])[path],
                   visible.contains(section)
             else { return }
-            var state = worktreeFoldersByMachine[workspaceScope]?[root]?[path]
-                ?? WorktreeFolderDisclosure(visible: visible)
+            var folders = worktreeFoldersByMachine[workspaceScope]?[root] ?? [:]
+            var state = folders[path] ?? WorktreeFolderDisclosure(visible: visible)
             if !state.folded.insert(section).inserted { state.folded.remove(section) }
-            worktreeFoldersByMachine[workspaceScope, default: [:]][root, default: [:]][path] =
-                state.folded.isEmpty ? nil : state
+            folders[path] = state.folded.isEmpty ? nil : state
+            setWorktreeFolders(folders, at: root)
         } else {
             var folders = historyFoldersByMachine[workspaceScope] ?? []
             if !folders.insert(key).inserted { folders.remove(key) }

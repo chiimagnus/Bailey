@@ -103,6 +103,7 @@ final class WorkspaceWindowModel {
         self.application = application
         git = GitStatusModel(operations: application.gitOperations)
         dockLayout = DockWindowLayout()
+        git.onWorktreeFolderSnapshotChange = { [weak self] in self?.requestSave() }
     }
 
     var isClosed: Bool { didCloseWindow }
@@ -1799,7 +1800,8 @@ final class WorkspaceWindowModel {
                 )
             },
             selectedProjectIndex: projects.firstIndex { $0.id == selectedProjectID },
-            layout: dockLayout.root
+            layout: dockLayout.root,
+            gitWorktreeFolders: git.worktreeFolderSnapshot
         )
         return (snapshot, histories)
     }
@@ -1854,6 +1856,7 @@ final class WorkspaceWindowModel {
             if index == snapshot.selectedProjectIndex { restoredSelection = project.id }
         }
         guard !projects.isEmpty else { return false }
+        git.restoreWorktreeFolders(snapshot.gitWorktreeFolders)
         selectedProjectID = restoredSelection ?? projects.first?.id
         prepareRestoredBrowsers()
         return true
