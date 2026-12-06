@@ -198,7 +198,7 @@ final class FileTab: nonisolated Identifiable {
         if !keepingMarkdownLink || pendingMarkdownFragment?.waitsForFileRead != true {
             pendingMarkdownFragment = nil
         }
-        delimitedSeparator = nil
+        delimitedEditContext = nil
         invalidateSVGPreview()
         (graphicViewport as? RasterScrollView)?.retire()
         annotationViewport?.retire()
@@ -434,9 +434,11 @@ final class FileTab: nonisolated Identifiable {
     let workspaceIdentity: String?
     private var previewOverride: Bool?
     @ObservationIgnored lazy var delimitedTable = DelimitedTableControls()
-    // A grid transaction (including its Undo/Redo) knows its exact dialect.
-    // Arbitrary source edits and fresh file contents must detect it again.
-    @ObservationIgnored private var delimitedSeparator: (revision: String, value: DelimitedTableIndex.Separator)?
+    // An exact grid history retains its logical position and dialect across Undo/Redo.
+    // A native-source edit changes the revision and invalidates this proof.
+    @ObservationIgnored private var delimitedEditContext: (
+        revision: String, separator: DelimitedTableIndex.Separator, position: String?
+    )?
     private weak var delimitedEditingGrid: DelimitedGrid?
     private(set) var delimitedEditTask: Task<Bool, Never>?
     private(set) var delimitedDraft: DelimitedDraft?
@@ -743,7 +745,7 @@ final class FileTab: nonisolated Identifiable {
         let request = textPreviewRequestID
         let source = text
         let revision = documentEditRevision
-        let selected = delimitedSeparator.flatMap { $0.revision == revision ? $0.value : nil }
+        let selected = delimitedEditContext.flatMap { $0.revision == revision ? $0.separator : nil }
         let index = try await DelimitedTableIndex.parse(source, preferred: preferred, selected: selected)
         try Task.checkCancellation()
         guard request == textPreviewRequestID else { return nil }
@@ -830,11 +832,7 @@ final class FileTab: nonisolated Identifiable {
             do {
                 delimitedTable.pendingSelection = draft?.selection ?? cell.map(DelimitedTableControls.PendingSelection.cell)
                 try await applyAcceptedDelimitedEdit(change, using: snapshot, encoding: encoding)
-                if documentEditRevision == snapshot.documentRevision {
-                    delimitedTable.pendingSelection = nil
-                } else {
-                    delimitedTable.acceptEdit(change, from: snapshot.documentRevision, to: documentEditRevision)
-                }
+                if documentEditRevision == snapshot.documentRevision { delimitedTable.pendingSelection = nil }
                 if draft != nil { delimitedDraft = nil }
                 if saveError == delimitedTable.editError { saveError = nil }
                 delimitedTable.editError = nil
@@ -892,19 +890,17 @@ final class FileTab: nonisolated Identifiable {
         while documentUndoManager.groupingLevel > 0 {
             documentUndoManager.endUndoGrouping()
         }
-        let editedCell: DelimitedTablePresentation.Cell? = if case .cells(let cells) = change, cells.count == 1 {
-            cells.keys.first
-        } else { nil }
         documentUndoManager.beginUndoGrouping()
-        applyDocumentReplacements(prepared, undoing: false, undoRevision: nil,
-                                  separator: snapshot.index.separator, editedCell: editedCell)
+        applyDocumentReplacements(prepared, undoing: false, undoRevision: nil, positions: nil,
+                                  separator: snapshot.index.separator, change: .init(change))
         documentUndoManager.endUndoGrouping()
     }
 
     private func applyDocumentReplacements(_ prepared: DelimitedTableMutation.Prepared,
                                            undoing: Bool, undoRevision: String?,
+                                           positions: (before: String, after: String)?,
                                            separator: DelimitedTableIndex.Separator,
-                                           editedCell: DelimitedTablePresentation.Cell?) {
+                                           change: DelimitedTableControls.ProjectionChange) {
         let storage = nativeTextStorage
         if let undoRevision, undoRevision != documentEditRevision {
             // Interleaved native source edits may have restored the expected
@@ -919,25 +915,35 @@ final class FileTab: nonisolated Identifiable {
             }
         }
         let previousRequest = delimitedTable.request(for: self)
+        let previousRevision = documentEditRevision
+        let previousPosition = delimitedEditContext.flatMap { $0.revision == previousRevision ? $0.position : nil }
         storage.beginEditing()
         for (index, edit) in prepared.replacements.enumerated() {
             let range = undoing ? prepared.inverseRanges[index] : edit.range
             storage.replaceCharacters(in: range, with: undoing ? edit.old : edit.new)
         }
         storage.endEditing()
-        if let editedCell {
-            delimitedTable.acceptCellEdit(editedCell, from: previousRequest, to: delimitedTable.request(for: self),
-                                          documentRevision: documentEditRevision)
-        }
         let appliedRevision = documentEditRevision
+        let transition = positions ?? (before: previousPosition ?? previousRevision, after: appliedRevision)
+        let from = undoing ? transition.after : transition.before
+        let to = undoing ? transition.before : transition.after
+        let followsGridHistory = positions == nil || previousPosition == from
+        delimitedEditContext = (appliedRevision, separator, followsGridHistory ? to : nil)
+        if followsGridHistory {
+            delimitedTable.acceptEdit(undoing ? change.inverse : change, from: previousRequest,
+                                      to: delimitedTable.request(for: self), documentRevision: appliedRevision,
+                                      positions: (from, to))
+        } else {
+            // Matching replacement fragments prove the undo, not the surrounding grid geometry.
+            delimitedTable.finishProjectionUpdate()
+        }
         documentUndoManager.registerUndo(withTarget: storage) { [weak self] target in
             MainActor.assumeIsolated {
                 guard let self, self.nativeTextStorage === target, !self.isRetired else { return }
                 self.applyDocumentReplacements(prepared, undoing: !undoing, undoRevision: appliedRevision,
-                                               separator: separator, editedCell: editedCell)
+                                               positions: transition, separator: separator, change: change)
             }
         }
-        delimitedSeparator = (documentEditRevision, separator)
         nativeTextChangedWithoutReplacement()
         refreshDirtyState()
     }

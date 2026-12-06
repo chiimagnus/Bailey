@@ -20,6 +20,70 @@ final class DelimitedTableControls {
         case column(Int)
     }
 
+    // Only document transactions earn continuity across a new request ID.
+    // Keep their geometry, not their text, until the mounted projection catches up.
+    enum ProjectionChange {
+        case fields(DelimitedTablePresentation.Cell?)
+        case columns([Int: Int])
+        case insertRecords(IndexSet)
+        case deleteRecords(IndexSet)
+
+        init(_ change: DelimitedTableMutation.Change) {
+            switch change {
+            case .columns(let order):
+                self = .columns(Dictionary(uniqueKeysWithValues: order.enumerated().compactMap { entry in
+                    entry.element.map { ($0, entry.offset) }
+                }))
+            case .insertRows(let before, let count):
+                self = .insertRecords(IndexSet(integersIn: before..<(before + count)))
+            case .deleteRows(let rows):
+                self = .deleteRecords(IndexSet(rows))
+            case .cells(let cells) where cells.count == 1:
+                self = .fields(cells.keys.first)
+            default:
+                self = .fields(nil)
+            }
+        }
+
+        var inverse: Self {
+            switch self {
+            case .columns(let columns):
+                .columns(Dictionary(uniqueKeysWithValues: columns.map { ($0.value, $0.key) }))
+            case .insertRecords(let records): .deleteRecords(records)
+            case .deleteRecords(let records): .insertRecords(records)
+            case .fields: self
+            }
+        }
+
+        var cell: DelimitedTablePresentation.Cell? {
+            if case .fields(let cell) = self { return cell }
+            return nil
+        }
+
+        var mapsRecords: Bool {
+            switch self {
+            case .insertRecords, .deleteRecords: true
+            default: false
+            }
+        }
+
+        func record(after old: Int) -> Int? {
+            switch self {
+            case .insertRecords(let records):
+                var current = old
+                for run in records.rangeView {
+                    if run.lowerBound > current { break }
+                    current += run.count
+                }
+                return current
+            case .deleteRecords(let records):
+                return records.contains(old) ? nil : old - records.count(in: 0..<old)
+            default:
+                return old
+            }
+        }
+    }
+
     var configuration = DelimitedTablePresentation.Configuration()
     var query = "" { didSet { if query != oldValue { matchPosition = nil } } }
     var matchPosition: Int?
@@ -34,8 +98,39 @@ final class DelimitedTableControls {
     // Stored at the default table size; manual widths survive a change of scale.
     @ObservationIgnored var columnWidths: [Int: CGFloat] = [:]
     @ObservationIgnored private var columnRevision: String?
-    @ObservationIgnored private(set) var columnMove: (before: String, after: String, positions: [Int: Int])?
-    @ObservationIgnored private var cellEdit: (before: ParseRequest, after: ParseRequest, cell: DelimitedTablePresentation.Cell)?
+    struct ProjectionUpdate {
+        let before: ParseRequest
+        var after: ParseRequest
+        let initialPosition: String
+        var columns: [Int: Int]?
+        var singleCell: DelimitedTablePresentation.Cell?
+        // An Undo/Redo burst can overtake indexing. Compose the bounded column
+        // map; if too many record edits accumulate, keep y in points instead.
+        private(set) var records: [ProjectionChange]? = []
+
+        var preservesRecords: Bool { records?.isEmpty == true }
+
+        mutating func append(_ change: ProjectionChange, to request: ParseRequest, position: String) {
+            after = request
+            if position == initialPosition {
+                // The mounted source is restored before another projection could replace it.
+                columns = nil
+                singleCell = nil
+                records = []
+                return
+            }
+            if singleCell != change.cell { singleCell = nil }
+            if case .columns(let positions) = change {
+                columns = columns.map { $0.compactMapValues { positions[$0] } } ?? positions
+            }
+            if change.mapsRecords {
+                if (records?.count ?? 0) >= 8 { records = nil }
+                else { records?.append(change) }
+            }
+        }
+    }
+
+    @ObservationIgnored private var projectionUpdate: ProjectionUpdate?
 
     func request(for file: FileTab) -> ParseRequest {
         ParseRequest(source: file.textPreviewRequestID)
@@ -48,7 +143,7 @@ final class DelimitedTableControls {
             parsed.map({ $0.index.separator != index.separator }) == true {
             next = .init()
             columnWidths.removeAll()
-            columnMove = nil
+            projectionUpdate = nil
         } else {
             next = configuration.restricted(to: min(index.columnCount, DelimitedTableIndex.maximumColumns))
             columnWidths = columnWidths.filter { $0.key < index.columnCount }
@@ -58,12 +153,18 @@ final class DelimitedTableControls {
         if next != configuration { configuration = next }
     }
 
-    func acceptEdit(_ change: DelimitedTableMutation.Change, from previous: String, to current: String) {
-        columnRevision = current
-        guard case .columns(let order) = change else { return }
-        let positions = Dictionary(uniqueKeysWithValues: order.enumerated().compactMap { entry in
-            entry.element.map { ($0, entry.offset) }
-        })
+    func acceptEdit(_ change: ProjectionChange, from before: ParseRequest, to after: ParseRequest,
+                    documentRevision: String, positions: (from: String, to: String)) {
+        columnRevision = documentRevision
+        let mounted = grid?.mountedRequest
+        if mounted == before {
+            projectionUpdate = ProjectionUpdate(before: before, after: before, initialPosition: positions.from,
+                                                singleCell: change.cell)
+        } else if mounted == nil || projectionUpdate?.before != mounted || projectionUpdate?.after != before {
+            projectionUpdate = nil
+        }
+        projectionUpdate?.append(change, to: after, position: positions.to)
+        guard case .columns(let positions) = change else { return }
         columnWidths = Dictionary(uniqueKeysWithValues: columnWidths.compactMap { old, width in
             positions[old].map { ($0, width) }
         })
@@ -73,26 +174,15 @@ final class DelimitedTableControls {
         configuration.sort = configuration.sort.compactMap { sort in
             positions[sort.column].map { .init(column: $0, ascending: sort.ascending) }
         }
-        columnMove = (previous, current, positions)
     }
 
-    func acceptCellEdit(_ cell: DelimitedTablePresentation.Cell, from before: ParseRequest,
-                        to after: ParseRequest, documentRevision: String) {
-        columnRevision = documentRevision
-        // A same-cell undo can arrive before the intervening projection renders.
-        let base = cellEdit.flatMap { $0.after == before && $0.cell == cell ? $0.before : nil } ?? before
-        cellEdit = (base, after, cell)
+    func update(from before: ParseRequest, to after: ParseRequest) -> ProjectionUpdate? {
+        guard let projectionUpdate, projectionUpdate.before == before,
+              projectionUpdate.after == after else { return nil }
+        return projectionUpdate
     }
 
-    func editedCell(from before: ParseRequest, to after: ParseRequest) -> DelimitedTablePresentation.Cell? {
-        guard let cellEdit, cellEdit.before == before, cellEdit.after == after else { return nil }
-        return cellEdit.cell
-    }
-
-    func finishProjectionUpdate() {
-        columnMove = nil
-        cellEdit = nil
-    }
+    func finishProjectionUpdate() { projectionUpdate = nil }
 
     func retire() {
         grid?.clearProjection()
@@ -183,9 +273,7 @@ struct CSVTableView: View {
             SearchRequest(display: projection.id, query: controls.query)
         }
         let matches = search.flatMap { $0.0 == query ? $0.1 : nil }
-        let retainsRows = displayed.map {
-            $0.0.configuration == display.configuration && controls.editedCell(from: $0.0.parse, to: parse) != nil
-        } ?? false
+        let retainsRows = controls.grid?.retainsRows(whilePreparing: parse) ?? false
         surface(snapshot: active == nil ? nil : snapshot, active: active, matches: matches, theme: theme,
                 retainsRows: retainsRows, failed: parseFailed == parse || displayFailed == display)
             .overlay(alignment: .topTrailing) {
@@ -252,8 +340,8 @@ struct CSVTableView: View {
         matches: [DelimitedTablePresentation.Cell]?, theme: GhosttyThemeDefinition,
         retainsRows: Bool, failed: Bool
     ) -> some View {
-        // The native grid keeps the old picture until a proven cell edit's
-        // new projection arrives. Geometry-dependent actions still require the current ID.
+        // A proven in-document edit may keep the mounted picture until the
+        // new projection arrives; grid actions still require the current ID.
         let hasRows = snapshot.map { !$0.index.records.isEmpty } ?? (retainsRows && !failed)
         VStack(spacing: 0) {
             if let snapshot {
@@ -495,7 +583,10 @@ private struct NativeDelimitedGrid: NSViewRepresentable {
     func makeNSView(context: Context) -> DelimitedGrid { DelimitedGrid() }
 
     func updateNSView(_ grid: DelimitedGrid, context: Context) {
-        grid.file = file
+        if grid.file !== file {
+            grid.clearProjection()
+            grid.file = file
+        }
         grid.applyTheme(theme)
         grid.applyFontSize(fontSize)
         grid.table.onFocused = onFocused
@@ -570,10 +661,20 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     private var previousMatches: [DelimitedTablePresentation.Cell] = []
     private var previousStep = 0
     fileprivate var projectionIsCurrent: Bool {
-        guard let file, let controls, let snapshot, let presentation else { return false }
+        guard let file, let controls, controls.grid === self, let snapshot, let presentation else { return false }
         return controls.request(for: file) == snapshot.parseRequest &&
             presentation.configuration == controls.configuration
     }
+    fileprivate var mountedRequest: DelimitedTableControls.ParseRequest? {
+        guard window != nil, let snapshot, !snapshot.index.records.isEmpty, presentation != nil else { return nil }
+        return snapshot.parseRequest
+    }
+
+    func retainsRows(whilePreparing request: DelimitedTableControls.ParseRequest) -> Bool {
+        guard let mountedRequest else { return false }
+        return controls?.update(from: mountedRequest, to: request) != nil
+    }
+
     fileprivate var projectionID: UUID? { presentation?.id }
     fileprivate var recordCount: Int { snapshot?.index.records.count ?? 0 }
 
@@ -723,7 +824,6 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         needsLayout = true
         scrollView.tile()
         layoutSubtreeIfNeeded()
-        let clip = scrollView.contentView
         let newRow = (0..<table.numberOfRows).contains(anchorRow) ? table.rect(ofRow: anchorRow) : .zero
         let rowOffset = visibleRow != nil || oldRow.height == 0
             ? verticalOffset : verticalOffset / oldRow.height * newRow.height
@@ -734,8 +834,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         let offset = visibleCaret != nil || oldColumn.width == 0
             ? horizontalOffset : horizontalOffset / oldColumn.width * newColumn.width
         let x = newColumn.minX + offset
-        clip.scroll(to: clip.constrainBoundsRect(NSRect(origin: CGPoint(x: x, y: y), size: clip.bounds.size)).origin)
-        scrollView.reflectScrolledClipView(clip)
+        scrollViewport(to: CGPoint(x: x, y: y))
         table.syncSelection()
         gutter.needsDisplay = true
         if let edit = editing { styleEditor(edit) }
@@ -750,6 +849,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     // and pending clipboard work do not.
     func clearProjection() {
         cancelColumnPreparation()
+        if controls?.grid === self { controls?.finishProjectionUpdate() }
         guard snapshot != nil || presentation != nil else { return }
         endEditingForProjectionChange()
         copyTask?.cancel()
@@ -782,20 +882,21 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         let previous = self.snapshot
         let previousConfiguration = self.presentation?.configuration ?? .init()
         let configuration = presentation.configuration
-        let move = controls?.columnMove.flatMap { change in
-            change.before == previous?.documentRevision && change.after == snapshot.documentRevision
-                ? change.positions : nil
+        let update = previous.flatMap { before -> DelimitedTableControls.ProjectionUpdate? in
+            guard before.index.separator == snapshot.index.separator, snapshot.index.issue == nil else { return nil }
+            return controls?.update(from: before.parseRequest, to: snapshot.parseRequest)
         }
+        let move = update?.columns
         let edited = previous.flatMap { before -> DelimitedTablePresentation.Cell? in
             guard previousConfiguration == configuration,
                   before.index.records.count == snapshot.index.records.count,
                   before.index.columnCount == snapshot.index.columnCount,
                   before.index.separator == snapshot.index.separator, snapshot.index.issue == nil,
-                  let cell = controls?.editedCell(from: before.parseRequest, to: snapshot.parseRequest),
+                  let cell = update?.singleCell,
                   snapshot.index.field(record: cell.row, column: cell.column) != nil else { return nil }
             return cell
         }
-        let previousRows = (edited != nil || move != nil || previous?.documentRevision == snapshot.documentRevision) &&
+        let previousRows = (update?.preservesRecords == true || previous?.documentRevision == snapshot.documentRevision) &&
             previous?.index.separator == snapshot.index.separator ? self.presentation?.rows : nil
         let rebuildColumns = previous?.requestID != snapshot.requestID ||
             previous?.index.separator != snapshot.index.separator
@@ -804,6 +905,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
             // it across refresh; projectionIsCurrent still rejects old cells.
             setColumnLoading(self.presentation == nil)
             return prepareColumns(snapshot, presentation: presentation) { grid, metrics in
+                let viewport = update.map { grid.viewportAnchor(in: presentation, update: $0) }
                 grid.presentation = nil
                 grid.table.reloadData()
                 if grid.table.cellFont.pointSize != grid.requestedFontSize {
@@ -812,7 +914,8 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
                 }
                 grid.table.updateColumns { grid.applyColumnMetrics(metrics) }
                 grid.setColumnLoading(false)
-                grid.publish(snapshot, presentation: presentation, rowsBefore: previousRows, move: move)
+                grid.publish(snapshot, presentation: presentation, rowsBefore: previousRows, move: move,
+                             restoring: viewport)
                 if let match = grid.deferredMatch {
                     grid.deferredMatch = nil
                     grid.showMatch(match.matches, step: match.step)
@@ -892,7 +995,7 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
             ), !Task.isCancelled, let self else { return }
             guard self.file === file else { return }
             self.columnPreparation = nil
-            if let file, file.textPreviewRequestID != snapshot.requestID ||
+            if let file, file.delimitedTable.grid !== self || file.textPreviewRequestID != snapshot.requestID ||
                 file.delimitedTable.configuration != presentation.configuration {
                 self.deferredMatch = nil
                 self.setColumnLoading(false)
@@ -911,27 +1014,90 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         previousMatches = []
     }
 
+    private struct ViewportAnchor {
+        let column: Int
+        let row: Int?
+        let offset: CGPoint
+    }
+
+    private func viewportAnchor(in next: DelimitedTablePresentation,
+                                update: DelimitedTableControls.ProjectionUpdate) -> ViewportAnchor {
+        let origin = scrollView.contentView.bounds.origin
+        let columns = update.columns
+        let leading = max(0, table.documentColumn(at: origin.x))
+        let survivingColumn = columns?[leading]
+        let column = if let columns, survivingColumn == nil {
+            (leading..<table.documentColumnCount).lazy.compactMap { columns[$0] }.first
+                ?? (0..<leading).reversed().lazy.compactMap { columns[$0] }.first ?? 0
+        } else { survivingColumn ?? leading }
+        let x = columns == nil || survivingColumn != nil
+            ? origin.x - table.documentColumnRect(leading).minX : 0
+        let top = table.row(at: origin)
+        guard let previous = presentation?.rows, previous.indices.contains(top), let records = update.records else {
+            return ViewportAnchor(column: column, row: nil, offset: CGPoint(x: x, y: origin.y))
+        }
+        func map(_ record: Int) -> Int? {
+            records.reduce(Optional(record)) { result, change in result.flatMap { change.record(after: $0) } }
+        }
+        if let exact = map(previous[top]).flatMap({ next.rows.firstIndex(of: $0) }) {
+            return ViewportAnchor(column: column, row: exact,
+                                  offset: CGPoint(x: x, y: origin.y - table.rect(ofRow: top).minY))
+        }
+        let visible = Set(next.rows)
+        func surviving(_ old: Int) -> Int? { map(old).flatMap { visible.contains($0) ? $0 : nil } }
+        let neighbor = previous[(top + 1)...].lazy.compactMap(surviving).first
+            ?? previous[..<top].reversed().lazy.compactMap(surviving).first
+        let row = neighbor.flatMap { next.rows.firstIndex(of: $0) }
+            ?? min(top, max(0, next.rows.count - 1))
+        return ViewportAnchor(column: column, row: row, offset: CGPoint(x: x, y: 0))
+    }
+
+    private func restoreViewport(_ anchor: ViewportAnchor) {
+        scrollView.tile()
+        layoutSubtreeIfNeeded()
+        let column = table.documentColumnRect(anchor.column)
+        let y: CGFloat
+        if let index = anchor.row {
+            let row = (0..<table.numberOfRows).contains(index) ? table.rect(ofRow: index) : .zero
+            y = row.minY + min(max(0, anchor.offset.y), max(0, row.height - 1))
+        } else {
+            y = anchor.offset.y
+        }
+        scrollViewport(to: CGPoint(
+            x: column.minX + min(max(0, anchor.offset.x), max(0, column.width - 1)), y: y
+        ))
+    }
+
+    private func scrollViewport(to point: CGPoint) {
+        let clip = scrollView.contentView
+        let proposed = NSRect(origin: point, size: clip.bounds.size)
+        clip.scroll(to: clip.constrainBoundsRect(proposed).origin)
+        scrollView.reflectScrolledClipView(clip)
+    }
+
     private func publish(_ snapshot: FileTab.DelimitedSnapshot, presentation: DelimitedTablePresentation,
-                         rowsBefore: [Int]?, move: [Int: Int]?) {
+                         rowsBefore: [Int]?, move: [Int: Int]?, restoring viewport: ViewportAnchor? = nil) {
         if self.snapshot?.requestID != snapshot.requestID { setSource(snapshot) }
         self.presentation = presentation
         clearWrappedRows()
         table.reloadData()
+        needsLayout = true
+        if let viewport { restoreViewport(viewport) }
         if let rowsBefore {
             table.remapRows(from: rowsBefore, to: presentation.rows, columns: move)
         } else {
             table.clearSelection()
         }
         table.headerView?.needsDisplay = true
-        needsLayout = true
         finishProjectionUpdate()
     }
 
     private func finishProjectionUpdate() {
         refreshWrappedRows()
-        controls?.finishProjectionUpdate()
-        if let target = controls?.pendingSelection {
-            controls?.pendingSelection = nil
+        guard let controls, controls.grid === self else { return }
+        controls.finishProjectionUpdate()
+        if let target = controls.pendingSelection {
+            controls.pendingSelection = nil
             restoreSelection(target)
         }
     }
@@ -1491,8 +1657,9 @@ final class DelimitedGrid: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     @objc private func insertRow(_ sender: NSMenuItem) {
         guard let target = recordTarget(sender), let snapshot else { return }
         let row = target.row.flatMap { recordNumber($0) } ?? snapshot.index.records.count
+        let column = max(0, table.documentColumn(at: scrollView.contentView.bounds.minX))
         file?.submitDelimitedEdit(.insertRows(before: row, count: 1), using: snapshot,
-                                  selecting: .init(row: row, column: 0))
+                                  selecting: .init(row: row, column: column))
     }
 
     @objc private func deleteRows(_ sender: NSMenuItem) {

@@ -450,17 +450,18 @@ final class DelimitedTablePresentationTests: XCTestCase {
         let baseWidth = grid.table.documentColumns[2].width
         let multiline = "A considerably wider sampled field\r\n第二行"
         try edit(multiline, row: 0, column: 2)
-        _ = try await wait { value($0, 0, 2) == multiline }
+        // The field publishes before the asynchronous native row measurement.
+        _ = try await wait { value($0, 0, 2) == multiline && $0.table.rect(ofRow: 0).height > baseHeight }
         XCTAssertGreaterThan(grid.table.rect(ofRow: 0).height, baseHeight)
         XCTAssertEqual(grid.table.documentColumns[2].width, baseWidth, accuracy: 1,
                        "Editing grows the row, not its automatic column")
         XCTAssertEqual(grid.table.documentColumns[0].width, pinnedWidth)
         file.documentUndoManager.undo()
-        _ = try await wait { value($0, 0, 2) == "one" }
+        _ = try await wait { value($0, 0, 2) == "one" && abs($0.table.rect(ofRow: 0).height - baseHeight) <= 1 }
         XCTAssertEqual(grid.table.rect(ofRow: 0).height, baseHeight, accuracy: 1)
         XCTAssertEqual(grid.table.documentColumns[2].width, baseWidth, accuracy: 1)
         file.documentUndoManager.redo()
-        _ = try await wait { value($0, 0, 2) == multiline }
+        _ = try await wait { value($0, 0, 2) == multiline && $0.table.rect(ofRow: 0).height > baseHeight }
         XCTAssertEqual(grid.table.documentColumns[2].width, baseWidth, accuracy: 1)
 
         let settings = AppSettings.shared
@@ -1426,7 +1427,9 @@ final class DelimitedTablePresentationTests: XCTestCase {
         controls.configuration.filters = [0: "1", 2: "3"]
         controls.configuration.sort = [.init(column: 2, ascending: true)]
         let narrower = try await DelimitedTableIndex.parse("A,B\n1,2", preferred: .comma)
-        controls.acceptEdit(.columns([0, 1]), from: "original", to: "narrower")
+        controls.acceptEdit(.init(.columns([0, 1])), from: .init(source: "original"),
+                            to: .init(source: "narrower"), documentRevision: "narrower",
+                            positions: ("original", "narrower"))
         controls.accept(.init(index: narrower, source: "A,B\n1,2", requestID: "narrower", documentRevision: "narrower"))
         XCTAssertEqual(controls.configuration.filters, [0: "1"])
         XCTAssertTrue(controls.configuration.sort.isEmpty)
