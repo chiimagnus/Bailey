@@ -1526,6 +1526,245 @@ final class DelimitedGridInteractionTests: XCTestCase {
         }
     }
 
+    func testConsecutiveStructuralUndosPreserveMountedColumnAndRecordIdentity() async throws {
+        let columns = 36
+        let records = ["Header"] + (0..<60).map { String($0) }
+        let original = records.map { row in
+            (0..<columns).map { "\(row):\($0)" }.joined(separator: ",")
+        }.joined(separator: "\n") + "\n"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".csv")
+        try Data(original.utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        file.autoSaveSuspendedForClose = true
+        defer { file.retireContent() }
+        let window = NSWindow(contentRect: NSRect(x: -800, y: -800, width: 360, height: 220),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let obsoleteGrid = DelimitedGrid()
+        obsoleteGrid.file = file
+        let grid = DelimitedGrid()
+        grid.file = file
+        window.contentView = grid
+        window.orderBack(nil)
+        defer { grid.detach() }
+
+        func publish() async throws -> FileTab.DelimitedSnapshot {
+            let parsed = try await file.delimitedSnapshot()
+            let snapshot = try XCTUnwrap(parsed)
+            file.delimitedTable.accept(snapshot)
+            let projection = try await DelimitedTablePresentation.evaluate(
+                source: snapshot.source, index: snapshot.index, configuration: file.delimitedTable.configuration
+            )
+            await grid.install(snapshot, presentation: projection)?.value
+            grid.layoutSubtreeIfNeeded()
+            XCTAssertTrue(grid.table.acceptsGridActions())
+            return snapshot
+        }
+        func apply(_ change: DelimitedTableMutation.Change, from snapshot: FileTab.DelimitedSnapshot) async throws {
+            let transaction = try XCTUnwrap(file.submitDelimitedEdit(change, using: snapshot))
+            let accepted = await transaction.value
+            XCTAssertTrue(accepted)
+        }
+        let start = try await publish()
+        let table = grid.table
+        let clip = grid.scrollView.contentView
+        let column = 20
+        let row = 25
+        clip.scroll(to: NSPoint(x: table.documentColumnRect(column).minX + 4, y: table.rect(ofRow: row).minY + 3))
+        grid.scrollView.reflectScrolledClipView(clip)
+        func assertViewport(column: Int, row: Int, message: String) {
+            XCTAssertEqual(table.documentColumn(at: clip.bounds.minX), column, message)
+            XCTAssertEqual(clip.bounds.minX - table.documentColumnRect(column).minX, 4, accuracy: 1, message)
+            XCTAssertEqual(table.row(at: clip.bounds.origin), row, message)
+            XCTAssertEqual(clip.bounds.minY - table.rect(ofRow: row).minY, 3, accuracy: 1, message)
+        }
+        assertViewport(column: column, row: row, message: "Test must start far right and below the first row")
+        file.delimitedTable.columnWidths[6] = 123
+        func deleteColumn(_ column: Int) -> DelimitedTableMutation.Change {
+            .columns((0..<columns).filter { $0 != column }.map(Optional.some))
+        }
+
+        // Intentionally do not publish the intermediate snapshot. The old grid is still visible
+        // when undo restores the exact transaction, so the deleted anchor remains meaningful.
+        try await apply(deleteColumn(column), from: start)
+        XCTAssertEqual(table.documentColumns[column].title, "Header:\(column)")
+        file.documentUndoManager.undo()
+        let restored = try await publish()
+        XCTAssertEqual(restored.source, original)
+        assertViewport(column: column, row: row, message: "Unpublished deletion followed by Undo is an identity transition")
+
+        // Both revisions now publish. Undoing the second returns the first transaction's content
+        // at a new counter revision, not the revision captured when the first was registered.
+        try await apply(deleteColumn(4), from: restored)
+        obsoleteGrid.detach()
+        let afterColumn = try await publish()
+        assertViewport(column: column - 1, row: row, message: "Deleting a previous column retains the logical leading column")
+        try await apply(.deleteRows([3]), from: afterColumn)
+        _ = try await publish()
+        assertViewport(column: column - 1, row: row - 1, message: "Deleting a previous record retains the logical top row")
+        file.documentUndoManager.undo()
+        _ = try await publish()
+        assertViewport(column: column - 1, row: row, message: "Undo the second registered transaction")
+        file.documentUndoManager.undo()
+        _ = try await publish()
+        assertViewport(column: column, row: row, message: "Undo the preceding registered transaction")
+        XCTAssertEqual(file.delimitedTable.columnWidths[6], 123)
+        XCTAssertEqual(table.documentColumns[column].title, "Header:\(column)")
+        await file.save()
+        XCTAssertEqual(try Data(contentsOf: url), Data(original.utf8))
+
+        file.delimitedTable.configuration.filters[0] = ":"
+        let filtered = try await publish()
+        clip.scroll(to: NSPoint(x: table.documentColumnRect(column).minX + 4, y: table.rect(ofRow: row).minY + 3))
+        grid.scrollView.reflectScrolledClipView(clip)
+        try await apply(.cells([.init(row: 5, column: 0): "hidden", .init(row: row + 1, column: 0): "hidden"]),
+                        from: filtered)
+        _ = try await publish()
+        XCTAssertEqual(table.row(at: clip.bounds.origin), row - 1, "Use the next visible record, not the old display index")
+        XCTAssertEqual(clip.bounds.minY, table.rect(ofRow: row - 1).minY, accuracy: 1)
+        XCTAssertEqual(table.documentColumn(at: clip.bounds.minX), column)
+    }
+
+    func testWideColumnDeleteKeepsNativeViewportThroughUndoAndRedo() async throws {
+        try await assertWideDelimitedMutationKeepsViewport(ext: "csv", separator: ",")
+    }
+
+    func testWideTSVStructuralEditsKeepNativeViewportAndTabs() async throws {
+        try await assertWideDelimitedMutationKeepsViewport(ext: "tsv", separator: "\t")
+    }
+
+    private func assertWideDelimitedMutationKeepsViewport(ext: String, separator: String) async throws {
+        let headers = (0..<120).map { "Column-\($0)" }
+        var records = [headers]
+        records += (0..<100).map { row in headers.indices.map { "\(row):\($0)" } }
+        func serialize(_ rows: [[String]]) -> String {
+            rows.map { $0.joined(separator: separator) }.joined(separator: "\n") + "\n"
+        }
+        let original = serialize(records)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + ext)
+        try Data(original.utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let file = FileTab(path: url.path, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
+        try await file.waitForText()
+        file.autoSaveSuspendedForClose = true
+        defer { file.retireContent() }
+        let window = NSWindow(contentRect: NSRect(x: -800, y: -800, width: 430, height: 240),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: FileViewerView(file: file, rendersOnlyPreview: true))
+        window.contentView = host
+        window.orderBack(nil)
+
+        let grid = try await grid(in: host, showing: "0:0")
+        let table = grid.table
+        let clip = grid.scrollView.contentView
+        let x = table.documentColumnRect(79).minX + 4
+        let y = table.rect(ofRow: 53).minY + 3
+        clip.scroll(to: NSPoint(x: x, y: y))
+        grid.scrollView.reflectScrolledClipView(clip)
+        window.makeFirstResponder(table)
+        XCTAssertGreaterThan(clip.bounds.minX, 3000)
+        XCTAssertGreaterThan(clip.bounds.minY, 500)
+
+        let header = try XCTUnwrap(table.headerView)
+        func event(in view: NSView, at point: NSPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: view.convert(point, to: nil),
+                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 0))
+        }
+        func apply(_ action: NSMenuItem) async throws {
+            XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(action.action), to: action.target, from: action))
+            let accepted = await file.delimitedEditTask?.value
+            XCTAssertEqual(accepted, true)
+        }
+        func deleteColumn(_ column: Int) async throws {
+            let rect = try nativeHeaderRect(column, in: table)
+            let menu = try XCTUnwrap(header.menu(for: event(in: header, at: NSPoint(x: rect.midX, y: rect.midY))))
+            let deletion = try XCTUnwrap(menu.item(withTitle: String(localized: "Delete Column", table: "Editor")))
+            try await apply(deletion)
+        }
+
+        func waitForSize(columns: Int, rows: Int = 100) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+            while !table.acceptsGridActions() || table.documentColumnCount != columns || table.numberOfRows != rows {
+                guard ContinuousClock.now < deadline else { XCTFail("Table projection did not publish"); return }
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(file.delimitedTable.grid === grid)
+        }
+
+        try await deleteColumn(80)
+        func waitForColumns(_ count: Int) async throws {
+            try await waitForSize(columns: count)
+            XCTAssertEqual(table.documentColumn(at: clip.bounds.minX + 1), 79)
+            XCTAssertEqual(clip.bounds.minX - table.documentColumnRect(79).minX, 4, accuracy: 1)
+            XCTAssertEqual(table.row(at: clip.bounds.origin), 53)
+            XCTAssertEqual(clip.bounds.minY - table.rect(ofRow: 53).minY, 3, accuracy: 1)
+        }
+        try await waitForColumns(119)
+        XCTAssertEqual(table.documentColumns[80].title, headers[81])
+        file.documentUndoManager.undo()
+        try await waitForColumns(120)
+        XCTAssertEqual(table.documentColumns[80].title, headers[80])
+        XCTAssertEqual(file.text, original)
+        file.documentUndoManager.redo()
+        try await waitForColumns(119)
+        XCTAssertEqual(table.documentColumns[80].title, headers[81])
+
+        file.documentUndoManager.undo()
+        file.documentUndoManager.redo()
+        try await waitForColumns(119)
+
+        // When the anchor itself is deleted, keep the next surviving column in view.
+        try await deleteColumn(79)
+        try await waitForSize(columns: 118)
+        XCTAssertEqual(table.documentColumns[79].title, headers[81])
+        XCTAssertEqual(clip.bounds.minX, table.documentColumnRect(79).minX, accuracy: 1)
+        XCTAssertEqual(table.row(at: clip.bounds.origin), 53)
+        file.documentUndoManager.undo()
+        try await waitForSize(columns: 119)
+        XCTAssertEqual(table.documentColumns[80].title, headers[81])
+        XCTAssertEqual(clip.bounds.minX, table.documentColumnRect(80).minX, accuracy: 1)
+
+        // The right edge has no new column to fill the deleted column's room.
+        // Clamp against the FINAL extent, not the zero-row intermediate geometry.
+        table.scrollDocumentColumnToVisible(118)
+        try await deleteColumn(118)
+        try await waitForSize(columns: 118)
+        let rightmost = table.documentColumnRect(117).maxX - clip.bounds.width
+        XCTAssertGreaterThan(rightmost, 3000)
+        XCTAssertEqual(clip.bounds.minX, rightmost, accuracy: 1)
+        XCTAssertEqual(table.row(at: clip.bounds.origin), 53)
+        XCTAssertEqual(clip.bounds.minY - table.rect(ofRow: 53).minY, 3, accuracy: 1)
+
+        let rightEdge = clip.bounds.minX
+        let gutter = try XCTUnwrap(grid.subviews.first { $0.accessibilityIdentifier() == "bailey.csv.records" })
+        let row = table.row(at: clip.bounds.origin)
+        table.selectRecord(row, modifiers: [])
+        let rect = table.convert(table.rect(ofRow: row), to: gutter)
+        let rowMenu = try XCTUnwrap(gutter.menu(for: event(in: gutter,
+            at: NSPoint(x: gutter.bounds.midX, y: rect.midY))))
+        try await apply(XCTUnwrap(rowMenu.item(withTitle: String(localized: "Delete Rows", table: "Editor"))))
+        try await waitForSize(columns: 118, rows: 99)
+        XCTAssertEqual(clip.bounds.minX, rightEdge, accuracy: 1)
+        XCTAssertEqual(table.row(at: clip.bounds.origin), row)
+        let column = table.documentColumn(at: clip.bounds.minX + 3) + 1
+        let title = table.documentColumns[column].title
+        let cell = table.documentView(atColumn: column, row: row, makeIfNecessary: true) as? NSTextField
+        XCTAssertEqual(cell?.stringValue, "\(row + 1):\(try XCTUnwrap(headers.firstIndex(of: title)))")
+        records.remove(at: row + 1)
+        let expected = serialize(records.map { fields in
+            fields.enumerated().filter { $0.offset != 80 && $0.offset != 119 }.map(\.element)
+        })
+        await file.save()
+        XCTAssertEqual(try Data(contentsOf: url), Data(expected.utf8))
+    }
+
     func testRowStructureMenusBelongToRecordGutter() async throws {
         let original = "Name,Group\nA,keep\nB,other\nC,keep\n"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".csv")

@@ -734,6 +734,66 @@ final class CSVPreviewUITests: XCTestCase {
         }
     }
 
+    func testDeletingAColumnFarRightKeepsTheSameVisibleCSVRowsAndColumns() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let headers = (0..<120).map { String(format: "C%03d", $0) }
+        func document(deleting column: String? = nil) -> String {
+            let active = headers.filter { $0 != column }
+            return active.joined(separator: ",") + "\n" + (0..<180).map { row in
+                active.map { "R\(row)-\($0)" }.joined(separator: ",")
+            }.joined(separator: "\n") + "\n"
+        }
+        let file = try fixture.file("Wide Delete.csv", text: document())
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        let table = WorkspaceUITestSupport.element("bailey.csv.table", in: app)
+        let scroll = window.scrollViews.containing(.table, identifier: "bailey.csv.table").firstMatch
+        XCTAssertTrue(table.staticTexts["R0-C000"].waitForExistence(timeout: 18))
+        XCTAssertTrue(scroll.waitForExistence(timeout: 10))
+
+        let viewport = scroll.frame.intersection(window.frame)
+        func onscreen(_ element: XCUIElement) -> Bool {
+            let frame = element.frame
+            return frame.width > 0 && frame.height > 0 && frame.intersects(viewport)
+                && frame.minX >= viewport.minX && frame.maxX <= viewport.maxX
+        }
+        func header(_ name: String) -> XCUIElement {
+            table.buttons.matching(NSPredicate(format: "title == %@", name)).firstMatch
+        }
+        for _ in 0..<5 { scroll.scroll(byDeltaX: -600, deltaY: 0) }
+        for _ in 0..<3 { scroll.scroll(byDeltaX: 0, deltaY: -450) }
+        // Query exact logical witnesses, not the changing AX indices of recycled native columns.
+        let anchor = header("C028")
+        let target = header("C029")
+        let cell = table.staticTexts["R50-C028"].firstMatch
+        XCTAssertTrue(anchor.waitForExistence(timeout: 10) && onscreen(anchor))
+        XCTAssertTrue(target.waitForExistence(timeout: 10) && onscreen(target))
+        XCTAssertTrue(cell.waitForExistence(timeout: 10) && onscreen(cell))
+        let previousHeaderX = anchor.frame.midX
+        let previousCellY = cell.frame.midY
+
+        target.rightClick()
+        let deletion = WorkspaceUITestSupport.menuItem("Delete Column", in: app)
+        XCTAssertTrue(deletion.waitForExistence(timeout: 6))
+        deletion.click()
+        app.typeKey("s", modifierFlags: .command)
+        let expected = Data(document(deleting: "C029").utf8)
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (try? Data(contentsOf: file)) == expected
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 20), .completed)
+
+        XCTAssertTrue(anchor.waitForExistence(timeout: 10) && onscreen(anchor))
+        XCTAssertTrue(cell.waitForExistence(timeout: 10) && onscreen(cell))
+        XCTAssertEqual(anchor.frame.midX, previousHeaderX, accuracy: 2)
+        XCTAssertEqual(cell.frame.midY, previousCellY, accuracy: 2)
+    }
+
     func testDragColumnAcrossGridCommitsFinalPositionAndSupportsRedo() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
