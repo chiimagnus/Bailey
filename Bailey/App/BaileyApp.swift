@@ -355,7 +355,7 @@ private struct BaileyCommands: Commands {
                 ToolMenuLabel(item: .projects, title: String(localized: "Projects", table: "Interface"),
                               project: manager?.selectedProject, presentation: menuPresentation)
             }
-            .disabled(manager?.selectedProject == nil)
+            .disabled(manager == nil)
 
             Button(action: { manager?.showPanel(.files) }) {
                 ToolMenuLabel(item: .files, title: String(localized: "File Manager", table: "Sidebar"),
@@ -443,27 +443,27 @@ private struct BaileyCommands: Commands {
                 manager?.selectNextProject()
             }
             .keyboardShortcut("]", modifiers: [.command, .option])
-            .disabled((manager?.projects.count ?? 0) < 2)
+            .disabled((manager?.activeSpaceProjects.count ?? 0) < 2)
 
             Button(String(localized: "Previous Project", table: "Interface")) {
                 manager?.selectPreviousProject()
             }
             .keyboardShortcut("[", modifiers: [.command, .option])
-            .disabled((manager?.projects.count ?? 0) < 2)
+            .disabled((manager?.activeSpaceProjects.count ?? 0) < 2)
 
             Button(String(localized: "Close Project", table: "Sidebar")) {
                 if let project = manager?.selectedProject { manager?.close(project) }
             }
             .disabled(manager?.selectedProject == nil)
 
-            let entries = menuPresentation.projectEntries(for: manager?.projects ?? [])
+            let entries = menuPresentation.projectEntries(for: manager?.activeSpaceProjects ?? [])
             if !entries.isEmpty {
                 Divider()
 
                 ForEach(entries) { item in
                     Button(action: {
-                        if let index = manager?.projects.firstIndex(where: { $0.id == item.id }) {
-                            manager?.selectProject(index: index)
+                        if let manager, manager.activeSpaceProjects.contains(where: { $0.id == item.id }) {
+                            manager.selectProject(id: item.id)
                         }
                     }) {
                         ProjectMenuLabel(item: item, presentation: menuPresentation, manager: manager)

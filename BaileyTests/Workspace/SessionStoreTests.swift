@@ -15,6 +15,89 @@ final class SessionStoreTests: XCTestCase {
                 try XCTUnwrap(attributes[.size] as? NSNumber).intValue)
     }
 
+    func testSpacesRetainProjectsAndRestoreScopedSelection() throws {
+        let window = workspaceApplication.makeWindow()
+        let first = Project(customDirectory: "/fixture/first", layout: window.dockLayout)
+        let second = Project(customDirectory: "/fixture/second", layout: window.dockLayout)
+        let third = Project(customDirectory: "/fixture/third", layout: window.dockLayout)
+        window.projects = [first, second, third]
+        window.selectProject(id: second.id)
+        let initial = window.selectedSpaceID
+        XCTAssertNil(window.makeWindowSnapshot().snapshot.spaces)
+        window.addSpace(named: " Research ")
+        let research = window.selectedSpaceID
+        window.setSpaceIcon("👩🏽‍💻", for: research)
+        window.setSpaceIcon("not an icon", for: research)
+        XCTAssertNil(window.selectedProject)
+        XCTAssertTrue(window.activeSpaceProjects.isEmpty)
+        XCTAssertEqual(window.projects.count, 3)
+        window.moveProject(third.id, toSpace: research)
+        window.selectProject(index: 0)
+        XCTAssertTrue(window.selectedProject === third)
+        window.selectSpace(initial)
+        XCTAssertTrue(window.selectedProject === second)
+        window.selectPreviousProject()
+        XCTAssertTrue(window.selectedProject === first)
+        window.moveProject(first.id, to: third.id)
+        XCTAssertEqual(window.activeSpaceProjects.map(\.id), [first.id, second.id])
+        window.selectProject(id: third.id)
+        XCTAssertEqual(window.selectedSpaceID, research)
+
+        let snapshot = window.makeWindowSnapshot().snapshot
+        let data = try JSONEncoder().encode(snapshot)
+        let restored = workspaceApplication.makeWindow()
+        XCTAssertTrue(restored.restore(from: try JSONDecoder().decode(SessionSnapshot.self, from: data), histories: [:]))
+        XCTAssertEqual(restored.spaces.map(\.name), ["", "Research"])
+        XCTAssertEqual(restored.spaces.map(\.icon), ["🏠", "👩🏽‍💻"])
+        XCTAssertEqual(WorkspaceWindowModel.Space.validatedIcon(" 🇸🇬 "), "🇸🇬")
+        XCTAssertEqual(WorkspaceWindowModel.Space.validatedIcon("music.note"), "music.note")
+        XCTAssertNil(WorkspaceWindowModel.Space.validatedIcon("1"))
+        XCTAssertNil(WorkspaceWindowModel.Space.validatedIcon("🏠🧪"))
+        XCTAssertEqual(restored.selectedSpaceID, research)
+        XCTAssertEqual(restored.selectedProject?.customDirectory, "/fixture/third")
+        restored.selectSpace(initial)
+        XCTAssertEqual(restored.selectedProject?.customDirectory, "/fixture/first")
+        XCTAssertTrue(window.selectedProject === third, "Changing another window cannot select a Space here")
+    }
+
+    func testClosingLastProjectAndRemovingEmptySpaceDoNotCloseOtherProjects() {
+        let window = workspaceApplication.makeWindow()
+        let first = Project(customDirectory: "/fixture/first", layout: window.dockLayout)
+        let second = Project(customDirectory: "/fixture/second", layout: window.dockLayout)
+        window.projects = [first, second]
+        window.selectProject(id: first.id)
+        window.addSpace(named: "Other")
+        let other = window.selectedSpaceID
+        window.moveProject(second.id, toSpace: other)
+        window.selectProject(index: 0)
+        XCTAssertFalse(window.canRemoveSpace(other))
+        window.removeSpace(other)
+        XCTAssertTrue(window.selectedProject === second)
+        window.close(second)
+        XCTAssertNil(window.selectedProject)
+        XCTAssertTrue(window.projects.first === first)
+        let reopened = workspaceApplication.makeWindow()
+        XCTAssertTrue(reopened.restore(from: window.makeWindowSnapshot().snapshot, histories: [:]))
+        XCTAssertEqual(reopened.selectedSpaceID, other)
+        XCTAssertNil(reopened.selectedProject)
+        XCTAssertTrue(reopened.canRemoveSpace(other))
+        reopened.removeSpace(other)
+        XCTAssertEqual(reopened.selectedProject?.customDirectory, "/fixture/first")
+    }
+
+    func testSnapshotWithoutSpacesKeepsAllProjectsInDefaultSpace() throws {
+        let window = workspaceApplication.makeWindow()
+        let snapshot = SessionSnapshot(projects: ["/fixture/first", "/fixture/second"].map {
+            .init(customDirectory: $0, sshHost: nil, pinnedFile: nil,
+                  tabs: [], selectedTabIndex: nil, groups: [])
+        }, selectedProjectIndex: 1, layout: .group(DockGroup(items: [.projects])))
+        let data = try JSONEncoder().encode(snapshot)
+        XCTAssertTrue(window.restore(from: try JSONDecoder().decode(SessionSnapshot.self, from: data), histories: [:]))
+        XCTAssertEqual(window.spaces.count, 1)
+        XCTAssertEqual(window.activeSpaceProjects.map(\.customDirectory), ["/fixture/first", "/fixture/second"])
+        XCTAssertEqual(window.selectedProject?.customDirectory, "/fixture/second")
+    }
+
     func testSavingDuringPartialRestorePreservesUnclaimedWindowsAndHistory() async throws {
         XCTAssertTrue(BaileyInstanceMode.isIsolated)
         let previousWindows = SessionStore.load()

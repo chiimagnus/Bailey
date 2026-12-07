@@ -100,6 +100,33 @@ final class SettingsNavigationUITests: XCTestCase {
         add(darkShot)
     }
 
+    func testSpacesSettingsShowsLiveProjectMembershipInNativeForm() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("WorkspaceAlpha/README.md", text: "# Settings fixture\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                   project: file.deletingLastPathComponent())
+        app.typeKey(",", modifierFlags: .command)
+        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        XCTAssertTrue(window.waitForExistence(timeout: 10))
+        let row = window.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Spaces")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5), window.debugDescription)
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        let title = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "title == %@", "Spaces"), object: window
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [title], timeout: 6), .completed)
+        XCTAssertFalse(window.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Projects")).firstMatch.exists)
+        XCTAssertTrue(window.staticTexts["Default Space"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(window.staticTexts["Current Space"].firstMatch.exists)
+        XCTAssertTrue(window.staticTexts["WorkspaceAlpha"].firstMatch.waitForExistence(timeout: 5),
+                      "The current Space opens to reveal its actual project's name")
+        let shot = XCTAttachment(screenshot: window.screenshot())
+        shot.name = "Native Spaces settings"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
     func testPortForwardingSwiftUIEditorValidatesAndSavesADisabledRule() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

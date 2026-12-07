@@ -1248,6 +1248,104 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), Data(recovered.utf8))
     }
 
+    func testFreshWindowShowsRealDockBeforeAddingAnyProject() throws {
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en")
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 10))
+        XCTAssertTrue(window.buttons["bailey.projects.space"].firstMatch.exists)
+        XCTAssertFalse(window.buttons["bailey.project.row"].firstMatch.exists)
+        XCTAssertGreaterThanOrEqual(window.descendants(matching: .any).matching(identifier: "bailey.dock.divider").count, 2)
+    }
+
+    func testProjectsFooterSpaceSwitchAndIconRestore() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let first = try fixture.file("alpha/README.md", text: "# Alpha draft\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: first.deletingLastPathComponent())
+        let window = app.windows.firstMatch
+        func space(_ label: String) -> XCUIElement {
+            window.buttons.matching(identifier: "bailey.projects.space").matching(
+                NSPredicate(format: "label == %@", label)
+            ).firstMatch
+        }
+        func project(_ name: String) -> XCUIElement {
+            window.buttons.matching(identifier: "bailey.project.row").matching(
+                NSPredicate(format: "label CONTAINS %@", name)
+            ).firstMatch
+        }
+        let initial = space("Default Space")
+        XCTAssertTrue(initial.waitForExistence(timeout: 10))
+        let original = initial.frame
+        let add = WorkspaceUITestSupport.element("bailey.projects.addPicker", in: app)
+        XCTAssertTrue(add.exists)
+        XCTAssertEqual(initial.frame.midY, add.frame.midY, accuracy: 2)
+
+        initial.rightClick()
+        let create = app.menuItems["New Space…"].firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout: 10))
+        create.click()
+        let dialog = window.sheets.firstMatch
+        let name = dialog.textFields.firstMatch
+        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        name.click()
+        name.typeText("Research")
+        XCTAssertEqual(name.value as? String, "Research")
+        dialog.buttons["Save Space"].click()
+
+        let research = space("Research")
+        XCTAssertTrue(research.waitForExistence(timeout: 10))
+        XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].exists)
+        XCTAssertGreaterThanOrEqual(window.descendants(matching: .any).matching(identifier: "bailey.dock.divider").count, 2)
+        XCTAssertTrue(initial.exists)
+        XCTAssertFalse(project("alpha").exists)
+
+        initial.click()
+        XCTAssertTrue(project("alpha").waitForExistence(timeout: 10))
+        XCTAssertFalse(window.buttons["bailey.emptyState.addFolder"].exists)
+        XCTAssertEqual(initial.frame.midY, original.midY, accuracy: 2)
+
+        research.rightClick()
+        let iconMenu = app.menuItems["Space Icon"].firstMatch
+        XCTAssertTrue(iconMenu.waitForExistence(timeout: 10))
+        iconMenu.hover()
+        let lab = app.menuItems["🎹"].firstMatch
+        XCTAssertTrue(lab.waitForExistence(timeout: 10))
+        lab.click()
+        XCTAssertEqual(research.value as? String, "🎹")
+        research.rightClick()
+        XCTAssertTrue(iconMenu.waitForExistence(timeout: 10))
+        iconMenu.hover()
+        let custom = app.menuItems["Custom Emoji…"].firstMatch
+        XCTAssertTrue(custom.waitForExistence(timeout: 10))
+        custom.click()
+        let emoji = dialog.textFields.firstMatch
+        XCTAssertTrue(emoji.waitForExistence(timeout: 10))
+        emoji.click()
+        app.typeKey("a", modifierFlags: .command)
+        let clipboard = NSPasteboard.general
+        clipboard.clearContents()
+        XCTAssertTrue(clipboard.setString("👩🏽‍💻", forType: .string))
+        app.typeKey("v", modifierFlags: .command)
+        XCTAssertEqual(emoji.value as? String, "👩🏽‍💻")
+        dialog.buttons["Save Space"].click()
+        XCTAssertEqual(research.value as? String, "👩🏽‍💻")
+        XCTAssertTrue(project("alpha").exists, "Changing an inactive icon cannot switch Spaces")
+
+        app.typeKey("q", modifierFlags: .command)
+        let stopped = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in app.state == .notRunning },
+                                                object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [stopped], timeout: 18), .completed)
+        guard app.state == .notRunning else { return }
+        app.launch()
+        app.activate()
+        XCTAssertTrue(research.waitForExistence(timeout: 15))
+        XCTAssertEqual(research.value as? String, "👩🏽‍💻")
+        research.click()
+        XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 10))
+        XCTAssertFalse(project("alpha").exists)
+        initial.click()
+        XCTAssertTrue(project("alpha").waitForExistence(timeout: 10))
+    }
+
     func testRealBrowserKeepsWebContentAcrossFileTabSwitches() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("project/neighbor.swift", text: "let untouched = true\n")

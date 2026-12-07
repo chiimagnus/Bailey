@@ -34,10 +34,20 @@ nonisolated struct SessionSnapshot: Codable, Equatable, Sendable {
         var groups: [DockSavedGroup]
     }
 
+    struct SpaceSnapshot: Codable, Equatable, Sendable {
+        var id: UUID
+        var name: String
+        var projectIndices: [Int]
+        var selectedProjectIndex: Int?
+        var iconValue: String? = nil
+    }
+
     var projects: [ProjectSnapshot]
     var selectedProjectIndex: Int?
     var layout: DockNode
     var gitWorktreeFolders: GitStatusModel.WorktreeFolderSnapshot? = nil
+    var spaces: [SpaceSnapshot]? = nil
+    var selectedSpaceID: UUID? = nil
 }
 
 /// Persisted top level: one `SessionSnapshot` per open window, in

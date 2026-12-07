@@ -356,11 +356,9 @@ struct CommandPaletteView: View {
             },
         ]
 
-        if manager.selectedProject != nil {
-            items.append(PaletteCommand(id: "show-projects", title: LocalizedStringResource("Projects", table: "Interface"), systemImage: DockItem.projects.symbol) {
-                manager.showPanel(.projects)
-            })
-        }
+        items.append(PaletteCommand(id: "show-projects", title: LocalizedStringResource("Projects", table: "Interface"), systemImage: DockItem.projects.symbol) {
+            manager.showPanel(.projects)
+        })
         if !manager.canSaveSelectedFile { items.removeAll { $0.id == "save-file" } }
 
         if let project = manager.selectedProject {
@@ -371,7 +369,7 @@ struct CommandPaletteView: View {
             )
         }
 
-        for (index, project) in manager.projects.enumerated() where project.id != manager.selectedProjectID {
+        for (index, project) in manager.activeSpaceProjects.enumerated() where project.id != manager.selectedProjectID {
             let projectID = project.id
             items.append(
                 PaletteCommand(

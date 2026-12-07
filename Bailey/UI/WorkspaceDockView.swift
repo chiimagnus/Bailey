@@ -210,44 +210,43 @@ struct WorkspaceDockView: View {
 
     var body: some View {
         GeometryReader { rootGeometry in
-            if let project = manager.selectedProject {
-                let layout = project.dock.root
-                DockTreeView(
-                    node: layout, project: project, manager: manager,
-                    git: git, dragging: dragging
-                )
-                .frame(width: rootGeometry.size.width, height: rootGeometry.size.height)
-                .background {
-                    let _ = themeChanges.revision
-                    Color(nsColor: Theme.terminal(dark: colorScheme == .dark).backgroundNSColor)
-                }
-                .onDisappear { manager.attachedWindow?.isMovable = true }
-                .overlay(alignment: .topLeading) {
-                    if let position = dragging.position, position.destination != nil {
-                        let origin = rootGeometry.frame(in: .global).origin
-                        HStack(spacing: 6) {
-                            Image(systemName: position.item.symbol)
-                            Text(position.item.label(project: project))
-                                .lineLimit(1)
-                            if position.items.count > 1 { Text(verbatim: "+\(position.items.count - 1)") }
-                        }
-                        .font(.system(size: 11.5, weight: .medium))
-                        .padding(.horizontal, 11)
-                        .frame(height: 27)
-                        .foregroundStyle(Color.primary)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(Color(nsColor: Theme.background))
-                                .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
-                        )
-                        .overlay(RoundedRectangle(cornerRadius: 6)
-                            .strokeBorder(Color(nsColor: Theme.accent).opacity(0.5), lineWidth: 1))
-                        .offset(
-                            x: position.location.x - origin.x + 14,
-                            y: position.location.y - origin.y + 14
-                        )
-                        .allowsHitTesting(false)
+            let project = manager.selectedProject
+            let layout = project?.dock.root ?? manager.dockLayout.root
+            DockTreeView(
+                node: layout, project: project, manager: manager,
+                git: git, dragging: dragging
+            )
+            .frame(width: rootGeometry.size.width, height: rootGeometry.size.height)
+            .background {
+                let _ = themeChanges.revision
+                Color(nsColor: Theme.terminal(dark: colorScheme == .dark).backgroundNSColor)
+            }
+            .onDisappear { manager.attachedWindow?.isMovable = true }
+            .overlay(alignment: .topLeading) {
+                if let project, let position = dragging.position, position.destination != nil {
+                    let origin = rootGeometry.frame(in: .global).origin
+                    HStack(spacing: 6) {
+                        Image(systemName: position.item.symbol)
+                        Text(position.item.label(project: project))
+                            .lineLimit(1)
+                        if position.items.count > 1 { Text(verbatim: "+\(position.items.count - 1)") }
                     }
+                    .font(.system(size: 11.5, weight: .medium))
+                    .padding(.horizontal, 11)
+                    .frame(height: 27)
+                    .foregroundStyle(Color.primary)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(Color(nsColor: Theme.background))
+                            .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
+                    )
+                    .overlay(RoundedRectangle(cornerRadius: 6)
+                        .strokeBorder(Color(nsColor: Theme.accent).opacity(0.5), lineWidth: 1))
+                    .offset(
+                        x: position.location.x - origin.x + 14,
+                        y: position.location.y - origin.y + 14
+                    )
+                    .allowsHitTesting(false)
                 }
             }
         }
@@ -282,12 +281,12 @@ extension DockItem {
         }
     }
 
-    func label(project: Project) -> String {
+    func label(project: Project?) -> String {
         switch self {
         case .projects: String(localized: "Projects", table: "Interface")
         case .files: String(localized: "File Manager", table: "Sidebar")
         case .git: String(localized: "Git Manager", table: "Sidebar")
-        case .tab(let id): project.tabs.first { $0.id == id }?.displayTitle ?? String(localized: "Tab", table: "Workspace")
+        case .tab(let id): project?.tabs.first { $0.id == id }?.displayTitle ?? String(localized: "Tab", table: "Workspace")
         case .filePreview: String(localized: "Preview", table: "Editor")
         }
     }
@@ -298,7 +297,7 @@ extension DockItem {
 private struct DockTreeView: View {
     private let themeChanges = Theme.changes
     let node: DockNode
-    let project: Project
+    let project: Project?
     let manager: WorkspaceWindowModel
     let git: GitStatusModel
     let dragging: DockTabDragCoordinator
@@ -309,12 +308,24 @@ private struct DockTreeView: View {
         GeometryReader { geometry in
             let layout = DockLayout(node, in: CGRect(origin: .zero, size: geometry.size), resizing: resizing)
             ZStack(alignment: .topLeading) {
+                let emptyBodyID = layout.panes.first { $0.group.items.isEmpty }?.id
+                    ?? layout.panes.first { !$0.group.items.contains(.projects) }?.id
                 ForEach(layout.panes) { pane in
-                    DockTabGroupView(
-                        group: pane.group, project: project, manager: manager,
-                        git: git, dragging: dragging, isTopLeft: pane.id == layout.panes.first?.id
-                    )
-                    .id(project.id)
+                    Group {
+                        if let project {
+                            DockTabGroupView(
+                                group: pane.group, project: project, manager: manager,
+                                git: git, dragging: dragging, isTopLeft: pane.id == layout.panes.first?.id
+                            )
+                            .id(project.id)
+                        } else {
+                            EmptyDockGroup(
+                                group: pane.group, manager: manager,
+                                isTopLeft: pane.id == layout.panes.first?.id,
+                                showsAddProject: pane.id == emptyBodyID
+                            )
+                        }
+                    }
                     .frame(width: pane.frame.width, height: pane.frame.height)
                     .position(x: pane.frame.midX, y: pane.frame.midY)
                 }
@@ -357,6 +368,50 @@ private struct DockTreeView: View {
             }
             .accessibilityIdentifier("bailey.dock.divider")
             .onHover { manager.attachedWindow?.isMovable = !$0 }
+    }
+}
+
+/// Unbound tool slots retain the real window geometry without making a fake Project.
+private struct EmptyDockGroup: View {
+    let group: DockGroup
+    let manager: WorkspaceWindowModel
+    let isTopLeft: Bool
+    let showsAddProject: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                if isTopLeft { WindowDragArea().frame(width: 76) }
+                ForEach(group.items, id: \.self) { item in
+                    Label(item.label(project: nil), systemImage: item.symbol)
+                        .font(.system(size: 11.5))
+                        .lineLimit(1)
+                        .foregroundStyle(item == .projects ? .primary : .secondary)
+                        .padding(4)
+                        .background(item == .projects ? Color.secondary.opacity(0.14) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 6))
+                }
+                WindowDragArea().frame(maxWidth: .infinity)
+            }
+            .frame(height: 38)
+            .overlay(alignment: .bottom) { Color(nsColor: Theme.divider).frame(height: 1) }
+            if group.items.contains(.projects) {
+                ProjectsPanelView(manager: manager)
+            } else if showsAddProject {
+                Button {
+                    manager.chooseFolders()
+                } label: {
+                    Label(String(localized: "Add Projects…", table: "Interface"), systemImage: "folder.badge.plus")
+                }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("bailey.emptyState.addFolder")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                Color.clear
+            }
+        }
+        .contentShape(Rectangle())
+        .onDrop(of: [UTType.fileURL.identifier], delegate: FinderWindowDrop(manager: manager))
     }
 }
 

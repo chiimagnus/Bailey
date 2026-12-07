@@ -9,6 +9,33 @@ import XCTest
 final class WindowOwnershipIntegrationTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testSettingsOnlyListsAttachedWorkspaceOwners() {
+        let application = workspaceApplication
+        let first = application.makeWindow()
+        let second = application.makeWindow()
+        let firstWindow = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        let secondWindow = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        firstWindow.isReleasedWhenClosed = false
+        secondWindow.isReleasedWhenClosed = false
+        defer { firstWindow.close(); secondWindow.close() }
+
+        XCTAssertTrue(application.workspaceWindowsForSettings().isEmpty)
+        first.attach(to: firstWindow)
+        second.attach(to: secondWindow)
+        first.addSpace(named: "First")
+        second.addSpace(named: "Second")
+        XCTAssertEqual(application.workspaceWindowsForSettings().map(ObjectIdentifier.init),
+                       [ObjectIdentifier(first), ObjectIdentifier(second)])
+        XCTAssertEqual(application.workspaceWindowsForSettings(excluding: firstWindow).map(ObjectIdentifier.init),
+                       [ObjectIdentifier(second)])
+        XCTAssertEqual(first.spaces.map(\.name), ["", "First"])
+        XCTAssertEqual(second.spaces.map(\.name), ["", "Second"])
+
+        first.windowClosed()
+        XCTAssertEqual(application.workspaceWindowsForSettings().map(ObjectIdentifier.init),
+                       [ObjectIdentifier(second)])
+    }
+
     func testClosedProjectCannotPresentLateFileErrorInItsFormerWindow() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let removedRoot = root.appendingPathComponent("removed")

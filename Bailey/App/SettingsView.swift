@@ -1,3 +1,4 @@
+import AppKit
 import GhosttyTheme
 import SwiftUI
 
@@ -8,7 +9,7 @@ private enum SettingsPage: Hashable, Identifiable {
     case browser
     case fileManager
     case gitManager
-    case projects
+    case spaces
     case notifications
     case portForwarding
 
@@ -22,7 +23,7 @@ private enum SettingsPage: Hashable, Identifiable {
         case .browser: String(localized: "Browser", table: "Settings")
         case .fileManager: String(localized: "File Manager", table: "Settings")
         case .gitManager: String(localized: "Git Manager", table: "Settings")
-        case .projects: String(localized: "Projects", table: "Settings")
+        case .spaces: String(localized: "Spaces", table: "Settings")
         case .notifications: String(localized: "Phone Notifications", table: "Settings")
         case .portForwarding: String(localized: "Port Forwarding", table: "Settings")
         }
@@ -36,7 +37,7 @@ private enum SettingsPage: Hashable, Identifiable {
         case .browser: "globe"
         case .fileManager: "folder"
         case .gitManager: DockItem.git.symbol
-        case .projects: "square.split.2x2"
+        case .spaces: "square.stack"
         case .notifications: "bell"
         case .portForwarding: "network"
         }
@@ -84,7 +85,7 @@ struct SettingsView: View {
             List(selection: sidebarSelection) {
                 Section(String(localized: "Preferences", table: "Settings")) {
                     ForEach([SettingsPage.general, .textEditor, .terminal, .browser,
-                             .fileManager, .gitManager, .projects]) { page in
+                             .fileManager, .gitManager, .spaces]) { page in
                         sidebarRow(page)
                     }
                 }
@@ -108,7 +109,7 @@ struct SettingsView: View {
                 case .browser: browserSettings
                 case .fileManager: fileManagerSettings
                 case .gitManager: gitManagerSettings
-                case .projects: placeholderSettings
+                case .spaces: SettingsSpaceSections(application: application)
                 case .notifications: notificationSettings
                 case .portForwarding: portForwardingSettings
                 }
@@ -422,13 +423,6 @@ struct SettingsView: View {
         }
     }
 
-    private var placeholderSettings: some View {
-        Section {
-            Text(String(localized: "No settings are available yet.", table: "Settings"))
-                .foregroundStyle(.secondary)
-        }
-    }
-
     @ViewBuilder
     private var notificationSettings: some View {
         if !BaileyInstanceMode.isIsolated {
@@ -593,5 +587,121 @@ private struct DescribedSettingsRow<Control: View>: View {
 
             control
         }
+    }
+}
+
+
+/// Views of the window-owned model, not a second set of Space preferences.
+private struct SettingsSpaceSections: View {
+    let application: WorkspaceApplication
+    @State private var windows: [WorkspaceWindowModel] = []
+    @State private var selectedWindow: ObjectIdentifier?
+    @State private var expandedSpaces: Set<UUID> = []
+
+    private var owner: WorkspaceWindowModel? {
+        windows.first { ObjectIdentifier($0) == selectedWindow }
+    }
+
+    var body: some View {
+        Group {
+            if let owner {
+                if windows.count > 1 {
+                    Section {
+                        Picker(String(localized: "Workspace Window", table: "Settings"), selection: $selectedWindow) {
+                            ForEach(Array(windows.enumerated()), id: \.offset) { index, window in
+                                Text(String(localized: "Window \(index + 1) · \(window.windowTitle)", table: "Settings"))
+                                    .tag(Optional(ObjectIdentifier(window)))
+                            }
+                        }
+                        .accessibilityIdentifier("bailey.settings.spaceWindow")
+                    }
+                }
+                Section {
+                    ForEach(owner.spaces) { space in
+                        spaceRow(space, in: owner)
+                    }
+                } header: {
+                    Text(String(localized: "Spaces", table: "Settings"))
+                } footer: {
+                    Text(String(localized: "Switch and customize spaces from the bottom of the Projects panel.", table: "Settings"))
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Section {
+                    Text(String(localized: "Open a workspace window to see its spaces.", table: "Settings"))
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .onAppear { refreshWindows() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            refreshWindows()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            refreshWindows(excluding: note.object as? NSWindow)
+        }
+        .onChange(of: selectedWindow) {
+            expandedSpaces = Set(owner.map { [$0.selectedSpaceID] } ?? [])
+        }
+    }
+
+    private func spaceRow(_ space: WorkspaceWindowModel.Space, in owner: WorkspaceWindowModel) -> some View {
+        let projects = owner.projects(inSpace: space.id)
+        let expanded = Binding(
+            get: { expandedSpaces.contains(space.id) },
+            set: { open in
+                if open { expandedSpaces.insert(space.id) }
+                else { expandedSpaces.remove(space.id) }
+            }
+        )
+        return DisclosureGroup(isExpanded: expanded) {
+            if projects.isEmpty {
+                Text(String(localized: "No projects in this space.", table: "Settings"))
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 4)
+            } else {
+                ForEach(projects) { project in
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(project.name)
+                                .accessibilityIdentifier("bailey.settings.spaceProject")
+                            Text(verbatim: project.customDirectory)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    } icon: {
+                        Image(systemName: project.sshHost == nil ? "folder" : "network")
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+        } label: {
+            HStack {
+                SpaceGlyph(space: space)
+                    .frame(width: 18)
+                    .accessibilityHidden(true)
+                Text(space.displayName)
+                Spacer(minLength: 8)
+                if owner.selectedSpaceID == space.id {
+                    Text(String(localized: "Current Space", table: "Settings"))
+                        .foregroundStyle(.secondary)
+                        .font(.caption)
+                }
+            }
+        }
+        .accessibilityIdentifier("bailey.settings.spaceRow")
+    }
+
+    private func refreshWindows(excluding closingWindow: NSWindow? = nil) {
+        let current = application.workspaceWindowsForSettings(excluding: closingWindow)
+        windows = current
+        guard !current.contains(where: { ObjectIdentifier($0) == selectedWindow }) else { return }
+        let front = NSApp.orderedWindows.lazy.compactMap { candidate in
+            current.first { $0.attachedWindow === candidate }
+        }.first ?? current.first
+        selectedWindow = front.map(ObjectIdentifier.init)
     }
 }
