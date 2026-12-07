@@ -753,14 +753,19 @@ struct DockTabGroupView: View {
     private func tabStrip(maxWidth: CGFloat) -> some View {
         let tabsByID = Dictionary(uniqueKeysWithValues: project.tabs.map { ($0.id, $0) })
         let selectedItems = Set(project.dock.selection(in: group.id))
+        let workTabs = group.items.filter { $0.tabID != nil }.count
+        let unselectedWorkTabs = group.items.filter { $0.tabID != nil && !selectedItems.contains($0) }.count
         let draggedItems = Set(dragging.position?.items ?? [])
         return ScrollViewReader { scrollProxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 3) {
                     ForEach(group.items, id: \.self) { item in
                         let mounted = mountedTabItems.contains(item)
+                        let selected = selectedItems.contains(item)
                         tab(item, paneTab: item.tabID.flatMap { tabsByID[$0] },
-                            isSelected: selectedItems.contains(item), isMounted: mounted)
+                            isSelected: selected, isMounted: mounted,
+                            closesSelection: selected && selectedItems.count > 1,
+                            hasOtherWorkTabs: selected ? unselectedWorkTabs > 0 : workTabs > 1)
                             .onHover { manager.attachedWindow?.isMovable = !$0 }
                             .opacity(draggedItems.contains(item) ? 0.6 : 1)
                             .background {
@@ -857,7 +862,8 @@ struct DockTabGroupView: View {
         }
     }
 
-    private func tab(_ item: DockItem, paneTab: PaneTab?, isSelected: Bool, isMounted: Bool) -> some View {
+    private func tab(_ item: DockItem, paneTab: PaneTab?, isSelected: Bool, isMounted: Bool,
+                     closesSelection: Bool, hasOtherWorkTabs: Bool) -> some View {
         Group {
             if let paneTab {
                 PaneTabItem(
@@ -897,11 +903,9 @@ struct DockTabGroupView: View {
                 )
                 .contextMenu {
                     if let paneTab {
-                        if let current = project.tabs.first(where: { $0.id == paneTab.id }) {
-                            projectTabMenu(current)
-                        }
+                        projectTabMenu(paneTab, closesSelection: closesSelection, hasOtherWorkTabs: hasOtherWorkTabs)
                     } else {
-                        Button(closeTitle(for: item)) {
+                        Button(Self.closeTitle(for: item, closesSelection: closesSelection)) {
                             guard isValidMenuTarget(item) else { return }
                             close(item)
                         }
@@ -1036,7 +1040,11 @@ struct DockTabGroupView: View {
     }
 
     private func closeTitle(for item: DockItem) -> String {
-        if project.dock.commandTargets(for: item).count > 1 {
+        Self.closeTitle(for: item, closesSelection: project.dock.commandTargets(for: item).count > 1)
+    }
+
+    private static func closeTitle(for item: DockItem, closesSelection: Bool) -> String {
+        if closesSelection {
             return String(localized: "Close Selected Panels", table: "Interface")
         }
         return item.tabID == nil ? String(localized: "Close Panel", table: "Interface")
@@ -1240,10 +1248,10 @@ struct DockTabGroupView: View {
     }
 
     @ViewBuilder
-    private func projectTabMenu(_ tab: PaneTab) -> some View {
+    private func projectTabMenu(_ tab: PaneTab, closesSelection: Bool, hasOtherWorkTabs: Bool) -> some View {
         let tabID = tab.id
         let previewToggle = project.filePreviewToggle(for: tab)
-        let hasActiveDocument = isProjectActive && project.focusedTab?.id == tabID
+        let hasActiveDocument = previewToggle != nil && isProjectActive && project.focusedTab?.id == tabID
         if case .diff(let diff) = tab.content, diff.workspaceIdentity == project.workspaceIdentity,
            !diff.isRetired, diff.readOnlyReason == nil,
            diff.changesMenuFilePath != nil || diff.historicalMenuRevision != nil {
@@ -1389,7 +1397,7 @@ struct DockTabGroupView: View {
             }
             Divider()
         }
-        let closeTitle = closeTitle(for: .tab(tabID))
+        let closeTitle = Self.closeTitle(for: .tab(tabID), closesSelection: closesSelection)
         Button(closeTitle) {
             guard currentMenuTab(tabID) != nil else { return }
             close(.tab(tabID))
@@ -1401,7 +1409,7 @@ struct DockTabGroupView: View {
                 guard currentMenuTab(tabID) != nil else { return }
                 project.closeOthers(.tab(tabID))
             }
-            .disabled(project.otherTabCloseTargets(keeping: .tab(tabID)).isEmpty)
+            .disabled(project.isClosingPanels || !hasOtherWorkTabs)
         }
     }
 
