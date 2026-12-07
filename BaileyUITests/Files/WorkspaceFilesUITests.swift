@@ -1882,7 +1882,7 @@ final class WorkspaceFilesUITests: XCTestCase {
     }
 
     private func addSSHFolder(_ root: String, host: String, in app: XCUIApplication) {
-        app.menuBarItems["Project"].click()
+        app.menuBarItems["Space"].click()
         let add = app.menuItems["Add SSH Files or Projects…"]
         XCTAssertTrue(add.waitForExistence(timeout: 10))
         add.click()

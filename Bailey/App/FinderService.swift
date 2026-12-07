@@ -77,11 +77,12 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate {
         if let tracked = menuPresentation.tracked {
             syncMenuTitles(
                 tracked.panels.map(\.title),
-                in: mainMenu, named: String(localized: "Panel", table: "Interface")
+                in: mainMenu, path: [String(localized: "Panel", table: "Interface")]
             )
             syncMenuTitles(
                 tracked.projects.map(\.title),
-                in: mainMenu, named: String(localized: "Project", table: "Interface")
+                in: mainMenu, path: [String(localized: "Space", table: "Interface"),
+                                     String(localized: "Project", table: "Interface")]
             )
         }
     }
@@ -143,10 +144,15 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate {
         return { restore.forEach { $0() } }
     }
 
-    private func syncMenuTitles(_ titles: [String], in mainMenu: NSMenu, named name: String) {
-        guard !titles.isEmpty,
-              let submenu = mainMenu.items.first(where: { $0.title == name })?.submenu,
-              submenu.items.count > titles.count,
+    private func syncMenuTitles(_ titles: [String], in mainMenu: NSMenu, path: [String]) {
+        guard !titles.isEmpty else { return }
+        var submenu = mainMenu
+        for name in path {
+            guard let child = submenu.items.first(where: { $0.title == name && $0.hasSubmenu })?.submenu
+            else { return }
+            submenu = child
+        }
+        guard submenu.items.count > titles.count,
               submenu.items[submenu.items.count - titles.count - 1].isSeparatorItem
         else { return }
 

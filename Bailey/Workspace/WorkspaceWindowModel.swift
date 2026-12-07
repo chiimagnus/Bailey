@@ -705,6 +705,13 @@ final class WorkspaceWindowModel {
         }
     }
 
+    func selectAdjacentSpace(backward: Bool, spacesEnabled: Bool = AppSettings.shared.spacesEnabled) {
+        guard spacesEnabled, spaces.count > 1,
+              let current = spaces.firstIndex(where: { $0.id == selectedSpaceID }) else { return }
+        let step = backward ? -1 : 1
+        selectSpace(spaces[(current + step + spaces.count) % spaces.count].id)
+    }
+
     func selectSpace(_ id: UUID) {
         guard id != selectedSpaceID, let space = spaces.first(where: { $0.id == id }) else { return }
         selectedSpaceID = id

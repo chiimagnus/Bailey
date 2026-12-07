@@ -1681,9 +1681,14 @@ final class WorkspaceDockUITests: XCTestCase {
         )
 
         for _ in 0..<2 {
-            app.menuBarItems["项目"].click()
-            let item = app.menuItems[folder.lastPathComponent]
+            app.menuBarItems["空间"].click()
+            XCTAssertFalse(app.menuBarItems["空间"].menuItems["下一个空间"].exists)
+            let projectMenu = app.menuBarItems["空间"].menuItems["项目"]
+            XCTAssertTrue(projectMenu.waitForExistence(timeout: 5))
+            projectMenu.hover()
+            let item = projectMenu.menuItems[folder.lastPathComponent]
             XCTAssertTrue(item.waitForExistence(timeout: 5))
+            item.hover()
             XCTAssertTrue(item.isHittable)
             app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         }
@@ -1712,9 +1717,6 @@ final class WorkspaceDockUITests: XCTestCase {
         }
         XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: 15), .completed)
 
-        let projects = WorkspaceUITestSupport.element("bailey.dock.projects", in: app)
-        XCTAssertTrue(projects.waitForExistence(timeout: 12))
-        projects.click()
         func row(_ index: Int) -> XCUIElement {
             window.descendants(matching: .any)
                 .matching(identifier: "bailey.project.row")
@@ -1724,7 +1726,8 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(row(0).waitForExistence(timeout: 12))
         XCTAssertTrue(row(1).waitForExistence(timeout: 12))
 
-        app.menuBarItems["Project"].click()
+        app.menuBarItems["Space"].click()
+        app.menuBarItems["Space"].menuItems["Project"].hover()
         let menu = try XCTUnwrap(app.menus.allElementsBoundByIndex.first {
             $0.menuItems[folders[0].lastPathComponent].exists
                 && $0.menuItems[folders[1].lastPathComponent].exists
@@ -1738,7 +1741,8 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(firstEntry.isHittable)
         firstEntry.click()
         XCTAssertTrue(row(0).isSelected, "Project command must resolve the actual project ID")
-        app.menuBarItems["Project"].click()
+        app.menuBarItems["Space"].click()
+        app.menuBarItems["Space"].menuItems["Project"].hover()
         XCTAssertTrue(menu.menuItems[folders[0].lastPathComponent].exists)
         let changedAppearance = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         changedAppearance.name = "Project menu - after selecting first project"
@@ -1755,6 +1759,18 @@ final class WorkspaceDockUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [switched], timeout: 5), .completed,
                        "Command-2 must select the second project")
+        app.typeKey("[", modifierFlags: [.command, .option])
+        XCTAssertTrue(row(0).isSelected, "The previous-project shortcut also works from the submenu")
+        app.typeKey("]", modifierFlags: [.command, .option])
+        XCTAssertTrue(row(1).isSelected, "Project navigation wraps independently from Space navigation")
+
+        app.menuBarItems["Space"].click()
+        app.menuBarItems["Space"].menuItems["Project"].hover()
+        let closeProject = app.menuItems["Close Project"]
+        XCTAssertTrue(closeProject.waitForExistence(timeout: 5))
+        closeProject.click()
+        XCTAssertTrue(row(1).waitForNonExistence(timeout: 10))
+        XCTAssertTrue(row(0).exists)
         XCTAssertEqual(try String(contentsOf: first, encoding: .utf8), "alpha stays intact\n")
         XCTAssertEqual(try String(contentsOf: second, encoding: .utf8), "bravo stays intact\n")
     }

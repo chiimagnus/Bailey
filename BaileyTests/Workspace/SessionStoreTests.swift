@@ -193,6 +193,38 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertTrue(window.selectedProject === third, "Changing another window cannot select a Space here")
     }
 
+    func testSpaceMenuNavigationWrapsInWindowOrderAndRestoresTheProject() throws {
+        let window = workspaceApplication.makeWindow()
+        let other = workspaceApplication.makeWindow()
+        let otherSelection = other.selectedSpaceID
+        let defaultSpace = window.selectedSpaceID
+        let project = Project(customDirectory: "/fixture/project", layout: window.dockLayout)
+        window.projects = [project]
+        window.selectProject(id: project.id)
+        window.selectAdjacentSpace(backward: false, spacesEnabled: true)
+        XCTAssertEqual(window.selectedSpaceID, defaultSpace)
+
+        let middle = try XCTUnwrap(window.addSpace(named: "Middle"))
+        let last = try XCTUnwrap(window.addSpace(named: "Last"))
+        window.moveSpace(last, to: defaultSpace)
+        XCTAssertEqual(window.spaces.map(\.id), [last, defaultSpace, middle])
+        window.selectAdjacentSpace(backward: true, spacesEnabled: false)
+        XCTAssertEqual(window.selectedSpaceID, last)
+
+        window.selectAdjacentSpace(backward: false, spacesEnabled: true)
+        XCTAssertEqual(window.selectedSpaceID, defaultSpace)
+        XCTAssertEqual(window.selectedProjectID, project.id)
+        window.selectAdjacentSpace(backward: false, spacesEnabled: true)
+        XCTAssertEqual(window.selectedSpaceID, middle)
+        XCTAssertNil(window.selectedProjectID)
+        window.selectAdjacentSpace(backward: false, spacesEnabled: true)
+        XCTAssertEqual(window.selectedSpaceID, last)
+        window.selectAdjacentSpace(backward: true, spacesEnabled: true)
+        XCTAssertEqual(window.selectedSpaceID, middle)
+        XCTAssertEqual(other.selectedSpaceID, otherSelection)
+        XCTAssertEqual(window.projects.map(\.id), [project.id])
+    }
+
     func testSpaceOrderRestoresWithoutChangingTheDefaultOrActiveSpace() throws {
         let window = workspaceApplication.makeWindow()
         let originalDefault = window.selectedSpaceID

@@ -1268,6 +1268,57 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(window.descendants(matching: .any).matching(identifier: "bailey.dock.divider").count, 2)
     }
 
+    func testNativeSpaceMenuSwitchesByClickNumberAndArrowKeys() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("alpha/README.md", text: "# Alpha remains open\n")
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "workspace.spaces-enabled = true\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
+                                                   project: file.deletingLastPathComponent(), clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        func project(_ name: String) -> XCUIElement {
+            window.buttons.matching(identifier: "bailey.project.row").matching(
+                NSPredicate(format: "label CONTAINS %@", name)
+            ).firstMatch
+        }
+        XCTAssertTrue(project("alpha").waitForExistence(timeout: 10))
+
+        app.typeKey(",", modifierFlags: .command)
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        let spaces = settings.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Spaces")).firstMatch
+        XCTAssertTrue(spaces.waitForExistence(timeout: 5))
+        spaces.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        let addSpace = settings.buttons["bailey.settings.addSpace"]
+        XCTAssertTrue(addSpace.waitForExistence(timeout: 5))
+        addSpace.click()
+        XCTAssertTrue(settings.textFields["bailey.projects.space.name"].waitForExistence(timeout: 5))
+        settings.buttons["_XCUI:CloseWindow"].click()
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 5))
+        XCTAssertFalse(project("alpha").exists)
+
+        let spaceMenu = app.menuBarItems["Space"]
+        XCTAssertTrue(spaceMenu.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.menuBarItems["Project"].exists)
+        spaceMenu.click()
+        let defaultEntry = app.menuItems["Default Space"]
+        XCTAssertTrue(defaultEntry.waitForExistence(timeout: 5))
+        defaultEntry.click()
+        XCTAssertTrue(project("alpha").waitForExistence(timeout: 10))
+        XCTAssertFalse(window.buttons["bailey.emptyState.addFolder"].exists)
+
+        app.typeKey("2", modifierFlags: [.command, .option])
+        XCTAssertTrue(project("alpha").waitForNonExistence(timeout: 5))
+        app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: [.command, .option])
+        XCTAssertTrue(project("alpha").waitForExistence(timeout: 5), "Next wraps to the first Space")
+        app.typeKey(XCUIKeyboardKey.leftArrow, modifierFlags: [.command, .option])
+        XCTAssertTrue(project("alpha").waitForNonExistence(timeout: 5), "Previous wraps to the last Space")
+        app.typeKey("1", modifierFlags: [.command, .option])
+        XCTAssertTrue(project("alpha").waitForExistence(timeout: 5))
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "# Alpha remains open\n")
+    }
+
     func testProjectsFooterSpaceSwitchAndIconRestore() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let first = try fixture.file("alpha/README.md", text: "# Alpha draft\n")

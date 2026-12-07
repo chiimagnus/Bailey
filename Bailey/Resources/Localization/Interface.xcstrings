@@ -321,6 +321,16 @@
         }
       }
     },
+    "Next Space" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下一个空间"
+          }
+        }
+      }
+    },
     "No matches" : {
       "localizations" : {
         "zh-Hans" : {
@@ -387,6 +397,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "上一个面板"
+          }
+        }
+      }
+    },
+    "Previous Space" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "上一个空间"
           }
         }
       }
@@ -487,6 +507,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "部分文件或文件夹无法在 Bailey 中打开。"
+          }
+        }
+      }
+    },
+    "Space" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "空间"
           }
         }
       }

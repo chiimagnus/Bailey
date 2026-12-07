@@ -620,9 +620,8 @@ final class GitChangesUITests: XCTestCase {
         try "unstaged change\n".write(to: unstaged, atomically: true, encoding: .utf8)
         let before = try fixture.git(["rev-parse", "HEAD"])
 
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
         let window = app.windows.firstMatch
-        try WorkspaceUITestSupport.addFolder(fixture.root, to: app, in: window)
         let fileMenu = app.menuBars.menuBarItems["File"]
         XCTAssertTrue(fileMenu.waitForExistence(timeout: 10))
         fileMenu.click()
@@ -631,8 +630,12 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertFalse(commit.isEnabled, "Commit requires staged files and a nonempty draft")
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
-        let projectMenu = app.menuBars.menuBarItems["Project"]
-        projectMenu.click()
+        let spaceMenu = app.menuBars.menuBarItems["Space"]
+        spaceMenu.click()
+        XCTAssertFalse(spaceMenu.menuItems["Commit Staged"].exists, "Space must not retain Commit Staged")
+        let projectMenu = spaceMenu.menuItems["Project"]
+        projectMenu.hover()
+        XCTAssertTrue(projectMenu.menuItems["Close Project"].waitForExistence(timeout: 5))
         XCTAssertFalse(projectMenu.menuItems["Commit Staged"].exists, "Project must not retain Commit Staged")
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
