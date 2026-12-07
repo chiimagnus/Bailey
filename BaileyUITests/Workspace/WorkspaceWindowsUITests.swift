@@ -395,7 +395,7 @@ final class WorkspaceWindowsUITests: XCTestCase {
         app.menuBarItems["Workspace"].click()
         app.menuBarItems["Workspace"].menuItems["Tabs"].hover()
         let emptyMenu = try XCTUnwrap(app.menus.allElementsBoundByIndex.first {
-            $0.menuItems["Next Panel"].exists
+            $0.menuItems["Next Tab"].exists
         })
         XCTAssertFalse(emptyMenu.menuItems[file.lastPathComponent].exists,
                        "An empty key window must not expose another window's tab")

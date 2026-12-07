@@ -22,7 +22,8 @@ final class ReopenClosedUITests: XCTestCase {
         let tab = WorkspaceUITestSupport.fileTab(file, in: window)
         XCTAssertTrue(tab.waitForExistence(timeout: 8))
         tab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).rightClick()
-        XCTAssertTrue(app.menuItems["Close"].waitForExistence(timeout: 8))
+        let tabMenu = app.menus.containing(.menuItem, identifier: "Reveal in File Manager").firstMatch
+        XCTAssertTrue(WorkspaceUITestSupport.menuItem("Close Tab", in: tabMenu).waitForExistence(timeout: 8))
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(tab.waitForNonExistence(timeout: 8))
         XCTAssertTrue(otherTab.exists && window.exists)

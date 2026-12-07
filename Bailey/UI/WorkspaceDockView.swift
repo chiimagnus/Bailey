@@ -658,11 +658,11 @@ struct DockTabGroupView: View {
     private var panelAddButton: some View {
         ChromeIconButton(
             systemImage: "plus",
-            tooltip: String(localized: "Add Panel", table: "Interface"),
+            tooltip: String(localized: "Add Tab", table: "Interface"),
             font: .system(size: 10, weight: .semibold),
             iconSize: 14
         ) { showingPanelPicker.toggle() }
-        .accessibilityLabel(String(localized: "Add Panel", table: "Interface"))
+        .accessibilityLabel(String(localized: "Add Tab", table: "Interface"))
         .accessibilityIdentifier("bailey.dock.addPanel")
         .popover(isPresented: $showingPanelPicker, arrowEdge: .bottom) {
             VStack(spacing: 2) {
@@ -912,7 +912,7 @@ struct DockTabGroupView: View {
                     if let paneTab {
                         projectTabMenu(paneTab, closesSelection: closesSelection, hasOtherWorkTabs: hasOtherWorkTabs)
                     } else {
-                        Button(Self.closeTitle(for: item, closesSelection: closesSelection)) {
+                        Button(Self.tabCloseTitle(closesSelection: closesSelection)) {
                             guard isValidMenuTarget(item) else { return }
                             close(item)
                         }
@@ -1009,9 +1009,10 @@ struct DockTabGroupView: View {
     }
 
     private func isMenuForTab(_ menu: NSMenu, item: DockItem) -> Bool {
-        guard isValidMenuTarget(item), project.dock.contextTarget == item else { return false }
+        guard menu !== NSApp.mainMenu, menu.supermenu == nil,
+              isValidMenuTarget(item), project.dock.contextTarget == item else { return false }
         let title = closeTitle(for: item)
-        let alternate = String(localized: "Close Others", table: "Interface")
+        let alternate = String(localized: "Close Other Tabs", table: "Interface")
         return menu.items.contains { $0.title == title || (item.tabID != nil && $0.title == alternate) }
     }
 
@@ -1047,15 +1048,12 @@ struct DockTabGroupView: View {
     }
 
     private func closeTitle(for item: DockItem) -> String {
-        Self.closeTitle(for: item, closesSelection: project.dock.commandTargets(for: item).count > 1)
+        Self.tabCloseTitle(closesSelection: project.dock.commandTargets(for: item).count > 1)
     }
 
-    private static func closeTitle(for item: DockItem, closesSelection: Bool) -> String {
-        if closesSelection {
-            return String(localized: "Close Selected Panels", table: "Interface")
-        }
-        return item.tabID == nil ? String(localized: "Close Panel", table: "Interface")
-            : String(localized: "Close", table: "Interface")
+    private static func tabCloseTitle(closesSelection: Bool) -> String {
+        closesSelection ? String(localized: "Close Selected Tabs", table: "Interface")
+            : String(localized: "Close Tab", table: "Interface")
     }
 
     private func isValidMenuTarget(_ item: DockItem) -> Bool {
@@ -1234,9 +1232,9 @@ struct DockTabGroupView: View {
 
     private var emptyGroup: some View {
         VStack(spacing: 10) {
-            Text(String(localized: "Drag a Tab Here or Add a Panel", table: "Interface"))
+            Text(String(localized: "Drag a Tab Here or Add a Tab", table: "Interface"))
                 .foregroundStyle(.secondary)
-            Button(String(localized: "Add Panel", table: "Interface")) {
+            Button(String(localized: "Add Tab", table: "Interface")) {
                 showingPanelPicker = true
             }
         }
@@ -1404,7 +1402,7 @@ struct DockTabGroupView: View {
             }
             Divider()
         }
-        let closeTitle = Self.closeTitle(for: .tab(tabID), closesSelection: closesSelection)
+        let closeTitle = Self.tabCloseTitle(closesSelection: closesSelection)
         Button(closeTitle) {
             guard currentMenuTab(tabID) != nil else { return }
             close(.tab(tabID))
@@ -1412,7 +1410,7 @@ struct DockTabGroupView: View {
         .keyboardShortcut("w", modifiers: .command)
         .disabled(project.isClosingPanels || tab.content.isClosing)
         .modifierKeyAlternate(.option) {
-            Button(String(localized: "Close Others", table: "Interface")) {
+            Button(String(localized: "Close Other Tabs", table: "Interface")) {
                 guard currentMenuTab(tabID) != nil else { return }
                 project.closeOthers(.tab(tabID))
             }

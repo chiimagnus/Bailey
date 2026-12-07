@@ -1673,7 +1673,7 @@ final class GitChangesUITests: XCTestCase {
         let source = unified.exists ? unified : split
         let sourceViewport = source.frame
         diffTab.rightClick()
-        let tabMenu = app.menus.containing(.menuItem, identifier: "Close Others").firstMatch
+        let tabMenu = app.menus.containing(.menuItem, identifier: "Close Other Tabs").firstMatch
         let showPreview = WorkspaceUITestSupport.menuItem("Show Preview", in: tabMenu)
         XCTAssertTrue(showPreview.waitForExistence(timeout: 8))
         XCTAssertTrue(showPreview.isEnabled)

@@ -395,13 +395,22 @@ final class AppIdentityTests: XCTestCase {
             $0.title == WorkspaceMenuTitles.workspace
         }?.submenu)
         let close = try XCTUnwrap(panel.items.first {
-            $0.title == String(localized: "Close Panel", table: "Interface")
+            $0.title == String(localized: "Close Tab", table: "Interface")
         })
         XCTAssertEqual(close.keyEquivalent, "w")
         XCTAssertEqual(close.keyEquivalentModifierMask, .command)
+        XCTAssertEqual(systemMenuItems(in: main).filter {
+            $0.keyEquivalent == "w" && $0.keyEquivalentModifierMask == .command
+        }.count, 1)
+        let alternate = try XCTUnwrap(panel.items.first {
+            $0.title == String(localized: "Close Other Tabs", table: "Interface")
+        })
+        XCTAssertTrue(alternate.isAlternate)
+        XCTAssertTrue(alternate.keyEquivalentModifierMask.contains(.option))
+        XCTAssertEqual(panel.index(of: alternate), panel.index(of: close) + 1)
 
         let context = NSHostingMenu(rootView:
-            Button("Close Panel", action: {}).keyboardShortcut("w", modifiers: .command)
+            Button("Close Tab", action: {}).keyboardShortcut("w", modifiers: .command)
         )
         context.update()
         let item = try XCTUnwrap(context.items.first)
@@ -453,14 +462,15 @@ final class AppIdentityTests: XCTestCase {
         let workspace = try XCTUnwrap(main.items.first { $0.title == WorkspaceMenuTitles.workspace }?.submenu)
         let project = try XCTUnwrap(workspace.items.first { $0.title == WorkspaceMenuTitles.project }?.submenu)
         let tabs = try XCTUnwrap(workspace.items.first { $0.title == WorkspaceMenuTitles.tabs }?.submenu)
-        let showPanels = String(localized: "Show Panels", table: "Interface")
-        let panels = try XCTUnwrap(workspace.items.first { $0.title == showPanels }?.submenu)
+        let projectTool = String(localized: "Projects Tab", table: "Interface")
+        let filesTool = String(localized: "File Manager", table: "Sidebar")
+        let gitTool = String(localized: "Git Manager", table: "Sidebar")
         for (menu, title, key, modifiers): (NSMenu, String, String, NSEvent.ModifierFlags) in [
             (workspace, "Command Palette…", "p", .command),
             (project, "Add Projects…", "a", [.command, .shift]),
             (project, "Next Project", "]", [.command, .option]),
-            (tabs, "Next Panel", "]", [.command, .shift]),
-            (tabs, "Switch Recent Panel", "\t", .control)
+            (tabs, "Next Tab", "]", [.command, .shift]),
+            (tabs, "Switch Recent Tab", "\t", .control)
         ] {
             let localized = String(localized: String.LocalizationValue(title), table: "Interface")
             let item = try XCTUnwrap(menu.items.first { $0.title == localized })
@@ -470,13 +480,21 @@ final class AppIdentityTests: XCTestCase {
                 $0.keyEquivalent == key && $0.keyEquivalentModifierMask == modifiers
             }.count, 1)
         }
-        XCTAssertEqual(panels.items.map(\.title), [
-            String(localized: "Projects", table: "Interface"),
-            String(localized: "File Manager", table: "Sidebar"),
-            String(localized: "Git Manager", table: "Sidebar")
-        ])
+        let tools = Array(workspace.items.suffix(3))
+        XCTAssertEqual(tools.map(\.title), [projectTool, filesTool, gitTool])
+        XCTAssertTrue(tools.allSatisfy { !$0.hasSubmenu })
+        XCTAssertTrue(tools.first?.keyEquivalent.isEmpty == true)
+        for (title, key) in [(filesTool, "e"), (gitTool, "g")] {
+            let item = try XCTUnwrap(tools.first { $0.title == title })
+            XCTAssertEqual(item.keyEquivalent, key)
+            XCTAssertEqual(item.keyEquivalentModifierMask, [.command, .shift])
+            XCTAssertEqual(systemMenuItems(in: main).filter {
+                $0.keyEquivalent == key && $0.keyEquivalentModifierMask == [.command, .shift]
+            }.count, 1)
+        }
+        XCTAssertFalse(workspace.items.contains { ["Show Panels", "显示面板"].contains($0.title) })
         let nonTopLevelTitles = ["Panel", "面板", "View", "显示", WorkspaceMenuTitles.space,
-                                 WorkspaceMenuTitles.project, WorkspaceMenuTitles.tabs, showPanels]
+                                 WorkspaceMenuTitles.project, WorkspaceMenuTitles.tabs, projectTool, filesTool, gitTool]
         XCTAssertFalse(main.items.contains { nonTopLevelTitles.contains($0.title) })
         let unchangedTopLevelTitles = [
             String(localized: "File", table: "Interface"),
@@ -672,7 +690,7 @@ final class AppIdentityTests: XCTestCase {
                 .keyboardShortcut(.delete, modifiers: [])
             Button("Close", action: {}).keyboardShortcut("w", modifiers: .command)
                 .modifierKeyAlternate(.option) {
-                    Button("Close Others", action: {})
+                    Button("Close Other Tabs", action: {})
                 }
             Button("Stage All Changes", action: {})
                 .keyboardShortcut("y", modifiers: [.command, .shift])
@@ -695,7 +713,7 @@ final class AppIdentityTests: XCTestCase {
         XCTAssertTrue(delete.keyEquivalentModifierMask.isEmpty)
         XCTAssertFalse(try XCTUnwrap(menu.items.first { $0.title == "Paste" }).isEnabled)
         let closeIndex = try XCTUnwrap(menu.items.firstIndex { $0.title == "Close" })
-        let alternate = try XCTUnwrap(menu.items.first { $0.title == "Close Others" })
+        let alternate = try XCTUnwrap(menu.items.first { $0.title == "Close Other Tabs" })
         XCTAssertTrue(alternate.isAlternate)
         XCTAssertTrue(alternate.keyEquivalentModifierMask.contains(.option))
         XCTAssertTrue(menu.items[closeIndex + 1] === alternate)

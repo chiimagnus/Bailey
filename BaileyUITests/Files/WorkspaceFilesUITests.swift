@@ -62,8 +62,7 @@ final class WorkspaceFilesUITests: XCTestCase {
         XCTAssertEqual(try? Data(contentsOf: config), originalConfig,
                        "Temporary excluded-file visibility must not alter saved settings")
         app.menuBarItems["Workspace"].click()
-        app.menuBarItems["Workspace"].menuItems["Show Panels"].hover()
-        app.menuItems["Git Manager"].click()
+        app.menuBarItems["Workspace"].menuItems["Git Manager"].click()
         app.menuBarItems["File"].click()
         let showWhileGitActive = app.menuItems["Show Excluded Files"]
         XCTAssertTrue(showWhileGitActive.isEnabled,
@@ -2391,7 +2390,7 @@ final class WorkspaceFilesUITests: XCTestCase {
             editor.typeText(replacement)
             if path == beta {
                 files.rightClick()
-                XCTAssertTrue(app.menuItems["Close Panel"].waitForExistence(timeout: 8))
+                XCTAssertTrue(app.menuItems["Close Tab"].waitForExistence(timeout: 8))
             }
             app.typeKey("s", modifierFlags: .command)
             let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in

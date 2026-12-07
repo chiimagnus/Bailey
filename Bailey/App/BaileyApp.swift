@@ -365,14 +365,14 @@ private struct BaileyCommands: Commands {
 
             Divider()
 
-            Button(String(localized: "Close Panel", table: "Interface")) {
+            Button(String(localized: "Close Tab", table: "Interface")) {
                 let owner = manager ?? NSApp.keyWindow.flatMap { application.owner(of: $0) }
                 if let owner { owner.closeActivePanelOrWindow() }
                 else { NSApp.keyWindow?.performClose(nil) }
             }
             .keyboardShortcut("w", modifiers: .command)
             .modifierKeyAlternate(.option) {
-                Button(String(localized: "Close Other Panels", table: "Interface")) {
+                Button(String(localized: "Close Other Tabs", table: "Interface")) {
                     manager?.closeOtherPanels()
                 }
                 .disabled(manager?.canCloseOtherPanels != true)
@@ -470,25 +470,25 @@ private struct BaileyCommands: Commands {
             }
 
             Menu(WorkspaceMenuTitles.tabs) {
-                Button(String(localized: "Next Panel", table: "Interface")) {
+                Button(String(localized: "Next Tab", table: "Interface")) {
                     manager?.selectNextPanel()
                 }
                 .keyboardShortcut("]", modifiers: [.command, .shift])
                 .disabled((manager?.selectedProject?.dock.tabOrder.count ?? 0) < 2)
 
-                Button(String(localized: "Previous Panel", table: "Interface")) {
+                Button(String(localized: "Previous Tab", table: "Interface")) {
                     manager?.selectPreviousPanel()
                 }
                 .keyboardShortcut("[", modifiers: [.command, .shift])
                 .disabled((manager?.selectedProject?.dock.tabOrder.count ?? 0) < 2)
 
-                Button(String(localized: "Switch Recent Panel", table: "Interface")) {
+                Button(String(localized: "Switch Recent Tab", table: "Interface")) {
                     if let manager { manager.tabSwitcher.cycle(in: manager, reverse: false) }
                 }
                 .keyboardShortcut(.tab, modifiers: .control)
                 .disabled((manager?.selectedProject?.tabs.count ?? 0) < 2)
 
-                Button(String(localized: "Switch Recent Panel Backward", table: "Interface")) {
+                Button(String(localized: "Switch Recent Tab Backward", table: "Interface")) {
                     if let manager { manager.tabSwitcher.cycle(in: manager, reverse: true) }
                 }
                 .keyboardShortcut(.tab, modifiers: [.control, .shift])
@@ -509,29 +509,29 @@ private struct BaileyCommands: Commands {
                 }
             }
 
-            Menu(String(localized: "Show Panels", table: "Interface")) {
-                Button {
-                    manager?.showPanel(.projects)
-                } label: {
-                    ToolMenuLabel(item: .projects, title: String(localized: "Projects", table: "Interface"),
-                                  project: manager?.selectedProject, presentation: menuPresentation)
-                }
-                .disabled(manager == nil)
+            Divider()
 
-                Button(action: { manager?.showPanel(.files) }) {
-                    ToolMenuLabel(item: .files, title: String(localized: "File Manager", table: "Sidebar"),
-                                  project: manager?.selectedProject, presentation: menuPresentation)
-                }
-                .keyboardShortcut("e", modifiers: [.command, .shift])
-                .disabled(manager?.selectedProject == nil)
-
-                Button(action: { manager?.showPanel(.git) }) {
-                    ToolMenuLabel(item: .git, title: String(localized: "Git Manager", table: "Sidebar"),
-                                  project: manager?.selectedProject, presentation: menuPresentation)
-                }
-                .keyboardShortcut("g", modifiers: [.command, .shift])
-                .disabled(manager?.selectedProject == nil)
+            Button {
+                manager?.showPanel(.projects)
+            } label: {
+                ToolMenuLabel(item: .projects, title: String(localized: "Projects Tab", table: "Interface"),
+                              project: manager?.selectedProject, presentation: menuPresentation)
             }
+            .disabled(manager == nil)
+
+            Button(action: { manager?.showPanel(.files) }) {
+                ToolMenuLabel(item: .files, title: String(localized: "File Manager", table: "Sidebar"),
+                              project: manager?.selectedProject, presentation: menuPresentation)
+            }
+            .keyboardShortcut("e", modifiers: [.command, .shift])
+            .disabled(manager?.selectedProject == nil)
+
+            Button(action: { manager?.showPanel(.git) }) {
+                ToolMenuLabel(item: .git, title: String(localized: "Git Manager", table: "Sidebar"),
+                              project: manager?.selectedProject, presentation: menuPresentation)
+            }
+            .keyboardShortcut("g", modifiers: [.command, .shift])
+            .disabled(manager?.selectedProject == nil)
         }
 
         CommandMenu(String(localized: "File", table: "Interface")) {

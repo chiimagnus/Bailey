@@ -170,8 +170,7 @@ final class SourceFoldingUITests: XCTestCase {
         let panel = app.menuBars.menuBarItems["Workspace"]
         XCTAssertTrue(panel.exists)
         panel.click()
-        panel.menuItems["Show Panels"].hover()
-        let projectsMenu = WorkspaceUITestSupport.menuItem("Projects", in: app)
+        let projectsMenu = WorkspaceUITestSupport.menuItem("Projects Tab", in: panel)
         XCTAssertTrue(projectsMenu.waitForExistence(timeout: 5))
         projectsMenu.click()
         let project = window.buttons["bailey.project.row"].firstMatch
