@@ -800,6 +800,14 @@ final class WorkspaceDockUITests: XCTestCase {
             XCTAssertFalse(others.isEnabled, "There are no other work tabs in this group")
         }
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        files.click()
+        WorkspaceUITestSupport.fileRow(second, in: window).doubleClick()
+        XCTAssertTrue(other.waitForExistence(timeout: 15))
+        keep.click()
+        app.typeKey("w", modifierFlags: [.option, .command])
+        XCTAssertTrue(other.waitForNonExistence(timeout: 15),
+                      "The fixed native shortcut must still close other tabs")
+        XCTAssertTrue(keep.exists && keep.isSelected && window.exists)
         XCTAssertEqual(try Data(contentsOf: first), Data("keep\n".utf8))
         XCTAssertEqual(try Data(contentsOf: second), Data("close\n".utf8))
     }
@@ -1616,7 +1624,9 @@ final class WorkspaceDockUITests: XCTestCase {
             in: self, language: "en", configurationHome: fixture.root,
             project: firstFile.deletingLastPathComponent(), clipboardIsReadOnly: true
         )
-        let window = app.windows.firstMatch
+        let ownerID = app.windows.firstMatch.identifier
+        XCTAssertFalse(ownerID.isEmpty)
+        let window = app.windows.matching(identifier: ownerID).firstMatch
         let filesTab = window.descendants(matching: .any).matching(identifier: "bailey.dock.files").firstMatch
         for file in [firstFile, secondFile] {
             filesTab.click()
@@ -1650,6 +1660,7 @@ final class WorkspaceDockUITests: XCTestCase {
         app.typeKey("n", modifierFlags: [.shift, .command])
         let empty = app.windows.containing(.button, identifier: "bailey.emptyState.addFolder").firstMatch
         XCTAssertTrue(empty.waitForExistence(timeout: 12))
+        XCTAssertNotEqual(empty.identifier, ownerID)
         app.typeKey("u", modifierFlags: [.control, .command])
         XCTAssertTrue(empty.buttons["bailey.emptyState.addFolder"].exists)
         XCTAssertEqual(window.textViews.firstMatch.value as? String, secondSource,
@@ -1981,6 +1992,16 @@ final class WorkspaceDockUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [switched], timeout: 8), .completed,
                        "Removing the hint must not disable the original project action")
+        app.typeKey("1", modifierFlags: .command)
+        XCTAssertTrue(target.isSelected, "The replaced native binding must not change projects")
+        app.typeKey("u", modifierFlags: [.control, .command])
+        let firstTarget = projectRow(1)
+        let switchedByKey = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            firstTarget.exists && firstTarget.isSelected
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [switchedByKey], timeout: 8), .completed)
+        app.typeKey("2", modifierFlags: .command)
+        XCTAssertTrue(firstTarget.isSelected, "An unbound position must not retain its old binding")
     }
 
     func testSystemProjectMenuSelectsCurrentProjectAndCommandTwo() throws {
