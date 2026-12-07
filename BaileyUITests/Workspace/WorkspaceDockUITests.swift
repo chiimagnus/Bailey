@@ -1617,8 +1617,9 @@ final class WorkspaceDockUITests: XCTestCase {
             project: firstFile.deletingLastPathComponent(), clipboardIsReadOnly: true
         )
         let window = app.windows.firstMatch
+        let filesTab = window.descendants(matching: .any).matching(identifier: "bailey.dock.files").firstMatch
         for file in [firstFile, secondFile] {
-            WorkspaceUITestSupport.element("bailey.dock.files", in: window).click()
+            filesTab.click()
             let row = WorkspaceUITestSupport.fileRow(file, in: window)
             XCTAssertTrue(row.waitForExistence(timeout: 12))
             row.doubleClick()
