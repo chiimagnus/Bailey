@@ -222,6 +222,18 @@ final class SettingsNavigationUITests: XCTestCase {
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         let grips = window.descendants(matching: .any).matching(identifier: "bailey.settings.spaceGrip")
         XCTAssertEqual(grips.count, 2)
+        let createdGrip = grips.matching(NSPredicate(format: "label == %@", "Reorder Settings Space")).firstMatch
+        XCTAssertTrue(createdGrip.isHittable)
+        XCTAssertGreaterThan(created.frame.midY, defaultSpace.frame.midY)
+        createdGrip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .click(forDuration: 0.25, thenDragTo: defaultSpace.coordinate(
+                withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)
+            ))
+        let atTop = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            rows.firstMatch.label.contains("Settings Space")
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [atTop], timeout: 5), .completed,
+                       "The same native drag must also reorder the Space overview")
         created.click()
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         name.click()
@@ -312,6 +324,95 @@ final class SettingsNavigationUITests: XCTestCase {
         let restored = rows.matching(NSPredicate(format: "label CONTAINS %@", "Dog Park")).firstMatch
         XCTAssertTrue(restored.waitForExistence(timeout: 8), "The Space is restored without leaving Settings")
         XCTAssertEqual(rows.count, 2)
+    }
+
+    func testSpaceProjectDragOnlyReordersWhenReleasedInTheProjectList() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let alpha = try fixture.file("DragProjectAlpha/README.md", text: "Alpha\n").deletingLastPathComponent()
+        let beta = try fixture.file("DragProjectBeta/README.md", text: "Beta\n").deletingLastPathComponent()
+        let gamma = try fixture.file("DragProjectGamma/README.md", text: "Gamma\n").deletingLastPathComponent()
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "workspace.spaces-enabled = true\n")
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: fixture.root, project: alpha
+        )
+
+        func openSpaceDetails() -> XCUIElement {
+            app.typeKey(",", modifierFlags: .command)
+            let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+            XCTAssertTrue(settings.waitForExistence(timeout: 10))
+            let spaces = settings.outlines.staticTexts["Spaces"].firstMatch
+            XCTAssertTrue(spaces.waitForExistence(timeout: 5))
+            spaces.click()
+            let space = settings.buttons["bailey.settings.spaceRow"].firstMatch
+            let detail = settings.textFields["bailey.projects.space.name"]
+            // A reopened Settings window can restore the detail directly.
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                detail.exists || space.exists
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+            if !detail.exists { space.click() }
+            return settings
+        }
+
+        let settings = openSpaceDetails()
+        let rows = settings.descendants(matching: .any).matching(identifier: "bailey.settings.spaceProject")
+        let grips = settings.descendants(matching: .any).matching(identifier: "bailey.settings.spaceGrip")
+        func row(_ name: String) -> XCUIElement { rows.matching(NSPredicate(format: "label == %@", name)).firstMatch }
+        func grip(_ name: String) -> XCUIElement {
+            grips.matching(NSPredicate(format: "label == %@", "Reorder " + name)).firstMatch
+        }
+        func assertOrder(_ names: [String], _ message: String, line: UInt = #line) {
+            let expected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                rows.allElementsBoundByIndex.sorted { $0.frame.midY < $1.frame.midY }.map(\.label) == names
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expected], timeout: 5), .completed, message, line: line)
+        }
+        XCTAssertTrue(row("DragProjectAlpha").waitForExistence(timeout: 8))
+        for folder in [beta, gamma] {
+            settings.descendants(matching: .any).matching(identifier: "bailey.settings.spaceAddProject").firstMatch.click()
+            let local = app.menuItems["Add Local Folder…"].firstMatch
+            XCTAssertTrue(local.waitForExistence(timeout: 5))
+            local.click()
+            try WorkspaceUITestSupport.choose(folder, in: app, window: settings)
+            XCTAssertTrue(row(folder.lastPathComponent).waitForExistence(timeout: 8))
+        }
+        let initial = ["DragProjectAlpha", "DragProjectBeta", "DragProjectGamma"]
+        assertOrder(initial, "Fixture must contain three visible projects in registration order")
+
+        let start = grip("DragProjectAlpha")
+        let last = row("DragProjectGamma")
+        XCTAssertTrue(start.isHittable)
+        XCTAssertTrue(last.isHittable)
+        let outside = settings.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0)).withOffset(
+            CGVector(dx: 64, dy: last.frame.midY - settings.frame.minY)
+        )
+        start.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .click(forDuration: 0.25, thenDragTo: outside)
+        assertOrder(initial, "Releasing over the sidebar at the same height as another project must cancel")
+
+        start.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .withOffset(CGVector(dx: 9, dy: 0))
+            .click(forDuration: 0.25, thenDragTo: last.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)))
+        let reordered = ["DragProjectBeta", "DragProjectGamma", "DragProjectAlpha"]
+        assertOrder(reordered, "The handle must respond next to its visible dots, and move to the last row")
+
+        start.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .click(forDuration: 0.25, thenDragTo: row("DragProjectBeta").coordinate(
+                withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)
+            ))
+        assertOrder(initial, "Dragging back onto the first project row must move it to the start")
+
+        grip("DragProjectBeta").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .click(forDuration: 0.25, thenDragTo: row("DragProjectAlpha").coordinate(
+                withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)
+            ))
+        let saved = ["DragProjectBeta", "DragProjectAlpha", "DragProjectGamma"]
+        assertOrder(saved, "The adjacent reorder must take effect before closing Settings")
+        settings.buttons["_XCUI:CloseWindow"].click()
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 8))
+        _ = openSpaceDetails()
+        assertOrder(saved, "Reopening Settings must keep the project order")
     }
 
     func testSpaceProjectSettingsAddRenameAndRemoveWithoutDeletingFiles() throws {

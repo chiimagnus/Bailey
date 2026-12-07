@@ -20,6 +20,26 @@ final class AppSettingsTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
+    func testSettingsOrderDropAcceptsExactlyOneDifferentItemFromTheSameWindowAndList() throws {
+        let window = UUID()
+        let space = UUID()
+        let target = SpaceReorderItem(window: window, space: space, id: UUID())
+        let source = SpaceReorderItem(window: window, space: space, id: UUID())
+        let decoded = try JSONDecoder().decode(SpaceReorderItem.self, from: JSONEncoder().encode(source))
+
+        XCTAssertEqual(target.sourceID(from: [decoded]), source.id)
+        XCTAssertNil(target.sourceID(from: []))
+        XCTAssertNil(target.sourceID(from: [target]))
+        XCTAssertNil(target.sourceID(from: [source, source]))
+        XCTAssertNil(target.sourceID(from: [.init(window: UUID(), space: space, id: source.id)]))
+        XCTAssertNil(target.sourceID(from: [.init(window: window, space: UUID(), id: source.id)]))
+        XCTAssertNil(target.sourceID(from: [.init(window: window, space: nil, id: source.id)]))
+
+        let spaceRow = SpaceReorderItem(window: window, space: nil, id: space)
+        XCTAssertNil(spaceRow.sourceID(from: [source]))
+        XCTAssertEqual(spaceRow.sourceID(from: [.init(window: window, space: nil, id: source.id)]), source.id)
+    }
+
     func testDefaultBrowserPreferencePersistsAndResetsWithoutRelaunch() throws {
         let suite = "bailey.external-browser.\(UUID().uuidString)"
         let languageDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))

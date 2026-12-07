@@ -1,6 +1,8 @@
 import AppKit
+import CoreTransferable
 import GhosttyTheme
 import SwiftUI
+import UniformTypeIdentifiers
 
 private enum SettingsPage: Hashable, Identifiable {
     case general
@@ -823,7 +825,6 @@ private struct SettingsSpaceSections: View {
         .onChange(of: detail, initial: true) { _, target in
             if let target { selectedWindow = target.window }
         }
-        .background(SpaceReorderInput())
     }
 
     private var unavailableSpace: some View {
@@ -849,15 +850,16 @@ private struct SettingsSpaceSections: View {
         Section {
             ForEach(owner.spaces) { space in
                 let target = WorkspaceApplication.SpaceSettingsTarget(window: owner.settingsIdentity, space: space.id)
-                HStack(spacing: 8) {
-                    SpaceReorderGrip(scopeID: owner.settingsIdentity, itemID: space.id, name: space.displayName,
-                                     moveTo: { owner.moveSpace(space.id, to: $0) }, moveBy: { offset in
+                SpaceReorderRow(
+                    item: .init(window: owner.settingsIdentity, space: nil, id: space.id),
+                    name: space.displayName, canReorder: owner.spaces.count > 1,
+                    moveFrom: { owner.moveSpace($0, to: space.id) },
+                    moveBy: { offset in
                         guard let index = owner.spaces.firstIndex(where: { $0.id == space.id }),
-                              owner.spaces.indices.contains(index + offset) else { return false }
+                              owner.spaces.indices.contains(index + offset) else { return }
                         owner.moveSpace(space.id, to: owner.spaces[index + offset].id)
-                        return true
-                    })
-                    .frame(width: 14, height: 36)
+                    }
+                ) {
                     Button {
                         openSpace(target)
                     } label: {
@@ -891,7 +893,7 @@ private struct SettingsSpaceSections: View {
                     Image(systemName: "plus")
                         .frame(width: 32, height: 32)
                         .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
-                        .padding(.leading, 22)
+                        .padding(.leading, SpaceReorderRow<Text>.leadingInset)
                         .accessibilityHidden(true)
                     Text(String(localized: "Add Space", table: "Settings"))
                     Spacer()
@@ -915,7 +917,8 @@ private struct SettingsSpaceSections: View {
         }
         Section(String(localized: "Projects", table: "Settings")) {
             ForEach(projects) { project in
-                SpaceProjectSettingsRow(owner: owner, space: space.id, project: project)
+                SpaceProjectSettingsRow(owner: owner, space: space.id, project: project,
+                                        canReorder: projects.count > 1)
             }
             Menu {
                 Button(String(localized: "Add Local Folder…", table: "Settings")) {
@@ -1000,16 +1003,18 @@ private struct SpaceProjectSettingsRow: View {
     let owner: WorkspaceWindowModel
     let space: UUID
     let project: Project
+    let canReorder: Bool
     @State private var renaming = false
     @State private var name = ""
     @FocusState private var nameFocused: Bool
 
     var body: some View {
-        HStack(spacing: 8) {
-            SpaceReorderGrip(scopeID: space, itemID: project.id, name: project.name,
-                             moveTo: { owner.moveProject(project.id, to: $0, inSpace: space) },
-                             moveBy: move)
-                .frame(width: 14, height: 36)
+        SpaceReorderRow(
+            item: .init(window: owner.settingsIdentity, space: space, id: project.id),
+            name: project.name, canReorder: canReorder,
+            moveFrom: { owner.moveProject($0, to: project.id, inSpace: space) },
+            moveBy: move
+        ) {
             Image(systemName: project.sshHost == nil ? "folder" : "network")
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
@@ -1072,12 +1077,11 @@ private struct SpaceProjectSettingsRow: View {
         project.customName = trimmed.isEmpty || trimmed == project.defaultName ? nil : trimmed
     }
 
-    private func move(_ offset: Int) -> Bool {
+    private func move(_ offset: Int) {
         let siblings = owner.projects(inSpace: space)
         guard let index = siblings.firstIndex(where: { $0 === project }),
-              siblings.indices.contains(index + offset) else { return false }
+              siblings.indices.contains(index + offset) else { return }
         owner.moveProject(project.id, to: siblings[index + offset].id, inSpace: space)
-        return true
     }
 }
 
@@ -1157,123 +1161,81 @@ private struct SettingsWindowEvent: NSViewRepresentable {
 }
 
 
-/// Form rows can be hosted separately; use the shared native window coordinates for this one grip.
-private struct SpaceReorderGrip: NSViewRepresentable {
-    let scopeID: UUID
-    let itemID: UUID
-    let name: String
-    let moveTo: (UUID) -> Void
-    let moveBy: (Int) -> Bool
+nonisolated struct SpaceReorderItem: Codable, Transferable {
+    let window: UUID
+    let space: UUID?
+    let id: UUID
 
-    func makeNSView(context: Context) -> Grip { Grip() }
-
-    func updateNSView(_ view: Grip, context: Context) {
-        view.scopeID = scopeID
-        view.itemID = itemID
-        view.moveTo = moveTo
-        view.moveBy = moveBy
-        view.setAccessibilityLabel(String(localized: "Reorder \(name)", table: "Settings"))
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: UTType(exportedAs: "chiimagnus.bailey.settings-order", conformingTo: .data))
+            .visibility(.ownProcess)
     }
 
-    final class Grip: NSView {
-        var scopeID: UUID?
-        var itemID: UUID?
-        var moveTo: ((UUID) -> Void)?
-        var moveBy: ((Int) -> Bool)?
-
-        init() {
-            super.init(frame: .zero)
-            setAccessibilityElement(true)
-            setAccessibilityRole(.slider)
-            setAccessibilityIdentifier("bailey.settings.spaceGrip")
-        }
-
-        required init?(coder: NSCoder) { nil }
-
-        override func draw(_ dirtyRect: NSRect) {
-            NSColor.tertiaryLabelColor.setFill()
-            for x in [-2.0, 2.0] {
-                for y in [-4.0, 0, 4] {
-                    NSBezierPath(ovalIn: NSRect(x: bounds.midX + x - 1, y: bounds.midY + y - 1,
-                                              width: 2, height: 2)).fill()
-                }
-            }
-        }
-
-        override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
-
-        override func accessibilityPerformIncrement() -> Bool { moveBy?(1) ?? false }
-        override func accessibilityPerformDecrement() -> Bool { moveBy?(-1) ?? false }
+    func sourceID(from items: [Self]) -> UUID? {
+        guard items.count == 1, let source = items.first, source.window == window,
+              source.space == space, source.id != id else { return nil }
+        return source.id
     }
 }
 
+private struct SpaceReorderRow<Content: View>: View {
+    private static var gripWidth: CGFloat { 28 }
+    static var leadingInset: CGFloat { gripWidth + 8 }
 
-/// Form can route mouse tracking through its row host rather than the grip view.
-private struct SpaceReorderInput: NSViewRepresentable {
-    func makeNSView(context: Context) -> Input { Input() }
-    func updateNSView(_ view: Input, context: Context) {}
+    let item: SpaceReorderItem
+    let name: String
+    let canReorder: Bool
+    let moveFrom: (UUID) -> Void
+    let moveBy: (Int) -> Void
+    @ViewBuilder let content: () -> Content
+    @State private var isDropTarget = false
 
-    final class Input: NSView {
-        private var monitor: Any?
-        private weak var source: SpaceReorderGrip.Grip?
-        private var startY: CGFloat = 0
-
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            stop()
-            guard window != nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) {
-                [weak self] event in
-                self?.track(event) == true ? nil : event
+    var body: some View {
+        HStack(spacing: 8) {
+            if canReorder {
+                grip
+                    .pointerStyle(.grabIdle)
+                    .draggable(item) { Text(name).padding(6) }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityIdentifier("bailey.settings.spaceGrip")
+                    .accessibilityLabel(String(localized: "Reorder \(name)", table: "Settings"))
+                    .accessibilityAdjustableAction { direction in
+                        switch direction {
+                        case .decrement: moveBy(-1)
+                        case .increment: moveBy(1)
+                        @unknown default: break
+                        }
+                    }
+            } else {
+                grip.accessibilityHidden(true)
+            }
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if isDropTarget && canReorder {
+                RoundedRectangle(cornerRadius: 6).fill(.tint.opacity(0.12))
             }
         }
+        .contentShape(Rectangle())
+        .dropDestination(for: SpaceReorderItem.self) { items, _ in
+            guard canReorder, let source = item.sourceID(from: items) else { return false }
+            moveFrom(source)
+            return true
+        } isTargeted: { isDropTarget = $0 }
+    }
 
-        private func track(_ event: NSEvent) -> Bool {
-            guard let window, event.window === window, let root = window.contentView else { return false }
-            let p = event.locationInWindow
-            switch event.type {
-            case .leftMouseDown:
-                source = grip(in: root) { $0.convert($0.visibleRect.intersection($0.bounds), to: nil).contains(p) }
-                startY = p.y
-                return source != nil
-            case .leftMouseDragged:
-                guard source != nil else { return false }
-                NSCursor.closedHand.set()
-                return true
-            case .leftMouseUp:
-                guard let source else { return false }
-                self.source = nil
-                NSCursor.arrow.set()
-                if abs(startY - p.y) >= 4, let target = grip(in: root, matching: {
-                    guard $0.scopeID == source.scopeID else { return false }
-                    let row = $0.convert($0.visibleRect.intersection($0.bounds), to: nil).insetBy(dx: 0, dy: -3)
-                    return row.minY...row.maxY ~= p.y
-                }), let id = target.itemID {
-                    source.moveTo?(id)
+    private var grip: some View {
+        Canvas { context, size in
+            for x in [-2.0, 2.0] {
+                for y in [-4.0, 0, 4] {
+                    let dot = CGRect(x: size.width / 2 + x - 1, y: size.height / 2 + y - 1, width: 2, height: 2)
+                    context.fill(Path(ellipseIn: dot), with: .foreground)
                 }
-                return true
-            default: return false
             }
         }
-
-        private func grip(in view: NSView,
-                          matching match: (SpaceReorderGrip.Grip) -> Bool) -> SpaceReorderGrip.Grip? {
-            guard !view.isHidden else { return nil }
-            if let grip = view as? SpaceReorderGrip.Grip, !grip.visibleRect.isEmpty, match(grip) { return grip }
-            for child in view.subviews {
-                if let result = grip(in: child, matching: match) { return result }
-            }
-            return nil
-        }
-
-        private func stop() {
-            if let monitor { NSEvent.removeMonitor(monitor) }
-            monitor = nil
-            source = nil
-        }
-
-        isolated deinit { stop() }
+        .foregroundStyle(.tertiary)
+        .frame(width: Self.gripWidth, height: 36)
+        .contentShape(Rectangle())
     }
 }
