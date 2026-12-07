@@ -575,7 +575,9 @@ final class GitChangesUITests: XCTestCase {
 
         app.typeKey("e", modifierFlags: [.command, .shift])
         fileMenu.click()
-        let stageAll = app.menuItems["Stage All Changes"]
+        let gitMenu = fileMenu.menuItems["Git"]
+        gitMenu.hover()
+        let stageAll = gitMenu.menuItems["Stage All Changes"]
         XCTAssertTrue(stageAll.waitForExistence(timeout: 10))
         XCTAssertTrue(stageAll.isEnabled,
                       "The current project's changes can be staged while Files has focus")
@@ -604,6 +606,7 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [cleared], timeout: 15), .completed,
                        "Git Changes must refresh after the entire repository is staged")
         fileMenu.click()
+        fileMenu.menuItems["Git"].hover()
         XCTAssertTrue(stageAll.waitForExistence(timeout: 10))
         XCTAssertFalse(stageAll.isEnabled,
                        "Stage All should become unavailable after every change is staged")
@@ -625,15 +628,21 @@ final class GitChangesUITests: XCTestCase {
         let fileMenu = app.menuBars.menuBarItems["File"]
         XCTAssertTrue(fileMenu.waitForExistence(timeout: 10))
         fileMenu.click()
-        let commit = app.menuItems["Commit Staged"]
+        let gitMenu = fileMenu.menuItems["Git"]
+        gitMenu.hover()
+        let commit = gitMenu.menuItems["Commit Staged"]
         XCTAssertTrue(commit.waitForExistence(timeout: 10), "File must offer Commit Staged when the index has changes")
         XCTAssertFalse(commit.isEnabled, "Commit requires staged files and a nonempty draft")
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        app.typeKey(XCUIKeyboardKey.return, modifierFlags: .command)
+        XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), before,
+                       "The shortcut with an empty draft must leave HEAD unchanged")
 
-        let spaceMenu = app.menuBars.menuBarItems["Space"]
-        spaceMenu.click()
-        XCTAssertFalse(spaceMenu.menuItems["Commit Staged"].exists, "Space must not retain Commit Staged")
-        let projectMenu = spaceMenu.menuItems["Project"]
+        let workspace = app.menuBars.menuBarItems["Workspace"]
+        workspace.click()
+        XCTAssertFalse(workspace.menuItems["Commit Staged"].exists, "Workspace must not retain Commit Staged")
+        XCTAssertFalse(workspace.menuItems["Space"].exists, "Spaces default to disabled in this fixture")
+        let projectMenu = workspace.menuItems["Project"]
         projectMenu.hover()
         XCTAssertTrue(projectMenu.menuItems["Close Project"].waitForExistence(timeout: 5))
         XCTAssertFalse(projectMenu.menuItems["Commit Staged"].exists, "Project must not retain Commit Staged")
@@ -650,6 +659,7 @@ final class GitChangesUITests: XCTestCase {
 
         app.typeKey("e", modifierFlags: [.command, .shift])
         fileMenu.click()
+        gitMenu.hover()
         XCTAssertTrue(commit.waitForExistence(timeout: 10))
         XCTAssertTrue(commit.isEnabled,
                       "A valid Git draft must remain committable while Files has focus")
@@ -1342,9 +1352,10 @@ final class GitChangesUITests: XCTestCase {
         guard rowA.waitForExistence(timeout: 20) else { return XCTFail("Missing first Git change") }
         let more = window.descendants(matching: .any).matching(identifier: "bailey.git.more-actions").firstMatch
         guard more.waitForExistence(timeout: 10) else { return XCTFail("Missing Git transfer menu") }
-        let stageAll = app.menuItems["Stage All Changes"]
         let fileMenu = app.menuBars.menuBarItems["File"]
+        let stageAll = fileMenu.menuItems["Git"].menuItems["Stage All Changes"]
         fileMenu.click()
+        fileMenu.menuItems["Git"].hover()
         XCTAssertTrue(stageAll.waitForExistence(timeout: 8))
         XCTAssertTrue(stageAll.isEnabled)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
@@ -1355,6 +1366,7 @@ final class GitChangesUITests: XCTestCase {
         }
         transfer.click()
         fileMenu.click()
+        fileMenu.menuItems["Git"].hover()
         XCTAssertTrue(stageAll.waitForExistence(timeout: 8))
         XCTAssertFalse(stageAll.isEnabled, "A conflicting write in A must stay disabled")
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
@@ -1383,6 +1395,7 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertFalse(rowA.exists)
         app.typeKey("e", modifierFlags: [.command, .shift])
         fileMenu.click()
+        fileMenu.menuItems["Git"].hover()
         XCTAssertTrue(stageAll.waitForExistence(timeout: 8))
         XCTAssertTrue(stageAll.isEnabled, "B's File menu must not inherit A's busy state")
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
@@ -1407,6 +1420,7 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertTrue(rowA.waitForExistence(timeout: 12))
         XCTAssertFalse(rowB.exists)
         fileMenu.click()
+        fileMenu.menuItems["Git"].hover()
         XCTAssertTrue(stageAll.waitForExistence(timeout: 8))
         XCTAssertTrue(stageAll.isEnabled)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])

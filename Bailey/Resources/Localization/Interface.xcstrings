@@ -411,16 +411,6 @@
         }
       }
     },
-    "Panel" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "面板"
-          }
-        }
-      }
-    },
     "Previous Project" : {
       "localizations" : {
         "zh-Hans" : {
@@ -541,6 +531,16 @@
         }
       }
     },
+    "Show Panels" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示面板"
+          }
+        }
+      }
+    },
     "Some files or folders could not be opened in Bailey." : {
       "localizations" : {
         "zh-Hans" : {
@@ -647,6 +647,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "远端主机连接已断开。"
+          }
+        }
+      }
+    },
+    "Tabs" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标签页"
           }
         }
       }

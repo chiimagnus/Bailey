@@ -557,15 +557,16 @@ final class WorkspaceDockUITests: XCTestCase {
             XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: window)
                 .waitForExistence(timeout: 12))
         }
-        let panel = app.menuBarItems["Panel"]
+        let panel = app.menuBarItems["Workspace"]
         XCTAssertTrue(panel.waitForExistence(timeout: 10))
         panel.click()
+        panel.menuItems["Tabs"].hover()
         let menu = try XCTUnwrap(app.menus.allElementsBoundByIndex.first {
             $0.menuItems[files[0].lastPathComponent].exists
         })
         let originalCount = menu.menuItems.count
         let initialAppearance = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        initialAppearance.name = "Panel menu - current file accent"
+        initialAppearance.name = "Workspace → Tabs - current file accent"
         initialAppearance.lifetime = .keepAlways
         add(initialAppearance)
         for file in files + Array(files.reversed()) {
@@ -598,7 +599,7 @@ final class WorkspaceDockUITests: XCTestCase {
         }
         print("PANEL_HOVER_SAMPLES=\(colors.joined(separator: " | "))")
         let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "System Panel menu while hovering an open tab"
+        screenshot.name = "Workspace → Tabs while hovering an open tab"
         screenshot.lifetime = .keepAlways
         add(screenshot)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
@@ -607,17 +608,20 @@ final class WorkspaceDockUITests: XCTestCase {
         }
         app.typeKey("1", modifierFlags: .control)
         panel.click()
+        panel.menuItems["Tabs"].hover()
         XCTAssertTrue(menu.menuItems[files[0].lastPathComponent].exists)
         let changedAppearance = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        changedAppearance.name = "Panel menu - after Control-1"
+        changedAppearance.name = "Workspace → Tabs - after Control-1"
         changedAppearance.lifetime = .keepAlways
         add(changedAppearance)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         WorkspaceUITestSupport.element("bailey.dock.files", in: app).click()
         panel.click()
-        XCTAssertTrue(menu.menuItems["File Manager"].exists)
+        let tools = panel.menuItems["Show Panels"]
+        tools.hover()
+        XCTAssertTrue(tools.menuItems["File Manager"].waitForExistence(timeout: 5))
         let toolAppearance = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        toolAppearance.name = "Panel menu - active File Manager"
+        toolAppearance.name = "Workspace → Show Panels - active File Manager"
         toolAppearance.lifetime = .keepAlways
         add(toolAppearance)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
@@ -685,7 +689,8 @@ final class WorkspaceDockUITests: XCTestCase {
         }
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
-        app.menuBarItems["Panel"].click()
+        app.menuBarItems["Workspace"].click()
+        app.menuBarItems["Workspace"].menuItems["Tabs"].hover()
         let menu = try XCTUnwrap(app.menus.allElementsBoundByIndex.first {
             $0.menuItems.matching(NSPredicate(format: "title CONTAINS %@", "Panel Hover Test"))
                 .firstMatch.exists
@@ -712,7 +717,7 @@ final class WorkspaceDockUITests: XCTestCase {
             )).firstMatch.exists)
         }
         let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "Panel menu remains stable during terminal title animation"
+        screenshot.name = "Workspace → Tabs remains stable during terminal title animation"
         screenshot.lifetime = .keepAlways
         add(screenshot)
         try Data().write(to: stop)
@@ -721,10 +726,11 @@ final class WorkspaceDockUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [completed], timeout: 10), .completed)
         XCTAssertEqual(terminalItem.title, displayedTitle,
-                       "Finishing the terminal command must not alter the open Panel menu")
+                       "Finishing the terminal command must not alter the open Tabs submenu")
 
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
-        app.menuBarItems["Panel"].click()
+        app.menuBarItems["Workspace"].click()
+        app.menuBarItems["Workspace"].menuItems["Tabs"].hover()
         let reopened = try XCTUnwrap(app.menus.allElementsBoundByIndex.first {
             $0.menuItems["Panel Hover Test"].exists
         })
@@ -735,7 +741,7 @@ final class WorkspaceDockUITests: XCTestCase {
                       "A pinned menu entry must still select its real tab")
         app.typeKey("2", modifierFlags: .control)
         XCTAssertTrue(WorkspaceUITestSupport.fileTab(files[1], in: window).isSelected,
-                      "Control-2 must retain the native Panel shortcut after tracking ends")
+                      "Control-2 must retain the native tab shortcut after tracking ends")
         for (index, file) in files.enumerated() {
             XCTAssertEqual(try String(contentsOf: file, encoding: .utf8),
                            "let value = \(index)\n")
@@ -761,7 +767,7 @@ final class WorkspaceDockUITests: XCTestCase {
         let git = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
 
         files.click()
-        app.menuBarItems["Panel"].click()
+        app.menuBarItems["Workspace"].click()
         let close = WorkspaceUITestSupport.menuItem("Close Panel", in: app)
         let others = WorkspaceUITestSupport.menuItem("Close Other Panels", in: app)
         XCTAssertTrue(close.waitForExistence(timeout: 5))
@@ -773,7 +779,7 @@ final class WorkspaceDockUITests: XCTestCase {
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
         keep.click()
-        app.menuBarItems["Panel"].click()
+        app.menuBarItems["Workspace"].click()
         let slot = close.frame
         XCTAssertGreaterThan(slot.height, 0)
         let normal = try XCTUnwrap(menuRowPixels(close, named: "System Close Panel"))
@@ -792,7 +798,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(other.waitForNonExistence(timeout: 15))
         XCTAssertTrue(keep.exists && keep.isSelected && files.exists && git.exists && window.exists)
 
-        app.menuBarItems["Panel"].click()
+        app.menuBarItems["Workspace"].click()
         XCUIElement.perform(withKeyModifiers: .option) {
             XCTAssertFalse(others.isEnabled, "There are no other work tabs in this group")
         }
@@ -1468,7 +1474,7 @@ final class WorkspaceDockUITests: XCTestCase {
         b.click()
         a.rightClick()
         XCTAssertTrue(app.menuItems["Close"].waitForExistence(timeout: 8))
-        app.menuBarItems["Panel"].click()
+        app.menuBarItems["Workspace"].click()
         let close = app.menuItems["Close Panel"]
         XCTAssertTrue(close.waitForExistence(timeout: 8))
         close.click()
@@ -1680,10 +1686,16 @@ final class WorkspaceDockUITests: XCTestCase {
             in: self, language: "zh-Hans", project: folder, clipboardIsReadOnly: true
         )
 
+        let workspace = app.menuBarItems["工作区"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.menuBarItems["空间"].exists)
+        XCTAssertFalse(app.menuBarItems["面板"].exists)
         for _ in 0..<2 {
-            app.menuBarItems["空间"].click()
-            XCTAssertFalse(app.menuBarItems["空间"].menuItems["下一个空间"].exists)
-            let projectMenu = app.menuBarItems["空间"].menuItems["项目"]
+            workspace.click()
+            XCTAssertFalse(workspace.menuItems["空间"].exists)
+            XCTAssertTrue(workspace.menuItems["标签页"].exists)
+            XCTAssertTrue(workspace.menuItems["显示面板"].exists)
+            let projectMenu = workspace.menuItems["项目"]
             XCTAssertTrue(projectMenu.waitForExistence(timeout: 5))
             projectMenu.hover()
             let item = projectMenu.menuItems[folder.lastPathComponent]
@@ -1856,8 +1868,8 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(row(0).waitForExistence(timeout: 12))
         XCTAssertTrue(row(1).waitForExistence(timeout: 12))
 
-        app.menuBarItems["Space"].click()
-        app.menuBarItems["Space"].menuItems["Project"].hover()
+        app.menuBarItems["Workspace"].click()
+        app.menuBarItems["Workspace"].menuItems["Project"].hover()
         let menu = try XCTUnwrap(app.menus.allElementsBoundByIndex.first {
             $0.menuItems[folders[0].lastPathComponent].exists
                 && $0.menuItems[folders[1].lastPathComponent].exists
@@ -1871,8 +1883,8 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(firstEntry.isHittable)
         firstEntry.click()
         XCTAssertTrue(row(0).isSelected, "Project command must resolve the actual project ID")
-        app.menuBarItems["Space"].click()
-        app.menuBarItems["Space"].menuItems["Project"].hover()
+        app.menuBarItems["Workspace"].click()
+        app.menuBarItems["Workspace"].menuItems["Project"].hover()
         XCTAssertTrue(menu.menuItems[folders[0].lastPathComponent].exists)
         let changedAppearance = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         changedAppearance.name = "Project menu - after selecting first project"
@@ -1894,8 +1906,8 @@ final class WorkspaceDockUITests: XCTestCase {
         app.typeKey("]", modifierFlags: [.command, .option])
         XCTAssertTrue(row(1).isSelected, "Project navigation wraps independently from Space navigation")
 
-        app.menuBarItems["Space"].click()
-        app.menuBarItems["Space"].menuItems["Project"].hover()
+        app.menuBarItems["Workspace"].click()
+        app.menuBarItems["Workspace"].menuItems["Project"].hover()
         let closeProject = app.menuItems["Close Project"]
         XCTAssertTrue(closeProject.waitForExistence(timeout: 5))
         closeProject.click()

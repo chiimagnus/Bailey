@@ -270,7 +270,7 @@ final class FilePreviewWorkspaceUITests: XCTestCase {
                 try await deliver([file])
             } else if !tab.isSelected {
                 // AX can report a clipped tab as hittable even when its center is
-                // outside the strip. Cycle with the actual Panel menu shortcuts.
+                // outside the strip. Cycle with the actual Workspace tab shortcuts.
                 let tabs = window.buttons.matching(identifier: "bailey.tab.file").allElementsBoundByIndex
                 let count = tabs.count
                 let current = tabs.firstIndex(where: { $0.isSelected })
