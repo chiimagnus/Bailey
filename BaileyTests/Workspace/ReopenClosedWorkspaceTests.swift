@@ -93,4 +93,47 @@ final class ReopenClosedWorkspaceTests: XCTestCase {
         XCTAssertEqual(window.projects.map(\.id), [replacement.id])
         XCTAssertFalse(window.reopenLastClosed())
     }
+
+    func testDeletedSpaceRestoresProjectsAndEarlierClosedProjectWithoutReusingOldIdentity() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let activeRoot = root.appendingPathComponent("active")
+        let olderRoot = root.appendingPathComponent("older")
+        defer { try? FileManager.default.removeItem(at: root) }
+        for url in [activeRoot, olderRoot] {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        }
+        let bytes = activeRoot.appendingPathComponent("original.txt")
+        try Data("original".utf8).write(to: bytes)
+        let app = WorkspaceApplication()
+        let owner = app.makeWindow()
+        let other = app.makeWindow()
+        defer { owner.windowClosed(); other.windowClosed() }
+        let defaultID = owner.selectedSpaceID
+        let spaceID = try XCTUnwrap(owner.addSpace(named: "Studio", icon: "🎹"))
+        owner.addLocalFolders([olderRoot, activeRoot], toSpace: spaceID)
+        owner.selectSpace(spaceID)
+        let older = try XCTUnwrap(owner.projects.first(where: { $0.customDirectory == olderRoot.path }))
+        let active = try XCTUnwrap(owner.projects.first(where: { $0.customDirectory == activeRoot.path }))
+        owner.close(older)
+        owner.selectProject(id: active.id)
+        active.openFile(bytes.path)
+
+        let removed = await owner.removeSpace(spaceID)
+        XCTAssertTrue(removed)
+        XCTAssertEqual(owner.selectedSpaceID, defaultID)
+        XCTAssertFalse(other.reopenLastClosed())
+        XCTAssertTrue(owner.reopenLastClosed())
+        let restored = try XCTUnwrap(owner.selectedSpace)
+        XCTAssertNotEqual(restored.id, spaceID)
+        XCTAssertEqual(restored.name, "Studio")
+        XCTAssertEqual(restored.icon, "🎹")
+        XCTAssertEqual(owner.selectedProject?.customDirectory, activeRoot.path)
+        XCTAssertEqual(owner.selectedProject?.tabs.count, 1)
+        owner.addLocalFolders([olderRoot], toSpace: spaceID)
+        XCTAssertEqual(owner.projects(inSpace: restored.id).count, 1)
+        XCTAssertTrue(owner.reopenLastClosed())
+        XCTAssertEqual(owner.projects(inSpace: restored.id).map(\.customDirectory), [olderRoot.path, activeRoot.path])
+        XCTAssertFalse(owner.reopenLastClosed())
+        XCTAssertEqual(try String(contentsOf: bytes, encoding: .utf8), "original")
+    }
 }

@@ -1,6 +1,36 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Closes its projects. Press ⇧⌘T to restore the space." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭其中的项目。按 ⇧⌘T 可恢复空间。"
+          }
+        }
+      }
+    },
+    "brings it back." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可恢复空间。"
+          }
+        }
+      }
+    },
+    "Closes its projects." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭其中的项目；"
+          }
+        }
+      }
+    },
     "Closes the projects in this space without deleting their files." : {
       "localizations" : {
         "zh-Hans" : {

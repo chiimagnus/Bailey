@@ -801,13 +801,16 @@ private struct SettingsSpaceSections: View {
     var body: some View {
         Group {
             if let owner {
-                if let detail {
-                    if let space = owner.space(withID: detail.space) {
-                        spaceDetails(space, in: owner)
-                    } else { unavailableSpace }
-                } else {
-                    spaceList(in: owner)
+                Group {
+                    if let detail {
+                        if let space = owner.space(withID: detail.space) {
+                            spaceDetails(space, in: owner)
+                        } else { unavailableSpace }
+                    } else {
+                        spaceList(in: owner)
+                    }
                 }
+                .focusedSceneValue(\.baileySettingsReopenOwner, owner)
             } else if detail != nil {
                 unavailableSpace
             } else {
@@ -951,9 +954,20 @@ private struct SettingsSpaceSections: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(String(localized: "Delete Space", table: "Settings"))
-                        Text(String(localized: "Closes the projects in this space without deleting their files.", table: "Settings"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 3) {
+                                Text(String(localized: "Closes its projects.", table: "Settings"))
+                                ConfirmationKeycap(text: "⇧")
+                                ConfirmationKeycap(text: "⌘")
+                                ConfirmationKeycap(text: "T")
+                                Text(String(localized: "brings it back.", table: "Settings"))
+                            }
+                            Text(String(localized: "Closes its projects. Press ⇧⌘T to restore the space.", table: "Settings"))
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(String(localized: "Closes its projects. Press ⇧⌘T to restore the space.", table: "Settings"))
                     }
                 }
             }

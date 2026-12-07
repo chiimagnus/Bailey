@@ -183,6 +183,7 @@ struct FocusedPathActions {
 
 extension FocusedValues {
     @Entry var baileyManager: WorkspaceWindowModel?
+    @Entry var baileySettingsReopenOwner: WorkspaceWindowModel?
     @Entry var baileyGitModel: GitStatusModel?
     @Entry var baileyPathActions: FocusedPathActions?
 }
@@ -249,6 +250,7 @@ private struct BaileyCommands: Commands {
     let application: WorkspaceApplication
     let menuPresentation: MainMenuPresentation
     @FocusedValue(\.baileyManager) private var focusedManager: WorkspaceWindowModel?
+    @FocusedValue(\.baileySettingsReopenOwner) private var settingsReopenOwner: WorkspaceWindowModel?
     @FocusedValue(\.baileyGitModel) private var focusedGitModel: GitStatusModel?
     @FocusedValue(\.baileyPathActions) private var focusedPathActions: FocusedPathActions?
     @Environment(\.openWindow) private var openWindow
@@ -272,6 +274,12 @@ private struct BaileyCommands: Commands {
         guard let focusedManager, NSApp.isActive,
               focusedManager.attachedWindow === NSApp.keyWindow else { return nil }
         return focusedManager
+    }
+
+    private var reopenOwner: WorkspaceWindowModel? {
+        if let manager { return manager }
+        guard NSApp.isActive, NSApp.keyWindow?.attachedSheet == nil else { return nil }
+        return settingsReopenOwner
     }
 
     var body: some Commands {
@@ -410,11 +418,11 @@ private struct BaileyCommands: Commands {
                 .disabled(manager?.canCloseOtherPanels != true)
             }
 
-            Button(manager?.reopenMenuTitle ?? String(localized: "Reopen Closed Tab", table: "Interface")) {
-                manager?.reopenLastClosed()
+            Button(reopenOwner?.reopenMenuTitle ?? String(localized: "Reopen Closed Tab", table: "Interface")) {
+                reopenOwner?.reopenLastClosed()
             }
             .keyboardShortcut("t", modifiers: [.command, .shift])
-            .disabled(manager?.canReopenLastClosed != true)
+            .disabled(reopenOwner?.canReopenLastClosed != true)
 
             let entries = menuPresentation.panelEntries(for: manager?.selectedProject)
             if !entries.isEmpty {

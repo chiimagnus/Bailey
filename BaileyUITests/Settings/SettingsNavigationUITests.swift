@@ -307,6 +307,11 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(add.waitForExistence(timeout: 8))
         XCTAssertEqual(rows.count, 1)
         XCTAssertFalse(window.buttons["bailey.settings.forward"].isEnabled)
+
+        app.typeKey("t", modifierFlags: [.command, .shift])
+        let restored = rows.matching(NSPredicate(format: "label CONTAINS %@", "Dog Park")).firstMatch
+        XCTAssertTrue(restored.waitForExistence(timeout: 8), "The Space is restored without leaving Settings")
+        XCTAssertEqual(rows.count, 2)
     }
 
     func testSpaceProjectSettingsAddRenameAndRemoveWithoutDeletingFiles() throws {

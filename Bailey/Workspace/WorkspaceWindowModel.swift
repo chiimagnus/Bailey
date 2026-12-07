@@ -179,9 +179,17 @@ final class WorkspaceWindowModel {
         let histories: [String: String]
     }
 
+    private struct ClosedSpace {
+        let space: Space
+        let position: Int
+        let wasSelected: Bool
+        let projects: [ClosedProject]
+    }
+
     private enum ClosedWorkspaceItem {
         case tab(Project.ClosedTab)
         case project(ClosedProject)
+        case space(ClosedSpace)
     }
 
     private var recentlyClosed: [ClosedWorkspaceItem] = []
@@ -202,6 +210,8 @@ final class WorkspaceWindowModel {
             projects.contains { $0.id == closed.projectID && !$0.isClosingPanels }
         case .project(let closed):
             spaces.contains { $0.id == closed.spaceID }
+        case .space:
+            true
         }
     }
 
@@ -214,6 +224,8 @@ final class WorkspaceWindowModel {
         return switch item {
         case .project:
             String(localized: "Reopen Closed Project", table: "Interface")
+        case .space:
+            String(localized: "Restore Deleted Space", table: "Interface")
         default:
             String(localized: "Reopen Closed Tab", table: "Interface")
         }
@@ -244,6 +256,10 @@ final class WorkspaceWindowModel {
                     }
                     return true
                 }
+            case .space(let closed):
+                recentlyClosed.removeLast()
+                reopenSpace(closed)
+                return true
             }
         }
         return false
@@ -280,6 +296,31 @@ final class WorkspaceWindowModel {
                                                groupID: old.groupID, indexInGroup: old.indexInGroup))
         }
         return project
+    }
+
+    private func reopenSpace(_ closed: ClosedSpace) {
+        // Use a fresh runtime ID so a previous folder picker or SSH request cannot
+        // mistake the recovered Space for its original, already removed target.
+        var space = Space(id: UUID(), name: closed.space.name, icon: closed.space.icon)
+        spaces.insert(space, at: min(closed.position, spaces.count))
+        for saved in closed.projects {
+            var target = saved
+            target.spaceID = space.id
+            if let project = reopenProject(target), saved.previousID == closed.space.selectedProjectID,
+               spaceID(for: project.id) == space.id {
+                space.selectedProjectID = project.id
+            }
+        }
+        if let index = spaces.firstIndex(where: { $0.id == space.id }) { spaces[index] = space }
+        for index in recentlyClosed.indices {
+            guard case .project(var project) = recentlyClosed[index], project.spaceID == closed.space.id else {
+                continue
+            }
+            project.spaceID = space.id
+            recentlyClosed[index] = .project(project)
+        }
+        if closed.wasSelected, selectedSpaceID == defaultSpaceID { selectSpace(space.id) }
+        else { requestSave() }
     }
 
     private(set) var isCommandPaletteVisible = false
@@ -952,6 +993,11 @@ final class WorkspaceWindowModel {
         }
         guard hasSameTargets(), targets.allSatisfy({ canStartProjectRemoval($0) }),
               editsNeedingSave(in: targets).isEmpty else { return false }
+        if let index = spaces.firstIndex(where: { $0.id == id }) {
+            rememberClosed(.space(ClosedSpace(space: spaces[index], position: index,
+                                              wasSelected: selectedSpaceID == id,
+                                              projects: targets.compactMap { closedProject($0) })))
+        }
         if selectedSpaceID == id { selectSpace(defaultSpaceID) }
         removeProjects(targets)
         spaces.removeAll { $0.id == id }
