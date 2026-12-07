@@ -378,7 +378,7 @@ final class AppIdentityTests: XCTestCase {
             $0.title == String(localized: "File", table: "Interface")
         }?.submenu)
         let panel = try XCTUnwrap(main.items.first {
-            $0.title == String(localized: "Panel", table: "Interface")
+            $0.title == WorkspaceMenuTitles.workspace
         }?.submenu)
         let title = String(localized: "Show Excluded Files", table: "Sidebar")
         let show = try XCTUnwrap(file.items.first { $0.title == title })
@@ -392,16 +392,25 @@ final class AppIdentityTests: XCTestCase {
     func testPanelCloseShortcutIsNativeInBothMenus() throws {
         let main = try XCTUnwrap(NSApp.mainMenu)
         let panel = try XCTUnwrap(main.items.first {
-            $0.title == String(localized: "Panel", table: "Interface")
+            $0.title == WorkspaceMenuTitles.workspace
         }?.submenu)
         let close = try XCTUnwrap(panel.items.first {
-            $0.title == String(localized: "Close Panel", table: "Interface")
+            $0.title == String(localized: "Close Tab", table: "Interface")
         })
         XCTAssertEqual(close.keyEquivalent, "w")
         XCTAssertEqual(close.keyEquivalentModifierMask, .command)
+        XCTAssertEqual(systemMenuItems(in: main).filter {
+            $0.keyEquivalent == "w" && $0.keyEquivalentModifierMask == .command
+        }.count, 1)
+        let alternate = try XCTUnwrap(panel.items.first {
+            $0.title == String(localized: "Close Other Tabs", table: "Interface")
+        })
+        XCTAssertTrue(alternate.isAlternate)
+        XCTAssertTrue(alternate.keyEquivalentModifierMask.contains(.option))
+        XCTAssertEqual(panel.index(of: alternate), panel.index(of: close) + 1)
 
         let context = NSHostingMenu(rootView:
-            Button("Close Panel", action: {}).keyboardShortcut("w", modifiers: .command)
+            Button("Close Tab", action: {}).keyboardShortcut("w", modifiers: .command)
         )
         context.update()
         let item = try XCTUnwrap(context.items.first)
@@ -411,23 +420,106 @@ final class AppIdentityTests: XCTestCase {
     }
 
     @MainActor
-    func testStageAllChangesShortcutRemainsInFileMenu() throws {
+    func testGitWritesHaveUniqueShortcutsInFileGitMenu() throws {
         let main = try XCTUnwrap(NSApp.mainMenu)
         let file = try XCTUnwrap(main.items.first {
             $0.title == String(localized: "File", table: "Interface")
         }?.submenu)
-        let stageAll = try XCTUnwrap(file.items.first {
+        let git = try XCTUnwrap(file.items.first { $0.title == "Git" }?.submenu)
+        let stageAll = try XCTUnwrap(git.items.first {
             $0.title == String(localized: "Stage All Changes", table: "Sidebar")
         })
         XCTAssertEqual(stageAll.keyEquivalent, "y")
         XCTAssertEqual(stageAll.keyEquivalentModifierMask, [.command, .shift])
-        XCTAssertEqual(main.items.compactMap(\.submenu).flatMap(\.items).filter {
-            $0.keyEquivalent == "y"
-                && $0.keyEquivalentModifierMask == [.command, .shift]
-        }.count, 1)
-        XCTAssertFalse(file.items.contains {
-            $0.title == String(localized: "Stage Changes", table: "Sidebar")
-        }, "Only Stage All Changes belongs to the main menu")
+        let commit = try XCTUnwrap(git.items.first {
+            $0.keyEquivalent == "\r" && $0.keyEquivalentModifierMask == .command
+        })
+        let items = systemMenuItems(in: main)
+        for action in [stageAll, commit] {
+            XCTAssertEqual(items.filter {
+                $0.keyEquivalent == action.keyEquivalent
+                    && $0.keyEquivalentModifierMask == action.keyEquivalentModifierMask
+            }.count, 1)
+        }
+        XCTAssertEqual(git.items.filter { !$0.isSeparatorItem }.count, 2)
+        XCTAssertFalse(main.items.contains { $0.title == "Git" })
+        XCTAssertFalse(file.items.contains { $0.title == stageAll.title || $0.title == commit.title })
+        XCTAssertTrue(file.items.contains { $0.keyEquivalent == "u"
+            && $0.keyEquivalentModifierMask == [.command, .option] },
+            "Diff Layout remains directly under File")
+    }
+
+    @MainActor
+    private func systemMenuItems(in menu: NSMenu) -> [NSMenuItem] {
+        menu.items.flatMap { item in
+            [item] + (item.submenu.map { systemMenuItems(in: $0) } ?? [])
+        }
+    }
+
+    @MainActor
+    func testWorkspaceOwnsProjectTabAndToolCommandsWithoutDuplicatingTopLevelMenus() throws {
+        let main = try XCTUnwrap(NSApp.mainMenu)
+        let workspace = try XCTUnwrap(main.items.first { $0.title == WorkspaceMenuTitles.workspace }?.submenu)
+        let project = try XCTUnwrap(workspace.items.first { $0.title == WorkspaceMenuTitles.project }?.submenu)
+        let tabs = try XCTUnwrap(workspace.items.first { $0.title == WorkspaceMenuTitles.tabs }?.submenu)
+        let projectTool = String(localized: "Projects Tab", table: "Interface")
+        let filesTool = String(localized: "File Manager", table: "Sidebar")
+        let gitTool = String(localized: "Git Manager", table: "Sidebar")
+        for (menu, title, key, modifiers): (NSMenu, String, String, NSEvent.ModifierFlags) in [
+            (workspace, "Command Palette…", "p", .command),
+            (project, "Add Projects…", "a", [.command, .shift]),
+            (project, "Next Project", "]", [.command, .option]),
+            (tabs, "Next Tab", "]", [.command, .shift]),
+            (tabs, "Switch Recent Tab", "\t", .control)
+        ] {
+            let localized = String(localized: String.LocalizationValue(title), table: "Interface")
+            let item = try XCTUnwrap(menu.items.first { $0.title == localized })
+            XCTAssertEqual(item.keyEquivalent, key)
+            XCTAssertEqual(item.keyEquivalentModifierMask, modifiers)
+            XCTAssertEqual(systemMenuItems(in: main).filter {
+                $0.keyEquivalent == key && $0.keyEquivalentModifierMask == modifiers
+            }.count, 1)
+        }
+        let tools = Array(workspace.items.suffix(3))
+        XCTAssertEqual(tools.map(\.title), [projectTool, filesTool, gitTool])
+        XCTAssertTrue(tools.allSatisfy { !$0.hasSubmenu })
+        XCTAssertTrue(tools.first?.keyEquivalent.isEmpty == true)
+        for (title, key) in [(filesTool, "e"), (gitTool, "g")] {
+            let item = try XCTUnwrap(tools.first { $0.title == title })
+            XCTAssertEqual(item.keyEquivalent, key)
+            XCTAssertEqual(item.keyEquivalentModifierMask, [.command, .shift])
+            XCTAssertEqual(systemMenuItems(in: main).filter {
+                $0.keyEquivalent == key && $0.keyEquivalentModifierMask == [.command, .shift]
+            }.count, 1)
+        }
+        XCTAssertFalse(workspace.items.contains { ["Show Panels", "显示面板"].contains($0.title) })
+        let nonTopLevelTitles = ["Panel", "面板", "View", "显示", WorkspaceMenuTitles.space,
+                                 WorkspaceMenuTitles.project, WorkspaceMenuTitles.tabs, projectTool, filesTool, gitTool]
+        XCTAssertFalse(main.items.contains { nonTopLevelTitles.contains($0.title) })
+        let unchangedTopLevelTitles = [
+            String(localized: "File", table: "Interface"),
+            String(localized: "Terminal", table: "Terminal"),
+            String(localized: "Browser", table: "Browser")
+        ]
+        for title in unchangedTopLevelTitles {
+            XCTAssertEqual(main.items.filter { $0.title == title && $0.hasSubmenu }.count, 1)
+        }
+    }
+
+    @MainActor
+    func testUnusedStockViewRecognitionDoesNotRemoveUnrelatedOrUsefulMenus() {
+        func item(_ title: String, row: NSMenuItem? = nil) -> NSMenuItem {
+            let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            let submenu = NSMenu()
+            if let row { submenu.addItem(row) }
+            item.submenu = submenu
+            return item
+        }
+        XCTAssertTrue(BaileyApplicationDelegate.isUnusedViewMenu(item("View")))
+        XCTAssertTrue(BaileyApplicationDelegate.isUnusedViewMenu(item("显示")))
+        XCTAssertFalse(BaileyApplicationDelegate.isUnusedViewMenu(item("File")))
+        let customAction = NSMenuItem(title: "Custom Action", action: nil, keyEquivalent: "")
+        XCTAssertFalse(BaileyApplicationDelegate.isUnusedViewMenu(item("View", row: customAction)))
     }
 
     @MainActor
@@ -515,7 +607,7 @@ final class AppIdentityTests: XCTestCase {
     func testPanelItemsDoNotReconfigureUnrelatedEditShortcut() throws {
         let main = try XCTUnwrap(NSApp.mainMenu)
         let panel = try XCTUnwrap(main.items.first {
-            $0.title == String(localized: "Panel", table: "Interface")
+            $0.title == WorkspaceMenuTitles.workspace
         }?.submenu)
         let edit = try XCTUnwrap(main.items.compactMap(\.submenu).first { menu in
             menu.items.contains { $0.action == #selector(TreeKeyboardView.copy(_:)) }
@@ -552,11 +644,12 @@ final class AppIdentityTests: XCTestCase {
     func testSystemMenuTrackingPinsPresentationUntilEndNotification() throws {
         let appDelegate = try XCTUnwrap(NSApp.servicesProvider as? BaileyApplicationDelegate)
         let mainMenu = try XCTUnwrap(NSApp.mainMenu)
-        let panel = try XCTUnwrap(mainMenu.items.first {
-            $0.title == String(localized: "Panel", table: "Interface")
+        let workspace = try XCTUnwrap(mainMenu.items.first {
+            $0.title == WorkspaceMenuTitles.workspace
         }?.submenu)
-        XCTAssertTrue(panel.supermenu === mainMenu)
-        XCTAssertEqual(panel.title, String(localized: "Panel", table: "Interface"))
+        let tabs = try XCTUnwrap(workspace.items.first { $0.title == WorkspaceMenuTitles.tabs }?.submenu)
+        XCTAssertTrue(workspace.supermenu === mainMenu)
+        XCTAssertTrue(tabs.supermenu === workspace)
         let presentation = appDelegate.menuPresentation
         let changes = Mutex<Int>(0)
         withObservationTracking {
@@ -567,7 +660,7 @@ final class AppIdentityTests: XCTestCase {
         }
 
         XCTAssertNil(presentation.tracked)
-        NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: panel)
+        NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: tabs)
         XCTAssertNil(presentation.tracked, "A submenu does not own native menu-bar tracking")
         NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: mainMenu)
         XCTAssertNotNil(presentation.tracked)
@@ -579,7 +672,7 @@ final class AppIdentityTests: XCTestCase {
                         "Unrelated popup tracking must not release the system menu snapshot")
         XCTAssertEqual(changes.withLock { $0 }, 0)
 
-        NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: panel)
+        NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: tabs)
         XCTAssertNotNil(presentation.tracked)
         NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: mainMenu)
         XCTAssertNil(presentation.tracked)
@@ -597,7 +690,7 @@ final class AppIdentityTests: XCTestCase {
                 .keyboardShortcut(.delete, modifiers: [])
             Button("Close", action: {}).keyboardShortcut("w", modifiers: .command)
                 .modifierKeyAlternate(.option) {
-                    Button("Close Others", action: {})
+                    Button("Close Other Tabs", action: {})
                 }
             Button("Stage All Changes", action: {})
                 .keyboardShortcut("y", modifiers: [.command, .shift])
@@ -620,7 +713,7 @@ final class AppIdentityTests: XCTestCase {
         XCTAssertTrue(delete.keyEquivalentModifierMask.isEmpty)
         XCTAssertFalse(try XCTUnwrap(menu.items.first { $0.title == "Paste" }).isEnabled)
         let closeIndex = try XCTUnwrap(menu.items.firstIndex { $0.title == "Close" })
-        let alternate = try XCTUnwrap(menu.items.first { $0.title == "Close Others" })
+        let alternate = try XCTUnwrap(menu.items.first { $0.title == "Close Other Tabs" })
         XCTAssertTrue(alternate.isAlternate)
         XCTAssertTrue(alternate.keyEquivalentModifierMask.contains(.option))
         XCTAssertTrue(menu.items[closeIndex + 1] === alternate)

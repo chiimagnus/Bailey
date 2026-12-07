@@ -438,18 +438,24 @@ enum WorkspaceUITestSupport {
         app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
 
-    static func assertOptionAlternate(_ normal: XCUIElement, _ alternate: XCUIElement) throws {
+    static func assertOptionAlternate(
+        _ normal: XCUIElement, _ alternate: XCUIElement, leadingLabelOnly: Bool = false
+    ) throws {
         XCTAssertTrue(normal.waitForExistence(timeout: 8))
         XCTAssertTrue(alternate.exists)
         let slot = normal.frame
         XCTAssertEqual(alternate.frame.midY, slot.midY, accuracy: 2)
         let ordinaryPixels = try XCTUnwrap(NSBitmapImageRep(data: normal.screenshot().pngRepresentation))
         func changedPixels(_ image: NSBitmapImageRep) -> Int {
-            guard image.pixelsWide == ordinaryPixels.pixelsWide,
-                  image.pixelsHigh == ordinaryPixels.pixelsHigh else { return Int.max }
+            guard image.pixelsHigh == ordinaryPixels.pixelsHigh,
+                  leadingLabelOnly || image.pixelsWide == ordinaryPixels.pixelsWide else { return Int.max }
+            // A native menu can widen for a longer alternate and keep that width.
+            // The left-aligned glyphs still occupy the same slot; the shortcut column can move.
+            let width = leadingLabelOnly
+                ? min(image.pixelsWide, ordinaryPixels.pixelsWide) * 3 / 5 : image.pixelsWide
             var count = 0
             for y in 0..<image.pixelsHigh {
-                for x in 0..<image.pixelsWide {
+                for x in 0..<width {
                     guard let before = ordinaryPixels.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
                           let after = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
                     // Native translucent menu backgrounds can differ slightly between captures.
@@ -467,7 +473,7 @@ enum WorkspaceUITestSupport {
         }
         let change = changedPixels(try XCTUnwrap(alternatePixels))
         XCTAssertGreaterThan(change, 40, "Holding Option must redraw the real row")
-        XCTAssertLessThan(change, Int.max, "The native slot must not change size")
+        XCTAssertLessThan(change, Int.max, "The native alternate must preserve the tested slot geometry")
         let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             guard let image = NSBitmapImageRep(data: normal.screenshot().pngRepresentation) else { return false }
             return changedPixels(image) < max(12, change / 8)

@@ -167,10 +167,10 @@ final class SourceFoldingUITests: XCTestCase {
                       of: window, "source on first open")
         try assertInk(in: sourceRow.frame.insetBy(dx: 6, dy: 2), of: window, "File Manager row")
 
-        let panel = app.menuBars.menuBarItems["Panel"]
+        let panel = app.menuBars.menuBarItems["Workspace"]
         XCTAssertTrue(panel.exists)
         panel.click()
-        let projectsMenu = WorkspaceUITestSupport.menuItem("Projects", in: app)
+        let projectsMenu = WorkspaceUITestSupport.menuItem("Projects Tab", in: panel)
         XCTAssertTrue(projectsMenu.waitForExistence(timeout: 5))
         projectsMenu.click()
         let project = window.buttons["bailey.project.row"].firstMatch

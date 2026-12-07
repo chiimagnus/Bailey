@@ -53,7 +53,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(tab.waitForExistence(timeout: 10))
         tab.rightClick()
         let menu = app.menus.containing(.menuItem, identifier: "Reveal in File Manager").firstMatch
-        let close = WorkspaceUITestSupport.menuItem("Close", in: menu)
+        let close = WorkspaceUITestSupport.menuItem("Close Tab", in: menu)
         XCTAssertTrue(close.waitForExistence(timeout: 8))
         close.click()
         XCTAssertTrue(tab.waitForNonExistence(timeout: 10), "The tab context menu still closes the file")
@@ -113,7 +113,7 @@ final class WorkspaceDockUITests: XCTestCase {
             WorkspaceUITestSupport.dockAddButton(in: window, within: rightRange) != nil
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 5), .completed,
-                       "Hovering the pane body, not just its header, must reveal Add Panel")
+                       "Hovering the pane body, not just its header, must reveal Add Tab")
         app.typeKey("a", modifierFlags: .command)
         app.typeText("editor kept focus\n")
         XCTAssertEqual(editor.value as? String, "editor kept focus\n",
@@ -156,7 +156,7 @@ final class WorkspaceDockUITests: XCTestCase {
                           "Missing hint for \(title): \(labels)")
         }
         let pointerOpened = XCTAttachment(screenshot: popup.screenshot())
-        pointerOpened.name = "Add Panel opened by pointer, without artificial first-row focus"
+        pointerOpened.name = "Add Tab opened by pointer, without artificial first-row focus"
         pointerOpened.lifetime = .keepAlways
         add(pointerOpened)
         app.typeKey(.tab, modifierFlags: [])
@@ -191,7 +191,7 @@ final class WorkspaceDockUITests: XCTestCase {
                 (action(in: column) != nil) == visible
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 6), .completed,
-                           "Incorrect Add Panel visibility in column \(column)")
+                           "Incorrect Add Tab visibility in column \(column)")
             return action(in: column)
         }
 
@@ -202,7 +202,7 @@ final class WorkspaceDockUITests: XCTestCase {
             dy: window.frame.height * 0.6
         )).hover()
         let empty = try XCTUnwrap(try expectAction(in: 1, visible: true),
-                                  "An unfocused empty split reveals Add Panel only while hovered")
+                                  "An unfocused empty split reveals Add Tab only while hovered")
         let emptyControlY = empty.frame.midY
         let row = WorkspaceUITestSupport.fileRow(file, in: window)
         XCTAssertTrue(row.waitForExistence(timeout: 12))
@@ -386,7 +386,7 @@ final class WorkspaceDockUITests: XCTestCase {
         expectResize(from: initial, label: "Middle")
         let expanded = window.frame
 
-        // Hover the pane before reading the stable Add Panel slot.
+        // Hover the pane before reading the stable Add Tab slot.
         let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
         let git = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
         files.hover()
@@ -528,7 +528,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertFalse(tabs[1].isSelected)
         tabs[2].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).rightClick()
         XCTAssertTrue(app.menus.allElementsBoundByIndex.contains {
-            $0.menuItems["Close Selected Panels"].exists
+            $0.menuItems["Close Selected Tabs"].exists
         }, "A selected multi-tab right-click must reveal the actual batch action")
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(tabs[0].waitForNonExistence(timeout: 15))
@@ -557,15 +557,16 @@ final class WorkspaceDockUITests: XCTestCase {
             XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: window)
                 .waitForExistence(timeout: 12))
         }
-        let panel = app.menuBarItems["Panel"]
+        let panel = app.menuBarItems["Workspace"]
         XCTAssertTrue(panel.waitForExistence(timeout: 10))
         panel.click()
+        panel.menuItems["Tabs"].hover()
         let menu = try XCTUnwrap(app.menus.allElementsBoundByIndex.first {
             $0.menuItems[files[0].lastPathComponent].exists
         })
         let originalCount = menu.menuItems.count
         let initialAppearance = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        initialAppearance.name = "Panel menu - current file accent"
+        initialAppearance.name = "Workspace → Tabs - current file accent"
         initialAppearance.lifetime = .keepAlways
         add(initialAppearance)
         for file in files + Array(files.reversed()) {
@@ -598,7 +599,7 @@ final class WorkspaceDockUITests: XCTestCase {
         }
         print("PANEL_HOVER_SAMPLES=\(colors.joined(separator: " | "))")
         let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "System Panel menu while hovering an open tab"
+        screenshot.name = "Workspace → Tabs while hovering an open tab"
         screenshot.lifetime = .keepAlways
         add(screenshot)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
@@ -607,17 +608,20 @@ final class WorkspaceDockUITests: XCTestCase {
         }
         app.typeKey("1", modifierFlags: .control)
         panel.click()
+        panel.menuItems["Tabs"].hover()
         XCTAssertTrue(menu.menuItems[files[0].lastPathComponent].exists)
         let changedAppearance = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        changedAppearance.name = "Panel menu - after Control-1"
+        changedAppearance.name = "Workspace → Tabs - after Control-1"
         changedAppearance.lifetime = .keepAlways
         add(changedAppearance)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         WorkspaceUITestSupport.element("bailey.dock.files", in: app).click()
         panel.click()
-        XCTAssertTrue(menu.menuItems["File Manager"].exists)
+        XCTAssertTrue(panel.menuItems["File Manager"].waitForExistence(timeout: 5))
+        XCTAssertTrue(panel.menuItems["Projects Tab"].exists)
+        XCTAssertTrue(panel.menuItems["Git Manager"].exists)
         let toolAppearance = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        toolAppearance.name = "Panel menu - active File Manager"
+        toolAppearance.name = "Workspace - active File Manager"
         toolAppearance.lifetime = .keepAlways
         add(toolAppearance)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
@@ -685,7 +689,8 @@ final class WorkspaceDockUITests: XCTestCase {
         }
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
-        app.menuBarItems["Panel"].click()
+        app.menuBarItems["Workspace"].click()
+        app.menuBarItems["Workspace"].menuItems["Tabs"].hover()
         let menu = try XCTUnwrap(app.menus.allElementsBoundByIndex.first {
             $0.menuItems.matching(NSPredicate(format: "title CONTAINS %@", "Panel Hover Test"))
                 .firstMatch.exists
@@ -712,7 +717,7 @@ final class WorkspaceDockUITests: XCTestCase {
             )).firstMatch.exists)
         }
         let screenshot = XCTAttachment(screenshot: app.screenshot())
-        screenshot.name = "Panel menu remains stable during terminal title animation"
+        screenshot.name = "Workspace → Tabs remains stable during terminal title animation"
         screenshot.lifetime = .keepAlways
         add(screenshot)
         try Data().write(to: stop)
@@ -721,10 +726,11 @@ final class WorkspaceDockUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [completed], timeout: 10), .completed)
         XCTAssertEqual(terminalItem.title, displayedTitle,
-                       "Finishing the terminal command must not alter the open Panel menu")
+                       "Finishing the terminal command must not alter the open Tabs submenu")
 
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
-        app.menuBarItems["Panel"].click()
+        app.menuBarItems["Workspace"].click()
+        app.menuBarItems["Workspace"].menuItems["Tabs"].hover()
         let reopened = try XCTUnwrap(app.menus.allElementsBoundByIndex.first {
             $0.menuItems["Panel Hover Test"].exists
         })
@@ -735,7 +741,7 @@ final class WorkspaceDockUITests: XCTestCase {
                       "A pinned menu entry must still select its real tab")
         app.typeKey("2", modifierFlags: .control)
         XCTAssertTrue(WorkspaceUITestSupport.fileTab(files[1], in: window).isSelected,
-                      "Control-2 must retain the native Panel shortcut after tracking ends")
+                      "Control-2 must retain the native tab shortcut after tracking ends")
         for (index, file) in files.enumerated() {
             XCTAssertEqual(try String(contentsOf: file, encoding: .utf8),
                            "let value = \(index)\n")
@@ -743,12 +749,17 @@ final class WorkspaceDockUITests: XCTestCase {
     }
 
     func testSystemPanelMenuReplacesCloseWhileOptionIsHeld() throws {
+        continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let first = try fixture.file("keep.txt", text: "keep\n")
         let second = try fixture.file("close.txt", text: "close\n")
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true)
         let window = app.windows.firstMatch
         XCTAssertTrue(window.waitForExistence(timeout: 15))
+        let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        XCTAssertTrue(files.waitForExistence(timeout: 15))
+        files.click()
         for file in [first, second] {
             let row = WorkspaceUITestSupport.fileRow(file, in: window)
             XCTAssertTrue(row.waitForExistence(timeout: 15))
@@ -757,13 +768,13 @@ final class WorkspaceDockUITests: XCTestCase {
         }
         let keep = WorkspaceUITestSupport.fileTab(first, in: window)
         let other = WorkspaceUITestSupport.fileTab(second, in: window)
-        let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
         let git = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
 
         files.click()
-        app.menuBarItems["Panel"].click()
-        let close = WorkspaceUITestSupport.menuItem("Close Panel", in: app)
-        let others = WorkspaceUITestSupport.menuItem("Close Other Panels", in: app)
+        app.menuBarItems["Workspace"].click()
+        let workspace = app.menuBarItems["Workspace"]
+        let close = WorkspaceUITestSupport.menuItem("Close Tab", in: workspace)
+        let others = WorkspaceUITestSupport.menuItem("Close Other Tabs", in: workspace)
         XCTAssertTrue(close.waitForExistence(timeout: 5))
         XCTAssertTrue(others.exists, "The native alternate must be registered")
         guard others.exists else { return }
@@ -773,26 +784,18 @@ final class WorkspaceDockUITests: XCTestCase {
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
         keep.click()
-        app.menuBarItems["Panel"].click()
-        let slot = close.frame
-        XCTAssertGreaterThan(slot.height, 0)
-        let normal = try XCTUnwrap(menuRowPixels(close, named: "System Close Panel"))
-        var held: Data?
+        app.menuBarItems["Workspace"].click()
+        XCTAssertGreaterThan(close.frame.height, 0)
+        try WorkspaceUITestSupport.assertOptionAlternate(close, others, leadingLabelOnly: true)
+        XCTAssertTrue(keep.isSelected)
         XCUIElement.perform(withKeyModifiers: .option) {
             XCTAssertTrue(others.isEnabled)
-            XCTAssertEqual(others.frame.midY, slot.midY, accuracy: 2,
-                           "The alternate must replace the row, not add another")
-            held = menuRowPixels(others, named: "System Option: Close Other Panels")
+            others.click()
         }
-        XCTAssertNotEqual(try XCTUnwrap(held), normal)
-        XCTAssertEqual(close.frame.midY, slot.midY, accuracy: 2)
-        XCTAssertEqual(try XCTUnwrap(menuRowPixels(close, named: "System Release Option")), normal)
-        XCTAssertTrue(keep.isSelected)
-        XCUIElement.perform(withKeyModifiers: .option) { others.click() }
         XCTAssertTrue(other.waitForNonExistence(timeout: 15))
         XCTAssertTrue(keep.exists && keep.isSelected && files.exists && git.exists && window.exists)
 
-        app.menuBarItems["Panel"].click()
+        app.menuBarItems["Workspace"].click()
         XCUIElement.perform(withKeyModifiers: .option) {
             XCTAssertFalse(others.isEnabled, "There are no other work tabs in this group")
         }
@@ -834,8 +837,8 @@ final class WorkspaceDockUITests: XCTestCase {
         keep.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).rightClick()
         let menu = app.menus.containing(.menuItem, identifier: "Reveal in File Manager").firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 8))
-        let close = WorkspaceUITestSupport.menuItem("Close", in: menu)
-        let others = WorkspaceUITestSupport.menuItem("Close Others", in: menu)
+        let close = WorkspaceUITestSupport.menuItem("Close Tab", in: menu)
+        let others = WorkspaceUITestSupport.menuItem("Close Other Tabs", in: menu)
         // AppKit exposes both alternate items through AX even though they
         // occupy one visible row. Compare the actual pixels in that row.
         XCTAssertTrue(close.exists && others.exists)
@@ -843,11 +846,11 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertFalse(menu.menuItems["Close Tabs to the Right"].exists)
         let slot = close.frame
         XCTAssertEqual(others.frame.midY, slot.midY, accuracy: 2)
-        let normal = try XCTUnwrap(menuRowPixels(close, named: "Close"))
+        let normal = try XCTUnwrap(menuRowPixels(close, named: "Close Tab"))
         var alternate: Data?
         XCUIElement.perform(withKeyModifiers: .option) {
             XCTAssertEqual(others.frame.midY, slot.midY, accuracy: 2)
-            alternate = menuRowPixels(close, named: "Option: Close Others")
+            alternate = menuRowPixels(close, named: "Option: Close Other Tabs")
         }
         let held = try XCTUnwrap(alternate)
         XCTAssertNotEqual(held, normal, "Holding Option must repaint the native menu row")
@@ -858,7 +861,7 @@ final class WorkspaceDockUITests: XCTestCase {
             others.click()
         }
         XCTAssertTrue(other.waitForNonExistence(timeout: 15))
-        XCTAssertTrue(keep.exists, "Close Others must preserve the context target")
+        XCTAssertTrue(keep.exists, "Close Other Tabs must preserve the context target")
         XCTAssertTrue(WorkspaceUITestSupport.element("bailey.dock.files", in: app).exists)
         XCTAssertEqual(try Data(contentsOf: first), Data("first\n".utf8))
         XCTAssertEqual(try Data(contentsOf: second), Data("second\n".utf8))
@@ -877,7 +880,7 @@ final class WorkspaceDockUITests: XCTestCase {
         tab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).rightClick()
         let menu = app.menus.containing(.menuItem, identifier: "Reveal in File Manager").firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 8))
-        XCTAssertTrue(WorkspaceUITestSupport.menuItem("Close", in: menu).exists,
+        XCTAssertTrue(WorkspaceUITestSupport.menuItem("Close Tab", in: menu).exists,
                       "The Close menu item and its native keyboard shortcut must coexist")
         print("NATIVE_TAB_MENU_WIDTH=\(menu.frame.width)")
         let screenshot = XCTAttachment(screenshot: app.screenshot())
@@ -911,7 +914,7 @@ final class WorkspaceDockUITests: XCTestCase {
         tab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).rightClick()
         let menu = app.menus.containing(.menuItem, identifier: "在文件管理器中显示").firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 8))
-        XCTAssertTrue(WorkspaceUITestSupport.menuItem("关闭", in: menu).exists,
+        XCTAssertTrue(WorkspaceUITestSupport.menuItem("关闭标签页", in: menu).exists,
                       "The native close action must remain available with its shortcut")
         print("CHINESE_NATIVE_TAB_MENU_WIDTH=\(menu.frame.width)")
         let screenshot = XCTAttachment(screenshot: app.screenshot())
@@ -957,11 +960,11 @@ final class WorkspaceDockUITests: XCTestCase {
         let menu = app.menus.containing(.menuItem, identifier: "Reveal in File Manager").firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 8),
                       "An unselected tab must have a single-item Close action")
-        XCTAssertTrue(WorkspaceUITestSupport.menuItem("Close", in: menu).exists)
-        XCTAssertFalse(menu.menuItems["Close Selected Panels"].exists)
+        XCTAssertTrue(WorkspaceUITestSupport.menuItem("Close Tab", in: menu).exists)
+        XCTAssertFalse(menu.menuItems["Close Selected Tabs"].exists)
         XCTAssertTrue(tabs[0].isSelected && tabs[2].isSelected,
                       "Right-clicking outside the selection cannot select or activate its target")
-        WorkspaceUITestSupport.menuItem("Close", in: menu).click()
+        WorkspaceUITestSupport.menuItem("Close Tab", in: menu).click()
         XCTAssertTrue(tabs[1].waitForNonExistence(timeout: 15))
         XCTAssertTrue(tabs[0].exists && tabs[2].exists)
         XCTAssertEqual(window.buttons.matching(identifier: "bailey.tab.file").count, 2)
@@ -1417,7 +1420,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue((editor.value as? String)?.contains("SAVED_BY_CONTEXT_CLOSE") == true)
 
         tab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).rightClick()
-        XCTAssertTrue(app.menuItems["Close"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.menuItems["Close Tab"].waitForExistence(timeout: 8))
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(tab.waitForNonExistence(timeout: 15))
         let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -1456,7 +1459,9 @@ final class WorkspaceDockUITests: XCTestCase {
         b.click()
 
         XCUIElement.perform(withKeyModifiers: .control) { a.click() }
-        XCTAssertTrue(app.menuItems["Close"].waitForExistence(timeout: 8),
+        let tabMenu = app.menus.containing(.menuItem, identifier: "Reveal in File Manager").firstMatch
+        let contextClose = WorkspaceUITestSupport.menuItem("Close Tab", in: tabMenu)
+        XCTAssertTrue(contextClose.waitForExistence(timeout: 8),
                       "Control-click must use the native Dock context menu")
         XCTAssertTrue(b.isSelected && !a.isSelected)
         app.typeKey("w", modifierFlags: .command)
@@ -1467,9 +1472,9 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(a.waitForExistence(timeout: 15))
         b.click()
         a.rightClick()
-        XCTAssertTrue(app.menuItems["Close"].waitForExistence(timeout: 8))
-        app.menuBarItems["Panel"].click()
-        let close = app.menuItems["Close Panel"]
+        XCTAssertTrue(contextClose.waitForExistence(timeout: 8))
+        app.menuBarItems["Workspace"].click()
+        let close = app.menuBarItems["Workspace"].menuItems["Close Tab"]
         XCTAssertTrue(close.waitForExistence(timeout: 8))
         close.click()
         XCTAssertTrue(b.waitForNonExistence(timeout: 12),
@@ -1542,7 +1547,7 @@ final class WorkspaceDockUITests: XCTestCase {
         app.typeKey("p", modifierFlags: .command)
         let search = app.textFields["bailey.commandPalette.search"]
         XCTAssertTrue(search.waitForExistence(timeout: 10))
-        search.typeText("Close Panel")
+        search.typeText("Close Tab")
         app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
         XCTAssertTrue(files.waitForNonExistence(timeout: 12))
         XCTAssertTrue(git.exists)
@@ -1573,7 +1578,7 @@ final class WorkspaceDockUITests: XCTestCase {
         firstTab.rightClick()
         let contextMenu = app.menus.containing(.menuItem, identifier: "Reveal in File Manager").firstMatch
         XCTAssertTrue(contextMenu.waitForExistence(timeout: 8))
-        XCTAssertTrue(WorkspaceUITestSupport.menuItem("Close", in: contextMenu).exists)
+        XCTAssertTrue(WorkspaceUITestSupport.menuItem("Close Tab", in: contextMenu).exists)
         XCTAssertNotEqual(try contextOutlinePixels(of: firstTab), before,
                           "The inactive tab must show a context outline while its menu is open")
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
@@ -1583,7 +1588,7 @@ final class WorkspaceDockUITests: XCTestCase {
         firstTab.rightClick()
         XCTAssertTrue(contextMenu.waitForExistence(timeout: 8),
                       "Only the real tab popup can close this inactive tab")
-        WorkspaceUITestSupport.menuItem("Close", in: contextMenu).click()
+        WorkspaceUITestSupport.menuItem("Close Tab", in: contextMenu).click()
         XCTAssertTrue(firstTab.waitForNonExistence(timeout: 12))
         XCTAssertTrue(secondTab.exists, "Right-clicking an inactive tab must not replace the active one")
         XCTAssertEqual(try Data(contentsOf: first), Data("first\n".utf8))
@@ -1680,10 +1685,20 @@ final class WorkspaceDockUITests: XCTestCase {
             in: self, language: "zh-Hans", project: folder, clipboardIsReadOnly: true
         )
 
+        let workspace = app.menuBarItems["工作区"]
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.menuBarItems["空间"].exists)
+        XCTAssertFalse(app.menuBarItems["面板"].exists)
         for _ in 0..<2 {
-            app.menuBarItems["空间"].click()
-            XCTAssertFalse(app.menuBarItems["空间"].menuItems["下一个空间"].exists)
-            let projectMenu = app.menuBarItems["空间"].menuItems["项目"]
+            workspace.click()
+            XCTAssertFalse(workspace.menuItems["空间"].exists)
+            XCTAssertTrue(workspace.menuItems["标签页"].exists)
+            let commands = workspace.children(matching: .menu).firstMatch.children(matching: .menuItem)
+            XCTAssertFalse(commands["显示面板"].exists)
+            XCTAssertTrue(commands["项目标签页"].exists)
+            XCTAssertTrue(commands["文件管理器"].exists)
+            XCTAssertTrue(commands["Git 管理器"].exists)
+            let projectMenu = commands["项目"]
             XCTAssertTrue(projectMenu.waitForExistence(timeout: 5))
             projectMenu.hover()
             let item = projectMenu.menuItems[folder.lastPathComponent]
@@ -1694,6 +1709,11 @@ final class WorkspaceDockUITests: XCTestCase {
         }
         app.typeKey("1", modifierFlags: .command)
         XCTAssertTrue(WorkspaceUITestSupport.element("bailey.dock.projects", in: app).exists)
+        workspace.click()
+        let commands = workspace.children(matching: .menu).firstMatch.children(matching: .menuItem)
+        commands["文件管理器"].click()
+        let selectedFiles = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        XCTAssertTrue(selectedFiles.isSelected)
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "menu contents stay unchanged\n")
     }
 
@@ -1856,8 +1876,8 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(row(0).waitForExistence(timeout: 12))
         XCTAssertTrue(row(1).waitForExistence(timeout: 12))
 
-        app.menuBarItems["Space"].click()
-        app.menuBarItems["Space"].menuItems["Project"].hover()
+        app.menuBarItems["Workspace"].click()
+        app.menuBarItems["Workspace"].menuItems["Project"].hover()
         let menu = try XCTUnwrap(app.menus.allElementsBoundByIndex.first {
             $0.menuItems[folders[0].lastPathComponent].exists
                 && $0.menuItems[folders[1].lastPathComponent].exists
@@ -1871,8 +1891,8 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(firstEntry.isHittable)
         firstEntry.click()
         XCTAssertTrue(row(0).isSelected, "Project command must resolve the actual project ID")
-        app.menuBarItems["Space"].click()
-        app.menuBarItems["Space"].menuItems["Project"].hover()
+        app.menuBarItems["Workspace"].click()
+        app.menuBarItems["Workspace"].menuItems["Project"].hover()
         XCTAssertTrue(menu.menuItems[folders[0].lastPathComponent].exists)
         let changedAppearance = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         changedAppearance.name = "Project menu - after selecting first project"
@@ -1894,8 +1914,8 @@ final class WorkspaceDockUITests: XCTestCase {
         app.typeKey("]", modifierFlags: [.command, .option])
         XCTAssertTrue(row(1).isSelected, "Project navigation wraps independently from Space navigation")
 
-        app.menuBarItems["Space"].click()
-        app.menuBarItems["Space"].menuItems["Project"].hover()
+        app.menuBarItems["Workspace"].click()
+        app.menuBarItems["Workspace"].menuItems["Project"].hover()
         let closeProject = app.menuItems["Close Project"]
         XCTAssertTrue(closeProject.waitForExistence(timeout: 5))
         closeProject.click()

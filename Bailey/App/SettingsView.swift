@@ -365,8 +365,8 @@ struct SettingsView: View {
             }
         }
 
-        Section(String(localized: "Panels", table: "Settings")) {
-            fontSizeRow(String(localized: "Panel font size", table: "Settings"), role: .panel)
+        Section(String(localized: "Tabs", table: "Settings")) {
+            fontSizeRow(String(localized: "Font Size", table: "Settings"), role: .panel)
         }
 
         Section {

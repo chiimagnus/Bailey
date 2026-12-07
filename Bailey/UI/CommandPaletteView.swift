@@ -330,7 +330,7 @@ struct CommandPaletteView: View {
             PaletteCommand(id: "add-ssh-items", title: LocalizedStringResource("Add SSH Files or Projects", table: "Interface"), systemImage: "network", shortcut: nil) {
                 manager.chooseSSHItems()
             },
-            PaletteCommand(id: "close-panel", title: LocalizedStringResource("Close Panel", table: "Interface"), systemImage: "xmark.square", shortcut: "⌘W") {
+            PaletteCommand(id: "close-panel", title: LocalizedStringResource("Close Tab", table: "Interface"), systemImage: "xmark.square", shortcut: "⌘W") {
                 manager.closeActivePanelOrWindow()
             },
             PaletteCommand(id: "save-file", title: LocalizedStringResource("Save File", table: "Interface"), systemImage: "square.and.arrow.down", shortcut: "⌘S") {
@@ -342,10 +342,10 @@ struct CommandPaletteView: View {
             PaletteCommand(id: "show-git", title: LocalizedStringResource("Git Manager", table: "Sidebar"), systemImage: "arrow.triangle.branch", shortcut: "⇧⌘G") {
                 manager.showPanel(.git)
             },
-            PaletteCommand(id: "next-panel", title: LocalizedStringResource("Next Panel", table: "Interface"), systemImage: "arrow.right", shortcut: "⇧⌘]") {
+            PaletteCommand(id: "next-panel", title: LocalizedStringResource("Next Tab", table: "Interface"), systemImage: "arrow.right", shortcut: "⇧⌘]") {
                 manager.selectNextPanel()
             },
-            PaletteCommand(id: "prev-panel", title: LocalizedStringResource("Previous Panel", table: "Interface"), systemImage: "arrow.left", shortcut: "⇧⌘[") {
+            PaletteCommand(id: "prev-panel", title: LocalizedStringResource("Previous Tab", table: "Interface"), systemImage: "arrow.left", shortcut: "⇧⌘[") {
                 manager.selectPreviousPanel()
             },
             PaletteCommand(id: "next-project", title: LocalizedStringResource("Next Project", table: "Interface"), systemImage: "arrow.right.square", shortcut: "⌥⌘]") {
@@ -356,7 +356,7 @@ struct CommandPaletteView: View {
             },
         ]
 
-        items.append(PaletteCommand(id: "show-projects", title: LocalizedStringResource("Projects", table: "Interface"), systemImage: DockItem.projects.symbol) {
+        items.append(PaletteCommand(id: "show-projects", title: LocalizedStringResource("Projects Tab", table: "Interface"), systemImage: DockItem.projects.symbol) {
             manager.showPanel(.projects)
         })
         if !manager.canSaveSelectedFile { items.removeAll { $0.id == "save-file" } }

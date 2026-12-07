@@ -399,7 +399,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
             previewStarted.fulfill()
         }
         let controlTab = try key(.keyDown, 48, [.control])
-        XCTAssertNotNil(switcher.handle(controlTab), "The Panel menu owns the Control-Tab binding")
+        XCTAssertNotNil(switcher.handle(controlTab), "The Workspace menu owns the Control-Tab binding")
         XCTAssertTrue(switcher.cycle(in: manager, reverse: false))
         await fulfillment(of: [previewStarted], timeout: 1)
         XCTAssertTrue(switcher.isPresented)

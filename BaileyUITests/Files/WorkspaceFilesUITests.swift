@@ -61,8 +61,8 @@ final class WorkspaceFilesUITests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: visible, encoding: .utf8), "visible bytes\n")
         XCTAssertEqual(try? Data(contentsOf: config), originalConfig,
                        "Temporary excluded-file visibility must not alter saved settings")
-        app.menuBarItems["Panel"].click()
-        app.menuItems["Git Manager"].click()
+        app.menuBarItems["Workspace"].click()
+        app.menuBarItems["Workspace"].menuItems["Git Manager"].click()
         app.menuBarItems["File"].click()
         let showWhileGitActive = app.menuItems["Show Excluded Files"]
         XCTAssertTrue(showWhileGitActive.isEnabled,
@@ -1882,7 +1882,8 @@ final class WorkspaceFilesUITests: XCTestCase {
     }
 
     private func addSSHFolder(_ root: String, host: String, in app: XCUIApplication) {
-        app.menuBarItems["Space"].click()
+        app.menuBarItems["Workspace"].click()
+        app.menuBarItems["Workspace"].menuItems["Project"].hover()
         let add = app.menuItems["Add SSH Files or Projects…"]
         XCTAssertTrue(add.waitForExistence(timeout: 10))
         add.click()
@@ -2389,7 +2390,7 @@ final class WorkspaceFilesUITests: XCTestCase {
             editor.typeText(replacement)
             if path == beta {
                 files.rightClick()
-                XCTAssertTrue(app.menuItems["Close Panel"].waitForExistence(timeout: 8))
+                XCTAssertTrue(app.menuItems["Close Tab"].waitForExistence(timeout: 8))
             }
             app.typeKey("s", modifierFlags: .command)
             let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in

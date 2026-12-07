@@ -392,16 +392,18 @@ final class WorkspaceWindowsUITests: XCTestCase {
         let windowB = app.windows.matching(identifier: secondID).firstMatch
         XCTAssertNotEqual(windowA.identifier, windowB.identifier)
         activate(windowB, in: app)
-        app.menuBarItems["Panel"].click()
+        app.menuBarItems["Workspace"].click()
+        app.menuBarItems["Workspace"].menuItems["Tabs"].hover()
         let emptyMenu = try XCTUnwrap(app.menus.allElementsBoundByIndex.first {
-            $0.menuItems["Command Palette…"].exists
+            $0.menuItems["Next Tab"].exists
         })
         XCTAssertFalse(emptyMenu.menuItems[file.lastPathComponent].exists,
                        "An empty key window must not expose another window's tab")
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
         activate(windowA, in: app)
-        app.menuBarItems["Panel"].click()
+        app.menuBarItems["Workspace"].click()
+        app.menuBarItems["Workspace"].menuItems["Tabs"].hover()
         let menu = try XCTUnwrap(app.menus.allElementsBoundByIndex.first {
             $0.menuItems[file.lastPathComponent].exists
         })

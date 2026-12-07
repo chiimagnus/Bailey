@@ -107,12 +107,12 @@
         }
       }
     },
-    "Add Panel" : {
+    "Add Tab" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "添加面板"
+            "value" : "添加标签页"
           }
         }
       }
@@ -148,42 +148,22 @@
         }
       }
     },
-    "Close" : {
+    "Close Other Tabs" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "关闭"
+            "value" : "关闭其他标签页"
           }
         }
       }
     },
-    "Close Other Panels" : {
+    "Close Tab" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "关闭其他面板"
-          }
-        }
-      }
-    },
-    "Close Others" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "关闭其他"
-          }
-        }
-      }
-    },
-    "Close Panel" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "关闭面板"
+            "value" : "关闭标签页"
           }
         }
       }
@@ -208,12 +188,12 @@
         }
       }
     },
-    "Close Selected Panels" : {
+    "Close Selected Tabs" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "关闭所选面板"
+            "value" : "关闭所选标签页"
           }
         }
       }
@@ -238,12 +218,12 @@
         }
       }
     },
-    "Drag a Tab Here or Add a Panel" : {
+    "Drag a Tab Here or Add a Tab" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "拖入标签或添加面板"
+            "value" : "将标签页拖到这里，或添加标签页"
           }
         }
       }
@@ -341,12 +321,12 @@
         }
       }
     },
-    "Next Panel" : {
+    "Next Tab" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "下一个面板"
+            "value" : "下一个标签页"
           }
         }
       }
@@ -411,16 +391,6 @@
         }
       }
     },
-    "Panel" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "面板"
-          }
-        }
-      }
-    },
     "Previous Project" : {
       "localizations" : {
         "zh-Hans" : {
@@ -431,12 +401,12 @@
         }
       }
     },
-    "Previous Panel" : {
+    "Previous Tab" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "上一个面板"
+            "value" : "上一个标签页"
           }
         }
       }
@@ -467,6 +437,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "项目"
+          }
+        }
+      }
+    },
+    "Projects Tab" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "项目标签页"
           }
         }
       }
@@ -571,22 +551,22 @@
         }
       }
     },
-    "Switch Recent Panel" : {
+    "Switch Recent Tab" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "切换最近面板"
+            "value" : "切换最近使用的标签页"
           }
         }
       }
     },
-    "Switch Recent Panel Backward" : {
+    "Switch Recent Tab Backward" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "反向切换最近面板"
+            "value" : "反向切换最近使用的标签页"
           }
         }
       }
@@ -647,6 +627,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "远端主机连接已断开。"
+          }
+        }
+      }
+    },
+    "Tabs" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标签页"
           }
         }
       }

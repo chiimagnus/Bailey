@@ -77,12 +77,11 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate {
         if let tracked = menuPresentation.tracked {
             syncMenuTitles(
                 tracked.panels.map(\.title),
-                in: mainMenu, path: [String(localized: "Panel", table: "Interface")]
+                in: mainMenu, path: [WorkspaceMenuTitles.workspace, WorkspaceMenuTitles.tabs]
             )
             syncMenuTitles(
                 tracked.projects.map(\.title),
-                in: mainMenu, path: [String(localized: "Space", table: "Interface"),
-                                     String(localized: "Project", table: "Interface")]
+                in: mainMenu, path: [WorkspaceMenuTitles.workspace, WorkspaceMenuTitles.project]
             )
         }
     }
@@ -224,18 +223,26 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate {
 
     private func removeUnusedViewMenu() {
         guard let menu = NSApp.mainMenu,
-              let panelIndex = menu.items.firstIndex(where: {
-                  $0.title == String(localized: "Panel", table: "Interface")
-              }), panelIndex > 0,
-              let viewItem = menu.item(at: panelIndex - 1),
-              let viewMenu = viewItem.submenu,
-              viewMenu.items.allSatisfy({
-                  $0.isSeparatorItem || $0.action == #selector(NSWindow.toggleFullScreen(_:))
-                      || $0.title == String(localized: "Enter Full Screen", table: "Interface")
-                      || $0.title == String(localized: "Exit Full Screen", table: "Interface")
-              }) else { return }
-        // SwiftUI inserts its unused View menu immediately before Bailey's Panel menu.
+              let workspaceIndex = menu.items.firstIndex(where: {
+                  $0.title == WorkspaceMenuTitles.workspace
+              }), workspaceIndex > 0,
+              let viewItem = menu.item(at: workspaceIndex - 1),
+              Self.isUnusedViewMenu(viewItem) else { return }
+        // SwiftUI inserts View before the first custom command menu.
         menu.removeItem(viewItem)
+    }
+
+    static func isUnusedViewMenu(_ item: NSMenuItem) -> Bool {
+        guard let menu = item.submenu else { return false }
+        let fullScreen = #selector(NSWindow.toggleFullScreen(_:))
+        let rows = menu.items.filter { !$0.isSeparatorItem }
+        // The stock View menu can be empty once its default groups are replaced.
+        let isStockView = ["View", "显示"].contains(item.title) || rows.contains { $0.action == fullScreen }
+        return isStockView && rows.allSatisfy {
+            $0.action == fullScreen
+                || $0.title == String(localized: "Enter Full Screen", table: "Interface")
+                || $0.title == String(localized: "Exit Full Screen", table: "Interface")
+        }
     }
 
     /// Receive the entire Finder Apple Event before SwiftUI WindowGroup can

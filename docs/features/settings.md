@@ -20,7 +20,7 @@ File Manager、Git Manager、Spaces，以及连接设置（端口转发、手机
 设置窗口固定为 640 pt 宽，可拖动边缘调整高度。用标题栏箭头或 `⌘[`、`⌘]` 在本次 App 会话访问过的分类之间后退和前进；
 后退后改选其他分类会清除原本可前进的记录。
 
-General 设置 System／Light／Dark 外观、明暗 Ghostty 主题和通用面板字号。
+General 设置 System／Light／Dark 外观、明暗 Ghostty 主题和「标签页 → 字号」。
 Text Editor 设置源码／Diff、CSV／TSV、Markdown 阅读字号及折行；Terminal 设置终端字号、等宽字体家族、光标、Option 和历史。
 系统字体家族仅在首次展示 Terminal 字体选择器时枚举，其他页面和 App 启动不预载该列表。
 
@@ -28,7 +28,7 @@ Text Editor 设置源码／Diff、CSV／TSV、Markdown 阅读字号及折行；T
 
 | 设置 | 作用范围 | 配置键 | 默认 |
 | --- | --- | --- | ---: |
-| 面板字号 | Projects、Files、Git Manager | `panel.font-size` | 17 pt |
+| 标签页 → 字号 | 项目、文件管理器和 Git 管理器的内容，不影响 Dock 标签标题 | `panel.font-size` | 17 pt |
 | 终端字号 | Terminal | `font-size` | 17 pt |
 | 编辑器字号 | 所有源码与 Git Diff | `editor.font-size` | 17 pt |
 | 表格字号 | CSV／TSV | `table.font-size` | 17 pt |

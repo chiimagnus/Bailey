@@ -543,7 +543,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         )
         let main = app.windows.matching(identifier: "main-AppWindow-1").firstMatch
         XCTAssertTrue(main.waitForExistence(timeout: 12))
-        XCTAssertTrue(main.buttons["Add Panel"].waitForExistence(timeout: 12))
+        XCTAssertTrue(main.buttons["Add Tab"].waitForExistence(timeout: 12))
 
         func sample() throws -> [NSColor] {
             let data = try XCTUnwrap(main.screenshot().image.tiffRepresentation)
@@ -602,7 +602,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         )
         let main = app.windows.matching(identifier: "main-AppWindow-1").firstMatch
         XCTAssertTrue(main.waitForExistence(timeout: 12))
-        XCTAssertTrue(main.buttons["Add Panel"].waitForExistence(timeout: 12))
+        XCTAssertTrue(main.buttons["Add Tab"].waitForExistence(timeout: 12))
 
         func capture(_ title: String) throws -> (projects: NSColor, emptyDock: NSColor, files: NSColor) {
             let shot = main.screenshot()
@@ -645,7 +645,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertLessThan(distance(after.emptyDock, after.files), 0.012,
                           "Empty Dock group must repaint with the selected catalog palette")
         XCTAssertLessThan(distance(after.projects, after.files), 0.012)
-        XCTAssertTrue(main.buttons["Add Panel"].exists)
+        XCTAssertTrue(main.buttons["Add Tab"].exists)
     }
 
     func testNoProjectWindowRepaintsAfterBuiltInAndCatalogThemeChanges() throws {
@@ -1319,10 +1319,12 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(project("alpha").waitForExistence(timeout: 5), "Adding a Space must retain the active project")
         XCTAssertFalse(window.buttons["bailey.emptyState.addFolder"].exists)
 
-        let spaceMenu = app.menuBarItems["Space"]
-        XCTAssertTrue(spaceMenu.waitForExistence(timeout: 5))
+        let workspaceMenu = app.menuBarItems["Workspace"]
+        XCTAssertTrue(workspaceMenu.waitForExistence(timeout: 5))
         XCTAssertFalse(app.menuBarItems["Project"].exists)
-        spaceMenu.click()
+        XCTAssertFalse(app.menuBarItems["Space"].exists)
+        workspaceMenu.click()
+        workspaceMenu.menuItems["Space"].hover()
         let defaultEntry = app.menuItems["Dog Face"]
         let newEntry = app.menuItems["Dog Park"]
         XCTAssertTrue(defaultEntry.waitForExistence(timeout: 5))
@@ -1675,11 +1677,12 @@ final class WorkspaceRetentionUITests: XCTestCase {
         ).firstMatch
 
         func presentSwitcher() {
-            app.menuBarItems["Panel"].click()
-            let action = app.menuItems["Switch Recent Panel"]
+            app.menuBarItems["Workspace"].click()
+            app.menuBarItems["Workspace"].menuItems["Tabs"].hover()
+            let action = app.menuItems["Switch Recent Tab"]
             XCTAssertTrue(action.waitForExistence(timeout: 5))
             action.click()
-            XCTAssertTrue(card.waitForExistence(timeout: 5), "The real Panel menu presents the switcher")
+            XCTAssertTrue(card.waitForExistence(timeout: 5), "The real Tabs submenu presents the switcher")
         }
 
         presentSwitcher()
