@@ -273,7 +273,7 @@ private struct ProjectsPanelMenu: View {
         } label: {
             Label(String(localized: "Add Projects…", table: "Sidebar"), systemImage: "folder.badge.plus")
         }
-        .keyboardShortcut("a", modifiers: [.command, .shift])
+        .keyboardShortcut(AppSettings.shared.shortcut(for: .addProjects))
         Button {
             afterMenu { manager.chooseSSHItems() }
         } label: {

@@ -316,16 +316,16 @@ struct CommandPaletteView: View {
             PaletteCommand(id: "new-folder", title: LocalizedStringResource("New Folder…", table: "Sidebar"), systemImage: "folder.badge.plus", shortcut: settings.shortcutBinding(for: .newFolder)?.displayText) {
                 Task { await manager.newFolder() }
             },
-            PaletteCommand(id: "new-session", title: LocalizedStringResource("New Terminal", table: "Interface"), systemImage: "terminal", shortcut: "⌘T") {
+            PaletteCommand(id: "new-session", title: LocalizedStringResource("New Terminal", table: "Interface"), systemImage: "terminal", shortcut: settings.shortcutBinding(for: .newTerminal)?.displayText) {
                 manager.newSession()
             },
             PaletteCommand(id: "new-browser-tab", title: LocalizedStringResource("New Browser Tab", table: "Interface"), systemImage: "globe") {
                 manager.newBrowserTab()
             },
-            PaletteCommand(id: "clear-terminal", title: LocalizedStringResource("Clear Terminal", table: "Interface"), systemImage: "eraser", shortcut: "⌘K") {
+            PaletteCommand(id: "clear-terminal", title: LocalizedStringResource("Clear Terminal", table: "Interface"), systemImage: "eraser", shortcut: settings.shortcutBinding(for: .clearTerminal)?.displayText) {
                 manager.clearActiveTerminal()
             },
-            PaletteCommand(id: "add-folder", title: LocalizedStringResource("Add Projects", table: "Interface"), systemImage: "folder.badge.plus", shortcut: "⇧⌘A") {
+            PaletteCommand(id: "add-folder", title: LocalizedStringResource("Add Projects", table: "Interface"), systemImage: "folder.badge.plus", shortcut: settings.shortcutBinding(for: .addProjects)?.displayText) {
                 manager.chooseFolders()
             },
             PaletteCommand(id: "add-ssh-items", title: LocalizedStringResource("Add SSH Files or Projects", table: "Interface"), systemImage: "network", shortcut: nil) {
@@ -334,25 +334,25 @@ struct CommandPaletteView: View {
             PaletteCommand(id: "close-panel", title: LocalizedStringResource("Close Tab", table: "Interface"), systemImage: "xmark.square", shortcut: "⌘W") {
                 manager.closeActivePanelOrWindow()
             },
-            PaletteCommand(id: "save-file", title: LocalizedStringResource("Save File", table: "Interface"), systemImage: "square.and.arrow.down", shortcut: "⌘S") {
+            PaletteCommand(id: "save-file", title: LocalizedStringResource("Save File", table: "Interface"), systemImage: "square.and.arrow.down", shortcut: settings.shortcutBinding(for: .saveFile)?.displayText) {
                 manager.saveSelectedFile()
             },
-            PaletteCommand(id: "show-files", title: LocalizedStringResource("File Manager", table: "Sidebar"), systemImage: "doc.text", shortcut: "⇧⌘E") {
+            PaletteCommand(id: "show-files", title: LocalizedStringResource("File Manager", table: "Sidebar"), systemImage: "doc.text", shortcut: settings.shortcutBinding(for: .showFiles)?.displayText) {
                 manager.showPanel(.files)
             },
-            PaletteCommand(id: "show-git", title: LocalizedStringResource("Git Manager", table: "Sidebar"), systemImage: "arrow.triangle.branch", shortcut: "⇧⌘G") {
+            PaletteCommand(id: "show-git", title: LocalizedStringResource("Git Manager", table: "Sidebar"), systemImage: "arrow.triangle.branch", shortcut: settings.shortcutBinding(for: .showGit)?.displayText) {
                 manager.showPanel(.git)
             },
-            PaletteCommand(id: "next-panel", title: LocalizedStringResource("Next Tab", table: "Interface"), systemImage: "arrow.right", shortcut: "⇧⌘]") {
+            PaletteCommand(id: "next-panel", title: LocalizedStringResource("Next Tab", table: "Interface"), systemImage: "arrow.right", shortcut: settings.shortcutBinding(for: .nextTab)?.displayText) {
                 manager.selectNextPanel()
             },
-            PaletteCommand(id: "prev-panel", title: LocalizedStringResource("Previous Tab", table: "Interface"), systemImage: "arrow.left", shortcut: "⇧⌘[") {
+            PaletteCommand(id: "prev-panel", title: LocalizedStringResource("Previous Tab", table: "Interface"), systemImage: "arrow.left", shortcut: settings.shortcutBinding(for: .previousTab)?.displayText) {
                 manager.selectPreviousPanel()
             },
-            PaletteCommand(id: "next-project", title: LocalizedStringResource("Next Project", table: "Interface"), systemImage: "arrow.right.square", shortcut: "⌥⌘]") {
+            PaletteCommand(id: "next-project", title: LocalizedStringResource("Next Project", table: "Interface"), systemImage: "arrow.right.square", shortcut: settings.shortcutBinding(for: .nextProject)?.displayText) {
                 manager.selectNextProject(inActiveSpace: AppSettings.shared.spacesEnabled)
             },
-            PaletteCommand(id: "prev-project", title: LocalizedStringResource("Previous Project", table: "Interface"), systemImage: "arrow.left.square", shortcut: "⌥⌘[") {
+            PaletteCommand(id: "prev-project", title: LocalizedStringResource("Previous Project", table: "Interface"), systemImage: "arrow.left.square", shortcut: settings.shortcutBinding(for: .previousProject)?.displayText) {
                 manager.selectPreviousProject(inActiveSpace: AppSettings.shared.spacesEnabled)
             },
         ]
@@ -385,7 +385,7 @@ struct CommandPaletteView: View {
         }
 
         items.append(
-            PaletteCommand(id: "settings", title: LocalizedStringResource("Settings…", table: "Interface"), systemImage: "gearshape", shortcut: "⌘,") {
+            PaletteCommand(id: "settings", title: LocalizedStringResource("Settings…", table: "Interface"), systemImage: "gearshape", shortcut: settings.shortcutBinding(for: .settings)?.displayText) {
                 openWindow(id: SettingsView.windowID)
             }
         )

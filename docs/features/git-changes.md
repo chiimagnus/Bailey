@@ -62,10 +62,11 @@ Git Changes 自动定位该行并替换旧选择；暂存与未暂存的同名�
 显式「Open File」和选择 Diff 标签继续切入目标内容；仅浏览 Diff 不修改 Git index／HEAD，
 Stage／Unstage／Discard 行按钮和右键菜单在目标处于已选集合时作用于该集合，
 目标不在集合内时只操作该行；分组标题的 Stage All／Unstage All／Discard All 仍作用于整组。
-「文件 → Git」的「暂存所有更改」（⇧⌘Y）与提交命令（⌘Return）
+「文件 → Git」的「暂存所有更改」（默认 ⇧⌘Y）与提交命令（⌘Return）
 面向当前窗口选中的项目，无需让 Git 面板获得焦点。暂存需要有效仓库状态、未暂存更改且没有进行中的 Git 操作。
 Stage All 暂存整个仓库的未暂存更改（包括未跟踪文件），不受选区、搜索过滤或目录展开状态限制；
-普通 Stage Changes 没有快捷键。Diff 布局切换见 [Diff](diff.md)。
+分组标题右键的 Stage All 使用同一快捷键，普通 Stage Changes 没有快捷键。
+Diff 布局切换见 [Diff](diff.md)。
 多个文件右键隐藏只打开一项 Diff／文件、HEAD 原文和单文件忽略规则，保留本机 Finder 定位。
 单个在工作区中的文件可在 File Manager 中显示。
 右键先列「打开文件」，路径只有一个菜单位置：默认「复制路径」⌥⌘C，按 ⇧⌥ 时替换为「复制相对路径」⇧⌥⌘C。相对路径使用 File Manager 同一项目根，

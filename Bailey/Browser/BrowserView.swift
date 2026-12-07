@@ -162,7 +162,6 @@ final class BrowserWebView: WKWebView {
 @MainActor
 @Observable
 final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate {
-    static let reloadShortcut = KeyboardShortcut("r", modifiers: .command)
     enum InitialFocus {
         case addressBar
         case webContent
@@ -939,7 +938,7 @@ struct BrowserView: View {
                     help: browser.isLoading
                         ? String(localized: "Stop", table: "Browser")
                         : String(localized: "Reload Page", table: "Interface"),
-                    shortcut: browser.isLoading ? nil : BrowserTab.reloadShortcut,
+                    shortcut: browser.isLoading ? nil : AppSettings.shared.shortcut(for: .reloadPage),
                     disabled: browser.isBlank && !browser.isLoading,
                     action: browser.reloadOrStop
                 )

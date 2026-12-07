@@ -613,6 +613,54 @@ final class GitChangesUITests: XCTestCase {
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
     }
 
+    func testCustomStageAllStagesEntireIndexFromHeaderAndSystemMenuWithoutCommitting() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let home = try WorkspaceUITestFixture(in: self)
+        let edited = try fixture.file("edited.txt", text: "original\n")
+        let deleted = try fixture.file("deleted.txt", text: "to delete\n")
+        try fixture.initializeGit()
+        let head = try fixture.git(["rev-parse", "HEAD"])
+        try "modified\n".write(to: edited, atomically: true, encoding: .utf8)
+        try FileManager.default.removeItem(at: deleted)
+        _ = try fixture.file("untracked.txt", text: "new\n")
+        _ = try home.file(".config/bailey-dev/config.toml",
+                          text: #"shortcuts.stage-all = "control+command+g""# + "\n")
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: home.root, project: fixture.root
+        )
+        let window = app.windows.firstMatch
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let header = window.buttons["CHANGES"]
+        XCTAssertTrue(header.waitForExistence(timeout: 25))
+        let row = WorkspaceUITestSupport.fileRow(edited, in: window, relativeTo: fixture.root)
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.click()
+        app.typeKey("y", modifierFlags: [.command, .shift])
+        XCTAssertTrue((try fixture.git(["diff", "--cached", "--name-only"])).isEmpty)
+
+        func assertWholeIndex() throws {
+            let staged = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                (try? fixture.git(["diff", "--cached", "--name-status"])) ==
+                    Data("D\tdeleted.txt\nM\tedited.txt\nA\tuntracked.txt\n".utf8)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [staged], timeout: 25), .completed)
+            XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), head)
+        }
+
+        header.rightClick()
+        XCTAssertTrue(app.menuItems["Stage All Changes"].waitForExistence(timeout: 8))
+        app.typeKey("g", modifierFlags: [.control, .command])
+        try assertWholeIndex()
+        XCTAssertTrue(header.waitForNonExistence(timeout: 15))
+        try fixture.git(["reset", "--mixed", "HEAD"])
+        XCTAssertTrue(header.waitForExistence(timeout: 20))
+        app.typeKey("e", modifierFlags: [.command, .shift])
+        app.typeKey("g", modifierFlags: [.control, .command])
+        try assertWholeIndex()
+        XCTAssertEqual(try Data(contentsOf: edited), Data("modified\n".utf8))
+    }
+
     func testFileMenuCommitStagedUsesLatestDraftAndWritesOnlyStagedChanges() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let staged = try fixture.file("staged.txt", text: "before\n")

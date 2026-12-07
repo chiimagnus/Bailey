@@ -640,7 +640,7 @@ struct DockTabGroupView: View {
             tooltip: style.switchTitle,
             font: .system(size: 10, weight: .semibold),
             iconSize: 14,
-            shortcut: DiffLayoutStyle.switchShortcut
+            shortcut: AppSettings.shared.shortcut(for: .diffLayout)
         ) {
             guard let window = manager.attachedWindow, window.isVisible, window.attachedSheet == nil,
                   manager.selectedProject === project, !manager.isCommandPaletteVisible,
@@ -676,7 +676,9 @@ struct DockTabGroupView: View {
                     HStack {
                         Label(String(localized: "New Terminal", table: "Interface"), systemImage: "terminal")
                         Spacer(minLength: 0)
-                        Text(verbatim: "⌘T").foregroundStyle(.secondary)
+                        if let binding = AppSettings.shared.shortcutBinding(for: .newTerminal) {
+                            Text(verbatim: binding.displayText).foregroundStyle(.secondary)
+                        }
                     }
                     .padding(7)
                     .contentShape(Rectangle())
@@ -722,7 +724,9 @@ struct DockTabGroupView: View {
             HStack {
                 Label(String(localized: "Open File…", table: "Interface"), systemImage: "doc")
                 Spacer(minLength: 0)
-                Text(verbatim: "⌘O").foregroundStyle(.secondary)
+                if let binding = AppSettings.shared.shortcutBinding(for: .openFile) {
+                    Text(verbatim: binding.displayText).foregroundStyle(.secondary)
+                }
             }
             .padding(7)
             .contentShape(Rectangle())

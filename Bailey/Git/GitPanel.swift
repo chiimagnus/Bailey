@@ -2968,7 +2968,7 @@ struct GitPanel: View {
     private var changeHeaderActions: [PanelInlineActions.Action] {
         let stage = PanelInlineActions.Action(
             systemImage: "plus", help: String(localized: "Stage All Changes", table: "Sidebar"),
-            shortcut: KeyboardShortcut("y", modifiers: [.command, .shift]),
+            shortcut: AppSettings.shared.shortcut(for: .stageAll),
             isLoading: operationIsLoading(.stageAll)
         ) {
             performOperation(.stageAll, model.stageAll)

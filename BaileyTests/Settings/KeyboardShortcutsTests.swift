@@ -103,11 +103,13 @@ final class KeyboardShortcutsTests: XCTestCase {
             XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.newFile))
         }
         try settings.setShortcut(occupied, for: .newFile)
+        XCTAssertThrowsError(try settings.setShortcut(.init(key: "p", modifiers: .command), for: .newFolder)) {
+            XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.commandPalette))
+        }
         for invalid in [
             ShortcutBinding(key: "d", modifiers: [.control, .command]), // Look Up
             ShortcutBinding(key: "f", modifiers: [.control, .command]), // Full Screen
             ShortcutBinding(key: "q", modifiers: [.control, .command]), // Lock Screen
-            ShortcutBinding(key: "p", modifiers: .command), // Quick Open
             ShortcutBinding(key: "u", modifiers: .shift), // Native text input
             ShortcutBinding(key: "u", modifiers: [.command, .control, .numericPad]),
             ShortcutBinding(key: "é", modifiers: [.command, .control]),
@@ -207,5 +209,66 @@ final class KeyboardShortcutsTests: XCTestCase {
             try settings.setShortcut(binding, for: .newFile)
             XCTAssertEqual(load().shortcutBinding(for: .newFile), binding, String(key))
         }
+    }
+
+    func testOrdinaryCommandCatalogPreservesUniqueNativeDefaults() throws {
+        let settings = load()
+        let evidence: [(ShortcutCommand, Character, EventModifiers)] = [
+            (.settings, ",", .command), (.saveFile, "s", .command),
+            (.find, "f", .command), (.commandPalette, "p", .command),
+            (.restoreClosedItem, "t", [.shift, .command]),
+            (.nextSpace, KeyEquivalent.rightArrow.character, [.option, .command]),
+            (.previousSpace, KeyEquivalent.leftArrow.character, [.option, .command]),
+            (.addProjects, "a", [.shift, .command]),
+            (.nextProject, "]", [.option, .command]), (.previousProject, "[", [.option, .command]),
+            (.nextTab, "]", [.shift, .command]), (.previousTab, "[", [.shift, .command]),
+            (.showFiles, "e", [.shift, .command]), (.showGit, "g", [.shift, .command]),
+            (.newFile, "n", .command), (.newFolder, "n", [.option, .command]),
+            (.openFile, "o", .command), (.stageAll, "y", [.shift, .command]),
+            (.diffLayout, "u", [.option, .command]), (.newTerminal, "t", .command),
+            (.clearTerminal, "k", .command), (.focusAddressBar, "l", .command),
+            (.reloadPage, "r", .command), (.newWindow, "n", [.shift, .command]),
+            (.zoomIn, "+", .command), (.zoomOut, "-", .command), (.resetZoom, "0", .command),
+        ]
+        XCTAssertEqual(Set(evidence.map(\.0)), Set(ShortcutCommand.allCases))
+        XCTAssertEqual(Set(ShortcutCommand.allCases.map(\.category)), Set(ShortcutCommand.Category.allCases))
+        XCTAssertEqual(Set(ShortcutCommand.allCases.map(\.defaultBinding.configValue)).count,
+                       ShortcutCommand.allCases.count)
+
+        for (command, key, modifiers) in evidence {
+            let shortcut = try XCTUnwrap(settings.shortcut(for: command))
+            XCTAssertEqual(shortcut.key.character, key, command.rawValue)
+            XCTAssertEqual(shortcut.modifiers, modifiers, command.rawValue)
+            XCTAssertEqual(ShortcutBinding(configValue: command.defaultBinding.configValue), command.defaultBinding,
+                           "Default punctuation and arrow keys must preserve their semantic key: \(command.rawValue)")
+        }
+    }
+
+    func testOrdinaryCommandOverridesShareConflictAndResetAcrossCategories() throws {
+        let settings = load()
+        let customized: [ShortcutCommand: Character] = [
+            .addProjects: "j", .stageAll: "g", .restoreClosedItem: "t", .diffLayout: "o",
+            .openFile: "i", .clearTerminal: "k", .reloadPage: "r", .newWindow: "n",
+        ]
+        for (command, key) in customized {
+            try settings.setShortcut(.init(key: key, modifiers: [.control, .command]), for: command)
+        }
+        let reloaded = load()
+        for (command, key) in customized {
+            XCTAssertEqual(reloaded.shortcut(for: command)?.key.character, key, command.rawValue)
+            XCTAssertEqual(reloaded.shortcut(for: command)?.modifiers, [.control, .command], command.rawValue)
+            XCTAssertEqual(reloaded.shortcutBinding(for: command)?.displayText, "⌃⌘\(key.uppercased())")
+        }
+        let before = try Data(contentsOf: configURL)
+        XCTAssertThrowsError(try settings.setShortcut(.init(key: "g", modifiers: [.control, .command]), for: .saveFile)) {
+            XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.stageAll))
+        }
+        XCTAssertEqual(try Data(contentsOf: configURL), before)
+        try settings.setShortcut(nil, for: .stageAll)
+        XCTAssertNil(load().shortcut(for: .stageAll))
+        XCTAssertNil(load().shortcutBinding(for: .stageAll)?.displayText)
+        try settings.resetShortcut(for: .stageAll)
+        XCTAssertEqual(load().shortcut(for: .stageAll)?.keycaps, ["⇧", "⌘", "Y"])
+        XCTAssertEqual(load().shortcut(for: .addProjects)?.keycaps, ["⌃", "⌘", "J"])
     }
 }
