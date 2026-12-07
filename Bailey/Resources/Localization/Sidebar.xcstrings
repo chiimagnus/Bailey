@@ -1,6 +1,56 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Poodle" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "贵宾犬"
+          }
+        }
+      }
+    },
+    "Service Dog" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "服务犬"
+          }
+        }
+      }
+    },
+    "Guide Dog" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导盲犬"
+          }
+        }
+      }
+    },
+    "Dog" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "狗"
+          }
+        }
+      }
+    },
+    "Dog Face" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "狗脸"
+          }
+        }
+      }
+    },
     "Icon": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "图标" } } } },
     "Search Icons": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "搜索图标" } } } },
     "No matches": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "没有匹配项" } } } },
@@ -168,16 +218,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "空间名称"
-          }
-        }
-      }
-    },
-    "Remove Empty Space": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "移除空空间"
           }
         }
       }

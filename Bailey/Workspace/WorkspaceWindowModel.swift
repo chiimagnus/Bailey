@@ -70,15 +70,35 @@ final class WorkspaceWindowModel {
             }
         }
 
+        enum Dog: String, CaseIterable {
+            case face = "🐶"
+            case dog = "🐕"
+            case guide = "🦮"
+            case service = "🐕‍🦺"
+            case poodle = "🐩"
+
+            var name: String {
+                switch self {
+                case .face: String(localized: "Dog Face", table: "Sidebar")
+                case .dog: String(localized: "Dog", table: "Sidebar")
+                case .guide: String(localized: "Guide Dog", table: "Sidebar")
+                case .service: String(localized: "Service Dog", table: "Sidebar")
+                case .poodle: String(localized: "Poodle", table: "Sidebar")
+                }
+            }
+        }
+
         var systemIcon: Symbol? { Symbol(rawValue: icon) }
 
         var displayName: String {
-            name.isEmpty ? String(localized: "Default Space", table: "Sidebar") : name
+            guard name.isEmpty else { return name }
+            return Dog(rawValue: icon)?.name ?? String(localized: "Default Space", table: "Sidebar")
         }
     }
 
     private let defaultSpaceID: UUID
     private(set) var spaces: [Space]
+    private var spaceDraft: Space?
     private(set) var selectedSpaceID: UUID
     // Unassigned projects belong to the default Space. This is window-owned
     // organization; Project continues to own its live tabs and native views.
@@ -154,7 +174,7 @@ final class WorkspaceWindowModel {
     let tabSwitcher = TabSwitcherController()
 
     private var savesSpaces: Bool {
-        spaces.count > 1 || !spaces[0].name.isEmpty || spaces[0].icon != Space.defaultIcon
+        spaces.count > 1 || !spaces[0].name.isEmpty || spaces[0].icon != Space.Dog.face.rawValue
     }
 
     @ObservationIgnored private var isInitialized = false
@@ -207,7 +227,7 @@ final class WorkspaceWindowModel {
         self.application = application
         let defaultSpaceID = UUID()
         self.defaultSpaceID = defaultSpaceID
-        spaces = [Space(id: defaultSpaceID, name: "")]
+        spaces = [Space(id: defaultSpaceID, name: "", icon: Space.Dog.face.rawValue)]
         selectedSpaceID = defaultSpaceID
         git = GitStatusModel(operations: application.gitOperations)
         dockLayout = DockWindowLayout()
@@ -307,7 +327,7 @@ final class WorkspaceWindowModel {
     /// A scoped addition never reveals a project in a different Space.
     func addLocalFolders(_ urls: [URL], toSpace destination: UUID? = nil) {
         let destinationSpace = destination ?? selectedSpaceID
-        guard !isClosed, spaces.contains(where: { $0.id == destinationSpace }) else { return }
+        guard !isClosed, space(withID: destinationSpace) != nil else { return }
         for url in urls {
             guard url.isFileURL, url.host == nil || url.host == "localhost" else { continue }
             let root = url.standardizedFileURL.path
@@ -443,7 +463,7 @@ final class WorkspaceWindowModel {
         let initialSpace = selectedSpaceID
         let initialProject = selectedProjectID
         let destinationSpace = destination ?? initialSpace
-        guard !isClosed, spaces.contains(where: { $0.id == destinationSpace }),
+        guard !isClosed, space(withID: destinationSpace) != nil,
               destination == nil || isCurrentTarget() else { return }
         let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard SSHHostWorkspaces.validHost(host) else {
@@ -455,7 +475,7 @@ final class WorkspaceWindowModel {
         guard let stat = try await backend.stat(path: path),
               stat.isDirectory || stat.isRegular
         else { throw SSHItemError.notFound(path) }
-        guard isCurrentTarget(), !isClosed, spaces.contains(where: { $0.id == destinationSpace }),
+        guard isCurrentTarget(), !isClosed, space(withID: destinationSpace) != nil,
               destination != nil || selectedSpaceID == destinationSpace else { return }
         let root = stat.isDirectory ? path : (path as NSString).deletingLastPathComponent
         let file = stat.isDirectory ? nil : path
@@ -551,6 +571,7 @@ final class WorkspaceWindowModel {
     }
 
     private func insert(_ project: Project, in space: UUID, select: Bool) {
+        if let draft = spaceDraft, draft.id == space { commitSpaceDraft(draft) }
         if space != defaultSpaceID { projectSpaces[project.id] = space }
         if let selectedProjectID, spaceID(for: selectedProjectID) == space,
            let index = projects.firstIndex(where: { $0.id == selectedProjectID }) {
@@ -651,48 +672,63 @@ final class WorkspaceWindowModel {
         autoSaveEditedTabs()
     }
 
+    private func canStartProjectRemoval(_ project: Project) -> Bool {
+        !isClosed && projects.contains { $0 === project } && !project.isClosingPanels
+            && !project.tabs.contains { $0.content.isClosing }
+    }
+
+    private func editsNeedingSave(in projects: [Project]) -> [PaneContent] {
+        projects.flatMap { $0.tabs.map(\.content).filter(\.hasUnresolvedSave) }
+    }
+
+    private func saveBeforeRemovingProjects(
+        _ targets: [Project], edits: [PaneContent], isCurrent: () -> Bool
+    ) async -> Bool {
+        defer { edits.forEach { $0.suspendAutoSaveForClose(false) } }
+        for content in edits {
+            guard isCurrent() else { return false }
+            await content.save()
+            guard !content.hasUnresolvedSave else { return false }
+        }
+        // A newer draft in any tab, including one skipped before an awaited save, must survive.
+        return isCurrent() && editsNeedingSave(in: targets).isEmpty
+    }
+
     func close(_ project: Project) {
-        guard projects.contains(where: { $0 === project }),
-              !project.isClosingPanels,
-              !project.tabs.contains(where: { $0.content.isClosing }) else { return }
-        let unresolved = project.tabs.map(\.content).filter(\.hasUnresolvedSave)
-        guard !unresolved.isEmpty else {
-            remove(project)
+        guard canStartProjectRemoval(project) else { return }
+        let edits = editsNeedingSave(in: [project])
+        guard !edits.isEmpty else {
+            removeProjects([project])
             return
         }
-        unresolved.forEach { $0.suspendAutoSaveForClose(true) }
-        Task { [weak self, weak project] in
-            for content in unresolved {
-                await content.save()
-                guard !content.hasUnresolvedSave else {
-                    // A failed or superseded write must not destroy the editor.
-                    unresolved.forEach { $0.suspendAutoSaveForClose(false) }
-                    return
-                }
-            }
-            guard let self, let project,
-                  self.projects.contains(where: { $0 === project }) else { return }
-            // New drafts in tabs skipped before an awaited save must survive.
-            guard !project.tabs.contains(where: { $0.content.hasUnresolvedSave }) else {
-                unresolved.forEach { $0.suspendAutoSaveForClose(false) }
+        edits.forEach { $0.suspendAutoSaveForClose(true) }
+        Task { [weak self] in
+            guard let self else {
+                edits.forEach { $0.suspendAutoSaveForClose(false) }
                 return
             }
-            self.remove(project)
+            guard await saveBeforeRemovingProjects([project], edits: edits, isCurrent: {
+                !self.isClosed && self.projects.contains { $0 === project }
+            }), canStartProjectRemoval(project), editsNeedingSave(in: [project]).isEmpty else { return }
+            removeProjects([project])
         }
     }
 
-    private func remove(_ project: Project) {
-        guard let index = projects.firstIndex(where: { $0.id == project.id }) else { return }
-        let previousIndex = activeSpaceProjects.firstIndex { $0.id == project.id }
-        projects.remove(at: index)
-        project.terminateAll()
-        if selectedProjectID == project.id {
+    private func removeProjects(_ targets: [Project]) {
+        guard !targets.isEmpty else { return }
+        let removed = Set(targets.map(\.id))
+        let previousIndex = activeSpaceProjects.firstIndex { $0.id == selectedProjectID }
+        projects.removeAll { removed.contains($0.id) }
+        for project in targets { project.terminateAll() }
+        if let selectedProjectID, removed.contains(selectedProjectID) {
             let remaining = activeSpaceProjects
-            selectedProjectID = remaining.isEmpty ? nil
+            self.selectedProjectID = remaining.isEmpty ? nil
                 : remaining[min(previousIndex ?? 0, remaining.count - 1)].id
         }
-        if let space = spaces.firstIndex(where: { $0.selectedProjectID == project.id }) {
-            spaces[space].selectedProjectID = nil
+        for index in spaces.indices {
+            if let selection = spaces[index].selectedProjectID, removed.contains(selection) {
+                spaces[index].selectedProjectID = nil
+            }
         }
     }
 
@@ -722,22 +758,46 @@ final class WorkspaceWindowModel {
     }
 
     func addSpaceForSettings() -> WorkspaceApplication.SpaceSettingsTarget? {
-        let name = String(localized: "Untitled Space", table: "Settings")
-        guard let id = addSpace(named: name) else { return nil }
-        return .init(window: settingsIdentity, space: id)
+        guard !isClosed else { return nil }
+        if let spaceDraft { return .init(window: settingsIdentity, space: spaceDraft.id) }
+        let dogs = Space.Dog.allCases
+        let dog = dogs.first { dog in
+            !spaces.contains { $0.icon == dog.rawValue || $0.displayName == dog.name }
+        } ?? dogs[spaces.count % dogs.count]
+        let draft = Space(id: UUID(), name: dog.name, icon: dog.rawValue)
+        spaceDraft = draft
+        return .init(window: settingsIdentity, space: draft.id)
+    }
+
+    /// Settings can edit the provisional Space; navigation and snapshots see only committed spaces.
+    func space(withID id: UUID) -> Space? {
+        if spaceDraft?.id == id { return spaceDraft }
+        return spaces.first { $0.id == id }
+    }
+
+    @discardableResult
+    func discardSpaceDraft(_ id: UUID) -> Bool {
+        guard spaceDraft?.id == id else { return false }
+        spaceDraft = nil
+        return true
+    }
+
+    private func commitSpaceDraft(_ edited: Space) {
+        spaceDraft = nil
+        spaces.append(edited)
     }
 
     func updateSpace(_ id: UUID, name: String? = nil, icon: String? = nil) {
-        guard !isClosed, let index = spaces.firstIndex(where: { $0.id == id }) else { return }
-        let current = spaces[index]
+        guard !isClosed, let current = space(withID: id) else { return }
         let name = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? current.name
         let checkedIcon = icon == nil ? current.icon : icon.flatMap(Space.validatedIcon)
         guard !name.isEmpty || current.name.isEmpty, let icon = checkedIcon,
               current.name != name || current.icon != icon else { return }
-        var edited = spaces[index]
+        var edited = current
         edited.name = name
         edited.icon = icon
-        spaces[index] = edited
+        if let index = spaces.firstIndex(where: { $0.id == id }) { spaces[index] = edited }
+        else { commitSpaceDraft(edited) }
         requestSave()
     }
 
@@ -750,15 +810,34 @@ final class WorkspaceWindowModel {
     }
 
     func canRemoveSpace(_ id: UUID) -> Bool {
-        id != defaultSpaceID && spaces.contains { $0.id == id }
-            && !projects.contains { spaceID(for: $0.id) == id }
+        !isClosed && id != defaultSpaceID && spaces.contains { $0.id == id }
     }
 
-    func removeSpace(_ id: UUID) {
-        guard canRemoveSpace(id) else { return }
+    /// Close the entire captured group only after all of its projects can be removed.
+    /// Project removal does not remove directories or files on disk.
+    @discardableResult
+    func removeSpace(_ id: UUID) async -> Bool {
+        guard canRemoveSpace(id) else { return false }
+        let targets = projects(inSpace: id)
+        guard targets.allSatisfy({ canStartProjectRemoval($0) }) else { return false }
+        let targetIDs = Set(targets.map(\.id))
+        func hasSameTargets() -> Bool {
+            canRemoveSpace(id) && Set(projects(inSpace: id).map(\.id)) == targetIDs
+        }
+        let edits = editsNeedingSave(in: targets)
+        if !edits.isEmpty {
+            edits.forEach { $0.suspendAutoSaveForClose(true) }
+            guard await saveBeforeRemovingProjects(targets, edits: edits, isCurrent: hasSameTargets) else {
+                return false
+            }
+        }
+        guard hasSameTargets(), targets.allSatisfy({ canStartProjectRemoval($0) }),
+              editsNeedingSave(in: targets).isEmpty else { return false }
         if selectedSpaceID == id { selectSpace(defaultSpaceID) }
+        removeProjects(targets)
         spaces.removeAll { $0.id == id }
         requestSave()
+        return true
     }
 
     func moveProject(_ projectID: UUID, toSpace destination: UUID) {
@@ -2015,6 +2094,7 @@ final class WorkspaceWindowModel {
     func windowClosed() {
         guard !didCloseWindow else { return }
         didCloseWindow = true
+        spaceDraft = nil
         browserRestoration?.cancel()
         browserRestoration = nil
         tabSwitcher.cancel()
@@ -2167,9 +2247,12 @@ final class WorkspaceWindowModel {
                     guard let project = restoredProjectIDs[index], assigned.insert(project).inserted else { continue }
                     if id != defaultSpaceID { projectSpaces[project] = id }
                 }
+                let savedIcon = saved.iconValue.flatMap(Space.validatedIcon)
+                let usesOldDefault = id == defaultSpaceID && saved.name.isEmpty
+                    && (savedIcon == nil || savedIcon == Space.defaultIcon)
                 return Space(id: id, name: saved.name,
                              selectedProjectID: saved.selectedProjectIndex.flatMap { restoredProjectIDs[$0] },
-                             icon: saved.iconValue.flatMap(Space.validatedIcon) ?? Space.defaultIcon)
+                             icon: usesOldDefault ? Space.Dog.face.rawValue : (savedIcon ?? Space.defaultIcon))
             }
             let requested = snapshot.selectedSpaceID == savedDefault.id
                 ? defaultSpaceID : snapshot.selectedSpaceID

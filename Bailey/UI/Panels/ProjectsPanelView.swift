@@ -253,13 +253,6 @@ private struct ProjectsPanelMenu: View {
                     showSpaceSettings(.init(window: manager.settingsIdentity, space: spaceID))
                 }
             }
-            if manager.canRemoveSpace(spaceID) {
-                Button(role: .destructive) {
-                    manager.removeSpace(spaceID)
-                } label: {
-                    Text(String(localized: "Remove Empty Space", table: "Sidebar"))
-                }
-            }
             Divider()
         }
         if AppSettings.shared.spacesEnabled {

@@ -71,6 +71,40 @@ private final class ModalFallbackWitness {
 final class WindowCloseIntegrationTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testSpaceDeletionKeepsEveryProjectWhenOneSaveFails() async throws {
+        let window = workspaceApplication.makeWindow()
+        defer { window.windowClosed() }
+        let clean = Project(customDirectory: "/fixture/clean", layout: window.dockLayout)
+        let dirty = Project(customDirectory: "/fixture/dirty", layout: window.dockLayout)
+        window.projects = [clean, dirty]
+        let id = try XCTUnwrap(window.addSpace(named: "Delete me"))
+        window.moveProject(clean.id, toSpace: id)
+        window.moveProject(dirty.id, toSpace: id)
+        let backend = WindowSaveFixture("old")
+        let file = FileTab(path: "/fixture/dirty/draft.txt", backend: backend, workspaceIdentity: nil)
+        try await file.waitForText()
+        dirty.append(PaneTab(content: .file(file)))
+        file.replaceFixtureText("new draft")
+        file.refreshDirtyState()
+        XCTAssertTrue(file.isDirty)
+
+        let rejected = await window.removeSpace(id)
+        XCTAssertFalse(rejected)
+        XCTAssertEqual(window.projects(inSpace: id).map(\.id), [clean.id, dirty.id])
+        XCTAssertTrue(file.isDirty)
+        XCTAssertFalse(file.autoSaveSuspendedForClose)
+        let original = await backend.currentText()
+        XCTAssertEqual(original, "old")
+
+        await backend.permitWrites()
+        let accepted = await window.removeSpace(id)
+        XCTAssertTrue(accepted)
+        XCTAssertFalse(window.spaces.contains { $0.id == id })
+        XCTAssertTrue(window.projects.isEmpty)
+        let saved = await backend.currentText()
+        XCTAssertEqual(saved, "new draft")
+    }
+
     func testClosingWindowStillProtectsDirtyEditorInInactiveSpace() async throws {
         let window = workspaceApplication.makeWindow()
         defer { window.windowClosed() }

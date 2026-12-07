@@ -27,7 +27,7 @@ final class TooltipUITests: XCTestCase {
                                                     clipboardIsReadOnly: true)
         let window = app.windows.firstMatch
         let switcher = WorkspaceUITestSupport.spacePicker(in: window)
-        let space = WorkspaceUITestSupport.spaceTab("Default Space", in: window)
+        let space = WorkspaceUITestSupport.spaceTab("Dog Face", in: window)
         XCTAssertTrue(space.waitForExistence(timeout: 8))
         // A previous test or the real pointer can already be at the button's position.
         window.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.55)).hover()
@@ -35,7 +35,7 @@ final class TooltipUITests: XCTestCase {
 
         let tip = app.descendants(matching: .any).matching(identifier: "bailey.tooltip").firstMatch
         XCTAssertTrue(tip.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertEqual(tip.value as? String ?? tip.label, "Default Space")
+        XCTAssertEqual(tip.value as? String ?? tip.label, "Dog Face")
         let gap = switcher.frame.minY - tip.frame.maxY
         XCTAssertGreaterThanOrEqual(gap, 0)
         XCTAssertLessThan(gap, 22, "The tooltip must stay next to the hovered control, not the title bar")

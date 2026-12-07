@@ -1308,7 +1308,12 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(create.waitForExistence(timeout: 8))
         create.click()
         let settings = WorkspaceUITestSupport.settingsWindow(in: app)
-        XCTAssertTrue(settings.textFields["bailey.projects.space.name"].waitForExistence(timeout: 8))
+        let name = settings.textFields["bailey.projects.space.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 8))
+        name.click()
+        app.typeKey("a", modifierFlags: .command)
+        name.typeText("Dog Park")
+        app.typeKey(.return, modifierFlags: [])
         settings.buttons["_XCUI:CloseWindow"].click()
         XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
         XCTAssertTrue(project("alpha").waitForExistence(timeout: 5), "Adding a Space must retain the active project")
@@ -1318,16 +1323,16 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(spaceMenu.waitForExistence(timeout: 5))
         XCTAssertFalse(app.menuBarItems["Project"].exists)
         spaceMenu.click()
-        let defaultEntry = app.menuItems["Default Space"]
-        let newEntry = app.menuItems["Untitled Space"]
+        let defaultEntry = app.menuItems["Dog Face"]
+        let newEntry = app.menuItems["Dog Park"]
         XCTAssertTrue(defaultEntry.waitForExistence(timeout: 5))
         XCTAssertTrue(newEntry.isHittable)
         newEntry.click()
         XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 5))
         XCTAssertFalse(project("alpha").exists)
         let title = window.staticTexts["bailey.emptyState.title"]
-        XCTAssertEqual(title.label, "Untitled Space")
-        let selectedSpace = WorkspaceUITestSupport.spaceTab("Untitled Space", in: window)
+        XCTAssertEqual(title.label, "Dog Park")
+        let selectedSpace = WorkspaceUITestSupport.spaceTab("Dog Park", in: window)
         XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(selectedSpace))
         app.typeKey("1", modifierFlags: [.command, .option])
         XCTAssertTrue(project("alpha").waitForExistence(timeout: 10))
@@ -1365,9 +1370,9 @@ final class WorkspaceRetentionUITests: XCTestCase {
             XCTFail("Floating space switcher missing: \(app.debugDescription)")
             return
         }
-        let initial = space("Default Space")
+        let initial = space("Dog Face")
         guard initial.waitForExistence(timeout: 5) else {
-            XCTFail("Default Space option missing: \(picker.debugDescription) — \(app.debugDescription)")
+            XCTFail("Dog Face option missing: \(picker.debugDescription) — \(app.debugDescription)")
             return
         }
         let original = initial.frame
@@ -1386,7 +1391,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let icon = settings.buttons["bailey.projects.space.iconPicker"]
         let search = app.textFields["bailey.projects.space.emojiSearch"].firstMatch
         XCTAssertTrue(name.waitForExistence(timeout: 10))
-        XCTAssertEqual(name.value as? String, "Untitled Space")
+        XCTAssertEqual(name.value as? String, "Dog")
         name.click()
         name.typeKey("a", modifierFlags: .command)
         name.typeText("Research")

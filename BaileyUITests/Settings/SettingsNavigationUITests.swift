@@ -134,7 +134,7 @@ final class SettingsNavigationUITests: XCTestCase {
         let projectRow = WorkspaceUITestSupport.element("bailey.settings.spaceProject", in: app)
         XCTAssertTrue(projectRow.waitForExistence(timeout: 5))
         XCTAssertEqual(projectRow.label, "OverlayProject")
-        XCTAssertTrue(settings.staticTexts["Current Space"].exists)
+        XCTAssertFalse(settings.staticTexts["Current Space"].exists)
         XCTAssertFalse(settings.staticTexts["1 project"].exists)
         settings.buttons["bailey.settings.back"].click()
 
@@ -188,7 +188,7 @@ final class SettingsNavigationUITests: XCTestCase {
         let name = window.textFields["bailey.projects.space.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
         XCTAssertFalse(window.sheets.firstMatch.exists)
-        XCTAssertEqual(name.value as? String, "Untitled Space")
+        XCTAssertEqual(name.value as? String, "Dog")
         XCTAssertFalse(window.buttons["Create Space"].exists)
         app.activate()
         name.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5)).click()
@@ -251,6 +251,62 @@ final class SettingsNavigationUITests: XCTestCase {
         shot.name = "Native Spaces settings"
         shot.lifetime = .keepAlways
         add(shot)
+    }
+
+    func testEditingSpaceCanDeleteOnlyAfterDestructiveConfirmation() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "workspace.spaces-enabled = true\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        app.typeKey(",", modifierFlags: .command)
+        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        let spaces = window.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Spaces")).firstMatch
+        XCTAssertTrue(spaces.waitForExistence(timeout: 8))
+        spaces.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        let add = window.buttons["bailey.settings.addSpace"]
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        let rows = window.buttons.matching(identifier: "bailey.settings.spaceRow")
+        rows.firstMatch.click()
+        let delete = window.buttons["bailey.settings.deleteSpace"]
+        XCTAssertTrue(window.textFields["bailey.projects.space.name"].waitForExistence(timeout: 5))
+        XCTAssertFalse(delete.exists, "The default Space cannot be deleted")
+        XCTAssertFalse(window.staticTexts["Current Space"].exists)
+        window.buttons["bailey.settings.back"].click()
+
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        add.click()
+        let name = window.textFields["bailey.projects.space.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 8))
+        XCTAssertEqual(name.value as? String, "Dog")
+        XCTAssertFalse(delete.exists, "An unedited draft is not a Space that needs deletion")
+        window.buttons["bailey.settings.back"].click()
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        XCTAssertEqual(rows.count, 1)
+
+        add.click()
+        XCTAssertTrue(name.waitForExistence(timeout: 8))
+        name.click()
+        app.typeKey("a", modifierFlags: .command)
+        name.typeText("Dog Park")
+        app.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(delete.waitForExistence(timeout: 8))
+        delete.click()
+        let sheet = window.sheets.firstMatch
+        let confirm = sheet.buttons["Delete Space"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        app.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(confirm.exists, "Ordinary Return is not destructive confirmation")
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(delete.exists)
+
+        delete.click()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        app.typeKey(.return, modifierFlags: .command)
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertFalse(window.buttons["bailey.settings.forward"].isEnabled)
     }
 
     func testSpaceProjectSettingsAddRenameAndRemoveWithoutDeletingFiles() throws {
