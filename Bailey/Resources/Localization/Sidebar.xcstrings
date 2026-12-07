@@ -700,7 +700,7 @@
         }
       }
     },
-    "Discard the %lld reviewed changes? Untracked and moved files go to the Trash." : {
+    "Discard the %lld reviewed changes? New files are kept; undoing a rename moves its new path to the Trash." : {
       "localizations" : {
         "en" : {
           "variations" : {
@@ -708,13 +708,13 @@
               "one" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Discard the %lld reviewed change? Untracked and moved files go to the Trash."
+                  "value" : "Discard the %lld reviewed change? New files are kept; undoing a rename moves its new path to the Trash."
                 }
               },
               "other" : {
                 "stringUnit" : {
                   "state" : "translated",
-                  "value" : "Discard the %lld reviewed changes? Untracked and moved files go to the Trash."
+                  "value" : "Discard the %lld reviewed changes? New files are kept; undoing a rename moves its new path to the Trash."
                 }
               }
             }
@@ -723,7 +723,7 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "要丢弃这 %lld 项已确认的更改吗？未跟踪和已移动的文件将移到废纸篓。"
+            "value" : "要丢弃这 %lld 项已确认的更改吗？新文件会保留；撤销重命名时，新路径的文件会移到废纸篓。"
           }
         }
       }

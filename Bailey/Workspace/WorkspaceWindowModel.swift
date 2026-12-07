@@ -1679,6 +1679,16 @@ final class WorkspaceWindowModel {
               case .file(let file) = tab.content else { return }
         let path = file.path
         let workspace = file.workspaceIdentity
+        revealFileInFileManager(path: path, workspace: workspace, in: project) {
+            project.tabs.contains(where: { $0.id == tabID })
+                && file.path == path && file.workspaceIdentity == workspace
+        }
+    }
+
+    func revealFileInFileManager(
+        path: String, workspace: String?, in project: Project, isCurrentTarget: @escaping () -> Bool
+    ) {
+        guard !isClosed, selectedProjectID == project.id else { return }
         let context = project.panelContext
         guard context.identity.workspace == workspace else {
             fileCommandError(String(localized:
@@ -1692,8 +1702,7 @@ final class WorkspaceWindowModel {
                 let current = project.panelContext
                 return !isClosed && selectedProjectID == project.id
                     && current.identity == context.identity && current.connectionRevision == revision
-                    && project.tabs.contains(where: { $0.id == tabID })
-                    && file.path == path && file.workspaceIdentity == workspace
+                    && isCurrentTarget()
             }
             guard isCurrent() else {
                 fileCommandError(String(localized:

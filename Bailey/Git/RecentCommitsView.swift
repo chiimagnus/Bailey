@@ -2039,6 +2039,9 @@ struct RecentCommitsView: View {
                 .background { contextTarget(for: id) }
                 .contextMenu {
                     if !isMultipleSelection(for: id) {
+                        Button(String(localized: "Open File", table: "Sidebar")) {
+                            fileAction(commit, file, .openWorkingFile)
+                        }
                         Button(String(localized: "View File at Revision", table: "Git")) {
                             fileAction(commit, file, .viewRevision)
                         }
@@ -2047,9 +2050,6 @@ struct RecentCommitsView: View {
                             fileAction(commit, file, .compareWorktree)
                         }
                         .disabled(isBinaryFile(commit, file) && !FileTab.supportsVersionPreview(file.path))
-                        Button(String(localized: "Open Working File", table: "Git")) {
-                            fileAction(commit, file, .openWorkingFile)
-                        }
                         Divider()
                         Button(String(localized: "Reset File to Revision…", table: "Git")) {
                             fileAction(commit, file, .resetFile)

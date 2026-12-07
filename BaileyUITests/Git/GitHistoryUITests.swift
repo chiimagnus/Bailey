@@ -204,6 +204,37 @@ final class GitHistoryUITests: XCTestCase {
         XCTAssertEqual(try revision(in: fixture), headHash)
     }
 
+    func testHistoricalDiffTabOpensTheRenamedCurrentFileWithoutPathCopy() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let original = try fixture.file("menu-old-name.txt", text: "committed bytes\n")
+        try fixture.initializeGit()
+        let oldRevision = try revision(in: fixture)
+        try fixture.git(["mv", "menu-old-name.txt", "menu-new-name.txt"])
+        try fixture.git(["commit", "-qm", "Rename the file"])
+        let current = fixture.root.appendingPathComponent("menu-new-name.txt")
+        try "working bytes\n".write(to: current, atomically: true, encoding: .utf8)
+
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        let window = app.windows.firstMatch
+        try showHistoricalFile(original, commit: "E2E fixture history", fixture: fixture, app: app)
+        historicalFileRow(original, fixture: fixture, window: window).click()
+        let diff = window.buttons["menu-old-name.txt (\(oldRevision.prefix(7)))"]
+        XCTAssertTrue(diff.waitForExistence(timeout: 15))
+        diff.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).rightClick()
+        let open = app.menuItems["Open File"]
+        XCTAssertTrue(open.waitForExistence(timeout: 8))
+        for title in ["Copy Path", "Copy Relative Path"] {
+            XCTAssertFalse(app.menuItems.matching(identifier: title).allElementsBoundByIndex
+                .contains { $0.isHittable }, "History must not offer a path copy command")
+        }
+        open.click()
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(current, in: window).waitForExistence(timeout: 15))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: original.path))
+        XCTAssertEqual(try Data(contentsOf: current), Data("working bytes\n".utf8))
+        XCTAssertEqual(try fixture.git(["show", oldRevision + ":menu-old-name.txt"]),
+                       Data("committed bytes\n".utf8))
+    }
+
     func testBinaryAndOversizeHistoricalRevisionsShowNativeReadRestrictions() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let binary = try fixture.file("binary.bin", text: "")

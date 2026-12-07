@@ -13,7 +13,8 @@ nonisolated enum GitHistoricalFileLocator {
     private static let renameLimit = 2 << 20
 
     static func resolve(
-        root: String, path: String, revision: String, backend: WorkspaceBackend
+        root: String, path: String, revision: String, backend: WorkspaceBackend,
+        forOpening: Bool = false
     ) async -> Result {
         func onDisk(_ relativePath: String) async -> Result {
             do {
@@ -60,7 +61,41 @@ nonisolated enum GitHistoricalFileLocator {
         }
 
         let original = await onDisk(path)
-        guard original == .missing else { return original }
+        if case .failed = original { return original }
+        if case .found = original {
+            guard forOpening else { return original }
+            // A reused spelling isn't the old file. Check for a committed
+            // deletion/rename-away and for a replacement outside the index.
+            let committed = await GitCommandExecution.runData(
+                ["--literal-pathspecs", "log", "--ancestry-path", "--reverse", "--topo-order",
+                 "--full-history", "--diff-filter=D", "--no-renames", "--format=%H",
+                 revision + "..HEAD", "--", path],
+                in: root, stdoutLimit: renameLimit, backend: backend
+            )
+            guard committed.status == 0 else {
+                return .failed(committed.stderr)
+            }
+            if let firstRemoval = String(decoding: committed.stdout, as: UTF8.self)
+                .split(whereSeparator: \.isNewline).first {
+                let removed = String(firstRemoval)
+                switch await renamed(path, comparing: [removed + "^", removed]) {
+                case .failed(let reason): return .failed(reason)
+                case .missing: return .missing
+                case .found(let candidate):
+                    // Use the rename commit as the new anchor, not a later
+                    // snapshot that also contains the unrelated reused name.
+                    return await resolve(root: root, path: candidate, revision: removed,
+                                         backend: backend, forOpening: true)
+                }
+            }
+            let indexed = await GitCommandExecution.runData(
+                ["--literal-pathspecs", "diff", "--cached", "--diff-filter=D", "--no-renames",
+                 "--name-only", "-z", revision, "--", path],
+                in: root, stdoutLimit: renameLimit, backend: backend
+            )
+            guard indexed.status == 0 else { return .failed(indexed.stderr) }
+            if indexed.stdout.isEmpty { return original }
+        }
         for comparison in [["--cached", revision], [revision, "HEAD"]] {
             switch await renamed(path, comparing: comparison) {
             case .failed(let message):

@@ -118,10 +118,8 @@ struct FocusedPathActions {
                   project.tabs.contains(where: { $0.content.id == file.id }),
                   isValid() else { return [] }
             if absolute { return [file.path] }
-            let root = project.customDirectory == "/" ? "/" : project.customDirectory + "/"
-            guard file.workspaceIdentity == project.workspaceIdentity,
-                  file.path.hasPrefix(root) else { return [] }
-            return [String(file.path.dropFirst(root.count))]
+            guard file.workspaceIdentity == project.workspaceIdentity else { return [] }
+            return relativePaths([file.path], in: project.customDirectory)
         }
         return Self(paths: paths, revealablePaths: { [weak file] in
             guard let file, file.workspaceIdentity == nil else { return [] }
@@ -129,11 +127,44 @@ struct FocusedPathActions {
         })
     }
 
+    /// Git worktree targets use the same base as the project's Files panel.
+    static func worktree(in project: Project, paths: @escaping () -> [String]) -> Self {
+        Self(paths: { absolute in
+            let targets = paths()
+            guard !absolute else { return targets }
+            return relativePaths(targets, in: project.customDirectory)
+        }, revealablePaths: {
+            project.workspaceIdentity == nil ? paths() : []
+        })
+    }
+
+    static func relativePaths(_ paths: [String], in directory: String) -> [String] {
+        let root = directory == "/" ? "/" : directory + "/"
+        return paths.compactMap { $0.hasPrefix(root) ? String($0.dropFirst(root.count)) : nil }
+    }
+
     func copy(absolute: Bool) {
         let value = paths(absolute)
         guard !value.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(value.joined(separator: "\n"), forType: .string)
+    }
+
+    @ViewBuilder
+    func copyPathMenu(multiple: Bool = false) -> some View {
+        Button(multiple ? String(localized: "Copy Paths", table: "Sidebar")
+                        : String(localized: "Copy Path", table: "Sidebar")) {
+            copy(absolute: true)
+        }
+        .keyboardShortcut(PathMenuShortcut.copyAbsolute)
+        .modifierKeyAlternate([.option, .shift]) {
+            Button(multiple ? String(localized: "Copy Relative Paths", table: "Sidebar")
+                            : String(localized: "Copy Relative Path", table: "Sidebar")) {
+                copy(absolute: false)
+            }
+            .keyboardShortcut(PathMenuShortcut.copyRelative)
+            .disabled(paths(false).isEmpty)
+        }
     }
 
     func revealInFinder() {

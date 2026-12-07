@@ -74,6 +74,7 @@ final class GitStatusModel {
         var isStaged: Bool { staged != "." && staged != "?" }
         var isWorktreeRename: Bool { unstaged == "R" && origPath != nil }
         var isWorktreeCopy: Bool { unstaged == "C" && origPath != nil }
+        var supportsChangesDiscard: Bool { !isUntracked && !isWorktreeCopy }
 
         /// The unstaged half of an indexed rename/copy compares the index
         /// destination with the working destination, not the pre-rename path.
@@ -836,7 +837,7 @@ final class GitStatusModel {
         let navigation: [ChangeItem]
         let selections: ChangeSelectionOrder
         let filePositions: [ChangeSection: [String: Int]]
-        let pathFlags: [ChangeSection: [String: Bool]]
+        let pathFlags: [ChangeSection: [String: ChangePathFlags]]
 
         var filteredCount: Int { mergeCount + stagedCount + changedCount }
 
@@ -870,12 +871,18 @@ final class GitStatusModel {
               namespace: section.rawValue + ":")
     }
 
+    nonisolated struct ChangePathFlags: OptionSet, Sendable {
+        let rawValue: UInt8
+        static let untracked = Self(rawValue: 1 << 0)
+        static let newFile = Self(rawValue: 1 << 1)
+    }
+
     nonisolated struct StatusPresentation: Sendable {
         struct Section: Sendable {
             var entries: [Entry]
             let tree: TreeDisplayModel.PathTree
             let positions: [String: Int]
-            let pathFlags: [String: Bool]
+            let pathFlags: [String: ChangePathFlags]
             var membership: Set<Entry>
 
             init(_ entries: [Entry], section: ChangeSection) {
@@ -890,16 +897,17 @@ final class GitStatusModel {
                 membership = Set(entries)
             }
 
-            // Exact subtree membership and untracked status are source properties,
-            // not computations to repeat while constructing a directory menu.
-            static func summarizePaths(_ entries: [Entry]) -> [String: Bool] {
-                var result: [String: Bool] = [:]
+            // Aggregate path capabilities once instead of scanning the changes for every row.
+            static func summarizePaths(_ entries: [Entry]) -> [String: ChangePathFlags] {
+                var result: [String: ChangePathFlags] = [:]
                 for entry in entries {
                     var path = entry.path[...]
-                    let untracked = entry.staged == "?"
+                    var flags: ChangePathFlags = []
+                    if entry.staged == "?" { flags.insert(.untracked) }
+                    if !entry.supportsChangesDiscard { flags.insert(.newFile) }
                     while true {
                         let key = String(path)
-                        result[key] = untracked || result[key] == true
+                        result[key, default: []].formUnion(flags)
                         guard let slash = path.lastIndex(of: "/") else { break }
                         path = path[..<slash]
                     }
@@ -980,7 +988,7 @@ final class GitStatusModel {
     private struct ChangeSectionSource {
         let entries: [Entry]
         let section: ChangeSection
-        let pathFlags: [String: Bool]
+        let pathFlags: [String: ChangePathFlags]
         private var tree: TreeDisplayModel.PathTree?
         private var positions: [String: Int] = [:]
         private var projection: (mode: GitViewMode, folders: Set<String>, rows: [ChangeItem])?

@@ -3394,16 +3394,6 @@
         }
       }
     },
-    "Open Working File" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "打开工作区文件"
-          }
-        }
-      }
-    },
     "Reset File to Revision…" : {
       "localizations" : {
         "zh-Hans" : {

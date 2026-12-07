@@ -115,6 +115,7 @@ final class DiffTab: nonisolated Identifiable {
     /// Different sources of the same path own different native tabs and snapshots.
     let source: Source
     var showsVersionPreview = false
+    private var remoteChangesFileExists = false
     weak var focusedVersionFile: FileTab?
     var untracked: Bool {
         didSet { if untracked != oldValue { onSnapshotChange?() } }
@@ -419,6 +420,7 @@ final class DiffTab: nonisolated Identifiable {
         // A reconnection is a new channel; reading or saving over the old one
         // fails, so the tab takes the live one.
         backend = live
+        remoteChangesFileExists = false
         setReadOnly(false, destination: workspaceIdentity)
         // No-op while the buffer is dirty, so edits made during the outage
         // survive and can now be saved.
@@ -486,6 +488,34 @@ final class DiffTab: nonisolated Identifiable {
         return "\(workspaceIdentity): \(title)"
     }
 
+    /// Changes tabs can offer working-file paths, never a revision's
+    /// spelling. SSH presence comes from the current workspace reload.
+    var changesMenuFilePath: String? {
+        guard source == .worktree || source == .staged, !isRetired, readOnlyReason == nil else { return nil }
+        let target = (repoRoot as NSString).appendingPathComponent(path)
+        if workspaceIdentity != nil { return remoteChangesFileExists ? target : nil }
+        guard let state = LocalWorkspaceBackend.statSync(target),
+              state.isRegular || state.isSymlink else { return nil }
+        return target
+    }
+
+    var historicalMenuRevision: String? {
+        switch source {
+        case .commit(let hash, _, let status): status == "D" ? nil : hash
+        case .revision(let hash): hash
+        case .revisionWorktree(let hash): hasLoadedContent && resolvedWorktreePath == nil ? nil : hash
+        case .worktree, .staged: nil
+        }
+    }
+
+    private nonisolated static func verifyRemoteChangesFile(
+        source: Source, root: String, path: String, backend: WorkspaceBackend
+    ) async -> Bool {
+        guard source == .staged, let state = try? await backend.stat(path: (root as NSString).appendingPathComponent(path))
+        else { return false }
+        return state.isRegular || state.isSymlink
+    }
+
     private func invalidateReload() {
         reloadGeneration &+= 1
         reloadTask?.cancel()
@@ -515,7 +545,11 @@ final class DiffTab: nonisolated Identifiable {
 
         let backend = self.backend
 
+        let isRemote = workspaceIdentity != nil
         reloadTask = Task { [weak self] in
+            async let remoteFile = isRemote
+                ? Self.verifyRemoteChangesFile(source: source, root: root, path: path, backend: backend)
+                : false
             // Run Git on a cancellable child owned by this reload, not an
             // untracked detached task that survives tab close or selection.
             guard let git = await Self.runBackgroundDiffWork({
@@ -525,6 +559,7 @@ final class DiffTab: nonisolated Identifiable {
                 var newFromGit: String?
                 var newFromGitEncoding: TextFileEncoding?
                 var worktreePath = path
+                var historicalWorktreeMissing = false
                 var unmerged = false
                 var oldOID: String?
                 var oldFromIndex = false
@@ -578,7 +613,9 @@ final class DiffTab: nonisolated Identifiable {
                         root: root, path: path, revision: hash, backend: backend
                     ) {
                     case .found(let current): worktreePath = current
-                    case .missing: newFromGit = ""
+                    case .missing:
+                        historicalWorktreeMissing = true
+                        newFromGit = ""
                     case .failed(let message): failure = message
                     }
                 case .staged:
@@ -641,7 +678,8 @@ final class DiffTab: nonisolated Identifiable {
                 }
                 return (old: old, oldEncoding: oldEncoding,
                         newFromGit: newFromGit, newEncoding: newFromGitEncoding,
-                        worktreePath: worktreePath, failure: failure, unmerged: unmerged,
+                        worktreePath: worktreePath, historicalWorktreeMissing: historicalWorktreeMissing,
+                        failure: failure, unmerged: unmerged,
                         stagedOutdated: stagedOutdated, oldOID: oldOID,
                         oldFromIndex: oldFromIndex, oldIsLFS: oldIsLFS,
                         hunkIndexOID: hunkIndexOID, hunkIndexMode: hunkIndexMode, hunkHeadBlobOID: hunkHeadBlobOID)
@@ -652,6 +690,7 @@ final class DiffTab: nonisolated Identifiable {
             var newEncoding = git.newEncoding ?? .utf8
             var worktreeBytes: Data?
             var sourceVersion: WorkspaceFileVersion?
+            var worktreeFileExists = false
             let editable: Bool
             if let newFromGit = git.newFromGit {
                 new = newFromGit
@@ -665,12 +704,14 @@ final class DiffTab: nonisolated Identifiable {
                 if case .worktree = source {
                     // File IO and metadata lookup are independent. On SSH,
                     // serializing them adds an avoidable full round trip.
-                    async let fileIsEditable = Self.isEditableWorktreeFile(
-                        root: root, path: git.worktreePath, backend: backend)
+                    let filePath = (root as NSString).appendingPathComponent(git.worktreePath)
+                    async let fileState = try? backend.stat(path: filePath)
                     worktree = await Self.readWorktreeFile(
                         root: root, path: git.worktreePath, backend: backend,
                         override: chosenEncoding)
-                    editable = await fileIsEditable
+                    let state = await fileState
+                    editable = state?.isRegular == true && state?.isSymlink == false
+                    worktreeFileExists = state?.isRegular == true || state?.isSymlink == true
                 } else {
                     worktree = await Self.readWorktreeFile(
                         root: root, path: git.worktreePath, backend: backend,
@@ -745,7 +786,7 @@ final class DiffTab: nonisolated Identifiable {
                 snapshotOutdated: snapshotOutdated,
                 unmerged: git.unmerged, editable: editable, encoding: newEncoding,
                 sourceVersion: source == .worktree && editable ? sourceVersion : nil,
-                resolvedPath: source.isLive ? git.worktreePath : nil
+                resolvedPath: source.isLive && !git.historicalWorktreeMissing ? git.worktreePath : nil
             )
             // The connection may have dropped while these reads were in
             // flight; their failure must not become the tab's content.
@@ -776,6 +817,7 @@ final class DiffTab: nonisolated Identifiable {
                 return
             }
             self.isLoading = false
+            if source == .worktree { self.remoteChangesFileExists = worktreeFileExists }
             self.error = result.failure
             let hadHunkSnapshot = self.hunkSnapshot != nil
             if self.hunkSnapshot?.matches(hunkSnapshot) != true {
@@ -842,6 +884,13 @@ final class DiffTab: nonisolated Identifiable {
             if self.isEditing { self.refreshEditDecorations(immediate: true) }
             self.isDirty = false
             self.saveError = nil
+            // The auxiliary SSH index-tab target must not delay publishing the diff.
+            if isRemote, source == .staged {
+                let exists = await remoteFile
+                guard self.reloadGeneration == generation, self.readOnlyReason == nil,
+                      !Task.isCancelled else { return }
+                self.remoteChangesFileExists = exists
+            }
         }
     }
 
