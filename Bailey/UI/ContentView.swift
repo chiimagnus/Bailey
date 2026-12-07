@@ -60,9 +60,6 @@ struct ContentView: View {
             if let id { manager.selectProject(id: id) }
         }
         .environment(\.fileHistoryOwner, manager)
-        .onChange(of: manager.selectedProjectID) {
-            manager.fileHistoryRequest = nil
-        }
         .focusedSceneValue(\.baileyGitModel, git)
         .onChange(of: colorScheme) {
             manager.refreshAppearance()

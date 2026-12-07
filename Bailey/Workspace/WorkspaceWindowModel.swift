@@ -128,6 +128,7 @@ final class WorkspaceWindowModel {
                 }
             }
             guard selectedProjectID != oldValue else { return }
+            if fileHistoryRequest != nil { fileHistoryRequest = nil }
             tabSwitcher.cancel()
             if let oldValue {
                 let previous = projects.first { $0.id == oldValue }
