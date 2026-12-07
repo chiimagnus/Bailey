@@ -1303,7 +1303,13 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertFalse(app.menuBarItems["Project"].exists)
         spaceMenu.click()
         let defaultEntry = app.menuItems["Default Space"]
+        let activeEntry = app.menuItems["Untitled Space"]
         XCTAssertTrue(defaultEntry.waitForExistence(timeout: 5))
+        XCTAssertTrue(activeEntry.isHittable)
+        let menuAppearance = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        menuAppearance.name = "Space menu - current and inactive rows"
+        menuAppearance.lifetime = .keepAlways
+        add(menuAppearance)
         defaultEntry.click()
         XCTAssertTrue(project("alpha").waitForExistence(timeout: 10))
         XCTAssertFalse(window.buttons["bailey.emptyState.addFolder"].exists)
