@@ -127,6 +127,18 @@
 		</dict>
 	</array>
 
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>chiimagnus.bailey.settings-order</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+		</dict>
+	</array>
+
 	<!-- Finder exposes this app service in a folder's context menu. AppKit
 	     forwards the selected paths to BaileyApplicationDelegate.openInBailey. -->
 	<key>NSServices</key>

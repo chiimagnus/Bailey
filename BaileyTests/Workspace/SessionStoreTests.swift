@@ -115,6 +115,14 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(owner.projects(inSpace: background).map(\.name), ["B2", "B3", "B1"])
         XCTAssertEqual(owner.selectedSpaceID, foreground)
         XCTAssertTrue(owner.selectedProject === projects[2])
+
+        let snapshot = try JSONEncoder().encode(owner.makeWindowSnapshot().snapshot)
+        let restored = workspaceApplication.makeWindow()
+        XCTAssertTrue(restored.restore(from: try JSONDecoder().decode(SessionSnapshot.self, from: snapshot), histories: [:]))
+        XCTAssertEqual(restored.projects(inSpace: background).map(\.name), ["B2", "B3", "B1"])
+        XCTAssertEqual(restored.activeSpaceProjects.map(\.name), ["F1", "F2"])
+        XCTAssertNotEqual(restored.selectedSpaceID, background)
+        XCTAssertEqual(restored.selectedProject?.name, "F2")
     }
 
     func testExplicitProjectTargetsRejectRemovedForeignAndClosedSpaces() async throws {
