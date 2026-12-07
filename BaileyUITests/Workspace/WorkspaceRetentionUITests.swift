@@ -1362,7 +1362,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         }
         let picker = WorkspaceUITestSupport.spacePicker(in: app)
         guard picker.waitForExistence(timeout: 5) else {
-            XCTFail("Native space picker missing: \(app.debugDescription)")
+            XCTFail("Floating space switcher missing: \(app.debugDescription)")
             return
         }
         let initial = space("Default Space")
@@ -1429,7 +1429,9 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(research))
         XCTAssertEqual(initial.frame.midY, original.midY, accuracy: 2)
 
-        WorkspaceUITestSupport.spacePicker(in: window).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).rightClick()
+        initial.rightClick()
+        XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(research),
+                      "Right-clicking an inactive space must not switch to it")
         let edit = app.menuItems["Edit Space…"].firstMatch
         XCTAssertTrue(edit.waitForExistence(timeout: 10))
         XCTAssertFalse(app.menuItems["Rename Space…"].firstMatch.exists)
@@ -1456,7 +1458,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let studio = space("Studio")
         XCTAssertTrue(studio.waitForExistence(timeout: 10))
         XCTAssertFalse(research.exists)
-        XCTAssertEqual(tabs.count, 2, "Changing Emoji must replace the icon, not insert another native tab")
+        XCTAssertEqual(tabs.count, 2, "Changing Emoji must replace the icon, not insert another space button")
         XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(studio), "Editing the active Space must keep it selected")
         initial.click()
         XCTAssertTrue(project("alpha").waitForExistence(timeout: 10))

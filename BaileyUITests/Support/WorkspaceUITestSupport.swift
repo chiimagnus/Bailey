@@ -33,7 +33,8 @@ enum WorkspaceUITestSupport {
     }
 
     static func spaceOptions(in container: XCUIElement) -> XCUIElementQuery {
-        spacePicker(in: container).children(matching: .any)
+        spacePicker(in: container).descendants(matching: .button)
+            .matching(identifier: "bailey.projects.space")
     }
 
     static func isSpaceTabSelected(_ option: XCUIElement) -> Bool {

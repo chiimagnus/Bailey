@@ -173,60 +173,69 @@ struct ProjectsPanelView: View {
     }
 }
 
-/// Window-owned control keeps its native selection transition when the project pane remounts.
+/// The window owns the switcher; project changes do not remount it.
 struct SpaceSwitcher: View {
     static let height: CGFloat = 24
     static let bottomInset: CGFloat = 4
     static let sideInset: CGFloat = 6
     static let clearance = height + bottomInset
+    private static let itemWidth: CGFloat = 28
 
     let manager: WorkspaceWindowModel
     let availableWidth: CGFloat
-    @State private var contentWidth: CGFloat = 0
     @State private var scrollPosition = ScrollPosition()
 
     var body: some View {
-        let width = min(contentWidth > 0 ? contentWidth : availableWidth, availableWidth)
-        let selectedIndex = manager.spaces.firstIndex { $0.id == manager.selectedSpaceID } ?? 0
-        ScrollView(.horizontal) {
-            Group {
-                if #available(macOS 27.0, *) {
-                    picker.pickerStyle(.tabs)
-                } else {
-                    picker.pickerStyle(.segmented)
-                }
+        let spaces = manager.spaces
+        let selection = manager.selectedSpaceID
+        let contentWidth = Self.itemWidth * CGFloat(spaces.count)
+        let width = min(contentWidth, availableWidth)
+        Group {
+            if contentWidth > width, width > 0 {
+                let index = spaces.firstIndex { $0.id == selection } ?? 0
+                let target = (CGFloat(index) + 0.5) * Self.itemWidth - width / 2
+                ScrollView(.horizontal) { buttons(spaces, selection: selection) }
+                    .scrollIndicators(.hidden)
+                    .scrollPosition($scrollPosition)
+                    .onChange(of: [target, width, contentWidth], initial: true) {
+                        scrollPosition.scrollTo(x: min(max(0, target), contentWidth - width))
+                    }
+            } else if width > 0 {
+                buttons(spaces, selection: selection)
             }
-            .labelsHidden()
-            .controlSize(.small)
-            .fixedSize(horizontal: true, vertical: false)
-            .frame(height: Self.height)
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { contentWidth = $0 }
         }
-        .scrollIndicators(.hidden)
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-        .scrollPosition($scrollPosition)
         .frame(width: width, height: Self.height)
-        .onChange(of: [CGFloat(selectedIndex), width, contentWidth]) {
-            guard contentWidth > width, width > 0 else { return }
-            let center = (CGFloat(selectedIndex) + 0.5) * contentWidth / CGFloat(manager.spaces.count)
-            scrollPosition.scrollTo(x: center - width / 2)
-        }
+        .workspaceFloatingSurface(cornerRadius: 7)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(String(localized: "Space", table: "Interface"))
+        .accessibilityIdentifier("bailey.projects.spacePicker")
         .contextMenu { ProjectsPanelMenu(manager: manager, spaceID: manager.selectedSpaceID) }
     }
 
-    private var picker: some View {
-        Picker(String(localized: "Space", table: "Interface"), selection: Binding(
-            get: { manager.selectedSpaceID },
-            set: { manager.selectSpace($0) }
-        )) {
-            ForEach(manager.spaces) { space in
-                Image(nsImage: .spaceIcon(space))
-                    .accessibilityLabel(space.displayName)
-                    .help(space.displayName)
-                    .tag(space.id)
+    private func buttons(_ spaces: [WorkspaceWindowModel.Space], selection: UUID) -> some View {
+        HStack(spacing: 0) {
+            ForEach(spaces) { space in
+                let selected = space.id == selection
+                Button { manager.selectSpace(space.id) } label: {
+                    SpaceGlyph(icon: space.icon)
+                        .foregroundStyle(selected ? .primary : .secondary)
+                        .frame(width: Self.itemWidth, height: 20)
+                        .background {
+                            if selected {
+                                RoundedRectangle(cornerRadius: 5)
+                                    .fill(Color.primary.opacity(0.12))
+                            }
+                        }
+                        .frame(width: Self.itemWidth, height: Self.height)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(space.displayName)
+                .accessibilityLabel(space.displayName)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityIdentifier("bailey.projects.space")
             }
         }
-        .accessibilityIdentifier("bailey.projects.spacePicker")
     }
 }
 

@@ -1697,7 +1697,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "menu contents stay unchanged\n")
     }
 
-    func testNativeSpaceTabsSwitchBetweenTwoOpenEditors() throws {
+    func testFloatingSpaceButtonsSwitchBetweenTwoOpenEditors() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let alpha = try fixture.file("Alpha/alpha.txt", text: "Alpha original\n")
@@ -1730,6 +1730,10 @@ final class WorkspaceDockUITests: XCTestCase {
 
         let spaces = ["Default Space", "Untitled Space"].map { WorkspaceUITestSupport.spaceTab($0, in: window) }
         XCTAssertTrue(spaces[1].waitForExistence(timeout: 8))
+        let switcher = WorkspaceUITestSupport.spacePicker(in: window)
+        let buttonBounds = spaces[0].frame.union(spaces[1].frame)
+        XCTAssertEqual(switcher.frame.minX, buttonBounds.minX, accuracy: 1)
+        XCTAssertEqual(switcher.frame.maxX, buttonBounds.maxX, accuracy: 1)
         spaces[1].click()
         XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 8))
         let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
@@ -1753,6 +1757,14 @@ final class WorkspaceDockUITests: XCTestCase {
             XCTAssertTrue(WorkspaceUITestSupport.fileRow(files[target], in: window).isSelected)
             XCTAssertFalse(WorkspaceUITestSupport.fileTab(files[1 - target], in: window).exists)
         }
+        spaces[0].rightClick()
+        XCTAssertTrue(app.menuItems["Edit Space…"].firstMatch.waitForExistence(timeout: 5))
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(spaces[1]))
+        app.typeKey("1", modifierFlags: [.command, .option])
+        XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(spaces[0]))
+        app.typeKey(.rightArrow, modifierFlags: [.command, .option])
+        XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(spaces[1]))
         XCTAssertEqual(try String(contentsOf: alpha, encoding: .utf8), "Alpha original\n")
         XCTAssertEqual(try String(contentsOf: beta, encoding: .utf8), "Beta original\n")
     }
