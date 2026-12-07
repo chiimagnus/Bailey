@@ -198,7 +198,9 @@ final class WorkspaceFilesUITests: XCTestCase {
         excluded.click()
         excluded.typeKey("a", modifierFlags: .command)
         excluded.typeText("**/.git\n**/node_modules")
-        settingsWindow.buttons["Apply"].click()
+        XCTAssertFalse(settingsWindow.buttons["Apply"].exists)
+        let generalPage = settingsWindow.outlines.staticTexts["General"].firstMatch
+        generalPage.click()
         let persisted = XCTNSPredicateExpectation(
             predicate: NSPredicate { _, _ in
                 (try? String(contentsOf: config, encoding: .utf8))?
@@ -208,10 +210,15 @@ final class WorkspaceFilesUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [persisted], timeout: 10), .completed,
                        "Applying the native Exclude editor must write real isolated TOML")
 
+        fileManagerPage.click()
+        XCTAssertTrue(excluded.waitForExistence(timeout: 5))
         excluded.click()
         excluded.typeKey("a", modifierFlags: .command)
         excluded.typeText("../invalid")
-        settingsWindow.buttons["Apply"].click()
+        generalPage.click()
+        fileManagerPage.click()
+        let ruleError = settingsWindow.descendants(matching: .any).matching(identifier: "bailey.settings.rulesError").firstMatch
+        XCTAssertTrue(ruleError.waitForExistence(timeout: 5))
         XCTAssertTrue(try String(contentsOf: config, encoding: .utf8).contains("**/node_modules"),
                       "Invalid patterns must preserve the last valid saved configuration")
 
@@ -443,7 +450,7 @@ final class WorkspaceFilesUITests: XCTestCase {
         patterns.click()
         patterns.typeKey("a", modifierFlags: .command)
         patterns.typeText("generated")
-        settings.buttons["Apply"].click()
+        XCTAssertFalse(settings.buttons["Apply"].exists)
         settings.buttons["_XCUI:CloseWindow"].click()
         XCTAssertTrue(settings.waitForNonExistence(timeout: 8))
         XCTAssertTrue(siblingRow.waitForNonExistence(timeout: 12))

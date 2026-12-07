@@ -15,6 +15,138 @@ final class SessionStoreTests: XCTestCase {
                 try XCTUnwrap(attributes[.size] as? NSNumber).intValue)
     }
 
+    func testProjectCustomNameRoundTripsWithoutChangingIdentityOrTabs() throws {
+        let owner = workspaceApplication.makeWindow()
+        let local = Project(customDirectory: "/fixture/local", layout: owner.dockLayout)
+        let remote = Project(customDirectory: "/fixture/remote", sshHost: "lab",
+                             pinnedFile: "/fixture/remote/sample.txt", layout: owner.dockLayout)
+        owner.projects = [local, remote]
+        owner.selectProject(id: local.id)
+        let localIdentity = local.panelContext.identity
+        let remoteIdentity = remote.panelContext.identity
+        _ = local.restoreTabs(from: [
+            .init(content: .file(path: "/fixture/local/keep.txt", editorState: nil), localFile: true)
+        ], histories: [:])
+        var nameChanges = 0
+        local.onSnapshotChange = { nameChanges += 1 }
+        local.customName = "  Notes 🧪  "
+        local.customName = "Notes 🧪"
+        remote.customName = "Reference"
+        XCTAssertEqual(nameChanges, 1)
+        XCTAssertEqual(local.name, "Notes 🧪")
+        XCTAssertEqual(local.defaultName, "local")
+        XCTAssertEqual(remote.name, "Reference")
+        XCTAssertEqual(remote.defaultName, "sample.txt")
+        XCTAssertEqual(local.panelContext.identity, localIdentity)
+        XCTAssertEqual(remote.panelContext.identity, remoteIdentity)
+
+        let snapshot = owner.makeWindowSnapshot().snapshot
+        let data = try JSONEncoder().encode(snapshot)
+        let decoder = JSONDecoder()
+        let restored = workspaceApplication.makeWindow()
+        XCTAssertTrue(restored.restore(from: try decoder.decode(SessionSnapshot.self, from: data), histories: [:]))
+        XCTAssertEqual(restored.projects.map(\.name), ["Notes 🧪", "Reference"])
+        XCTAssertEqual(restored.projects.map(\.customDirectory), ["/fixture/local", "/fixture/remote"])
+        XCTAssertEqual(restored.projects[1].sshHost, "lab")
+        XCTAssertEqual(restored.projects[1].pinnedFile, "/fixture/remote/sample.txt")
+        guard case .file(let restoredFile)? = restored.projects[0].tabs.first?.content else {
+            return XCTFail("Renaming must not discard the original file tab")
+        }
+        XCTAssertEqual(restoredFile.path, "/fixture/local/keep.txt")
+
+        var legacy = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var legacyProjects = try XCTUnwrap(legacy["projects"] as? [[String: Any]])
+        for index in legacyProjects.indices { legacyProjects[index].removeValue(forKey: "customName") }
+        legacy["projects"] = legacyProjects
+        let oldData = try JSONSerialization.data(withJSONObject: legacy)
+        let legacyWindow = workspaceApplication.makeWindow()
+        XCTAssertTrue(legacyWindow.restore(from: try decoder.decode(SessionSnapshot.self, from: oldData), histories: [:]))
+        XCTAssertEqual(legacyWindow.projects.map(\.name), ["local", "sample.txt"])
+        local.customName = " \n "
+        XCTAssertNil(local.customName)
+        XCTAssertEqual(local.name, local.defaultName)
+        XCTAssertEqual(nameChanges, 2)
+    }
+
+    func testExplicitFolderAdditionKeepsBackgroundSpaceAndDoesNotMoveDuplicates() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folders = try ["foreground", "background-1", "background-2"].map { name in
+            let url = root.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+            return url
+        }
+        let owner = workspaceApplication.makeWindow()
+        let foreground = owner.selectedSpaceID
+        owner.addLocalFolders([folders[0]])
+        let current = try XCTUnwrap(owner.selectedProject)
+        let background = try XCTUnwrap(owner.addSpace(named: "Background"))
+        owner.selectSpace(foreground)
+        owner.addLocalFolders([folders[0], folders[1], folders[2]], toSpace: background)
+        XCTAssertTrue(owner.selectedProject === current)
+        XCTAssertEqual(owner.selectedSpaceID, foreground)
+        XCTAssertEqual(owner.projects(inSpace: foreground).map(\.name), ["foreground"])
+        XCTAssertEqual(owner.projects(inSpace: background).map(\.name), ["background-1", "background-2"])
+        owner.addLocalFolders([folders[1]], toSpace: foreground)
+        XCTAssertTrue(owner.selectedProject === current)
+        XCTAssertEqual(owner.projects(inSpace: background).map(\.name), ["background-1", "background-2"])
+        XCTAssertEqual(owner.projects.count, 3)
+        owner.addLocalFolders([folders[1]])
+        XCTAssertEqual(owner.selectedSpaceID, background, "Unscoped app routes still reveal the original project")
+        XCTAssertEqual(owner.selectedProject?.name, "background-1")
+    }
+
+    func testExplicitBackgroundReorderingPreservesOtherSpaceSlotsAndSelection() throws {
+        let owner = workspaceApplication.makeWindow()
+        let foreground = owner.selectedSpaceID
+        let titles = ["F1", "B1", "F2", "B2", "B3"]
+        let projects = titles.map { Project(customDirectory: "/fixture/" + $0, layout: owner.dockLayout) }
+        owner.projects = projects
+        owner.selectProject(id: projects[2].id)
+        let background = try XCTUnwrap(owner.addSpace(named: "Background"))
+        for index in [1, 3, 4] { owner.moveProject(projects[index].id, toSpace: background) }
+        owner.selectSpace(foreground)
+        owner.moveProject(projects[1].id, to: projects[4].id)
+        XCTAssertEqual(owner.projects.map(\.name), titles, "Unscoped reorder only works in the active Space")
+        owner.moveProject(projects[1].id, to: projects[4].id, inSpace: background)
+        XCTAssertEqual(owner.projects.map(\.name), ["F1", "B2", "F2", "B3", "B1"])
+        owner.moveProject(projects[1].id, to: projects[0].id, inSpace: background)
+        XCTAssertEqual(owner.projects.map(\.name), ["F1", "B2", "F2", "B3", "B1"])
+        XCTAssertEqual(owner.projects(inSpace: foreground).map(\.name), ["F1", "F2"])
+        XCTAssertEqual(owner.projects(inSpace: background).map(\.name), ["B2", "B3", "B1"])
+        XCTAssertEqual(owner.selectedSpaceID, foreground)
+        XCTAssertTrue(owner.selectedProject === projects[2])
+    }
+
+    func testExplicitProjectTargetsRejectRemovedForeignAndClosedSpaces() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let owner = workspaceApplication.makeWindow()
+        let other = workspaceApplication.makeWindow()
+        let local = owner.selectedSpaceID
+        let foreignDefault = other.selectedSpaceID
+        XCTAssertNotEqual(local, foreignDefault)
+        let removed = try XCTUnwrap(owner.addSpace(named: "Removed"))
+        let foreign = try XCTUnwrap(other.addSpace(named: "Foreign"))
+        owner.removeSpace(removed)
+        owner.addLocalFolders([root], toSpace: removed)
+        owner.addLocalFolders([root], toSpace: foreign)
+        owner.addLocalFolders([root], toSpace: foreignDefault)
+        try await owner.addSSHItem(host: "", path: "", toSpace: foreignDefault, isCurrentTarget: { true })
+        try await owner.addSSHItem(host: "", path: "", toSpace: removed, isCurrentTarget: { true })
+        try await owner.addSSHItem(host: "", path: "", toSpace: foreign, isCurrentTarget: { true })
+        XCTAssertTrue(owner.projects.isEmpty)
+        XCTAssertTrue(other.projects.isEmpty)
+        XCTAssertEqual(owner.selectedSpaceID, local)
+
+        owner.windowClosed()
+        owner.addLocalFolders([root], toSpace: local)
+        try await owner.addSSHItem(host: "", path: "", toSpace: local, isCurrentTarget: { true })
+        XCTAssertTrue(owner.projects.isEmpty)
+    }
+
     func testSpacesRetainProjectsAndRestoreScopedSelection() throws {
         let window = workspaceApplication.makeWindow()
         let first = Project(customDirectory: "/fixture/first", layout: window.dockLayout)
@@ -55,7 +187,8 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertNil(WorkspaceWindowModel.Space.validatedIcon("🏠🧪"))
         XCTAssertEqual(restored.selectedSpaceID, research)
         XCTAssertEqual(restored.selectedProject?.customDirectory, "/fixture/third")
-        restored.selectSpace(initial)
+        let restoredDefault = try XCTUnwrap(restored.spaces.first { $0.name.isEmpty })
+        restored.selectSpace(restoredDefault.id)
         XCTAssertEqual(restored.selectedProject?.customDirectory, "/fixture/first")
         XCTAssertTrue(window.selectedProject === third, "Changing another window cannot select a Space here")
     }
@@ -81,6 +214,22 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(restored.selectedSpaceID, terminal)
         restored.removeSpace(terminal)
         XCTAssertEqual(restored.selectedSpaceID, actualDefault.id)
+    }
+
+    func testIndividualSpaceEditsPreserveUnchangedFieldsAndIgnoreInvalidInput() {
+        let owner = workspaceApplication.makeWindow()
+        let other = workspaceApplication.makeWindow()
+        let id = owner.selectedSpaceID
+        owner.updateSpace(id, icon: "🇸🇬")
+        XCTAssertEqual(owner.spaces.first?.name, "")
+        owner.updateSpace(id, name: " Studio ")
+        XCTAssertEqual(owner.spaces.first?.icon, "🇸🇬")
+        owner.updateSpace(id, name: " ", icon: "🎨")
+        owner.updateSpace(id, name: "Wrong", icon: "invalid icon")
+        XCTAssertEqual(owner.spaces.first?.name, "Studio")
+        XCTAssertEqual(owner.spaces.first?.icon, "🇸🇬")
+        XCTAssertEqual(other.spaces.first?.name, "")
+        XCTAssertNotEqual(other.settingsIdentity, owner.settingsIdentity)
     }
 
     func testOfflineEmojiCatalogIncludesFlagsAndCombinedSequences() {

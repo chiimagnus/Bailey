@@ -56,6 +56,9 @@ struct ContentView: View {
         .background {
             WorkspaceGitRefresh(manager: manager, git: git)
         }
+        .onChange(of: manager.ungroupedFallbackProjectID, initial: true) { _, id in
+            if let id { manager.selectProject(id: id) }
+        }
         .environment(\.fileHistoryOwner, manager)
         .onChange(of: manager.selectedProjectID) {
             manager.fileHistoryRequest = nil

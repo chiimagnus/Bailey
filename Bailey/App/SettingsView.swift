@@ -10,10 +10,15 @@ private enum SettingsPage: Hashable, Identifiable {
     case fileManager
     case gitManager
     case spaces
+    case space(WorkspaceApplication.SpaceSettingsTarget)
     case notifications
     case portForwarding
 
     var id: Self { self }
+    var category: Self { if case .space = self { .spaces } else { self } }
+    var spaceTarget: WorkspaceApplication.SpaceSettingsTarget? {
+        if case .space(let target) = self { target } else { nil }
+    }
 
     var title: String {
         switch self {
@@ -23,7 +28,7 @@ private enum SettingsPage: Hashable, Identifiable {
         case .browser: String(localized: "Browser", table: "Settings")
         case .fileManager: String(localized: "File Manager", table: "Settings")
         case .gitManager: String(localized: "Git Manager", table: "Settings")
-        case .spaces: String(localized: "Spaces", table: "Settings")
+        case .spaces, .space: String(localized: "Spaces", table: "Settings")
         case .notifications: String(localized: "Phone Notifications", table: "Settings")
         case .portForwarding: String(localized: "Port Forwarding", table: "Settings")
         }
@@ -37,7 +42,7 @@ private enum SettingsPage: Hashable, Identifiable {
         case .browser: "globe"
         case .fileManager: "folder"
         case .gitManager: DockItem.git.symbol
-        case .spaces: "square.stack"
+        case .spaces, .space: WorkspaceWindowModel.Space.defaultIcon
         case .notifications: "bell"
         case .portForwarding: "network"
         }
@@ -56,12 +61,34 @@ struct SettingsView: View {
     private var selectedPage: SettingsPage { visits[visitIndex] }
 
     private var sidebarSelection: Binding<SettingsPage?> {
-        Binding(get: { selectedPage }, set: { page in
-            guard let page, page != selectedPage else { return }
-            visits.replaceSubrange((visitIndex + 1)..., with: [page])
-            visitIndex += 1
+        Binding(get: { selectedPage.category }, set: { page in
+            if let page { navigate(to: page) }
         })
     }
+
+    private func navigate(to page: SettingsPage) {
+        guard page != selectedPage else { return }
+        visits.replaceSubrange((visitIndex + 1)..., with: [page])
+        visitIndex += 1
+    }
+
+    private func openSpace(_ target: WorkspaceApplication.SpaceSettingsTarget) {
+        if selectedPage.category != .spaces { navigate(to: .spaces) }
+        navigate(to: .space(target))
+    }
+
+    private func handleSpaceSettingsRequest() {
+        if let target = application.takeSpaceSettingsRequest(), settings.spacesEnabled { openSpace(target) }
+    }
+
+    private struct SSHProjectRequest: Identifiable {
+        let id = UUID()
+        let target: WorkspaceApplication.SpaceSettingsTarget
+    }
+
+    @State private var sshProjectRequest: SSHProjectRequest?
+    @State private var projectError: String?
+
     @State private var terminalFontFamilies: [String]?
     @State private var relaunchError = ""
     @State private var isShowingRelaunchError = false
@@ -70,10 +97,8 @@ struct SettingsView: View {
     @State private var barkBusy = true
     @State private var barkLoaded = false
     @State private var barkStatus: String?
-    @State private var excludeDraft = ""
-    @State private var excludeError: String?
-    @State private var gitHostingDraft = ""
-    @State private var gitHostingError: String?
+    @State private var excludedFilesDraft = SettingsRuleDraft()
+    @State private var gitHostingDraft = SettingsRuleDraft()
 
     init(application: WorkspaceApplication, settings: AppSettings = .shared) {
         self.application = application
@@ -109,7 +134,18 @@ struct SettingsView: View {
                 case .browser: browserSettings
                 case .fileManager: fileManagerSettings
                 case .gitManager: gitManagerSettings
-                case .spaces: SettingsSpaceSections(application: application)
+                case .spaces, .space:
+                    if settings.spacesEnabled {
+                        SettingsSpaceSections(application: application, detail: selectedPage.spaceTarget,
+                                              openSpace: openSpace, openSSHProject: { target in
+                                                  DispatchQueue.main.async { sshProjectRequest = SSHProjectRequest(target: target) }
+                                              })
+                    } else {
+                        Section {
+                            Text(String(localized: "Enable Spaces to group projects. Your existing spaces are kept while off.", table: "Settings"))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 case .notifications: notificationSettings
                 case .portForwarding: portForwardingSettings
                 }
@@ -139,10 +175,37 @@ struct SettingsView: View {
                     }
                     .controlGroupStyle(.navigation)
                 }
+                if selectedPage.category == .spaces {
+                    if #available(macOS 26.0, *) {
+                        spaceSwitchToolbarItem.sharedBackgroundVisibility(.hidden)
+                    } else {
+                        spaceSwitchToolbarItem
+                    }
+                }
             }
         }
+        .onChange(of: settings.spacesEnabled) { _, enabled in
+            if !enabled, selectedPage.spaceTarget != nil { navigate(to: .spaces) }
+        }
+        .onAppear(perform: handleSpaceSettingsRequest)
+        .background(SettingsWindowEvent(name: NSWindow.didBecomeKeyNotification, action: handleSpaceSettingsRequest))
         .frame(width: Self.windowWidth)
         .frame(minHeight: 400, maxHeight: .infinity)
+        .sheet(item: $sshProjectRequest) { request in
+            SSHFolderPickerView(hosts: SSHHostConfiguration.aliases(), onCancel: { sshProjectRequest = nil },
+                                onChoose: { host, path in
+                sshProjectRequest = nil
+                addRemoteProject(host: host, path: path, to: request.target)
+            })
+            .frame(width: 470, height: 470)
+        }
+        .alert(String(localized: "Couldn’t Add Project", table: "Settings"), isPresented: Binding(
+            get: { projectError != nil }, set: { if !$0 { projectError = nil } }
+        )) {
+            Button(String(localized: "OK", table: "Settings"), role: .cancel) {}
+        } message: {
+            Text(projectError ?? "")
+        }
         .alert(
             String(localized: "Couldn’t Relaunch Bailey", table: "Settings"),
             isPresented: $isShowingRelaunchError
@@ -150,6 +213,32 @@ struct SettingsView: View {
             Button(String(localized: "OK", table: "Settings"), role: .cancel) {}
         } message: {
             Text(verbatim: relaunchError)
+        }
+    }
+
+    private var spaceSwitchToolbarItem: some ToolbarContent {
+        ToolbarItem(placement: .primaryAction) {
+            Toggle(String(localized: "Enable Spaces", table: "Settings"), isOn: $settings.spacesEnabled)
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .controlSize(.small)
+                .accessibilityIdentifier("bailey.settings.spacesEnabled")
+        }
+    }
+
+    private func addRemoteProject(host: String, path: String, to target: WorkspaceApplication.SpaceSettingsTarget) {
+        func currentOwner() -> WorkspaceWindowModel? {
+            application.workspaceWindowsForSettings().first {
+                $0.settingsIdentity == target.window && $0.spaces.contains(where: { $0.id == target.space })
+            }
+        }
+        Task {
+            guard let owner = currentOwner() else { return }
+            do {
+                try await owner.addSSHItem(host: host, path: path, toSpace: target.space) { currentOwner() === owner }
+            } catch {
+                if currentOwner() === owner { projectError = error.localizedDescription }
+            }
         }
     }
 
@@ -232,6 +321,7 @@ struct SettingsView: View {
             || settings.themeDark != Theme.defaultDarkThemeName
             || settings.themeLight != Theme.defaultLightThemeName
             || !settings.openWebLinksInDefaultBrowser
+            || settings.spacesEnabled
             || settings.gitViewMode != .tree
             || !settings.gitHostingRules.isEmpty
             || settings.gitAlwaysAcceptCheckout
@@ -351,76 +441,47 @@ struct SettingsView: View {
                 Text(String(localized: "List", table: "Settings")).tag(GitViewMode.list)
             }
         }
-        Section(String(localized: "Self-hosted Git Providers", table: "Settings")) {
+        Section {
+            SettingsRulesEditor(
+                label: String(localized: "Custom Git hosting domains", table: "Settings"),
+                height: 72, saved: settings.gitHostingRules, draft: $gitHostingDraft,
+                rules: { $0.split(whereSeparator: \.isNewline).map(String.init) },
+                apply: settings.applyGitHostingRules
+            )
+        } header: {
+            Text(String(localized: "Self-hosted Git Providers", table: "Settings"))
+        } footer: {
             Text(String(localized: "Use host=provider, for example git.company.com=gitlab.", table: "Settings"))
-                .font(.callout).foregroundStyle(.secondary)
-            TextEditor(text: $gitHostingDraft)
-                .font(.system(.body, design: .monospaced))
-                .frame(minHeight: 80)
-                .accessibilityLabel(String(localized: "Custom Git hosting domains", table: "Settings"))
-            if let gitHostingError {
-                Text(verbatim: gitHostingError).foregroundStyle(.red)
-            }
-            HStack {
-                Spacer()
-                Button(String(localized: "Apply", table: "Settings")) {
-                    let rules = gitHostingDraft.split(separator: "\n").map(String.init)
-                    do {
-                        try settings.applyGitHostingRules(rules)
-                        gitHostingError = nil
-                    } catch {
-                        gitHostingError = error.localizedDescription
-                    }
-                }
-            }
-        }
-        .onAppear {
-            gitHostingDraft = settings.gitHostingRules.joined(separator: "\n")
-            gitHostingError = nil
         }
     }
 
     private var fileManagerSettings: some View {
-        Section(String(localized: "Excluded files", table: "Settings")) {
-            Text(String(localized: "One glob per line. Use ! to keep matching paths. Excluded files stay on disk but are hidden from Files and Quick Open.", table: "Settings"))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            TextEditor(text: $excludeDraft)
-                .font(.system(.body, design: .monospaced))
-                .frame(minHeight: 120)
-                .accessibilityLabel(String(localized: "Excluded file patterns", table: "Settings"))
-            if let excludeError {
-                Text(verbatim: excludeError)
-                    .foregroundStyle(.red)
-            }
-            HStack {
+        Section {
+            SettingsRulesEditor(
+                label: String(localized: "Excluded file patterns", table: "Settings"),
+                height: 108, saved: settings.filesExclude, draft: $excludedFilesDraft,
+                rules: Self.excludedFileRules,
+                apply: settings.applyFilesExclude
+            )
+        } header: {
+            Text(String(localized: "Excluded files", table: "Settings"))
+        } footer: {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(String(localized: "One glob per line. Use ! to keep matching paths. Excluded files stay on disk but are hidden from Files and Quick Open.", table: "Settings"))
                 Button(String(localized: "Restore Default Exclusions", table: "Settings")) {
-                    applyExclusions(AppSettings.defaultFilesExclude)
+                    excludedFilesDraft.commit(rules: AppSettings.defaultFilesExclude,
+                                              current: settings.filesExclude, apply: settings.applyFilesExclude)
                 }
-                Spacer()
-                Button(String(localized: "Apply", table: "Settings")) {
-                    let patterns = excludeDraft.isEmpty ? [] : excludeDraft
-                        .split(separator: "\n", omittingEmptySubsequences: false)
-                        .map(String.init)
-                    applyExclusions(excludeDraft.hasSuffix("\n")
-                        ? Array(patterns.dropLast()) : patterns)
-                }
+                .controlSize(.small)
+                .disabled(settings.filesExclude == AppSettings.defaultFilesExclude && excludedFilesDraft.text == nil)
             }
-        }
-        .onAppear {
-            excludeDraft = settings.filesExclude.joined(separator: "\n")
-            excludeError = nil
         }
     }
 
-    private func applyExclusions(_ patterns: [String]) {
-        do {
-            try settings.applyFilesExclude(patterns)
-            excludeDraft = patterns.joined(separator: "\n")
-            excludeError = nil
-        } catch {
-            excludeError = error.localizedDescription
-        }
+    static func excludedFileRules(_ text: String) -> [String] {
+        guard !text.isEmpty else { return [] }
+        let lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        return (lines.last?.isEmpty == true ? lines.dropLast() : lines[...]).map(String.init)
     }
 
     @ViewBuilder
@@ -558,6 +619,59 @@ struct SettingsView: View {
     private static let lightThemeNames = Theme.commonLightThemes.map(\.name)
 }
 
+/// Keeps a failed edit visible without replacing the last working configuration.
+struct SettingsRuleDraft {
+    var text: String?
+    private(set) var error: String?
+
+    mutating func commit(rules: [String], current: [String], apply: ([String]) throws -> Void) {
+        do {
+            if rules != current { try apply(rules) }
+            text = nil
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+private struct SettingsRulesEditor: View {
+    let label: String
+    let height: CGFloat
+    let saved: [String]
+    @Binding var draft: SettingsRuleDraft
+    let rules: (String) -> [String]
+    let apply: ([String]) throws -> Void
+    @FocusState private var isEditing: Bool
+
+    var body: some View {
+        TextEditor(text: Binding(get: { draft.text ?? saved.joined(separator: "\n") },
+                                 set: { draft.text = $0 }))
+            .font(.system(.body, design: .monospaced))
+            .frame(minHeight: height)
+            .accessibilityLabel(label)
+            .focused($isEditing)
+            .onChange(of: isEditing) { _, editing in if !editing { commit() } }
+            .onDisappear(perform: commit)
+            .background(SettingsWindowEvent(name: NSWindow.willCloseNotification, action: commit))
+        if let error = draft.error {
+            Label(error, systemImage: "exclamationmark.circle")
+                .font(.callout)
+                .foregroundStyle(.red)
+                .accessibilityIdentifier("bailey.settings.rulesError")
+        } else if draft.text != nil {
+            Text(String(localized: "Changes apply when you leave this field.", table: "Settings"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func commit() {
+        guard let text = draft.text else { return }
+        draft.commit(rules: rules(text), current: saved, apply: apply)
+    }
+}
+
 /// Matches macOS Settings: a title and explanation form one label stack,
 /// while the setting control stays aligned to the row's top-right corner.
 private struct DescribedSettingsRow<Control: View>: View {
@@ -594,24 +708,28 @@ private struct DescribedSettingsRow<Control: View>: View {
 /// Views of the window-owned model, not a second set of Space preferences.
 private struct SettingsSpaceSections: View {
     let application: WorkspaceApplication
+    let detail: WorkspaceApplication.SpaceSettingsTarget?
+    let openSpace: (WorkspaceApplication.SpaceSettingsTarget) -> Void
+    let openSSHProject: (WorkspaceApplication.SpaceSettingsTarget) -> Void
     @State private var windows: [WorkspaceWindowModel] = []
-    @State private var selectedWindow: ObjectIdentifier?
-    @State private var editor = SpaceEditorDraft(space: nil)
-    @State private var isEditingSpace = false
-    @State private var dragScope = UUID()
+    @State private var selectedWindow: UUID?
 
     private var owner: WorkspaceWindowModel? {
-        windows.first { ObjectIdentifier($0) == selectedWindow }
+        windows.first { $0.settingsIdentity == (detail?.window ?? selectedWindow) }
     }
 
     var body: some View {
         Group {
             if let owner {
-                if isEditingSpace {
-                    spaceDetails($editor, in: owner)
+                if let detail {
+                    if let space = owner.spaces.first(where: { $0.id == detail.space }) {
+                        spaceDetails(space, in: owner)
+                    } else { unavailableSpace }
                 } else {
                     spaceList(in: owner)
                 }
+            } else if detail != nil {
+                unavailableSpace
             } else {
                 Section {
                     Text(String(localized: "Open a workspace window to see its spaces.", table: "Settings"))
@@ -626,14 +744,16 @@ private struct SettingsSpaceSections: View {
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
             refreshWindows(excluding: note.object as? NSWindow)
         }
-        .onChange(of: selectedWindow) {
-            isEditingSpace = false
-            dragScope = UUID()
+        .onChange(of: detail, initial: true) { _, target in
+            if let target { selectedWindow = target.window }
         }
-        .onChange(of: owner?.spaces.map(\.id)) {
-            if isEditingSpace, let id = editor.space?.id, owner?.spaces.contains(where: { $0.id == id }) != true {
-                isEditingSpace = false
-            }
+        .background(SpaceReorderInput())
+    }
+
+    private var unavailableSpace: some View {
+        Section {
+            Text(String(localized: "This space is no longer available.", table: "Settings"))
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -644,75 +764,64 @@ private struct SettingsSpaceSections: View {
                 Picker(String(localized: "Workspace Window", table: "Settings"), selection: $selectedWindow) {
                     ForEach(Array(windows.enumerated()), id: \.offset) { index, window in
                         Text(String(localized: "Window \(index + 1) · \(window.windowTitle)", table: "Settings"))
-                            .tag(Optional(ObjectIdentifier(window)))
+                            .tag(Optional(window.settingsIdentity))
                     }
                 }
                 .accessibilityIdentifier("bailey.settings.spaceWindow")
             }
         }
         Section {
-            ForEach(Array(owner.spaces.enumerated()), id: \.element.id) { index, space in
-                Button {
-                    editor = SpaceEditorDraft(space: space)
-                    isEditingSpace = true
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: "line.3.horizontal")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                            .accessibilityHidden(true)
-                        glyphTile(space.icon, size: 26)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(space.displayName).lineLimit(1)
-                            Text(projectCount(owner.projects(inSpace: space.id).count))
+            ForEach(owner.spaces) { space in
+                let target = WorkspaceApplication.SpaceSettingsTarget(window: owner.settingsIdentity, space: space.id)
+                HStack(spacing: 8) {
+                    SpaceReorderGrip(scopeID: owner.settingsIdentity, itemID: space.id, name: space.displayName,
+                                     moveTo: { owner.moveSpace(space.id, to: $0) }, moveBy: { offset in
+                        guard let index = owner.spaces.firstIndex(where: { $0.id == space.id }),
+                              owner.spaces.indices.contains(index + offset) else { return false }
+                        owner.moveSpace(space.id, to: owner.spaces[index + offset].id)
+                        return true
+                    })
+                    .frame(width: 14, height: 36)
+                    Button {
+                        openSpace(target)
+                    } label: {
+                        HStack(spacing: 10) {
+                            SpaceIconSwatch(icon: space.icon)
+                                .accessibilityHidden(true)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(space.displayName).lineLimit(1)
+                                Text(projectCount(owner.projects(inSpace: space.id).count))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 8)
+                            if owner.selectedSpaceID == space.id {
+                                Image(systemName: "checkmark")
+                                    .foregroundStyle(.secondary)
+                                    .help(String(localized: "Current Space", table: "Settings"))
+                                    .accessibilityLabel(String(localized: "Current Space", table: "Settings"))
+                            }
+                            Image(systemName: "chevron.right")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.tertiary)
+                                .accessibilityHidden(true)
                         }
-                        Spacer(minLength: 8)
-                        if owner.selectedSpaceID == space.id {
-                            Image(systemName: "checkmark")
-                                .foregroundStyle(.secondary)
-                                .help(String(localized: "Current Space", table: "Settings"))
-                                .accessibilityLabel(String(localized: "Current Space", table: "Settings"))
-                        }
-                        Image(systemName: "chevron.right")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                            .accessibilityHidden(true)
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
                     }
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("bailey.settings.spaceRow")
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("bailey.settings.spaceRow")
-                .draggable("\(dragScope):\(space.id)")
-                .dropDestination(for: String.self) { items, _ in
-                    let prefix = "\(dragScope):"
-                    guard items.count == 1, let item = items.first, item.hasPrefix(prefix),
-                          let id = UUID(uuidString: String(item.dropFirst(prefix.count))),
-                          id != space.id, owner.spaces.contains(where: { $0.id == id }) else { return false }
-                    owner.moveSpace(id, to: space.id)
-                    return true
-                }
-                .contextMenu {
-                    Button(String(localized: "Move Up", table: "Settings")) {
-                        moveSpace(space.id, by: -1, in: owner)
-                    }
-                    .disabled(index == 0)
-                    Button(String(localized: "Move Down", table: "Settings")) {
-                        moveSpace(space.id, by: 1, in: owner)
-                    }
-                    .disabled(index + 1 >= owner.spaces.count)
-                }
+
             }
             Button {
-                editor = SpaceEditorDraft(space: nil)
-                isEditingSpace = true
+                if let target = owner.addSpaceForSettings() { openSpace(target) }
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: "plus")
-                        .frame(width: 26, height: 26)
-                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+                        .frame(width: 32, height: 32)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                        .padding(.leading, 22)
                         .accessibilityHidden(true)
                     Text(String(localized: "Add Space", table: "Settings"))
                     Spacer()
@@ -721,84 +830,55 @@ private struct SettingsSpaceSections: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("bailey.settings.addSpace")
-        } header: {
-            spaceHeader(icon: WorkspaceWindowModel.Space.defaultIcon,
-                        title: String(localized: "Spaces", table: "Settings"),
-                        subtitle: String(localized: "Group the projects in this window into separate spaces.", table: "Settings"))
+        } footer: {
+            Text(String(localized: "Drag spaces to reorder them.", table: "Settings"))
+                .foregroundStyle(.secondary)
         }
     }
 
     @ViewBuilder
-    private func spaceDetails(_ draft: Binding<SpaceEditorDraft>, in owner: WorkspaceWindowModel) -> some View {
-        let value = draft.wrappedValue
-        let projects = value.space.map { owner.projects(inSpace: $0.id) } ?? []
-        let title = value.name.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func spaceDetails(_ space: WorkspaceWindowModel.Space, in owner: WorkspaceWindowModel) -> some View {
+        let projects = owner.projects(inSpace: space.id)
         Section {
-            SpaceEditorFields(draft: draft)
-        } header: {
-            spaceHeader(icon: value.icon,
-                        title: title.isEmpty
-                            ? value.space?.displayName ?? String(localized: "Add Space", table: "Settings") : title,
-                        subtitle: projectCount(projects.count))
+            SpaceIdentityRow(owner: owner, space: space, subtitle: projectCount(projects.count))
+                .id(detail)
+
         }
-        if !projects.isEmpty {
-            Section(String(localized: "Projects", table: "Settings")) {
-                ForEach(projects) { project in
-                    Label(project.name, systemImage: project.sshHost == nil ? "folder" : "network")
-                        .lineLimit(1)
-                        .help(project.customDirectory)
-                        .accessibilityIdentifier("bailey.settings.spaceProject")
-                        .contextMenu {
-                            Menu(String(localized: "Move to Space", table: "Sidebar")) {
-                                ForEach(owner.spaces.filter { $0.id != value.space?.id }) { space in
-                                    Button(space.displayName) { owner.moveProject(project.id, toSpace: space.id) }
-                                }
-                            }
-                            .disabled(owner.spaces.count < 2)
-                        }
+        Section(String(localized: "Projects", table: "Settings")) {
+            ForEach(projects) { project in
+                SpaceProjectSettingsRow(owner: owner, space: space.id, project: project)
+            }
+            Menu {
+                Button(String(localized: "Add Local Folder…", table: "Settings")) {
+                    addLocalProject(to: .init(window: owner.settingsIdentity, space: space.id))
                 }
-            }
-        }
-        HStack {
-            if let id = value.space?.id, owner.canRemoveSpace(id) {
-                Button(String(localized: "Remove Empty Space", table: "Sidebar"), role: .destructive) {
-                    isEditingSpace = false
-                    owner.removeSpace(id)
+                Button(String(localized: "Add SSH Project…", table: "Settings")) {
+                    openSSHProject(.init(window: owner.settingsIdentity, space: space.id))
                 }
+            } label: {
+                Label(String(localized: "Add Project", table: "Settings"), systemImage: "plus")
             }
-            Spacer()
-            Button(String(localized: "Cancel", table: "Sidebar")) { isEditingSpace = false }
-                .keyboardShortcut(.cancelAction)
-            Button(value.space == nil
-                   ? String(localized: "Create Space", table: "Settings")
-                   : String(localized: "Save Space", table: "Sidebar")) {
-                value.save(to: owner)
-                isEditingSpace = false
-            }
-            .keyboardShortcut(.defaultAction)
-            .disabled(!value.canSave)
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .accessibilityIdentifier("bailey.settings.spaceAddProject")
         }
-        .buttonStyle(.bordered)
     }
 
-    private func moveSpace(_ id: UUID, by offset: Int, in owner: WorkspaceWindowModel) {
-        guard let source = owner.spaces.firstIndex(where: { $0.id == id }),
-              owner.spaces.indices.contains(source + offset) else { return }
-        owner.moveSpace(id, to: owner.spaces[source + offset].id)
+    private func currentOwner(for target: WorkspaceApplication.SpaceSettingsTarget) -> WorkspaceWindowModel? {
+        application.workspaceWindowsForSettings().first {
+            $0.settingsIdentity == target.window && $0.spaces.contains(where: { $0.id == target.space })
+        }
     }
 
-    private func spaceHeader(icon: String, title: String, subtitle: String) -> some View {
-        VStack(spacing: 8) {
-            glyphTile(icon, size: 46)
-            Text(title)
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-            Text(subtitle).foregroundStyle(.secondary).multilineTextAlignment(.center)
+    private func addLocalProject(to target: WorkspaceApplication.SpaceSettingsTarget) {
+        guard let settingsWindow = NSApp.keyWindow else { return }
+        DispatchQueue.main.async { [weak settingsWindow] in
+            guard let settingsWindow, settingsWindow.isVisible,
+                  settingsWindow.attachedSheet == nil, currentOwner(for: target) != nil else { return }
+            WorkspaceNativeDialogs.chooseFolders(in: settingsWindow) { urls in
+                currentOwner(for: target)?.addLocalFolders(urls, toSpace: target.space)
+            }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 10)
-        .textCase(nil)
     }
 
     private func projectCount(_ count: Int) -> String {
@@ -807,21 +887,308 @@ private struct SettingsSpaceSections: View {
         return String(localized: "\(count) projects", table: "Settings")
     }
 
-    private func glyphTile(_ icon: String, size: CGFloat) -> some View {
-        SpaceGlyph(icon: icon)
-            .font(.system(size: size * 0.48))
-            .frame(width: size, height: size)
-            .background(.quaternary, in: RoundedRectangle(cornerRadius: size * 0.23))
-            .accessibilityHidden(true)
-    }
-
     private func refreshWindows(excluding closingWindow: NSWindow? = nil) {
         let current = application.workspaceWindowsForSettings(excluding: closingWindow)
         windows = current
-        guard !current.contains(where: { ObjectIdentifier($0) == selectedWindow }) else { return }
+        guard !current.contains(where: { $0.settingsIdentity == selectedWindow }) else { return }
         let front = NSApp.orderedWindows.lazy.compactMap { candidate in
             current.first { $0.attachedWindow === candidate }
         }.first ?? current.first
-        selectedWindow = front.map(ObjectIdentifier.init)
+        selectedWindow = front?.settingsIdentity
+    }
+}
+
+
+private struct SpaceProjectSettingsRow: View {
+    let owner: WorkspaceWindowModel
+    let space: UUID
+    let project: Project
+    @State private var renaming = false
+    @State private var name = ""
+    @FocusState private var nameFocused: Bool
+
+    var body: some View {
+        HStack(spacing: 8) {
+            SpaceReorderGrip(scopeID: space, itemID: project.id, name: project.name,
+                             moveTo: { owner.moveProject(project.id, to: $0, inSpace: space) },
+                             moveBy: move)
+                .frame(width: 14, height: 36)
+            Image(systemName: project.sshHost == nil ? "folder" : "network")
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Group {
+                if renaming {
+                    TextField(String(localized: "Project Name", table: "Settings"), text: $name,
+                              prompt: Text(project.defaultName))
+                        .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+                        .focused($nameFocused)
+                        .onAppear { nameFocused = true }
+                        .onSubmit { finishRename() }
+                        .onExitCommand { renaming = false }
+                        .accessibilityIdentifier("bailey.settings.projectName")
+                } else {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(project.name).lineLimit(1)
+                        Text(project.sshHost.map { "\($0):\(project.customDirectory)" } ?? project.customDirectory)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(project.name)
+                    .accessibilityValue(project.customDirectory)
+                    .accessibilityIdentifier("bailey.settings.spaceProject")
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
+        .contextMenu {
+            Button(String(localized: "Rename Project…", table: "Settings")) {
+                name = project.customName ?? project.name
+                renaming = true
+            }
+            if owner.spaces.count > 1 {
+                Menu(String(localized: "Move to Space", table: "Sidebar")) {
+                    ForEach(owner.spaces.filter { $0.id != space }) { destination in
+                        Button(destination.displayName) { owner.moveProject(project.id, toSpace: destination.id) }
+                    }
+                }
+            }
+            Divider()
+            Button(String(localized: "Remove Project", table: "Settings"), role: .destructive) {
+                owner.close(project)
+            }
+        }
+        .onChange(of: nameFocused) { _, focused in if !focused { finishRename() } }
+        .onDisappear(perform: finishRename)
+        .background(SettingsWindowEvent(name: NSWindow.willCloseNotification, action: finishRename))
+    }
+
+    private func finishRename() {
+        guard renaming else { return }
+        renaming = false
+        guard !owner.isClosed, owner.projects(inSpace: space).contains(where: { $0 === project }) else { return }
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        project.customName = trimmed.isEmpty || trimmed == project.defaultName ? nil : trimmed
+    }
+
+    private func move(_ offset: Int) -> Bool {
+        let siblings = owner.projects(inSpace: space)
+        guard let index = siblings.firstIndex(where: { $0 === project }),
+              siblings.indices.contains(index + offset) else { return false }
+        owner.moveProject(project.id, to: siblings[index + offset].id, inSpace: space)
+        return true
+    }
+}
+
+private struct SpaceIdentityRow: View {
+    let owner: WorkspaceWindowModel
+    let space: WorkspaceWindowModel.Space
+    let subtitle: String
+    @FocusState private var nameFocused: Bool
+    @State private var name = ""
+
+    var body: some View {
+        HStack(spacing: 12) {
+            SpaceIconButton(icon: Binding(get: { space.icon }, set: { owner.updateSpace(space.id, icon: $0) }))
+            VStack(alignment: .leading, spacing: 4) {
+                TextField(String(localized: "Space Name", table: "Sidebar"), text: $name,
+                          prompt: Text(space.displayName))
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
+                    .focused($nameFocused)
+                    .accessibilityIdentifier("bailey.projects.space.name")
+                    .onSubmit { commitName(); nameFocused = false }
+                HStack(spacing: 6) {
+                    Text(subtitle)
+                    if owner.selectedSpaceID == space.id {
+                        Text("·").accessibilityHidden(true)
+                        Text(String(localized: "Current Space", table: "Settings"))
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 4)
+        .onChange(of: space.name, initial: true) { _, saved in
+            if !nameFocused { name = saved }
+        }
+        .onChange(of: nameFocused) { _, focused in
+            if !focused { commitName() }
+        }
+        .onDisappear(perform: commitName)
+        .background(SettingsWindowEvent(name: NSWindow.willCloseNotification, action: commitName))
+    }
+
+    private func commitName() {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { owner.updateSpace(space.id, name: trimmed) }
+        name = owner.spaces.first { $0.id == space.id }?.name ?? space.name
+    }
+}
+
+
+/// AppKit can close a SwiftUI Window without removing its settings view.
+private struct SettingsWindowEvent: NSViewRepresentable {
+    let name: Notification.Name
+    let action: () -> Void
+
+    func makeNSView(context: Context) -> Listener { Listener(name: name, action: action) }
+    func updateNSView(_ view: Listener, context: Context) { view.action = action }
+
+    final class Listener: NSView {
+        let name: Notification.Name
+        var action: () -> Void
+        private var observer: (any NSObjectProtocol)?
+
+        init(name: Notification.Name, action: @escaping () -> Void) {
+            self.name = name
+            self.action = action
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            observer = nil
+            guard let window else { return }
+            observer = NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) {
+                [weak self] _ in MainActor.assumeIsolated { self?.action() }
+            }
+        }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        isolated deinit {
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+        }
+    }
+}
+
+
+/// Form rows can be hosted separately; use the shared native window coordinates for this one grip.
+private struct SpaceReorderGrip: NSViewRepresentable {
+    let scopeID: UUID
+    let itemID: UUID
+    let name: String
+    let moveTo: (UUID) -> Void
+    let moveBy: (Int) -> Bool
+
+    func makeNSView(context: Context) -> Grip { Grip() }
+
+    func updateNSView(_ view: Grip, context: Context) {
+        view.scopeID = scopeID
+        view.itemID = itemID
+        view.moveTo = moveTo
+        view.moveBy = moveBy
+        view.setAccessibilityLabel(String(localized: "Reorder \(name)", table: "Settings"))
+    }
+
+    final class Grip: NSView {
+        var scopeID: UUID?
+        var itemID: UUID?
+        var moveTo: ((UUID) -> Void)?
+        var moveBy: ((Int) -> Bool)?
+
+        init() {
+            super.init(frame: .zero)
+            setAccessibilityElement(true)
+            setAccessibilityRole(.slider)
+            setAccessibilityIdentifier("bailey.settings.spaceGrip")
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func draw(_ dirtyRect: NSRect) {
+            NSColor.tertiaryLabelColor.setFill()
+            for x in [-2.0, 2.0] {
+                for y in [-4.0, 0, 4] {
+                    NSBezierPath(ovalIn: NSRect(x: bounds.midX + x - 1, y: bounds.midY + y - 1,
+                                              width: 2, height: 2)).fill()
+                }
+            }
+        }
+
+        override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
+
+        override func accessibilityPerformIncrement() -> Bool { moveBy?(1) ?? false }
+        override func accessibilityPerformDecrement() -> Bool { moveBy?(-1) ?? false }
+    }
+}
+
+
+/// Form can route mouse tracking through its row host rather than the grip view.
+private struct SpaceReorderInput: NSViewRepresentable {
+    func makeNSView(context: Context) -> Input { Input() }
+    func updateNSView(_ view: Input, context: Context) {}
+
+    final class Input: NSView {
+        private var monitor: Any?
+        private weak var source: SpaceReorderGrip.Grip?
+        private var startY: CGFloat = 0
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) {
+                [weak self] event in
+                self?.track(event) == true ? nil : event
+            }
+        }
+
+        private func track(_ event: NSEvent) -> Bool {
+            guard let window, event.window === window, let root = window.contentView else { return false }
+            let p = event.locationInWindow
+            switch event.type {
+            case .leftMouseDown:
+                source = grip(in: root) { $0.convert($0.visibleRect.intersection($0.bounds), to: nil).contains(p) }
+                startY = p.y
+                return source != nil
+            case .leftMouseDragged:
+                guard source != nil else { return false }
+                NSCursor.closedHand.set()
+                return true
+            case .leftMouseUp:
+                guard let source else { return false }
+                self.source = nil
+                NSCursor.arrow.set()
+                if abs(startY - p.y) >= 4, let target = grip(in: root, matching: {
+                    guard $0.scopeID == source.scopeID else { return false }
+                    let row = $0.convert($0.visibleRect.intersection($0.bounds), to: nil).insetBy(dx: 0, dy: -3)
+                    return row.minY...row.maxY ~= p.y
+                }), let id = target.itemID {
+                    source.moveTo?(id)
+                }
+                return true
+            default: return false
+            }
+        }
+
+        private func grip(in view: NSView,
+                          matching match: (SpaceReorderGrip.Grip) -> Bool) -> SpaceReorderGrip.Grip? {
+            guard !view.isHidden else { return nil }
+            if let grip = view as? SpaceReorderGrip.Grip, !grip.visibleRect.isEmpty, match(grip) { return grip }
+            for child in view.subviews {
+                if let result = grip(in: child, matching: match) { return result }
+            }
+            return nil
+        }
+
+        private func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            source = nil
+        }
+
+        isolated deinit { stop() }
     }
 }

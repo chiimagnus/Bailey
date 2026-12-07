@@ -4,6 +4,7 @@ import SwiftUI
 /// Movable project-list panel; its workspace tab is the normal dock tab.
 struct ProjectsPanelView: View {
     let manager: WorkspaceWindowModel
+    @Environment(\.openWindow) private var openWindow
     private let settings = AppSettings.shared
     private let themeChanges = Theme.changes
     @State private var draggedProjectID: UUID?
@@ -12,7 +13,6 @@ struct ProjectsPanelView: View {
     @State private var keyboardOwner = TreeKeyboardOwner()
     @State private var keyboardFocused = false
     @State private var cursorProjectID: UUID?
-    @State private var spaceEditor: SpaceEditorDraft?
     @Environment(\.controlActiveState) private var controlActiveState
 
     private var isListActive: Bool {
@@ -32,7 +32,7 @@ struct ProjectsPanelView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         LazyVStack(spacing: 3) {
-                            ForEach(Array(manager.activeSpaceProjects.enumerated()), id: \.element.id) { index, project in
+                            ForEach(Array(manager.displayedProjects.enumerated()), id: \.element.id) { index, project in
                                 SidebarProjectRow(
                                     project: project,
                                     index: index,
@@ -52,7 +52,8 @@ struct ProjectsPanelView: View {
                                         keyboardOwner.focus()
                                     },
                                     close: { manager.close(project) },
-                                    spaceDestinations: manager.spaces.filter { $0.id != manager.selectedSpaceID },
+                                    spaceDestinations: settings.spacesEnabled
+                                        ? manager.spaces.filter { $0.id != manager.selectedSpaceID } : [],
                                     moveToSpace: { manager.moveProject(project.id, toSpace: $0) },
                                     panelActions: { panelActions },
                                     isDragging: draggedProjectID == project.id,
@@ -95,20 +96,19 @@ struct ProjectsPanelView: View {
                 if active { focusProjectList() }
             }
 
-            spaceSwitcher
-                .padding(.horizontal, 6)
-                .frame(height: 24)
+            if settings.spacesEnabled {
+                spaceSwitcher
+                    .padding(.horizontal, 6)
+                    .frame(height: 24)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .sheet(item: $spaceEditor) { draft in
-            SpaceEditorSheet(draft: draft, owner: manager)
-        }
         .onPreferenceChange(ProjectFramePreferenceKey.self) { projectFrames = $0 }
         .onChange(of: manager.selectedProjectID) { _, id in
             contextProjectID = nil
             if keyboardFocused { cursorProjectID = id }
         }
-        .onChange(of: manager.activeSpaceProjects.map(\.id)) { _, ids in
+        .onChange(of: manager.displayedProjects.map(\.id)) { _, ids in
             let valid = Set(ids)
             if let cursorProjectID, !valid.contains(cursorProjectID) {
                 self.cursorProjectID = manager.selectedProjectID.flatMap {
@@ -152,8 +152,7 @@ struct ProjectsPanelView: View {
             Button {
                 manager.selectSpace(space.id)
             } label: {
-                SpaceGlyph(space: space)
-                    .font(.system(size: 12, weight: .medium))
+                SpaceGlyph(icon: space.icon)
                     .foregroundStyle(current ? .primary : .secondary)
                     .frame(width: 22, height: 20)
                     .background(current ? Color.primary.opacity(0.075) : .clear,
@@ -168,7 +167,9 @@ struct ProjectsPanelView: View {
             .accessibilityAddTraits(current ? .isSelected : [])
             .contextMenu {
                 Button(String(localized: "Edit Space…", table: "Sidebar")) {
-                    afterMenu { editSpace(space) }
+                    afterMenu {
+                        showSpaceSettings(.init(window: manager.settingsIdentity, space: space.id))
+                    }
                 }
                 Divider()
                 panelActions
@@ -188,10 +189,15 @@ struct ProjectsPanelView: View {
 
     @ViewBuilder
     private var panelActions: some View {
-        Button {
-            afterMenu { editSpace(nil) }
-        } label: {
-            Label(String(localized: "New Space…", table: "Sidebar"), systemImage: "square.stack.badge.plus")
+        if settings.spacesEnabled {
+            Button {
+                afterMenu {
+                    guard settings.spacesEnabled else { return }
+                    if let target = manager.addSpaceForSettings() { showSpaceSettings(target) }
+                }
+            } label: {
+                Label(String(localized: "New Space…", table: "Sidebar"), systemImage: "square.stack.badge.plus")
+            }
         }
         Button {
             afterMenu { manager.chooseFolders() }
@@ -206,6 +212,11 @@ struct ProjectsPanelView: View {
         }
     }
 
+    private func showSpaceSettings(_ target: WorkspaceApplication.SpaceSettingsTarget) {
+        manager.application.pendingSpaceSettings = target
+        openWindow(id: SettingsView.windowID)
+    }
+
     private func afterMenu(_ action: @escaping @MainActor () -> Void) {
         guard let window = manager.attachedWindow else { return }
         // Attach native sheets only after AppKit has left menu tracking.
@@ -216,12 +227,6 @@ struct ProjectsPanelView: View {
         }
     }
 
-    private func editSpace(_ space: WorkspaceWindowModel.Space?) {
-        guard let window = manager.attachedWindow, window.isKeyWindow,
-              window.attachedSheet == nil else { return }
-        spaceEditor = SpaceEditorDraft(space: space)
-    }
-
     private func focusProjectList() {
         guard isListActive else { return }
         if cursorProjectID == nil { cursorProjectID = manager.selectedProjectID }
@@ -230,10 +235,10 @@ struct ProjectsPanelView: View {
 
     private func handleProjectKey(_ event: NSEvent) -> Bool {
         guard keyboardOwner.view?.window?.firstResponder === keyboardOwner.view,
-              isListActive, !manager.activeSpaceProjects.isEmpty,
+              isListActive, !manager.displayedProjects.isEmpty,
               event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
         else { return false }
-        let projects = manager.activeSpaceProjects
+        let projects = manager.displayedProjects
         let index = cursorProjectID.flatMap { id in projects.firstIndex { $0.id == id } }
             ?? projects.firstIndex { $0.id == manager.selectedProjectID } ?? 0
         switch event.keyCode {
@@ -251,7 +256,7 @@ struct ProjectsPanelView: View {
     }
 
     private func updateProjectDrag(source: UUID, location: CGPoint) {
-        guard manager.activeSpaceProjects.contains(where: { $0.id == source }) else {
+        guard manager.displayedProjects.contains(where: { $0.id == source }) else {
             endProjectDrag()
             return
         }
@@ -261,7 +266,7 @@ struct ProjectsPanelView: View {
             $0.key != source && $0.value.contains(location)
         })?.key else { return }
         withAnimation(.easeInOut(duration: 0.12)) {
-            manager.moveProject(source, to: target)
+            manager.moveDisplayedProject(source, to: target)
         }
     }
 

@@ -214,6 +214,10 @@ final class AppSettings {
         setFontSize(action.fontSize(fontSize(for: role), role: role), for: role)
     }
 
+    var spacesEnabled: Bool {
+        didSet { if spacesEnabled != oldValue { save() } }
+    }
+
     var openWebLinksInDefaultBrowser: Bool {
         didSet { save() }
     }
@@ -324,6 +328,7 @@ final class AppSettings {
         editorFontSize = FontSizeRole.editor.validated(toml[FontSizeRole.editor.configKey]?.double)
         tableFontSize = FontSizeRole.table.validated(toml[FontSizeRole.table.configKey]?.double)
         readerFontSize = FontSizeRole.reader.validated(toml[FontSizeRole.reader.configKey]?.double)
+        spacesEnabled = toml["workspace.spaces-enabled"]?.bool ?? false
         openWebLinksInDefaultBrowser = toml["browser.open-web-links-in-default-browser"]?.bool ?? true
         gitViewMode = GitViewMode(rawValue: toml["git.view-mode"]?.string ?? "") ?? .tree
         if let rules = toml["git.host-providers"]?.strings,
@@ -393,6 +398,7 @@ final class AppSettings {
         theme = .system
         themeDark = Theme.defaultDarkThemeName
         themeLight = Theme.defaultLightThemeName
+        spacesEnabled = false
         openWebLinksInDefaultBrowser = true
         gitViewMode = .tree
         gitHostingRules = []
@@ -431,6 +437,9 @@ final class AppSettings {
         }
         for role in FontSizeRole.allCases {
             lines.append("\(role.configKey) = \(TOML.number(fontSize(for: role)))")
+        }
+        if spacesEnabled {
+            lines.append("workspace.spaces-enabled = true")
         }
         if !openWebLinksInDefaultBrowser {
             lines.append("browser.open-web-links-in-default-browser = false")

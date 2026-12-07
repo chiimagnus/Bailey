@@ -227,6 +227,72 @@ final class AppSettingsTests: XCTestCase {
         }
     }
 
+    func testMultilineSettingsCommitIsAtomicAndUnchangedDraftDoesNotWrite() throws {
+        let url = try XCTUnwrap(configURL)
+        let settings = AppSettings(configURL: url)
+        var draft = SettingsRuleDraft()
+        draft.text = "**/.git\r\n**/node_modules\r\n"
+        let rules = SettingsView.excludedFileRules(try XCTUnwrap(draft.text))
+        XCTAssertEqual(rules, ["**/.git", "**/node_modules"])
+        draft.commit(rules: rules, current: settings.filesExclude, apply: settings.applyFilesExclude)
+        XCTAssertNil(draft.text)
+        XCTAssertNil(draft.error)
+        let bytes = try Data(contentsOf: url)
+
+        draft.text = "../invalid"
+        draft.commit(rules: SettingsView.excludedFileRules(try XCTUnwrap(draft.text)),
+                     current: settings.filesExclude, apply: settings.applyFilesExclude)
+        XCTAssertNotNil(draft.error)
+        XCTAssertEqual(draft.text, "../invalid")
+        XCTAssertEqual(settings.filesExclude, rules)
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+
+        draft.commit(rules: rules, current: settings.filesExclude) { _ in
+            XCTFail("An unchanged rule set must not write")
+        }
+        XCTAssertNil(draft.error)
+        XCTAssertEqual(SettingsView.excludedFileRules(""), [])
+        XCTAssertEqual(SettingsView.excludedFileRules("a\n\nb"), ["a", "", "b"])
+    }
+
+    func testSpacesPreferenceDefaultsOffAndPersistsOnlyWhenEnabled() throws {
+        let url = try XCTUnwrap(configURL)
+        let fresh = AppSettings(configURL: url)
+        XCTAssertFalse(fresh.spacesEnabled)
+
+        try "workspace.selected = [\"projects\"]\n".write(to: url, atomically: true, encoding: .utf8)
+        let legacy = AppSettings(configURL: url)
+        XCTAssertFalse(legacy.spacesEnabled)
+
+        legacy.spacesEnabled = true
+        XCTAssertEqual(TOML.parse(at: url)?["workspace.spaces-enabled"]?.bool, true)
+        let domain = "bailey-spaces-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let restored = AppSettings(configURL: url, languageDefaults: defaults, languageDomain: domain)
+        XCTAssertTrue(restored.spacesEnabled)
+
+        restored.spacesEnabled = false
+        XCTAssertNil(TOML.parse(at: url)?["workspace.spaces-enabled"])
+        XCTAssertFalse(AppSettings(configURL: url).spacesEnabled)
+
+        restored.spacesEnabled = true
+        restored.resetToDefaults()
+        XCTAssertFalse(restored.spacesEnabled)
+        XCTAssertFalse(AppSettings(configURL: url).spacesEnabled)
+        XCTAssertNil(TOML.parse(at: url)?["workspace.spaces-enabled"])
+    }
+
+    func testSpacesPreferenceReadsExplicitFalseAndRejectsNonBooleanValues() throws {
+        let url = try XCTUnwrap(configURL)
+        for value in ["false", "\"true\"", "1", "[true]"] {
+            let text = "workspace.spaces-enabled = \(value)\n"
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            XCTAssertFalse(AppSettings(configURL: url).spacesEnabled, value)
+            XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), text)
+        }
+    }
+
     func testFilesExcludeDefaultsExplicitEmptyAndPersistence() throws {
         let settings = AppSettings(configURL: configURL)
         let defaultPatterns = ["**/.git", "**/.svn", "**/.hg", "**/.jj", "**/.DS_Store", "**/Thumbs.db"]

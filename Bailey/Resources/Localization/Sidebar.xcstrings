@@ -172,16 +172,6 @@
         }
       }
     },
-    "Save Space": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "保存"
-          }
-        }
-      }
-    },
     "Remove Empty Space": {
       "localizations": {
         "zh-Hans": {

@@ -17,6 +17,17 @@ final class Project: nonisolated Identifiable {
     var customDirectory: String {
         didSet { if customDirectory != oldValue { onSnapshotChange?() } }
     }
+    private var storedCustomName: String?
+    var customName: String? {
+        get { storedCustomName }
+        set {
+            let name = Self.normalizedName(newValue)
+            guard name != storedCustomName else { return }
+            storedCustomName = name
+            onSnapshotChange?()
+        }
+    }
+
     /// Selected SSH host, if this sidebar root is remote.
     let sshHost: String?
     /// An explicitly added SSH file is anchored to its parent directory.
@@ -58,8 +69,9 @@ final class Project: nonisolated Identifiable {
     @ObservationIgnored var onPresentationWindow: (() -> NSWindow?)?
     private(set) var isClosingPanels = false
     init(customDirectory: String, sshHost: String? = nil, pinnedFile: String? = nil,
-         layout: DockWindowLayout) {
+         customName: String? = nil, layout: DockWindowLayout) {
         self.customDirectory = customDirectory
+        storedCustomName = Self.normalizedName(customName)
         self.sshHost = sshHost
         self.pinnedFile = pinnedFile
         dock = DockWorkspaceModel(layout: layout)
@@ -76,10 +88,17 @@ final class Project: nonisolated Identifiable {
             }
     }
 
-    var name: String {
+    var name: String { customName ?? defaultName }
+
+    var defaultName: String {
         let path = pinnedFile ?? customDirectory
         let name = (path as NSString).lastPathComponent
         return name.isEmpty ? path : name
+    }
+
+    private static func normalizedName(_ name: String?) -> String? {
+        guard let name = name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
+        return name
     }
 
     /// Every terminal session across the project's independent tabs.

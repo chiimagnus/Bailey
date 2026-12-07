@@ -157,6 +157,18 @@ final class WorkspaceApplication {
 
     var windowCount: Int { windows.count }
 
+    struct SpaceSettingsTarget: Hashable {
+        let window: UUID
+        let space: UUID
+    }
+
+    var pendingSpaceSettings: SpaceSettingsTarget?
+
+    func takeSpaceSettingsRequest() -> SpaceSettingsTarget? {
+        defer { pendingSpaceSettings = nil }
+        return pendingSpaceSettings
+    }
+
     /// Settings is not a workspace window. Resolve only registered workspace
     /// windows, retaining their creation order for an unambiguous picker.
     func workspaceWindowsForSettings(excluding closingWindow: NSWindow? = nil) -> [WorkspaceWindowModel] {

@@ -32,6 +32,7 @@ nonisolated struct SessionSnapshot: Codable, Equatable, Sendable {
         var tabs: [TabSnapshot]
         var selectedTabIndex: Int?
         var groups: [DockSavedGroup]
+        var customName: String? = nil
     }
 
     struct SpaceSnapshot: Codable, Equatable, Sendable {

@@ -349,10 +349,10 @@ struct CommandPaletteView: View {
                 manager.selectPreviousPanel()
             },
             PaletteCommand(id: "next-project", title: LocalizedStringResource("Next Project", table: "Interface"), systemImage: "arrow.right.square", shortcut: "⌥⌘]") {
-                manager.selectNextProject()
+                manager.selectNextProject(inActiveSpace: AppSettings.shared.spacesEnabled)
             },
             PaletteCommand(id: "prev-project", title: LocalizedStringResource("Previous Project", table: "Interface"), systemImage: "arrow.left.square", shortcut: "⌥⌘[") {
-                manager.selectPreviousProject()
+                manager.selectPreviousProject(inActiveSpace: AppSettings.shared.spacesEnabled)
             },
         ]
 
@@ -369,7 +369,7 @@ struct CommandPaletteView: View {
             )
         }
 
-        for (index, project) in manager.activeSpaceProjects.enumerated() where project.id != manager.selectedProjectID {
+        for (index, project) in manager.displayedProjects.enumerated() where project.id != manager.selectedProjectID {
             let projectID = project.id
             items.append(
                 PaletteCommand(

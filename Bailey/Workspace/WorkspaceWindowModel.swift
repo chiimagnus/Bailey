@@ -18,6 +18,7 @@ enum ToolPanel {
 final class WorkspaceWindowModel {
     var fileHistoryRequest: FileHistoryRequest?
     let dockLayout: DockWindowLayout
+    let settingsIdentity = UUID()
     struct Space: Identifiable {
         let id: UUID
         var name: String
@@ -72,21 +73,30 @@ final class WorkspaceWindowModel {
         }
     }
 
-    private static let defaultSpaceID = UUID()
-    private(set) var spaces = [Space(id: defaultSpaceID, name: "")]
-    private(set) var selectedSpaceID = defaultSpaceID
+    private let defaultSpaceID: UUID
+    private(set) var spaces: [Space]
+    private(set) var selectedSpaceID: UUID
     // Unassigned projects belong to the default Space. This is window-owned
     // organization; Project continues to own its live tabs and native views.
     private var projectSpaces: [UUID: UUID] = [:]
 
     var activeSpaceProjects: [Project] { projects(inSpace: selectedSpaceID) }
+    var displayedProjects: [Project] {
+        AppSettings.shared.spacesEnabled ? activeSpaceProjects : projects
+    }
+
+    var ungroupedFallbackProjectID: UUID? {
+        guard !AppSettings.shared.spacesEnabled, selectedProjectID == nil else { return nil }
+        return projects.first?.id
+    }
+
 
     func projects(inSpace id: UUID) -> [Project] {
         projects.filter { spaceID(for: $0.id) == id }
     }
 
     private func spaceID(for projectID: UUID) -> UUID {
-        projectSpaces[projectID] ?? Self.defaultSpaceID
+        projectSpaces[projectID] ?? defaultSpaceID
     }
 
     var projects: [Project] = [] {
@@ -186,6 +196,10 @@ final class WorkspaceWindowModel {
     /// Constructing a SwiftUI State value must not register or consume a saved window.
     init(application: WorkspaceApplication) {
         self.application = application
+        let defaultSpaceID = UUID()
+        self.defaultSpaceID = defaultSpaceID
+        spaces = [Space(id: defaultSpaceID, name: "")]
+        selectedSpaceID = defaultSpaceID
         git = GitStatusModel(operations: application.gitOperations)
         dockLayout = DockWindowLayout()
         git.onWorktreeFolderSnapshotChange = { [weak self] in self?.requestSave() }
@@ -294,8 +308,10 @@ final class WorkspaceWindowModel {
     // MARK: - Projects
 
     /// Only an explicitly selected folder creates or selects a local project.
-    func addLocalFolders(_ urls: [URL]) {
-        let destinationSpace = selectedSpaceID
+    /// A scoped addition never reveals a project in a different Space.
+    func addLocalFolders(_ urls: [URL], toSpace destination: UUID? = nil) {
+        let destinationSpace = destination ?? selectedSpaceID
+        guard !isClosed, spaces.contains(where: { $0.id == destinationSpace }) else { return }
         for url in urls {
             guard url.isFileURL, url.host == nil || url.host == "localhost" else { continue }
             let root = url.standardizedFileURL.path
@@ -308,11 +324,16 @@ final class WorkspaceWindowModel {
             if let existing = projects.first(where: {
                 $0.sshHost == nil && $0.customDirectory == root
             }) {
-                selectedProjectID = existing.id
+                if destination == nil || (
+                    spaceID(for: existing.id) == destinationSpace && selectedSpaceID == destinationSpace
+                ) {
+                    selectedProjectID = existing.id
+                }
                 continue
             }
             let project = Project(customDirectory: root, layout: dockLayout)
-            insert(project, in: destinationSpace)
+            let select = destination == nil || selectedSpaceID == destinationSpace
+            insert(project, in: destinationSpace, select: select)
         }
     }
 
@@ -420,9 +441,14 @@ final class WorkspaceWindowModel {
 
     /// The SSH picker and Git worktree menu add one remote item per action.
     func addSSHItem(
-        host: String, path: String, isCurrentTarget: @MainActor () -> Bool
+        host: String, path: String, toSpace destination: UUID? = nil,
+        isCurrentTarget: @MainActor () -> Bool
     ) async throws {
-        let destinationSpace = selectedSpaceID
+        let initialSpace = selectedSpaceID
+        let initialProject = selectedProjectID
+        let destinationSpace = destination ?? initialSpace
+        guard !isClosed, spaces.contains(where: { $0.id == destinationSpace }),
+              destination == nil || isCurrentTarget() else { return }
         let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard SSHHostWorkspaces.validHost(host) else {
             throw SSHItemError.invalidHost
@@ -433,19 +459,26 @@ final class WorkspaceWindowModel {
         guard let stat = try await backend.stat(path: path),
               stat.isDirectory || stat.isRegular
         else { throw SSHItemError.notFound(path) }
-        guard isCurrentTarget(), selectedSpaceID == destinationSpace else { return }
+        guard isCurrentTarget(), !isClosed, spaces.contains(where: { $0.id == destinationSpace }),
+              destination != nil || selectedSpaceID == destinationSpace else { return }
         let root = stat.isDirectory ? path : (path as NSString).deletingLastPathComponent
         let file = stat.isDirectory ? nil : path
+        let select = destination == nil || (
+            initialSpace == destinationSpace && selectedSpaceID == destinationSpace
+                && selectedProjectID == initialProject
+        )
         if let existing = projects.first(where: {
             $0.sshHost == host && $0.customDirectory == root
                 && $0.pinnedFile == file
         }) {
-            selectedProjectID = existing.id
+            if select && (destination == nil || spaceID(for: existing.id) == destinationSpace) {
+                selectedProjectID = existing.id
+            }
             return
         }
         let project = Project(customDirectory: root, sshHost: host, pinnedFile: file, layout: dockLayout)
         if let file { project.openFile(file) }
-        insert(project, in: destinationSpace)
+        insert(project, in: destinationSpace, select: select)
     }
 
     private enum SSHItemError: LocalizedError {
@@ -521,15 +554,15 @@ final class WorkspaceWindowModel {
         }
     }
 
-    private func insert(_ project: Project, in space: UUID) {
-        if space != Self.defaultSpaceID { projectSpaces[project.id] = space }
+    private func insert(_ project: Project, in space: UUID, select: Bool) {
+        if space != defaultSpaceID { projectSpaces[project.id] = space }
         if let selectedProjectID, spaceID(for: selectedProjectID) == space,
            let index = projects.firstIndex(where: { $0.id == selectedProjectID }) {
             projects.insert(project, at: index + 1)
         } else {
             projects.append(project)
         }
-        selectedProjectID = project.id
+        if select { selectedProjectID = project.id }
     }
 
     /// Called as soon as SwiftUI gives this manager an AppKit window. A
@@ -675,20 +708,29 @@ final class WorkspaceWindowModel {
         requestSave()
     }
 
-    func addSpace(named name: String, icon: String = Space.defaultIcon) {
+    @discardableResult
+    func addSpace(named name: String, icon: String = Space.defaultIcon) -> UUID? {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, let icon = Space.validatedIcon(icon) else { return }
+        guard !isClosed, !name.isEmpty, let icon = Space.validatedIcon(icon) else { return nil }
         let space = Space(id: UUID(), name: name, icon: icon)
         spaces.append(space)
         selectSpace(space.id)
+        return space.id
     }
 
-    func updateSpace(_ id: UUID, name: String, icon: String) {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let index = spaces.firstIndex(where: { $0.id == id }),
-              !name.isEmpty || spaces[index].name.isEmpty,
-              let icon = Space.validatedIcon(icon),
-              spaces[index].name != name || spaces[index].icon != icon else { return }
+    func addSpaceForSettings() -> WorkspaceApplication.SpaceSettingsTarget? {
+        let name = String(localized: "Untitled Space", table: "Settings")
+        guard let id = addSpace(named: name) else { return nil }
+        return .init(window: settingsIdentity, space: id)
+    }
+
+    func updateSpace(_ id: UUID, name: String? = nil, icon: String? = nil) {
+        guard !isClosed, let index = spaces.firstIndex(where: { $0.id == id }) else { return }
+        let current = spaces[index]
+        let name = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? current.name
+        let checkedIcon = icon == nil ? current.icon : icon.flatMap(Space.validatedIcon)
+        guard !name.isEmpty || current.name.isEmpty, let icon = checkedIcon,
+              current.name != name || current.icon != icon else { return }
         var edited = spaces[index]
         edited.name = name
         edited.icon = icon
@@ -697,7 +739,7 @@ final class WorkspaceWindowModel {
     }
 
     func moveSpace(_ id: UUID, to targetID: UUID) {
-        guard id != targetID, let source = spaces.firstIndex(where: { $0.id == id }),
+        guard !isClosed, id != targetID, let source = spaces.firstIndex(where: { $0.id == id }),
               let target = spaces.firstIndex(where: { $0.id == targetID }) else { return }
         let space = spaces.remove(at: source)
         spaces.insert(space, at: target)
@@ -705,13 +747,13 @@ final class WorkspaceWindowModel {
     }
 
     func canRemoveSpace(_ id: UUID) -> Bool {
-        id != Self.defaultSpaceID && spaces.contains { $0.id == id }
+        id != defaultSpaceID && spaces.contains { $0.id == id }
             && !projects.contains { spaceID(for: $0.id) == id }
     }
 
     func removeSpace(_ id: UUID) {
         guard canRemoveSpace(id) else { return }
-        if selectedSpaceID == id { selectSpace(Self.defaultSpaceID) }
+        if selectedSpaceID == id { selectSpace(defaultSpaceID) }
         spaces.removeAll { $0.id == id }
         requestSave()
     }
@@ -733,17 +775,33 @@ final class WorkspaceWindowModel {
 
     /// Moves a dragged project across `targetID`: after it when moving down,
     /// or before it when moving up. Selection continues to follow its project ID.
-    func moveProject(_ draggedID: UUID, to targetID: UUID) {
-        guard draggedID != targetID,
-              spaceID(for: draggedID) == selectedSpaceID, spaceID(for: targetID) == selectedSpaceID,
-              let draggedIndex = projects.firstIndex(where: { $0.id == draggedID }),
-              let targetIndex = projects.firstIndex(where: { $0.id == targetID })
-        else { return }
+    func moveProject(_ draggedID: UUID, to targetID: UUID, inSpace space: UUID? = nil) {
+        let space = space ?? selectedSpaceID
+        guard !isClosed, draggedID != targetID, spaces.contains(where: { $0.id == space }) else { return }
+        let slots = projects.indices.filter { spaceID(for: projects[$0].id) == space }
+        var ordered = slots.map { projects[$0] }
+        guard let source = ordered.firstIndex(where: { $0.id == draggedID }),
+              let target = ordered.firstIndex(where: { $0.id == targetID }) else { return }
 
-        var reorderedProjects = projects
-        let draggedProject = reorderedProjects.remove(at: draggedIndex)
-        reorderedProjects.insert(draggedProject, at: targetIndex)
-        projects = reorderedProjects
+        let dragged = ordered.remove(at: source)
+        ordered.insert(dragged, at: target)
+        var updated = projects
+        for (index, item) in zip(slots, ordered) { updated[index] = item }
+        projects = updated
+    }
+
+    func moveDisplayedProject(_ source: UUID, to target: UUID) {
+        if AppSettings.shared.spacesEnabled {
+            moveProject(source, to: target)
+        } else {
+            guard !isClosed, source != target,
+                  let first = projects.firstIndex(where: { $0.id == source }),
+                  let last = projects.firstIndex(where: { $0.id == target }) else { return }
+            var updated = projects
+            let moved = updated.remove(at: first)
+            updated.insert(moved, at: last)
+            projects = updated
+        }
     }
 
     func selectProject(index: Int) {
@@ -757,16 +815,16 @@ final class WorkspaceWindowModel {
         selectedProjectID = id
     }
 
-    func selectNextProject() {
-        shiftProjectSelection(by: 1)
+    func selectNextProject(inActiveSpace: Bool = true) {
+        shiftProjectSelection(by: 1, inActiveSpace: inActiveSpace)
     }
 
-    func selectPreviousProject() {
-        shiftProjectSelection(by: -1)
+    func selectPreviousProject(inActiveSpace: Bool = true) {
+        shiftProjectSelection(by: -1, inActiveSpace: inActiveSpace)
     }
 
-    private func shiftProjectSelection(by offset: Int) {
-        let projects = activeSpaceProjects
+    private func shiftProjectSelection(by offset: Int, inActiveSpace: Bool) {
+        let projects = inActiveSpace ? activeSpaceProjects : self.projects
         guard !projects.isEmpty,
               let current = projects.firstIndex(where: { $0.id == selectedProjectID })
         else { return }
@@ -2021,7 +2079,8 @@ final class WorkspaceWindowModel {
                     pinnedFile: project.pinnedFile,
                     tabs: tabs,
                     selectedTabIndex: savedTabs.firstIndex { $0.0.id == project.selectedTabID },
-                    groups: project.dock.snapshot(tabIDs: savedTabs.map { $0.0.id })
+                    groups: project.dock.snapshot(tabIDs: savedTabs.map { $0.0.id }),
+                    customName: project.customName
                 )
             },
             selectedProjectIndex: projects.firstIndex { $0.id == selectedProjectID },
@@ -2038,7 +2097,7 @@ final class WorkspaceWindowModel {
                 )
             } : nil,
             selectedSpaceID: savesSpaces ? selectedSpaceID : nil,
-            defaultSpaceID: savesSpaces ? Self.defaultSpaceID : nil
+            defaultSpaceID: savesSpaces ? defaultSpaceID : nil
         )
         return (snapshot, histories)
     }
@@ -2084,7 +2143,7 @@ final class WorkspaceWindowModel {
             guard let directory = saved.customDirectory, directory.hasPrefix("/"),
                   saved.sshHost != nil || saved.pinnedFile == nil else { continue }
             let project = Project(customDirectory: directory, sshHost: saved.sshHost,
-                                  pinnedFile: saved.pinnedFile, layout: dockLayout)
+                                  pinnedFile: saved.pinnedFile, customName: saved.customName, layout: dockLayout)
             let tabs = project.restoreTabs(from: saved.tabs, histories: histories)
             let savedTab = saved.selectedTabIndex.flatMap { tabs.indices.contains($0) ? tabs[$0] : nil }
             if let tab = savedTab ?? tabs.last { project.selectTab(tab.id) }
@@ -2099,18 +2158,18 @@ final class WorkspaceWindowModel {
             var assigned: Set<UUID> = []
             spaces = savedSpaces.compactMap { saved in
                 guard seen.insert(saved.id).inserted else { return nil }
-                let id = saved.id == savedDefault.id ? Self.defaultSpaceID : saved.id
+                let id = saved.id == savedDefault.id ? defaultSpaceID : saved.id
                 for index in saved.projectIndices {
                     guard let project = restoredProjectIDs[index], assigned.insert(project).inserted else { continue }
-                    if id != Self.defaultSpaceID { projectSpaces[project] = id }
+                    if id != defaultSpaceID { projectSpaces[project] = id }
                 }
                 return Space(id: id, name: saved.name,
                              selectedProjectID: saved.selectedProjectIndex.flatMap { restoredProjectIDs[$0] },
                              icon: saved.iconValue.flatMap(Space.validatedIcon) ?? Space.defaultIcon)
             }
             let requested = snapshot.selectedSpaceID == savedDefault.id
-                ? Self.defaultSpaceID : snapshot.selectedSpaceID
-            selectedSpaceID = spaces.first { $0.id == requested }?.id ?? Self.defaultSpaceID
+                ? defaultSpaceID : snapshot.selectedSpaceID
+            selectedSpaceID = spaces.first { $0.id == requested }?.id ?? defaultSpaceID
         }
         guard !projects.isEmpty || snapshot.spaces?.isEmpty == false else { return false }
         git.restoreWorktreeFolders(snapshot.gitWorktreeFolders)

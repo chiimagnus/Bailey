@@ -1,91 +1,38 @@
 import SwiftUI
 
-struct SpaceEditorDraft: Identifiable {
-    let id = UUID()
-    let space: WorkspaceWindowModel.Space?
-    var name: String
-    var icon: String
-
-    init(space: WorkspaceWindowModel.Space?) {
-        self.space = space
-        name = space?.name ?? ""
-        icon = space?.icon ?? WorkspaceWindowModel.Space.defaultIcon
-    }
-
-    var canSave: Bool {
-        space?.name.isEmpty == true || !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-
-    func save(to owner: WorkspaceWindowModel) {
-        guard canSave, !owner.isClosed else { return }
-        if let space { owner.updateSpace(space.id, name: name, icon: icon) }
-        else { owner.addSpace(named: name, icon: icon) }
-    }
-}
-
-struct SpaceEditorSheet: View {
-    @Environment(\.dismiss) private var dismiss
-    @State var draft: SpaceEditorDraft
-    let owner: WorkspaceWindowModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(draft.space == nil
-                 ? String(localized: "New Space…", table: "Sidebar")
-                 : String(localized: "Edit Space…", table: "Sidebar"))
-                .font(.headline)
-            Form {
-                Section { SpaceEditorFields(draft: $draft) }
-            }
-            .formStyle(.grouped)
-            .frame(height: 116)
-            HStack {
-                Spacer()
-                Button(String(localized: "Cancel", table: "Sidebar")) { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button(String(localized: "Save Space", table: "Sidebar")) {
-                    dismiss()
-                    draft.save(to: owner)
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(!draft.canSave)
-            }
-        }
-        .padding(20)
-        .frame(width: 360)
-    }
-}
-
-struct SpaceEditorFields: View {
-    @Binding var draft: SpaceEditorDraft
-
-    var body: some View {
-        TextField(String(localized: "Space Name", table: "Sidebar"), text: $draft.name,
-                  prompt: draft.space.map { Text($0.displayName) })
-            .autocorrectionDisabled()
-            .accessibilityIdentifier("bailey.projects.space.name")
-        LabeledContent(String(localized: "Space Icon", table: "Sidebar")) {
-            SpaceIconButton(icon: $draft.icon)
-        }
-    }
-}
-
 struct SpaceGlyph: View {
     let icon: String
-
-    init(icon: String) { self.icon = icon }
-    init(space: WorkspaceWindowModel.Space) { self.init(icon: space.icon) }
+    var size: CGFloat = 14
 
     var body: some View {
-        if let symbol = WorkspaceWindowModel.Space.Symbol(rawValue: icon) {
-            Image(systemName: symbol.rawValue)
-        } else {
-            Text(verbatim: icon)
+        Group {
+            if WorkspaceWindowModel.Space.Symbol(rawValue: icon) != nil {
+                Image(systemName: icon)
+                    .symbolRenderingMode(.monochrome)
+                    .imageScale(.medium)
+            } else {
+                Text(verbatim: icon)
+            }
         }
+        .font(.system(size: size, weight: .medium))
+        .lineLimit(1)
     }
 }
 
-private struct SpaceIconButton: View {
+/// The identical tile surrounds the current icon in the list and in the editor.
+struct SpaceIconSwatch: View {
+    let icon: String
+    var side: CGFloat = 32
+
+    var body: some View {
+        SpaceGlyph(icon: icon, size: side * 0.53)
+            .frame(width: side, height: side)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: side / 4))
+            .contentShape(Rectangle())
+    }
+}
+
+struct SpaceIconButton: View {
     @Binding var icon: String
     @State private var isOpen = false
 
@@ -93,11 +40,9 @@ private struct SpaceIconButton: View {
         Button {
             isOpen.toggle()
         } label: {
-            SpaceGlyph(icon: icon)
-                .font(.system(size: 17))
-                .frame(width: 26, height: 24)
+            SpaceIconSwatch(icon: icon)
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(.plain)
         .accessibilityLabel(String(localized: "Space Icon", table: "Sidebar"))
         .accessibilityValue(WorkspaceWindowModel.Space.Symbol(rawValue: icon)?.title ?? icon)
         .accessibilityIdentifier("bailey.projects.space.iconPicker")
@@ -218,7 +163,7 @@ private struct SpaceIconPicker: View {
                     }
                     .padding(.horizontal, 10)
                 }
-                .frame(height: 178)
+                .frame(height: mode == .emoji ? 178 : 217)
                 .accessibilityIdentifier("bailey.projects.space.iconGrid")
                 .overlay {
                     if emoji.isEmpty && symbols.isEmpty {
@@ -283,8 +228,7 @@ private struct SpaceIconPicker: View {
 
     private func tile(_ value: String, label: String) -> some View {
         Button { onSelect(value) } label: {
-            SpaceGlyph(icon: value)
-                .font(.system(size: 19))
+            SpaceGlyph(icon: value, size: 19)
                 .frame(width: tileSide, height: tileSide)
                 .background(Color.primary.opacity(value == icon ? 0.10 : 0), in: RoundedRectangle(cornerRadius: 6))
                 .contentShape(Rectangle())

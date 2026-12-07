@@ -105,7 +105,7 @@ final class SettingsNavigationUITests: XCTestCase {
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("WorkspaceAlpha/README.md", text: "# Settings fixture\n")
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
-                                                   project: file.deletingLastPathComponent())
+                                                   configurationHome: fixture.root, project: file.deletingLastPathComponent())
         app.typeKey(",", modifierFlags: .command)
         let window = WorkspaceUITestSupport.settingsWindow(in: app)
         XCTAssertTrue(window.waitForExistence(timeout: 10))
@@ -117,20 +117,41 @@ final class SettingsNavigationUITests: XCTestCase {
         )
         XCTAssertEqual(XCTWaiter.wait(for: [title], timeout: 6), .completed)
         XCTAssertFalse(window.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Projects")).firstMatch.exists)
+        let toggle = window.descendants(matching: .any).matching(identifier: "bailey.settings.spacesEnabled").firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        let config = fixture.root.appendingPathComponent(".config/bailey-dev/config.toml")
+        let initialShot = XCTAttachment(screenshot: window.screenshot())
+        initialShot.name = "Spaces off by default and switch without glass"
+        initialShot.lifetime = .keepAlways
+        add(initialShot)
+        XCTAssertFalse(try String(contentsOf: config).contains("workspace.spaces-enabled = true"))
+        XCTAssertFalse(window.buttons["bailey.settings.addSpace"].exists, window.debugDescription)
+        XCTAssertFalse(app.buttons["bailey.projects.space"].exists)
+        toggle.click()
         let defaultSpace = window.buttons["bailey.settings.spaceRow"].firstMatch
         XCTAssertTrue(defaultSpace.waitForExistence(timeout: 5))
         XCTAssertFalse(window.staticTexts["WorkspaceAlpha"].exists)
         defaultSpace.click()
-        XCTAssertTrue(window.staticTexts["WorkspaceAlpha"].firstMatch.waitForExistence(timeout: 5),
-                      "The detail page lists the projects in this Space")
-        window.buttons["Cancel"].click()
+        let membership = window.descendants(matching: .any).matching(identifier: "bailey.settings.spaceProject")
+            .matching(NSPredicate(format: "label CONTAINS %@", "WorkspaceAlpha")).firstMatch
+        XCTAssertTrue(membership.waitForExistence(timeout: 5),
+                      "The detail page lists the projects in this Space: \(window.debugDescription)")
+        XCTAssertFalse(window.buttons["Cancel"].exists)
+        XCTAssertFalse(window.buttons["Save Space"].exists)
+        window.buttons["bailey.settings.back"].click()
         let addSpace = window.buttons["bailey.settings.addSpace"]
         XCTAssertTrue(addSpace.waitForExistence(timeout: 5))
         addSpace.click()
         let name = window.textFields["bailey.projects.space.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 5))
-        name.click()
+        XCTAssertFalse(window.sheets.firstMatch.exists)
+        XCTAssertEqual(name.value as? String, "Untitled Space")
+        XCTAssertFalse(window.buttons["Create Space"].exists)
+        app.activate()
+        name.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5)).click()
+        app.typeKey("a", modifierFlags: .command)
         name.typeText("Settings Space")
+        app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
         let icon = window.buttons["bailey.projects.space.iconPicker"]
         XCTAssertTrue(icon.exists)
         icon.click()
@@ -143,7 +164,7 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(folder.waitForExistence(timeout: 5))
         folder.click()
         XCTAssertEqual(icon.value as? String, "Folder")
-        window.buttons["Create Space"].click()
+        window.buttons["bailey.settings.back"].click()
         let rows = window.buttons.matching(identifier: "bailey.settings.spaceRow")
         let created = rows.matching(NSPredicate(format: "label CONTAINS %@", "Settings Space")).firstMatch
         XCTAssertTrue(created.waitForExistence(timeout: 5), window.debugDescription)
@@ -152,19 +173,124 @@ final class SettingsNavigationUITests: XCTestCase {
         listShot.lifetime = .keepAlways
         add(listShot)
         created.rightClick()
-        let moveUp = app.menuItems["Move Up"].firstMatch
-        XCTAssertTrue(moveUp.waitForExistence(timeout: 5))
-        moveUp.click()
-        XCTAssertTrue(rows.firstMatch.label.contains("Settings Space"))
+        XCTAssertFalse(app.menuItems["Move Up"].exists)
+        XCTAssertFalse(app.menuItems["Move Down"].exists)
+        XCTAssertFalse(app.menuItems["Remove Empty Space"].exists)
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        let grips = window.descendants(matching: .any).matching(identifier: "bailey.settings.spaceGrip")
+        XCTAssertEqual(grips.count, 2)
         created.click()
-        let remove = window.buttons["Remove Empty Space"]
-        XCTAssertTrue(remove.waitForExistence(timeout: 5))
-        remove.click()
-        XCTAssertFalse(created.exists)
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.click()
+        name.typeKey("a", modifierFlags: .command)
+        name.typeText("Studio")
+        app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
+        XCTAssertEqual(name.value as? String, "Studio")
+        XCTAssertFalse(window.buttons["Save Space"].exists)
+        XCTAssertFalse(window.buttons["Cancel"].exists)
+        let detailShot = XCTAttachment(screenshot: window.screenshot())
+        detailShot.name = "Native Space settings with no save or cancel"
+        detailShot.lifetime = .keepAlways
+        add(detailShot)
+        window.buttons["bailey.settings.back"].click()
+        let studio = rows.matching(NSPredicate(format: "label CONTAINS %@", "Studio")).firstMatch
+        XCTAssertTrue(studio.waitForExistence(timeout: 5), window.debugDescription)
+        toggle.click()
+        XCTAssertTrue(window.buttons["bailey.settings.addSpace"].waitForNonExistence(timeout: 5))
+        XCTAssertFalse(try String(contentsOf: config).contains("workspace.spaces-enabled = true"))
+        XCTAssertFalse(app.buttons["bailey.projects.space"].exists)
+        let ungroupedProject = app.buttons.matching(identifier: "bailey.project.row").firstMatch
+        XCTAssertTrue(ungroupedProject.waitForExistence(timeout: 6))
+        toggle.click()
+        XCTAssertTrue(studio.waitForExistence(timeout: 5))
+        XCTAssertTrue(try String(contentsOf: config).contains("workspace.spaces-enabled = true"))
         let shot = XCTAttachment(screenshot: window.screenshot())
         shot.name = "Native Spaces settings"
         shot.lifetime = .keepAlways
         add(shot)
+    }
+
+    func testSpaceProjectSettingsAddRenameAndRemoveWithoutDeletingFiles() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let second = try fixture.file("WorkspaceBeta/README.md", text: "# Second\n")
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "workspace.spaces-enabled = true\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root)
+        app.typeKey(",", modifierFlags: .command)
+        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        XCTAssertTrue(window.waitForExistence(timeout: 10))
+        let spaces = window.outlines.staticTexts["Spaces"].firstMatch
+        XCTAssertTrue(spaces.waitForExistence(timeout: 5))
+        spaces.click()
+        let space = window.buttons["bailey.settings.spaceRow"].firstMatch
+        XCTAssertTrue(space.waitForExistence(timeout: 5))
+        space.click()
+        let menu = window.descendants(matching: .any).matching(identifier: "bailey.settings.spaceAddProject").firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.click()
+        let local = app.menuItems["Add Local Folder…"].firstMatch
+        XCTAssertTrue(local.waitForExistence(timeout: 5), window.debugDescription)
+        local.click()
+        try WorkspaceUITestSupport.choose(second.deletingLastPathComponent(), in: app, window: window)
+
+        let projects = window.descendants(matching: .any).matching(identifier: "bailey.settings.spaceProject")
+        let beta = projects.matching(NSPredicate(format: "label CONTAINS %@", "WorkspaceBeta")).firstMatch
+        XCTAssertTrue(beta.waitForExistence(timeout: 5), window.debugDescription)
+        beta.rightClick()
+        let rename = app.menuItems["Rename Project…"].firstMatch
+        XCTAssertTrue(rename.waitForExistence(timeout: 5))
+        rename.click()
+        let name = window.textFields["bailey.settings.projectName"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.click()
+        name.typeKey("a", modifierFlags: .command)
+        name.typeText("Beta Alias")
+        app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
+        let alias = projects.matching(NSPredicate(format: "label CONTAINS %@", "Beta Alias")).firstMatch
+        XCTAssertTrue(alias.waitForExistence(timeout: 5))
+        alias.rightClick()
+        let remove = app.menuItems["Remove Project"].firstMatch
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        remove.click()
+        XCTAssertTrue(alias.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(try String(contentsOf: second, encoding: .utf8), "# Second\n")
+        menu.click()
+        let ssh = app.menuItems["Add SSH Project…"].firstMatch
+        XCTAssertTrue(ssh.waitForExistence(timeout: 5))
+        ssh.click()
+        let sshSheet = window.sheets.firstMatch
+        XCTAssertTrue(sshSheet.waitForExistence(timeout: 8), window.debugDescription)
+        let cancel = sshSheet.buttons["Cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        cancel.click()
+        XCTAssertTrue(sshSheet.waitForNonExistence(timeout: 5))
+
+    }
+
+    func testFileRulesPersistOnClosingSettingsWithoutApply() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root)
+        app.typeKey(",", modifierFlags: .command)
+        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        XCTAssertTrue(window.waitForExistence(timeout: 10))
+        let page = window.outlines.staticTexts["File Manager"].firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 5))
+        page.click()
+        let field = window.textViews["Excluded file patterns"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 8), window.debugDescription)
+        field.click()
+        field.typeKey("a", modifierFlags: .command)
+        field.typeText("**/scratch")
+        XCTAssertEqual(field.value as? String, "**/scratch")
+        XCTAssertFalse(window.buttons["Apply"].exists)
+        window.buttons["_XCUI:CloseWindow"].click()
+        XCTAssertTrue(window.waitForNonExistence(timeout: 5))
+        let config = fixture.root.appendingPathComponent(".config/bailey-dev/config.toml")
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (try? String(contentsOf: config, encoding: .utf8))?.contains("**/scratch") == true
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 6), .completed)
     }
 
     func testPortForwardingSwiftUIEditorValidatesAndSavesADisabledRule() throws {

@@ -15,7 +15,8 @@ final class WorkspaceSmokeUITests: XCTestCase {
 
     func testSpacePanelContextMenusOpenLocalAndSSHPickers() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "workspace.spaces-enabled = true\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root, project: fixture.root)
         let panel = WorkspaceUITestSupport.element("bailey.space.panel.list", in: app)
         XCTAssertTrue(panel.waitForExistence(timeout: 15))
         XCTAssertFalse(WorkspaceUITestSupport.element("bailey.projects.addPicker", in: app).exists)

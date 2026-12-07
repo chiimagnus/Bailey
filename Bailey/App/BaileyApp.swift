@@ -440,29 +440,29 @@ private struct BaileyCommands: Commands {
             Divider()
 
             Button(String(localized: "Next Project", table: "Interface")) {
-                manager?.selectNextProject()
+                manager?.selectNextProject(inActiveSpace: AppSettings.shared.spacesEnabled)
             }
             .keyboardShortcut("]", modifiers: [.command, .option])
-            .disabled((manager?.activeSpaceProjects.count ?? 0) < 2)
+            .disabled((manager?.displayedProjects.count ?? 0) < 2)
 
             Button(String(localized: "Previous Project", table: "Interface")) {
-                manager?.selectPreviousProject()
+                manager?.selectPreviousProject(inActiveSpace: AppSettings.shared.spacesEnabled)
             }
             .keyboardShortcut("[", modifiers: [.command, .option])
-            .disabled((manager?.activeSpaceProjects.count ?? 0) < 2)
+            .disabled((manager?.displayedProjects.count ?? 0) < 2)
 
             Button(String(localized: "Close Project", table: "Sidebar")) {
                 if let project = manager?.selectedProject { manager?.close(project) }
             }
             .disabled(manager?.selectedProject == nil)
 
-            let entries = menuPresentation.projectEntries(for: manager?.activeSpaceProjects ?? [])
+            let entries = menuPresentation.projectEntries(for: manager?.displayedProjects ?? [])
             if !entries.isEmpty {
                 Divider()
 
                 ForEach(entries) { item in
                     Button(action: {
-                        if let manager, manager.activeSpaceProjects.contains(where: { $0.id == item.id }) {
+                        if let manager, manager.displayedProjects.contains(where: { $0.id == item.id }) {
                             manager.selectProject(id: item.id)
                         }
                     }) {

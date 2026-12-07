@@ -16,7 +16,7 @@
 ## 设置界面
 
 `⌘,` 和命令面板都打开同一个设置窗口。左侧按功能分为 General、Text Editor、Terminal、Browser、
-File Manager、Git Manager、Projects，以及连接设置（端口转发、手机通知）。侧栏使用 SwiftUI `List`，右侧使用系统 `Form`；设置的选中态、背景与控件使用 macOS 样式和强调色，不随 Ghostty 主题改变。
+File Manager、Git Manager、Spaces，以及连接设置（端口转发、手机通知）。侧栏使用 SwiftUI `List`，右侧使用系统 `Form`；设置的选中态、背景与控件使用 macOS 样式和强调色，不随 Ghostty 主题改变。
 设置窗口固定为 640 pt 宽，可拖动边缘调整高度。用标题栏箭头或 `⌘[`、`⌘]` 在本次 App 会话访问过的分类之间后退和前进；
 后退后改选其他分类会清除原本可前进的记录。
 
@@ -42,9 +42,10 @@ Window 菜单 `⌘+`、`⌘-`、`⌘0` 按当前活动组的实际内容放大�
 调整立即作用于同类内容，不重建终端、编辑器或预览文档。
 Git Manager 提供树／列表布局及自部署托管域名映射。
 File Manager 配置 Files 树和快速打开共用的排除规则。
-「空间」显示所选工作窗口内的 Space、当前空间和各自项目；展开可查看项目及路径。
-有多个工作窗口时可选择查看范围。这里不另存设置，也不改变当前编辑目标；
-切换及更换图标仍从[项目面板底栏](windows.md#space)操作。
+「空间」工具栏右侧的开关默认关闭，启用后显示所选工作窗口内的 Space、当前空间和各自项目；进入详情可查看项目，指向项目可看路径。
+有多个工作窗口时可选择查看范围。空间详情、侧栏分类共享前进／后退；
+更换图标立即生效，名称在回车或离开输入框时生效，不设「保存／取消」。
+「添加空间」立即创建空空间并打开同一个详情。工作区归属与项目操作见[空间](windows.md#space)。
 Browser 默认开启「用系统默认浏览器打开网页链接」，适用于 Markdown、HTML 预览和 PDF；关闭后在 Bailey 内打开。
 配置键为 `browser.open-web-links-in-default-browser`，缺省为 `true`，更改立即生效。文件链接和文内锚点仍在 Bailey 内导航；
 显式新建浏览器、在浏览器运行 HTML，以及已打开网页内部的导航不受影响。
@@ -57,11 +58,11 @@ Browser 默认开启「用系统默认浏览器打开网页链接」，适用于
 自部署实例只需在「Self-hosted Git Providers」每行填写 `host=provider`，
 例如 `git.company.cn=gitlab`、`code.example.org=gitea`。
 配置键为 `git.host-providers = ["git.company.cn=gitlab"]`，
-默认空数组，仅在校验通过后保存；自动支持的平台不需要任何设置。
+默认空数组。离开输入框后整组校验并保存；自动支持的平台无须配置。
 
 ## 文件管理器排除规则
 
-Settings → File Manager 每行输入一条规则，点击「应用」后才生效。
+Settings → File Manager 每行输入一条规则，离开输入框后整组生效。
 无效规则或写盘失败会显示错误，保留此前的有效规则。
 「恢复默认排除规则」隐藏任意层级的 `.git`、`.svn`、`.hg`、`.jj`、`.DS_Store` 和 `Thumbs.db`；
 不会默认隐藏 `node_modules` 或构建目录。
@@ -84,7 +85,8 @@ Tag 推送前的“以后总是继续”写入 `git.always-proceed-push-tag`，�
 主题与控件规范见 [ui.md](../ui.md)。
 
 窗口布局归各自窗口，见 [自由停靠](dock.md#布局与标签)。
-旧 `workspace.*` 与 `toolbar.visibility` 配置键不再生效；读取时不改原文件，下次保存偏好时不再写入旧键。
+旧版工作区布局键和 `toolbar.visibility` 不再生效；窗口布局仍由快照恢复。
+`workspace.spaces-enabled` 只保存全局启用开关，省略时默认为关闭。
 
 字体加粗使用 `terminal.font-thicken`；Git 文件树／列表使用 `git.view-mode`，默认 `tree`。
 语言和 Diff 布局偏好另存 UserDefaults，不写入 TOML。
