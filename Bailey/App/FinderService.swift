@@ -115,14 +115,12 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate {
                 if originalTitle == nil, item.title != originalPlainTitle { item.title = originalPlainTitle }
             }
 
-            guard window === currentWindow,
-                  let glyph = owner.windowMenuEmoji,
-                  let image = NSImage.menuEmoji(glyph) else { continue }
+            guard spacesEnabled, window === currentWindow,
+                  let space = owner.spaces.first(where: { $0.id == owner.selectedSpaceID }) else { continue }
             let originalImage = item.image
             let originalStateImage = item.onStateImage
-            item.image = image
-            // Keep the native state for switching/accessibility, but use the
-            // colored window icon as its visual indicator instead of a checkmark.
+            item.image = .spaceMenuIcon(space)
+            // Keep AppKit selection; the active Space icon replaces the visible checkmark.
             item.onStateImage = NSImage(size: NSSize(width: 1, height: 1))
             restore.append {
                 item.image = originalImage
