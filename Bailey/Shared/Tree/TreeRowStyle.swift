@@ -10,16 +10,6 @@ enum PathMenuShortcut {
     static let copyAbsolute = KeyboardShortcut("c", modifiers: [.command, .option])
     static let copyRelative = KeyboardShortcut("c", modifiers: [.command, .option, .shift])
     static let reveal = KeyboardShortcut("r", modifiers: [.command, .option])
-
-    static func hasPathActions(_ menu: NSMenu) -> Bool {
-        guard menu !== NSApp.mainMenu, menu.supermenu == nil else { return false }
-        return menu.items.contains { item in
-            let flags = item.keyEquivalentModifierMask
-            return (item.keyEquivalent == "c" &&
-                    (flags == [.command, .option] || flags == [.command, .option, .shift]))
-                || (item.keyEquivalent == "r" && flags == [.command, .option])
-        }
-    }
 }
 
 /// Only pointer input in this tree's window may modify a click selection.
@@ -144,6 +134,7 @@ struct ContextMenuClickTarget: NSViewRepresentable {
     var onMenuClosed: (() -> Void)?
     var isExpectedMenu: ((NSMenu) -> Bool)?
     var onMiddleClick: (() -> Void)?
+    private var makeOwnedMenu: (() -> NSMenu)?
 
     init(onContextClick: @escaping () -> Void, onMenuClosed: (() -> Void)? = nil,
          isExpectedMenu: ((NSMenu) -> Bool)? = nil,
@@ -152,6 +143,19 @@ struct ContextMenuClickTarget: NSViewRepresentable {
         self.onMenuClosed = onMenuClosed
         self.isExpectedMenu = isExpectedMenu
         self.onMiddleClick = onMiddleClick
+    }
+
+    init<MenuContent: View>(
+        onContextClick: @escaping () -> Void, onMenuClosed: @escaping () -> Void,
+        onMiddleClick: (() -> Void)? = nil, accessibilityID: String? = nil,
+        @ViewBuilder menuContent: @escaping () -> MenuContent
+    ) {
+        self.init(onContextClick: onContextClick, onMenuClosed: onMenuClosed, onMiddleClick: onMiddleClick)
+        makeOwnedMenu = {
+            let menu = NSHostingMenu(rootView: menuContent())
+            if let accessibilityID { menu.setAccessibilityIdentifier(accessibilityID) }
+            return menu
+        }
     }
 
     func makeNSView(context: Context) -> ContextMenuClickView {
@@ -163,6 +167,7 @@ struct ContextMenuClickTarget: NSViewRepresentable {
         view.onMenuClosed = onMenuClosed
         view.isExpectedMenu = isExpectedMenu
         view.onMiddleClick = onMiddleClick
+        view.makeOwnedMenu = makeOwnedMenu
     }
 
     static func dismantleNSView(_ view: ContextMenuClickView, coordinator: ()) {
@@ -171,6 +176,7 @@ struct ContextMenuClickTarget: NSViewRepresentable {
         view.onMenuClosed = nil
         view.isExpectedMenu = nil
         view.onMiddleClick = nil
+        view.makeOwnedMenu = nil
     }
 }
 
@@ -179,8 +185,9 @@ final class ContextMenuClickView: NSView {
     var onMenuClosed: (() -> Void)?
     var isExpectedMenu: ((NSMenu) -> Bool)?
     var onMiddleClick: (() -> Void)?
+    var makeOwnedMenu: (() -> NSMenu)?
     private weak var contextMouseEvent: NSEvent?
-    private var trackingMenu: NSMenu?
+    private var tracking: (menu: NSMenu, close: (() -> Void)?)?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -199,7 +206,7 @@ final class ContextMenuClickView: NSView {
                   || (event.type == .leftMouseDown && event.modifierFlags.contains(.control))
         else { return nil }
         let hit = super.hitTest(point)
-        if hit != nil { prepareContextClick(event) }
+        if hit != nil, makeOwnedMenu == nil { prepareContextClick(event) }
         return hit
     }
 
@@ -211,7 +218,7 @@ final class ContextMenuClickView: NSView {
         guard contextMouseEvent !== event else { return }
         contextMouseEvent = event
         stopObservingMenu()
-        if onMenuClosed != nil {
+        if onMenuClosed != nil, makeOwnedMenu == nil {
             NotificationCenter.default.addObserver(
                 self, selector: #selector(menuDidBeginTracking(_:)),
                 name: NSMenu.didBeginTrackingNotification, object: nil
@@ -225,21 +232,37 @@ final class ContextMenuClickView: NSView {
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
+        guard let makeOwnedMenu else {
+            prepareContextClick(event)
+            return super.menu(for: event)
+        }
+        if contextMouseEvent === event, let tracking { return tracking.menu }
+        let close = onMenuClosed
         prepareContextClick(event)
-        return super.menu(for: event)
+        // Resolve SwiftUI menu contents after setting the exact clicked target.
+        // AppKit presents this instance; no menu-item shortcuts identify it.
+        let menu = makeOwnedMenu()
+        menu.update()
+        guard !menu.items.isEmpty else { close?(); return nil }
+        tracking = (menu, close)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(menuDidEndTracking(_:)),
+            name: NSMenu.didEndTrackingNotification, object: menu
+        )
+        return menu
     }
 
     @objc private func menuDidBeginTracking(_ notification: Notification) {
-        guard trackingMenu == nil, let menu = notification.object as? NSMenu,
+        guard tracking == nil, let menu = notification.object as? NSMenu,
               isExpectedMenu?(menu) ?? true else { return }
         if let window, let key = NSApp.keyWindow, window !== key { return }
-        trackingMenu = menu
+        tracking = (menu, onMenuClosed)
     }
 
     @objc private func menuDidEndTracking(_ notification: Notification) {
-        guard trackingMenu === notification.object as? NSMenu else { return }
+        guard let tracking, tracking.menu === notification.object as? NSMenu else { return }
         stopObservingMenu()
-        onMenuClosed?()
+        tracking.close?()
     }
 
     func stopObservingMenu() {
@@ -249,7 +272,7 @@ final class ContextMenuClickView: NSView {
         NotificationCenter.default.removeObserver(
             self, name: NSMenu.didEndTrackingNotification, object: nil
         )
-        trackingMenu = nil
+        tracking = nil
     }
 }
 
@@ -307,6 +330,12 @@ enum TreeRowStyle {
     static let iconSize: CGFloat = 14
     static let iconSpacing: CGFloat = 6
     static let fontSize: CGFloat = 11.5
+    static let fileAccessibilityID = "bailey.tree.file"
+    static let folderAccessibilityID = "bailey.tree.folder"
+
+    static func compactComponentAccessibilityID(_ index: Int) -> String {
+        "\(folderAccessibilityID).component.\(index)"
+    }
 
     static func rowHeight(_ scale: CGFloat) -> CGFloat {
         max(22, ceil(22 * scale))
@@ -522,7 +551,6 @@ struct TreeCompactSegment<MenuContent: View>: View {
     let onClick: () -> Void
     let onContextClick: () -> Void
     let onMenuClosed: () -> Void
-    var isExpectedMenu: ((NSMenu) -> Bool)? = nil
     @ViewBuilder var menuContent: () -> MenuContent
     @State private var hovering = false
     @Environment(\.colorScheme) private var colorScheme
@@ -547,14 +575,14 @@ struct TreeCompactSegment<MenuContent: View>: View {
             if hasContextMenu {
                 ContextMenuClickTarget(onContextClick: onContextClick,
                                        onMenuClosed: onMenuClosed,
-                                       isExpectedMenu: isExpectedMenu)
-                    .contextMenu(menuItems: menuContent)
+                                       accessibilityID: TreeRowStyle.compactComponentAccessibilityID(index),
+                                       menuContent: menuContent)
             }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(component.accessibilityLabel)
         .accessibilityValue(component.path)
-        .accessibilityIdentifier("bailey.tree.folder.component.\(index)")
+        .accessibilityIdentifier(TreeRowStyle.compactComponentAccessibilityID(index))
         .accessibilityAddTraits(.isButton)
         .accessibilityAction(.default) { onClick() }
     }
@@ -645,7 +673,7 @@ struct TreeFolderRow<Accessory: View>: View {
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel(row.accessibilityLabel)
                     .accessibilityHint(Text(verbatim: row.path))
-                    .accessibilityIdentifier("bailey.tree.folder")
+                    .accessibilityIdentifier(TreeRowStyle.folderAccessibilityID)
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                     .accessibilityAction(.default) { toggle() }
@@ -689,7 +717,7 @@ struct TreeFileRow<Accessory: View>: View {
     var isDropTarget = false
     var leadingInset = TreeRowStyle.contentInset
     var accessibilityHint = ""
-    var accessibilityID = "bailey.tree.file"
+    var accessibilityID = TreeRowStyle.fileAccessibilityID
     let open: () -> Void
     var activate: (() -> Void)? = nil
     @ViewBuilder var accessory: (Bool) -> Accessory

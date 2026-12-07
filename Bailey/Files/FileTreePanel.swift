@@ -492,17 +492,16 @@ private struct FileTreeRow: View {
             .overlay {
                 ContextMenuClickTarget(onContextClick: { selectForContextMenu(item) },
                                        onMenuClosed: { model.dismissContextMenu(target: item.path) },
-                                       isExpectedMenu: isMenuForCurrentRow)
-                    .contextMenu { rowMenu(for: item) }
+                                       menuContent: { rowMenu(for: item) })
             }
         } else if item.isDirectory && !item.compactPrefix.isEmpty {
             semanticRow
                 .background {
                     ContextMenuClickTarget(onContextClick: { selectForContextMenu(item) },
                                            onMenuClosed: { model.dismissContextMenu(target: item.path) },
-                                           isExpectedMenu: isMenuForCurrentRow)
+                                           accessibilityID: TreeRowStyle.folderAccessibilityID,
+                                           menuContent: { rowMenu(for: item) })
                 }
-                .contextMenu { rowMenu(for: item) }
         } else {
             // Local drags retain public fileURL for Finder; SSH drags publish only
             // the process-private Files type, never a Mac path for a remote file.
@@ -510,13 +509,14 @@ private struct FileTreeRow: View {
                 .overlay {
                     ContextMenuClickTarget(onContextClick: { selectForContextMenu(item) },
                                            onMenuClosed: { model.dismissContextMenu(target: item.path) },
-                                           isExpectedMenu: isMenuForCurrentRow,
                                            onMiddleClick: item.isDirectory ? nil : {
                                                guard isCurrentTarget() else { return }
                                                model.select(item)
                                                openFile(item.path, .keep)
-                                           })
-                        .contextMenu { rowMenu(for: item) }
+                                           },
+                                           accessibilityID: item.isDirectory
+                                            ? TreeRowStyle.folderAccessibilityID : TreeRowStyle.fileAccessibilityID,
+                                           menuContent: { rowMenu(for: item) })
                         .modifier(FileHistoryAnchor(anchor: item.isDirectory ? nil : .fileRow(item.path)))
                 }
                 .overlay {
@@ -557,15 +557,6 @@ private struct FileTreeRow: View {
     private func selectForContextMenu(_ target: FileTreeModel.Item) {
         guard isCurrentTarget() else { return }
         model.selectForContextMenu(item, componentPath: target.path == item.path ? nil : target.path)
-    }
-
-    private func isMenuForCurrentRow(_ menu: NSMenu) -> Bool {
-        guard isCurrentTarget(), !item.isDraft,
-              model.visibleItem(at: item.path) != nil,
-              let target = model.contextMenuTargetPath,
-              target == item.path || item.compactComponents.contains(where: { $0.path == target })
-        else { return false }
-        return PathMenuShortcut.hasPathActions(menu)
     }
 
     @ViewBuilder
@@ -731,7 +722,6 @@ private struct FileTreeRow: View {
                 },
                 onContextClick: { selectForContextMenu(target) },
                 onMenuClosed: { model.dismissContextMenu(target: target.path) },
-                isExpectedMenu: isMenuForCurrentRow,
                 menuContent: { rowMenu(for: target) })
                 .overlay {
                     nativeDragSurface(for: target, into: component.path) { _ in

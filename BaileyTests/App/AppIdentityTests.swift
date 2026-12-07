@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Foundation
 import Observation
 import SwiftUI
@@ -738,33 +739,121 @@ final class AppIdentityTests: XCTestCase {
     }
 
     @MainActor
-    func testPathShortcutKeyEquivalentsIdentifyTheirContextMenu() throws {
-        let menu = NSHostingMenu(rootView: VStack {
-            Button("Other locale", action: {}).keyboardShortcut(PathMenuShortcut.copyAbsolute)
-            Button("Close", action: {}).keyboardShortcut("w", modifiers: .command)
-        })
-        menu.update()
-        XCTAssertTrue(PathMenuShortcut.hasPathActions(menu))
-        XCTAssertEqual(menu.items[0].keyEquivalent, "c")
-        XCTAssertEqual(menu.items[0].keyEquivalentModifierMask, [.command, .option])
-
-        for shortcut in [PathMenuShortcut.copyRelative, PathMenuShortcut.reveal] {
-            let other = NSHostingMenu(rootView:
-                Button("Other locale", action: {}).keyboardShortcut(shortcut)
+    func testOwnedTreeContextUsesExactNativeMenuAfterResolvingTheClick() throws {
+        let view = ContextMenuClickView(frame: CGRect(x: 0, y: 0, width: 120, height: 24))
+        var clicked: Int?
+        var nextTarget = 0
+        var closed = 0
+        var performed: [Int] = []
+        view.onContextClick = { nextTarget += 1; clicked = nextTarget }
+        let close = { clicked = nil; closed += 1 }
+        view.makeOwnedMenu = {
+            let capturedTarget = clicked
+            return NSHostingMenu(rootView:
+                Button("Same title", action: {
+                    if let capturedTarget { performed.append(capturedTarget) }
+                })
+                .keyboardShortcut(capturedTarget == 1 ? KeyboardShortcut("j") : nil)
             )
-            other.update()
-            XCTAssertTrue(PathMenuShortcut.hasPathActions(other))
         }
-        let plain = NSHostingMenu(rootView:
-            Button("Close", action: {}).keyboardShortcut("w", modifiers: .command)
+        let unrelated = NSHostingMenu(rootView:
+            Button("Same title", action: {}).keyboardShortcut(KeyboardShortcut("j"))
         )
-        plain.update()
-        XCTAssertFalse(PathMenuShortcut.hasPathActions(plain))
-        let mainFile = try XCTUnwrap(NSApp.mainMenu?.items.first {
-            $0.title == String(localized: "File", table: "Interface")
-        }?.submenu)
-        XCTAssertFalse(PathMenuShortcut.hasPathActions(mainFile),
-                       "A system File submenu must not be mistaken for a context popup")
+
+        for (index, eventType) in [NSEvent.EventType.rightMouseDown, .leftMouseDown].enumerated() {
+            view.onMenuClosed = close
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: eventType, location: .zero, modifierFlags: index == 0 ? [] : .control,
+                timestamp: 0, windowNumber: 0, context: nil,
+                eventNumber: index + 1, clickCount: 1, pressure: 1
+            ))
+            let menu = try XCTUnwrap(view.menu(for: event))
+            XCTAssertTrue(menu === view.menu(for: event), "Only one menu and snapshot per click")
+            XCTAssertEqual(clicked, index + 1)
+            XCTAssertEqual(menu.items.map(\.keyEquivalent), [index == 0 ? "j" : ""])
+            NotificationCenter.default.post(name: NSMenu.didBeginTrackingNotification, object: unrelated)
+            NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: unrelated)
+            XCTAssertEqual(clicked, index + 1)
+            menu.performActionForItem(at: 0)
+            XCTAssertEqual(performed, Array(1...(index + 1)))
+            view.onMenuClosed = { XCTFail("A recycled view must not replace the open menu's close action") }
+            NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: menu)
+            NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: menu)
+            XCTAssertNil(clicked)
+            XCTAssertEqual(closed, index + 1)
+        }
+    }
+
+    @MainActor
+    func testOwnedTreeContextMatchesNativeAccessibilityMenuEntry() async throws {
+        let model = TreeDisplayModel.Row(
+            name: "fixture.txt", path: "/fixture/fixture.txt", isDirectory: false
+        )
+        let row = TreeFileRow(row: model, scale: 1, open: {}) { _ in EmptyView() }
+        let legacy = NSHostingView(rootView: row.overlay {
+            ContextMenuClickTarget(onContextClick: {}, onMenuClosed: {})
+                .contextMenu { Button("Copy Path", action: {}) }
+        })
+        let candidate = NSHostingView(rootView: row.overlay {
+            ContextMenuClickTarget(onContextClick: {}, onMenuClosed: {},
+                                   accessibilityID: TreeRowStyle.fileAccessibilityID,
+                                   menuContent: { Button("Copy Path", action: {}) })
+        })
+        let window = NSWindow(contentRect: .init(x: -1500, y: -1500, width: 300, height: 85),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+
+        func attribute(_ object: NSObject, _ key: String) -> Any? {
+            guard object.responds(to: NSSelectorFromString(key)) else { return nil }
+            return object.value(forKey: key)
+        }
+        func descendants(_ object: NSObject) -> [NSObject] {
+            let children = attribute(object, "accessibilityChildrenInNavigationOrder") as? [NSObject]
+                ?? attribute(object, "accessibilityChildren") as? [NSObject] ?? []
+            return [object] + children.flatMap(descendants)
+        }
+        func inspect(_ host: NSView) async throws -> (row: [String], showMenu: Bool) {
+            window.contentView = host
+            window.orderFront(nil)
+            let pid = ProcessInfo.processInfo.processIdentifier
+            let ax = await Task.detached {
+                var windows: CFTypeRef?
+                return AXUIElementCopyAttributeValue(AXUIElementCreateApplication(pid),
+                    kAXWindowsAttribute as CFString, &windows).rawValue
+            }.value
+            XCTAssertEqual(ax, AXError.success.rawValue)
+            host.layoutSubtreeIfNeeded()
+            let elements = (host.accessibilityChildren() as? [NSObject] ?? [])
+                .flatMap(descendants)
+            let file = try XCTUnwrap(elements.first {
+                attribute($0, "accessibilityIdentifier") as? String == "bailey.tree.file"
+            })
+            XCTAssertEqual(attribute(file, "accessibilityRole") as? String, "AXButton")
+            func actions(_ object: NSObject) -> [String] {
+                attribute(object, "accessibilityActionNames") as? [String] ?? []
+            }
+            return (actions(file), elements.contains { actions($0).contains("AXShowMenu") })
+        }
+
+        let before = try await inspect(legacy)
+        let after = try await inspect(candidate)
+        XCTAssertEqual(after.row, before.row)
+        XCTAssertEqual(after.showMenu, before.showMenu)
+
+        func presenter(_ view: NSView) -> ContextMenuClickView? {
+            view as? ContextMenuClickView ?? view.subviews.lazy.compactMap(presenter).first
+        }
+        let view = try XCTUnwrap(presenter(candidate))
+        let click = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: .zero, modifierFlags: .control,
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            eventNumber: 1, clickCount: 1, pressure: 1
+        ))
+        let menu = try XCTUnwrap(view.menu(for: click))
+        XCTAssertEqual(menu.accessibilityIdentifier(), TreeRowStyle.fileAccessibilityID,
+                       "The native popup keeps the originating row's AX identifier")
+        NotificationCenter.default.post(name: NSMenu.didEndTrackingNotification, object: menu)
     }
 
     @MainActor

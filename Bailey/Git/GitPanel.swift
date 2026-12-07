@@ -2338,15 +2338,6 @@ struct GitPanel: View {
         contextChange = key
     }
 
-    private func isChangeContextMenu(
-        _ menu: NSMenu, for key: ChangeSelection, kind: GitEntryRow.Kind
-    ) -> Bool {
-        guard contextChange == key, menu !== NSApp.mainMenu, menu.supermenu == nil else { return false }
-        if menu.items.contains(where: { $0.title == kind.indexActionTitle }) { return true }
-
-        return PathMenuShortcut.hasPathActions(menu)
-    }
-
     private func dismissContextChange(_ key: ChangeSelection) {
         guard contextChange == key else { return }
         contextChange = nil
@@ -2502,14 +2493,14 @@ struct GitPanel: View {
                 ContextMenuClickTarget(
                     onContextClick: { focusContextChange(key) },
                     onMenuClosed: { dismissContextChange(key) },
-                    isExpectedMenu: { isChangeContextMenu($0, for: key, kind: kind) }
+                    accessibilityID: TreeRowStyle.folderAccessibilityID,
+                    menuContent: {
+                        directoryMenu(path: item.path, target: key, kind: kind,
+                                      stageTrigger: stageTrigger, unstageTrigger: unstageTrigger,
+                                      allowsBatchMutation: allowsBatchMutation)
+                    }
                 )
             }
-        }
-        .contextMenu {
-            directoryMenu(path: item.path, target: key, kind: kind,
-                          stageTrigger: stageTrigger, unstageTrigger: unstageTrigger,
-                          allowsBatchMutation: allowsBatchMutation)
         }
     }
 
@@ -2531,8 +2522,7 @@ struct GitPanel: View {
                 if isGitActive { keyboardOwner.focus() }
             },
             onContextClick: { focusContextChange(context) },
-            onMenuClosed: { dismissContextChange(context) },
-            isExpectedMenu: { isChangeContextMenu($0, for: context, kind: kind) }) {
+            onMenuClosed: { dismissContextChange(context) }) {
                 directoryMenu(path: component.path, target: context, kind: kind,
                     stageTrigger: .entry(path: component.path, operation: .stage),
                     unstageTrigger: .entry(path: component.path, operation: .unstage),
@@ -2580,7 +2570,6 @@ struct GitPanel: View {
             contextRing: contextChange == key,
             onContextClick: { focusContextChange(key) },
             onMenuClosed: { dismissContextChange(key) },
-            isExpectedMenu: { isChangeContextMenu($0, for: key, kind: kind) },
             isRemote: remoteName != nil,
             multipleSelection: isGroupContext(key),
             canBatchOperate: allowsBatchMutation,
@@ -3215,7 +3204,6 @@ private struct GitEntryRow: View {
     let contextRing: Bool
     let onContextClick: () -> Void
     let onMenuClosed: () -> Void
-    let isExpectedMenu: (NSMenu) -> Bool
     /// Whether this repository is on another machine, where discarding an
     /// untracked or copied file deletes it rather than moving it to the Trash.
     let isRemote: Bool
@@ -3269,9 +3257,9 @@ private struct GitEntryRow: View {
             if !isRemote || !multipleSelection || canBatchOperate || pathActions?.paths(true).isEmpty == false {
                 ContextMenuClickTarget(
                     onContextClick: onContextClick, onMenuClosed: onMenuClosed,
-                    isExpectedMenu: isExpectedMenu
+                    accessibilityID: TreeRowStyle.fileAccessibilityID,
+                    menuContent: { menu }
                 )
-                .contextMenu { menu }
             }
         }
     }
