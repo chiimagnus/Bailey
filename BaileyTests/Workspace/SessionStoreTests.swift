@@ -297,6 +297,9 @@ final class SessionStoreTests: XCTestCase {
             "Smileys & Emotion", "People & Body", "Component", "Animals & Nature", "Food & Drink",
             "Travel & Places", "Activities", "Objects", "Symbols", "Flags"
         ])
+        for glyph in ["#️⃣", "*️⃣", "0️⃣", "9️⃣"] {
+            XCTAssertTrue(SpaceEmojiCatalog.matching(glyph).contains { $0.glyph == glyph }, glyph)
+        }
         XCTAssertTrue(SpaceEmojiCatalog.matching("科学家").contains { $0.glyph == "👩🏽‍🔬" })
         XCTAssertTrue(SpaceEmojiCatalog.matching("👩🏽‍💻").contains { $0.glyph == "👩🏽‍💻" })
     }
