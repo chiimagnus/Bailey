@@ -1313,6 +1313,15 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(addSpace.waitForExistence(timeout: 5))
         addSpace.click()
         XCTAssertTrue(settings.textFields["bailey.projects.space.name"].waitForExistence(timeout: 5))
+        settings.buttons["bailey.projects.space.iconPicker"].click()
+        let search = app.textFields["bailey.projects.space.emojiSearch"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.click()
+        search.typeText("Singapore")
+        let flag = app.buttons["bailey.projects.space.icon.🇸🇬"].firstMatch
+        XCTAssertTrue(flag.waitForExistence(timeout: 5))
+        flag.click()
+        XCTAssertTrue(search.waitForNonExistence(timeout: 5))
         settings.buttons["_XCUI:CloseWindow"].click()
         XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
         XCTAssertTrue(project("alpha").waitForExistence(timeout: 5), "Adding a Space must retain the active project")
@@ -1335,11 +1344,19 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertFalse(project("alpha").exists)
         let title = window.staticTexts["bailey.emptyState.title"]
         XCTAssertEqual(title.label, "Untitled Space")
+        let selectedSpace = window.buttons.matching(identifier: "bailey.projects.space")
+            .matching(NSPredicate(format: "label == %@", "Untitled Space")).firstMatch
+        XCTAssertEqual(selectedSpace.value as? String, "🇸🇬")
         let emptyAppearance = XCTAttachment(screenshot: window.screenshot())
         emptyAppearance.name = "Empty space - light"
         emptyAppearance.lifetime = .keepAlways
         add(emptyAppearance)
         spaceMenu.click()
+        XCTAssertTrue(newEntry.isHittable)
+        let selectedMenu = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        selectedMenu.name = "Space menu - selected color Emoji"
+        selectedMenu.lifetime = .keepAlways
+        add(selectedMenu)
         defaultEntry.click()
         XCTAssertTrue(project("alpha").waitForExistence(timeout: 10))
         XCTAssertFalse(window.buttons["bailey.emptyState.addFolder"].exists)

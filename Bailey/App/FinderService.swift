@@ -117,16 +117,9 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate {
 
             guard window === currentWindow,
                   let glyph = owner.windowMenuEmoji,
-                  let font = NSFont(name: "AppleColorEmoji", size: 15) else { continue }
+                  let image = NSImage.menuEmoji(glyph) else { continue }
             let originalImage = item.image
             let originalStateImage = item.onStateImage
-            let emoji = NSAttributedString(string: glyph, attributes: [.font: font])
-            let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
-                let size = emoji.size()
-                emoji.draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2))
-                return true
-            }
-            image.isTemplate = false
             item.image = image
             // Keep the native state for switching/accessibility, but use the
             // colored window icon as its visual indicator instead of a checkmark.
@@ -322,5 +315,25 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate {
             }
             return standardized
         }
+    }
+}
+
+extension NSImage {
+    static func spaceMenuIcon(_ space: WorkspaceWindowModel.Space) -> NSImage {
+        if space.systemIcon == nil, let emoji = menuEmoji(space.icon) { return emoji }
+        let symbol = space.systemIcon?.rawValue ?? WorkspaceWindowModel.Space.defaultIcon
+        return NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage()
+    }
+
+    static func menuEmoji(_ glyph: String) -> NSImage? {
+        guard let font = NSFont(name: "AppleColorEmoji", size: 15) else { return nil }
+        let emoji = NSAttributedString(string: glyph, attributes: [.font: font])
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
+            let size = emoji.size()
+            emoji.draw(at: NSPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2))
+            return true
+        }
+        image.isTemplate = false
+        return image
     }
 }

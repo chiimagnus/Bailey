@@ -498,7 +498,11 @@ private struct BaileyCommands: Commands {
                         Button(action: {
                             if AppSettings.shared.spacesEnabled { self.manager?.selectSpace(space.id) }
                         }) {
-                            ContentMenuLabel.titleText(space.displayName, isSelected: manager.selectedSpaceID == space.id)
+                            ContentMenuLabel(
+                                title: space.displayName,
+                                icon: NSImage.spaceMenuIcon(space),
+                                isSelected: manager.selectedSpaceID == space.id
+                            )
                         }
                         .keyboardShortcut(index < 9
                             ? KeyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: [.command, .option])
@@ -707,17 +711,13 @@ private struct ContentMenuLabel: View {
     let icon: NSImage
     let isSelected: Bool
 
-    static func titleText(_ title: String, isSelected: Bool) -> Text {
+    var body: some View {
         var text = AttributedString(title)
         if isSelected { text.foregroundColor = Color(nsColor: .controlAccentColor) }
-        return Text(text)
-    }
-
-    var body: some View {
         let image = isSelected && icon.isTemplate
             ? icon.withSymbolConfiguration(.init(paletteColors: [.controlAccentColor])) ?? icon : icon
         return Label {
-            Self.titleText(title, isSelected: isSelected)
+            Text(text)
         } icon: {
             Image(nsImage: image)
                 .resizable()
