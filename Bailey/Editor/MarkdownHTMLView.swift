@@ -353,9 +353,24 @@ struct MarkdownTableLayout: Layout {
         let minimumWidth = CGFloat(columnCount) * minimumColumnWidth
         let idealWidth = ideal.reduce(0, +)
         let width = max(minimumWidth, min(availableWidth ?? proposal.width ?? idealWidth, idealWidth))
-        let fraction = idealWidth > minimumWidth ? (width - minimumWidth) / (idealWidth - minimumWidth) : 0
+        // Keep naturally narrow columns intact before sharing the remaining
+        // width. A single long link or media cell must not starve its neighbors.
+        var cap = CGFloat.infinity
+        if width == minimumWidth {
+            cap = minimumColumnWidth
+        } else if width < idealWidth {
+            var remaining = width
+            for (index, preferred) in ideal.sorted().enumerated() {
+                let share = remaining / CGFloat(columnCount - index)
+                if preferred >= share {
+                    cap = max(minimumColumnWidth, share)
+                    break
+                }
+                remaining -= preferred
+            }
+        }
         let x = ideal.reduce(into: [CGFloat.zero]) { edges, value in
-            edges.append(edges.last! + minimumColumnWidth + (value - minimumColumnWidth) * fraction)
+            edges.append(edges.last! + min(value, cap))
         }
         let widths = regions.map { x[$0.columns.upperBound] - x[$0.columns.lowerBound] }
         let y = tracks(regions.map(\.rows), count: rowCount, lengths: subviews.indices.map {
