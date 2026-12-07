@@ -1,0 +1,240 @@
+import XCTest
+
+@MainActor
+final class ShortcutSettingsUITests: XCTestCase {
+    func testRecorderSuppressesMenuEquivalentsAndSearchesFromTheToolbar() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    configurationHome: fixture.root, clipboardIsReadOnly: true)
+        let window = openShortcuts(in: app)
+        let newFile = shortcut("new-file", in: window)
+        let folder = shortcut("new-folder", in: window)
+        let recording = recorder(in: window)
+        let issue = window.staticTexts["bailey.settings.shortcuts.issue"]
+        let config = configURL(in: fixture)
+        let initial = try Data(contentsOf: config)
+
+        newFile.click()
+        XCTAssertTrue(recording.waitForExistence(timeout: 5), window.debugDescription)
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(issue.waitForExistence(timeout: 5))
+        XCTAssertTrue(window.exists, "Recording must take precedence over Close Window.")
+        app.typeKey("q", modifierFlags: .command)
+        XCTAssertTrue(recording.exists)
+        XCTAssertTrue(app.state == .runningForeground, "Recording must take precedence over Quit.")
+        app.typeKey("n", modifierFlags: [.command, .option])
+        let conflict = issue.value as? String ?? issue.label
+        XCTAssertTrue(conflict.contains("New Folder"), issue.debugDescription)
+        XCTAssertEqual(try Data(contentsOf: config), initial)
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        XCTAssertTrue(recording.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(newFile.exists)
+        XCTAssertFalse(issue.exists)
+        XCTAssertEqual(try Data(contentsOf: config), initial)
+
+        let searchButton = window.buttons["bailey.settings.shortcuts.search"]
+        let filterButton = window.buttons["bailey.settings.shortcuts.filters"]
+        XCTAssertLessThan(searchButton.frame.midX, filterButton.frame.midX)
+        XCTAssertLessThan(searchButton.frame.midY - window.frame.minY, 36)
+        searchButton.click()
+        let search = element("bailey.settings.shortcuts.query", in: app)
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        app.typeText("Folder")
+        app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
+        XCTAssertTrue(folder.waitForExistence(timeout: 5))
+        XCTAssertTrue(newFile.waitForNonExistence(timeout: 5))
+
+        filterButton.click()
+        let filterSearch = element("bailey.settings.shortcuts.filterQuery", in: app)
+        XCTAssertTrue(filterSearch.waitForExistence(timeout: 5))
+        filterSearch.click()
+        filterSearch.typeText("Unassigned")
+        let unassigned = element("bailey.settings.shortcuts.filter.unassigned", in: app)
+        XCTAssertTrue(unassigned.waitForExistence(timeout: 5))
+        XCTAssertFalse(element("bailey.settings.shortcuts.filter.defaults", in: app).exists)
+        unassigned.click()
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        XCTAssertTrue(folder.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(window.staticTexts["No Matching Shortcuts"].exists)
+
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(window.waitForNonExistence(timeout: 5), "After recording ends, Close Window works normally.")
+    }
+
+    func testLiveBindingAndKeycapSurviveSettingsAndApplicationReopening() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let existing = try fixture.file("Project/inside/existing.txt", text: "original")
+        let project = fixture.root.appendingPathComponent("Project")
+        func launch() throws -> XCUIApplication {
+            try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                              configurationHome: fixture.root, project: project,
+                                              clipboardIsReadOnly: true)
+        }
+
+        let app = try launch()
+        let settings = openShortcuts(in: app)
+        let newFile = shortcut("new-file", in: settings)
+        newFile.click()
+        XCTAssertTrue(recorder(in: settings).waitForExistence(timeout: 5), settings.debugDescription)
+        app.typeKey("u", modifierFlags: [.control, .command])
+        XCTAssertTrue(recorder(in: settings).waitForNonExistence(timeout: 5))
+        XCTAssertEqual(newFile.value as? String, "⌃⌘U")
+        XCTAssertTrue(try String(contentsOf: configURL(in: fixture), encoding: .utf8)
+            .contains("shortcuts.new-file = \"control+command+u\""))
+
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
+        let workspace = app.windows["main-AppWindow-1"]
+        workspace.descendants(matching: .any).matching(identifier: "bailey.dock.files").firstMatch.click()
+        let folder = workspace.descendants(matching: .any).matching(identifier: "bailey.tree.folder")
+            .matching(NSPredicate(format: "label == %@", "inside")).firstMatch
+        XCTAssertTrue(folder.waitForExistence(timeout: 10))
+        folder.click()
+        let name = workspace.textFields.matching(NSPredicate(format: "placeholderValue == %@", "File name")).firstMatch
+        app.typeKey("n", modifierFlags: .command)
+        XCTAssertFalse(name.exists, "The old key equivalent must stop working before restart.")
+        app.typeKey("u", modifierFlags: [.control, .command])
+        XCTAssertTrue(name.waitForExistence(timeout: 5), "The system menu must use the new binding immediately.")
+        name.typeText("from-main-menu.txt\n")
+        let menuFile = existing.deletingLastPathComponent().appendingPathComponent("from-main-menu.txt")
+        assertCreated(menuFile)
+
+        folder.rightClick()
+        let popup = app.menus.matching(identifier: "bailey.tree.folder").firstMatch
+        XCTAssertTrue(popup.waitForExistence(timeout: 5))
+        XCTAssertTrue(popup.menuItems["New File…"].exists)
+        app.typeKey("u", modifierFlags: [.control, .command])
+        XCTAssertTrue(name.waitForExistence(timeout: 5), "The open Files menu must use the same updated key equivalent.")
+        name.typeText("from-context-menu.txt\n")
+        assertCreated(existing.deletingLastPathComponent().appendingPathComponent("from-context-menu.txt"))
+        XCTAssertEqual(try String(contentsOf: existing, encoding: .utf8), "original")
+
+        XCTAssertEqual(shortcut("new-file", in: openShortcuts(in: app)).value as? String, "⌃⌘U")
+        WorkspaceUITestSupport.finishSession()
+        let relaunched = try launch()
+        XCTAssertEqual(shortcut("new-file", in: openShortcuts(in: relaunched)).value as? String, "⌃⌘U")
+    }
+
+    func testFailedWriteAndSwitchingWindowsDiscardCaptureWithoutChangingBinding() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    configurationHome: fixture.root, clipboardIsReadOnly: true)
+        let window = openShortcuts(in: app)
+        let newFile = shortcut("new-file", in: window)
+        let recording = recorder(in: window)
+        let config = configURL(in: fixture)
+        let saved = fixture.root.appendingPathComponent("saved-config.toml")
+        try FileManager.default.moveItem(at: config, to: saved)
+        try FileManager.default.createDirectory(at: config, withIntermediateDirectories: false)
+
+        newFile.click()
+        XCTAssertTrue(recording.waitForExistence(timeout: 5), window.debugDescription)
+        app.typeKey("u", modifierFlags: [.control, .command])
+        let issue = window.staticTexts["bailey.settings.shortcuts.issue"]
+        XCTAssertTrue(issue.waitForExistence(timeout: 5))
+        let message = issue.value as? String ?? issue.label
+        XCTAssertTrue(message.contains("Couldn’t save the shortcut"), issue.debugDescription)
+
+        let workspace = app.windows["main-AppWindow-1"]
+        let leading = CGPoint(x: workspace.frame.minX + 8, y: workspace.frame.midY)
+        let trailing = CGPoint(x: workspace.frame.maxX - 8, y: workspace.frame.midY)
+        let exposed = try XCTUnwrap([leading, trailing].first { !window.frame.contains($0) })
+        workspace.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: exposed.x - workspace.frame.minX, dy: exposed.y - workspace.frame.minY)
+        ).click()
+        XCTAssertTrue(recording.waitForNonExistence(timeout: 5))
+        try FileManager.default.removeItem(at: config)
+        try FileManager.default.moveItem(at: saved, to: config)
+        XCTAssertFalse(try String(contentsOf: config, encoding: .utf8).contains("shortcuts.new-file"))
+        XCTAssertEqual(shortcut("new-file", in: openShortcuts(in: app)).value as? String, "⌘N")
+    }
+
+    func testManualConflictsCanBeFilteredAndResolvedByRowActions() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: """
+            shortcuts.new-file = "control+command+u"
+            shortcuts.new-folder = "control+command+u"
+            """)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    configurationHome: fixture.root, clipboardIsReadOnly: true)
+        let window = openShortcuts(in: app)
+        let file = shortcut("new-file", in: window)
+        let folder = shortcut("new-folder", in: window)
+        XCTAssertEqual(file.value as? String, "⌘N")
+        XCTAssertEqual(folder.value as? String, "⌥⌘N")
+        let issues = window.staticTexts.matching(identifier: "bailey.settings.shortcuts.issue")
+        XCTAssertEqual(issues.count, 2)
+
+        window.buttons["bailey.settings.shortcuts.filters"].click()
+        let conflicts = element("bailey.settings.shortcuts.filter.conflicts", in: app)
+        XCTAssertTrue(conflicts.waitForExistence(timeout: 5))
+        conflicts.click()
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        XCTAssertTrue(file.exists)
+        XCTAssertTrue(folder.exists)
+        contextualAction("Restore Default Shortcut", target: file, in: app)
+        XCTAssertTrue(window.staticTexts["No Matching Shortcuts"].waitForExistence(timeout: 5))
+
+        window.buttons["bailey.settings.shortcuts.filters"].click()
+        XCTAssertTrue(conflicts.waitForExistence(timeout: 5))
+        conflicts.click()
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        XCTAssertTrue(file.waitForExistence(timeout: 5))
+        XCTAssertEqual(folder.value as? String, "⌃⌘U")
+        XCTAssertEqual(issues.count, 0)
+
+        contextualAction("Remove Shortcut", target: file, in: app)
+        XCTAssertEqual(file.value as? String, "Unassigned")
+        XCTAssertTrue(try String(contentsOf: configURL(in: fixture), encoding: .utf8)
+            .contains("shortcuts.new-file = false"))
+        contextualAction("Restore Default Shortcut", target: file, in: app)
+        XCTAssertEqual(file.value as? String, "⌘N")
+        XCTAssertFalse(try String(contentsOf: configURL(in: fixture), encoding: .utf8)
+            .contains("shortcuts.new-file"))
+    }
+
+    private func contextualAction(_ title: String, target: XCUIElement, in app: XCUIApplication) {
+        target.rightClick()
+        let action = app.menuItems[title].firstMatch
+        XCTAssertTrue(action.waitForExistence(timeout: 5), app.debugDescription)
+        action.click()
+    }
+
+    private func openShortcuts(in app: XCUIApplication) -> XCUIElement {
+        app.typeKey(",", modifierFlags: .command)
+        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        XCTAssertTrue(window.waitForExistence(timeout: 10))
+        let row = window.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Shortcuts")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5), window.debugDescription)
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        XCTAssertTrue(shortcut("new-file", in: window).waitForExistence(timeout: 5), window.debugDescription)
+        return window
+    }
+
+    private func recorder(in window: XCUIElement) -> XCUIElement {
+        window.buttons.matching(NSPredicate(format: "value == %@", "Press Shortcut")).firstMatch
+    }
+
+    private func shortcut(_ id: String, in window: XCUIElement) -> XCUIElement {
+        window.buttons["bailey.settings.shortcuts." + id]
+    }
+
+    private func element(_ id: String, in app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: id).firstMatch
+    }
+
+    private func configURL(in fixture: WorkspaceUITestFixture) -> URL {
+        fixture.root.appendingPathComponent(".config/bailey-dev/config.toml")
+    }
+
+    private func assertCreated(_ url: URL) {
+        let created = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in FileManager.default.fileExists(atPath: url.path) }, object: nil
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [created], timeout: 8), .completed)
+    }
+}

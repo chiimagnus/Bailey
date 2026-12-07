@@ -11,6 +11,7 @@ private enum SettingsPage: Hashable, Identifiable {
     case browser
     case fileManager
     case gitManager
+    case shortcuts
     case spaces
     case space(WorkspaceApplication.SpaceSettingsTarget)
     case notifications
@@ -30,6 +31,7 @@ private enum SettingsPage: Hashable, Identifiable {
         case .browser: String(localized: "Browser", table: "Settings")
         case .fileManager: String(localized: "File Manager", table: "Settings")
         case .gitManager: String(localized: "Git Manager", table: "Settings")
+        case .shortcuts: String(localized: "Shortcuts", table: "Settings")
         case .spaces, .space: String(localized: "Spaces", table: "Settings")
         case .notifications: String(localized: "Phone Notifications", table: "Settings")
         case .portForwarding: String(localized: "Port Forwarding", table: "Settings")
@@ -44,6 +46,7 @@ private enum SettingsPage: Hashable, Identifiable {
         case .browser: "globe"
         case .fileManager: "folder"
         case .gitManager: DockItem.git.symbol
+        case .shortcuts: "command"
         case .spaces, .space: WorkspaceWindowModel.Space.defaultIcon
         case .notifications: "bell"
         case .portForwarding: "network"
@@ -104,6 +107,7 @@ struct SettingsView: View {
     @State private var barkStatus: String?
     @State private var excludedFilesDraft = SettingsRuleDraft()
     @State private var gitHostingDraft = SettingsRuleDraft()
+    @State private var shortcutFilter = ShortcutSettingsFilter()
 
     init(application: WorkspaceApplication, settings: AppSettings = .shared) {
         self.application = application
@@ -115,7 +119,7 @@ struct SettingsView: View {
             List(selection: sidebarSelection) {
                 Section(String(localized: "Preferences", table: "Settings")) {
                     ForEach([SettingsPage.general, .textEditor, .terminal, .browser,
-                             .fileManager, .gitManager, .spaces]) { page in
+                             .fileManager, .gitManager, .shortcuts, .spaces]) { page in
                         sidebarRow(page)
                     }
                 }
@@ -139,6 +143,7 @@ struct SettingsView: View {
                 case .browser: browserSettings
                 case .fileManager: fileManagerSettings
                 case .gitManager: gitManagerSettings
+                case .shortcuts: ShortcutSettingsSections(settings: settings, filter: shortcutFilter)
                 case .spaces, .space:
                     if settings.spacesEnabled {
                         SettingsSpaceSections(application: application, detail: selectedPage.spaceTarget,
@@ -181,6 +186,9 @@ struct SettingsView: View {
                         .accessibilityIdentifier("bailey.settings.forward")
                     }
                     .controlGroupStyle(.navigation)
+                }
+                if selectedPage == .shortcuts {
+                    ShortcutSettingsToolbar(settings: settings, filter: $shortcutFilter)
                 }
                 if selectedPage.category == .spaces {
                     if #available(macOS 26.0, *) {
@@ -403,6 +411,7 @@ struct SettingsView: View {
             || settings.wrapLines
             || settings.longLineDisplayWidth != .standard
             || settings.restoreTerminalHistory
+            || settings.hasShortcutOverrides
     }
 
     private var browserSettings: some View {

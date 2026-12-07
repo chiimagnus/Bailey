@@ -1,0 +1,74 @@
+import AppKit
+import SwiftUI
+import XCTest
+@testable import Bailey
+
+@MainActor
+final class ShortcutSettingsTests: XCTestCase {
+    func testSearchAndFiltersMatchOnlyActualShortcutStates() {
+        let defaultFile = ShortcutSettingsEntry(command: .newFile, binding: ShortcutCommand.newFile.defaultBinding,
+                                                 hasOverride: false)
+        let custom = ShortcutBinding(key: "u", modifiers: [.control, .command])
+        let customFolder = ShortcutSettingsEntry(command: .newFolder, binding: custom, hasOverride: true)
+        let unassignedFile = ShortcutSettingsEntry(command: .newFile, binding: nil, hasOverride: true)
+        let conflicted = ShortcutSettingsEntry(command: .newFile, binding: ShortcutCommand.newFile.defaultBinding,
+                                               hasOverride: true, conflict: .newFolder)
+        let entries = [defaultFile, customFolder, unassignedFile, conflicted]
+        let invalidOverride = ShortcutSettingsEntry(command: .newFolder, binding: ShortcutCommand.newFolder.defaultBinding,
+                                                    hasOverride: true)
+        XCTAssertEqual(invalidOverride.status, .defaults, "An inert override is not a live custom binding.")
+        var filter = ShortcutSettingsFilter()
+        XCTAssertEqual(entries.filter(filter.includes).map(\.status), [.defaults, .customized, .unassigned, .conflicts])
+        filter.categories = [.files]
+        filter.statuses = [.defaults, .unassigned]
+        XCTAssertEqual(entries.filter(filter.includes).map(\.status), [.defaults, .unassigned])
+        filter.query = "  nEw FOLDER "
+        XCTAssertTrue(entries.filter(filter.includes).isEmpty)
+        filter.statuses = []
+        XCTAssertEqual(entries.filter(filter.includes).map(\.id), [.newFolder])
+        filter.query = custom.displayText
+        XCTAssertEqual(entries.filter(filter.includes).map(\.id), [.newFolder])
+        filter.query = "no such command"
+        XCTAssertTrue(entries.filter(filter.includes).isEmpty)
+    }
+
+    func testRecorderCommitsOnceAfterHeldKeysRelease() throws {
+        var stroke = ShortcutCaptureStroke()
+        let command: NSEvent.ModifierFlags = [.command, .control]
+        XCTAssertNil(stroke.receive(try event(.keyDown, key: "u", code: 32, flags: command)))
+        XCTAssertNil(stroke.receive(try event(.keyDown, key: "u", code: 32, flags: command, repeats: true)))
+        XCTAssertNil(stroke.receive(try event(.keyUp, key: "n", code: 45)))
+        XCTAssertNil(stroke.receive(try event(.keyDown, key: "w", code: 13, flags: [.command])))
+        XCTAssertNil(stroke.receive(try event(.keyUp, key: "u", code: 32)),
+                     "The held secondary key must not repeat into the main menu.")
+        XCTAssertEqual(stroke.receive(try event(.keyUp, key: "w", code: 13)),
+                       .binding(ShortcutBinding(key: "u", modifiers: [.control, .command])))
+        XCTAssertNil(stroke.receive(try event(.keyUp, key: "w", code: 13)))
+    }
+
+    func testEscapeCancelsBeforeAnEarlierChordCanSaveAndNoRepeatStartsRecording() throws {
+        var stroke = ShortcutCaptureStroke()
+        XCTAssertNil(stroke.receive(try event(.keyDown, key: "q", code: 12, flags: [.command], repeats: true)))
+        XCTAssertNil(stroke.receive(try event(.keyUp, key: "q", code: 12)))
+        XCTAssertNil(stroke.receive(try event(.keyDown, key: "u", code: 32, flags: [.control, .command])))
+        XCTAssertNil(stroke.receive(try event(.keyDown, key: "\u{1b}", code: 53)))
+        XCTAssertNil(stroke.receive(try event(.keyUp, key: "u", code: 32)))
+        XCTAssertEqual(stroke.receive(try event(.keyUp, key: "\u{1b}", code: 53)), .cancel)
+    }
+
+    func testPlainNonPrintableAndShiftedEventsDoNotInventModifiers() throws {
+        var stroke = ShortcutCaptureStroke()
+        XCTAssertNil(stroke.receive(try event(.keyDown, key: "", code: 0)))
+        XCTAssertEqual(stroke.receive(try event(.keyUp, key: "", code: 0)), .unsupported)
+        XCTAssertNil(stroke.receive(try event(.keyDown, key: "Q", code: 12, flags: [.shift, .command, .capsLock])))
+        XCTAssertEqual(stroke.receive(try event(.keyUp, key: "Q", code: 12)),
+                       .binding(ShortcutBinding(key: "q", modifiers: [.shift, .command])))
+    }
+
+    private func event(_ type: NSEvent.EventType, key: String, code: UInt16,
+                       flags: NSEvent.ModifierFlags = [], repeats: Bool = false) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0,
+                                      windowNumber: 0, context: nil, characters: key,
+                                      charactersIgnoringModifiers: key, isARepeat: repeats, keyCode: code))
+    }
+}
