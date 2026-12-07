@@ -107,13 +107,9 @@ final class KeyboardShortcutsTests: XCTestCase {
             XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.commandPalette))
         }
         for invalid in [
-            ShortcutBinding(key: "d", modifiers: [.control, .command]), // Look Up
-            ShortcutBinding(key: "f", modifiers: [.control, .command]), // Full Screen
-            ShortcutBinding(key: "q", modifiers: [.control, .command]), // Lock Screen
             ShortcutBinding(key: "u", modifiers: .shift), // Native text input
             ShortcutBinding(key: "u", modifiers: [.command, .control, .numericPad]),
             ShortcutBinding(key: "é", modifiers: [.command, .control]),
-            ShortcutBinding(key: "4", modifiers: [.command, .control]),
         ] {
             XCTAssertThrowsError(try settings.setShortcut(invalid, for: .newFolder)) {
                 XCTAssertEqual($0 as? ShortcutBindingError, .unsupported)
@@ -270,5 +266,240 @@ final class KeyboardShortcutsTests: XCTestCase {
         try settings.resetShortcut(for: .stageAll)
         XCTAssertEqual(load().shortcut(for: .stageAll)?.keycaps, ["⇧", "⌘", "Y"])
         XCTAssertEqual(load().shortcut(for: .addProjects)?.keycaps, ["⌃", "⌘", "J"])
+    }
+
+    func testConflictingHandOverridesFallbackAsOneTableEvenThroughACascade() throws {
+        try """
+        shortcuts.new-file = "control+command+j"
+        shortcuts.new-terminal = "command+control+J"
+        shortcuts.clear-terminal = "command+n"
+        shortcuts.reload-page = "command+k"
+        shortcuts.new-folder = false
+        shortcuts.future-field = ["retained"]
+        """.write(to: configURL, atomically: true, encoding: .utf8)
+        let bytes = try Data(contentsOf: configURL)
+        let settings = load()
+        for command in [ShortcutCommand.newFile, .newTerminal, .clearTerminal, .reloadPage] {
+            XCTAssertEqual(settings.shortcutBinding(for: command), command.defaultBinding, command.rawValue)
+        }
+        XCTAssertEqual(settings.shortcutConflict(for: .newFile), .newTerminal)
+        XCTAssertEqual(settings.shortcutConflict(for: .newTerminal), .newFile)
+        XCTAssertEqual(settings.shortcutConflict(for: .clearTerminal), .newFile)
+        XCTAssertEqual(settings.shortcutConflict(for: .reloadPage), .clearTerminal)
+        XCTAssertNil(settings.shortcutBinding(for: .newFolder))
+        let active = ShortcutCommand.allCases.compactMap { settings.shortcutBinding(for: $0) }
+        XCTAssertEqual(Set(active).count, active.count)
+        XCTAssertEqual(try Data(contentsOf: configURL), bytes)
+
+        // Changing one member releases the valid remaining entries as a group.
+        try settings.setShortcut(.init(key: "j", modifiers: [.shift, .command]), for: .newFile)
+        let reloaded = load()
+        XCTAssertEqual(reloaded.shortcut(for: .newFile)?.keycaps, ["⇧", "⌘", "J"])
+        XCTAssertEqual(reloaded.shortcut(for: .newTerminal)?.keycaps, ["⌃", "⌘", "J"])
+        XCTAssertEqual(reloaded.shortcut(for: .clearTerminal)?.keycaps, ["⌘", "N"])
+        XCTAssertEqual(reloaded.shortcut(for: .reloadPage)?.keycaps, ["⌘", "K"])
+        XCTAssertNil(reloaded.shortcutConflict(for: .reloadPage))
+        XCTAssertEqual(TOML.parse(at: configURL)?["shortcuts.future-field"]?.strings, ["retained"])
+    }
+
+    func testSwappingTwoStockBindingsInOneFileAndRestoringRequiresAnAvailableKey() throws {
+        try """
+        shortcuts.new-file = "command+t"
+        shortcuts.new-terminal = "command+n"
+        """.write(to: configURL, atomically: true, encoding: .utf8)
+        let settings = load()
+        let bytes = try Data(contentsOf: configURL)
+        XCTAssertEqual(settings.shortcut(for: .newFile)?.keycaps, ["⌘", "T"])
+        XCTAssertEqual(settings.shortcut(for: .newTerminal)?.keycaps, ["⌘", "N"])
+        XCTAssertThrowsError(try settings.resetShortcut(for: .newFile)) {
+            XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.newTerminal))
+        }
+        XCTAssertEqual(try Data(contentsOf: configURL), bytes)
+        XCTAssertEqual(settings.shortcut(for: .newFile)?.keycaps, ["⌘", "T"])
+
+        try settings.setShortcut(nil, for: .newTerminal)
+        try settings.resetShortcut(for: .newFile)
+        XCTAssertEqual(load().shortcut(for: .newFile)?.keycaps, ["⌘", "N"])
+        XCTAssertNil(load().shortcut(for: .newTerminal))
+        try settings.resetShortcut(for: .newTerminal)
+        XCTAssertEqual(load().shortcut(for: .newTerminal)?.keycaps, ["⌘", "T"])
+    }
+
+    func testAStockOwnerWinsOverHandEditedOverrideForItsKey() throws {
+        try """
+        shortcuts.new-file = "command+n"
+        shortcuts.new-terminal = "command+n"
+        """.write(to: configURL, atomically: true, encoding: .utf8)
+        let settings = load()
+        XCTAssertEqual(settings.shortcut(for: .newFile)?.keycaps, ["⌘", "N"])
+        XCTAssertEqual(settings.shortcut(for: .newTerminal)?.keycaps, ["⌘", "T"])
+        XCTAssertNil(settings.shortcutConflict(for: .newFile))
+        XCTAssertEqual(settings.shortcutConflict(for: .newTerminal), .newFile)
+        try settings.setShortcut(nil, for: .newFile)
+        XCTAssertEqual(load().shortcut(for: .newTerminal)?.keycaps, ["⌘", "N"])
+    }
+
+    func testRejectedCandidateDoesNotDisplaceActiveBindingOrPublish() throws {
+        let settings = load()
+        try settings.setShortcut(nil, for: .newTerminal)
+        try settings.setShortcut(.init(key: "t", modifiers: .command), for: .newFile)
+        let bytes = try Data(contentsOf: configURL)
+        let unexpected = expectation(description: "Rejected transactions do not invalidate the effective snapshot")
+        unexpected.isInverted = true
+        withObservationTracking({
+            _ = settings.shortcutBinding(for: .newFile)
+            _ = settings.shortcutBinding(for: .newTerminal)
+        }, onChange: { unexpected.fulfill() })
+        XCTAssertThrowsError(try settings.resetShortcut(for: .newTerminal)) {
+            XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.newFile))
+        }
+        XCTAssertEqual(try Data(contentsOf: configURL), bytes)
+        XCTAssertNil(load().shortcut(for: .newTerminal))
+        XCTAssertEqual(load().shortcut(for: .newFile)?.keycaps, ["⌘", "T"])
+        wait(for: [unexpected], timeout: 0.05)
+    }
+
+    func testSupportedLogicalKeysRoundTripAndReserveNativeInputs() throws {
+        let settings = load()
+        let valid: [(String, [String])] = [
+            ("command+j", ["⌘", "J"]),
+            ("shift+option+command+j", ["⌥", "⇧", "⌘", "J"]),
+            ("control+command+4", ["⌃", "⌘", "4"]),
+            ("control+command+=", ["⌃", "⌘", "="]),
+            ("option+command+/", ["⌥", "⌘", "/"]),
+        ]
+        for (wire, glyphs) in valid {
+            let binding = try XCTUnwrap(ShortcutBinding(configValue: wire))
+            try settings.setShortcut(binding, for: .newFile)
+            XCTAssertEqual(load().shortcut(for: .newFile)?.keycaps, glyphs, wire)
+            XCTAssertEqual(TOML.parse(at: configURL)?["shortcuts.new-file"]?.string, binding.configValue)
+        }
+
+        let before = try Data(contentsOf: configURL)
+        for wire in [
+            "command+space", "control+command+space", "option+command+space", "shift+command+space",
+            "command+left", "command+right", "command+up", "shift+command+down",
+            "command+c", "command+x", "command+v", "command+a", "command+e", "command+.", "shift+command+z",
+            "command+q", "control+command+q", "option+command+q", "shift+option+command+q",
+            "command+w", "option+command+w", "command+1", "option+command+2",
+            "command+[", "command+]",
+            "option+command+c", "shift+option+command+c", "option+command+r",
+            "option+command+a", "option+command+v", "shift+command+?", "command+?",
+            "shift+command+3", "shift+command+#", "control+command+d", "control+command+f",
+        ] {
+            let binding = try XCTUnwrap(ShortcutBinding(configValue: wire))
+            XCTAssertThrowsError(try settings.setShortcut(binding, for: .newFile), wire) {
+                XCTAssertEqual($0 as? ShortcutBindingError, .reserved, wire)
+            }
+        }
+        for wire in ["control+j", "command+é", "command+K", "shift+command+=", "shift+command+plus", "command+!"] {
+            let binding = try XCTUnwrap(ShortcutBinding(configValue: wire))
+            XCTAssertThrowsError(try settings.setShortcut(binding, for: .newFile), wire) {
+                XCTAssertEqual($0 as? ShortcutBindingError, .unsupported, wire)
+            }
+        }
+        XCTAssertEqual(try Data(contentsOf: configURL), before)
+
+        let arrow = try XCTUnwrap(ShortcutBinding(configValue: "option+command+left"))
+        XCTAssertThrowsError(try settings.setShortcut(arrow, for: .newFile)) {
+            XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.previousSpace))
+        }
+        try settings.setShortcut(nil, for: .previousSpace)
+        try settings.setShortcut(arrow, for: .newFile)
+        XCTAssertEqual(load().shortcut(for: .newFile)?.keycaps, ["⌥", "⌘", "←"])
+    }
+
+    func testNamedKeysAndShiftPunctuationRoundTripWithoutGuessingPhysicalAliases() throws {
+        for wire in [
+            "command+plus", "command+space", "option+command+left", "option+command+right",
+            "command+up", "command+down", "shift+command+=", "shift+command+[",
+        ] {
+            let binding = try XCTUnwrap(ShortcutBinding(configValue: wire))
+            XCTAssertEqual(binding.configValue, wire)
+        }
+        let plus = try XCTUnwrap(ShortcutBinding(configValue: "command+plus"))
+        let shiftedEqual = try XCTUnwrap(ShortcutBinding(configValue: "shift+command+="))
+        XCTAssertNotEqual(plus, shiftedEqual, "Do not assume an ANSI physical key when loading a logical value")
+        let settings = load()
+        XCTAssertEqual(settings.shortcut(for: .zoomIn)?.keycaps, ["⌘", "+"])
+        try settings.setShortcut(.init(key: "j", modifiers: .command), for: .zoomIn)
+        XCTAssertEqual(load().shortcut(for: .zoomIn)?.keycaps, ["⌘", "J"])
+        try settings.resetShortcut(for: .zoomIn)
+        XCTAssertEqual(load().shortcut(for: .zoomIn)?.keycaps, ["⌘", "+"])
+    }
+
+    func testNativeMenuDispatchesRegisteredKeyEquivalentsWithSyntheticEvents() throws {
+        let fixtures: [(String, String, NSEvent.ModifierFlags, UInt16)] = [
+            ("command+j", "j", .command, 38),
+            ("shift+command+j", "J", [.shift, .command], 38),
+            ("control+command+4", "4", [.control, .command], 21),
+            ("control+command+=", "=", [.control, .command], 24),
+            ("option+command+left", String(KeyEquivalent.leftArrow.character), [.option, .command, .function], 123),
+        ]
+        for (wire, characters, flags, keyCode) in fixtures {
+            let binding = try XCTUnwrap(ShortcutBinding(configValue: wire))
+            var calls = 0
+            let menu = NSHostingMenu(rootView: Button("Run") { calls += 1 }.keyboardShortcut(binding.keyboardShortcut))
+            menu.update()
+            let item = try XCTUnwrap(menu.items.first)
+            if flags.contains(.shift) {
+                let stock = NSHostingMenu(rootView: Button("Stock") {}
+                    .keyboardShortcut("j", modifiers: [.shift, .command]))
+                stock.update()
+                let stockItem = try XCTUnwrap(stock.items.first)
+                XCTAssertEqual(item.keyEquivalent, stockItem.keyEquivalent)
+                XCTAssertEqual(item.keyEquivalentModifierMask, [.shift, .command])
+                XCTAssertEqual(item.keyEquivalentModifierMask, stockItem.keyEquivalentModifierMask)
+            }
+            // The synthetic AppKit event needs the raw primary for this probe.
+            // Real Shift input is a separate GUI acceptance condition.
+            let rawPrimary = flags.contains(.shift) ? characters.lowercased() : characters
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: 0, context: nil, characters: characters,
+                charactersIgnoringModifiers: rawPrimary, isARepeat: false, keyCode: keyCode
+            ))
+            XCTAssertTrue(menu.performKeyEquivalent(with: event), wire)
+            XCTAssertEqual(calls, 1, wire)
+        }
+    }
+
+    func testCurrentNativeZoomPlusAndShiftedEqualAreNotBothAdvertisedAsAvailable() throws {
+        let settings = load()
+        let shortcut = try XCTUnwrap(settings.shortcut(for: .zoomIn))
+        var calls = 0
+        let menu = NSHostingMenu(rootView: Button("Zoom") { calls += 1 }.keyboardShortcut(shortcut))
+        menu.update()
+        let item = try XCTUnwrap(menu.items.first)
+        XCTAssertEqual(item.keyEquivalent, "+")
+        let observed = try [NSEvent.ModifierFlags.command, [.shift, .command]].map { flags in
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: 0, context: nil, characters: "+", charactersIgnoringModifiers: "+",
+                isARepeat: false, keyCode: 24
+            ))
+            return menu.performKeyEquivalent(with: event)
+        }
+        print("AppKit plus with Command / Shift-Command and logical '+': \(observed)")
+        XCTAssertTrue(observed.contains(true))
+        XCTAssertEqual(calls, observed.filter { $0 }.count)
+        for wire in ["shift+command+=", "shift+command+plus"] {
+            let binding = try XCTUnwrap(ShortcutBinding(configValue: wire))
+            XCTAssertThrowsError(try settings.setShortcut(binding, for: .newFile)) {
+                XCTAssertEqual($0 as? ShortcutBindingError, .unsupported)
+            }
+        }
+    }
+
+    func testSyntacticallyDamagedShortcutDoesNotActivateOrRewriteOnRead() throws {
+        let source = """
+        shortcuts.new-file = "command+j" trailing-invalid-toml
+        shortcuts.new-folder = "command+control+i" # a valid inline comment
+        """
+        try source.write(to: configURL, atomically: true, encoding: .utf8)
+        let settings = load()
+        XCTAssertEqual(settings.shortcut(for: .newFile)?.keycaps, ["⌘", "N"])
+        XCTAssertEqual(settings.shortcut(for: .newFolder)?.keycaps, ["⌃", "⌘", "I"])
+        XCTAssertEqual(try String(contentsOf: configURL, encoding: .utf8), source)
     }
 }

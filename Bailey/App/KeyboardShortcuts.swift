@@ -133,47 +133,120 @@ enum ShortcutCommand: String, CaseIterable {
         }
     }
 
-    func supports(_ binding: ShortcutBinding) -> Bool {
-        if binding == defaultBinding { return true }
-        // While other menus still have fixed bindings, use the audited free
-        // letter range, except Look Up (D), Full Screen (F), and Lock Screen (Q).
-        return binding.modifiers == [.control, .command]
-            && binding.key.isASCII && ("a"..."z").contains(binding.key)
-            && !"dfq".contains(binding.key)
+    func validate(_ binding: ShortcutBinding) throws {
+        if binding == defaultBinding { return }
+        if binding.isReserved { throw ShortcutBindingError.reserved }
+        guard binding.isSupportedCustomKey else { throw ShortcutBindingError.unsupported }
     }
 }
 
 enum ShortcutBindingError: Error, Equatable {
     case unsupported
+    case reserved
     case conflict(ShortcutCommand)
 }
 
+/// Resolved together so falling back to an original binding cannot leave two active owners.
+struct ShortcutPreferences {
+    let overrides: [String: TOML.Value]
+    let bindings: [ShortcutCommand: ShortcutBinding]
+    let conflicts: [ShortcutCommand: ShortcutCommand]
+
+    init(overrides: [String: TOML.Value]) {
+        self.overrides = overrides
+        var effective: [ShortcutCommand: ShortcutBinding] = [:]
+        var requested = Set<ShortcutCommand>()
+        var rejected: [ShortcutCommand: ShortcutCommand] = [:]
+
+        for command in ShortcutCommand.allCases {
+            let raw = overrides[command.rawValue]
+            if raw?.bool == false { continue }
+            effective[command] = command.defaultBinding
+            if let text = raw?.string, let binding = ShortcutBinding(configValue: text),
+               binding != command.defaultBinding, (try? command.validate(binding)) != nil {
+                effective[command] = binding
+                requested.insert(command)
+            }
+        }
+
+        while !requested.isEmpty {
+            let active = ShortcutCommand.allCases.compactMap { command in
+                effective[command].map { (command: command, binding: $0) }
+            }
+            let groups = Dictionary(grouping: active, by: \.binding)
+            var fellBack = false
+            for group in groups.values where group.count > 1 {
+                let defaultsOwner = group.first { !requested.contains($0.command) }?.command
+                for member in group where requested.contains(member.command) {
+                    let other = defaultsOwner ?? group.first { $0.command != member.command }?.command
+                    rejected[member.command] = other
+                    effective[member.command] = member.command.defaultBinding
+                    requested.remove(member.command)
+                    fellBack = true
+                }
+            }
+            if !fellBack { break }
+        }
+
+        bindings = effective
+        conflicts = rejected
+    }
+
+    func setting(_ binding: ShortcutBinding?, for command: ShortcutCommand) throws -> Self {
+        if let binding {
+            if let owner = ShortcutCommand.allCases.first(where: { $0 != command && bindings[$0] == binding }) {
+                throw ShortcutBindingError.conflict(owner)
+            }
+            try command.validate(binding)
+        }
+        var modified = overrides
+        if binding == command.defaultBinding {
+            modified.removeValue(forKey: command.rawValue)
+        } else {
+            modified[command.rawValue] = binding.map { .string($0.configValue) } ?? .bool(false)
+        }
+        let candidate = Self(overrides: modified)
+        if let conflict = candidate.conflicts[command] {
+            throw ShortcutBindingError.conflict(conflict)
+        }
+        if let displaced = ShortcutCommand.allCases.first(where: {
+            $0 != command && conflicts[$0] == nil && candidate.conflicts[$0] != nil
+        }) {
+            throw ShortcutBindingError.conflict(displaced)
+        }
+        return candidate
+    }
+}
+
 /// Stores a logical key and semantic modifiers, not a physical key code or a translated key name.
-struct ShortcutBinding: Equatable {
+struct ShortcutBinding: Hashable {
     let key: Character
     let modifiers: EventModifiers
 
     init(key: Character, modifiers: EventModifiers) {
-        let lowercase = key.lowercased()
-        self.key = lowercase.count == 1 ? (lowercase.first ?? key) : key
+        self.key = key.isASCII ? (key.lowercased().first ?? key) : key
         self.modifiers = modifiers
     }
 
     init?(configValue: String) {
-        var tokens = configValue.lowercased().split(separator: "+", omittingEmptySubsequences: false)
+        var tokens = configValue.split(separator: "+", omittingEmptySubsequences: false)
         guard let logicalKey = tokens.popLast() else { return nil }
         let key: Character
-        switch logicalKey {
+        switch logicalKey.lowercased() {
+        case "plus": key = "+"
+        case "space": key = KeyEquivalent.space.character
         case "left": key = KeyEquivalent.leftArrow.character
         case "right": key = KeyEquivalent.rightArrow.character
-        case "plus": key = "+"
+        case "up": key = KeyEquivalent.upArrow.character
+        case "down": key = KeyEquivalent.downArrow.character
         default:
             guard logicalKey.count == 1, let character = logicalKey.first else { return nil }
             key = character
         }
         var modifiers: EventModifiers = []
         for token in tokens {
-            guard let flag = Self.modifierNames.first(where: { $0.name == token })?.flag,
+            let name = token.lowercased()
+            guard let flag = Self.modifierNames.first(where: { $0.name == name })?.flag,
                   !modifiers.contains(flag) else { return nil }
             modifiers.insert(flag)
         }
@@ -182,13 +255,66 @@ struct ShortcutBinding: Equatable {
 
     var configValue: String {
         let logicalKey = switch key {
+        case "+": "plus"
+        case KeyEquivalent.space.character: "space"
         case KeyEquivalent.leftArrow.character: "left"
         case KeyEquivalent.rightArrow.character: "right"
-        case "+": "plus"
+        case KeyEquivalent.upArrow.character: "up"
+        case KeyEquivalent.downArrow.character: "down"
         default: String(key)
         }
         return (Self.modifierNames.compactMap { modifiers.contains($0.flag) ? String($0.name) : nil }
             + [logicalKey]).joined(separator: "+")
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(key)
+        hasher.combine(modifiers.rawValue)
+    }
+
+    fileprivate var isSupportedCustomKey: Bool {
+        let recognized: EventModifiers = [.control, .option, .shift, .command]
+        guard modifiers.contains(.command), modifiers.subtracting(recognized).isEmpty else { return false }
+        if key.isASCII && ("a"..."z").contains(key) { return true }
+        if isSpaceSwitchArrow && modifiers == [.command, .option] { return true }
+        // Native Shift can change the character carried by the event. Accept
+        // stock shifted shortcut defaults, but not new shifted punctuation rules.
+        return !modifiers.contains(.shift) && "0123456789,.-=[]/;\\'".contains(key)
+    }
+
+    fileprivate var isReserved: Bool {
+        guard modifiers.contains(.command) else { return false }
+        let arrowOrInputKey = [
+            KeyEquivalent.upArrow, .downArrow, .home, .end, .pageUp, .pageDown,
+            .space, .tab, .return, .escape, .delete, .deleteForward,
+        ]
+        if arrowOrInputKey.contains(where: { $0.character == key }) { return true }
+        if isSpaceSwitchArrow { return modifiers != [.command, .option] }
+
+        if ("1"..."9").contains(key) && (modifiers == .command || modifiers == [.option, .command]) {
+            return true // Direct project/Space slots; their identity belongs to the active list.
+        }
+        switch modifiers {
+        case .command:
+            // Native editing, app/window lifetime, Settings history and Help.
+            return "abceghimquvwxz.;[]`?".contains(key)
+        case [.option, .command]:
+            // Files/Edit alternate commands and native app/window variants.
+            return "achmqrvw".contains(key)
+        case [.shift, .command]:
+            // Confirmation-sensitive lifecycle, system capture, Help and File preview.
+            return "3456#$%^/gqvwz`?".contains(key)
+        case [.shift, .option, .command]:
+            return "cqv".contains(key)
+        case [.control, .command]:
+            return "dfq".contains(key)
+        default:
+            return false
+        }
+    }
+
+    private var isSpaceSwitchArrow: Bool {
+        key == KeyEquivalent.leftArrow.character || key == KeyEquivalent.rightArrow.character
     }
 
     var keyboardShortcut: KeyboardShortcut {

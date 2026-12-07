@@ -290,24 +290,17 @@ final class AppSettings {
     }
 
     private static let shortcutPrefix = "shortcuts."
-    // The same parsed values are used for validation, activation and serialization.
-    // Keep unrecognized entries so an unrelated preference edit cannot discard them.
-    private var shortcutOverrides: [String: TOML.Value]
+    private var shortcutPreferences: ShortcutPreferences
     var hasShortcutOverrides: Bool {
         ShortcutCommand.allCases.contains(where: hasShortcutOverride(for:))
     }
 
     func hasShortcutOverride(for command: ShortcutCommand) -> Bool {
-        shortcutOverrides[command.rawValue] != nil
+        shortcutPreferences.overrides[command.rawValue] != nil
     }
 
     func shortcutBinding(for command: ShortcutCommand) -> ShortcutBinding? {
-        if shortcutOverrides[command.rawValue]?.bool == false { return nil }
-        guard let binding = configuredShortcut(for: command),
-              conflictingCommand(for: binding, excluding: command) == nil else {
-            return command.defaultBinding
-        }
-        return binding
+        shortcutPreferences.bindings[command]
     }
 
     func shortcut(for command: ShortcutCommand) -> KeyboardShortcut? {
@@ -319,48 +312,21 @@ final class AppSettings {
     }
 
     func shortcutConflict(for command: ShortcutCommand) -> ShortcutCommand? {
-        guard let binding = configuredShortcut(for: command) else { return nil }
-        return conflictingCommand(for: binding, excluding: command)
+        shortcutPreferences.conflicts[command]
     }
 
     func setShortcut(_ binding: ShortcutBinding?, for command: ShortcutCommand) throws {
-        if let binding {
-            if let other = conflictingCommand(for: binding, excluding: command) {
-                throw ShortcutBindingError.conflict(other)
-            }
-            guard command.supports(binding) else { throw ShortcutBindingError.unsupported }
-        }
-        var overrides = shortcutOverrides
-        if binding == command.defaultBinding {
-            overrides.removeValue(forKey: command.rawValue)
-        } else {
-            overrides[command.rawValue] = binding.map { .string($0.configValue) } ?? .bool(false)
-        }
-        try applyShortcutOverrides(overrides)
+        try applyShortcutPreferences(shortcutPreferences.setting(binding, for: command))
     }
 
     func resetShortcut(for command: ShortcutCommand) throws {
         try setShortcut(command.defaultBinding, for: command)
     }
 
-    private func configuredShortcut(for command: ShortcutCommand) -> ShortcutBinding? {
-        guard let raw = shortcutOverrides[command.rawValue]?.string,
-              let binding = ShortcutBinding(configValue: raw),
-              command.supports(binding) else { return nil }
-        return binding
-    }
-
-    private func conflictingCommand(for binding: ShortcutBinding, excluding command: ShortcutCommand) -> ShortcutCommand? {
-        ShortcutCommand.allCases.first { other in
-            other != command && shortcutOverrides[other.rawValue]?.bool != false
-                && (configuredShortcut(for: other) ?? other.defaultBinding) == binding
-        }
-    }
-
-    private func applyShortcutOverrides(_ overrides: [String: TOML.Value]) throws {
-        guard shortcutOverrides != overrides else { return }
-        try persist(exclude: filesExclude, shortcutOverrides: overrides)
-        shortcutOverrides = overrides
+    private func applyShortcutPreferences(_ candidate: ShortcutPreferences) throws {
+        guard shortcutPreferences.overrides != candidate.overrides else { return }
+        try persist(exclude: filesExclude, shortcutOverrides: candidate.overrides)
+        shortcutPreferences = candidate
     }
 
     private(set) var fileExclusions: FilesExcludeGlob
@@ -386,10 +352,11 @@ final class AppSettings {
 
         let existing = TOML.parse(at: settingsURL)
         let toml = existing ?? [:]
-        shortcutOverrides = Dictionary(uniqueKeysWithValues: toml.compactMap { key, value in
+        let shortcuts: [String: TOML.Value] = Dictionary(uniqueKeysWithValues: toml.compactMap { key, value in
             guard key.hasPrefix(Self.shortcutPrefix) else { return nil }
             return (String(key.dropFirst(Self.shortcutPrefix.count)), value)
         })
+        shortcutPreferences = ShortcutPreferences(overrides: shortcuts)
         theme = toml["theme"]?.string.flatMap(AppTheme.init(rawValue:)) ?? .system
         themeDark = Self.knownTheme(
             toml["theme-dark"]?.string,
@@ -490,7 +457,8 @@ final class AppSettings {
         longLineDisplayWidth = .standard
         restoreTerminalHistory = false
         do {
-            try applyShortcutOverrides(shortcutOverrides.filter { ShortcutCommand(rawValue: $0.key) == nil })
+            let unrecognized = shortcutPreferences.overrides.filter { ShortcutCommand(rawValue: $0.key) == nil }
+            try applyShortcutPreferences(ShortcutPreferences(overrides: unrecognized))
         } catch { NSLog("bailey: failed to reset shortcuts: \(error)") }
         do { try applyFilesExclude(Self.defaultFilesExclude) }
         catch { NSLog("bailey: failed to reset Files exclusions: \(error)") }
@@ -564,7 +532,7 @@ final class AppSettings {
         if exclude != Self.defaultFilesExclude {
             lines.append("files.exclude = \(TOML.list(exclude))")
         }
-        let shortcuts = shortcutOverrides ?? self.shortcutOverrides
+        let shortcuts = shortcutOverrides ?? shortcutPreferences.overrides
         for key in shortcuts.keys.sorted() {
             if let value = shortcuts[key] {
                 lines.append("\(Self.shortcutPrefix)\(key) = \(value.encoded)")
@@ -693,7 +661,8 @@ enum TOML {
         if raw.hasPrefix("\"") {
             var out = ""
             var escaped = false
-            for ch in raw.dropFirst() {
+            for index in raw.indices.dropFirst() {
+                let ch = raw[index]
                 if escaped {
                     switch ch {
                     case "n": out.append("\n")
@@ -704,6 +673,8 @@ enum TOML {
                 } else if ch == "\\" {
                     escaped = true
                 } else if ch == "\"" {
+                    let remainder = raw[raw.index(after: index)...].trimmingCharacters(in: .whitespaces)
+                    guard remainder.isEmpty || remainder.hasPrefix("#") else { return nil }
                     return .string(out)
                 } else {
                     out.append(ch)
