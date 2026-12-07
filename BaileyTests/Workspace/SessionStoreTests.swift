@@ -60,10 +60,37 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertTrue(window.selectedProject === third, "Changing another window cannot select a Space here")
     }
 
+    func testSpaceOrderRestoresWithoutChangingTheDefaultOrActiveSpace() throws {
+        let window = workspaceApplication.makeWindow()
+        let originalDefault = window.selectedSpaceID
+        window.addSpace(named: "Design", icon: "🎨")
+        let design = window.selectedSpaceID
+        window.addSpace(named: "Terminal", icon: "terminal")
+        let terminal = window.selectedSpaceID
+        window.moveSpace(terminal, to: originalDefault)
+        window.moveSpace(design, to: UUID())
+        XCTAssertEqual(window.spaces.map(\.id), [terminal, originalDefault, design])
+        XCTAssertEqual(window.selectedSpaceID, terminal)
+
+        let data = try JSONEncoder().encode(window.makeWindowSnapshot().snapshot)
+        let restored = workspaceApplication.makeWindow()
+        XCTAssertTrue(restored.restore(from: try JSONDecoder().decode(SessionSnapshot.self, from: data), histories: [:]))
+        XCTAssertEqual(restored.spaces.map(\.name), ["Terminal", "", "Design"])
+        let actualDefault = try XCTUnwrap(restored.spaces.first { $0.name.isEmpty })
+        XCTAssertFalse(restored.canRemoveSpace(actualDefault.id))
+        XCTAssertEqual(restored.selectedSpaceID, terminal)
+        restored.removeSpace(terminal)
+        XCTAssertEqual(restored.selectedSpaceID, actualDefault.id)
+    }
+
     func testOfflineEmojiCatalogIncludesFlagsAndCombinedSequences() {
         XCTAssertGreaterThan(SpaceEmojiCatalog.entries.count, 3900)
         XCTAssertEqual(SpaceEmojiCatalog.entries.count, SpaceEmojiCatalog.glyphs.count)
-        XCTAssertTrue(SpaceEmojiCatalog.matching("Singapore").contains { $0.glyph == "🇸🇬" })
+        XCTAssertEqual(SpaceEmojiCatalog.matching("Singapore").first { $0.glyph == "🇸🇬" }?.group, "Flags")
+        XCTAssertEqual(Set(SpaceEmojiCatalog.entries.map(\.group)), [
+            "Smileys & Emotion", "People & Body", "Component", "Animals & Nature", "Food & Drink",
+            "Travel & Places", "Activities", "Objects", "Symbols", "Flags"
+        ])
         XCTAssertTrue(SpaceEmojiCatalog.matching("科学家").contains { $0.glyph == "👩🏽‍🔬" })
         XCTAssertTrue(SpaceEmojiCatalog.matching("👩🏽‍💻").contains { $0.glyph == "👩🏽‍💻" })
     }

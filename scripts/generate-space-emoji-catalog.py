@@ -27,13 +27,16 @@ def load_annotations(files):
 
 def generate(emoji_test, annotations):
     rows = []
+    group = ""
     for line in emoji_test.read_text(encoding="utf-8").splitlines():
+        if line.startswith("# group: "):
+            group = line.removeprefix("# group: ")
         match = re.match(r"^[0-9A-F ]+;\s*(fully-qualified|component)\s+#\s+(\S+)\s+E[\d.]+\s+(.+)$", line)
         if not match:
             continue
         glyph, english = match.group(2, 3)
         zh = annotations.get(key(glyph), {})
-        rows.append("\t".join((glyph, english, zh.get("short", ""), " ".join(zh.get("words", [])))))
+        rows.append("\t".join((glyph, english, zh.get("short", ""), " ".join(zh.get("words", [])), group)))
     assert len(rows) > 3900 and len({row.split("\t")[0] for row in rows}) == len(rows)
     return rows
 

@@ -1,6 +1,17 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Icon": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "图标" } } } },
+    "Search Icons": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "搜索图标" } } } },
+    "No matches": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "没有匹配项" } } } },
+    "Smileys & People": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "表情与人物" } } } },
+    "Animals & Nature": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "动物与自然" } } } },
+    "Food & Drink": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "食物与饮品" } } } },
+    "Activities": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "活动" } } } },
+    "Travel & Places": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "旅行与地点" } } } },
+    "Objects": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "物品" } } } },
+    "Symbols": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "符号" } } } },
+    "Flags": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "旗帜" } } } },
     "Search Emoji": {
       "localizations": {
         "zh-Hans": {
@@ -11,52 +22,12 @@
         }
       }
     },
-    "No matching Emoji": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "没有匹配的 Emoji"
-          }
-        }
-      }
-    },
-    "Custom Emoji": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "自定义 Emoji"
-          }
-        }
-      }
-    },
-    "Or paste an emoji": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "也可以粘贴一个 Emoji"
-          }
-        }
-      }
-    },
     "Edit Space…": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
             "value": "编辑空间…"
-          }
-        }
-      }
-    },
-    "Default Icon": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "默认图标"
           }
         }
       }

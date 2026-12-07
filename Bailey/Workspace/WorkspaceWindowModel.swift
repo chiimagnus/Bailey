@@ -696,6 +696,14 @@ final class WorkspaceWindowModel {
         requestSave()
     }
 
+    func moveSpace(_ id: UUID, to targetID: UUID) {
+        guard id != targetID, let source = spaces.firstIndex(where: { $0.id == id }),
+              let target = spaces.firstIndex(where: { $0.id == targetID }) else { return }
+        let space = spaces.remove(at: source)
+        spaces.insert(space, at: target)
+        requestSave()
+    }
+
     func canRemoveSpace(_ id: UUID) -> Bool {
         id != Self.defaultSpaceID && spaces.contains { $0.id == id }
             && !projects.contains { spaceID(for: $0.id) == id }
@@ -2029,7 +2037,8 @@ final class WorkspaceWindowModel {
                     iconValue: space.icon
                 )
             } : nil,
-            selectedSpaceID: savesSpaces ? selectedSpaceID : nil
+            selectedSpaceID: savesSpaces ? selectedSpaceID : nil,
+            defaultSpaceID: savesSpaces ? Self.defaultSpaceID : nil
         )
         return (snapshot, histories)
     }
@@ -2083,8 +2092,9 @@ final class WorkspaceWindowModel {
             projects.append(project)
             restoredProjectIDs[index] = project.id
         }
-        if let savedSpaces = snapshot.spaces, let savedDefault = savedSpaces.first {
-            // The first saved Space is the default, even across process launches.
+        if let savedSpaces = snapshot.spaces,
+           let savedDefault = savedSpaces.first(where: { $0.id == snapshot.defaultSpaceID }) ?? savedSpaces.first {
+            // Older snapshots use the first Space; new ones preserve the default independently of order.
             var seen: Set<UUID> = []
             var assigned: Set<UUID> = []
             spaces = savedSpaces.compactMap { saved in

@@ -1,5 +1,4 @@
 import AppKit
-import Observation
 import SwiftUI
 
 /// Movable project-list panel; its workspace tab is the normal dock tab.
@@ -13,6 +12,7 @@ struct ProjectsPanelView: View {
     @State private var keyboardOwner = TreeKeyboardOwner()
     @State private var keyboardFocused = false
     @State private var cursorProjectID: UUID?
+    @State private var spaceEditor: SpaceEditorDraft?
     @Environment(\.controlActiveState) private var controlActiveState
 
     private var isListActive: Bool {
@@ -28,53 +28,58 @@ struct ProjectsPanelView: View {
     var body: some View {
         let _ = themeChanges.revision
         VStack(alignment: .leading, spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(spacing: 3) {
-                        ForEach(Array(manager.activeSpaceProjects.enumerated()), id: \.element.id) { index, project in
-                            SidebarProjectRow(
-                                project: project,
-                                index: index,
-                                isSelected: project.id == manager.selectedProjectID,
-                                listActive: isListActive,
-                                focusRing: keyboardFocused && isListActive
-                                    && cursorProjectID == project.id,
-                                isContextTarget: contextProjectID == project.id,
-                                onContextClick: { contextProjectID = project.id },
-                                onMenuClosed: {
-                                    if contextProjectID == project.id { contextProjectID = nil }
-                                },
-                                select: {
-                                    contextProjectID = nil
-                                    cursorProjectID = project.id
-                                    manager.selectProject(id: project.id)
-                                    keyboardOwner.focus()
-                                },
-                                close: { manager.close(project) },
-                                spaceDestinations: manager.spaces.filter { $0.id != manager.selectedSpaceID },
-                                moveToSpace: { manager.moveProject(project.id, toSpace: $0) },
-                                panelActions: { panelActions },
-                                isDragging: draggedProjectID == project.id,
-                                onDrag: { updateProjectDrag(source: project.id, location: $0) },
-                                onDragEnded: endProjectDrag,
-                                fontSize: settings.panelFontSize
-                            )
-                            .id(project.id)
-                            .background {
-                                GeometryReader { proxy in
-                                    Color.clear.preference(
-                                        key: ProjectFramePreferenceKey.self,
-                                        value: [project.id: proxy.frame(in: .global)]
-                                    )
+            GeometryReader { viewport in
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 3) {
+                            ForEach(Array(manager.activeSpaceProjects.enumerated()), id: \.element.id) { index, project in
+                                SidebarProjectRow(
+                                    project: project,
+                                    index: index,
+                                    isSelected: project.id == manager.selectedProjectID,
+                                    listActive: isListActive,
+                                    focusRing: keyboardFocused && isListActive
+                                        && cursorProjectID == project.id,
+                                    isContextTarget: contextProjectID == project.id,
+                                    onContextClick: { contextProjectID = project.id },
+                                    onMenuClosed: {
+                                        if contextProjectID == project.id { contextProjectID = nil }
+                                    },
+                                    select: {
+                                        contextProjectID = nil
+                                        cursorProjectID = project.id
+                                        manager.selectProject(id: project.id)
+                                        keyboardOwner.focus()
+                                    },
+                                    close: { manager.close(project) },
+                                    spaceDestinations: manager.spaces.filter { $0.id != manager.selectedSpaceID },
+                                    moveToSpace: { manager.moveProject(project.id, toSpace: $0) },
+                                    panelActions: { panelActions },
+                                    isDragging: draggedProjectID == project.id,
+                                    onDrag: { updateProjectDrag(source: project.id, location: $0) },
+                                    onDragEnded: endProjectDrag,
+                                    fontSize: settings.panelFontSize
+                                )
+                                .id(project.id)
+                                .background {
+                                    GeometryReader { proxy in
+                                        Color.clear.preference(
+                                            key: ProjectFramePreferenceKey.self,
+                                            value: [project.id: proxy.frame(in: .global)]
+                                        )
+                                    }
                                 }
                             }
                         }
+                        .padding(.horizontal, 8)
+                        .padding(.top, 8)
+                        .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .top)
+                        .contentShape(Rectangle())
+                        .contextMenu { panelActions }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.top, 8)
-                }
-                .onChange(of: cursorProjectID) { _, id in
-                    if keyboardFocused, let id { proxy.scrollTo(id) }
+                    .onChange(of: cursorProjectID) { _, id in
+                        if keyboardFocused, let id { proxy.scrollTo(id) }
+                    }
                 }
             }
             .background {
@@ -85,7 +90,6 @@ struct ProjectsPanelView: View {
                 )
             }
             .accessibilityIdentifier("bailey.space.panel.list")
-            .contextMenu { panelActions }
             .onAppear { focusProjectList() }
             .onChange(of: isListActive) { _, active in
                 if active { focusProjectList() }
@@ -96,6 +100,9 @@ struct ProjectsPanelView: View {
                 .frame(height: 24)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .sheet(item: $spaceEditor) { draft in
+            SpaceEditorSheet(draft: draft, owner: manager)
+        }
         .onPreferenceChange(ProjectFramePreferenceKey.self) { projectFrames = $0 }
         .onChange(of: manager.selectedProjectID) { _, id in
             contextProjectID = nil
@@ -212,17 +219,7 @@ struct ProjectsPanelView: View {
     private func editSpace(_ space: WorkspaceWindowModel.Space?) {
         guard let window = manager.attachedWindow, window.isKeyWindow,
               window.attachedSheet == nil else { return }
-        let editor = SpaceEditorDialog(space: space)
-        editor.alert.beginSheetModal(for: window) { [weak manager, weak window] response in
-            guard response == .alertFirstButtonReturn, let manager, let window,
-                  manager.attachedWindow === window, !manager.isClosed,
-                  let icon = editor.resolvedIcon else { return }
-            if let space {
-                manager.updateSpace(space.id, name: editor.name.stringValue, icon: icon)
-            } else {
-                manager.addSpace(named: editor.name.stringValue, icon: icon)
-            }
-        }
+        spaceEditor = SpaceEditorDraft(space: space)
     }
 
     private func focusProjectList() {
@@ -271,159 +268,6 @@ struct ProjectsPanelView: View {
     private func endProjectDrag() {
         draggedProjectID = nil
         NSCursor.arrow.set()
-    }
-}
-
-/// Both controls edit one draft, committed only after confirming the sheet.
-@MainActor @Observable
-private final class SpaceIconDraft {
-    var input: String { didSet { onChange?() } }
-    @ObservationIgnored var onChange: (() -> Void)?
-
-    init(icon: String) {
-        input = icon == WorkspaceWindowModel.Space.defaultIcon ? "" : icon
-    }
-
-    var resolvedIcon: String? {
-        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? WorkspaceWindowModel.Space.defaultIcon
-            : WorkspaceWindowModel.Space.validatedIcon(text)
-    }
-}
-
-private struct SpaceEmojiPicker: View {
-    @Bindable var draft: SpaceIconDraft
-    @State private var query = ""
-    private let columns = Array(repeating: GridItem(.fixed(30), spacing: 4), count: 8)
-
-    var body: some View {
-        let matches = SpaceEmojiCatalog.matching(query)
-        VStack(alignment: .leading, spacing: 7) {
-            TextField(String(localized: "Search Emoji", table: "Sidebar"), text: $query)
-                .textFieldStyle(.roundedBorder)
-                .accessibilityIdentifier("bailey.projects.space.emojiSearch")
-            ScrollViewReader { scroll in
-                ScrollView {
-                    LazyVGrid(columns: columns, spacing: 3) {
-                        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            tile(
-                                WorkspaceWindowModel.Space.defaultIcon,
-                                label: String(localized: "Default Icon", table: "Sidebar"),
-                                isDefault: true
-                            )
-                        }
-                        ForEach(matches) { entry in
-                            tile(entry.glyph, label: entry.name)
-                        }
-                    }
-                    .id("emojiGridTop")
-                }
-                .frame(height: 190)
-                .accessibilityIdentifier("bailey.projects.space.iconGrid")
-                .onChange(of: query) { scroll.scrollTo("emojiGridTop", anchor: .top) }
-                .overlay {
-                    if matches.isEmpty && !query.isEmpty {
-                        Text(String(localized: "No matching Emoji", table: "Sidebar"))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            TextField(String(localized: "Or paste an emoji", table: "Sidebar"), text: $draft.input)
-                .textFieldStyle(.roundedBorder)
-                .accessibilityLabel(String(localized: "Custom Emoji", table: "Sidebar"))
-                .accessibilityIdentifier("bailey.projects.space.emoji")
-        }
-        .frame(width: 288)
-    }
-
-    private func tile(_ value: String, label: String, isDefault: Bool = false) -> some View {
-        let selected = draft.resolvedIcon == value
-        return Button {
-            draft.input = isDefault ? "" : value
-        } label: {
-            Group {
-                if isDefault { Image(systemName: value).font(.system(size: 15)) }
-                else { Text(verbatim: value).font(.system(size: 18)) }
-            }
-            .frame(width: 30, height: 30)
-            .background(selected ? Color.accentColor.opacity(0.17) : .clear,
-                        in: RoundedRectangle(cornerRadius: 6))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(label)
-        .accessibilityLabel(label)
-        .accessibilityIdentifier("bailey.projects.space.icon." + value)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-@MainActor
-private final class SpaceEditorDialog: NSObject, NSTextFieldDelegate {
-    let alert = NSAlert()
-    let name: NSTextField
-    private let draft: SpaceIconDraft
-    private let preservesDefaultName: Bool
-
-    var resolvedIcon: String? { draft.resolvedIcon }
-
-    init(space: WorkspaceWindowModel.Space?) {
-        name = NSTextField(string: space?.name ?? "")
-        draft = SpaceIconDraft(icon: space?.icon ?? WorkspaceWindowModel.Space.defaultIcon)
-        preservesDefaultName = space?.name.isEmpty == true
-        super.init()
-
-        alert.messageText = space == nil
-            ? String(localized: "New Space…", table: "Sidebar")
-            : String(localized: "Edit Space…", table: "Sidebar")
-        let nameLabel = String(localized: "Space Name", table: "Sidebar")
-        name.setAccessibilityLabel(nameLabel)
-        name.setAccessibilityIdentifier("bailey.projects.space.name")
-        name.placeholderString = preservesDefaultName ? space?.displayName : nameLabel
-        name.delegate = self
-
-        let nameRow = NSStackView(views: [NSTextField(labelWithString: nameLabel), name])
-        nameRow.alignment = .firstBaseline
-        nameRow.spacing = 10
-        let heading = NSTextField(labelWithString: String(localized: "Space Icon", table: "Sidebar"))
-        heading.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
-        heading.textColor = .secondaryLabelColor
-
-        let picker = NSHostingView(rootView: SpaceEmojiPicker(draft: draft))
-        let body = NSStackView(views: [nameRow, heading, picker])
-        body.orientation = .vertical
-        body.alignment = .leading
-        body.spacing = 7
-        nameRow.widthAnchor.constraint(equalTo: picker.widthAnchor).isActive = true
-        body.setCustomSpacing(12, after: nameRow)
-        body.frame = NSRect(origin: .zero, size: body.fittingSize)
-        alert.accessoryView = body
-        alert.window.initialFirstResponder = name
-        alert.addButton(withTitle: String(localized: "Save Space", table: "Sidebar"))
-        alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
-        draft.onChange = { [weak self] in self?.validate() }
-        validate()
-    }
-
-    func controlTextDidChange(_ notification: Notification) {
-        validate()
-    }
-
-    private func validate() {
-        let hasName = !name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        alert.buttons.first?.isEnabled = (preservesDefaultName || hasName) && resolvedIcon != nil
-    }
-}
-
-struct SpaceGlyph: View {
-    let space: WorkspaceWindowModel.Space
-
-    var body: some View {
-        if let symbol = space.systemIcon {
-            Image(systemName: symbol.rawValue)
-        } else {
-            Text(verbatim: space.icon)
-        }
     }
 }
 

@@ -596,7 +596,9 @@ private struct SettingsSpaceSections: View {
     let application: WorkspaceApplication
     @State private var windows: [WorkspaceWindowModel] = []
     @State private var selectedWindow: ObjectIdentifier?
-    @State private var expandedSpaces: Set<UUID> = []
+    @State private var editor = SpaceEditorDraft(space: nil)
+    @State private var isEditingSpace = false
+    @State private var dragScope = UUID()
 
     private var owner: WorkspaceWindowModel? {
         windows.first { ObjectIdentifier($0) == selectedWindow }
@@ -605,24 +607,10 @@ private struct SettingsSpaceSections: View {
     var body: some View {
         Group {
             if let owner {
-                if windows.count > 1 {
-                    Section {
-                        Picker(String(localized: "Workspace Window", table: "Settings"), selection: $selectedWindow) {
-                            ForEach(Array(windows.enumerated()), id: \.offset) { index, window in
-                                Text(String(localized: "Window \(index + 1) · \(window.windowTitle)", table: "Settings"))
-                                    .tag(Optional(ObjectIdentifier(window)))
-                            }
-                        }
-                        .accessibilityIdentifier("bailey.settings.spaceWindow")
-                    }
-                }
-                Section {
-                    ForEach(owner.spaces) { space in
-                        spaceRow(space, in: owner)
-                    }
-                } footer: {
-                    Text(String(localized: "Switch spaces in the Projects panel. Use its context menu to edit a space.", table: "Settings"))
-                        .foregroundStyle(.secondary)
+                if isEditingSpace {
+                    spaceDetails($editor, in: owner)
+                } else {
+                    spaceList(in: owner)
                 }
             } else {
                 Section {
@@ -639,55 +627,192 @@ private struct SettingsSpaceSections: View {
             refreshWindows(excluding: note.object as? NSWindow)
         }
         .onChange(of: selectedWindow) {
-            expandedSpaces = Set(owner.map { [$0.selectedSpaceID] } ?? [])
+            isEditingSpace = false
+            dragScope = UUID()
+        }
+        .onChange(of: owner?.spaces.map(\.id)) {
+            if isEditingSpace, let id = editor.space?.id, owner?.spaces.contains(where: { $0.id == id }) != true {
+                isEditingSpace = false
+            }
         }
     }
 
-    private func spaceRow(_ space: WorkspaceWindowModel.Space, in owner: WorkspaceWindowModel) -> some View {
-        let projects = owner.projects(inSpace: space.id)
-        let expanded = Binding(
-            get: { expandedSpaces.contains(space.id) },
-            set: { open in
-                if open { expandedSpaces.insert(space.id) }
-                else { expandedSpaces.remove(space.id) }
-            }
-        )
-        return DisclosureGroup(isExpanded: expanded) {
-            if projects.isEmpty {
-                Text(String(localized: "No projects in this space.", table: "Settings"))
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 4)
-            } else {
-                ForEach(projects) { project in
-                    HStack(spacing: 8) {
-                        Image(systemName: project.sshHost == nil ? "folder" : "network")
-                            .foregroundStyle(.secondary)
-                            .frame(width: 18)
-                            .accessibilityHidden(true)
-                        Text(project.name)
-                            .lineLimit(1)
-                            .accessibilityIdentifier("bailey.settings.spaceProject")
+    @ViewBuilder
+    private func spaceList(in owner: WorkspaceWindowModel) -> some View {
+        if windows.count > 1 {
+            Section {
+                Picker(String(localized: "Workspace Window", table: "Settings"), selection: $selectedWindow) {
+                    ForEach(Array(windows.enumerated()), id: \.offset) { index, window in
+                        Text(String(localized: "Window \(index + 1) · \(window.windowTitle)", table: "Settings"))
+                            .tag(Optional(ObjectIdentifier(window)))
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .help(project.customDirectory)
-                    .padding(.vertical, 3)
+                }
+                .accessibilityIdentifier("bailey.settings.spaceWindow")
+            }
+        }
+        Section {
+            ForEach(Array(owner.spaces.enumerated()), id: \.element.id) { index, space in
+                Button {
+                    editor = SpaceEditorDraft(space: space)
+                    isEditingSpace = true
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "line.3.horizontal")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
+                        glyphTile(space.icon, size: 26)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(space.displayName).lineLimit(1)
+                            Text(projectCount(owner.projects(inSpace: space.id).count))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        if owner.selectedSpaceID == space.id {
+                            Image(systemName: "checkmark")
+                                .foregroundStyle(.secondary)
+                                .help(String(localized: "Current Space", table: "Settings"))
+                                .accessibilityLabel(String(localized: "Current Space", table: "Settings"))
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("bailey.settings.spaceRow")
+                .draggable("\(dragScope):\(space.id)")
+                .dropDestination(for: String.self) { items, _ in
+                    let prefix = "\(dragScope):"
+                    guard items.count == 1, let item = items.first, item.hasPrefix(prefix),
+                          let id = UUID(uuidString: String(item.dropFirst(prefix.count))),
+                          id != space.id, owner.spaces.contains(where: { $0.id == id }) else { return false }
+                    owner.moveSpace(id, to: space.id)
+                    return true
+                }
+                .contextMenu {
+                    Button(String(localized: "Move Up", table: "Settings")) {
+                        moveSpace(space.id, by: -1, in: owner)
+                    }
+                    .disabled(index == 0)
+                    Button(String(localized: "Move Down", table: "Settings")) {
+                        moveSpace(space.id, by: 1, in: owner)
+                    }
+                    .disabled(index + 1 >= owner.spaces.count)
                 }
             }
-        } label: {
-            HStack {
-                SpaceGlyph(space: space)
-                    .frame(width: 18)
-                    .accessibilityHidden(true)
-                Text(space.displayName)
-                Spacer(minLength: 8)
-                if owner.selectedSpaceID == space.id {
-                    Text(String(localized: "Current Space", table: "Settings"))
-                        .foregroundStyle(.secondary)
-                        .font(.caption)
+            Button {
+                editor = SpaceEditorDraft(space: nil)
+                isEditingSpace = true
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "plus")
+                        .frame(width: 26, height: 26)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+                        .accessibilityHidden(true)
+                    Text(String(localized: "Add Space", table: "Settings"))
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("bailey.settings.addSpace")
+        } header: {
+            spaceHeader(icon: WorkspaceWindowModel.Space.defaultIcon,
+                        title: String(localized: "Spaces", table: "Settings"),
+                        subtitle: String(localized: "Group the projects in this window into separate spaces.", table: "Settings"))
+        }
+    }
+
+    @ViewBuilder
+    private func spaceDetails(_ draft: Binding<SpaceEditorDraft>, in owner: WorkspaceWindowModel) -> some View {
+        let value = draft.wrappedValue
+        let projects = value.space.map { owner.projects(inSpace: $0.id) } ?? []
+        let title = value.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        Section {
+            SpaceEditorFields(draft: draft)
+        } header: {
+            spaceHeader(icon: value.icon,
+                        title: title.isEmpty
+                            ? value.space?.displayName ?? String(localized: "Add Space", table: "Settings") : title,
+                        subtitle: projectCount(projects.count))
+        }
+        if !projects.isEmpty {
+            Section(String(localized: "Projects", table: "Settings")) {
+                ForEach(projects) { project in
+                    Label(project.name, systemImage: project.sshHost == nil ? "folder" : "network")
+                        .lineLimit(1)
+                        .help(project.customDirectory)
+                        .accessibilityIdentifier("bailey.settings.spaceProject")
+                        .contextMenu {
+                            Menu(String(localized: "Move to Space", table: "Sidebar")) {
+                                ForEach(owner.spaces.filter { $0.id != value.space?.id }) { space in
+                                    Button(space.displayName) { owner.moveProject(project.id, toSpace: space.id) }
+                                }
+                            }
+                            .disabled(owner.spaces.count < 2)
+                        }
                 }
             }
         }
-        .accessibilityIdentifier("bailey.settings.spaceRow")
+        HStack {
+            if let id = value.space?.id, owner.canRemoveSpace(id) {
+                Button(String(localized: "Remove Empty Space", table: "Sidebar"), role: .destructive) {
+                    isEditingSpace = false
+                    owner.removeSpace(id)
+                }
+            }
+            Spacer()
+            Button(String(localized: "Cancel", table: "Sidebar")) { isEditingSpace = false }
+                .keyboardShortcut(.cancelAction)
+            Button(value.space == nil
+                   ? String(localized: "Create Space", table: "Settings")
+                   : String(localized: "Save Space", table: "Sidebar")) {
+                value.save(to: owner)
+                isEditingSpace = false
+            }
+            .keyboardShortcut(.defaultAction)
+            .disabled(!value.canSave)
+        }
+        .buttonStyle(.bordered)
+    }
+
+    private func moveSpace(_ id: UUID, by offset: Int, in owner: WorkspaceWindowModel) {
+        guard let source = owner.spaces.firstIndex(where: { $0.id == id }),
+              owner.spaces.indices.contains(source + offset) else { return }
+        owner.moveSpace(id, to: owner.spaces[source + offset].id)
+    }
+
+    private func spaceHeader(icon: String, title: String, subtitle: String) -> some View {
+        VStack(spacing: 8) {
+            glyphTile(icon, size: 46)
+            Text(title)
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+            Text(subtitle).foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 10)
+        .textCase(nil)
+    }
+
+    private func projectCount(_ count: Int) -> String {
+        if count == 0 { return String(localized: "No projects", table: "Settings") }
+        if count == 1 { return String(localized: "1 project", table: "Settings") }
+        return String(localized: "\(count) projects", table: "Settings")
+    }
+
+    private func glyphTile(_ icon: String, size: CGFloat) -> some View {
+        SpaceGlyph(icon: icon)
+            .font(.system(size: size * 0.48))
+            .frame(width: size, height: size)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: size * 0.23))
+            .accessibilityHidden(true)
     }
 
     private func refreshWindows(excluding closingWindow: NSWindow? = nil) {

@@ -6,6 +6,7 @@ nonisolated enum SpaceEmojiCatalog {
         let glyph: String
         let name: String
         let searchable: String
+        let group: String
 
         var id: String { glyph }
     }
@@ -16,10 +17,11 @@ nonisolated enum SpaceEmojiCatalog {
         return data.split(separator: "\n").compactMap { line in
             guard !line.hasPrefix("#") else { return nil }
             let fields = line.split(separator: "\t", omittingEmptySubsequences: false)
-            guard fields.count == 4 else { return nil }
+            guard fields.count == 5 else { return nil }
             let name = Locale.current.language.languageCode?.identifier == "zh" && !fields[2].isEmpty
                 ? String(fields[2]) : String(fields[1])
-            return Entry(glyph: String(fields[0]), name: name, searchable: fields.joined(separator: " ").lowercased())
+            return Entry(glyph: String(fields[0]), name: name, searchable: fields.prefix(4).joined(separator: " ").lowercased(),
+                         group: String(fields[4]))
         }
     }()
 

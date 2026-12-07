@@ -21,11 +21,10 @@ final class WorkspaceSmokeUITests: XCTestCase {
         XCTAssertFalse(WorkspaceUITestSupport.element("bailey.projects.addPicker", in: app).exists)
         XCTAssertFalse(app.windows.firstMatch.buttons["Settings"].exists)
         panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).rightClick()
-        let backgroundMenu = try XCTUnwrap(app.menus.allElementsBoundByIndex.first {
-            $0.menuItems["New Space…"].exists && $0.menuItems["Add Projects…"].exists
-        })
-        let local = backgroundMenu.menuItems["Add Projects…"]
-        XCTAssertTrue(local.exists)
+        let newSpace = app.menuItems["New Space…"].firstMatch
+        XCTAssertTrue(newSpace.waitForExistence(timeout: 5), "The empty area must open the Projects context menu")
+        let local = try XCTUnwrap(app.menuItems.matching(identifier: "Add Projects…")
+            .allElementsBoundByIndex.first(where: \.isHittable))
         local.click()
         XCTAssertTrue(app.sheets.firstMatch.waitForExistence(timeout: 15))
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
@@ -34,11 +33,9 @@ final class WorkspaceSmokeUITests: XCTestCase {
         let project = app.buttons.matching(identifier: "bailey.project.row").firstMatch
         XCTAssertTrue(project.waitForExistence(timeout: 10))
         project.rightClick()
-        let rowMenu = try XCTUnwrap(app.menus.allElementsBoundByIndex.first {
-            $0.menuItems["New Space…"].exists && $0.menuItems["Close Project"].exists
-        })
-        let ssh = rowMenu.menuItems["Add SSH Files or Projects…"]
-        XCTAssertTrue(ssh.exists)
+        XCTAssertTrue(app.menuItems["Close Project"].firstMatch.waitForExistence(timeout: 5))
+        let ssh = try XCTUnwrap(app.menuItems.matching(identifier: "Add SSH Files or Projects…")
+            .allElementsBoundByIndex.first(where: \.isHittable))
         ssh.click()
         let dismiss = WorkspaceUITestSupport.element("bailey.sshFolderPicker.dismiss", in: app)
         XCTAssertTrue(dismiss.waitForExistence(timeout: 15),

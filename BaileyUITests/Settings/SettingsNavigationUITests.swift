@@ -117,10 +117,50 @@ final class SettingsNavigationUITests: XCTestCase {
         )
         XCTAssertEqual(XCTWaiter.wait(for: [title], timeout: 6), .completed)
         XCTAssertFalse(window.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Projects")).firstMatch.exists)
-        XCTAssertTrue(window.staticTexts["Default Space"].firstMatch.waitForExistence(timeout: 5))
-        XCTAssertTrue(window.staticTexts["Current Space"].firstMatch.exists)
+        let defaultSpace = window.buttons["bailey.settings.spaceRow"].firstMatch
+        XCTAssertTrue(defaultSpace.waitForExistence(timeout: 5))
+        XCTAssertFalse(window.staticTexts["WorkspaceAlpha"].exists)
+        defaultSpace.click()
         XCTAssertTrue(window.staticTexts["WorkspaceAlpha"].firstMatch.waitForExistence(timeout: 5),
-                      "The current Space opens to reveal its actual project's name")
+                      "The detail page lists the projects in this Space")
+        window.buttons["Cancel"].click()
+        let addSpace = window.buttons["bailey.settings.addSpace"]
+        XCTAssertTrue(addSpace.waitForExistence(timeout: 5))
+        addSpace.click()
+        let name = window.textFields["bailey.projects.space.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.click()
+        name.typeText("Settings Space")
+        let icon = window.buttons["bailey.projects.space.iconPicker"]
+        XCTAssertTrue(icon.exists)
+        icon.click()
+        let search = app.textFields["bailey.projects.space.emojiSearch"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        let icons = app.radioButtons["Icon"].firstMatch
+        let otherIcons = app.buttons["Icon"].firstMatch
+        if icons.exists { icons.click() } else { otherIcons.click() }
+        let folder = app.buttons["bailey.projects.space.icon.folder"].firstMatch
+        XCTAssertTrue(folder.waitForExistence(timeout: 5))
+        folder.click()
+        XCTAssertEqual(icon.value as? String, "Folder")
+        window.buttons["Create Space"].click()
+        let rows = window.buttons.matching(identifier: "bailey.settings.spaceRow")
+        let created = rows.matching(NSPredicate(format: "label CONTAINS %@", "Settings Space")).firstMatch
+        XCTAssertTrue(created.waitForExistence(timeout: 5), window.debugDescription)
+        let listShot = XCTAttachment(screenshot: window.screenshot())
+        listShot.name = "Native Spaces overview before reordering"
+        listShot.lifetime = .keepAlways
+        add(listShot)
+        created.rightClick()
+        let moveUp = app.menuItems["Move Up"].firstMatch
+        XCTAssertTrue(moveUp.waitForExistence(timeout: 5))
+        moveUp.click()
+        XCTAssertTrue(rows.firstMatch.label.contains("Settings Space"))
+        created.click()
+        let remove = window.buttons["Remove Empty Space"]
+        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        remove.click()
+        XCTAssertFalse(created.exists)
         let shot = XCTAttachment(screenshot: window.screenshot())
         shot.name = "Native Spaces settings"
         shot.lifetime = .keepAlways

@@ -48,6 +48,7 @@ nonisolated struct SessionSnapshot: Codable, Equatable, Sendable {
     var gitWorktreeFolders: GitStatusModel.WorktreeFolderSnapshot? = nil
     var spaces: [SpaceSnapshot]? = nil
     var selectedSpaceID: UUID? = nil
+    var defaultSpaceID: UUID? = nil
 }
 
 /// Persisted top level: one `SessionSnapshot` per open window, in

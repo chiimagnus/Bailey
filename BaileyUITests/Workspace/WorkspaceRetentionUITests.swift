@@ -1283,33 +1283,28 @@ final class WorkspaceRetentionUITests: XCTestCase {
         create.click()
         let dialog = window.sheets.firstMatch
         let name = dialog.textFields["bailey.projects.space.name"]
-        let icon = dialog.descendants(matching: .any).matching(identifier: "bailey.projects.space.emoji").firstMatch
-        let clipboard = NSPasteboard.general
-        func enterIcon(_ value: String) {
-            XCTAssertTrue(icon.waitForExistence(timeout: 10))
-            icon.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)).click()
-            app.typeKey("a", modifierFlags: .command)
-            clipboard.clearContents()
-            XCTAssertTrue(clipboard.setString(value, forType: .string))
-            app.typeKey("v", modifierFlags: .command)
-        }
+        let icon = dialog.buttons["bailey.projects.space.iconPicker"]
+        let search = app.textFields["bailey.projects.space.emojiSearch"].firstMatch
         XCTAssertTrue(name.waitForExistence(timeout: 10))
         name.click()
         name.typeText("Research")
-        let grid = dialog.scrollViews["bailey.projects.space.iconGrid"].firstMatch
+        XCTAssertTrue(icon.waitForExistence(timeout: 5))
+        XCTAssertFalse(search.exists, "The icon grid doesn't take up room in the form")
+        icon.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        let grid = app.scrollViews["bailey.projects.space.iconGrid"].firstMatch
         XCTAssertTrue(grid.waitForExistence(timeout: 10))
         XCTAssertGreaterThan(grid.frame.height, 140)
         let iconGridScreenshot = XCTAttachment(screenshot: window.screenshot())
         iconGridScreenshot.name = "Space Emoji picker grid"
         iconGridScreenshot.lifetime = .keepAlways
         add(iconGridScreenshot)
-        let search = dialog.textFields["bailey.projects.space.emojiSearch"]
         XCTAssertTrue(search.waitForExistence(timeout: 10))
         search.click()
         search.typeText("Singapore")
-        let flag = dialog.buttons["bailey.projects.space.icon.🇸🇬"]
+        let flag = app.buttons["bailey.projects.space.icon.🇸🇬"].firstMatch
         XCTAssertTrue(flag.waitForExistence(timeout: 10))
         flag.click()
+        XCTAssertTrue(search.waitForNonExistence(timeout: 5), "Selecting an icon dismisses the popover")
         dialog.buttons["Save Space"].click()
 
         let research = space("Research")
@@ -1335,7 +1330,16 @@ final class WorkspaceRetentionUITests: XCTestCase {
         name.click()
         app.typeKey("a", modifierFlags: .command)
         name.typeText("Studio")
-        enterIcon("👩🏽‍💻")
+        icon.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.click()
+        let clipboard = NSPasteboard.general
+        clipboard.clearContents()
+        XCTAssertTrue(clipboard.setString("👩🏽‍💻", forType: .string))
+        app.typeKey("v", modifierFlags: .command)
+        let technologist = app.buttons["bailey.projects.space.icon.👩🏽‍💻"].firstMatch
+        XCTAssertTrue(technologist.waitForExistence(timeout: 5))
+        technologist.click()
         dialog.buttons["Save Space"].click()
         let studio = space("Studio")
         XCTAssertTrue(studio.waitForExistence(timeout: 10))
