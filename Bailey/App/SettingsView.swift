@@ -197,7 +197,7 @@ struct SettingsView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
             guard let target = spaceToDelete else { return }
-            let owner = spaceOwner(for: target)
+            let owner = application.spaceOwner(for: target)
             if owner == nil || owner?.attachedWindow === note.object as? NSWindow { spaceToDelete = nil }
         }
         .onChange(of: selectedPage.spaceTarget) { previous, current in
@@ -214,7 +214,7 @@ struct SettingsView: View {
             get: { spaceToDelete != nil },
             set: { if !$0 { spaceToDelete = nil } }
         )) {
-            if let target = spaceToDelete, let owner = spaceOwner(for: target),
+            if let target = spaceToDelete, let owner = application.spaceOwner(for: target),
                let space = owner.spaces.first(where: { $0.id == target.space }) {
                 let name = space.displayName
                 ConfirmationCard(
@@ -268,21 +268,15 @@ struct SettingsView: View {
         }
     }
 
-    private func spaceOwner(for target: WorkspaceApplication.SpaceSettingsTarget) -> WorkspaceWindowModel? {
-        application.workspaceWindowsForSettings().first {
-            $0.settingsIdentity == target.window && $0.space(withID: target.space) != nil
-        }
-    }
-
     private func removeSpace(_ target: WorkspaceApplication.SpaceSettingsTarget) {
         spaceToDelete = nil
         guard !isDeletingSpace, settings.spacesEnabled, selectedPage.spaceTarget == target,
-              let owner = spaceOwner(for: target) else { return }
+              let owner = application.spaceOwner(for: target) else { return }
         isDeletingSpace = true
         Task {
             defer { isDeletingSpace = false }
             guard await owner.removeSpace(target.space) else {
-                spaceDeletionFailed = spaceOwner(for: target) != nil
+                spaceDeletionFailed = application.spaceOwner(for: target) != nil
                 return
             }
             forgetSpacePage(target)
@@ -304,18 +298,18 @@ struct SettingsView: View {
         guard let target else { return }
         // Give the name editor's focus-loss / onDisappear commit the current turn first.
         DispatchQueue.main.async {
-            guard let owner = spaceOwner(for: target), owner.discardSpaceDraft(target.space) else { return }
+            guard let owner = application.spaceOwner(for: target), owner.discardSpaceDraft(target.space) else { return }
             forgetSpacePage(target)
         }
     }
 
     private func addRemoteProject(host: String, path: String, to target: WorkspaceApplication.SpaceSettingsTarget) {
         Task {
-            guard let owner = spaceOwner(for: target) else { return }
+            guard let owner = application.spaceOwner(for: target) else { return }
             do {
-                try await owner.addSSHItem(host: host, path: path, toSpace: target.space) { spaceOwner(for: target) === owner }
+                try await owner.addSSHItem(host: host, path: path, toSpace: target.space) { application.spaceOwner(for: target) === owner }
             } catch {
-                if spaceOwner(for: target) === owner { projectError = error.localizedDescription }
+                if application.spaceOwner(for: target) === owner { projectError = error.localizedDescription }
             }
         }
     }
@@ -974,19 +968,13 @@ private struct SettingsSpaceSections: View {
         }
     }
 
-    private func currentOwner(for target: WorkspaceApplication.SpaceSettingsTarget) -> WorkspaceWindowModel? {
-        application.workspaceWindowsForSettings().first {
-            $0.settingsIdentity == target.window && $0.space(withID: target.space) != nil
-        }
-    }
-
     private func addLocalProject(to target: WorkspaceApplication.SpaceSettingsTarget) {
         guard let settingsWindow = NSApp.keyWindow else { return }
         DispatchQueue.main.async { [weak settingsWindow] in
             guard let settingsWindow, settingsWindow.isVisible,
-                  settingsWindow.attachedSheet == nil, currentOwner(for: target) != nil else { return }
+                  settingsWindow.attachedSheet == nil, application.spaceOwner(for: target) != nil else { return }
             WorkspaceNativeDialogs.chooseFolders(in: settingsWindow) { urls in
-                currentOwner(for: target)?.addLocalFolders(urls, toSpace: target.space)
+                application.spaceOwner(for: target)?.addLocalFolders(urls, toSpace: target.space)
             }
         }
     }

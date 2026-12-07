@@ -74,7 +74,7 @@ final class Project: nonisolated Identifiable {
 
     @ObservationIgnored var onSnapshotChange: (() -> Void)?
     @ObservationIgnored var onPresentationWindow: (() -> NSWindow?)?
-    @ObservationIgnored var onClosedTabs: (([ClosedTab]) -> Void)?
+    @ObservationIgnored var onClosedTab: ((ClosedTab) -> Void)?
     private(set) var isClosingPanels = false
     init(customDirectory: String, sshHost: String? = nil, pinnedFile: String? = nil,
          customName: String? = nil, layout: DockWindowLayout) {
@@ -1170,7 +1170,7 @@ final class Project: nonisolated Identifiable {
             let neighbor = min(index, tabs.count - 1)
             selectedTabID = neighbor >= 0 ? tabs[neighbor].id : nil
         }
-        if let closed { onClosedTabs?([closed]) }
+        if let closed { onClosedTab?(closed) }
         // Emptying the project does not close it — the project row stays in the
         // sidebar until the user explicitly closes it.
     }

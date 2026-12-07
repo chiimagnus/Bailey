@@ -920,7 +920,7 @@ final class DockWorkspaceTests: XCTestCase {
             Project(customDirectory: "/fixture/Project \($0 + 1)", layout: manager.dockLayout)
         }
         XCTAssertEqual(manager.projects.count, 12)
-        manager.selectProject(index: 11)
+        manager.selectProject(id: manager.projects[11].id)
         XCTAssertEqual(manager.selectedProjectID, manager.projects[11].id)
     }
 

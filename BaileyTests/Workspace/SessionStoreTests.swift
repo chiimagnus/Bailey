@@ -162,7 +162,7 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertTrue(window.activeSpaceProjects.isEmpty)
         XCTAssertEqual(window.projects.count, 3)
         window.moveProject(third.id, toSpace: research)
-        window.selectProject(index: 0)
+        window.selectProject(id: third.id)
         XCTAssertTrue(window.selectedProject === third)
         window.selectSpace(initial)
         XCTAssertTrue(window.selectedProject === second)
@@ -364,6 +364,29 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(restored.spaces[0].icon, "🎵")
     }
 
+    func testSpaceIconRestorationDistinguishesMissingValueFromExplicitStack() throws {
+        for (icon, expected) in [
+            ("square.stack", "square.stack"),
+            ("👩🏽‍💻", "👩🏽‍💻"),
+            (nil, "🐶"),
+            ("invalid icon", "🐶")
+        ] as [(String?, String)] {
+            let window = workspaceApplication.makeWindow()
+            let defaultID = window.selectedSpaceID
+            window.updateSpace(defaultID, icon: "square.stack")
+            let otherID = try XCTUnwrap(window.addSpace(named: "Research", icon: "square.stack"))
+            var snapshot = window.makeWindowSnapshot().snapshot
+            let index = try XCTUnwrap(snapshot.spaces?.firstIndex { $0.id == defaultID })
+            snapshot.spaces?[index].iconValue = icon
+            let restored = workspaceApplication.makeWindow()
+            defer { window.windowClosed(); restored.windowClosed() }
+            let roundTrip = try JSONDecoder().decode(SessionSnapshot.self, from: JSONEncoder().encode(snapshot))
+            XCTAssertTrue(restored.restore(from: roundTrip, histories: [:]))
+            XCTAssertEqual(restored.selectedSpace?.icon, expected)
+            XCTAssertEqual(restored.spaces.first { $0.id == otherID }?.icon, "square.stack")
+        }
+    }
+
     func testClosingLastProjectAndRemovingEmptySpaceDoNotCloseOtherProjects() async throws {
         let window = workspaceApplication.makeWindow()
         let first = Project(customDirectory: "/fixture/first", layout: window.dockLayout)
@@ -373,7 +396,7 @@ final class SessionStoreTests: XCTestCase {
         let other = try XCTUnwrap(window.addSpace(named: "Other"))
         window.moveProject(second.id, toSpace: other)
         window.selectSpace(other)
-        window.selectProject(index: 0)
+        window.selectProject(id: second.id)
         XCTAssertTrue(window.selectedProject === second)
         window.close(second)
         XCTAssertNil(window.selectedProject)
@@ -1493,4 +1516,15 @@ final class SessionStoreTests: XCTestCase {
             from: JSONSerialization.data(withJSONObject: invalid)))
     }
 
+}
+
+
+@MainActor
+extension WorkspaceWindowModel {
+    @discardableResult
+    func addSpace(named name: String, icon: String = Space.defaultIcon) -> UUID? {
+        guard let draft = addSpaceForSettings() else { return nil }
+        updateSpace(draft.space, name: name, icon: icon)
+        return spaces.contains { $0.id == draft.space } ? draft.space : nil
+    }
 }

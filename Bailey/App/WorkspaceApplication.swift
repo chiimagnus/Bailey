@@ -178,6 +178,12 @@ final class WorkspaceApplication {
         }
     }
 
+    func spaceOwner(for target: SpaceSettingsTarget) -> WorkspaceWindowModel? {
+        workspaceWindowsForSettings().first {
+            $0.settingsIdentity == target.window && $0.space(withID: target.space) != nil
+        }
+    }
+
     func containsWindow(_ window: WorkspaceWindowModel) -> Bool {
         windows.contains { $0 === window }
     }

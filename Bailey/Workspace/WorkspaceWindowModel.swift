@@ -132,7 +132,7 @@ final class WorkspaceWindowModel {
             for project in oldValue where !projects.contains(where: { $0 === project }) {
                 projectSpaces.removeValue(forKey: project.id)
                 project.onSnapshotChange = nil
-                project.onClosedTabs = nil
+                project.onClosedTab = nil
                 project.onPresentationWindow = nil
                 project.fileTree.onError = nil
                 project.dock.onActiveItemChange = nil
@@ -204,23 +204,30 @@ final class WorkspaceWindowModel {
             && !isCommandPaletteVisible && !isSSHFolderPickerVisible
     }
 
-    private func canReopen(_ item: ClosedWorkspaceItem) -> Bool {
-        switch item {
-        case .tab(let closed):
-            projects.contains { $0.id == closed.projectID && !$0.isClosingPanels }
-        case .project(let closed):
-            spaces.contains { $0.id == closed.spaceID }
-        case .space:
-            true
+    private var lastReopenIndex: Int? {
+        recentlyClosed.lastIndex { item in
+            switch item {
+            case .tab(let closed): projects.contains { $0.id == closed.projectID }
+            case .project(let closed): spaces.contains { $0.id == closed.spaceID }
+            case .space: true
+            }
         }
     }
 
+    private func isReadyToReopen(_ item: ClosedWorkspaceItem) -> Bool {
+        if case .tab(let closed) = item {
+            return projects.first { $0.id == closed.projectID }?.isClosingPanels == false
+        }
+        return true
+    }
+
     var canReopenLastClosed: Bool {
-        canRouteReopen && recentlyClosed.contains { canReopen($0) }
+        guard canRouteReopen, let index = lastReopenIndex else { return false }
+        return isReadyToReopen(recentlyClosed[index])
     }
 
     var reopenMenuTitle: String {
-        let item = recentlyClosed.last { canReopen($0) }
+        let item = lastReopenIndex.map { recentlyClosed[$0] }
         return switch item {
         case .project:
             String(localized: "Reopen Closed Project", table: "Interface")
@@ -234,21 +241,18 @@ final class WorkspaceWindowModel {
     @discardableResult
     func reopenLastClosed() -> Bool {
         guard canRouteReopen else { return false }
-        while let record = recentlyClosed.last {
+        while let index = lastReopenIndex {
+            let record = recentlyClosed[index]
+            guard isReadyToReopen(record) else { return false }
+            recentlyClosed.removeSubrange(index...)
             switch record {
             case .tab(let closed):
-                guard let project = projects.first(where: { $0.id == closed.projectID }) else {
-                    recentlyClosed.removeLast()
-                    continue
-                }
-                guard !project.isClosingPanels else { return false }
-                recentlyClosed.removeLast()
-                if project.reopenClosedTab(closed) {
+                if let project = projects.first(where: { $0.id == closed.projectID }),
+                   project.reopenClosedTab(closed) {
                     selectProject(id: project.id)
                     return true
                 }
             case .project(let closed):
-                recentlyClosed.removeLast()
                 if let project = reopenProject(closed) {
                     if closed.wasSelected, selectedSpaceID == closed.spaceID,
                        spaceID(for: project.id) == closed.spaceID {
@@ -257,7 +261,6 @@ final class WorkspaceWindowModel {
                     return true
                 }
             case .space(let closed):
-                recentlyClosed.removeLast()
                 reopenSpace(closed)
                 return true
             }
@@ -752,9 +755,9 @@ final class WorkspaceWindowModel {
 
     private func bind(_ project: Project) {
         project.onSnapshotChange = { [weak self] in self?.requestSave() }
-        project.onClosedTabs = { [weak self] tabs in
+        project.onClosedTab = { [weak self] tab in
             guard let self, !self.isClosed else { return }
-            for tab in tabs { self.rememberClosed(.tab(tab)) }
+            self.rememberClosed(.tab(tab))
         }
         project.onPresentationWindow = { [weak self] in self?.attachedWindow }
         project.fileTree.onError = { [weak self, weak project] title, detail in
@@ -907,16 +910,6 @@ final class WorkspaceWindowModel {
         requestSave()
     }
 
-    @discardableResult
-    func addSpace(named name: String, icon: String = Space.defaultIcon) -> UUID? {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isClosed, !name.isEmpty, let icon = Space.validatedIcon(icon) else { return nil }
-        let space = Space(id: UUID(), name: name, icon: icon)
-        spaces.append(space)
-        requestSave()
-        return space.id
-    }
-
     func addSpaceForSettings() -> WorkspaceApplication.SpaceSettingsTarget? {
         guard !isClosed else { return nil }
         if let spaceDraft { return .init(window: settingsIdentity, space: spaceDraft.id) }
@@ -996,7 +989,7 @@ final class WorkspaceWindowModel {
         if let index = spaces.firstIndex(where: { $0.id == id }) {
             rememberClosed(.space(ClosedSpace(space: spaces[index], position: index,
                                               wasSelected: selectedSpaceID == id,
-                                              projects: targets.compactMap { closedProject($0) })))
+                                              projects: projects(inSpace: id).compactMap { closedProject($0) })))
         }
         if selectedSpaceID == id { selectSpace(defaultSpaceID) }
         removeProjects(targets)
@@ -1049,12 +1042,6 @@ final class WorkspaceWindowModel {
             updated.insert(moved, at: last)
             projects = updated
         }
-    }
-
-    func selectProject(index: Int) {
-        let visible = activeSpaceProjects
-        guard visible.indices.contains(index) else { return }
-        selectProject(id: visible[index].id)
     }
 
     func selectProject(id: UUID) {
@@ -2320,8 +2307,8 @@ final class WorkspaceWindowModel {
     private func makeProjectSnapshot(_ project: Project, histories: inout [String: String])
         -> SessionSnapshot.ProjectSnapshot {
         typealias ProjectSnapshot = SessionSnapshot.ProjectSnapshot
-        // A tab holding nothing but remote content is not written at
-        // all, so the surviving tabs decide the selected index below.
+        // A tab that cannot be restored on this project's backend is omitted.
+        // Selection and dock positions use only the tabs that were saved.
         let savedTabs = project.tabs.compactMap { tab -> (PaneTab, ProjectSnapshot.TabSnapshot)? in
             guard var saved = project.tabSnapshot(tab) else { return nil }
             if case .session(let session) = tab.content,
@@ -2384,11 +2371,10 @@ final class WorkspaceWindowModel {
                     if id != defaultSpaceID { projectSpaces[project] = id }
                 }
                 let savedIcon = saved.iconValue.flatMap(Space.validatedIcon)
-                let usesOldDefault = id == defaultSpaceID && saved.name.isEmpty
-                    && (savedIcon == nil || savedIcon == Space.defaultIcon)
+                let fallback = id == defaultSpaceID ? Space.Dog.face.rawValue : Space.defaultIcon
                 return Space(id: id, name: saved.name,
                              selectedProjectID: saved.selectedProjectIndex.flatMap { restoredProjectIDs[$0] },
-                             icon: usesOldDefault ? Space.Dog.face.rawValue : (savedIcon ?? Space.defaultIcon))
+                             icon: savedIcon ?? fallback)
             }
             let requested = snapshot.selectedSpaceID == savedDefault.id
                 ? defaultSpaceID : snapshot.selectedSpaceID
