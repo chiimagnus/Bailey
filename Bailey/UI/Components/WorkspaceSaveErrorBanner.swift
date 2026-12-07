@@ -50,10 +50,10 @@ private struct WorkspaceSaveConflictSheet: View {
                 .font(.caption)
                 HStack {
                     Text(verbatim: "SHA-256: \(comparison.diskVersion.sha256.prefix(16))…")
-                        .help(comparison.diskVersion.sha256)
+                        .tooltip(comparison.diskVersion.sha256)
                     Spacer()
                     Text(verbatim: "SHA-256: \(comparison.draftVersion.sha256.prefix(16))…")
-                        .help(comparison.draftVersion.sha256)
+                        .tooltip(comparison.draftVersion.sha256)
                 }
                 .font(.caption.monospaced())
                 .foregroundStyle(.secondary)

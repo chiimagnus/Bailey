@@ -67,7 +67,7 @@ final class DiffHunkControlsStrip: NSView {
             button.isBordered = false
             button.refusesFirstResponder = true
             button.font = NSFont.systemFont(ofSize: min(13, max(8, lineHeight - 5)), weight: .medium)
-            button.toolTip = action.title
+            button.setBaileyTooltip(action.title)
             button.setAccessibilityIdentifier("bailey.diff.hunk." + action.rawValue)
             buttons.append((button, ceil(button.intrinsicContentSize.width) + 8))
             addSubview(button)

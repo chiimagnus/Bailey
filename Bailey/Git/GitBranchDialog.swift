@@ -64,7 +64,7 @@ final class GitBranchDialog {
         case .delete(let remotes):
             stack.addArrangedSubview(forceDelete)
             if !remotes.isEmpty {
-                deleteRemotes.toolTip = remotes.joined(separator: ", ")
+                deleteRemotes.setBaileyTooltip(remotes.joined(separator: ", "))
                 stack.addArrangedSubview(deleteRemotes)
                 stack.addArrangedSubview(NSTextField(wrappingLabelWithString: remotes.joined(separator: ", ")))
             }

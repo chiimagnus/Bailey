@@ -44,7 +44,7 @@ struct PaneTabItem: View {
                 isContextTarget: isContextTarget, isDirty: file.isDirty, isBrowsing: isBrowsing,
                 select: select
             )
-            .help(file.path)
+            .tooltip(file.path)
             .accessibilityIdentifier("bailey.tab.file")
             .accessibilityValue(file.path)
         case .browser(let browser):
@@ -55,7 +55,7 @@ struct PaneTabItem: View {
                 isKeyboardFocused: isKeyboardFocused, isPaneFocused: isPaneFocused,
                 isContextTarget: isContextTarget, select: select
             )
-            .help(browser.urlString)
+            .tooltip(browser.urlString)
         case .diff(let diff):
             TabItemChrome(
                 systemImage: "plus.forwardslash.minus", fileIconPath: diff.path,
@@ -65,7 +65,7 @@ struct PaneTabItem: View {
                 isContextTarget: isContextTarget, isDirty: diff.isDirty, isBrowsing: isBrowsing,
                 select: select
             )
-            .help(diff.path)
+            .tooltip(diff.path)
             .accessibilityIdentifier("bailey.tab.diff")
         }
     }
@@ -179,6 +179,7 @@ struct ChromeIconButton: View {
     var iconSize: CGFloat = 16
     var tooltipEdge: TooltipEdge = .below
     var tooltipAlignment: HorizontalAlignment = .trailing
+    var shortcut: KeyboardShortcut? = nil
     let action: () -> Void
 
     @State private var isHovering = false
@@ -200,7 +201,7 @@ struct ChromeIconButton: View {
         .buttonStyle(.plain)
         .pointerStyle(isEnabled ? .link : .default)
         .onHover { isHovering = $0 }
-        .tooltip(tooltip, edge: tooltipEdge, alignment: tooltipAlignment)
+        .tooltip(tooltip, edge: tooltipEdge, alignment: tooltipAlignment, shortcut: shortcut)
     }
 }
 

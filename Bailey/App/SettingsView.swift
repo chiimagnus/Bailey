@@ -798,7 +798,7 @@ private struct SettingsSpaceSections: View {
                             if owner.selectedSpaceID == space.id {
                                 Image(systemName: "checkmark")
                                     .foregroundStyle(.secondary)
-                                    .help(String(localized: "Current Space", table: "Settings"))
+                                    .tooltip(String(localized: "Current Space", table: "Settings"))
                                     .accessibilityLabel(String(localized: "Current Space", table: "Settings"))
                             }
                             Image(systemName: "chevron.right")

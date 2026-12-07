@@ -35,7 +35,7 @@ struct TunnelSettingsView: View {
                             .font(.caption)
                     }
                     .lineLimit(1)
-                    .help("\(tunnel.name)\n\(tunnel.routeDescription)")
+                    .tooltip("\(tunnel.name)\n\(tunnel.routeDescription)")
                 }
                 .width(min: 120, ideal: 240)
                 TableColumn(String(localized: "Status", table: "Workspace")) { tunnel in
@@ -82,7 +82,7 @@ struct TunnelSettingsView: View {
                 } label: {
                     Label(String(localized: "Remove forward", table: "Workspace"), systemImage: "minus")
                 }
-                .help(String(localized: "Remove selected forward", table: "Workspace"))
+                .tooltip(String(localized: "Remove selected forward", table: "Workspace"))
                 .disabled(selection.flatMap(tunnel) == nil)
             }
             .labelStyle(.iconOnly)
@@ -153,7 +153,7 @@ struct TunnelSettingsView: View {
                         }
                     }
                 }
-                .help(message)
+                .tooltip(message)
                 .accessibilityElement(children: .combine)
                 .accessibilityHint(message)
             }

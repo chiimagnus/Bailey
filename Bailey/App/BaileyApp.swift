@@ -605,7 +605,7 @@ private struct BaileyCommands: Commands {
                 guard let git = gitForMenu, git.canCommit else { return }
                 git.commit(message: git.commitMessage, includeAll: false)
             }
-            .keyboardShortcut(.return, modifiers: .command)
+            .keyboardShortcut(GitPanel.commitShortcut)
             .disabled(gitForMenu?.canCommit != true)
 
             Divider()
@@ -613,7 +613,7 @@ private struct BaileyCommands: Commands {
             Button(diffLayoutMenuTitle) {
                 manager?.toggleDiffLayout()
             }
-            .keyboardShortcut("u", modifiers: [.command, .option])
+            .keyboardShortcut(DiffLayoutStyle.switchShortcut)
             .disabled(manager?.diffLayoutTarget == nil)
         }
 
@@ -650,7 +650,7 @@ private struct BaileyCommands: Commands {
             Button(String(localized: "Reload Page", table: "Interface")) {
                 manager?.reloadSelectedBrowser()
             }
-            .keyboardShortcut("r", modifiers: .command)
+            .keyboardShortcut(BrowserTab.reloadShortcut)
             .disabled(manager?.hasSelectedBrowser != true)
 
             Button(String(localized: "Stop Loading", table: "Interface")) {

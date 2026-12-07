@@ -51,7 +51,7 @@ struct MarkdownMermaidView: View {
                 }
                 .buttonStyle(.plain)
                 .pointerStyle(.link)
-                .help(Text("Inspect diagram", tableName: "Editor"))
+                .tooltip(String(localized: "Inspect diagram", table: "Editor"))
                 .accessibilityLabel(Text("Mermaid diagram"))
                 .accessibilityIdentifier("bailey.markdown.mermaid")
             } else if current != nil {

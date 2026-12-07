@@ -190,7 +190,7 @@ private struct SpaceIconPicker: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .help(item.title)
+                        .tooltip(item.title)
                         .accessibilityLabel(item.title)
                         .accessibilityAddTraits(category == item ? .isSelected : [])
                     }
@@ -234,7 +234,7 @@ private struct SpaceIconPicker: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(label)
+        .tooltip(label)
         .accessibilityLabel(label)
         .accessibilityIdentifier("bailey.projects.space.icon." + value)
         .accessibilityAddTraits(value == icon ? .isSelected : [])

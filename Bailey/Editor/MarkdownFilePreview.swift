@@ -172,7 +172,7 @@ struct MarkdownOutlineView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .pointerStyle(.link)
-                                .help(title)
+                                .tooltip(title)
                                 .accessibilityLabel(title)
                                 .accessibilityValue(current
                                     ? String(localized: "Current section, heading level \(heading.level)", table: "Editor")

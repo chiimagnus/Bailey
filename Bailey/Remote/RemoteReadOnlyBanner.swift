@@ -50,7 +50,7 @@ final class RemoteReadOnlyBannerView: NSView {
     func update(message: String) {
         guard label.stringValue != message else { return }
         label.stringValue = message
-        toolTip = message
+        setBaileyTooltip(message)
     }
 
     /// The layer colour is resolved, so it has to be recomputed by hand when

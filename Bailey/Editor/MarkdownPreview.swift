@@ -1631,7 +1631,7 @@ struct MarkdownNativeBlockView: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .help("Copy heading link")
+                            .tooltip("Copy heading link")
                             .accessibilityLabel("Copy heading link")
                             .accessibilityIdentifier("bailey.markdown.anchor.\(anchor)")
                             .focused($headingLinkFocused)
@@ -1678,7 +1678,7 @@ struct MarkdownNativeBlockView: View {
                         .focused($headingFoldFocused)
                         .opacity(headingHovered || headingFoldFocused ? 1 : 0.001)
                         .pointerStyle(.link)
-                        .help(collapsed ? String(localized: "Expand section", table: "Editor")
+                        .tooltip(collapsed ? String(localized: "Expand section", table: "Editor")
                                         : String(localized: "Collapse section", table: "Editor"))
                         .accessibilityLabel(collapsed ? String(localized: "Expand section", table: "Editor")
                                                        : String(localized: "Collapse section", table: "Editor"))
@@ -2075,7 +2075,7 @@ private struct MarkdownCodeBlockView: View {
             }
             .accessibilityLabel("Copy")
             .accessibilityValue(copied ? "Copied" : "Ready")
-            .help(copied ? "Copied" : "Copy code")
+            .tooltip(copied ? "Copied" : "Copy code")
             .focused($copyFocused)
             .pointerStyle(.link)
             .padding(7)

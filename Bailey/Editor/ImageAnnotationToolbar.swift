@@ -69,7 +69,7 @@ struct ImageAnnotationToolbar: View {
             }
             .fixedSize()
             .accessibilityLabel(String(localized: "Crop Aspect Ratio", table: "Editor"))
-            .help(String(localized: "Hold ⌘ to turn off snapping temporarily.", table: "Editor"))
+            .tooltip(String(localized: "Hold ⌘ to turn off snapping temporarily.", table: "Editor"))
             .accessibilityIdentifier("bailey.annotation.crop.ratio")
             Text(verbatim: "\(Int(crop.width)) × \(Int(crop.height)) px")
                 .monospacedDigit()
@@ -79,7 +79,7 @@ struct ImageAnnotationToolbar: View {
                 document.resetCrop()
                 focusCanvas()
             } label: { Image(systemName: "arrow.counterclockwise") }
-                .help(String(localized: "Reset Crop", table: "Editor"))
+                .tooltip(String(localized: "Reset Crop", table: "Editor"))
             .accessibilityIdentifier("bailey.annotation.crop.reset")
             Button(String(localized: "Cancel", table: "Editor")) {
                 document.cancelCrop()
@@ -107,7 +107,7 @@ struct ImageAnnotationToolbar: View {
                 Label(crop.title, systemImage: crop.symbol).labelStyle(.iconOnly)
             }
             .buttonStyle(.accessoryBarAction)
-            .help(Text(verbatim: crop.hint))
+            .tooltip(crop.title, shortcut: crop.tooltipShortcut)
             .accessibilityIdentifier("bailey.annotation.tool.crop")
             .disabled(document.textEdit != nil)
 
@@ -117,7 +117,7 @@ struct ImageAnnotationToolbar: View {
                     Label(tool.title, systemImage: tool.symbol)
                         .labelStyle(.iconOnly)
                         .tag(tool)
-                        .help(Text(verbatim: tool.hint))
+                        .tooltip(tool.title, shortcut: tool.tooltipShortcut)
                         .accessibilityIdentifier("bailey.annotation.tool." + tool.rawValue)
                 }
             }
@@ -151,7 +151,7 @@ struct ImageAnnotationToolbar: View {
                 } label: {
                     Label(tool.title, systemImage: tool.symbol).labelStyle(.titleAndIcon)
                 }
-                .help(Text(verbatim: tool.hint))
+                .tooltip(tool.title, shortcut: tool.tooltipShortcut)
             }
             Divider()
             Button(String(localized: "Undo", table: "Editor")) { document.undoManager.undo() }
@@ -198,7 +198,7 @@ struct ImageAnnotationToolbar: View {
                 } label: { Text(verbatim: "\(Int(document.fontSize)) pt") }
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .help(String(localized: "Annotation Font Size", table: "Editor"))
+                .tooltip(String(localized: "Annotation Font Size", table: "Editor"))
                 .accessibilityLabel(String(localized: "Annotation Font Size", table: "Editor"))
                 .accessibilityValue("\(Int(document.fontSize)) pt")
                 .accessibilityIdentifier("bailey.annotation.fontSize")
@@ -237,14 +237,14 @@ struct ImageAnnotationToolbar: View {
                             Label { Text(verbatim: title) } icon: { strokeSample(width) }
                                 .labelStyle(.iconOnly)
                         }
-                        .help(Text(verbatim: title))
+                        .tooltip(title)
                         .accessibilityLabel(Text(verbatim: title))
                         .accessibilityIdentifier("bailey.annotation.strokeWidth.\(Int(width))")
                     }
                 } label: { strokeSample(document.strokeWidth, iconSize: 16) }
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .help(String(localized: "Annotation Stroke Width", table: "Editor"))
+                .tooltip(String(localized: "Annotation Stroke Width", table: "Editor"))
                 .accessibilityLabel(String(localized: "Annotation Stroke Width", table: "Editor"))
                 .accessibilityValue(Double(document.strokeWidth * scale)
                     .formatted(.number.precision(.fractionLength(0...1))) + " px")
@@ -263,7 +263,7 @@ struct ImageAnnotationToolbar: View {
                 } label: { Image(systemName: selected?.symbol ?? "arrow.up.right") }
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .help(String(localized: "Arrow Direction", table: "Editor"))
+                .tooltip(String(localized: "Arrow Direction", table: "Editor"))
                 .accessibilityLabel(String(localized: "Arrow Direction", table: "Editor"))
                 .accessibilityValue(selected?.title ?? String(localized: "Mixed Directions", table: "Editor"))
                 .accessibilityIdentifier("bailey.annotation.arrowDirection")
@@ -344,7 +344,7 @@ struct ImageAnnotationToolbar: View {
                 } label: {
                     Image(systemName: locked ? "lock" : "lock.open")
                 }
-                .help(title)
+                .tooltip(title)
                 .accessibilityLabel(title)
                 .accessibilityIdentifier("bailey.annotation.freehand.canvasLock")
             }
@@ -353,12 +353,12 @@ struct ImageAnnotationToolbar: View {
             } label: {
                 Image(systemName: "checkmark")
             }
-                .help(String(localized: "Finish Annotations", table: "Editor"))
+                .tooltip(String(localized: "Finish Annotations", table: "Editor"))
                 .accessibilityLabel(String(localized: "Finish Annotations", table: "Editor"))
                 .disabled(document.textEdit != nil)
             Button(String(localized: "Save As…", table: "Editor"), action: export)
                 .buttonStyle(.borderedProminent)
-                .help(String(localized: "Export Annotated Image…", table: "Editor"))
+                .tooltip(String(localized: "Export Annotated Image…", table: "Editor"))
                 .accessibilityIdentifier("bailey.annotation.export")
                 .disabled(document.textEdit != nil)
         }
@@ -411,7 +411,7 @@ private struct ImageAnnotationCounterPicker: View {
             Text(verbatim: "123…").font(.system(size: 11, weight: .semibold))
                 .fixedSize().frame(minWidth: 28, minHeight: 24)
         }
-        .help(String(localized: "Counter Settings", table: "Editor"))
+        .tooltip(String(localized: "Counter Settings", table: "Editor"))
         .accessibilityLabel(String(localized: "Counter Settings", table: "Editor"))
         .accessibilityValue(document.counterSettings.format.sample)
         .accessibilityIdentifier("bailey.annotation.counterSettings")
@@ -516,7 +516,7 @@ private struct ImageAnnotationColorPicker: View {
                 .frame(width: 16, height: 16)
                 .padding(4)
         }
-        .help(String(localized: "Annotation Color", table: "Editor"))
+        .tooltip(String(localized: "Annotation Color", table: "Editor"))
         .accessibilityLabel(String(localized: "Annotation Color", table: "Editor"))
         .accessibilityValue(document.color.title)
         .accessibilityIdentifier("bailey.annotation.color")
@@ -538,7 +538,7 @@ private struct ImageAnnotationColorPicker: View {
                             }
                     }
                     .buttonStyle(.plain)
-                    .help(color.title)
+                    .tooltip(color.title)
                     .accessibilityLabel(color.title)
                     .accessibilityAddTraits(selected ? .isSelected : [])
                     .accessibilityIdentifier("bailey.annotation.color." + color.rawValue)
@@ -558,7 +558,7 @@ private struct ImageAnnotationColorPicker: View {
                         .allowsHitTesting(false)
                 }
                 .clipShape(.circle)
-                .help(String(localized: "Custom Color…", table: "Editor"))
+                .tooltip(String(localized: "Custom Color…", table: "Editor"))
                 .accessibilityLabel(String(localized: "Custom Color…", table: "Editor"))
                 .accessibilityIdentifier("bailey.annotation.color.custom")
             }
@@ -652,9 +652,8 @@ extension ImageAnnotationTool {
         }
     }
 
-    fileprivate var hint: String {
-        if let shortcut { return "\(title) (\(shortcut.uppercased()))" }
-        return title
+    fileprivate var tooltipShortcut: KeyboardShortcut? {
+        shortcut.map { KeyboardShortcut(KeyEquivalent(Character($0)), modifiers: []) }
     }
 
     fileprivate var symbol: String {

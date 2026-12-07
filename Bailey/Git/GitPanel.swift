@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 // MARK: - Git panel
 
 struct GitPanel: View {
+    static let commitShortcut = KeyboardShortcut(.return, modifiers: .command)
     var settings: AppSettings = .shared
     private let themeChanges = Theme.changes
     @Environment(\.colorScheme) private var colorScheme
@@ -336,7 +337,7 @@ struct GitPanel: View {
         }
         .buttonStyle(.plain)
         .pointerStyle(model.canUseCurrentReferences ? .link : .default)
-        .help(String(localized: "Switch or Create Branch", table: "Sidebar"))
+        .tooltip(String(localized: "Switch or Create Branch", table: "Sidebar"))
         .disabled(!model.canUseCurrentReferences)
         .accessibilityLabel(
             String(localized: "Current branch, \(model.branch ?? String(localized: "detached HEAD", table: "Sidebar"))", table: "Sidebar")
@@ -419,7 +420,7 @@ struct GitPanel: View {
         }
         .buttonStyle(.plain)
         .pointerStyle(model.canUseCurrentStatus ? .link : .default)
-        .help(String(localized: "More Actions…", table: "Sidebar"))
+        .tooltip(String(localized: "More Actions…", table: "Sidebar"))
         .disabled(!model.canUseCurrentStatus)
         .accessibilityLabel(String(localized: "More Git Actions", table: "Sidebar"))
         .accessibilityIdentifier("bailey.git.more-actions")
@@ -439,7 +440,7 @@ struct GitPanel: View {
         .disabled(disabled)
         .pointerStyle(disabled ? .default : .link)
         .opacity(disabled ? 0.4 : 1)
-        .help(help)
+        .tooltip(help)
         .accessibilityLabel(help)
     }
 
@@ -537,7 +538,7 @@ struct GitPanel: View {
                         }
                         .buttonStyle(.plain)
                         .pointerStyle(.link)
-                        .help(
+                        .tooltip(
                             operationExpanded
                                 ? String(localized: "Hide Git Output", table: "Sidebar")
                                 : String(localized: "Show Git Output", table: "Sidebar")
@@ -559,7 +560,7 @@ struct GitPanel: View {
                     }
                     .buttonStyle(.plain)
                     .pointerStyle(.link)
-                    .help(String(localized: "Dismiss", table: "Sidebar"))
+                    .tooltip(String(localized: "Dismiss", table: "Sidebar"))
                     .accessibilityLabel(String(localized: "Dismiss Git Error", table: "Sidebar"))
                 }
                 if operationExpanded, !operation.output.isEmpty {
@@ -1595,6 +1596,7 @@ struct GitPanel: View {
                         enabled: model.canCommit,
                         isLoading: operationIsLoading(.primaryAction),
                         help: commitButtonHelp,
+                        shortcut: model.canCommit ? Self.commitShortcut : nil,
                         action: performPrimaryAction
                     )
                     commitMenu
@@ -1624,7 +1626,7 @@ struct GitPanel: View {
                 performCommit(includeAll: false, trigger: .commitMenu)
             }
                 .keyboardShortcut(isCommitFieldFocused
-                    ? KeyboardShortcut(.return, modifiers: .command) : nil)
+                    ? Self.commitShortcut : nil)
                 .disabled(!model.canCommit)
             if !model.stagedEntries.isEmpty {
                 Button(String(localized: "Stage All & Commit", table: "Sidebar")) {
@@ -1660,12 +1662,13 @@ struct GitPanel: View {
         }
         .buttonStyle(.plain)
         .pointerStyle(.link)
-        .help(String(localized: "Commit Options", table: "Sidebar"))
+        .tooltip(String(localized: "Commit Options", table: "Sidebar"))
         .accessibilityLabel(String(localized: "Commit Options", table: "Sidebar"))
     }
 
     private func actionButton(
         icon: String, title: String, enabled: Bool, isLoading: Bool, help: String,
+        shortcut: KeyboardShortcut? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -1691,7 +1694,7 @@ struct GitPanel: View {
         .buttonStyle(.plain)
         .disabled(!enabled)
         .pointerStyle(enabled ? .link : .default)
-        .help(help)
+        .tooltip(help, shortcut: shortcut)
         .accessibilityLabel(
             isLoading ? String(localized: "\(title), in progress", table: "Sidebar") : title
         )
@@ -1795,7 +1798,7 @@ struct GitPanel: View {
                     }
                     .buttonStyle(.plain)
                     .pointerStyle(.link)
-                    .help(String(localized: "Clear Filter", table: "Sidebar"))
+                    .tooltip(String(localized: "Clear Filter", table: "Sidebar"))
                     .accessibilityLabel(String(localized: "Clear Git Filter", table: "Sidebar"))
                 }
             }

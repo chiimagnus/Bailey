@@ -163,7 +163,7 @@ struct FileHistoryPopover: View {
         }
         .buttonStyle(.plain)
         .pointerStyle(.link)
-        .help(entry.subject)
+        .tooltip(entry.subject)
         .accessibilityLabel(Text(verbatim: entry.subject))
         .accessibilityValue(Text(verbatim: entry.author + ", " + date))
         .accessibilityAddTraits(selected ? .isSelected : [])
