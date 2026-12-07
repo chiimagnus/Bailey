@@ -1595,6 +1595,62 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: second), Data("second\n".utf8))
     }
 
+    func testCustomTabPositionUsesPhysicalKeysAndDisabledEntryStillOpens() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let firstSource = "let firstShortcutTarget = 1\n"
+        let secondSource = "let secondShortcutTarget = 2\n"
+        let firstFile = try fixture.file("alpha/first.swift", text: firstSource)
+        let secondFile = try fixture.file("alpha/second.swift", text: secondSource)
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: """
+            shortcuts.tab-position-1 = "control+command+u"
+            shortcuts.tab-position-2 = false
+            """)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: fixture.root,
+            project: firstFile.deletingLastPathComponent(), clipboardIsReadOnly: true
+        )
+        let window = app.windows.firstMatch
+        for file in [firstFile, secondFile] {
+            WorkspaceUITestSupport.element("bailey.dock.files", in: window).click()
+            let row = WorkspaceUITestSupport.fileRow(file, in: window)
+            XCTAssertTrue(row.waitForExistence(timeout: 12))
+            row.doubleClick()
+            XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: window).waitForExistence(timeout: 12))
+        }
+        func waitForSource(_ source: String) {
+            let changed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                window.textViews.firstMatch.value as? String == source
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 8), .completed)
+        }
+        waitForSource(secondSource)
+        app.typeKey("1", modifierFlags: [.control])
+        XCTAssertEqual(window.textViews.firstMatch.value as? String, secondSource)
+        app.typeKey("u", modifierFlags: [.control, .command])
+        waitForSource(firstSource)
+        app.typeKey("2", modifierFlags: [.control])
+        XCTAssertEqual(window.textViews.firstMatch.value as? String, firstSource)
+
+        let workspace = app.menuBarItems["Workspace"]
+        workspace.click()
+        workspace.menuItems["Tabs"].hover()
+        let secondItem = app.menuItems[secondFile.lastPathComponent].firstMatch
+        XCTAssertTrue(secondItem.waitForExistence(timeout: 8))
+        secondItem.click()
+        waitForSource(secondSource)
+
+        app.typeKey("n", modifierFlags: [.shift, .command])
+        let empty = app.windows.containing(.button, identifier: "bailey.emptyState.addFolder").firstMatch
+        XCTAssertTrue(empty.waitForExistence(timeout: 12))
+        app.typeKey("u", modifierFlags: [.control, .command])
+        XCTAssertTrue(empty.buttons["bailey.emptyState.addFolder"].exists)
+        XCTAssertEqual(window.textViews.firstMatch.value as? String, secondSource,
+                       "A shortcut in an empty foreground window must not activate a background tab")
+        XCTAssertEqual(try String(contentsOf: firstFile, encoding: .utf8), firstSource)
+        XCTAssertEqual(try String(contentsOf: secondFile, encoding: .utf8), secondSource)
+    }
+
     func testProjectSwitchPreservesWindowSplitsAndIndependentFiles() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
@@ -1845,6 +1901,79 @@ final class WorkspaceDockUITests: XCTestCase {
             last.exists && last.isSelected
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed)
+    }
+
+    func testProjectPaletteShowsEffectivePositionShortcutWithoutChangingItsTarget() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let folders = try (1...11).map { number in
+            try fixture.file("PaletteTarget\(number)/README.md", text: "Project \(number)\n")
+                .deletingLastPathComponent()
+        }
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: """
+            shortcuts.project-position-1 = "control+command+u"
+            shortcuts.project-position-2 = false
+            """)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: fixture.root,
+            project: folders[0], clipboardIsReadOnly: true
+        )
+        try WorkspaceUITestSupport.selectASCIIInputSource()
+        let window = app.windows.firstMatch
+        let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
+            withBundleIdentifier: "chiimagnus.bailey.dev").compactMap(\.bundleURL).first)
+        let opened = expectation(description: "Open the ordered project list through native delivery")
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        NSWorkspace.shared.open(Array(folders.dropFirst()), withApplicationAt: bundle,
+                                configuration: configuration) { _, error in
+            XCTAssertNil(error)
+            opened.fulfill()
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: 15), .completed)
+        func projectRow(_ number: Int) -> XCUIElement {
+            window.buttons.matching(identifier: "bailey.project.row").matching(
+                NSPredicate(format: "label MATCHES %@", ".*PaletteTarget\(number)([^0-9].*|$)")
+            ).firstMatch
+        }
+        let last = projectRow(11)
+        let selectedLast = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            last.exists && last.isSelected
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [selectedLast], timeout: 12), .completed)
+
+        app.typeKey("p", modifierFlags: .command)
+        let search = window.textFields["bailey.commandPalette.search"]
+        XCTAssertTrue(search.waitForExistence(timeout: 8))
+        func filter(_ number: Int) -> XCUIElement {
+            search.typeKey("a", modifierFlags: .command)
+            search.typeText("Switch to Project: PaletteTarget\(number)")
+            let result = window.buttons.matching(identifier: "bailey.commandPalette.result").matching(
+                NSPredicate(format: "label MATCHES %@", ".*PaletteTarget\(number)([^0-9].*|$)")
+            ).firstMatch
+            XCTAssertTrue(result.waitForExistence(timeout: 8))
+            return result
+        }
+        func displayedText(_ result: XCUIElement) -> String {
+            ([result.label] + result.staticTexts.allElementsBoundByIndex.map(\.label)).joined(separator: " ")
+        }
+        let first = displayedText(filter(1))
+        XCTAssertTrue(first.contains("⌃⌘U"), first)
+        XCTAssertFalse(first.contains("⌘1"), first)
+        let ninth = displayedText(filter(9))
+        XCTAssertTrue(ninth.contains("⌘9"), ninth)
+        let tenth = displayedText(filter(10))
+        XCTAssertFalse(tenth.contains("⌘"), tenth)
+        let second = filter(2)
+        XCTAssertFalse(displayedText(second).contains("⌘"))
+        second.click()
+        XCTAssertTrue(search.waitForNonExistence(timeout: 8))
+        let target = projectRow(2)
+        let switched = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            target.exists && target.isSelected
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [switched], timeout: 8), .completed,
+                       "Removing the hint must not disable the original project action")
     }
 
     func testSystemProjectMenuSelectsCurrentProjectAndCommandTwo() throws {

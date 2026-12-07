@@ -416,7 +416,7 @@ private struct BaileyCommands: Commands {
                                     isSelected: manager.selectedSpaceID == space.id
                                 )
                             }
-                            .keyboardShortcut(WorkspaceWindowModel.Space.directShortcut(at: index))
+                            .keyboardShortcut(settings.positionShortcut(.space, at: index))
                         }
                     }
                 }
@@ -465,9 +465,7 @@ private struct BaileyCommands: Commands {
                         }) {
                             ProjectMenuLabel(item: item, presentation: menuPresentation, manager: manager)
                         }
-                        .keyboardShortcut(item.index < 9
-                            ? KeyboardShortcut(KeyEquivalent(Character("\(item.index + 1)")), modifiers: .command)
-                            : nil)
+                        .keyboardShortcut(settings.positionShortcut(.project, at: item.index))
                     }
                 }
             }
@@ -505,9 +503,7 @@ private struct BaileyCommands: Commands {
                         Button(action: { manager?.selectPanel(item.id) }) {
                             PanelMenuLabel(item: item, presentation: menuPresentation, project: manager?.selectedProject)
                         }
-                        .keyboardShortcut(item.index < 9
-                            ? KeyboardShortcut(KeyEquivalent(Character("\(item.index + 1)")), modifiers: .control)
-                            : nil)
+                        .keyboardShortcut(settings.positionShortcut(.tab, at: item.index))
                     }
                 }
             }

@@ -37,7 +37,7 @@ struct ProjectsPanelView: View {
                         ForEach(Array(displayedProjects.enumerated()), id: \.element.id) { index, project in
                             SidebarProjectRow(
                                 project: project,
-                                index: index,
+                                shortcutHint: settings.positionShortcut(.project, at: index)?.keycaps.joined(),
                                 isSelected: project.id == manager.selectedProjectID,
                                 listActive: listActive,
                                 focusRing: keyboardFocused && listActive
@@ -234,7 +234,7 @@ struct SpaceSwitcher: View {
                 }
                 .buttonStyle(.plain)
                 .tooltip(space.displayName, alignment: .center,
-                         shortcut: WorkspaceWindowModel.Space.directShortcut(at: index))
+                         shortcut: AppSettings.shared.positionShortcut(.space, at: index))
                 .accessibilityLabel(space.displayName)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier("bailey.projects.space")
@@ -307,7 +307,7 @@ private struct ProjectFramePreferenceKey: PreferenceKey {
 
 private struct SidebarProjectRow<PanelActions: View>: View {
     let project: Project
-    let index: Int
+    let shortcutHint: String?
     let isSelected: Bool
     let listActive: Bool
     let focusRing: Bool
@@ -385,9 +385,16 @@ private struct SidebarProjectRow<PanelActions: View>: View {
 
             Spacer(minLength: 0)
 
-            // Fixed trailing slot: close and the ⌘1–9 hint share the same
-            // width so hover does not reflow the row.
+            // Keep the hint's width when the close button replaces it on hover.
             ZStack(alignment: .trailing) {
+                if let shortcutHint {
+                    Text(verbatim: shortcutHint)
+                        .font(.system(size: supportingFontSize))
+                        .foregroundStyle(.tertiary)
+                        .fixedSize()
+                        .opacity(isHovering ? 0 : 1)
+                        .accessibilityHidden(isHovering)
+                }
                 if isHovering {
                     Button(action: close) {
                         Image(systemName: "xmark")
@@ -398,13 +405,9 @@ private struct SidebarProjectRow<PanelActions: View>: View {
                     }
                     .buttonStyle(.plain)
                     .pointerStyle(.link)
-                } else if index < 9 {
-                    Text(verbatim: "⌘\(index + 1)")
-                        .font(.system(size: supportingFontSize))
-                        .foregroundStyle(.tertiary)
                 }
             }
-            .frame(width: 24, height: 16, alignment: .trailing)
+            .frame(minWidth: 24, minHeight: 16, alignment: .trailing)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)

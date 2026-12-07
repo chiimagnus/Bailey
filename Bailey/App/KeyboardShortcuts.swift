@@ -30,6 +30,46 @@ enum ShortcutCommand: String, CaseIterable {
     case zoomOut = "zoom-out"
     case resetZoom = "reset-zoom"
 
+    case spacePosition1 = "space-position-1"
+    case spacePosition2 = "space-position-2"
+    case spacePosition3 = "space-position-3"
+    case spacePosition4 = "space-position-4"
+    case spacePosition5 = "space-position-5"
+    case spacePosition6 = "space-position-6"
+    case spacePosition7 = "space-position-7"
+    case spacePosition8 = "space-position-8"
+    case spacePosition9 = "space-position-9"
+    case projectPosition1 = "project-position-1"
+    case projectPosition2 = "project-position-2"
+    case projectPosition3 = "project-position-3"
+    case projectPosition4 = "project-position-4"
+    case projectPosition5 = "project-position-5"
+    case projectPosition6 = "project-position-6"
+    case projectPosition7 = "project-position-7"
+    case projectPosition8 = "project-position-8"
+    case projectPosition9 = "project-position-9"
+    case tabPosition1 = "tab-position-1"
+    case tabPosition2 = "tab-position-2"
+    case tabPosition3 = "tab-position-3"
+    case tabPosition4 = "tab-position-4"
+    case tabPosition5 = "tab-position-5"
+    case tabPosition6 = "tab-position-6"
+    case tabPosition7 = "tab-position-7"
+    case tabPosition8 = "tab-position-8"
+    case tabPosition9 = "tab-position-9"
+
+    enum PositionFamily: String {
+        case space, project, tab
+
+        /// Menu indexes are zero-based. Position commands never capture item identity.
+        func command(at index: Int) -> ShortcutCommand? {
+            guard (0..<9).contains(index) else { return nil }
+            return ShortcutCommand(rawValue: "\(rawValue)-position-\(index + 1)")
+        }
+    }
+
+    private var positionLabel: String { String(rawValue.suffix(1)) }
+
     enum Category: String, CaseIterable, Identifiable {
         case workspace, files, git, terminal, browser, window
 
@@ -61,6 +101,15 @@ enum ShortcutCommand: String, CaseIterable {
     var category: Category {
         switch self {
         case .settings, .commandPalette, .restoreClosedItem, .nextSpace, .previousSpace, .addProjects, .nextProject, .previousProject, .nextTab, .previousTab: .workspace
+        case .spacePosition1, .spacePosition2, .spacePosition3,
+             .spacePosition4, .spacePosition5, .spacePosition6,
+             .spacePosition7, .spacePosition8, .spacePosition9: .workspace
+        case .projectPosition1, .projectPosition2, .projectPosition3,
+             .projectPosition4, .projectPosition5, .projectPosition6,
+             .projectPosition7, .projectPosition8, .projectPosition9: .workspace
+        case .tabPosition1, .tabPosition2, .tabPosition3,
+             .tabPosition4, .tabPosition5, .tabPosition6,
+             .tabPosition7, .tabPosition8, .tabPosition9: .workspace
         case .newFile, .newFolder, .openFile, .saveFile, .find, .showFiles: .files
         case .showGit, .stageAll, .diffLayout: .git
         case .newTerminal, .clearTerminal: .terminal
@@ -71,6 +120,18 @@ enum ShortcutCommand: String, CaseIterable {
 
     var title: LocalizedStringResource {
         switch self {
+        case .spacePosition1, .spacePosition2, .spacePosition3,
+             .spacePosition4, .spacePosition5, .spacePosition6,
+             .spacePosition7, .spacePosition8, .spacePosition9:
+            LocalizedStringResource("Switch to Space \(positionLabel)", table: "Interface")
+        case .projectPosition1, .projectPosition2, .projectPosition3,
+             .projectPosition4, .projectPosition5, .projectPosition6,
+             .projectPosition7, .projectPosition8, .projectPosition9:
+            LocalizedStringResource("Switch to Project \(positionLabel)", table: "Interface")
+        case .tabPosition1, .tabPosition2, .tabPosition3,
+             .tabPosition4, .tabPosition5, .tabPosition6,
+             .tabPosition7, .tabPosition8, .tabPosition9:
+            LocalizedStringResource("Switch to Tab \(positionLabel)", table: "Interface")
         case .newFile: LocalizedStringResource("New File…", table: "Sidebar")
         case .newFolder: LocalizedStringResource("New Folder…", table: "Sidebar")
         case .openFile: LocalizedStringResource("Open File…", table: "Interface")
@@ -103,6 +164,18 @@ enum ShortcutCommand: String, CaseIterable {
 
     var defaultBinding: ShortcutBinding {
         switch self {
+        case .spacePosition1, .spacePosition2, .spacePosition3,
+             .spacePosition4, .spacePosition5, .spacePosition6,
+             .spacePosition7, .spacePosition8, .spacePosition9:
+            ShortcutBinding(key: Character(positionLabel), modifiers: [.option, .command])
+        case .projectPosition1, .projectPosition2, .projectPosition3,
+             .projectPosition4, .projectPosition5, .projectPosition6,
+             .projectPosition7, .projectPosition8, .projectPosition9:
+            ShortcutBinding(key: Character(positionLabel), modifiers: .command)
+        case .tabPosition1, .tabPosition2, .tabPosition3,
+             .tabPosition4, .tabPosition5, .tabPosition6,
+             .tabPosition7, .tabPosition8, .tabPosition9:
+            ShortcutBinding(key: Character(positionLabel), modifiers: .control)
         case .newFile: ShortcutBinding(key: "n", modifiers: .command)
         case .newFolder: ShortcutBinding(key: "n", modifiers: [.command, .option])
         case .openFile: ShortcutBinding(key: "o", modifiers: .command)
@@ -137,6 +210,12 @@ enum ShortcutCommand: String, CaseIterable {
         if binding == defaultBinding { return }
         if binding.isReserved { throw ShortcutBindingError.reserved }
         guard binding.isSupportedCustomKey else { throw ShortcutBindingError.unsupported }
+    }
+}
+
+extension AppSettings {
+    func positionShortcut(_ family: ShortcutCommand.PositionFamily, at index: Int) -> KeyboardShortcut? {
+        family.command(at: index).flatMap { shortcut(for: $0) }
     }
 }
 
@@ -291,9 +370,6 @@ struct ShortcutBinding: Hashable {
         if arrowOrInputKey.contains(where: { $0.character == key }) { return true }
         if isSpaceSwitchArrow { return modifiers != [.command, .option] }
 
-        if ("1"..."9").contains(key) && (modifiers == .command || modifiers == [.option, .command]) {
-            return true // Direct project/Space slots; their identity belongs to the active list.
-        }
         switch modifiers {
         case .command:
             // Native editing, app/window lifetime, Settings history and Help.

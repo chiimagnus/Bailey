@@ -591,6 +591,36 @@
         }
       }
     },
+    "Switch to Space %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换到第 %@ 个空间"
+          }
+        }
+      }
+    },
+    "Switch to Project %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换到第 %@ 个项目"
+          }
+        }
+      }
+    },
+    "Switch to Tab %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换到第 %@ 个标签页"
+          }
+        }
+      }
+    },
     "Switch to Project: %@" : {
       "localizations" : {
         "zh-Hans" : {

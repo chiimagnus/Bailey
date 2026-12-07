@@ -226,17 +226,114 @@ final class KeyboardShortcutsTests: XCTestCase {
             (.reloadPage, "r", .command), (.newWindow, "n", [.shift, .command]),
             (.zoomIn, "+", .command), (.zoomOut, "-", .command), (.resetZoom, "0", .command),
         ]
-        XCTAssertEqual(Set(evidence.map(\.0)), Set(ShortcutCommand.allCases))
+        let positions: [(ShortcutCommand.PositionFamily, EventModifiers)] = [
+            (.space, [.option, .command]), (.project, .command), (.tab, .control),
+        ]
+        var nativeDefaults = evidence
+        for (family, modifiers) in positions {
+            for index in 0..<9 {
+                let command = try XCTUnwrap(family.command(at: index))
+                let key = String(index + 1)
+                XCTAssertEqual(command.rawValue, "\(family.rawValue)-position-\(key)")
+                nativeDefaults.append((command, Character(key), modifiers))
+            }
+            XCTAssertNil(family.command(at: -1))
+            XCTAssertNil(family.command(at: 9))
+        }
+        XCTAssertEqual(Set(nativeDefaults.map(\.0)), Set(ShortcutCommand.allCases))
         XCTAssertEqual(Set(ShortcutCommand.allCases.map(\.category)), Set(ShortcutCommand.Category.allCases))
         XCTAssertEqual(Set(ShortcutCommand.allCases.map(\.defaultBinding.configValue)).count,
                        ShortcutCommand.allCases.count)
 
-        for (command, key, modifiers) in evidence {
+        for (command, key, modifiers) in nativeDefaults {
             let shortcut = try XCTUnwrap(settings.shortcut(for: command))
             XCTAssertEqual(shortcut.key.character, key, command.rawValue)
             XCTAssertEqual(shortcut.modifiers, modifiers, command.rawValue)
             XCTAssertEqual(ShortcutBinding(configValue: command.defaultBinding.configValue), command.defaultBinding,
                            "Default punctuation and arrow keys must preserve their semantic key: \(command.rawValue)")
+        }
+    }
+
+    func testPositionBindingsReloadWithoutCapturingWindowOrItemIdentity() throws {
+        let settings = load()
+        let projectOne = try XCTUnwrap(ShortcutCommand.PositionFamily.project.command(at: 0))
+        let tabNine = try XCTUnwrap(ShortcutCommand.PositionFamily.tab.command(at: 8))
+        let replacement = ShortcutBinding(key: "u", modifiers: [.control, .command])
+        try settings.setShortcut(replacement, for: projectOne)
+        try settings.setShortcut(nil, for: tabNine)
+
+        let reloaded = load()
+        XCTAssertEqual(reloaded.positionShortcut(.project, at: 0)?.keycaps, ["⌃", "⌘", "U"])
+        XCTAssertEqual(reloaded.positionShortcut(.space, at: 0)?.keycaps, ["⌥", "⌘", "1"])
+        XCTAssertEqual(reloaded.positionShortcut(.tab, at: 0)?.keycaps, ["⌃", "1"])
+        XCTAssertNil(reloaded.positionShortcut(.tab, at: 8))
+        XCTAssertNil(reloaded.positionShortcut(.tab, at: 9))
+        let stored = try XCTUnwrap(TOML.parse(at: configURL))
+        XCTAssertEqual(stored["shortcuts.project-position-1"]?.string, "control+command+u")
+        XCTAssertEqual(stored["shortcuts.tab-position-9"]?.bool, false)
+
+        try reloaded.resetShortcut(for: projectOne)
+        try reloaded.resetShortcut(for: tabNine)
+        XCTAssertEqual(load().positionShortcut(.project, at: 0)?.keycaps, ["⌘", "1"])
+        XCTAssertEqual(load().positionShortcut(.tab, at: 8)?.keycaps, ["⌃", "9"])
+    }
+
+    func testPositionDefaultsHaveARealOwnerAndCommandDigitsAreReusableWhenReleased() throws {
+        let settings = load()
+        for (owner, wire) in [
+            (ShortcutCommand.projectPosition1, "command+1"),
+            (.spacePosition2, "option+command+2"),
+        ] {
+            let binding = try XCTUnwrap(ShortcutBinding(configValue: wire))
+            XCTAssertThrowsError(try settings.setShortcut(binding, for: .newFile)) {
+                XCTAssertEqual($0 as? ShortcutBindingError, .conflict(owner))
+            }
+            try settings.setShortcut(nil, for: owner)
+            try settings.setShortcut(binding, for: .newFile)
+            XCTAssertEqual(load().shortcutBinding(for: .newFile), binding)
+            XCTAssertThrowsError(try settings.resetShortcut(for: owner)) {
+                XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.newFile))
+            }
+            try settings.resetShortcut(for: .newFile)
+            try settings.resetShortcut(for: owner)
+        }
+
+        let bareControlDigit = ShortcutCommand.tabPosition1.defaultBinding
+        XCTAssertThrowsError(try settings.setShortcut(bareControlDigit, for: .newFile)) {
+            XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.tabPosition1))
+        }
+        try settings.setShortcut(nil, for: .tabPosition1)
+        XCTAssertThrowsError(try settings.setShortcut(bareControlDigit, for: .newFile)) {
+            XCTAssertEqual($0 as? ShortcutBindingError, .unsupported)
+        }
+        try settings.resetShortcut(for: .tabPosition1)
+        XCTAssertEqual(load().shortcutBinding(for: .tabPosition1), bareControlDigit)
+    }
+
+    func testNativePositionMenuDisplaysUpdatedBindingAndKeepsUnboundEntriesClickable() throws {
+        let settings = load()
+        let first = try XCTUnwrap(ShortcutCommand.PositionFamily.project.command(at: 0))
+        let ninth = try XCTUnwrap(ShortcutCommand.PositionFamily.project.command(at: 8))
+        try settings.setShortcut(.init(key: "u", modifiers: [.control, .command]), for: first)
+        try settings.setShortcut(nil, for: ninth)
+
+        var selected: Int?
+        let menu = NSHostingMenu(rootView: VStack {
+            ForEach([0, 8, 9], id: \.self) { index in
+                Button("Project \(index + 1)") { selected = index }
+                    .keyboardShortcut(settings.positionShortcut(.project, at: index))
+            }
+        })
+        menu.update()
+        let nativeFirst = try XCTUnwrap(menu.items.first { $0.title == "Project 1" })
+        XCTAssertEqual(nativeFirst.keyEquivalent, "u")
+        XCTAssertEqual(nativeFirst.keyEquivalentModifierMask, [.control, .command])
+        for index in [8, 9] {
+            let itemIndex = try XCTUnwrap(menu.items.firstIndex { $0.title == "Project \(index + 1)" })
+            XCTAssertTrue(menu.items[itemIndex].keyEquivalent.isEmpty)
+            XCTAssertTrue(menu.items[itemIndex].isEnabled)
+            menu.performActionForItem(at: itemIndex)
+            XCTAssertEqual(selected, index, "Pointer accessibility must not depend on a binding")
         }
     }
 
@@ -381,7 +478,7 @@ final class KeyboardShortcutsTests: XCTestCase {
             "command+left", "command+right", "command+up", "shift+command+down",
             "command+c", "command+x", "command+v", "command+a", "command+e", "command+.", "shift+command+z",
             "command+q", "control+command+q", "option+command+q", "shift+option+command+q",
-            "command+w", "option+command+w", "command+1", "option+command+2",
+            "command+w", "option+command+w",
             "command+[", "command+]",
             "option+command+c", "shift+option+command+c", "option+command+r",
             "option+command+a", "option+command+v", "shift+command+?", "command+?",

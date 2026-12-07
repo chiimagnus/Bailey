@@ -1351,6 +1351,74 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "# Alpha remains open\n")
     }
 
+    func testCustomSpacePositionIsDormantWhenSpacesAreOffAndCanStillBeClickedUnbound() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("alpha/README.md", text: "# Alpha\n")
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: """
+            workspace.spaces-enabled = true
+            shortcuts.space-position-1 = false
+            shortcuts.space-position-2 = "control+command+j"
+            """)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: fixture.root,
+            project: file.deletingLastPathComponent(), clipboardIsReadOnly: true
+        )
+        let window = app.windows.firstMatch
+        let project = window.buttons.matching(identifier: "bailey.project.row").matching(
+            NSPredicate(format: "label CONTAINS %@", "alpha")
+        ).firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout: 10))
+        project.rightClick()
+        let create = app.menuItems["New Space…"].firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout: 8))
+        create.click()
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        let name = settings.textFields["bailey.projects.space.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 8))
+        name.click()
+        app.typeKey("a", modifierFlags: .command)
+        name.typeText("Configured Space")
+        app.typeKey(.return, modifierFlags: [])
+        settings.buttons["_XCUI:CloseWindow"].click()
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 8))
+
+        app.typeKey("2", modifierFlags: [.option, .command])
+        XCTAssertTrue(project.exists)
+        app.typeKey("j", modifierFlags: [.control, .command])
+        XCTAssertTrue(project.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(
+            WorkspaceUITestSupport.spaceTab("Configured Space", in: window)
+        ))
+        app.typeKey("1", modifierFlags: [.option, .command])
+        XCTAssertFalse(project.exists)
+
+        let workspace = app.menuBarItems["Workspace"]
+        workspace.click()
+        workspace.menuItems["Space"].hover()
+        let unbound = app.menuItems["Dog Face"].firstMatch
+        XCTAssertTrue(unbound.waitForExistence(timeout: 8))
+        unbound.click()
+        XCTAssertTrue(project.waitForExistence(timeout: 8))
+
+        app.typeKey(",", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        let spacesRow = settings.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Spaces")).firstMatch
+        XCTAssertTrue(spacesRow.waitForExistence(timeout: 8))
+        spacesRow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        let toggle = settings.descendants(matching: .any).matching(identifier: "bailey.settings.spacesEnabled").firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8))
+        toggle.click()
+        settings.buttons["_XCUI:CloseWindow"].click()
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(WorkspaceUITestSupport.spacePicker(in: window).waitForNonExistence(timeout: 8))
+        workspace.click()
+        XCTAssertFalse(workspace.menuItems["Space"].exists, "Disabled Spaces must not register a submenu")
+        app.typeKey(.escape, modifierFlags: [])
+        app.typeKey("j", modifierFlags: [.control, .command])
+        XCTAssertTrue(project.exists)
+    }
+
     func testProjectsFooterSpaceSwitchAndIconRestore() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

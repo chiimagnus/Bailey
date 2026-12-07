@@ -377,7 +377,7 @@ struct CommandPaletteView: View {
                     id: "switch-project-\(project.id)",
                     title: LocalizedStringResource("Switch to Project: \(project.name)", table: "Interface"),
                     systemImage: "folder",
-                    shortcut: index < 9 ? "⌘\(index + 1)" : nil
+                    shortcut: settings.positionShortcut(.project, at: index)?.keycaps.joined()
                 ) {
                     manager.selectProject(id: projectID)
                 }
