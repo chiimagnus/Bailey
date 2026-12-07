@@ -1629,6 +1629,7 @@ final class WorkspaceWindowModel {
                 + "\n" + String(localized: "Remote deletion cannot be undone.", table: "Sidebar")
             alert.addButton(withTitle: String(localized: "Delete", table: "Sidebar"))
             alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
+            alert.applyPrimaryKeys(destructive: true)
             alert.beginSheetModal(for: window) { response in
                 guard response == .alertFirstButtonReturn else { return }
                 run(.delete, paths: paths, directory: nil)

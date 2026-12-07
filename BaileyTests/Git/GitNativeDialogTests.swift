@@ -31,7 +31,7 @@ final class GitNativeDialogTests: XCTestCase {
             XCTAssertTrue(dialog.alert.informativeText.contains("Selected 1"))
             XCTAssertTrue(dialog.alert.informativeText.contains("Selected 3"))
             XCTAssertEqual(dialog.alert.buttons.count, 2)
-            XCTAssertEqual(dialog.alert.buttons[0].keyEquivalent, "\r")
+            XCTAssertEqual(dialog.alert.buttons[0].keyEquivalent, action == .drop ? "" : "\r")
             XCTAssertEqual(dialog.alert.buttons[1].keyEquivalent, "\u{1b}")
             XCTAssertEqual(dialog.worktree.selected, .current)
             XCTAssertEqual(dialog.alert.accessoryView != nil, action == .cherryPick)
@@ -89,7 +89,7 @@ final class GitNativeDialogTests: XCTestCase {
         XCTAssertEqual(sheet.worktree.solePath, target.repository)
         XCTAssertTrue(sheet.alert.buttons[0].isEnabled)
         XCTAssertTrue(sheet.alert.window.initialFirstResponder === sheet.message)
-        XCTAssertEqual(sheet.alert.buttons[0].keyEquivalent, "\r")
+        XCTAssertEqual(sheet.alert.buttons[0].keyEquivalent, "")
         XCTAssertEqual(sheet.alert.buttons[1].keyEquivalent, "\u{1b}")
 
         sheet.message.string = "   \n "
@@ -286,7 +286,8 @@ final class GitNativeDialogTests: XCTestCase {
                 action: action, commit: commit, target: target, worktrees: [.current]
             )
             XCTAssertEqual(dialog.alert.buttons.count, 2, "\(action)")
-            XCTAssertEqual(dialog.alert.buttons[0].keyEquivalent, "\r")
+            XCTAssertEqual(dialog.alert.buttons[0].keyEquivalent,
+                           action == .rebase || action == .reset || action == .drop ? "" : "\r")
             XCTAssertEqual(dialog.alert.buttons[1].keyEquivalent, "\u{1b}")
             XCTAssertTrue(dialog.alert.informativeText.contains(commit.shortHash))
             switch action {

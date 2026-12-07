@@ -808,6 +808,7 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
             completion(.abort)
             return
         }
+        alert.applyConfirmationKeys(cancel: alert.buttons.count > 1 ? 1 : nil)
         alert.beginSheetModal(for: window, completionHandler: completion)
     }
 }

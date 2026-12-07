@@ -25,6 +25,7 @@ final class GitBranchDialog {
     private(set) var remoteButtons: [(name: String, button: NSButton)] = []
     private var validator: GitNameFieldValidator?
     private var remoteValidator: GitRemoteSelectionValidator?
+    private var riskSelection: AlertRiskSelection?
 
     var selectedRemotes: [String] {
         remoteButtons.compactMap { $0.button.state == .on ? $0.name : nil }
@@ -93,12 +94,24 @@ final class GitBranchDialog {
             alert.addButton(withTitle: String(localized: "Yes, Push", table: "Git"))
         }
 
-        let cancel = alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
-        cancel.keyEquivalent = "\u{1b}"
-        alert.buttons[0].keyEquivalent = "\r"
+        alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
         if !stack.arrangedSubviews.isEmpty {
             stack.frame = NSRect(x: 0, y: 0, width: 375, height: stack.fittingSize.height)
             alert.accessoryView = stack
+        }
+        switch kind {
+        case .delete:
+            alert.applyPrimaryKeys(destructive: true)
+        case .push:
+            riskSelection = AlertRiskSelection(alert: alert, control: pushMode) { [weak self] in
+                (self?.pushMode.indexOfSelectedItem ?? 0) > 0
+            }
+        case .remoteFetch:
+            riskSelection = AlertRiskSelection(alert: alert, control: forceFetch) { [weak self] in
+                self?.forceFetch.state == .on
+            }
+        default:
+            alert.applyConfirmationKeys()
         }
         if case .create = kind { attachValidator() }
         if case .rename = kind { attachValidator() }

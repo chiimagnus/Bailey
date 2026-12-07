@@ -38,11 +38,10 @@ final class GitStashDialog {
             alert.addButton(withTitle: String(localized: "Yes, Drop", table: "Git"))
         }
         alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
-        alert.buttons[0].keyEquivalent = "\r"
-        alert.buttons[1].keyEquivalent = "\u{1b}"
         if !controls.arrangedSubviews.isEmpty {
             controls.frame = NSRect(x: 0, y: 0, width: 380, height: controls.fittingSize.height)
             alert.accessoryView = controls
         }
+        alert.applyPrimaryKeys(destructive: action != .apply)
     }
 }

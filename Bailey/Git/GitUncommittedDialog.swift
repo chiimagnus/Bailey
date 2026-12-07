@@ -42,8 +42,7 @@ final class GitUncommittedDialog {
         alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
         controls.frame = NSRect(x: 0, y: 0, width: 380, height: controls.fittingSize.height)
         alert.accessoryView = controls
-        alert.buttons[0].keyEquivalent = "\r"
-        alert.buttons[1].keyEquivalent = "\u{1b}"
+        alert.applyPrimaryKeys(destructive: action != .stash)
         if action == .stash { alert.window.initialFirstResponder = message }
     }
 }

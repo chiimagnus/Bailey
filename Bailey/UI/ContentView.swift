@@ -181,8 +181,9 @@ enum ProjectCloseConfirmation {
             localized: "Your changes will be lost if you don't save them.", table: "Workspace"
         )
         alert.addButton(withTitle: String(localized: "Save", table: "Workspace"))
-        alert.addButton(withTitle: String(localized: "Don’t Save", table: "Workspace")).keyEquivalent = ""
-        alert.addButton(withTitle: String(localized: "Cancel", table: "Workspace")).keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: String(localized: "Don’t Save", table: "Workspace"))
+        alert.addButton(withTitle: String(localized: "Cancel", table: "Workspace"))
+        alert.applyConfirmationKeys(cancel: 2, destructive: 1)
         return alert
     }
 

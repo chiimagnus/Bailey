@@ -1,0 +1,69 @@
+import AppKit
+import XCTest
+@testable import Bailey
+
+@MainActor
+final class AlertShortcutTests: XCTestCase {
+    func testNormalAndDestructiveRoutesDoNotShareDefaultReturn() {
+        let alert = NSAlert()
+        let confirm = alert.addButton(withTitle: "Confirm")
+        let cancel = alert.addButton(withTitle: "Cancel")
+        alert.applyConfirmationKeys()
+        XCTAssertTrue(alert.window.defaultButtonCell === confirm.cell as? NSButtonCell)
+        XCTAssertEqual(confirm.keyEquivalent, "\r")
+        XCTAssertEqual(confirm.keyEquivalentModifierMask, [])
+        XCTAssertEqual(cancel.keyEquivalent, "\u{1b}")
+
+        alert.applyPrimaryKeys(destructive: true)
+        XCTAssertNil(alert.window.defaultButtonCell)
+        XCTAssertEqual(confirm.keyEquivalent, "")
+        XCTAssertNil(AlertShortcuts.destructiveButton(in: alert.window, for: returnEvent(window: alert.window)))
+        XCTAssertTrue(AlertShortcuts.destructiveButton(
+            in: alert.window, for: returnEvent(window: alert.window, modifiers: .command)
+        ) === confirm)
+        XCTAssertEqual(cancel.keyEquivalentModifierMask, [])
+        XCTAssertNotNil(confirm.image)
+        XCTAssertNotNil(cancel.image)
+    }
+
+    func testSaveAndDiscardUseDifferentReturnKeys() {
+        let alert = ProjectCloseConfirmation.alert(title: "Example")
+        let buttons = alert.buttons
+        XCTAssertTrue(alert.window.defaultButtonCell === buttons[0].cell as? NSButtonCell)
+        XCTAssertEqual(buttons[0].keyEquivalent, "\r")
+        XCTAssertEqual(buttons[0].keyEquivalentModifierMask, [])
+        XCTAssertEqual(buttons[1].keyEquivalent, "")
+        XCTAssertTrue(AlertShortcuts.destructiveButton(
+            in: alert.window, for: returnEvent(window: alert.window, modifiers: .command)
+        ) === buttons[1])
+        XCTAssertEqual(buttons[2].keyEquivalent, "\u{1b}")
+    }
+
+    func testRiskSelectionRebindsTheSameNativeButtonBothWays() {
+        let alert = NSAlert()
+        let confirm = alert.addButton(withTitle: "Confirm")
+        _ = alert.addButton(withTitle: "Cancel")
+        let force = NSButton(checkboxWithTitle: "Force", target: nil, action: nil)
+        let policy = AlertRiskSelection(alert: alert, control: force) { force.state == .on }
+        defer { withExtendedLifetime(policy) {} }
+        XCTAssertEqual(confirm.keyEquivalentModifierMask, [])
+        force.performClick(nil)
+        XCTAssertNil(alert.window.defaultButtonCell)
+        XCTAssertTrue(AlertShortcuts.destructiveButton(
+            in: alert.window, for: returnEvent(window: alert.window, modifiers: .command)
+        ) === confirm)
+        force.performClick(nil)
+        XCTAssertTrue(alert.window.defaultButtonCell === confirm.cell as? NSButtonCell)
+        XCTAssertEqual(confirm.keyEquivalentModifierMask, [])
+        XCTAssertNil(AlertShortcuts.destructiveButton(
+            in: alert.window, for: returnEvent(window: alert.window, modifiers: .command)
+        ))
+    }
+
+    private func returnEvent(window: NSWindow, modifiers: NSEvent.ModifierFlags = []) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
+                         timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                         characters: "\r", charactersIgnoringModifiers: "\r",
+                         isARepeat: false, keyCode: 36)!
+    }
+}
