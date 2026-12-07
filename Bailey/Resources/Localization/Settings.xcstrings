@@ -31,16 +31,6 @@
         }
       }
     },
-    "Closes the projects in this space without deleting their files." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "关闭此空间里的项目，不删除文件。"
-          }
-        }
-      }
-    },
     "Delete…" : {
       "localizations" : {
         "zh-Hans" : {

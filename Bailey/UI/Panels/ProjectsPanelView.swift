@@ -26,17 +26,21 @@ struct ProjectsPanelView: View {
 
     var body: some View {
         let _ = themeChanges.revision
+        let displayedProjects = manager.displayedProjects
+        let listActive = isListActive
+        let destinations = settings.spacesEnabled
+            ? manager.spaces.filter { $0.id != manager.selectedSpaceID } : []
         GeometryReader { viewport in
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 3) {
-                        ForEach(Array(manager.displayedProjects.enumerated()), id: \.element.id) { index, project in
+                        ForEach(Array(displayedProjects.enumerated()), id: \.element.id) { index, project in
                             SidebarProjectRow(
                                 project: project,
                                 index: index,
                                 isSelected: project.id == manager.selectedProjectID,
-                                listActive: isListActive,
-                                focusRing: keyboardFocused && isListActive
+                                listActive: listActive,
+                                focusRing: keyboardFocused && listActive
                                     && cursorProjectID == project.id,
                                 isContextTarget: contextProjectID == project.id,
                                 onContextClick: { contextProjectID = project.id },
@@ -50,8 +54,7 @@ struct ProjectsPanelView: View {
                                     keyboardOwner.focus()
                                 },
                                 close: { manager.close(project) },
-                                spaceDestinations: settings.spacesEnabled
-                                    ? manager.spaces.filter { $0.id != manager.selectedSpaceID } : [],
+                                spaceDestinations: destinations,
                                 moveToSpace: { manager.moveProject(project.id, toSpace: $0) },
                                 panelActions: { ProjectsPanelMenu(manager: manager) },
                                 isDragging: draggedProjectID == project.id,
@@ -95,7 +98,7 @@ struct ProjectsPanelView: View {
         }
         .accessibilityIdentifier("bailey.space.panel.list")
         .onAppear { focusProjectList() }
-        .onChange(of: isListActive) { _, active in
+        .onChange(of: listActive) { _, active in
             if active { focusProjectList() }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -104,7 +107,7 @@ struct ProjectsPanelView: View {
             contextProjectID = nil
             if keyboardFocused { cursorProjectID = id }
         }
-        .onChange(of: manager.displayedProjects.map(\.id)) { _, ids in
+        .onChange(of: displayedProjects.map(\.id)) { _, ids in
             let valid = Set(ids)
             if let cursorProjectID, !valid.contains(cursorProjectID) {
                 self.cursorProjectID = manager.selectedProjectID.flatMap {
