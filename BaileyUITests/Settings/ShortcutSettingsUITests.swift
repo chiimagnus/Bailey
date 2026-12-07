@@ -18,11 +18,14 @@ final class ShortcutSettingsUITests: XCTestCase {
 
         newFile.click()
         XCTAssertTrue(recording.waitForExistence(timeout: 5), window.debugDescription)
-        app.typeKey("w", modifierFlags: .command)
+        app.typeKey("u", modifierFlags: [])
         XCTAssertTrue(issue.waitForExistence(timeout: 5))
+        XCTAssertTrue((issue.value as? String ?? issue.label).contains("Use Command"))
+        app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(window.exists, "Recording must take precedence over Close Window.")
         app.typeKey("q", modifierFlags: .command)
         XCTAssertTrue(recording.exists)
+        XCTAssertTrue((issue.value as? String ?? issue.label).contains("already used by macOS"))
         XCTAssertTrue(app.state == .runningForeground, "Recording must take precedence over Quit.")
         app.typeKey("n", modifierFlags: [.command, .option])
         let conflict = issue.value as? String ?? issue.label
@@ -33,6 +36,14 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertTrue(newFile.exists)
         XCTAssertFalse(issue.exists)
         XCTAssertEqual(try Data(contentsOf: config), initial)
+
+        newFile.click()
+        XCTAssertTrue(recording.waitForExistence(timeout: 5), window.debugDescription)
+        app.typeKey("4", modifierFlags: [.control, .command])
+        XCTAssertTrue(recording.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(newFile.value as? String, "⌃⌘4")
+        XCTAssertTrue(try String(contentsOf: config, encoding: .utf8)
+            .contains("shortcuts.new-file = \"control+command+4\""))
 
         let searchButton = window.buttons["bailey.settings.shortcuts.search"]
         let filterButton = window.buttons["bailey.settings.shortcuts.filters"]
@@ -82,11 +93,12 @@ final class ShortcutSettingsUITests: XCTestCase {
         let newFile = shortcut("new-file", in: settings)
         newFile.click()
         XCTAssertTrue(recorder(in: settings).waitForExistence(timeout: 5), settings.debugDescription)
-        app.typeKey("u", modifierFlags: [.control, .command])
+        let modifiers: XCUIElement.KeyModifierFlags = [.shift, .command]
+        app.typeKey("j", modifierFlags: modifiers)
         XCTAssertTrue(recorder(in: settings).waitForNonExistence(timeout: 5))
-        XCTAssertEqual(newFile.value as? String, "⌃⌘U")
+        XCTAssertEqual(newFile.value as? String, "⇧⌘J")
         XCTAssertTrue(try String(contentsOf: configURL(in: fixture), encoding: .utf8)
-            .contains("shortcuts.new-file = \"control+command+u\""))
+            .contains("shortcuts.new-file = \"shift+command+j\""))
 
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
@@ -99,7 +111,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         let name = workspace.textFields.matching(NSPredicate(format: "placeholderValue == %@", "File name")).firstMatch
         app.typeKey("n", modifierFlags: .command)
         XCTAssertFalse(name.exists, "The old key equivalent must stop working before restart.")
-        app.typeKey("u", modifierFlags: [.control, .command])
+        app.typeKey("j", modifierFlags: modifiers)
         XCTAssertTrue(name.waitForExistence(timeout: 5), "The system menu must use the new binding immediately.")
         name.typeText("from-main-menu.txt\n")
         let menuFile = existing.deletingLastPathComponent().appendingPathComponent("from-main-menu.txt")
@@ -109,16 +121,16 @@ final class ShortcutSettingsUITests: XCTestCase {
         let popup = app.menus.matching(identifier: "bailey.tree.folder").firstMatch
         XCTAssertTrue(popup.waitForExistence(timeout: 5))
         XCTAssertTrue(popup.menuItems["New File…"].exists)
-        app.typeKey("u", modifierFlags: [.control, .command])
+        app.typeKey("j", modifierFlags: modifiers)
         XCTAssertTrue(name.waitForExistence(timeout: 5), "The open Files menu must use the same updated key equivalent.")
         name.typeText("from-context-menu.txt\n")
         assertCreated(existing.deletingLastPathComponent().appendingPathComponent("from-context-menu.txt"))
         XCTAssertEqual(try String(contentsOf: existing, encoding: .utf8), "original")
 
-        XCTAssertEqual(shortcut("new-file", in: openShortcuts(in: app)).value as? String, "⌃⌘U")
+        XCTAssertEqual(shortcut("new-file", in: openShortcuts(in: app)).value as? String, "⇧⌘J")
         WorkspaceUITestSupport.finishSession()
         let relaunched = try launch()
-        XCTAssertEqual(shortcut("new-file", in: openShortcuts(in: relaunched)).value as? String, "⌃⌘U")
+        XCTAssertEqual(shortcut("new-file", in: openShortcuts(in: relaunched)).value as? String, "⇧⌘J")
     }
 
     func testFailedWriteAndSwitchingWindowsDiscardCaptureWithoutChangingBinding() throws {

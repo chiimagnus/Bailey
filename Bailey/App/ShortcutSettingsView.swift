@@ -348,9 +348,13 @@ struct ShortcutSettingsSections: View {
             issue = Issue(command: command, message: LocalizedStringResource(
                 "Already used by \(name)", table: "Settings"
             ))
+        } catch ShortcutBindingError.reserved {
+            issue = Issue(command: command, message: LocalizedStringResource(
+                "This shortcut is already used by macOS or a built-in action.", table: "Settings"
+            ))
         } catch ShortcutBindingError.unsupported {
             issue = Issue(command: command, message: LocalizedStringResource(
-                "Try Control–Command and an available letter.", table: "Settings"
+                "Use Command and a supported key. You can add other modifiers.", table: "Settings"
             ))
         } catch {
             let detail = error.localizedDescription
