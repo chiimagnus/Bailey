@@ -72,6 +72,7 @@ final class WorkspaceApplication {
         let urls: [URL]
         let preferred: WorkspaceWindowModel?
         let originalProjectID: UUID?
+        let originalSpaceID: UUID?
         let destination: (projectID: UUID, groupID: UUID)?
         let completion: (Bool) -> Void
     }
@@ -155,6 +156,27 @@ final class WorkspaceApplication {
     }
 
     var windowCount: Int { windows.count }
+
+    struct SpaceSettingsTarget: Hashable {
+        let window: UUID
+        let space: UUID
+    }
+
+    var pendingSpaceSettings: SpaceSettingsTarget?
+
+    func takeSpaceSettingsRequest() -> SpaceSettingsTarget? {
+        defer { pendingSpaceSettings = nil }
+        return pendingSpaceSettings
+    }
+
+    /// Settings is not a workspace window. Resolve only registered workspace
+    /// windows, retaining their creation order for an unambiguous picker.
+    func workspaceWindowsForSettings(excluding closingWindow: NSWindow? = nil) -> [WorkspaceWindowModel] {
+        windows.filter { owner in
+            guard let attached = owner.attachedWindow else { return false }
+            return !owner.isClosed && attached !== closingWindow
+        }
+    }
 
     func containsWindow(_ window: WorkspaceWindowModel) -> Bool {
         windows.contains { $0 === window }
@@ -611,7 +633,7 @@ final class WorkspaceApplication {
         }
         pendingExternalFiles.append(.init(
             urls: urls, preferred: preferred, originalProjectID: preferred?.selectedProjectID,
-            destination: destination, completion: completion
+            originalSpaceID: preferred?.selectedSpaceID, destination: destination, completion: completion
         ))
         deliverPendingExternalFiles()
         requestWindowForPendingDirectories()
@@ -625,9 +647,11 @@ final class WorkspaceApplication {
         let requests = pendingExternalFiles
         pendingExternalFiles = []
         for request in requests {
-            let projectUnchanged = request.preferred == nil
-                || request.preferred?.selectedProjectID == request.originalProjectID
-            guard projectUnchanged,
+            let targetUnchanged = request.preferred == nil || (
+                request.preferred?.selectedProjectID == request.originalProjectID
+                    && request.preferred?.selectedSpaceID == request.originalSpaceID
+            )
+            guard targetUnchanged,
                   request.destination.map({ request.preferred?.acceptsDockDestination($0) == true }) ?? true else {
                 request.completion(false)
                 continue

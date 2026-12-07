@@ -11,6 +11,106 @@ import XCTest
 final class NativeContentIdentityIntegrationTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testSpaceSwitchMountCostWithOpenProjects() async throws {
+        let application = WorkspaceApplication()
+        let manager = application.makeWindow()
+        defer { manager.windowClosed() }
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: fixture) }
+        let other = try XCTUnwrap(manager.addSpace(named: "Other"))
+        let first = manager.selectedSpaceID
+        let projects = try (0...1).map { index -> Project in
+            let root = fixture.appendingPathComponent("Project-\(index)")
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            return Project(customDirectory: root.path, layout: manager.dockLayout)
+        }
+        manager.projects = projects
+        manager.moveProject(projects[1].id, toSpace: other)
+        manager.selectSpace(other)
+        manager.selectSpace(first)
+
+        let clock = ContinuousClock()
+        let host = NSHostingView(rootView: ContentView(manager: manager))
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 1100, height: 650),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderFront(nil)
+        defer { window.contentView = nil; window.close() }
+
+        for count in [8, 100] {
+            var visible: [FileTab] = []
+            for (index, project) in projects.enumerated() {
+                let tabs = try (0..<count).map { tabIndex -> PaneTab in
+                    let url = URL(fileURLWithPath: project.customDirectory)
+                        .appendingPathComponent("file-\(tabIndex).txt")
+                    try "Project \(index) tab \(tabIndex)\n".write(to: url, atomically: true, encoding: .utf8)
+                    return PaneTab(content: .file(FileTab(path: url.path, backend: LocalWorkspaceBackend.shared,
+                                                          workspaceIdentity: nil)))
+                }
+                project.tabs = tabs
+                let last = try XCTUnwrap(tabs.last)
+                project.selectTab(last.id)
+                guard case let .file(file) = last.content else { return XCTFail("Missing file fixture") }
+                try await file.waitForText()
+                visible.append(file)
+            }
+            func tabStripIDs(_ view: NSView) -> Set<ObjectIdentifier> {
+                var ids = view.subviews.reduce(into: Set<ObjectIdentifier>()) { $0.formUnion(tabStripIDs($1)) }
+                if let strip = view as? TreeKeyboardView, strip.accessibilityIdentifier() == "bailey.dock.tabstrip" {
+                    ids.insert(ObjectIdentifier(strip))
+                }
+                return ids
+            }
+            var action: [Double] = []
+            var mounted: [Double] = []
+            var stableStrips: Set<ObjectIdentifier> = []
+            var editors: [UUID: ObjectIdentifier] = [:]
+            for turn in 0..<32 {
+                let index = (turn + 1) % projects.count
+                let target = visible[index]
+                let start = clock.now
+                manager.selectSpace(index == 0 ? first : other)
+                let selected = start.duration(to: clock.now)
+                try await wait {
+                    host.layoutSubtreeIfNeeded()
+                    window.displayIfNeeded()
+                    return target.editorView?.window === window
+                }
+                let end = start.duration(to: clock.now)
+                XCTAssertTrue(manager.selectedProject === projects[index])
+                let strips = tabStripIDs(host)
+                if turn == 0 {
+                    XCTAssertFalse(strips.isEmpty)
+                    stableStrips = strips
+                } else {
+                    XCTAssertEqual(strips, stableStrips, "Switching Spaces must not recreate the window's Dock strips")
+                }
+                let editor = ObjectIdentifier(try XCTUnwrap(target.editorView))
+                if let previous = editors.updateValue(editor, forKey: target.id) {
+                    XCTAssertEqual(editor, previous, "Returning to a project must reuse its editor")
+                }
+                if turn > 1 {
+                    func milliseconds(_ elapsed: Duration) -> Double {
+                        let parts = elapsed.components
+                        return Double(parts.seconds) * 1_000 + Double(parts.attoseconds) / 1.0e15
+                    }
+                    action.append(milliseconds(selected))
+                    mounted.append(milliseconds(end))
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            func report(_ values: [Double]) -> String {
+                let sorted = values.sorted()
+                return String(format: "p50=%.2f p95=%.2f max=%.2f", sorted[15], sorted[28], sorted[29])
+            }
+            print("SPACE_SWITCH tabs=\(count) n=30 action_ms \(report(action)) mount_ms \(report(mounted))")
+        }
+    }
+
     func testMiddleMouseHitsRealDockTabAndClosesOnlyResolvedGroupTargets() async throws {
         for multiple in [false, true] {
             let application = WorkspaceApplication()

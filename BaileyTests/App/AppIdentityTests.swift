@@ -215,19 +215,14 @@ final class AppIdentityTests: XCTestCase {
         }
         XCTAssertTrue(application.owner(of: a) === first)
         XCTAssertTrue(application.owner(of: b) === second)
-        let font = try XCTUnwrap(NSFont(name: "AppleColorEmoji", size: 15))
-        let glyph = try XCTUnwrap(first.windowMenuEmoji)
-        let scalar = try XCTUnwrap(glyph.unicodeScalars.first)
-        XCTAssertEqual(glyph.unicodeScalars.count, 1)
-        XCTAssertTrue(scalar.properties.isEmojiPresentation)
-        XCTAssertTrue(font.coveredCharacterSet.contains(scalar))
-        XCTAssertEqual(first.windowMenuEmoji, glyph)
         let rowA = try XCTUnwrap(menu.items.first { ($0.target as? NSWindow) === a })
         let rowB = try XCTUnwrap(menu.items.first { ($0.target as? NSWindow) === b })
         let actionA = rowA.action
         let actionB = rowB.action
         let originalImageA = rowA.image
         let originalImageB = rowB.image
+        let originalStateImageA = rowA.onStateImage
+        let originalStateImageB = rowB.onStateImage
         let count = menu.items.count
         func inspect(_ current: WorkspaceWindowModel, row: NSMenuItem, colorRange: NSRange,
                      inactiveOffset: Int? = nil) throws {
@@ -246,8 +241,8 @@ final class AppIdentityTests: XCTestCase {
         // Host tests do not own desktop focus. Exercise the same native menu
         // decoration with an explicit current-window identity; the UI test
         // verifies that AppKit supplies it when the actual menu is opened.
-        func track(current: NSWindow?, _ body: () throws -> Void) rethrows {
-            let restore = delegate.decorateWindowMenu(menu.items, currentWindow: current)
+        func track(current: NSWindow?, spacesEnabled: Bool = false, _ body: () throws -> Void) rethrows {
+            let restore = delegate.decorateWindowMenu(menu.items, currentWindow: current, spacesEnabled: spacesEnabled)
             defer { restore() }
             try body()
         }
@@ -260,9 +255,8 @@ final class AppIdentityTests: XCTestCase {
             XCTAssertTrue(rowA.target === a)
             XCTAssertTrue(rowB.target === b)
             XCTAssertEqual(menu.items.count, count)
-            XCTAssertNotNil(rowA.image)
-            XCTAssertFalse(rowA.image?.isTemplate ?? true)
-            XCTAssertEqual(rowA.onStateImage.size, NSSize(width: 1, height: 1))
+            XCTAssertTrue(rowA.image === originalImageA)
+            XCTAssertTrue(rowA.onStateImage === originalStateImageA)
             XCTAssertTrue(rowB.image === originalImageB)
         }
         XCTAssertTrue(rowA.image === originalImageA)
@@ -276,17 +270,56 @@ final class AppIdentityTests: XCTestCase {
                         inactiveOffset: ("Bravo 中文 · " as NSString).length)
             try inspect(second, row: rowB, colorRange: NSRange(location: 0, length: 7))
             XCTAssertTrue(rowA.image === originalImageA)
-            XCTAssertNotNil(rowB.image)
-            XCTAssertFalse(rowB.image?.isTemplate ?? true)
+            XCTAssertTrue(rowB.image === originalImageB)
+            XCTAssertTrue(rowB.onStateImage === originalStateImageB)
         }
         try track(current: nil) {
             XCTAssertTrue(rowA.image === originalImageA)
             XCTAssertTrue(rowB.image === originalImageB)
         }
+        let initial = first.selectedSpaceID
+        let research = try XCTUnwrap(first.addSpace(named: "Research"))
+        first.updateSpace(research, icon: "🇸🇬")
+        first.moveProject(bravo.id, toSpace: research)
+        first.selectProject(id: bravo.id)
+        try track(current: a, spacesEnabled: true) {
+            XCTAssertEqual(rowA.attributedTitle?.string, "Bravo 中文")
+            let icon = try XCTUnwrap(rowA.image)
+            XCTAssertFalse(icon.isTemplate)
+            XCTAssertEqual(try XCTUnwrap(icon.tiffRepresentation),
+                           try XCTUnwrap(NSImage.menuEmoji("🇸🇬")?.tiffRepresentation))
+            XCTAssertEqual(rowA.onStateImage.size, NSSize(width: 1, height: 1))
+            XCTAssertTrue(rowB.image === originalImageB)
+            XCTAssertEqual(rowB.attributedTitle?.string, "Charlie")
+            XCTAssertTrue(rowA.target === a)
+            XCTAssertEqual(rowA.action, actionA)
+            XCTAssertEqual(menu.items.count, count)
+        }
+        first.updateSpace(research, icon: "👩🏽‍💻")
+        try track(current: a, spacesEnabled: true) {
+            XCTAssertEqual(try XCTUnwrap(rowA.image?.tiffRepresentation),
+                           try XCTUnwrap(NSImage.menuEmoji("👩🏽‍💻")?.tiffRepresentation))
+        }
+        XCTAssertTrue(rowA.image === originalImageA)
+        XCTAssertTrue(rowA.onStateImage === originalStateImageA)
+        first.selectSpace(initial)
+        try track(current: a, spacesEnabled: true) {
+            XCTAssertEqual(rowA.attributedTitle?.string, "Alpha 🌷 · Alpha 🌷")
+            XCTAssertTrue(try XCTUnwrap(rowA.image).isTemplate)
+        }
+        let empty = try XCTUnwrap(first.addSpace(named: "Empty"))
+        first.selectSpace(empty)
+        try track(current: a, spacesEnabled: true) {
+            XCTAssertEqual(rowA.attributedTitle?.string, AppIdentity.displayName)
+            XCTAssertEqual(rowB.attributedTitle?.string, "Charlie")
+        }
+        try track(current: a) {
+            XCTAssertEqual(rowA.attributedTitle?.string, "Bravo 中文 · Alpha 🌷 · Alpha 🌷")
+        }
         second.close(charlie)
         try track(current: b) {
             XCTAssertEqual(rowB.attributedTitle?.string, AppIdentity.displayName)
-            XCTAssertFalse(rowB.image?.isTemplate ?? true)
+            XCTAssertTrue(rowB.image === originalImageB)
         }
     }
 

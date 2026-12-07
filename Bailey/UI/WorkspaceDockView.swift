@@ -210,44 +210,43 @@ struct WorkspaceDockView: View {
 
     var body: some View {
         GeometryReader { rootGeometry in
-            if let project = manager.selectedProject {
-                let layout = project.dock.root
-                DockTreeView(
-                    node: layout, project: project, manager: manager,
-                    git: git, dragging: dragging
-                )
-                .frame(width: rootGeometry.size.width, height: rootGeometry.size.height)
-                .background {
-                    let _ = themeChanges.revision
-                    Color(nsColor: Theme.terminal(dark: colorScheme == .dark).backgroundNSColor)
-                }
-                .onDisappear { manager.attachedWindow?.isMovable = true }
-                .overlay(alignment: .topLeading) {
-                    if let position = dragging.position, position.destination != nil {
-                        let origin = rootGeometry.frame(in: .global).origin
-                        HStack(spacing: 6) {
-                            Image(systemName: position.item.symbol)
-                            Text(position.item.label(project: project))
-                                .lineLimit(1)
-                            if position.items.count > 1 { Text(verbatim: "+\(position.items.count - 1)") }
-                        }
-                        .font(.system(size: 11.5, weight: .medium))
-                        .padding(.horizontal, 11)
-                        .frame(height: 27)
-                        .foregroundStyle(Color.primary)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6)
-                                .fill(Color(nsColor: Theme.background))
-                                .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
-                        )
-                        .overlay(RoundedRectangle(cornerRadius: 6)
-                            .strokeBorder(Color(nsColor: Theme.accent).opacity(0.5), lineWidth: 1))
-                        .offset(
-                            x: position.location.x - origin.x + 14,
-                            y: position.location.y - origin.y + 14
-                        )
-                        .allowsHitTesting(false)
+            let project = manager.selectedProject
+            let layout = project?.dock.root ?? manager.dockLayout.root
+            DockTreeView(
+                node: layout, project: project, manager: manager,
+                git: git, dragging: dragging
+            )
+            .frame(width: rootGeometry.size.width, height: rootGeometry.size.height)
+            .background {
+                let _ = themeChanges.revision
+                Color(nsColor: Theme.terminal(dark: colorScheme == .dark).backgroundNSColor)
+            }
+            .onDisappear { manager.attachedWindow?.isMovable = true }
+            .overlay(alignment: .topLeading) {
+                if let project, let position = dragging.position, position.destination != nil {
+                    let origin = rootGeometry.frame(in: .global).origin
+                    HStack(spacing: 6) {
+                        Image(systemName: position.item.symbol)
+                        Text(position.item.label(project: project))
+                            .lineLimit(1)
+                        if position.items.count > 1 { Text(verbatim: "+\(position.items.count - 1)") }
                     }
+                    .font(.system(size: 11.5, weight: .medium))
+                    .padding(.horizontal, 11)
+                    .frame(height: 27)
+                    .foregroundStyle(Color.primary)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(Color(nsColor: Theme.background))
+                            .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
+                    )
+                    .overlay(RoundedRectangle(cornerRadius: 6)
+                        .strokeBorder(Color(nsColor: Theme.accent).opacity(0.5), lineWidth: 1))
+                    .offset(
+                        x: position.location.x - origin.x + 14,
+                        y: position.location.y - origin.y + 14
+                    )
+                    .allowsHitTesting(false)
                 }
             }
         }
@@ -282,12 +281,12 @@ extension DockItem {
         }
     }
 
-    func label(project: Project) -> String {
+    func label(project: Project?) -> String {
         switch self {
         case .projects: String(localized: "Projects", table: "Interface")
         case .files: String(localized: "File Manager", table: "Sidebar")
         case .git: String(localized: "Git Manager", table: "Sidebar")
-        case .tab(let id): project.tabs.first { $0.id == id }?.displayTitle ?? String(localized: "Tab", table: "Workspace")
+        case .tab(let id): project?.tabs.first { $0.id == id }?.displayTitle ?? String(localized: "Tab", table: "Workspace")
         case .filePreview: String(localized: "Preview", table: "Editor")
         }
     }
@@ -298,7 +297,7 @@ extension DockItem {
 private struct DockTreeView: View {
     private let themeChanges = Theme.changes
     let node: DockNode
-    let project: Project
+    let project: Project?
     let manager: WorkspaceWindowModel
     let git: GitStatusModel
     let dragging: DockTabDragCoordinator
@@ -309,12 +308,23 @@ private struct DockTreeView: View {
         GeometryReader { geometry in
             let layout = DockLayout(node, in: CGRect(origin: .zero, size: geometry.size), resizing: resizing)
             ZStack(alignment: .topLeading) {
+                let emptyBodyID = layout.panes.first { $0.group.items.isEmpty }?.id
+                    ?? layout.panes.first { !$0.group.items.contains(.projects) }?.id
                 ForEach(layout.panes) { pane in
-                    DockTabGroupView(
-                        group: pane.group, project: project, manager: manager,
-                        git: git, dragging: dragging, isTopLeft: pane.id == layout.panes.first?.id
-                    )
-                    .id(project.id)
+                    Group {
+                        if let project {
+                            DockTabGroupView(
+                                group: pane.group, project: project, manager: manager,
+                                git: git, dragging: dragging, isTopLeft: pane.id == layout.panes.first?.id
+                            )
+                        } else {
+                            EmptyDockGroup(
+                                group: pane.group, manager: manager,
+                                isTopLeft: pane.id == layout.panes.first?.id,
+                                showsAddProject: pane.id == emptyBodyID
+                            )
+                        }
+                    }
                     .frame(width: pane.frame.width, height: pane.frame.height)
                     .position(x: pane.frame.midX, y: pane.frame.midY)
                 }
@@ -322,6 +332,13 @@ private struct DockTreeView: View {
                     divider(entry)
                         .frame(width: entry.frame.width, height: entry.frame.height)
                         .position(x: entry.frame.midX, y: entry.frame.midY)
+                }
+                if AppSettings.shared.spacesEnabled,
+                   let pane = layout.panes.first(where: {
+                       project == nil ? $0.group.items.contains(.projects) : $0.group.selected == .projects
+                   }) {
+                    SpaceSwitcher(manager: manager, availableWidth: max(0, pane.frame.width - 2 * SpaceSwitcher.sideInset))
+                        .position(x: pane.frame.midX, y: pane.frame.maxY - SpaceSwitcher.bottomInset - SpaceSwitcher.height / 2)
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
@@ -360,6 +377,94 @@ private struct DockTreeView: View {
     }
 }
 
+/// Unbound tool slots retain the real window geometry without making a fake Project.
+private struct EmptyDockGroup: View {
+    let group: DockGroup
+    let manager: WorkspaceWindowModel
+    let isTopLeft: Bool
+    let showsAddProject: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                if isTopLeft { WindowDragArea().frame(width: 76) }
+                ForEach(group.items, id: \.self) { item in
+                    Label(item.label(project: nil), systemImage: item.symbol)
+                        .font(.system(size: 11.5))
+                        .lineLimit(1)
+                        .foregroundStyle(item == .projects ? .primary : .secondary)
+                        .padding(4)
+                        .background(item == .projects ? Color.secondary.opacity(0.14) : .clear,
+                                    in: RoundedRectangle(cornerRadius: 6))
+                        .layoutPriority(1)
+                }
+                WindowDragArea().frame(maxWidth: .infinity)
+            }
+            .frame(height: 38)
+            .overlay(alignment: .bottom) { Color(nsColor: Theme.divider).frame(height: 1) }
+            if group.items.contains(.projects) {
+                ProjectsPanelView(manager: manager)
+            } else if showsAddProject {
+                WorkspaceEmptyState(
+                    space: AppSettings.shared.spacesEnabled ? manager.selectedSpace : nil,
+                    addProject: manager.chooseFolders
+                )
+            } else {
+                Color.clear
+            }
+        }
+        .contentShape(Rectangle())
+        .onDrop(of: [UTType.fileURL.identifier], delegate: FinderWindowDrop(manager: manager))
+    }
+}
+
+private struct WorkspaceEmptyState: View {
+    let space: WorkspaceWindowModel.Space?
+    let addProject: () -> Void
+
+    private var addButton: some View {
+        Button(String(localized: "Add Projects…", table: "Interface"), action: addProject)
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("bailey.emptyState.addFolder")
+    }
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            VStack(spacing: 14) {
+                VStack(spacing: 7) {
+                    Group {
+                        if let space {
+                            SpaceGlyph(icon: space.icon, size: 27)
+                        } else {
+                            Image(systemName: "folder")
+                                .font(.system(size: 27, weight: .light))
+                        }
+                    }
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                    .padding(.bottom, 4)
+
+                    Text(space?.displayName ?? String(localized: "No open projects", table: "Interface"))
+                        .font(.title3.weight(.semibold))
+                        .lineLimit(2)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("bailey.emptyState.title")
+                    Text("Drop a folder here to add it as a project.", tableName: "Interface")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                .multilineTextAlignment(.center)
+                addButton
+            }
+            .frame(maxWidth: 280)
+            .fixedSize(horizontal: false, vertical: true)
+            addButton
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
 struct DockTabGroupView: View {
     private let themeChanges = Theme.changes
     let group: DockGroup
@@ -384,6 +489,11 @@ struct DockTabGroupView: View {
     @Environment(\.controlActiveState) private var controlActiveState
 
     private enum HeaderAction: Hashable { case addPanel, diffLayout }
+
+    private nonisolated struct TabFrame: Equatable, Sendable {
+        let projectID: UUID
+        let frame: CGRect?
+    }
 
     private var active: DockItem? { group.selected }
 
@@ -466,9 +576,16 @@ struct DockTabGroupView: View {
             canFocus: { canFocusGroup() && dragging.position == nil && !tabKeyboardFocused },
             onFocused: { if dragging.position == nil && !tabKeyboardFocused { focusGroup() } },
             onPrimaryClick: { project.dock.clearContextTarget() }
-        ).id(group.id))
+        ).id(project.id))
         .contentShape(Rectangle())
         .onHover { isGroupHovered = $0 }
+        .onChange(of: project.id) {
+            showingPanelPicker = false
+            focusedHeaderAction = nil
+            markdownOutlineTab = nil
+            dragGestureItem = nil
+            tabCursor = tabKeyboardFocused ? active : nil
+        }
     }
 
     private var header: some View {
@@ -636,30 +753,42 @@ struct DockTabGroupView: View {
     private func tabStrip(maxWidth: CGFloat) -> some View {
         let tabsByID = Dictionary(uniqueKeysWithValues: project.tabs.map { ($0.id, $0) })
         let selectedItems = Set(project.dock.selection(in: group.id))
+        let workTabs = group.items.filter { $0.tabID != nil }.count
+        let unselectedWorkTabs = group.items.filter { $0.tabID != nil && !selectedItems.contains($0) }.count
         let draggedItems = Set(dragging.position?.items ?? [])
         return ScrollViewReader { scrollProxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 3) {
                     ForEach(group.items, id: \.self) { item in
                         let mounted = mountedTabItems.contains(item)
+                        let selected = selectedItems.contains(item)
                         tab(item, paneTab: item.tabID.flatMap { tabsByID[$0] },
-                            isSelected: selectedItems.contains(item), isMounted: mounted)
+                            isSelected: selected, isMounted: mounted,
+                            closesSelection: selected && selectedItems.count > 1,
+                            hasOtherWorkTabs: selected ? unselectedWorkTabs > 0 : workTabs > 1)
                             .onHover { manager.attachedWindow?.isMovable = !$0 }
                             .opacity(draggedItems.contains(item) ? 0.6 : 1)
-                            .onGeometryChange(for: CGRect?.self, of: { geometry in
-                                guard let viewport = geometry.bounds(of: .scrollView(axis: .horizontal)) else { return nil }
-                                let visible = CGRect(origin: .zero, size: geometry.size).intersection(viewport)
-                                guard !visible.isEmpty else { return nil }
-                                let frame = geometry.frame(in: .global)
-                                return visible.offsetBy(dx: frame.minX, dy: frame.minY)
-                            }) { frame in
-                                guard manager.selectedProject === project,
-                                      project.dock.group(containing: item)?.id == group.id else { return }
-                                dragging.setTabFrame(frame, for: item, in: group.id, dock: project.dock)
-                            }
-                            .onDisappear {
-                                if manager.selectedProject === project && project.dock.group(containing: item)?.id != group.id {
-                                    dragging.setTabFrame(nil, for: item, in: group.id, dock: project.dock)
+                            .background {
+                                if mounted {
+                                    Color.clear
+                                        .onGeometryChange(for: TabFrame.self, of: { [projectID = project.id] geometry in
+                                            let viewport = geometry.bounds(of: .scrollView(axis: .horizontal))
+                                            let visible = viewport.map { CGRect(origin: .zero, size: geometry.size).intersection($0) }
+                                            let origin = geometry.frame(in: .global).origin
+                                            return TabFrame(projectID: projectID, frame: visible.flatMap {
+                                                $0.isEmpty ? nil : $0.offsetBy(dx: origin.x, dy: origin.y)
+                                            })
+                                        }) { measured in
+                                            guard measured.projectID == project.id,
+                                                  manager.selectedProject === project,
+                                                  project.dock.group(containing: item)?.id == group.id else { return }
+                                            dragging.setTabFrame(measured.frame, for: item, in: group.id, dock: project.dock)
+                                        }
+                                        .onDisappear {
+                                            if manager.selectedProject === project {
+                                                dragging.setTabFrame(nil, for: item, in: group.id, dock: project.dock)
+                                            }
+                                        }
                                 }
                             }
                             .highPriorityGesture(
@@ -680,7 +809,8 @@ struct DockTabGroupView: View {
                                             dragging.finish(project: project)
                                         }
                                         dragGestureItem = nil
-                                    }
+                                    },
+                                including: mounted || dragGestureItem == item ? .all : .none
                             )
                             .id(item)
                     }
@@ -732,7 +862,8 @@ struct DockTabGroupView: View {
         }
     }
 
-    private func tab(_ item: DockItem, paneTab: PaneTab?, isSelected: Bool, isMounted: Bool) -> some View {
+    private func tab(_ item: DockItem, paneTab: PaneTab?, isSelected: Bool, isMounted: Bool,
+                     closesSelection: Bool, hasOtherWorkTabs: Bool) -> some View {
         Group {
             if let paneTab {
                 PaneTabItem(
@@ -772,11 +903,9 @@ struct DockTabGroupView: View {
                 )
                 .contextMenu {
                     if let paneTab {
-                        if let current = project.tabs.first(where: { $0.id == paneTab.id }) {
-                            projectTabMenu(current)
-                        }
+                        projectTabMenu(paneTab, closesSelection: closesSelection, hasOtherWorkTabs: hasOtherWorkTabs)
                     } else {
-                        Button(closeTitle(for: item)) {
+                        Button(Self.closeTitle(for: item, closesSelection: closesSelection)) {
                             guard isValidMenuTarget(item) else { return }
                             close(item)
                         }
@@ -911,7 +1040,11 @@ struct DockTabGroupView: View {
     }
 
     private func closeTitle(for item: DockItem) -> String {
-        if project.dock.commandTargets(for: item).count > 1 {
+        Self.closeTitle(for: item, closesSelection: project.dock.commandTargets(for: item).count > 1)
+    }
+
+    private static func closeTitle(for item: DockItem, closesSelection: Bool) -> String {
+        if closesSelection {
             return String(localized: "Close Selected Panels", table: "Interface")
         }
         return item.tabID == nil ? String(localized: "Close Panel", table: "Interface")
@@ -1115,10 +1248,10 @@ struct DockTabGroupView: View {
     }
 
     @ViewBuilder
-    private func projectTabMenu(_ tab: PaneTab) -> some View {
+    private func projectTabMenu(_ tab: PaneTab, closesSelection: Bool, hasOtherWorkTabs: Bool) -> some View {
         let tabID = tab.id
         let previewToggle = project.filePreviewToggle(for: tab)
-        let hasActiveDocument = isProjectActive && project.focusedTab?.id == tabID
+        let hasActiveDocument = previewToggle != nil && isProjectActive && project.focusedTab?.id == tabID
         if case .diff(let diff) = tab.content, diff.workspaceIdentity == project.workspaceIdentity,
            !diff.isRetired, diff.readOnlyReason == nil,
            diff.changesMenuFilePath != nil || diff.historicalMenuRevision != nil {
@@ -1264,7 +1397,7 @@ struct DockTabGroupView: View {
             }
             Divider()
         }
-        let closeTitle = closeTitle(for: .tab(tabID))
+        let closeTitle = Self.closeTitle(for: .tab(tabID), closesSelection: closesSelection)
         Button(closeTitle) {
             guard currentMenuTab(tabID) != nil else { return }
             close(.tab(tabID))
@@ -1276,7 +1409,7 @@ struct DockTabGroupView: View {
                 guard currentMenuTab(tabID) != nil else { return }
                 project.closeOthers(.tab(tabID))
             }
-            .disabled(project.otherTabCloseTargets(keeping: .tab(tabID)).isEmpty)
+            .disabled(project.isClosingPanels || !hasOtherWorkTabs)
         }
     }
 

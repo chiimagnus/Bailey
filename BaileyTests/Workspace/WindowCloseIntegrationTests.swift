@@ -71,6 +71,37 @@ private final class ModalFallbackWitness {
 final class WindowCloseIntegrationTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testClosingWindowStillProtectsDirtyEditorInInactiveSpace() async throws {
+        let window = workspaceApplication.makeWindow()
+        defer { window.windowClosed() }
+        let project = Project(customDirectory: "/fixture", layout: window.dockLayout)
+        window.projects = [project]
+        window.selectProject(id: project.id)
+        let other = try XCTUnwrap(window.addSpace(named: "Other"))
+        window.selectSpace(other)
+        XCTAssertNil(window.selectedProject)
+
+        let backend = WindowSaveFixture("original")
+        let file = FileTab(path: "/fixture/draft.txt", backend: backend, workspaceIdentity: nil)
+        try await file.waitForText()
+        project.append(PaneTab(content: .file(file)))
+        file.replaceFixtureText("draft from hidden Space")
+        file.refreshDirtyState()
+        XCTAssertTrue(window.hasUnsavedEditorsInWindow)
+        let rejected = await window.saveBeforeWindowClose()
+        XCTAssertFalse(rejected)
+        XCTAssertTrue(file.isDirty)
+        let original = await backend.currentText()
+        XCTAssertEqual(original, "original")
+
+        await backend.permitWrites()
+        let accepted = await window.saveBeforeWindowClose()
+        XCTAssertTrue(accepted)
+        XCTAssertFalse(window.hasUnsavedEditorsInWindow)
+        let saved = await backend.currentText()
+        XCTAssertEqual(saved, "draft from hidden Space")
+    }
+
     func testMissingPresentationWindowDoesNotRunAppModalOrDiscardUnsavedEditor() async throws {
         let project = Project(customDirectory: "/fixture", layout: .init())
         let backend = WindowSaveFixture("original")

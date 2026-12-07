@@ -75,15 +75,7 @@ private struct TooltipModifier: ViewModifier {
             .fixedSize()
             .padding(.horizontal, 7)
             .padding(.vertical, 4)
-            .background {
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(.regularMaterial)
-                    .shadow(color: .black.opacity(0.22), radius: 5, y: 2)
-            }
-            .overlay {
-                RoundedRectangle(cornerRadius: 5)
-                    .strokeBorder(Color.primary.opacity(0.08))
-            }
+            .workspaceFloatingSurface(cornerRadius: 5)
             .allowsHitTesting(false)
     }
 }

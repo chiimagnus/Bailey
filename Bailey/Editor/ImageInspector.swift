@@ -51,7 +51,7 @@ struct ImageInspector: View {
                                   ? String(localized: "Could not play this GIF.", table: "Editor")
                                   : String(localized: "Could not load original image pixels.", table: "Editor"),
                                   systemImage: "exclamationmark.triangle")
-                                .padding(8).background(.regularMaterial, in: .rect(cornerRadius: 8)).padding(8)
+                                .padding(8).workspaceFloatingSurface().padding(8)
                         }
                     }
             }

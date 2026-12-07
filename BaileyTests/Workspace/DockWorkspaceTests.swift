@@ -1,12 +1,37 @@
 import AppKit
 import CoreGraphics
 import Observation
+import os
 import XCTest
 @testable import Bailey
 
 @MainActor
 final class DockWorkspaceTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
+
+    func testProjectSwitchOnlyInvalidatesFileHistoryWhenPresented() {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let first = Project(customDirectory: "/fixture/alpha", layout: manager.dockLayout)
+        let second = Project(customDirectory: "/fixture/beta", layout: manager.dockLayout)
+        manager.projects = [first, second]
+        manager.selectProject(id: first.id)
+
+        let updates = OSAllocatedUnfairLock(initialState: 0)
+        withObservationTracking({ _ = manager.fileHistoryRequest }) {
+            updates.withLock { $0 += 1 }
+        }
+        manager.selectProject(id: second.id)
+        XCTAssertEqual(updates.withLock { $0 }, 0, "A closed popover must not invalidate every anchor")
+
+        let path = "/fixture/beta/readme.md"
+        let target = second.panelContext
+        manager.fileHistoryRequest = FileHistoryRequest(path: path, context: target,
+            connectionRevision: target.connectionRevision, anchor: .fileRow(path))
+        XCTAssertEqual(updates.withLock { $0 }, 1)
+        manager.selectProject(id: first.id)
+        XCTAssertNil(manager.fileHistoryRequest, "The previous project's popup must not survive the switch")
+    }
 
     func testFileMenuUsesTheFocusedDocumentAcrossItsSourceAndCompanion() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

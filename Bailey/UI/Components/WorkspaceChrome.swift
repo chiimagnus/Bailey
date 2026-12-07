@@ -1,6 +1,20 @@
 import AppKit
 import SwiftUI
 
+extension View {
+    /// A surface for controls and notices that actually float over workspace content.
+    func workspaceFloatingSurface(cornerRadius: CGFloat = 8) -> some View {
+        background {
+            let shape = RoundedRectangle(cornerRadius: cornerRadius)
+            shape.fill(.regularMaterial)
+                .shadow(color: .black.opacity(0.22), radius: 5, y: 2)
+                .overlay { shape.strokeBorder(Color.primary.opacity(0.08)) }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
 /// A tab in the strip. Observes its content's live title and dirty state.
 struct PaneTabItem: View {
     let tab: PaneTab

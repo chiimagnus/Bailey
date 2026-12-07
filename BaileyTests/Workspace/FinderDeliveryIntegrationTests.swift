@@ -21,6 +21,32 @@ final class FinderDeliveryIntegrationTests: XCTestCase {
         }
     }
 
+    func testMixedDropFromEmptySpaceDoesNotSendNewFileToReusedFolderInAnotherSpace() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let elsewhere = root.appendingPathComponent("elsewhere", isDirectory: true)
+        let current = root.appendingPathComponent("current", isDirectory: true)
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: current, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let incoming = root.appendingPathComponent("new.txt")
+        try "fixture".write(to: incoming, atomically: true, encoding: .utf8)
+
+        let window = workspaceApplication.makeWindow()
+        defer { window.windowClosed() }
+        window.addLocalFolders([elsewhere])
+        let other = try XCTUnwrap(window.selectedProject)
+        let intendedSpace = try XCTUnwrap(window.addSpace(named: "Empty"))
+        window.selectSpace(intendedSpace)
+        XCTAssertEqual(window.openExternalLocalItems([elsewhere, incoming]), [incoming])
+        XCTAssertTrue(other.tabs.isEmpty)
+        window.selectSpace(intendedSpace)
+        XCTAssertTrue(window.openExternalLocalItems([current, elsewhere, incoming]).isEmpty)
+        XCTAssertEqual(window.selectedSpaceID, intendedSpace)
+        XCTAssertEqual(window.selectedProject?.customDirectory, current.path)
+        XCTAssertEqual(window.selectedProject?.selectedTab?.content.title, incoming.lastPathComponent)
+        XCTAssertTrue(other.tabs.isEmpty)
+    }
+
     func testFinderWindowDropLoadsURLProvidersIntoItsOriginalWindow() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -368,6 +394,32 @@ final class FinderDeliveryIntegrationTests: XCTestCase {
         XCTAssertTrue(manager.projects[0].tabs.isEmpty,
                       "A file dropped into an empty state cannot become an implicit open")
         XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), "original")
+    }
+
+    func testLateDirectoryDropDoesNotCrossBetweenTwoEmptySpaces() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 650, height: 450),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        manager.attach(to: window)
+        defer { window.close() }
+        XCTAssertTrue(FinderWindowDrop.receive([NSItemProvider(object: root as NSURL)], preferred: manager))
+        let target = try XCTUnwrap(manager.addSpace(named: "Second empty Space"))
+        manager.selectSpace(target)
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(manager.projects.isEmpty)
+        XCTAssertEqual(manager.selectedSpaceID, target)
+
+        XCTAssertTrue(FinderWindowDrop.receive([NSItemProvider(object: root as NSURL)], preferred: manager))
+        try await wait { manager.selectedProject != nil }
+        XCTAssertEqual(manager.selectedSpaceID, target)
+        XCTAssertEqual(manager.selectedProject?.customDirectory, root.path)
     }
 
     func testFinderDropDoesNotRouteLateProvidersIntoAnotherOrClosedWindow() async throws {

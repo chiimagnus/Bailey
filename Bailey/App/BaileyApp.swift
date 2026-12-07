@@ -355,7 +355,7 @@ private struct BaileyCommands: Commands {
                 ToolMenuLabel(item: .projects, title: String(localized: "Projects", table: "Interface"),
                               project: manager?.selectedProject, presentation: menuPresentation)
             }
-            .disabled(manager?.selectedProject == nil)
+            .disabled(manager == nil)
 
             Button(action: { manager?.showPanel(.files) }) {
                 ToolMenuLabel(item: .files, title: String(localized: "File Manager", table: "Sidebar"),
@@ -425,7 +425,7 @@ private struct BaileyCommands: Commands {
             }
         }
 
-        CommandMenu(String(localized: "Project", table: "Interface")) {
+        CommandMenu(String(localized: "Space", table: "Interface")) {
             Button(String(localized: "Add Projects…", table: "Interface")) {
                 manager?.chooseFolders()
             }
@@ -439,38 +439,75 @@ private struct BaileyCommands: Commands {
 
             Divider()
 
-            Button(String(localized: "Next Project", table: "Interface")) {
-                manager?.selectNextProject()
-            }
-            .keyboardShortcut("]", modifiers: [.command, .option])
-            .disabled((manager?.projects.count ?? 0) < 2)
+            Menu(String(localized: "Project", table: "Interface")) {
+                Button(String(localized: "Next Project", table: "Interface")) {
+                    manager?.selectNextProject(inActiveSpace: AppSettings.shared.spacesEnabled)
+                }
+                .keyboardShortcut("]", modifiers: [.command, .option])
+                .disabled((manager?.displayedProjects.count ?? 0) < 2)
 
-            Button(String(localized: "Previous Project", table: "Interface")) {
-                manager?.selectPreviousProject()
-            }
-            .keyboardShortcut("[", modifiers: [.command, .option])
-            .disabled((manager?.projects.count ?? 0) < 2)
+                Button(String(localized: "Previous Project", table: "Interface")) {
+                    manager?.selectPreviousProject(inActiveSpace: AppSettings.shared.spacesEnabled)
+                }
+                .keyboardShortcut("[", modifiers: [.command, .option])
+                .disabled((manager?.displayedProjects.count ?? 0) < 2)
 
-            Button(String(localized: "Close Project", table: "Sidebar")) {
-                if let project = manager?.selectedProject { manager?.close(project) }
-            }
-            .disabled(manager?.selectedProject == nil)
+                Button(String(localized: "Close Project", table: "Sidebar")) {
+                    if let project = manager?.selectedProject { manager?.close(project) }
+                }
+                .disabled(manager?.selectedProject == nil)
 
-            let entries = menuPresentation.projectEntries(for: manager?.projects ?? [])
-            if !entries.isEmpty {
+                let entries = menuPresentation.projectEntries(for: manager?.displayedProjects ?? [])
+                if !entries.isEmpty {
+                    Divider()
+
+                    ForEach(entries) { item in
+                        Button(action: {
+                            if let manager, manager.displayedProjects.contains(where: { $0.id == item.id }) {
+                                manager.selectProject(id: item.id)
+                            }
+                        }) {
+                            ProjectMenuLabel(item: item, presentation: menuPresentation, manager: manager)
+                        }
+                        .keyboardShortcut(item.index < 9
+                            ? KeyboardShortcut(KeyEquivalent(Character("\(item.index + 1)")), modifiers: .command)
+                            : nil)
+                    }
+                }
+            }
+
+            if AppSettings.shared.spacesEnabled {
                 Divider()
 
-                ForEach(entries) { item in
-                    Button(action: {
-                        if let index = manager?.projects.firstIndex(where: { $0.id == item.id }) {
-                            manager?.selectProject(index: index)
+                Button(String(localized: "Next Space", table: "Interface")) {
+                    manager?.selectAdjacentSpace(backward: false)
+                }
+                .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+                .disabled((manager?.spaces.count ?? 0) < 2)
+
+                Button(String(localized: "Previous Space", table: "Interface")) {
+                    manager?.selectAdjacentSpace(backward: true)
+                }
+                .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+                .disabled((manager?.spaces.count ?? 0) < 2)
+
+                if let manager {
+                    Divider()
+
+                    ForEach(Array(manager.spaces.enumerated()), id: \.element.id) { index, space in
+                        Button(action: {
+                            if AppSettings.shared.spacesEnabled { self.manager?.selectSpace(space.id) }
+                        }) {
+                            ContentMenuLabel(
+                                title: space.displayName,
+                                icon: NSImage.spaceIcon(space),
+                                isSelected: manager.selectedSpaceID == space.id
+                            )
                         }
-                    }) {
-                        ProjectMenuLabel(item: item, presentation: menuPresentation, manager: manager)
+                        .keyboardShortcut(index < 9
+                            ? KeyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: [.command, .option])
+                            : nil)
                     }
-                    .keyboardShortcut(item.index < 9
-                        ? KeyboardShortcut(KeyEquivalent(Character("\(item.index + 1)")), modifiers: .command)
-                        : nil)
                 }
             }
         }

@@ -13,40 +13,30 @@ final class WorkspaceSmokeUITests: XCTestCase {
         XCTAssertTrue(app.menuBars.menuBarItems["Bailey Dev"].waitForExistence(timeout: 12))
     }
 
-    func testProjectsAddPopoverUsesAlignedActionsAndOpensPicker() throws {
+    func testSpacePanelContextMenusOpenLocalAndSSHPickers() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
-        let add = WorkspaceUITestSupport.element("bailey.projects.addPicker", in: app)
-        XCTAssertTrue(add.waitForExistence(timeout: 15))
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "workspace.spaces-enabled = true\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root, project: fixture.root)
+        let panel = WorkspaceUITestSupport.element("bailey.space.panel.list", in: app)
+        XCTAssertTrue(panel.waitForExistence(timeout: 15))
+        XCTAssertFalse(WorkspaceUITestSupport.element("bailey.projects.addPicker", in: app).exists)
         XCTAssertFalse(app.windows.firstMatch.buttons["Settings"].exists)
-        add.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).hover()
-        let pointing = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            guard let cursor = NSCursor.currentSystem else { return false }
-            return cursor.hotSpot == NSCursor.pointingHand.hotSpot
-                && cursor.image.size == NSCursor.pointingHand.image.size
-        }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [pointing], timeout: 4), .completed)
-        add.click()
-        let local = app.buttons["Add Projects…"]
-        let remote = app.buttons["Add SSH Files or Projects…"]
-        XCTAssertTrue(local.waitForExistence(timeout: 10))
-        XCTAssertTrue(remote.waitForExistence(timeout: 10))
-        XCTAssertEqual(local.frame.minX, remote.frame.minX, accuracy: 2,
-                       "Popover actions must share the same left edge")
-        XCTAssertEqual(local.frame.maxX, remote.frame.maxX, accuracy: 2,
-                       "Popover actions must share the same right edge")
-        XCTAssertLessThan(local.frame.width, 500, "Popover should size to its contents")
-        local.hover()
-        WorkspaceUITestSupport.assertPointingHand()
-        remote.hover()
-        WorkspaceUITestSupport.assertPointingHand()
+        panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).rightClick()
+        let newSpace = app.menuItems["New Space…"].firstMatch
+        XCTAssertTrue(newSpace.waitForExistence(timeout: 5), "The empty area must open the Projects context menu")
+        let local = try XCTUnwrap(app.menuItems.matching(identifier: "Add Projects…")
+            .allElementsBoundByIndex.first(where: \.isHittable))
         local.click()
         XCTAssertTrue(app.sheets.firstMatch.waitForExistence(timeout: 15))
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         XCTAssertTrue(app.sheets.firstMatch.waitForNonExistence(timeout: 10))
-        add.click()
-        let ssh = app.buttons["Add SSH Files or Projects…"]
-        XCTAssertTrue(ssh.waitForExistence(timeout: 10))
+
+        let project = app.buttons.matching(identifier: "bailey.project.row").firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout: 10))
+        project.rightClick()
+        XCTAssertTrue(app.menuItems["Close Project"].firstMatch.waitForExistence(timeout: 5))
+        let ssh = try XCTUnwrap(app.menuItems.matching(identifier: "Add SSH Files or Projects…")
+            .allElementsBoundByIndex.first(where: \.isHittable))
         ssh.click()
         let dismiss = WorkspaceUITestSupport.element("bailey.sshFolderPicker.dismiss", in: app)
         XCTAssertTrue(dismiss.waitForExistence(timeout: 15),

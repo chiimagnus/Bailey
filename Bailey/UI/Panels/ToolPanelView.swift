@@ -230,6 +230,7 @@ struct ToolPanelView: View {
                             )
                         }
                     )
+                    .id(project.id)
                 }
             case .git:
                 GitPanel(

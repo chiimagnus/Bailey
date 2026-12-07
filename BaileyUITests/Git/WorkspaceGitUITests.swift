@@ -159,12 +159,10 @@ final class WorkspaceGitUITests: XCTestCase {
             clipboardIsReadOnly: true
         )
         let window = app.windows.firstMatch
-        let addProject = app.buttons["bailey.projects.addPicker"]
-        XCTAssertTrue(addProject.waitForExistence(timeout: 15))
-        addProject.click()
-        let openSSH = app.buttons.matching(
-            NSPredicate(format: "label CONTAINS %@", "Add SSH Files")
-        ).firstMatch
+        let localProject = app.buttons.matching(identifier: "bailey.project.row").firstMatch
+        XCTAssertTrue(localProject.waitForExistence(timeout: 15))
+        localProject.rightClick()
+        let openSSH = app.menuItems["Add SSH Files or Projects…"].firstMatch
         XCTAssertTrue(openSSH.waitForExistence(timeout: 10))
         openSSH.click()
         WorkspaceUITestSupport.selectSSHFolder(root, host: host, in: app)

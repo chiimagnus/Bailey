@@ -11,22 +11,7 @@ struct ContentView: View {
 
     var body: some View {
         let _ = themeChanges.revision
-        Group {
-            if manager.selectedProject != nil {
-                WorkspaceDockView(manager: manager, git: git)
-            } else {
-                VStack(spacing: 0) {
-                    WindowDragArea()
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 38)
-                    emptyState
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .contentShape(Rectangle())
-                        .onDrop(of: [UTType.fileURL.identifier], delegate: FinderWindowDrop(manager: manager))
-                }
-                .background(Color(nsColor: Theme.background))
-            }
-        }
+        WorkspaceDockView(manager: manager, git: git)
         .ignoresSafeArea()
         .overlay(alignment: .topLeading) {
             TerminalParkingView(sessions: parkedTerminalSessions)
@@ -71,10 +56,10 @@ struct ContentView: View {
         .background {
             WorkspaceGitRefresh(manager: manager, git: git)
         }
-        .environment(\.fileHistoryOwner, manager)
-        .onChange(of: manager.selectedProjectID) {
-            manager.fileHistoryRequest = nil
+        .onChange(of: manager.ungroupedFallbackProjectID, initial: true) { _, id in
+            if let id { manager.selectProject(id: id) }
         }
+        .environment(\.fileHistoryOwner, manager)
         .focusedSceneValue(\.baileyGitModel, git)
         .onChange(of: colorScheme) {
             manager.refreshAppearance()
@@ -98,30 +83,6 @@ struct ContentView: View {
         return manager.projects
             .flatMap(\.sessions)
             .filter { !visibleIDs.contains($0.id) }
-    }
-
-    private var emptyState: some View {
-        emptyStatePrompt(
-            title: String(localized: "No open projects", table: "Interface"),
-            buttonTitle: String(localized: "Add Projects…", table: "Interface"),
-            action: { manager.chooseFolders() }
-        )
-    }
-
-    private func emptyStatePrompt(
-        title: String,
-        buttonTitle: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        VStack(spacing: 12) {
-            Image(systemName: "terminal")
-                .font(.system(size: 36, weight: .light))
-                .foregroundStyle(.tertiary)
-            Text(verbatim: title)
-                .foregroundStyle(.secondary)
-            Button(action: action) { Text(verbatim: buttonTitle) }
-                .accessibilityIdentifier("bailey.emptyState.addFolder")
-        }
     }
 }
 
@@ -169,8 +130,9 @@ struct FinderWindowDrop: DropDelegate {
         destination: (projectID: UUID, groupID: UUID)? = nil
     ) -> Bool {
         let projectID = manager.selectedProjectID
+        let spaceID = manager.selectedSpaceID
         return receive(providers, preferred: manager) { urls, owner in
-            guard owner.selectedProjectID == projectID else { return }
+            guard owner.selectedProjectID == projectID, owner.selectedSpaceID == spaceID else { return }
             owner.application.openExternalFiles(
                 urls, preferred: owner, destination: destination
             )

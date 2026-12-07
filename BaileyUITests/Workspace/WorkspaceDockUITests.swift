@@ -1681,15 +1681,145 @@ final class WorkspaceDockUITests: XCTestCase {
         )
 
         for _ in 0..<2 {
-            app.menuBarItems["项目"].click()
-            let item = app.menuItems[folder.lastPathComponent]
+            app.menuBarItems["空间"].click()
+            XCTAssertFalse(app.menuBarItems["空间"].menuItems["下一个空间"].exists)
+            let projectMenu = app.menuBarItems["空间"].menuItems["项目"]
+            XCTAssertTrue(projectMenu.waitForExistence(timeout: 5))
+            projectMenu.hover()
+            let item = projectMenu.menuItems[folder.lastPathComponent]
             XCTAssertTrue(item.waitForExistence(timeout: 5))
+            item.hover()
             XCTAssertTrue(item.isHittable)
             app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         }
         app.typeKey("1", modifierFlags: .command)
         XCTAssertTrue(WorkspaceUITestSupport.element("bailey.dock.projects", in: app).exists)
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "menu contents stay unchanged\n")
+    }
+
+    func testFloatingSpaceButtonsSwitchBetweenTwoOpenEditors() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let alpha = try fixture.file("Alpha/alpha.txt", text: "Alpha original\n")
+        let beta = try fixture.file("Beta/beta.txt", text: "Beta original\n")
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "workspace.spaces-enabled = true\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
+                                                    project: alpha.deletingLastPathComponent(),
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        func row(_ name: String) -> XCUIElement {
+            window.buttons.matching(identifier: "bailey.project.row")
+                .matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        }
+        func open(_ file: URL) {
+            let fileRow = WorkspaceUITestSupport.fileRow(file, in: window)
+            XCTAssertTrue(fileRow.waitForExistence(timeout: 10))
+            fileRow.doubleClick()
+            XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: window).waitForExistence(timeout: 10))
+        }
+        open(alpha)
+        row("Alpha").rightClick()
+        let create = app.menuItems["New Space…"].firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout: 8))
+        create.click()
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        XCTAssertTrue(settings.textFields["bailey.projects.space.name"].waitForExistence(timeout: 8))
+        settings.buttons["_XCUI:CloseWindow"].click()
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 8))
+        app.activate()
+
+        let spaces = ["Default Space", "Untitled Space"].map { WorkspaceUITestSupport.spaceTab($0, in: window) }
+        XCTAssertTrue(spaces[1].waitForExistence(timeout: 8))
+        let switcher = WorkspaceUITestSupport.spacePicker(in: window)
+        let buttonBounds = spaces[0].frame.union(spaces[1].frame)
+        XCTAssertEqual(switcher.frame.minX, buttonBounds.minX, accuracy: 1)
+        XCTAssertEqual(switcher.frame.maxX, buttonBounds.maxX, accuracy: 1)
+        spaces[1].click()
+        XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 8))
+        let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
+            withBundleIdentifier: "chiimagnus.bailey.dev").compactMap(\.bundleURL).first)
+        let added = expectation(description: "Add a project to the second selected Space")
+        NSWorkspace.shared.open([beta.deletingLastPathComponent()], withApplicationAt: bundle,
+                                configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            XCTAssertNil(error)
+            added.fulfill()
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [added], timeout: 15), .completed)
+        XCTAssertTrue(row("Beta").waitForExistence(timeout: 10))
+        open(beta)
+
+        let files = [alpha, beta]
+        for turn in 0..<8 {
+            let target = turn % 2
+            spaces[target].click()
+            XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(spaces[target]))
+            XCTAssertTrue(WorkspaceUITestSupport.fileTab(files[target], in: window).exists)
+            XCTAssertTrue(WorkspaceUITestSupport.fileRow(files[target], in: window).isSelected)
+            XCTAssertFalse(WorkspaceUITestSupport.fileTab(files[1 - target], in: window).exists)
+        }
+        spaces[0].rightClick()
+        XCTAssertTrue(app.menuItems["Edit Space…"].firstMatch.waitForExistence(timeout: 5))
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(spaces[1]))
+        app.typeKey("1", modifierFlags: [.command, .option])
+        XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(spaces[0]))
+        app.typeKey(.rightArrow, modifierFlags: [.command, .option])
+        XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(spaces[1]))
+        XCTAssertEqual(try String(contentsOf: alpha, encoding: .utf8), "Alpha original\n")
+        XCTAssertEqual(try String(contentsOf: beta, encoding: .utf8), "Beta original\n")
+    }
+
+    func testFloatingSpaceSwitcherLeavesTheLastProjectReachable() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "theme = \"dark\"\nworkspace.spaces-enabled = true\n")
+        let folders = try (1...24).map { index in
+            try fixture.file(String(format: "Workspace %02d Floating Controls/README.md", index),
+                             text: "Test project\n").deletingLastPathComponent()
+        }
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
+                                                    project: folders[0], clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
+            withBundleIdentifier: "chiimagnus.bailey.dev").compactMap(\.bundleURL).first)
+        let opened = expectation(description: "Add the long list through native application delivery")
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        NSWorkspace.shared.open(Array(folders.dropFirst()), withApplicationAt: bundle, configuration: configuration) { _, error in
+            XCTAssertNil(error)
+            opened.fulfill()
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: 15), .completed)
+
+        func row(_ index: Int) -> XCUIElement {
+            window.buttons.matching(identifier: "bailey.project.row")
+                .matching(NSPredicate(format: "label CONTAINS %@", folders[index].lastPathComponent))
+                .firstMatch
+        }
+        app.typeKey("1", modifierFlags: .command)
+        let first = row(0)
+        let indicator = WorkspaceUITestSupport.spacePicker(in: window)
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertTrue(indicator.isHittable)
+        first.click()
+        let appearance = XCTAttachment(screenshot: window.screenshot())
+        appearance.name = "Floating Space switcher over a populated Projects list"
+        appearance.lifetime = .keepAlways
+        add(appearance)
+        for _ in folders.dropFirst() {
+            app.typeKey(.downArrow, modifierFlags: [])
+        }
+        let last = row(folders.count - 1)
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            last.exists && last.isHittable && last.frame.maxY < indicator.frame.minY
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 12), .completed,
+                       "The last project must fully clear the floating switcher")
+        app.typeKey(.return, modifierFlags: [])
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            last.exists && last.isSelected
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed)
     }
 
     func testSystemProjectMenuSelectsCurrentProjectAndCommandTwo() throws {
@@ -1712,9 +1842,6 @@ final class WorkspaceDockUITests: XCTestCase {
         }
         XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: 15), .completed)
 
-        let projects = WorkspaceUITestSupport.element("bailey.dock.projects", in: app)
-        XCTAssertTrue(projects.waitForExistence(timeout: 12))
-        projects.click()
         func row(_ index: Int) -> XCUIElement {
             window.descendants(matching: .any)
                 .matching(identifier: "bailey.project.row")
@@ -1724,7 +1851,8 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(row(0).waitForExistence(timeout: 12))
         XCTAssertTrue(row(1).waitForExistence(timeout: 12))
 
-        app.menuBarItems["Project"].click()
+        app.menuBarItems["Space"].click()
+        app.menuBarItems["Space"].menuItems["Project"].hover()
         let menu = try XCTUnwrap(app.menus.allElementsBoundByIndex.first {
             $0.menuItems[folders[0].lastPathComponent].exists
                 && $0.menuItems[folders[1].lastPathComponent].exists
@@ -1738,7 +1866,8 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(firstEntry.isHittable)
         firstEntry.click()
         XCTAssertTrue(row(0).isSelected, "Project command must resolve the actual project ID")
-        app.menuBarItems["Project"].click()
+        app.menuBarItems["Space"].click()
+        app.menuBarItems["Space"].menuItems["Project"].hover()
         XCTAssertTrue(menu.menuItems[folders[0].lastPathComponent].exists)
         let changedAppearance = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         changedAppearance.name = "Project menu - after selecting first project"
@@ -1755,6 +1884,18 @@ final class WorkspaceDockUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [switched], timeout: 5), .completed,
                        "Command-2 must select the second project")
+        app.typeKey("[", modifierFlags: [.command, .option])
+        XCTAssertTrue(row(0).isSelected, "The previous-project shortcut also works from the submenu")
+        app.typeKey("]", modifierFlags: [.command, .option])
+        XCTAssertTrue(row(1).isSelected, "Project navigation wraps independently from Space navigation")
+
+        app.menuBarItems["Space"].click()
+        app.menuBarItems["Space"].menuItems["Project"].hover()
+        let closeProject = app.menuItems["Close Project"]
+        XCTAssertTrue(closeProject.waitForExistence(timeout: 5))
+        closeProject.click()
+        XCTAssertTrue(row(1).waitForNonExistence(timeout: 10))
+        XCTAssertTrue(row(0).exists)
         XCTAssertEqual(try String(contentsOf: first, encoding: .utf8), "alpha stays intact\n")
         XCTAssertEqual(try String(contentsOf: second, encoding: .utf8), "bravo stays intact\n")
     }

@@ -1,6 +1,75 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Enable Spaces to group projects. Your existing spaces are kept while off.": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "启用空间后可给项目分组。关闭不会删除已有空间。" } } } },
+    "Enable Spaces": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "启用空间" } } } },
+    "Add SSH Project…": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "添加 SSH 项目…" } } } },
+    "Remove Project": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "移除项目" } } } },
+    "Rename Project\u2026": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "重命名项目…" } } } },
+    "Project Name": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "项目名称" } } } },
+    "Couldn\u2019t Add Project": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "无法添加项目" } } } },
+    "Add Local Folder\u2026": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "添加本机文件夹…" } } } },
+    "Add Project": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "添加项目" } } } },
+    "Reorder %@": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "调整 %@ 的顺序" } } } },
+    "Untitled Space": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "未命名空间" } } } },
+    "Changes apply when you leave this field.": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "离开输入框后生效。" } } } },
+    "Drag spaces to reorder them.": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "拖动空间可重新排序。" } } } },
+    "This space is no longer available.": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "此空间已不可用。" } } } },
+    "Add Space": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "添加空间" } } } },
+    "No projects": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "无项目" } } } },
+    "1 project": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "1 个项目" } } } },
+    "%lld projects": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "%lld 个项目" } } } },
+    "Projects": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "项目" } } } },
+    "Spaces": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空间"
+          }
+        }
+      }
+    },
+    "Workspace Window": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "工作窗口"
+          }
+        }
+      }
+    },
+    "Window %lld · %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "窗口 %lld · %@"
+          }
+        }
+      }
+    },
+    "Current Space": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前空间"
+          }
+        }
+      }
+    },
+    "Open a workspace window to see its spaces.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开一个工作窗口，即可查看其中的空间。"
+          }
+        }
+      }
+    },
     "Back" : {
       "localizations" : {
         "zh-Hans" : {
@@ -97,16 +166,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "外观"
-          }
-        }
-      }
-    },
-    "Apply" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "应用"
           }
         }
       }
@@ -423,16 +482,6 @@
         }
       }
     },
-    "No settings are available yet." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "暂无设置。"
-          }
-        }
-      }
-    },
     "OK" : {
       "localizations" : {
         "zh-Hans" : {
@@ -499,16 +548,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "偏好设置"
-          }
-        }
-      }
-    },
-    "Projects" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "项目"
           }
         }
       }

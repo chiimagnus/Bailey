@@ -1,6 +1,197 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Icon": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "图标" } } } },
+    "Search Icons": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "搜索图标" } } } },
+    "No matches": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "没有匹配项" } } } },
+    "Smileys & People": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "表情与人物" } } } },
+    "Animals & Nature": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "动物与自然" } } } },
+    "Food & Drink": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "食物与饮品" } } } },
+    "Activities": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "活动" } } } },
+    "Travel & Places": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "旅行与地点" } } } },
+    "Objects": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "物品" } } } },
+    "Symbols": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "符号" } } } },
+    "Flags": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "旗帜" } } } },
+    "Search Emoji": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "搜索 Emoji"
+          }
+        }
+      }
+    },
+    "Edit Space…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑空间…"
+          }
+        }
+      }
+    },
+    "Space Icon": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空间图标"
+          }
+        }
+      }
+    },
+    "Stack": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "叠放"
+          }
+        }
+      }
+    },
+    "Code": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "代码"
+          }
+        }
+      }
+    },
+    "Book": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "书籍"
+          }
+        }
+      }
+    },
+    "Lab": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "实验"
+          }
+        }
+      }
+    },
+    "Music": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音乐"
+          }
+        }
+      }
+    },
+    "Web": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "网页"
+          }
+        }
+      }
+    },
+    "Folder": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件夹"
+          }
+        }
+      }
+    },
+    "Design": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设计"
+          }
+        }
+      }
+    },
+    "Terminal": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "终端"
+          }
+        }
+      }
+    },
+    "Archive": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档"
+          }
+        }
+      }
+    },
+    "Default Space": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认空间"
+          }
+        }
+      }
+    },
+    "New Space…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建空间…"
+          }
+        }
+      }
+    },
+    "Space Name": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空间名称"
+          }
+        }
+      }
+    },
+    "Remove Empty Space": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移除空空间"
+          }
+        }
+      }
+    },
+    "Move to Space": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "移到空间"
+          }
+        }
+      }
+    },
     "Symbolic Link" : {
       "localizations": {
         "zh-Hans": {
@@ -295,16 +486,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "添加项目…"
-          }
-        }
-      }
-    },
-    "Add projects or SSH files" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "添加项目或 SSH 文件"
           }
         }
       }

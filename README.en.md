@@ -26,8 +26,8 @@ Bailey has no built-in AI and works alongside your preferred AI coding tools, wh
   branches, tags, stashes, and worktrees.
 - **Native terminal:** Run your existing shell and AI command-line tools in multiple
   Ghostty-powered terminal sessions.
-- **Flexible layout:** Drag panels and tabs into splits, switch between projects, and work in
-  multiple windows with independent layouts.
+- **Flexible layout:** Drag panels and tabs into splits and keep an independent layout in each window.
+  Enable [Spaces](docs/features/windows.md#space) to group projects within a window.
 - **File viewing and editing:** Native source editing and syntax highlighting, CSV and TSV
   table editing, previews for Markdown, HTML, SVG, images, Word, PowerPoint, and PDF, plus local audio and video playback.
   View XLSX worksheets and export them as CSV.
