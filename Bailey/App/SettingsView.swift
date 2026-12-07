@@ -86,6 +86,9 @@ struct SettingsView: View {
         let target: WorkspaceApplication.SpaceSettingsTarget
     }
 
+    @State private var spaceToDelete: WorkspaceApplication.SpaceSettingsTarget?
+    @State private var isDeletingSpace = false
+    @State private var spaceDeletionFailed = false
     @State private var sshProjectRequest: SSHProjectRequest?
     @State private var projectError: String?
 
@@ -137,7 +140,9 @@ struct SettingsView: View {
                 case .spaces, .space:
                     if settings.spacesEnabled {
                         SettingsSpaceSections(application: application, detail: selectedPage.spaceTarget,
-                                              openSpace: openSpace, openSSHProject: { target in
+                                              openSpace: openSpace, isDeletingSpace: isDeletingSpace,
+                                              deleteSpace: { spaceToDelete = $0 },
+                                              openSSHProject: { target in
                                                   DispatchQueue.main.async { sshProjectRequest = SSHProjectRequest(target: target) }
                                               })
                     } else {
@@ -185,12 +190,43 @@ struct SettingsView: View {
             }
         }
         .onChange(of: settings.spacesEnabled) { _, enabled in
-            if !enabled, selectedPage.spaceTarget != nil { navigate(to: .spaces) }
+            if !enabled {
+                spaceToDelete = nil
+                if selectedPage.spaceTarget != nil { navigate(to: .spaces) }
+            }
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { note in
+            guard let target = spaceToDelete else { return }
+            let owner = application.spaceOwner(for: target)
+            if owner == nil || owner?.attachedWindow === note.object as? NSWindow { spaceToDelete = nil }
+        }
+        .onChange(of: selectedPage.spaceTarget) { previous, current in
+            if previous != current { discardUneditedDraft(previous) }
+        }
+        .background(SettingsWindowEvent(name: NSWindow.willCloseNotification) {
+            discardUneditedDraft(selectedPage.spaceTarget)
+        })
         .onAppear(perform: handleSpaceSettingsRequest)
         .background(SettingsWindowEvent(name: NSWindow.didBecomeKeyNotification, action: handleSpaceSettingsRequest))
         .frame(width: Self.windowWidth)
         .frame(minHeight: 400, maxHeight: .infinity)
+        .sheet(isPresented: Binding(
+            get: { spaceToDelete != nil },
+            set: { if !$0 { spaceToDelete = nil } }
+        )) {
+            if let target = spaceToDelete, let owner = application.spaceOwner(for: target),
+               let space = owner.spaces.first(where: { $0.id == target.space }) {
+                let name = space.displayName
+                ConfirmationCard(
+                    title: String(localized: "Delete \(name)?", table: "Settings"),
+                    message: String(localized: "All projects and open tabs in this space will close. Files on disk will not be deleted.", table: "Settings"),
+                    confirmTitle: String(localized: "Delete Space", table: "Settings"),
+                    canConfirm: settings.spacesEnabled && owner.canRemoveSpace(space.id),
+                    cancel: { spaceToDelete = nil },
+                    confirm: { removeSpace(target) }
+                )
+            }
+        }
         .sheet(item: $sshProjectRequest) { request in
             SSHFolderPickerView(hosts: SSHHostConfiguration.aliases(), onCancel: { sshProjectRequest = nil },
                                 onChoose: { host, path in
@@ -198,6 +234,11 @@ struct SettingsView: View {
                 addRemoteProject(host: host, path: path, to: request.target)
             })
             .frame(width: 470, height: 470)
+        }
+        .alert(String(localized: "Couldn’t Delete Space", table: "Settings"), isPresented: $spaceDeletionFailed) {
+            Button(String(localized: "OK", table: "Settings"), role: .cancel) {}
+        } message: {
+            Text(String(localized: "Make sure the projects can save their changes and are not already closing, then try again.", table: "Settings"))
         }
         .alert(String(localized: "Couldn’t Add Project", table: "Settings"), isPresented: Binding(
             get: { projectError != nil }, set: { if !$0 { projectError = nil } }
@@ -226,18 +267,48 @@ struct SettingsView: View {
         }
     }
 
-    private func addRemoteProject(host: String, path: String, to target: WorkspaceApplication.SpaceSettingsTarget) {
-        func currentOwner() -> WorkspaceWindowModel? {
-            application.workspaceWindowsForSettings().first {
-                $0.settingsIdentity == target.window && $0.spaces.contains(where: { $0.id == target.space })
-            }
-        }
+    private func removeSpace(_ target: WorkspaceApplication.SpaceSettingsTarget) {
+        spaceToDelete = nil
+        guard !isDeletingSpace, settings.spacesEnabled, selectedPage.spaceTarget == target,
+              let owner = application.spaceOwner(for: target) else { return }
+        isDeletingSpace = true
         Task {
-            guard let owner = currentOwner() else { return }
+            defer { isDeletingSpace = false }
+            guard await owner.removeSpace(target.space) else {
+                spaceDeletionFailed = application.spaceOwner(for: target) != nil
+                return
+            }
+            forgetSpacePage(target)
+        }
+    }
+
+    private func forgetSpacePage(_ target: WorkspaceApplication.SpaceSettingsTarget) {
+        let history = visits.prefix(visitIndex).filter { $0.spaceTarget != target }
+        if selectedPage.spaceTarget == target {
+            visits = history.last == .spaces ? history : history + [.spaces]
+            visitIndex = visits.count - 1
+        } else {
+            visits.removeAll { $0.spaceTarget == target }
+            visitIndex = history.count
+        }
+    }
+
+    private func discardUneditedDraft(_ target: WorkspaceApplication.SpaceSettingsTarget?) {
+        guard let target else { return }
+        // Give the name editor's focus-loss / onDisappear commit the current turn first.
+        DispatchQueue.main.async {
+            guard let owner = application.spaceOwner(for: target), owner.discardSpaceDraft(target.space) else { return }
+            forgetSpacePage(target)
+        }
+    }
+
+    private func addRemoteProject(host: String, path: String, to target: WorkspaceApplication.SpaceSettingsTarget) {
+        Task {
+            guard let owner = application.spaceOwner(for: target) else { return }
             do {
-                try await owner.addSSHItem(host: host, path: path, toSpace: target.space) { currentOwner() === owner }
+                try await owner.addSSHItem(host: host, path: path, toSpace: target.space) { application.spaceOwner(for: target) === owner }
             } catch {
-                if currentOwner() === owner { projectError = error.localizedDescription }
+                if application.spaceOwner(for: target) === owner { projectError = error.localizedDescription }
             }
         }
     }
@@ -710,6 +781,8 @@ private struct SettingsSpaceSections: View {
     let application: WorkspaceApplication
     let detail: WorkspaceApplication.SpaceSettingsTarget?
     let openSpace: (WorkspaceApplication.SpaceSettingsTarget) -> Void
+    let isDeletingSpace: Bool
+    let deleteSpace: (WorkspaceApplication.SpaceSettingsTarget) -> Void
     let openSSHProject: (WorkspaceApplication.SpaceSettingsTarget) -> Void
     @State private var windows: [WorkspaceWindowModel] = []
     @State private var selectedWindow: UUID?
@@ -721,13 +794,16 @@ private struct SettingsSpaceSections: View {
     var body: some View {
         Group {
             if let owner {
-                if let detail {
-                    if let space = owner.spaces.first(where: { $0.id == detail.space }) {
-                        spaceDetails(space, in: owner)
-                    } else { unavailableSpace }
-                } else {
-                    spaceList(in: owner)
+                Group {
+                    if let detail {
+                        if let space = owner.space(withID: detail.space) {
+                            spaceDetails(space, in: owner)
+                        } else { unavailableSpace }
+                    } else {
+                        spaceList(in: owner)
+                    }
                 }
+                .focusedSceneValue(\.baileySettingsReopenOwner, owner)
             } else if detail != nil {
                 unavailableSpace
             } else {
@@ -795,12 +871,6 @@ private struct SettingsSpaceSections: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 8)
-                            if owner.selectedSpaceID == space.id {
-                                Image(systemName: "checkmark")
-                                    .foregroundStyle(.secondary)
-                                    .tooltip(String(localized: "Current Space", table: "Settings"))
-                                    .accessibilityLabel(String(localized: "Current Space", table: "Settings"))
-                            }
                             Image(systemName: "chevron.right")
                                 .font(.caption)
                                 .foregroundStyle(.tertiary)
@@ -861,11 +931,39 @@ private struct SettingsSpaceSections: View {
             .fixedSize()
             .accessibilityIdentifier("bailey.settings.spaceAddProject")
         }
-    }
-
-    private func currentOwner(for target: WorkspaceApplication.SpaceSettingsTarget) -> WorkspaceWindowModel? {
-        application.workspaceWindowsForSettings().first {
-            $0.settingsIdentity == target.window && $0.spaces.contains(where: { $0.id == target.space })
+        if owner.canRemoveSpace(space.id) {
+            Section {
+                LabeledContent {
+                    Button(role: .destructive) {
+                        deleteSpace(.init(window: owner.settingsIdentity, space: space.id))
+                    } label: {
+                        Text(String(localized: "Delete…", table: "Settings"))
+                            .foregroundStyle(.red)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isDeletingSpace)
+                    .accessibilityIdentifier("bailey.settings.deleteSpace")
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(String(localized: "Delete Space", table: "Settings"))
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 3) {
+                                Text(String(localized: "Closes its projects.", table: "Settings"))
+                                ConfirmationKeycap(text: "⇧")
+                                ConfirmationKeycap(text: "⌘")
+                                ConfirmationKeycap(text: "T")
+                                Text(String(localized: "brings it back.", table: "Settings"))
+                            }
+                            Text(String(localized: "Closes its projects. Press ⇧⌘T to restore the space.", table: "Settings"))
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(String(localized: "Closes its projects. Press ⇧⌘T to restore the space.", table: "Settings"))
+                    }
+                }
+            }
         }
     }
 
@@ -873,9 +971,9 @@ private struct SettingsSpaceSections: View {
         guard let settingsWindow = NSApp.keyWindow else { return }
         DispatchQueue.main.async { [weak settingsWindow] in
             guard let settingsWindow, settingsWindow.isVisible,
-                  settingsWindow.attachedSheet == nil, currentOwner(for: target) != nil else { return }
+                  settingsWindow.attachedSheet == nil, application.spaceOwner(for: target) != nil else { return }
             WorkspaceNativeDialogs.chooseFolders(in: settingsWindow) { urls in
-                currentOwner(for: target)?.addLocalFolders(urls, toSpace: target.space)
+                application.spaceOwner(for: target)?.addLocalFolders(urls, toSpace: target.space)
             }
         }
     }
@@ -992,20 +1090,13 @@ private struct SpaceIdentityRow: View {
     var body: some View {
         HStack(spacing: 12) {
             SpaceIconButton(icon: Binding(get: { space.icon }, set: { owner.updateSpace(space.id, icon: $0) }))
-            VStack(alignment: .leading, spacing: 4) {
-                TextField(String(localized: "Space Name", table: "Sidebar"), text: $name,
-                          prompt: Text(space.displayName))
-                    .textFieldStyle(.roundedBorder)
-                    .autocorrectionDisabled()
-                    .focused($nameFocused)
-                    .accessibilityIdentifier("bailey.projects.space.name")
-                    .onSubmit { commitName(); nameFocused = false }
-                if owner.selectedSpaceID == space.id {
-                    Text(String(localized: "Current Space", table: "Settings"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
+            TextField(String(localized: "Space Name", table: "Sidebar"), text: $name,
+                      prompt: Text(space.displayName))
+                .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled()
+                .focused($nameFocused)
+                .accessibilityIdentifier("bailey.projects.space.name")
+                .onSubmit { commitName(); nameFocused = false }
         }
         .padding(.vertical, 4)
         .onChange(of: space.name, initial: true) { _, saved in
@@ -1021,7 +1112,7 @@ private struct SpaceIdentityRow: View {
     private func commitName() {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty { owner.updateSpace(space.id, name: trimmed) }
-        name = owner.spaces.first { $0.id == space.id }?.name ?? space.name
+        name = owner.space(withID: space.id)?.name ?? space.name
     }
 }
 

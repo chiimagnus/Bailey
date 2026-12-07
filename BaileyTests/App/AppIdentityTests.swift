@@ -305,7 +305,10 @@ final class AppIdentityTests: XCTestCase {
         first.selectSpace(initial)
         try track(current: a, spacesEnabled: true) {
             XCTAssertEqual(rowA.attributedTitle?.string, "Alpha 🌷 · Alpha 🌷")
-            XCTAssertTrue(try XCTUnwrap(rowA.image).isTemplate)
+            let icon = try XCTUnwrap(rowA.image)
+            XCTAssertFalse(icon.isTemplate)
+            XCTAssertEqual(try XCTUnwrap(icon.tiffRepresentation),
+                           try XCTUnwrap(NSImage.menuEmoji("🐶")?.tiffRepresentation))
         }
         let empty = try XCTUnwrap(first.addSpace(named: "Empty"))
         first.selectSpace(empty)
@@ -428,7 +431,7 @@ final class AppIdentityTests: XCTestCase {
     }
 
     @MainActor
-    func testMarkdownPreviewAndSaveBelongToFileWithUniqueNativeShortcuts() throws {
+    func testMarkdownPreviewInFileAndSaveInEditHaveUniqueNativeShortcuts() throws {
         let main = try XCTUnwrap(NSApp.mainMenu)
         let edit = try XCTUnwrap(main.items.compactMap(\.submenu).first { submenu in
             submenu.items.contains { $0.action == #selector(TreeKeyboardView.copy(_:)) }
@@ -437,12 +440,12 @@ final class AppIdentityTests: XCTestCase {
         let file = try XCTUnwrap(main.items.first {
             $0.title == String(localized: "File", table: "Interface")
         }?.submenu)
-        let save = try XCTUnwrap(file.items.first {
+        let save = try XCTUnwrap(edit.items.first {
             $0.title == String(localized: "Save", table: "Interface")
         })
         XCTAssertEqual(save.keyEquivalent, "s")
         XCTAssertEqual(save.keyEquivalentModifierMask, .command)
-        XCTAssertFalse(edit.items.contains { $0.title == save.title })
+        XCTAssertFalse(file.items.contains { $0.title == save.title })
 
         let preview = try XCTUnwrap(file.items.first {
             $0.title == String(localized: "Show Preview", table: "Editor")
@@ -454,7 +457,6 @@ final class AppIdentityTests: XCTestCase {
             $0.title == String(localized: "Open File…", table: "Interface")
         })
         let previewIndex = try XCTUnwrap(file.items.firstIndex { $0 === preview })
-        let saveIndex = try XCTUnwrap(file.items.firstIndex { $0 === save })
         let splitIndex = try XCTUnwrap(file.items.firstIndex {
             $0.title == String(localized: "Show Side by Side", table: "Editor")
         })
@@ -465,13 +467,12 @@ final class AppIdentityTests: XCTestCase {
         XCTAssertFalse(split.isEnabled, "There is no focused previewable file")
         XCTAssertLessThan(openIndex, previewIndex)
         XCTAssertEqual(splitIndex, previewIndex + 1, "Option must replace the neighboring default item")
-        XCTAssertLessThan(splitIndex, saveIndex)
         let allItems = main.items.compactMap(\.submenu).flatMap(\.items)
         for (key, modifiers) in [("s", NSEvent.ModifierFlags.command),
                                  ("v", [.command, .shift]), ("v", [.command, .shift, .option])] {
             XCTAssertEqual(allItems.filter {
                 $0.keyEquivalent == key && $0.keyEquivalentModifierMask == modifiers
-            }.count, 1, "The File menu must own one native shortcut")
+            }.count, 1, "Each command must have one native shortcut")
         }
 
         let toggle = try XCTUnwrap(file.items.first {

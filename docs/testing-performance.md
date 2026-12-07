@@ -75,7 +75,7 @@ BAILEY_SESSION_PERSISTENCE_BENCHMARK=1 TEST_RUNNER_BAILEY_SESSION_PERSISTENCE_BE
 空间切换由 `NativeContentIdentityIntegrationTests/testSpaceSwitchMountCostWithOpenProjects`
 在同窗两个空间各打开 8 或 100 个真实本机文本标签。每档两次预热后交替 30 次，分别记录选择调用和目标原生编辑器挂载，
 核对标签栏与编辑器对象的复用。挂载时间不等于屏幕首帧或动画帧率；
-点击原生空间标签后的项目、编辑器及 Files 选中由完整 App UI 用例核对。
+切换空间后的项目、编辑器和 Files 选中由完整 App UI 用例核对。
 
 热操作至少重复 30 次，记录样本数、中位数、p95 与最差值；少量冷启动只报中位数和最差值。
 代码编辑性能要分别测裸原生视图与真实加载 Tree-sitter 着色的文件，
@@ -186,8 +186,7 @@ BAILEY_SYNTAX_BASELINE=1 TEST_RUNNER_BAILEY_SYNTAX_BASELINE=1 make test CONFIGUR
 
 回调次数和复制字节只衡量输入桥。属性和离屏字形都不等于有色首帧；
 实际帧须用授权的独占 Dev 窗口，先校准纯文本与预期 token，再用完整帧显示时间报告观察区间。
-只获目标窗口流不等于证明整块屏幕无遮挡。单次实验及适用范围见
-[P1‑T1 证据](../.github/features/editor-syntax-performance/evidence-p1-t1.md)。
+只获目标窗口流不等于证明整块屏幕无遮挡。实验记录已从现行文档移出，原证据见 Git 历史。
 
 ### 图片长会话
 

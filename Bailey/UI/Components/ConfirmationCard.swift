@@ -15,12 +15,11 @@ struct ConfirmationKeycap: View {
     }
 }
 
-/// A fitted, window-owned SwiftUI sheet for a confirmation with no editable fields.
+/// A fitted, window-owned SwiftUI sheet for destructive confirmation.
 struct ConfirmationCard: View {
     let title: String
     var message: String? = nil
     let confirmTitle: String
-    let destructive: Bool
     var canConfirm: Bool = true
     let cancel: () -> Void
     let confirm: () -> Void
@@ -28,9 +27,9 @@ struct ConfirmationCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 12) {
-                Image(systemName: destructive ? "trash" : "checkmark")
+                Image(systemName: "trash")
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(destructive ? .red : .white)
+                    .foregroundStyle(.red)
                     .frame(width: 40, height: 40)
                     .background(.white.opacity(0.08), in: .rect(cornerRadius: 9))
                     .accessibilityHidden(true)
@@ -55,11 +54,11 @@ struct ConfirmationCard: View {
                 }
                 .keyboardShortcut(AlertShortcuts.cancel)
                 .accessibilityLabel(String(localized: "Cancel", table: "Sidebar"))
-                Button(role: destructive ? .destructive : nil, action: confirm) {
-                    buttonLabel(confirmTitle, keys: destructive ? AlertShortcuts.destructiveKeys : AlertShortcuts.confirmationKeys,
-                                fill: destructive ? Color(red: 0.53, green: 0.15, blue: 0.12) : .accentColor)
+                Button(role: .destructive, action: confirm) {
+                    buttonLabel(confirmTitle, keys: AlertShortcuts.destructiveKeys,
+                                fill: Color(red: 0.53, green: 0.15, blue: 0.12))
                 }
-                .keyboardShortcut(destructive ? AlertShortcuts.destructive : AlertShortcuts.confirm)
+                .keyboardShortcut(AlertShortcuts.destructive)
                 .accessibilityLabel(confirmTitle)
                 .disabled(!canConfirm)
                 .opacity(canConfirm ? 1 : 0.5)

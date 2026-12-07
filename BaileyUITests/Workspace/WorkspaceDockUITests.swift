@@ -1723,12 +1723,17 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(create.waitForExistence(timeout: 8))
         create.click()
         let settings = WorkspaceUITestSupport.settingsWindow(in: app)
-        XCTAssertTrue(settings.textFields["bailey.projects.space.name"].waitForExistence(timeout: 8))
+        let name = settings.textFields["bailey.projects.space.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 8))
+        name.click()
+        app.typeKey("a", modifierFlags: .command)
+        name.typeText("Dog Park")
+        app.typeKey(.return, modifierFlags: [])
         settings.buttons["_XCUI:CloseWindow"].click()
         XCTAssertTrue(settings.waitForNonExistence(timeout: 8))
         app.activate()
 
-        let spaces = ["Default Space", "Untitled Space"].map { WorkspaceUITestSupport.spaceTab($0, in: window) }
+        let spaces = ["Dog Face", "Dog Park"].map { WorkspaceUITestSupport.spaceTab($0, in: window) }
         XCTAssertTrue(spaces[1].waitForExistence(timeout: 8))
         let switcher = WorkspaceUITestSupport.spacePicker(in: window)
         let buttonBounds = spaces[0].frame.union(spaces[1].frame)

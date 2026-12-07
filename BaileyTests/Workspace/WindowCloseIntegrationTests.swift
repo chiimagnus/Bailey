@@ -71,6 +71,40 @@ private final class ModalFallbackWitness {
 final class WindowCloseIntegrationTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testSpaceDeletionKeepsEveryProjectWhenOneSaveFails() async throws {
+        let window = workspaceApplication.makeWindow()
+        defer { window.windowClosed() }
+        let clean = Project(customDirectory: "/fixture/clean", layout: window.dockLayout)
+        let dirty = Project(customDirectory: "/fixture/dirty", layout: window.dockLayout)
+        window.projects = [clean, dirty]
+        let id = try XCTUnwrap(window.addSpace(named: "Delete me"))
+        window.moveProject(clean.id, toSpace: id)
+        window.moveProject(dirty.id, toSpace: id)
+        let backend = WindowSaveFixture("old")
+        let file = FileTab(path: "/fixture/dirty/draft.txt", backend: backend, workspaceIdentity: nil)
+        try await file.waitForText()
+        dirty.append(PaneTab(content: .file(file)))
+        file.replaceFixtureText("new draft")
+        file.refreshDirtyState()
+        XCTAssertTrue(file.isDirty)
+
+        let rejected = await window.removeSpace(id)
+        XCTAssertFalse(rejected)
+        XCTAssertEqual(window.projects(inSpace: id).map(\.id), [clean.id, dirty.id])
+        XCTAssertTrue(file.isDirty)
+        XCTAssertFalse(file.autoSaveSuspendedForClose)
+        let original = await backend.currentText()
+        XCTAssertEqual(original, "old")
+
+        await backend.permitWrites()
+        let accepted = await window.removeSpace(id)
+        XCTAssertTrue(accepted)
+        XCTAssertFalse(window.spaces.contains { $0.id == id })
+        XCTAssertTrue(window.projects.isEmpty)
+        let saved = await backend.currentText()
+        XCTAssertEqual(saved, "new draft")
+    }
+
     func testClosingWindowStillProtectsDirtyEditorInInactiveSpace() async throws {
         let window = workspaceApplication.makeWindow()
         defer { window.windowClosed() }
@@ -180,6 +214,83 @@ final class WindowCloseIntegrationTests: XCTestCase {
         try await wait { project.tabs.isEmpty }
         let stored = await backend.currentText()
         XCTAssertEqual(stored, "original", "Only Don't Save may intentionally discard conversion")
+    }
+
+    func testReopenMenuWaitsForLatestTabWithoutOfferingAnOlderProject() async throws {
+        let owner = workspaceApplication.makeWindow()
+        defer { owner.windowClosed() }
+        let older = Project(customDirectory: "/fixture/older", layout: owner.dockLayout)
+        let active = Project(customDirectory: "/fixture/active", layout: owner.dockLayout)
+        owner.projects = [older, active]
+        owner.selectProject(id: active.id)
+        owner.close(older)
+
+        let latest = PaneTab(content: .browser(BrowserTab(initialFocus: .none)))
+        active.append(latest)
+        active.closePanels([.tab(latest.id)])
+
+        let backend = WindowSaveFixture("original")
+        await backend.permitWrites()
+        let draft = FileTab(path: "/fixture/draft.txt", backend: backend, workspaceIdentity: nil)
+        try await draft.waitForText()
+        let tab = PaneTab(content: .file(draft))
+        active.append(tab)
+        draft.replaceFixtureText("save before closing")
+        draft.refreshDirtyState()
+        await backend.pauseOneWrite()
+        active.closePanels([.tab(tab.id)])
+        try await wait { await backend.awaitingWrite }
+        let duringSaveTitle = owner.reopenMenuTitle
+        let duringSaveEnabled = owner.canReopenLastClosed
+        let duringSaveAction = owner.reopenLastClosed()
+        await backend.releaseWrite()
+        try await wait { !active.isClosingPanels }
+        XCTAssertEqual(duringSaveTitle, String(localized: "Reopen Closed Tab", table: "Interface"))
+        XCTAssertFalse(duringSaveEnabled)
+        XCTAssertFalse(duringSaveAction)
+        let saved = await backend.currentText()
+        XCTAssertEqual(saved, "save before closing")
+        XCTAssertTrue(owner.reopenLastClosed())
+        XCTAssertTrue(owner.reopenLastClosed())
+        XCTAssertEqual(owner.reopenMenuTitle, String(localized: "Reopen Closed Project", table: "Interface"))
+        XCTAssertTrue(owner.reopenLastClosed())
+        XCTAssertTrue(owner.projects.contains { $0.customDirectory == older.customDirectory })
+        XCTAssertFalse(owner.canReopenLastClosed)
+    }
+
+    func testRestoringSpaceKeepsInterleavedProjectsInOrderAfterReorderDuringSave() async throws {
+        let owner = workspaceApplication.makeWindow()
+        defer { owner.windowClosed() }
+        let a = Project(customDirectory: "/fixture/A", layout: owner.dockLayout)
+        let b = Project(customDirectory: "/fixture/B", layout: owner.dockLayout)
+        let c = Project(customDirectory: "/fixture/C", layout: owner.dockLayout)
+        let d = Project(customDirectory: "/fixture/D", layout: owner.dockLayout)
+        owner.projects = [a, c, b, d]
+        let space = try XCTUnwrap(owner.addSpace(named: "Work"))
+        owner.moveProject(a.id, toSpace: space)
+        owner.moveProject(b.id, toSpace: space)
+        owner.selectSpace(space)
+        let backend = WindowSaveFixture("original")
+        await backend.permitWrites()
+        let draft = FileTab(path: "/fixture/A/file.txt", backend: backend, workspaceIdentity: nil)
+        try await draft.waitForText()
+        a.append(PaneTab(content: .file(draft)))
+        draft.replaceFixtureText("edited")
+        draft.refreshDirtyState()
+        await backend.pauseOneWrite()
+        let deletion = Task { await owner.removeSpace(space) }
+        try await wait { await backend.awaitingWrite }
+        owner.moveProject(a.id, to: b.id)
+        let expected = owner.projects.map(\.customDirectory)
+        await backend.releaseWrite()
+        let removed = await deletion.value
+        XCTAssertTrue(removed)
+        XCTAssertEqual(expected, [b, c, a, d].map(\.customDirectory))
+        XCTAssertEqual(owner.projects.map(\.id), [c.id, d.id])
+        XCTAssertTrue(owner.reopenLastClosed())
+        XCTAssertEqual(owner.projects.map(\.customDirectory), expected)
+        let saved = await backend.currentText()
+        XCTAssertEqual(saved, "edited")
     }
 
     func testNewDraftDuringBatchSaveProtectsEarlierCleanBrowserAndTool() async throws {

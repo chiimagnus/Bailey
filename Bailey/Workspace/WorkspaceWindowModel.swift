@@ -70,15 +70,35 @@ final class WorkspaceWindowModel {
             }
         }
 
+        enum Dog: String, CaseIterable {
+            case face = "🐶"
+            case dog = "🐕"
+            case guide = "🦮"
+            case service = "🐕‍🦺"
+            case poodle = "🐩"
+
+            var name: String {
+                switch self {
+                case .face: String(localized: "Dog Face", table: "Sidebar")
+                case .dog: String(localized: "Dog", table: "Sidebar")
+                case .guide: String(localized: "Guide Dog", table: "Sidebar")
+                case .service: String(localized: "Service Dog", table: "Sidebar")
+                case .poodle: String(localized: "Poodle", table: "Sidebar")
+                }
+            }
+        }
+
         var systemIcon: Symbol? { Symbol(rawValue: icon) }
 
         var displayName: String {
-            name.isEmpty ? String(localized: "Default Space", table: "Sidebar") : name
+            guard name.isEmpty else { return name }
+            return Dog(rawValue: icon)?.name ?? String(localized: "Default Space", table: "Sidebar")
         }
     }
 
     private let defaultSpaceID: UUID
     private(set) var spaces: [Space]
+    private var spaceDraft: Space?
     private(set) var selectedSpaceID: UUID
     // Unassigned projects belong to the default Space. This is window-owned
     // organization; Project continues to own its live tabs and native views.
@@ -112,6 +132,7 @@ final class WorkspaceWindowModel {
             for project in oldValue where !projects.contains(where: { $0 === project }) {
                 projectSpaces.removeValue(forKey: project.id)
                 project.onSnapshotChange = nil
+                project.onClosedTab = nil
                 project.onPresentationWindow = nil
                 project.fileTree.onError = nil
                 project.dock.onActiveItemChange = nil
@@ -149,12 +170,168 @@ final class WorkspaceWindowModel {
             requestSave()
         }
     }
+    private struct ClosedProject {
+        let previousID: UUID
+        var spaceID: UUID
+        let position: Int
+        let wasSelected: Bool
+        let snapshot: SessionSnapshot.ProjectSnapshot
+        let histories: [String: String]
+    }
+
+    private struct ClosedSpace {
+        let space: Space
+        let position: Int
+        let wasSelected: Bool
+        let projects: [ClosedProject]
+    }
+
+    private enum ClosedWorkspaceItem {
+        case tab(Project.ClosedTab)
+        case project(ClosedProject)
+        case space(ClosedSpace)
+    }
+
+    private var recentlyClosed: [ClosedWorkspaceItem] = []
+
+    private func rememberClosed(_ item: ClosedWorkspaceItem) {
+        recentlyClosed.append(item)
+        if recentlyClosed.count > 40 { recentlyClosed.removeFirst(recentlyClosed.count - 40) }
+    }
+
+    private var canRouteReopen: Bool {
+        !isClosed && attachedWindow?.attachedSheet == nil
+            && !isCommandPaletteVisible && !isSSHFolderPickerVisible
+    }
+
+    private var lastReopenIndex: Int? {
+        recentlyClosed.lastIndex { item in
+            switch item {
+            case .tab(let closed): projects.contains { $0.id == closed.projectID }
+            case .project(let closed): spaces.contains { $0.id == closed.spaceID }
+            case .space: true
+            }
+        }
+    }
+
+    private func isReadyToReopen(_ item: ClosedWorkspaceItem) -> Bool {
+        if case .tab(let closed) = item {
+            return projects.first { $0.id == closed.projectID }?.isClosingPanels == false
+        }
+        return true
+    }
+
+    var canReopenLastClosed: Bool {
+        guard canRouteReopen, let index = lastReopenIndex else { return false }
+        return isReadyToReopen(recentlyClosed[index])
+    }
+
+    var reopenMenuTitle: String {
+        let item = lastReopenIndex.map { recentlyClosed[$0] }
+        return switch item {
+        case .project:
+            String(localized: "Reopen Closed Project", table: "Interface")
+        case .space:
+            String(localized: "Restore Deleted Space", table: "Interface")
+        default:
+            String(localized: "Reopen Closed Tab", table: "Interface")
+        }
+    }
+
+    @discardableResult
+    func reopenLastClosed() -> Bool {
+        guard canRouteReopen else { return false }
+        while let index = lastReopenIndex {
+            let record = recentlyClosed[index]
+            guard isReadyToReopen(record) else { return false }
+            recentlyClosed.removeSubrange(index...)
+            switch record {
+            case .tab(let closed):
+                if let project = projects.first(where: { $0.id == closed.projectID }),
+                   project.reopenClosedTab(closed) {
+                    selectProject(id: project.id)
+                    return true
+                }
+            case .project(let closed):
+                if let project = reopenProject(closed) {
+                    if closed.wasSelected, selectedSpaceID == closed.spaceID,
+                       spaceID(for: project.id) == closed.spaceID {
+                        selectProject(id: project.id)
+                    }
+                    return true
+                }
+            case .space(let closed):
+                reopenSpace(closed)
+                return true
+            }
+        }
+        return false
+    }
+
+    private func closedProject(_ project: Project) -> ClosedProject? {
+        guard let index = projects.firstIndex(where: { $0 === project }) else { return nil }
+        var histories: [String: String] = [:]
+        let snapshot = makeProjectSnapshot(project, histories: &histories)
+        return ClosedProject(previousID: project.id, spaceID: spaceID(for: project.id),
+                             position: index, wasSelected: selectedProjectID == project.id,
+                             snapshot: snapshot, histories: histories)
+    }
+
+    private func reopenProject(_ closed: ClosedProject) -> Project? {
+        guard spaces.contains(where: { $0.id == closed.spaceID }) else { return nil }
+        let saved = closed.snapshot
+        let project: Project
+        if let existing = projects.first(where: {
+            $0.sshHost == saved.sshHost && $0.customDirectory == saved.customDirectory
+                && $0.pinnedFile == saved.pinnedFile
+        }) {
+            // Do not create duplicate roots, overwrite current tabs, or move a project since re-added elsewhere.
+            project = existing
+        } else {
+            guard let restored = restoreProject(from: saved, histories: closed.histories) else { return nil }
+            project = restored
+            if closed.spaceID != defaultSpaceID { projectSpaces[project.id] = closed.spaceID }
+            projects.insert(project, at: min(closed.position, projects.count))
+        }
+        for index in recentlyClosed.indices {
+            guard case .tab(let old) = recentlyClosed[index], old.projectID == closed.previousID else { continue }
+            recentlyClosed[index] = .tab(.init(projectID: project.id, snapshot: old.snapshot,
+                                               groupID: old.groupID, indexInGroup: old.indexInGroup))
+        }
+        return project
+    }
+
+    private func reopenSpace(_ closed: ClosedSpace) {
+        // Use a fresh runtime ID so a previous folder picker or SSH request cannot
+        // mistake the recovered Space for its original, already removed target.
+        var space = Space(id: UUID(), name: closed.space.name, icon: closed.space.icon)
+        spaces.insert(space, at: min(closed.position, spaces.count))
+        for saved in closed.projects {
+            var target = saved
+            target.spaceID = space.id
+            if let project = reopenProject(target), saved.previousID == closed.space.selectedProjectID,
+               spaceID(for: project.id) == space.id {
+                space.selectedProjectID = project.id
+            }
+        }
+        if let index = spaces.firstIndex(where: { $0.id == space.id }) { spaces[index] = space }
+        for index in recentlyClosed.indices {
+            guard case .project(var project) = recentlyClosed[index], project.spaceID == closed.space.id else {
+                continue
+            }
+            project.spaceID = space.id
+            recentlyClosed[index] = .project(project)
+        }
+        if closed.wasSelected, selectedSpaceID == defaultSpaceID { selectSpace(space.id) }
+        else { requestSave() }
+    }
+
     private(set) var isCommandPaletteVisible = false
     private(set) var isSSHFolderPickerVisible = false
     let tabSwitcher = TabSwitcherController()
 
     private var savesSpaces: Bool {
-        spaces.count > 1 || !spaces[0].name.isEmpty || spaces[0].icon != Space.defaultIcon
+        spaces.count > 1 || !spaces[0].name.isEmpty || spaces[0].icon != Space.Dog.face.rawValue
     }
 
     @ObservationIgnored private var isInitialized = false
@@ -207,7 +384,7 @@ final class WorkspaceWindowModel {
         self.application = application
         let defaultSpaceID = UUID()
         self.defaultSpaceID = defaultSpaceID
-        spaces = [Space(id: defaultSpaceID, name: "")]
+        spaces = [Space(id: defaultSpaceID, name: "", icon: Space.Dog.face.rawValue)]
         selectedSpaceID = defaultSpaceID
         git = GitStatusModel(operations: application.gitOperations)
         dockLayout = DockWindowLayout()
@@ -307,7 +484,7 @@ final class WorkspaceWindowModel {
     /// A scoped addition never reveals a project in a different Space.
     func addLocalFolders(_ urls: [URL], toSpace destination: UUID? = nil) {
         let destinationSpace = destination ?? selectedSpaceID
-        guard !isClosed, spaces.contains(where: { $0.id == destinationSpace }) else { return }
+        guard !isClosed, space(withID: destinationSpace) != nil else { return }
         for url in urls {
             guard url.isFileURL, url.host == nil || url.host == "localhost" else { continue }
             let root = url.standardizedFileURL.path
@@ -443,7 +620,7 @@ final class WorkspaceWindowModel {
         let initialSpace = selectedSpaceID
         let initialProject = selectedProjectID
         let destinationSpace = destination ?? initialSpace
-        guard !isClosed, spaces.contains(where: { $0.id == destinationSpace }),
+        guard !isClosed, space(withID: destinationSpace) != nil,
               destination == nil || isCurrentTarget() else { return }
         let host = host.trimmingCharacters(in: .whitespacesAndNewlines)
         guard SSHHostWorkspaces.validHost(host) else {
@@ -455,7 +632,7 @@ final class WorkspaceWindowModel {
         guard let stat = try await backend.stat(path: path),
               stat.isDirectory || stat.isRegular
         else { throw SSHItemError.notFound(path) }
-        guard isCurrentTarget(), !isClosed, spaces.contains(where: { $0.id == destinationSpace }),
+        guard isCurrentTarget(), !isClosed, space(withID: destinationSpace) != nil,
               destination != nil || selectedSpaceID == destinationSpace else { return }
         let root = stat.isDirectory ? path : (path as NSString).deletingLastPathComponent
         let file = stat.isDirectory ? nil : path
@@ -551,6 +728,7 @@ final class WorkspaceWindowModel {
     }
 
     private func insert(_ project: Project, in space: UUID, select: Bool) {
+        if let draft = spaceDraft, draft.id == space { commitSpaceDraft(draft) }
         if space != defaultSpaceID { projectSpaces[project.id] = space }
         if let selectedProjectID, spaceID(for: selectedProjectID) == space,
            let index = projects.firstIndex(where: { $0.id == selectedProjectID }) {
@@ -577,6 +755,10 @@ final class WorkspaceWindowModel {
 
     private func bind(_ project: Project) {
         project.onSnapshotChange = { [weak self] in self?.requestSave() }
+        project.onClosedTab = { [weak self] tab in
+            guard let self, !self.isClosed else { return }
+            self.rememberClosed(.tab(tab))
+        }
         project.onPresentationWindow = { [weak self] in self?.attachedWindow }
         project.fileTree.onError = { [weak self, weak project] title, detail in
             guard let self, let project, !self.isClosed,
@@ -651,48 +833,65 @@ final class WorkspaceWindowModel {
         autoSaveEditedTabs()
     }
 
+    private func canStartProjectRemoval(_ project: Project) -> Bool {
+        !isClosed && projects.contains { $0 === project } && !project.isClosingPanels
+            && !project.tabs.contains { $0.content.isClosing }
+    }
+
+    private func editsNeedingSave(in projects: [Project]) -> [PaneContent] {
+        projects.flatMap { $0.tabs.map(\.content).filter(\.hasUnresolvedSave) }
+    }
+
+    private func saveBeforeRemovingProjects(
+        _ targets: [Project], edits: [PaneContent], isCurrent: () -> Bool
+    ) async -> Bool {
+        defer { edits.forEach { $0.suspendAutoSaveForClose(false) } }
+        for content in edits {
+            guard isCurrent() else { return false }
+            await content.save()
+            guard !content.hasUnresolvedSave else { return false }
+        }
+        // A newer draft in any tab, including one skipped before an awaited save, must survive.
+        return isCurrent() && editsNeedingSave(in: targets).isEmpty
+    }
+
     func close(_ project: Project) {
-        guard projects.contains(where: { $0 === project }),
-              !project.isClosingPanels,
-              !project.tabs.contains(where: { $0.content.isClosing }) else { return }
-        let unresolved = project.tabs.map(\.content).filter(\.hasUnresolvedSave)
-        guard !unresolved.isEmpty else {
-            remove(project)
+        guard canStartProjectRemoval(project) else { return }
+        let edits = editsNeedingSave(in: [project])
+        guard !edits.isEmpty else {
+            if let closed = closedProject(project) { rememberClosed(.project(closed)) }
+            removeProjects([project])
             return
         }
-        unresolved.forEach { $0.suspendAutoSaveForClose(true) }
-        Task { [weak self, weak project] in
-            for content in unresolved {
-                await content.save()
-                guard !content.hasUnresolvedSave else {
-                    // A failed or superseded write must not destroy the editor.
-                    unresolved.forEach { $0.suspendAutoSaveForClose(false) }
-                    return
-                }
-            }
-            guard let self, let project,
-                  self.projects.contains(where: { $0 === project }) else { return }
-            // New drafts in tabs skipped before an awaited save must survive.
-            guard !project.tabs.contains(where: { $0.content.hasUnresolvedSave }) else {
-                unresolved.forEach { $0.suspendAutoSaveForClose(false) }
+        edits.forEach { $0.suspendAutoSaveForClose(true) }
+        Task { [weak self] in
+            guard let self else {
+                edits.forEach { $0.suspendAutoSaveForClose(false) }
                 return
             }
-            self.remove(project)
+            guard await saveBeforeRemovingProjects([project], edits: edits, isCurrent: {
+                !self.isClosed && self.projects.contains { $0 === project }
+            }), canStartProjectRemoval(project), editsNeedingSave(in: [project]).isEmpty else { return }
+            if let closed = closedProject(project) { rememberClosed(.project(closed)) }
+            removeProjects([project])
         }
     }
 
-    private func remove(_ project: Project) {
-        guard let index = projects.firstIndex(where: { $0.id == project.id }) else { return }
-        let previousIndex = activeSpaceProjects.firstIndex { $0.id == project.id }
-        projects.remove(at: index)
-        project.terminateAll()
-        if selectedProjectID == project.id {
+    private func removeProjects(_ targets: [Project]) {
+        guard !targets.isEmpty else { return }
+        let removed = Set(targets.map(\.id))
+        let previousIndex = activeSpaceProjects.firstIndex { $0.id == selectedProjectID }
+        projects.removeAll { removed.contains($0.id) }
+        for project in targets { project.terminateAll() }
+        if let selectedProjectID, removed.contains(selectedProjectID) {
             let remaining = activeSpaceProjects
-            selectedProjectID = remaining.isEmpty ? nil
+            self.selectedProjectID = remaining.isEmpty ? nil
                 : remaining[min(previousIndex ?? 0, remaining.count - 1)].id
         }
-        if let space = spaces.firstIndex(where: { $0.selectedProjectID == project.id }) {
-            spaces[space].selectedProjectID = nil
+        for index in spaces.indices {
+            if let selection = spaces[index].selectedProjectID, removed.contains(selection) {
+                spaces[index].selectedProjectID = nil
+            }
         }
     }
 
@@ -711,33 +910,47 @@ final class WorkspaceWindowModel {
         requestSave()
     }
 
-    @discardableResult
-    func addSpace(named name: String, icon: String = Space.defaultIcon) -> UUID? {
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isClosed, !name.isEmpty, let icon = Space.validatedIcon(icon) else { return nil }
-        let space = Space(id: UUID(), name: name, icon: icon)
-        spaces.append(space)
-        requestSave()
-        return space.id
+    func addSpaceForSettings() -> WorkspaceApplication.SpaceSettingsTarget? {
+        guard !isClosed else { return nil }
+        if let spaceDraft { return .init(window: settingsIdentity, space: spaceDraft.id) }
+        let dogs = Space.Dog.allCases
+        let dog = dogs.first { dog in
+            !spaces.contains { $0.icon == dog.rawValue || $0.displayName == dog.name }
+        } ?? dogs[spaces.count % dogs.count]
+        let draft = Space(id: UUID(), name: dog.name, icon: dog.rawValue)
+        spaceDraft = draft
+        return .init(window: settingsIdentity, space: draft.id)
     }
 
-    func addSpaceForSettings() -> WorkspaceApplication.SpaceSettingsTarget? {
-        let name = String(localized: "Untitled Space", table: "Settings")
-        guard let id = addSpace(named: name) else { return nil }
-        return .init(window: settingsIdentity, space: id)
+    /// Settings can edit the provisional Space; navigation and snapshots see only committed spaces.
+    func space(withID id: UUID) -> Space? {
+        if spaceDraft?.id == id { return spaceDraft }
+        return spaces.first { $0.id == id }
+    }
+
+    @discardableResult
+    func discardSpaceDraft(_ id: UUID) -> Bool {
+        guard spaceDraft?.id == id else { return false }
+        spaceDraft = nil
+        return true
+    }
+
+    private func commitSpaceDraft(_ edited: Space) {
+        spaceDraft = nil
+        spaces.append(edited)
     }
 
     func updateSpace(_ id: UUID, name: String? = nil, icon: String? = nil) {
-        guard !isClosed, let index = spaces.firstIndex(where: { $0.id == id }) else { return }
-        let current = spaces[index]
+        guard !isClosed, let current = space(withID: id) else { return }
         let name = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? current.name
         let checkedIcon = icon == nil ? current.icon : icon.flatMap(Space.validatedIcon)
         guard !name.isEmpty || current.name.isEmpty, let icon = checkedIcon,
               current.name != name || current.icon != icon else { return }
-        var edited = spaces[index]
+        var edited = current
         edited.name = name
         edited.icon = icon
-        spaces[index] = edited
+        if let index = spaces.firstIndex(where: { $0.id == id }) { spaces[index] = edited }
+        else { commitSpaceDraft(edited) }
         requestSave()
     }
 
@@ -750,15 +963,39 @@ final class WorkspaceWindowModel {
     }
 
     func canRemoveSpace(_ id: UUID) -> Bool {
-        id != defaultSpaceID && spaces.contains { $0.id == id }
-            && !projects.contains { spaceID(for: $0.id) == id }
+        !isClosed && id != defaultSpaceID && spaces.contains { $0.id == id }
     }
 
-    func removeSpace(_ id: UUID) {
-        guard canRemoveSpace(id) else { return }
+    /// Close the entire captured group only after all of its projects can be removed.
+    /// Project removal does not remove directories or files on disk.
+    @discardableResult
+    func removeSpace(_ id: UUID) async -> Bool {
+        guard canRemoveSpace(id) else { return false }
+        let targets = projects(inSpace: id)
+        guard targets.allSatisfy({ canStartProjectRemoval($0) }) else { return false }
+        let targetIDs = Set(targets.map(\.id))
+        func hasSameTargets() -> Bool {
+            canRemoveSpace(id) && Set(projects(inSpace: id).map(\.id)) == targetIDs
+        }
+        let edits = editsNeedingSave(in: targets)
+        if !edits.isEmpty {
+            edits.forEach { $0.suspendAutoSaveForClose(true) }
+            guard await saveBeforeRemovingProjects(targets, edits: edits, isCurrent: hasSameTargets) else {
+                return false
+            }
+        }
+        guard hasSameTargets(), targets.allSatisfy({ canStartProjectRemoval($0) }),
+              editsNeedingSave(in: targets).isEmpty else { return false }
+        if let index = spaces.firstIndex(where: { $0.id == id }) {
+            rememberClosed(.space(ClosedSpace(space: spaces[index], position: index,
+                                              wasSelected: selectedSpaceID == id,
+                                              projects: projects(inSpace: id).compactMap { closedProject($0) })))
+        }
         if selectedSpaceID == id { selectSpace(defaultSpaceID) }
+        removeProjects(targets)
         spaces.removeAll { $0.id == id }
         requestSave()
+        return true
     }
 
     func moveProject(_ projectID: UUID, toSpace destination: UUID) {
@@ -805,12 +1042,6 @@ final class WorkspaceWindowModel {
             updated.insert(moved, at: last)
             projects = updated
         }
-    }
-
-    func selectProject(index: Int) {
-        let visible = activeSpaceProjects
-        guard visible.indices.contains(index) else { return }
-        selectProject(id: visible[index].id)
     }
 
     func selectProject(id: UUID) {
@@ -2015,6 +2246,7 @@ final class WorkspaceWindowModel {
     func windowClosed() {
         guard !didCloseWindow else { return }
         didCloseWindow = true
+        spaceDraft = nil
         browserRestoration?.cancel()
         browserRestoration = nil
         tabSwitcher.cancel()
@@ -2050,43 +2282,9 @@ final class WorkspaceWindowModel {
     /// A terminal retains its history key across snapshots and restoration.
     /// A tab without persisted history has no reference in the saved layout.
     func makeWindowSnapshot() -> (snapshot: SessionSnapshot, histories: [String: String]) {
-        typealias ProjectSnapshot = SessionSnapshot.ProjectSnapshot
         var histories: [String: String] = [:]
         let snapshot = SessionSnapshot(
-            projects: projects.map { project in
-                // A tab holding nothing but remote content is not written at
-                // all, so the surviving tabs decide the selected index below.
-                let savedTabs = project.tabs.compactMap { tab -> (PaneTab, ProjectSnapshot.TabSnapshot)? in
-                    guard let content = Self.contentSnapshot(
-                        tab.content, sshHost: project.sshHost
-                    ) else { return nil }
-                    var historyKey: String?
-                    if case .session(let session) = tab.content,
-                       let history = session.persistedHistory,
-                       !history.isEmpty {
-                        let key = session.historyPersistenceKey
-                        histories[key] = history
-                        historyKey = key
-                    }
-                    let isLocalFile = if case .file(let file) = tab.content {
-                        file.workspaceIdentity == nil
-                    } else { false }
-                    return (tab, ProjectSnapshot.TabSnapshot(
-                        content: content, historyKey: historyKey,
-                        localFile: isLocalFile
-                    ))
-                }
-                let tabs = savedTabs.map(\.1)
-                return ProjectSnapshot(
-                    customDirectory: project.customDirectory,
-                    sshHost: project.sshHost,
-                    pinnedFile: project.pinnedFile,
-                    tabs: tabs,
-                    selectedTabIndex: savedTabs.firstIndex { $0.0.id == project.selectedTabID },
-                    groups: project.dock.snapshot(tabIDs: savedTabs.map { $0.0.id }),
-                    customName: project.customName
-                )
-            },
+            projects: projects.map { makeProjectSnapshot($0, histories: &histories) },
             selectedProjectIndex: projects.firstIndex { $0.id == selectedProjectID },
             layout: dockLayout.root,
             gitWorktreeFolders: git.worktreeFolderSnapshot,
@@ -2106,33 +2304,45 @@ final class WorkspaceWindowModel {
         return (snapshot, histories)
     }
 
-    /// A remote path can be saved only when its SSH host is pinned on the
-    /// sidebar item. Otherwise relaunch could read a same-named Mac file.
-    private static func isSnapshotable(_ content: PaneContent, sshHost: String?) -> Bool {
-        let identity = sshHost.map { "ssh:" + $0 }
-        switch content {
-        case .file(let file): return file.workspaceIdentity == nil || file.workspaceIdentity == identity
-        case .diff(let diff): return diff.workspaceIdentity == identity
-        case .session, .browser: return true
+    private func makeProjectSnapshot(_ project: Project, histories: inout [String: String])
+        -> SessionSnapshot.ProjectSnapshot {
+        typealias ProjectSnapshot = SessionSnapshot.ProjectSnapshot
+        // A tab that cannot be restored on this project's backend is omitted.
+        // Selection and dock positions use only the tabs that were saved.
+        let savedTabs = project.tabs.compactMap { tab -> (PaneTab, ProjectSnapshot.TabSnapshot)? in
+            guard var saved = project.tabSnapshot(tab) else { return nil }
+            if case .session(let session) = tab.content,
+               let history = session.persistedHistory,
+               !history.isEmpty {
+                let key = session.historyPersistenceKey
+                histories[key] = history
+                saved.historyKey = key
+            }
+            return (tab, saved)
         }
+        let tabs = savedTabs.map(\.1)
+        return ProjectSnapshot(
+            customDirectory: project.customDirectory,
+            sshHost: project.sshHost,
+            pinnedFile: project.pinnedFile,
+            tabs: tabs,
+            selectedTabIndex: savedTabs.firstIndex { $0.0.id == project.selectedTabID },
+            groups: project.dock.snapshot(tabIDs: savedTabs.map { $0.0.id }),
+            customName: project.customName
+        )
     }
 
-    private static func contentSnapshot(
-        _ content: PaneContent, sshHost: String?
-    ) -> SessionSnapshot.ProjectSnapshot.ContentSnapshot? {
-        guard isSnapshotable(content, sshHost: sshHost) else { return nil }
-        switch content {
-        case .session(let session):
-            return .session(workingDirectory: session.currentDirectoryPath)
-        case .file(let file):
-            return .file(path: file.path, editorState: file.editorState)
-        case .browser(let browser):
-            return .browser(url: browser.snapshotURL)
-        case .diff(let diff):
-            return .diff(repoRoot: diff.repoRoot, path: diff.path,
-                         source: diff.source, untracked: diff.untracked,
-                         origPath: diff.origPath)
-        }
+    private func restoreProject(from saved: SessionSnapshot.ProjectSnapshot,
+                                histories: [String: String]) -> Project? {
+        guard let directory = saved.customDirectory, directory.hasPrefix("/"),
+              saved.sshHost != nil || saved.pinnedFile == nil else { return nil }
+        let project = Project(customDirectory: directory, sshHost: saved.sshHost,
+                              pinnedFile: saved.pinnedFile, customName: saved.customName, layout: dockLayout)
+        let tabs = project.restoreTabs(from: saved.tabs, histories: histories)
+        let savedTab = saved.selectedTabIndex.flatMap { tabs.indices.contains($0) ? tabs[$0] : nil }
+        if let tab = savedTab ?? tabs.last { project.selectTab(tab.id) }
+        project.restoreDock(saved.groups)
+        return project
     }
 
     /// Rebuilds projects and tabs from the saved window snapshot.
@@ -2144,14 +2354,7 @@ final class WorkspaceWindowModel {
         dockLayout.root = snapshot.layout
         var restoredProjectIDs: [Int: UUID] = [:]
         for (index, saved) in snapshot.projects.enumerated() {
-            guard let directory = saved.customDirectory, directory.hasPrefix("/"),
-                  saved.sshHost != nil || saved.pinnedFile == nil else { continue }
-            let project = Project(customDirectory: directory, sshHost: saved.sshHost,
-                                  pinnedFile: saved.pinnedFile, customName: saved.customName, layout: dockLayout)
-            let tabs = project.restoreTabs(from: saved.tabs, histories: histories)
-            let savedTab = saved.selectedTabIndex.flatMap { tabs.indices.contains($0) ? tabs[$0] : nil }
-            if let tab = savedTab ?? tabs.last { project.selectTab(tab.id) }
-            project.restoreDock(saved.groups)
+            guard let project = restoreProject(from: saved, histories: histories) else { continue }
             projects.append(project)
             restoredProjectIDs[index] = project.id
         }
@@ -2167,9 +2370,11 @@ final class WorkspaceWindowModel {
                     guard let project = restoredProjectIDs[index], assigned.insert(project).inserted else { continue }
                     if id != defaultSpaceID { projectSpaces[project] = id }
                 }
+                let savedIcon = saved.iconValue.flatMap(Space.validatedIcon)
+                let fallback = id == defaultSpaceID ? Space.Dog.face.rawValue : Space.defaultIcon
                 return Space(id: id, name: saved.name,
                              selectedProjectID: saved.selectedProjectIndex.flatMap { restoredProjectIDs[$0] },
-                             icon: saved.iconValue.flatMap(Space.validatedIcon) ?? Space.defaultIcon)
+                             icon: savedIcon ?? fallback)
             }
             let requested = snapshot.selectedSpaceID == savedDefault.id
                 ? defaultSpaceID : snapshot.selectedSpaceID

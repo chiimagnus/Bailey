@@ -25,6 +25,12 @@ struct DockLayout {
         append(node, in: bounds, resizing: resizing)
     }
 
+    var emptyProjectPaneID: UUID? {
+        (panes.first { $0.group.items.isEmpty }
+            ?? panes.first { !$0.group.items.contains(.projects) }
+            ?? panes.first)?.id
+    }
+
     private mutating func append(_ node: DockNode, in bounds: CGRect,
                                  resizing: (id: UUID, fraction: Double)?) {
         switch node {
@@ -308,8 +314,7 @@ private struct DockTreeView: View {
         GeometryReader { geometry in
             let layout = DockLayout(node, in: CGRect(origin: .zero, size: geometry.size), resizing: resizing)
             ZStack(alignment: .topLeading) {
-                let emptyBodyID = layout.panes.first { $0.group.items.isEmpty }?.id
-                    ?? layout.panes.first { !$0.group.items.contains(.projects) }?.id
+                let emptyBodyID = project == nil ? layout.emptyProjectPaneID : nil
                 ForEach(layout.panes) { pane in
                     Group {
                         if let project {
@@ -402,15 +407,16 @@ private struct EmptyDockGroup: View {
             }
             .frame(height: 38)
             .overlay(alignment: .bottom) { Color(nsColor: Theme.divider).frame(height: 1) }
-            if group.items.contains(.projects) {
-                ProjectsPanelView(manager: manager)
-            } else if showsAddProject {
-                WorkspaceEmptyState(
-                    space: AppSettings.shared.spacesEnabled ? manager.selectedSpace : nil,
-                    addProject: manager.chooseFolders
-                )
-            } else {
-                Color.clear
+            let hasProjectsPanel = group.items.contains(.projects)
+            ZStack {
+                if hasProjectsPanel { ProjectsPanelView(manager: manager) }
+                else { Color.clear }
+                if showsAddProject {
+                    WorkspaceEmptyState(
+                        space: AppSettings.shared.spacesEnabled ? manager.selectedSpace : nil,
+                        addProject: manager.chooseFolders
+                    )
+                }
             }
         }
         .contentShape(Rectangle())

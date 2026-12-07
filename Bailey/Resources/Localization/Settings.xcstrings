@@ -1,6 +1,96 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Closes its projects. Press ⇧⌘T to restore the space." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭其中的项目。按 ⇧⌘T 可恢复空间。"
+          }
+        }
+      }
+    },
+    "brings it back." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "可恢复空间。"
+          }
+        }
+      }
+    },
+    "Closes its projects." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭其中的项目；"
+          }
+        }
+      }
+    },
+    "Delete…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除…"
+          }
+        }
+      }
+    },
+    "Make sure the projects can save their changes and are not already closing, then try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请确保项目能保存更改且没有正在进行的关闭操作，然后重试。"
+          }
+        }
+      }
+    },
+    "Couldn’t Delete Space" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法删除空间"
+          }
+        }
+      }
+    },
+    "All projects and open tabs in this space will close. Files on disk will not be deleted." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此空间内的项目和打开的标签将全部关闭。不会删除磁盘文件。"
+          }
+        }
+      }
+    },
+    "Delete Space" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除空间"
+          }
+        }
+      }
+    },
+    "Delete %@?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要删除“%@”吗？"
+          }
+        }
+      }
+    },
     "Enable Spaces to group projects. Your existing spaces are kept while off.": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "启用空间后可给项目分组。关闭不会删除已有空间。" } } } },
     "Enable Spaces": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "启用空间" } } } },
     "Add SSH Project…": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "添加 SSH 项目…" } } } },
@@ -11,7 +101,6 @@
     "Add Local Folder\u2026": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "添加本机文件夹…" } } } },
     "Add Project": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "添加项目" } } } },
     "Reorder %@": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "调整 %@ 的顺序" } } } },
-    "Untitled Space": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "未命名空间" } } } },
     "Changes apply when you leave this field.": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "离开输入框后生效。" } } } },
     "Drag spaces to reorder them.": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "拖动空间可重新排序。" } } } },
     "This space is no longer available.": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "此空间已不可用。" } } } },
@@ -46,16 +135,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "窗口 %lld · %@"
-          }
-        }
-      }
-    },
-    "Current Space": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "当前空间"
           }
         }
       }

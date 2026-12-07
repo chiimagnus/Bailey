@@ -718,6 +718,17 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), Data("changed\n".utf8))
     }
 
+    private func dockTabViewport(in root: NSView) -> NSScrollView? {
+        func scrolls(in view: NSView) -> [NSScrollView] {
+            let own = (view as? NSScrollView).map { [$0] } ?? []
+            return own + view.subviews.flatMap(scrolls)
+        }
+        // The native viewport fits the tab content, not the taller outer header.
+        return scrolls(in: root)
+            .filter { (10..<30).contains($0.bounds.height) }
+            .max { ($0.documentView?.frame.width ?? 0) < ($1.documentView?.frame.width ?? 0) }
+    }
+
     func testDockHeaderActionsPreserveNativeTabViewportAndExposeOnlyAvailableButtons() async throws {
         let (root, url) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -757,10 +768,6 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
             guard element.responds(to: children) else { return false }
             return (element.value(forKey: "accessibilityChildren") as? [NSObject] ?? []).contains(where: containsAddButton)
         }
-        func viewport(in view: NSView) -> NSScrollView? {
-            if let scroll = view as? NSScrollView, abs(scroll.bounds.height - 38) < 0.5 { return scroll }
-            return view.subviews.lazy.compactMap(viewport(in:)).first
-        }
         func layout() { host.layoutSubtreeIfNeeded(); host.displayIfNeeded() }
 
         try await wait { layout(); return !containsAddButton(host) }
@@ -769,20 +776,21 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         let populated = try XCTUnwrap(project.dock.group(containing: .tab(tab.id)))
         XCTAssertEqual(project.dock.activeGroupID, populated.id)
         host.rootView = groupView(populated, state: .key)
-        try await wait { layout(); return containsAddButton(host) && viewport(in: host) != nil }
-        let activeWidth = try XCTUnwrap(viewport(in: host)).bounds.width
+        try await wait { layout(); return dockTabViewport(in: host) != nil }
+        try await wait { layout(); return containsAddButton(host) }
+        let activeWidth = try XCTUnwrap(dockTabViewport(in: host)).bounds.width
         host.rootView = groupView(populated, state: .inactive)
         try await wait { layout(); return !containsAddButton(host) }
-        XCTAssertEqual(try XCTUnwrap(viewport(in: host)).bounds.width, activeWidth, accuracy: 0.1)
+        XCTAssertEqual(try XCTUnwrap(dockTabViewport(in: host)).bounds.width, activeWidth, accuracy: 0.1)
 
         host.rootView = groupView(populated, state: .key)
         try await wait { layout(); return containsAddButton(host) }
         project.dock.select(.files)
         try await wait { layout(); return !containsAddButton(host) }
-        XCTAssertEqual(try XCTUnwrap(viewport(in: host)).bounds.width, activeWidth, accuracy: 0.1)
+        XCTAssertEqual(try XCTUnwrap(dockTabViewport(in: host)).bounds.width, activeWidth, accuracy: 0.1)
         project.selectTab(tab.id)
         try await wait { layout(); return containsAddButton(host) }
-        XCTAssertEqual(try XCTUnwrap(viewport(in: host)).bounds.width, activeWidth, accuracy: 0.1)
+        XCTAssertEqual(try XCTUnwrap(dockTabViewport(in: host)).bounds.width, activeWidth, accuracy: 0.1)
     }
 
     // Native scroll elasticity requires observing the actual Dock component,
@@ -826,23 +834,13 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         window.contentView = host
         window.orderFront(nil)
 
-        func tabStrip() -> NSScrollView? {
-            func scrolls(in view: NSView) -> [NSScrollView] {
-                let own = (view as? NSScrollView).map { [$0] } ?? []
-                return own + view.subviews.flatMap(scrolls)
-            }
-            return scrolls(in: host)
-                .filter { $0.bounds.height > 10 && $0.bounds.height < 30 }
-                .max { ($0.documentView?.frame.width ?? 0)
-                    < ($1.documentView?.frame.width ?? 0) }
-        }
         try await wait {
             host.layoutSubtreeIfNeeded()
-            guard let scroll = tabStrip() else { return false }
+            guard let scroll = dockTabViewport(in: host) else { return false }
             return (scroll.documentView?.frame.width ?? 0) > 100
                 && scroll.contentView.bounds.width > 140
         }
-        let wide = try XCTUnwrap(tabStrip())
+        let wide = try XCTUnwrap(dockTabViewport(in: host))
         XCTAssertLessThanOrEqual(
             (wide.documentView?.frame.width ?? 0) - wide.contentView.bounds.width, 1
         )
@@ -852,10 +850,10 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         window.setContentSize(NSSize(width: 180, height: 440))
         try await wait {
             host.layoutSubtreeIfNeeded()
-            guard let scroll = tabStrip() else { return false }
+            guard let scroll = dockTabViewport(in: host) else { return false }
             return (scroll.documentView?.frame.width ?? 0) - scroll.contentView.bounds.width > 50
         }
-        let narrow = try XCTUnwrap(tabStrip())
+        let narrow = try XCTUnwrap(dockTabViewport(in: host))
         let before = narrow.contentView.bounds.minX
         narrow.contentView.scroll(to: NSPoint(x: before + 35, y: 0))
         narrow.reflectScrolledClipView(narrow.contentView)
@@ -865,10 +863,10 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         window.setContentSize(NSSize(width: 1700, height: 440))
         try await wait {
             host.layoutSubtreeIfNeeded()
-            guard let scroll = tabStrip() else { return false }
+            guard let scroll = dockTabViewport(in: host) else { return false }
             return (scroll.documentView?.frame.width ?? 0) - scroll.contentView.bounds.width <= 1
         }
-        XCTAssertEqual(try XCTUnwrap(tabStrip()).horizontalScrollElasticity, .none,
+        XCTAssertEqual(try XCTUnwrap(dockTabViewport(in: host)).horizontalScrollElasticity, .none,
                        "Tabs must stop bouncing when the panel widens again")
     }
 

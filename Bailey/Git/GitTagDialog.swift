@@ -162,7 +162,10 @@ final class GitTagDialog: NSObject {
         }
 
         alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
-        alert.applyConfirmationKeys()
+        switch kind {
+        case .delete: alert.applyPrimaryKeys(destructive: true)
+        case .create, .push: alert.applyConfirmationKeys()
+        }
         if !stack.arrangedSubviews.isEmpty {
             stack.frame = NSRect(x: 0, y: 0, width: 380, height: stack.fittingSize.height)
             alert.accessoryView = stack

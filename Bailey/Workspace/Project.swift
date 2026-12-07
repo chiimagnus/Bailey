@@ -13,6 +13,13 @@ import Observation
 final class Project: nonisolated Identifiable {
     nonisolated let id = UUID()
 
+    struct ClosedTab {
+        let projectID: UUID
+        let snapshot: SessionSnapshot.ProjectSnapshot.TabSnapshot
+        let groupID: UUID?
+        let indexInGroup: Int?
+    }
+
     /// The directory selected when adding a project. Never follows a terminal.
     var customDirectory: String {
         didSet { if customDirectory != oldValue { onSnapshotChange?() } }
@@ -67,6 +74,7 @@ final class Project: nonisolated Identifiable {
 
     @ObservationIgnored var onSnapshotChange: (() -> Void)?
     @ObservationIgnored var onPresentationWindow: (() -> NSWindow?)?
+    @ObservationIgnored var onClosedTab: ((ClosedTab) -> Void)?
     private(set) var isClosingPanels = false
     init(customDirectory: String, sshHost: String? = nil, pinnedFile: String? = nil,
          customName: String? = nil, layout: DockWindowLayout) {
@@ -817,14 +825,17 @@ final class Project: nonisolated Identifiable {
     /// Closes one tab's content. Dirty edits require confirmation; an exited
     /// shell is removed without terminating it again.
     func closeContent(_ content: PaneContent, terminate: Bool = true) {
+        closeContent(content, terminate: terminate, rememberingClose: false)
+    }
+
+    private func closeContent(_ content: PaneContent, terminate: Bool = true, rememberingClose: Bool) {
         guard !isClosingPanels, !content.isClosing else { return }
         switch content {
-        case .session(let session):
-            if terminate { session.terminate() }
-            removeTabWithContent(content.id)
+        case .session:
+            removeTabWithContent(content.id, rememberingClose: rememberingClose, terminateSession: terminate)
         case .file, .diff:
             guard content.hasUnresolvedSave else {
-                removeTabWithContent(content.id)
+                removeTabWithContent(content.id, rememberingClose: rememberingClose)
                 return
             }
             // Closing is a focus transition, but it must not let a late
@@ -834,10 +845,10 @@ final class Project: nonisolated Identifiable {
             let window = closeSheetWindow
             Task { @MainActor in
                 _ = await saveBeforeClosing(content, in: window,
-                                            hadPendingSave: hadPendingSave)
+                                            hadPendingSave: hadPendingSave, rememberingClose: rememberingClose)
             }
         case .browser:
-            removeTabWithContent(content.id)
+            removeTabWithContent(content.id, rememberingClose: rememberingClose)
         }
     }
 
@@ -867,7 +878,7 @@ final class Project: nonisolated Identifiable {
     /// batch is presented only after the previous one has fully dismissed.
     @discardableResult
     private func saveBeforeClosing(
-        _ content: PaneContent, in window: NSWindow?, hadPendingSave: Bool = false
+        _ content: PaneContent, in window: NSWindow?, hadPendingSave: Bool = false, rememberingClose: Bool
     ) async -> Bool {
         let wasSaving = hadPendingSave || content.isSaving
         await content.save()
@@ -877,14 +888,16 @@ final class Project: nonisolated Identifiable {
             return true
         }
         guard content.hasUnresolvedSave else {
-            removeTabWithContent(content.id)
+            removeTabWithContent(content.id, rememberingClose: rememberingClose)
             return false
         }
-        return await confirmCloseUnsaved(content, in: window)
+        return await confirmCloseUnsaved(content, in: window, rememberingClose: rememberingClose)
     }
 
     @discardableResult
-    private func confirmCloseUnsaved(_ content: PaneContent, in window: NSWindow?) async -> Bool {
+    private func confirmCloseUnsaved(
+        _ content: PaneContent, in window: NSWindow?, rememberingClose: Bool
+    ) async -> Bool {
         let response = await ProjectCloseConfirmation.present(title: content.title, in: window)
 
         switch response {
@@ -895,10 +908,10 @@ final class Project: nonisolated Identifiable {
                 content.suspendAutoSaveForClose(false)
                 return true
             }
-            removeTabWithContent(content.id)
+            removeTabWithContent(content.id, rememberingClose: rememberingClose)
             return false
         case .alertSecondButtonReturn: // Don't Save
-            removeTabWithContent(content.id)
+            removeTabWithContent(content.id, rememberingClose: rememberingClose)
             return false
         default: // Cancel
             content.suspendAutoSaveForClose(false)
@@ -917,7 +930,7 @@ final class Project: nonisolated Identifiable {
         let cleanContents = targets.filter { !$0.hasUnresolvedSave }
 
         guard !dirtyContents.isEmpty else {
-            cleanContents.forEach { closeContent($0) }
+            cleanContents.forEach { closeContent($0, rememberingClose: true) }
             completion(true)
             return
         }
@@ -930,7 +943,7 @@ final class Project: nonisolated Identifiable {
             for content in dirtyContents {
                 // Save on close first; only failures need the native prompt.
                 if await saveBeforeClosing(content, in: window,
-                                           hadPendingSave: pendingSaves.contains(content.id)) {
+                                           hadPendingSave: pendingSaves.contains(content.id), rememberingClose: true) {
                     dirtyContents.forEach { $0.suspendAutoSaveForClose(false) }
                     completion(false)
                     return
@@ -940,14 +953,13 @@ final class Project: nonisolated Identifiable {
                 content.hasUnresolvedSave && tabs.contains { $0.content.id == content.id }
             }) {
                 content.suspendAutoSaveForClose(true)
-                if await saveBeforeClosing(content, in: window) {
+                if await saveBeforeClosing(content, in: window, rememberingClose: true) {
                     completion(false)
                     return
                 }
             }
             for content in cleanContents {
-                if case .session(let session) = content { session.terminate() }
-                removeTabWithContent(content.id)
+                removeTabWithContent(content.id, rememberingClose: true, terminateSession: true)
             }
             completion(true)
         }
@@ -1016,6 +1028,63 @@ final class Project: nonisolated Identifiable {
         return tab
     }
 
+    /// Captures where to reload this tab, not its live resources or unsaved buffers.
+    func tabSnapshot(_ tab: PaneTab) -> SessionSnapshot.ProjectSnapshot.TabSnapshot? {
+        typealias Snapshot = SessionSnapshot.ProjectSnapshot
+        let content: Snapshot.ContentSnapshot
+        let localFile: Bool
+        switch tab.content {
+        case .session(let session):
+            content = .session(workingDirectory: session.currentDirectoryPath)
+            localFile = false
+        case .file(let file):
+            // Only the original project's SSH identity can reopen a remote path.
+            guard file.workspaceIdentity == nil || file.workspaceIdentity == workspaceIdentity else { return nil }
+            content = .file(path: file.path, editorState: file.editorState)
+            localFile = file.workspaceIdentity == nil
+        case .browser(let browser):
+            content = .browser(url: browser.snapshotURL)
+            localFile = false
+        case .diff(let diff):
+            guard diff.workspaceIdentity == workspaceIdentity else { return nil }
+            content = .diff(repoRoot: diff.repoRoot, path: diff.path, source: diff.source,
+                            untracked: diff.untracked, origPath: diff.origPath)
+            localFile = false
+        }
+        return Snapshot.TabSnapshot(content: content, localFile: localFile)
+    }
+
+    func reopenClosedTab(_ closed: ClosedTab) -> Bool {
+        guard closed.projectID == id, !isClosingPanels else { return false }
+        let snapshot = closed.snapshot
+        let existing: PaneTab?
+        switch snapshot.content {
+        case .file(let path, _):
+            existing = findFileTab(path: path, workspace: snapshot.localFile ? nil : workspaceIdentity)
+        case .diff(let repoRoot, let path, let source, _, _):
+            existing = findDiffTab(repoRoot: repoRoot, path: path, source: source, workspace: workspaceIdentity)
+        case .browser, .session:
+            existing = nil
+        }
+
+        if let existing {
+            keepBrowsingTab(existing.id)
+            selectTab(existing.id)
+            return true
+        }
+
+        let tab = makeTab(content: makeContent(from: snapshot.content, localFile: snapshot.localFile,
+                                               restoredHistory: nil))
+        insertNextToSelected(tab, inGroup: closed.groupID)
+        let item = DockItem.tab(tab.id)
+        if let groupID = closed.groupID, let index = closed.indexInGroup,
+           dock.group(containing: item)?.id == groupID {
+            _ = dock.move(item, into: groupID, index: index, items: [item])
+        }
+        selectTab(tab.id)
+        return true
+    }
+
     /// Restored models enter the project's Dock together. Transient selection
     /// of each reconstructed tab would rebuild every earlier tab's layout.
     @discardableResult
@@ -1078,14 +1147,22 @@ final class Project: nonisolated Identifiable {
         }
     }
 
-    private func removeTabWithContent(_ contentID: UUID) {
-        guard let tab = tabs.first(where: { $0.content.id == contentID }) else { return }
-        remove(tabID: tab.id)
-    }
-
-    private func remove(tabID: UUID) {
-        guard let index = tabs.firstIndex(where: { $0.id == tabID }) else { return }
+    private func removeTabWithContent(
+        _ contentID: UUID, rememberingClose: Bool, terminateSession: Bool = false
+    ) {
+        guard let index = tabs.firstIndex(where: { $0.content.id == contentID }) else { return }
         let tab = tabs[index]
+        let tabID = tab.id
+        let closed: ClosedTab?
+        if rememberingClose, let snapshot = tabSnapshot(tab) {
+            let item = DockItem.tab(tabID)
+            let group = dock.group(containing: item)
+            closed = ClosedTab(projectID: id, snapshot: snapshot, groupID: group?.id,
+                               indexInGroup: group?.items.firstIndex(of: item))
+        } else {
+            closed = nil
+        }
+        if terminateSession, case .session(let session) = tab.content { session.terminate() }
         retire(tab)
         recentTabIDs.removeAll { $0 == tabID }
         tabs.remove(at: index)
@@ -1093,6 +1170,7 @@ final class Project: nonisolated Identifiable {
             let neighbor = min(index, tabs.count - 1)
             selectedTabID = neighbor >= 0 ? tabs[neighbor].id : nil
         }
+        if let closed { onClosedTab?(closed) }
         // Emptying the project does not close it — the project row stays in the
         // sidebar until the user explicitly closes it.
     }

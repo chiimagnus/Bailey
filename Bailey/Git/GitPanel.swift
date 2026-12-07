@@ -178,7 +178,6 @@ struct GitPanel: View {
                 ConfirmationCard(
                     title: discardTitle(for: pendingDiscard.entry),
                     confirmTitle: discardActionTitle(for: pendingDiscard.entry),
-                    destructive: true,
                     canConfirm: canConfirmDiscard,
                     cancel: { self.pendingDiscard = nil },
                     confirm: {
@@ -201,7 +200,6 @@ struct GitPanel: View {
                 confirmTitle: pendingDiscardAllTrigger == .discardAll
                     ? String(localized: "Discard All Changes", table: "Sidebar")
                     : String(localized: "Discard Changes", table: "Sidebar"),
-                destructive: true,
                 canConfirm: canConfirmDiscard,
                 cancel: dismissDiscardAll,
                 confirm: {

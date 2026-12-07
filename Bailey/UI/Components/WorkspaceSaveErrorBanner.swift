@@ -93,6 +93,7 @@ private struct WorkspaceSaveConflictSheet: View {
                         }
                     }
                 }
+                .keyboardShortcut(AlertShortcuts.destructive)
                 .disabled(comparison == nil || saving || error != nil)
                 .accessibilityIdentifier("bailey.saveConflict.overwrite")
             }

@@ -1294,7 +1294,7 @@ final class CSVPreviewUITests: XCTestCase {
         }
         let initial = openReview(containing: "Item,ext")
         XCTAssertEqual(try Data(contentsOf: file), external)
-        app.buttons["Cancel"].firstMatch.click()
+        app.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(initial.waitForNonExistence(timeout: 5))
         XCTAssertTrue(table.staticTexts["draft"].exists)
         XCTAssertEqual(try Data(contentsOf: file), external)
@@ -1302,7 +1302,10 @@ final class CSVPreviewUITests: XCTestCase {
         try newer.write(to: file, options: .atomic)
         let overwrite = app.buttons["bailey.saveConflict.overwrite"].firstMatch
         XCTAssertTrue(overwrite.isEnabled)
-        overwrite.click()
+        app.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(overwrite.exists, "Return must not overwrite the file")
+        XCTAssertEqual(try Data(contentsOf: file), newer)
+        app.typeKey(.return, modifierFlags: .command)
         let again = app.buttons["Compare Again"].firstMatch
         XCTAssertTrue(again.waitForExistence(timeout: 10))
         XCTAssertFalse(overwrite.isEnabled)
@@ -1313,7 +1316,7 @@ final class CSVPreviewUITests: XCTestCase {
             (review.value as? String)?.contains("Item,two") == true && overwrite.isEnabled
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [refreshed], timeout: 15), .completed)
-        overwrite.click()
+        app.typeKey(.return, modifierFlags: .command)
         let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             (try? Data(contentsOf: file)) == draft && !overwrite.exists
         }, object: nil)
