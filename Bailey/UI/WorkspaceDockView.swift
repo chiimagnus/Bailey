@@ -390,6 +390,7 @@ private struct EmptyDockGroup: View {
                         .padding(4)
                         .background(item == .projects ? Color.secondary.opacity(0.14) : .clear,
                                     in: RoundedRectangle(cornerRadius: 6))
+                        .layoutPriority(1)
                 }
                 WindowDragArea().frame(maxWidth: .infinity)
             }
@@ -398,20 +399,64 @@ private struct EmptyDockGroup: View {
             if group.items.contains(.projects) {
                 ProjectsPanelView(manager: manager)
             } else if showsAddProject {
-                Button {
-                    manager.chooseFolders()
-                } label: {
-                    Label(String(localized: "Add Projects…", table: "Interface"), systemImage: "folder.badge.plus")
-                }
-                .buttonStyle(.borderless)
-                .accessibilityIdentifier("bailey.emptyState.addFolder")
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                WorkspaceEmptyState(
+                    space: AppSettings.shared.spacesEnabled
+                        ? manager.spaces.first { $0.id == manager.selectedSpaceID } : nil,
+                    addProject: manager.chooseFolders
+                )
             } else {
                 Color.clear
             }
         }
         .contentShape(Rectangle())
         .onDrop(of: [UTType.fileURL.identifier], delegate: FinderWindowDrop(manager: manager))
+    }
+}
+
+private struct WorkspaceEmptyState: View {
+    let space: WorkspaceWindowModel.Space?
+    let addProject: () -> Void
+
+    private var addButton: some View {
+        Button(String(localized: "Add Projects…", table: "Interface"), action: addProject)
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("bailey.emptyState.addFolder")
+    }
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            VStack(spacing: 14) {
+                VStack(spacing: 7) {
+                    Group {
+                        if let space {
+                            SpaceGlyph(icon: space.icon, size: 27)
+                        } else {
+                            Image(systemName: "folder")
+                                .font(.system(size: 27, weight: .light))
+                        }
+                    }
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                    .padding(.bottom, 4)
+
+                    Text(space?.displayName ?? String(localized: "No open projects", table: "Interface"))
+                        .font(.title3.weight(.semibold))
+                        .lineLimit(2)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("bailey.emptyState.title")
+                    Text("Drop a folder here to add it as a project.", tableName: "Interface")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                .multilineTextAlignment(.center)
+                addButton
+            }
+            .frame(maxWidth: 280)
+            .fixedSize(horizontal: false, vertical: true)
+            addButton
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

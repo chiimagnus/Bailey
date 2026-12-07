@@ -1260,19 +1260,39 @@ final class WorkspaceRetentionUITests: XCTestCase {
     }
 
     func testFreshWindowShowsRealDockBeforeAddingAnyProject() throws {
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en")
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "theme = \"dark\"\nworkspace.spaces-enabled = false\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
+                                                   clipboardIsReadOnly: true)
         let window = app.windows.firstMatch
-        XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 10))
-        XCTAssertTrue(window.buttons["bailey.projects.space"].firstMatch.exists)
+        let add = window.buttons["bailey.emptyState.addFolder"]
+        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        let title = window.staticTexts["bailey.emptyState.title"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertEqual(title.label, "No open projects")
+        XCTAssertTrue(window.staticTexts["Drop a folder here to add it as a project."].exists)
+        XCTAssertFalse(window.buttons["bailey.projects.space"].firstMatch.exists)
         XCTAssertFalse(window.buttons["bailey.project.row"].firstMatch.exists)
         XCTAssertGreaterThanOrEqual(window.descendants(matching: .any).matching(identifier: "bailey.dock.divider").count, 2)
+        let appearance = XCTAttachment(screenshot: window.screenshot())
+        appearance.name = "Empty window - dark"
+        appearance.lifetime = .keepAlways
+        self.add(appearance)
+
+        add.click()
+        let picker = window.sheets.firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 10))
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(title.exists)
     }
 
     func testNativeSpaceMenuSwitchesByClickNumberAndArrowKeys() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("alpha/README.md", text: "# Alpha remains open\n")
-        _ = try fixture.file(".config/bailey-dev/config.toml", text: "workspace.spaces-enabled = true\n")
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "theme = \"light\"\nworkspace.spaces-enabled = true\n")
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
                                                    project: file.deletingLastPathComponent(), clipboardIsReadOnly: true)
         let window = app.windows.firstMatch
@@ -1313,6 +1333,12 @@ final class WorkspaceRetentionUITests: XCTestCase {
         newEntry.click()
         XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 5))
         XCTAssertFalse(project("alpha").exists)
+        let title = window.staticTexts["bailey.emptyState.title"]
+        XCTAssertEqual(title.label, "Untitled Space")
+        let emptyAppearance = XCTAttachment(screenshot: window.screenshot())
+        emptyAppearance.name = "Empty space - light"
+        emptyAppearance.lifetime = .keepAlways
+        add(emptyAppearance)
         spaceMenu.click()
         defaultEntry.click()
         XCTAssertTrue(project("alpha").waitForExistence(timeout: 10))
