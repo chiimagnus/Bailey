@@ -347,6 +347,9 @@ final class KeyboardShortcutsTests: XCTestCase {
             (.diffLayout, "u", [.option, .command]), (.newTerminal, "t", .command),
             (.clearTerminal, "k", .command), (.focusAddressBar, "l", .command),
             (.reloadPage, "r", .command), (.newWindow, "n", [.shift, .command]),
+            (.togglePreview, "v", [.command, .shift]),
+            (.sideBySidePreview, "v", [.command, .shift, .option]),
+            (.commit, KeyEquivalent.return.character, .command),
             (.zoomIn, "+", .command), (.zoomOut, "-", .command), (.resetZoom, "0", .command),
         ]
         let positions: [(ShortcutCommand.PositionFamily, EventModifiers)] = [
@@ -458,6 +461,64 @@ final class KeyboardShortcutsTests: XCTestCase {
             menu.performActionForItem(at: itemIndex)
             XCTAssertEqual(selected, index, "Pointer accessibility must not depend on a binding")
         }
+    }
+
+    func testDefaultPreviewAlternateRequiresBothStockBindings() throws {
+        let settings = load()
+        let replacement = ShortcutBinding(key: "j", modifiers: [.command, .control])
+        XCTAssertTrue(settings.usesDefaultPreviewAlternate)
+        try settings.setShortcut(nil, for: .sideBySidePreview)
+        XCTAssertFalse(load().usesDefaultPreviewAlternate)
+        XCTAssertNil(load().shortcut(for: .sideBySidePreview))
+        XCTAssertThrowsError(try settings.setShortcut(ShortcutCommand.sideBySidePreview.defaultBinding, for: .find)) {
+            XCTAssertEqual($0 as? ShortcutBindingError, .reserved)
+        }
+        try settings.resetShortcut(for: .sideBySidePreview)
+        try settings.setShortcut(replacement, for: .togglePreview)
+        XCTAssertFalse(load().usesDefaultPreviewAlternate)
+        XCTAssertEqual(load().shortcutBinding(for: .sideBySidePreview), ShortcutCommand.sideBySidePreview.defaultBinding)
+        try settings.resetShortcut(for: .togglePreview)
+        XCTAssertTrue(load().usesDefaultPreviewAlternate)
+    }
+
+    func testGitPanelUsesInjectedCommitShortcutRatherThanSharedSettings() throws {
+        let customized = load()
+        let unbound = AppSettings(
+            configURL: directory.appendingPathComponent("unbound.toml"),
+            languageDefaults: defaults, languageDomain: suite
+        )
+        let replacement = ShortcutBinding(key: "j", modifiers: [.command, .control])
+        try customized.setShortcut(replacement, for: .commit)
+        try unbound.setShortcut(nil, for: .commit)
+
+        let application = WorkspaceApplication()
+        let manager = application.makeWindow()
+        func panel(_ settings: AppSettings) -> GitPanel {
+            GitPanel(
+                settings: settings, model: GitStatusModel(), manager: manager, project: nil, sshHost: nil,
+                openFile: { _ in }, openDiff: { _, _ in }, openCommitDiff: { _, _ in }
+            )
+        }
+        let first = panel(customized)
+        let second = panel(unbound)
+        XCTAssertEqual(first.commitShortcut?.keycaps, ["⌃", "⌘", "J"])
+        XCTAssertNil(second.commitShortcut)
+        try unbound.resetShortcut(for: .commit)
+        XCTAssertEqual(second.commitShortcut?.keycaps, ["⌘", "↩"])
+        XCTAssertEqual(first.commitShortcut?.keycaps, ["⌃", "⌘", "J"])
+    }
+
+    func testCommitReturnIsPersistedWithoutReassigningNativeConfirmation() throws {
+        let settings = load()
+        let original = ShortcutCommand.commit.defaultBinding
+        XCTAssertEqual(original.configValue, "command+return")
+        XCTAssertEqual(ShortcutBinding(configValue: original.configValue), original)
+        XCTAssertEqual(settings.shortcut(for: .commit)?.keycaps, ["⌘", "↩"])
+        try settings.setShortcut(nil, for: .commit)
+        XCTAssertNil(load().shortcut(for: .commit))
+        XCTAssertThrowsError(try settings.setShortcut(original, for: .find))
+        try settings.setShortcut(original, for: .commit)
+        XCTAssertEqual(load().shortcutBinding(for: .commit), original)
     }
 
     func testOrdinaryCommandOverridesShareConflictAndResetAcrossCategories() throws {
@@ -621,6 +682,14 @@ final class KeyboardShortcutsTests: XCTestCase {
             let binding = try XCTUnwrap(ShortcutBinding(configValue: wire))
             XCTAssertThrowsError(try settings.setShortcut(binding, for: .newFile), wire) {
                 XCTAssertEqual($0 as? ShortcutBindingError, .reserved, wire)
+            }
+        }
+        let occupiedNativePairs: [ShortcutCommand] = [
+            .togglePreview, .sideBySidePreview, .commit,
+        ]
+        for owner in occupiedNativePairs {
+            XCTAssertThrowsError(try settings.setShortcut(owner.defaultBinding, for: .newFile)) {
+                XCTAssertEqual($0 as? ShortcutBindingError, .conflict(owner), owner.rawValue)
             }
         }
         for wire in ["control+j", "command+é", "command+K", "shift+command+=", "shift+command+plus", "command+!"] {

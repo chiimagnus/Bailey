@@ -1259,6 +1259,7 @@ struct DockTabGroupView: View {
 
     @ViewBuilder
     private func projectTabMenu(_ tab: PaneTab, closesSelection: Bool, hasOtherWorkTabs: Bool) -> some View {
+        let settings = AppSettings.shared
         let tabID = tab.id
         let previewToggle = project.filePreviewToggle(for: tab)
         let hasActiveDocument = previewToggle != nil && isProjectActive && project.focusedTab?.id == tabID
@@ -1318,16 +1319,20 @@ struct DockTabGroupView: View {
                 guard isProjectActive, let current = currentMenuTab(tabID), project.focusedTab === current else { return }
                 project.toggleFilePreview(for: current)
             }
-            .keyboardShortcut(FilePreviewMode.toggleShortcut)
+            .keyboardShortcut(settings.shortcut(for: .togglePreview))
             .disabled(!hasActiveDocument || !previewToggle.canToggle)
             if case .file = tab.content {
-                toggle.modifierKeyAlternate(.option) {
-                    Button(FilePreviewMode.sideBySide.title) {
-                        guard let current = focusedFileMenuTab(tabID) else { return }
-                        project.showFilePreviewSideBySide(for: current)
-                    }
-                    .keyboardShortcut(FilePreviewMode.sideBySideShortcut)
-                    .disabled(!hasActiveDocument || !previewToggle.canShowSideBySide)
+                let sideBySide = Button(FilePreviewMode.sideBySide.title) {
+                    guard let current = focusedFileMenuTab(tabID) else { return }
+                    project.showFilePreviewSideBySide(for: current)
+                }
+                .keyboardShortcut(settings.shortcut(for: .sideBySidePreview))
+                .disabled(!hasActiveDocument || !previewToggle.canShowSideBySide)
+                if settings.usesDefaultPreviewAlternate {
+                    toggle.modifierKeyAlternate(.option) { sideBySide }
+                } else {
+                    toggle
+                    sideBySide
                 }
             } else {
                 toggle

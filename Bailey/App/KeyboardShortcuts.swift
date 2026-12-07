@@ -23,7 +23,10 @@ enum ShortcutCommand: String, CaseIterable {
     case previousProject = "previous-project"
     case nextTab = "next-tab"
     case previousTab = "previous-tab"
+    case togglePreview = "toggle-preview"
+    case sideBySidePreview = "side-by-side-preview"
     case showGit = "show-git"
+    case commit = "commit"
     case stageAll = "stage-all"
     case diffLayout = "diff-layout"
     case newTerminal = "new-terminal"
@@ -116,8 +119,9 @@ enum ShortcutCommand: String, CaseIterable {
              .tabPosition4, .tabPosition5, .tabPosition6,
              .tabPosition7, .tabPosition8, .tabPosition9: .workspace
         case .newFile, .newFolder, .openFile, .saveFile, .find, .showFiles,
-             .copyAbsolutePath, .copyRelativePath, .revealInFinder, .moveFilesHere, .deselect: .files
-        case .showGit, .stageAll, .diffLayout: .git
+             .copyAbsolutePath, .copyRelativePath, .revealInFinder, .moveFilesHere, .deselect,
+             .togglePreview, .sideBySidePreview: .files
+        case .showGit, .stageAll, .diffLayout, .commit: .git
         case .newTerminal, .clearTerminal: .terminal
         case .focusAddressBar, .reloadPage: .browser
         case .newWindow, .zoomIn, .zoomOut, .resetZoom: .window
@@ -159,6 +163,9 @@ enum ShortcutCommand: String, CaseIterable {
         case .previousProject: LocalizedStringResource("Previous Project", table: "Interface")
         case .nextTab: LocalizedStringResource("Next Tab", table: "Interface")
         case .previousTab: LocalizedStringResource("Previous Tab", table: "Interface")
+        case .togglePreview: LocalizedStringResource("Toggle Preview", table: "Editor")
+        case .sideBySidePreview: LocalizedStringResource("Show Side by Side", table: "Editor")
+        case .commit: LocalizedStringResource("Commit", table: "Sidebar")
         case .showGit: LocalizedStringResource("Git Manager", table: "Sidebar")
         case .stageAll: LocalizedStringResource("Stage All Changes", table: "Sidebar")
         case .diffLayout: LocalizedStringResource("Diff Layout", table: "Git")
@@ -208,6 +215,9 @@ enum ShortcutCommand: String, CaseIterable {
         case .previousProject: ShortcutBinding(key: "[", modifiers: [.command, .option])
         case .nextTab: ShortcutBinding(key: "]", modifiers: [.command, .shift])
         case .previousTab: ShortcutBinding(key: "[", modifiers: [.command, .shift])
+        case .togglePreview: ShortcutBinding(key: "v", modifiers: [.command, .shift])
+        case .sideBySidePreview: ShortcutBinding(key: "v", modifiers: [.command, .shift, .option])
+        case .commit: ShortcutBinding(key: KeyEquivalent.return.character, modifiers: .command)
         case .showGit: ShortcutBinding(key: "g", modifiers: [.command, .shift])
         case .stageAll: ShortcutBinding(key: "y", modifiers: [.command, .shift])
         case .diffLayout: ShortcutBinding(key: "u", modifiers: [.command, .option])
@@ -232,6 +242,13 @@ enum ShortcutCommand: String, CaseIterable {
 extension AppSettings {
     func positionShortcut(_ family: ShortcutCommand.PositionFamily, at index: Int) -> KeyboardShortcut? {
         family.command(at: index).flatMap { shortcut(for: $0) }
+    }
+
+    /// A nil alternate shortcut still inherits the primary key from SwiftUI.
+    /// Keep the original single menu row only while both bindings are stock.
+    var usesDefaultPreviewAlternate: Bool {
+        shortcutBinding(for: .togglePreview) == ShortcutCommand.togglePreview.defaultBinding
+            && shortcutBinding(for: .sideBySidePreview) == ShortcutCommand.sideBySidePreview.defaultBinding
     }
 }
 
@@ -330,6 +347,7 @@ struct ShortcutBinding: Hashable {
         switch logicalKey.lowercased() {
         case "plus": key = "+"
         case "space": key = KeyEquivalent.space.character
+        case "return": key = KeyEquivalent.return.character
         case "left": key = KeyEquivalent.leftArrow.character
         case "right": key = KeyEquivalent.rightArrow.character
         case "up": key = KeyEquivalent.upArrow.character
@@ -352,6 +370,7 @@ struct ShortcutBinding: Hashable {
         let logicalKey = switch key {
         case "+": "plus"
         case KeyEquivalent.space.character: "space"
+        case KeyEquivalent.return.character: "return"
         case KeyEquivalent.leftArrow.character: "left"
         case KeyEquivalent.rightArrow.character: "right"
         case KeyEquivalent.upArrow.character: "up"

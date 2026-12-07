@@ -5,7 +5,6 @@ import UniformTypeIdentifiers
 // MARK: - Git panel
 
 struct GitPanel: View {
-    static let commitShortcut = KeyboardShortcut(.return, modifiers: .command)
     var settings: AppSettings = .shared
     private let themeChanges = Theme.changes
     @Environment(\.colorScheme) private var colorScheme
@@ -1566,6 +1565,8 @@ struct GitPanel: View {
 
     // MARK: Commit box
 
+    var commitShortcut: KeyboardShortcut? { settings.shortcut(for: .commit) }
+
     private var commitBox: some View {
         VStack(spacing: 6) {
             TextField(
@@ -1594,7 +1595,7 @@ struct GitPanel: View {
                         enabled: model.canCommit,
                         isLoading: operationIsLoading(.primaryAction),
                         help: commitButtonHelp,
-                        shortcut: model.canCommit ? Self.commitShortcut : nil,
+                        shortcut: model.canCommit ? commitShortcut : nil,
                         action: performPrimaryAction
                     )
                     commitMenu
@@ -1623,8 +1624,7 @@ struct GitPanel: View {
             Button(model.defaultCommitTitle) {
                 performCommit(includeAll: false, trigger: .commitMenu)
             }
-                .keyboardShortcut(isCommitFieldFocused
-                    ? Self.commitShortcut : nil)
+                .keyboardShortcut(isCommitFieldFocused ? commitShortcut : nil)
                 .disabled(!model.canCommit)
             if !model.stagedEntries.isEmpty {
                 Button(String(localized: "Stage All & Commit", table: "Sidebar")) {
@@ -1699,18 +1699,17 @@ struct GitPanel: View {
     }
 
     private var commitFieldPlaceholder: String {
-        if model.stagedEntries.isEmpty {
-            return !model.hasHead
-                ? String(localized: "Message (stage changes to use ⌘⏎)", table: "Sidebar")
-                : String(localized: "Message (stage changes to use ⌘⏎, or choose Amend)", table: "Sidebar")
+        guard let keys = commitShortcut?.keycaps.joined(),
+              !model.stagedEntries.isEmpty || model.willStageForCommit else {
+            return String(localized: "Commit message", table: "Sidebar")
         }
         if let branch = model.branch {
             return String(
-                localized: "Message (⌘⏎ to commit on “\(branch)”)", table: "Sidebar",
-                comment: "Commit message placeholder. The placeholder is the current branch name."
+                localized: "Message (\(keys) to commit on “\(branch)”)", table: "Sidebar",
+                comment: "Commit message placeholder with the current shortcut and branch name."
             )
         }
-        return String(localized: "Message (⌘⏎ to commit)", table: "Sidebar")
+        return String(localized: "Message (\(keys) to commit)", table: "Sidebar")
     }
 
     private var showSyncButton: Bool {
@@ -1736,10 +1735,10 @@ struct GitPanel: View {
 
     private var commitButtonHelp: String {
         if model.willStageForCommit {
-            return String(localized: "Commit all changes (⌘Return)", table: "Sidebar")
+            return String(localized: "Commit all changes", table: "Sidebar")
         }
         if !model.stagedEntries.isEmpty {
-            return String(localized: "Commit staged changes (⌘Return)", table: "Sidebar")
+            return String(localized: "Commit staged changes", table: "Sidebar")
         }
         return model.defaultCommitTitle
     }

@@ -10,9 +10,6 @@ import UniformTypeIdentifiers
 enum FilePreviewMode {
     case source, preview, sideBySide
 
-    static let toggleShortcut = KeyboardShortcut("v", modifiers: [.command, .shift])
-    static let sideBySideShortcut = KeyboardShortcut(toggleShortcut.key, modifiers: toggleShortcut.modifiers.union(.option))
-
     var title: String {
         switch self {
         case .source: String(localized: "Show Source", table: "Editor")

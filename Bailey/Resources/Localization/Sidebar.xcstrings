@@ -699,22 +699,32 @@
         }
       }
     },
-    "Commit all changes (⌘Return)" : {
+    "Commit all changes" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "提交全部更改，包括未忽略的新文件（⌘Return）"
+            "value" : "提交全部更改，包括未忽略的新文件"
           }
         }
       }
     },
-    "Commit staged changes (⌘Return)" : {
+    "Commit staged changes" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "提交已暂存的更改（⌘Return）"
+            "value" : "提交已暂存的更改"
+          }
+        }
+      }
+    },
+    "Commit message" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "提交说明"
           }
         }
       }
@@ -1200,43 +1210,23 @@
         }
       }
     },
-    "Message (stage changes to use ⌘⏎)" : {
+    "Message (%@ to commit on “%@”)" : {
+      "comment" : "Commit message placeholder with the current shortcut and branch name.",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "说明（暂存更改后可用 ⌘⏎）"
+            "value" : "说明（%1$@ 提交到“%2$@”）"
           }
         }
       }
     },
-    "Message (stage changes to use ⌘⏎, or choose Amend)" : {
+    "Message (%@ to commit)" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "说明（暂存更改后可用 ⌘⏎，或选择“修订”）"
-          }
-        }
-      }
-    },
-    "Message (⌘⏎ to commit on “%@”)" : {
-      "comment" : "Commit message placeholder. The placeholder is the current branch name.",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "说明（⌘⏎ 提交到“%@”）"
-          }
-        }
-      }
-    },
-    "Message (⌘⏎ to commit)" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "说明（⌘⏎ 提交）"
+            "value" : "说明（%@ 提交）"
           }
         }
       }

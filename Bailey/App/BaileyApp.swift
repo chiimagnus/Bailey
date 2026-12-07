@@ -551,17 +551,21 @@ private struct BaileyCommands: Commands {
             Divider()
 
             let previewTitle = manager?.filePreviewMenuTitle
-            Button(previewTitle ?? FilePreviewMode.preview.title) {
+            let togglePreview = Button(previewTitle ?? FilePreviewMode.preview.title) {
                 manager?.toggleFilePreview()
             }
-            .keyboardShortcut(FilePreviewMode.toggleShortcut)
+            .keyboardShortcut(settings.shortcut(for: .togglePreview))
             .disabled(previewTitle == nil)
-            .modifierKeyAlternate(.option) {
-                Button(FilePreviewMode.sideBySide.title) {
-                    manager?.showFilePreviewSideBySide()
-                }
-                .keyboardShortcut(FilePreviewMode.sideBySideShortcut)
-                .disabled(manager?.canShowFilePreviewSideBySide != true)
+            let sideBySide = Button(FilePreviewMode.sideBySide.title) {
+                manager?.showFilePreviewSideBySide()
+            }
+            .keyboardShortcut(settings.shortcut(for: .sideBySidePreview))
+            .disabled(manager?.canShowFilePreviewSideBySide != true)
+            if settings.usesDefaultPreviewAlternate {
+                togglePreview.modifierKeyAlternate(.option) { sideBySide }
+            } else {
+                togglePreview
+                sideBySide
             }
 
             Divider()
@@ -623,7 +627,7 @@ private struct BaileyCommands: Commands {
                     guard let git = gitForMenu, git.canCommit else { return }
                     git.commit(message: git.commitMessage, includeAll: false)
                 }
-                .keyboardShortcut(GitPanel.commitShortcut)
+                .keyboardShortcut(settings.shortcut(for: .commit))
                 .disabled(gitForMenu?.canCommit != true)
             }
 
