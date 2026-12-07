@@ -504,9 +504,7 @@ private struct BaileyCommands: Commands {
                                 isSelected: manager.selectedSpaceID == space.id
                             )
                         }
-                        .keyboardShortcut(index < 9
-                            ? KeyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: [.command, .option])
-                            : nil)
+                        .keyboardShortcut(WorkspaceWindowModel.Space.directShortcut(at: index))
                     }
                 }
             }

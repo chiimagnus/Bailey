@@ -184,10 +184,12 @@ struct SpaceSwitcher: View {
     let manager: WorkspaceWindowModel
     let availableWidth: CGFloat
     @State private var scrollPosition = ScrollPosition()
+    @State private var hoveredSpaceID: UUID?
 
     var body: some View {
         let spaces = manager.spaces
         let selection = manager.selectedSpaceID
+        let hoveredIndex = spaces.firstIndex { $0.id == hoveredSpaceID }
         let contentWidth = Self.itemWidth * CGFloat(spaces.count)
         let width = min(contentWidth, availableWidth)
         Group {
@@ -210,6 +212,8 @@ struct SpaceSwitcher: View {
         .accessibilityLabel(String(localized: "Space", table: "Interface"))
         .accessibilityIdentifier("bailey.projects.spacePicker")
         .contextMenu { ProjectsPanelMenu(manager: manager, spaceID: manager.selectedSpaceID) }
+        .tooltip(forHoveredText: hoveredIndex.map { spaces[$0].displayName },
+                 shortcut: hoveredIndex.flatMap(WorkspaceWindowModel.Space.directShortcut(at:)))
     }
 
     private func buttons(_ spaces: [WorkspaceWindowModel.Space], selection: UUID) -> some View {
@@ -230,7 +234,13 @@ struct SpaceSwitcher: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(space.displayName)
+                .onHover { hovering in
+                    if hovering {
+                        hoveredSpaceID = space.id
+                    } else if hoveredSpaceID == space.id {
+                        hoveredSpaceID = nil
+                    }
+                }
                 .accessibilityLabel(space.displayName)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier("bailey.projects.space")
