@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import Bailey
 
@@ -189,7 +190,8 @@ final class NativeGitHistoryFileTests: XCTestCase {
         let table = root.appendingPathComponent("table.csv")
         let svg = root.appendingPathComponent("graphic.svg")
         try png(2).write(to: image)
-        try Data("label,value\ncommitted,1\n".utf8).write(to: table)
+        let priorTable = "label,value\r\ncommitted,\"第一行\r\n第二行\"\r\n"
+        try Data(priorTable.utf8).write(to: table)
         try Data("<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><rect width='10' height='10' fill='blue'/></svg>".utf8)
             .write(to: svg)
         _ = try git(["add", "."], in: root)
@@ -229,8 +231,28 @@ final class NativeGitHistoryFileTests: XCTestCase {
         let grid = try await requireVersionFile(csv)
         let snapshot = try await grid.delimitedSnapshot()
         let accepted = try XCTUnwrap(snapshot)
-        XCTAssertTrue(grid.text.contains("committed,1"))
+        XCTAssertEqual(Data(grid.text.utf8), Data(priorTable.utf8))
         XCTAssertFalse(grid.canEditDelimited(accepted))
+
+        let host = NSHostingView(rootView: FileViewerView(file: grid, rendersOnlyPreview: true))
+        let window = NSWindow(contentRect: NSRect(x: -800, y: -800, width: 520, height: 340),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { grid.retireContent(); window.close() }
+        try await wait {
+            host.layoutSubtreeIfNeeded()
+            return grid.delimitedTable.grid?.table.numberOfRows == 1
+        }
+        let native = try XCTUnwrap(grid.delimitedTable.grid)
+        XCTAssertEqual(native.table.rect(ofRow: 0).height, native.table.rowHeight)
+        native.table.onEdit(.init(row: 0, column: 1))
+        let inspector = try XCTUnwrap(native.activeEditor)
+        XCTAssertFalse(inspector.isEditable)
+        XCTAssertTrue(inspector.isSelectable)
+        XCTAssertEqual(inspector.string, "第一行\r\n第二行")
+        XCTAssertEqual(try Data(contentsOf: table), Data(priorTable.utf8))
         XCTAssertTrue(try git(["status", "--porcelain"], in: root).isEmpty)
     }
 

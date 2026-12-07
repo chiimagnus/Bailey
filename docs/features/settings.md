@@ -21,7 +21,8 @@ File Manager、Git Manager、Spaces，以及连接设置（端口转发、手机
 后退后改选其他分类会清除原本可前进的记录。
 
 General 设置 System／Light／Dark 外观、明暗 Ghostty 主题和「标签页 → 字号」。
-Text Editor 设置源码／Diff、CSV／TSV、Markdown 阅读字号及折行；Terminal 设置终端字号、等宽字体家族、光标、Option 和历史。
+Text Editor 设置下表的编辑器、表格和阅读字号。折行开关只作用于源码编辑器，不改变预览排版。
+Terminal 设置终端字号、等宽字体家族、光标、Option 和历史。
 系统字体家族仅在首次展示 Terminal 字体选择器时枚举，其他页面和 App 启动不预载该列表。
 
 ### 字号与内容缩放
@@ -31,7 +32,7 @@ Text Editor 设置源码／Diff、CSV／TSV、Markdown 阅读字号及折行；T
 | 标签页 → 字号 | 项目、文件管理器和 Git 管理器的内容，不影响 Dock 标签标题 | `panel.font-size` | 17 pt |
 | 终端字号 | Terminal | `font-size` | 17 pt |
 | 编辑器字号 | 所有源码与 Git Diff | `editor.font-size` | 17 pt |
-| 表格字号 | CSV／TSV | `table.font-size` | 17 pt |
+| 表格字号 | CSV／TSV 和 XLSX／XLTX 工作表 | `table.font-size` | 17 pt |
 | 阅读字号 | Markdown 预览 | `reader.font-size` | 17 pt |
 
 五组字号的范围均为 8–32 pt。源码与终端继续共用等宽字体家族，字号独立。

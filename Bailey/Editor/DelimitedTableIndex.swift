@@ -54,7 +54,6 @@ nonisolated struct DelimitedTableIndex: Sendable {
     struct Record: Sendable {
         let source: NSRange
         let lineEndingLength: Int
-        let displayLineCount: Int
         fileprivate let fieldIndices: Range<Int>
         var fieldCount: Int { fieldIndices.count }
     }
@@ -240,24 +239,15 @@ nonisolated struct DelimitedTableIndex: Sendable {
         private var recordLine = 1
         private var line = 1
         private var lineStart = 0
-        private var fieldDisplayLines = 1
-        private var recordDisplayLines = 1
 
         mutating func consume(_ unit: UInt16, length: Int, separator: UInt16) -> Bool {
             if unit == 0 { fail(.nul); return false }
-            // Count visible explicit line breaks while scanning; CRLF is one unit here.
             if unit == 10 || unit == 13 {
-                if phase == .quoted, offset - fieldStart <= displayLimit { fieldDisplayLines += 1 }
                 if phase != .quoted, !finishRecord(endingLength: length) { return false }
                 offset += length
                 line += 1
                 lineStart = offset
                 return true
-            }
-            switch unit {
-            case 11, 12, 133, 0x2028, 0x2029:
-                if offset - fieldStart < displayLimit + (phase == .quoted ? 1 : 0) { fieldDisplayLines += 1 }
-            default: break
             }
             switch phase {
             case .quoted:
@@ -281,11 +271,7 @@ nonisolated struct DelimitedTableIndex: Sendable {
 
         private mutating func finishField() -> Bool {
             guard fields.count < maximumFields else { fail(.fieldLimit); return false }
-            if fields.count - recordFirstField < maximumColumns {
-                recordDisplayLines = max(recordDisplayLines, fieldDisplayLines)
-            }
             fields.append(Field(fieldStart, endingAt: offset))
-            fieldDisplayLines = 1
             return true
         }
 
@@ -300,9 +286,7 @@ nonisolated struct DelimitedTableIndex: Sendable {
                               line: recordLine, column: 1)
             }
             records.append(Record(source: NSRange(location: recordStart, length: end - recordStart),
-                                  lineEndingLength: endingLength,
-                                  displayLineCount: recordDisplayLines, fieldIndices: indices))
-            recordDisplayLines = 1
+                                  lineEndingLength: endingLength, fieldIndices: indices))
             recordStart = end
             fieldStart = end
             recordFirstField = fields.count

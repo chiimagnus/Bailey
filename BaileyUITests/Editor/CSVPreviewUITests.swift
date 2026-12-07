@@ -139,7 +139,7 @@ final class CSVPreviewUITests: XCTestCase {
             XCTAssertTrue(last.isHittable)
             XCTAssertEqual(last.frame.minY, geometry.minY, accuracy: 1)
             XCTAssertEqual(last.frame.height, geometry.height, accuracy: 1,
-                           "Hiding the wrapped column must not collapse records")
+                           "Horizontal scrolling keeps fixed-height records stable")
             if columns == 4096 {
                 let scroll = window.scrollViews.containing(.table, identifier: "bailey.csv.table").firstMatch
                 let bar = try XCTUnwrap(scroll.scrollBars.allElementsBoundByIndex.first { $0.frame.width > $0.frame.height })
@@ -163,7 +163,7 @@ final class CSVPreviewUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), Data(source.utf8))
     }
 
-    func testColumnDividerDragReflowsCSVAndDoubleClickRestoresReadableFit() throws {
+    func testColumnDividerChangesWidthWithoutReflowAndDoubleClickRestoresFit() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let cjk = String(repeating: "页岩", count: 26)
@@ -182,7 +182,9 @@ final class CSVPreviewUITests: XCTestCase {
         XCTAssertTrue(body.waitForExistence(timeout: 12))
         let initialWidth = header.frame.width
         let initialHeight = body.frame.height
-        XCTAssertGreaterThan(initialHeight, 30, "The initial readable width already wraps this CJK field")
+        let short = table.staticTexts["short"]
+        XCTAssertTrue(short.waitForExistence(timeout: 5))
+        XCTAssertEqual(initialHeight, short.frame.height, accuracy: 1, "Long CJK and short text have the same row height")
         XCTAssertLessThan(initialWidth, table.frame.width)
         func divider() -> XCUICoordinate {
             header.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
@@ -191,10 +193,10 @@ final class CSVPreviewUITests: XCTestCase {
         let start = divider()
         start.click(forDuration: 0.15, thenDragTo: start.withOffset(CGVector(dx: -48, dy: 0)))
         let narrower = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            header.frame.width < initialWidth - 24 && body.frame.height > initialHeight + 12
+            header.frame.width < initialWidth - 24 && abs(body.frame.height - initialHeight) < 2
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [narrower], timeout: 8), .completed,
-                       "Dragging the actual divider narrows the column and grows the record")
+                       "Dragging the actual divider narrows the column without growing the record")
         let narrow = XCTAttachment(screenshot: window.screenshot())
         narrow.name = "CSV after narrowing the native divider"
         narrow.lifetime = .keepAlways
@@ -204,7 +206,7 @@ final class CSVPreviewUITests: XCTestCase {
             abs(header.frame.width - initialWidth) < 2 && abs(body.frame.height - initialHeight) < 2
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [fitted], timeout: 8), .completed,
-                       "Double-clicking the same divider restores readable fit and reflows the original field")
+                       "Double-clicking the divider restores readable width, with the same row height")
         XCTAssertFalse(window.textViews["bailey.csv.cell.editor"].exists)
         XCTAssertTrue(table.staticTexts["1"].exists)
         XCTAssertEqual(try Data(contentsOf: file), Data(source.utf8))
@@ -914,7 +916,7 @@ final class CSVPreviewUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 10), .completed)
     }
 
-    func testMultilineFieldsRenderAndEditInTheTableWithoutPopover() throws {
+    func testSingleLineCellsStillEditAndSaveMultilineFieldsWithoutPopover() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let original = "编号,文本,值\n001,含\tTab 字段,1\n002,\"包含\n换行\",=1+1\n003,中文🛰️11,11131\n"
@@ -929,11 +931,13 @@ final class CSVPreviewUITests: XCTestCase {
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         let multi = table.staticTexts.matching(NSPredicate(format: "value == %@", "包含\n换行")).firstMatch
         XCTAssertTrue(multi.exists, app.debugDescription)
-        XCTAssertGreaterThan(multi.frame.height, first.frame.height)
-        let before = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        before.name = "CSV actual multiline display"
-        before.lifetime = .keepAlways
-        add(before)
+        XCTAssertEqual(multi.frame.height, first.frame.height, accuracy: 1)
+        multi.doubleClick()
+        let inspect = WorkspaceUITestSupport.element("bailey.csv.cell.editor", in: app)
+        XCTAssertTrue(inspect.waitForExistence(timeout: 5))
+        XCTAssertEqual(inspect.value as? String, "包含\n换行")
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        XCTAssertTrue(inspect.waitForNonExistence(timeout: 5))
         first.doubleClick()
         let editor = WorkspaceUITestSupport.element("bailey.csv.cell.editor", in: app)
         XCTAssertTrue(editor.waitForExistence(timeout: 5))

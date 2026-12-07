@@ -21,21 +21,13 @@ final class DelimitedGridInteractionTests: XCTestCase {
         return try XCTUnwrap(table.headerView).headerRect(ofColumn: index)
     }
 
-    private func waitForLayout(in host: NSView, until ready: () -> Bool) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-        while !ready(), ContinuousClock.now < deadline {
-            host.layoutSubtreeIfNeeded()
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        XCTAssertTrue(ready(), "Native CSV row layout did not settle")
-    }
-
-    func testReadableColumnFitWrapsNaturalLinesWithoutBreakingLongTokens() async throws {
+    func testReadableColumnFitClipsEveryFieldToOneLine() async throws {
         let latin = String(repeating: "AbCd", count: 325)
         let cjk = String(repeating: "中文材料", count: 15)
         let prose = String(repeating: "alpha beta ", count: 12)
         let physicalLines = "one\r\n\r\ntwo\r\n"
-        let original = "Value,ID\r\n\(latin),1\r\n\(cjk),2\r\n\(prose),3\r\n\"\(physicalLines)\",4\r\nend,1\r\n"
+        let hidden = String(repeating: "invisible", count: 110)
+        let original = "Value,ID\r\n\(latin),1\r\n\(cjk),\"2\r\n\(hidden)\"\r\n\(prose),3\r\n\"\(physicalLines)\",4\r\nend,1\r\n"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".csv")
         try Data(original.utf8).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -57,29 +49,23 @@ final class DelimitedGridInteractionTests: XCTestCase {
             let index = try XCTUnwrap(table.tableColumns.firstIndex { $0 === column })
             return grid.tableView(table, sizeToFitWidthOfColumn: index)
         }
-        try await waitForLayout(in: host) {
-            table.rect(ofRow: 1).height > table.rowHeight && table.rect(ofRow: 2).height > table.rowHeight
-        }
-        let compact = table.rect(ofRow: 0).height
-        let hardHeight = table.rect(ofRow: 3).height
+        let compact = table.rowHeight
         let reading = try fit(longColumn)
         let label = try XCTUnwrap(table.documentView(atColumn: 0, row: 0, makeIfNecessary: false) as? NSTextField)
         let font = try XCTUnwrap(label.font)
         let measure = max(
             (String(repeating: "0", count: 20) as NSString).size(withAttributes: [.font: font]).width,
             (String(repeating: "田", count: 20) as NSString).size(withAttributes: [.font: font]).width)
-        let scale = font.pointSize / CGFloat(FontSizeRole.table.defaultSize)
-        XCTAssertEqual(hardHeight, compact + 3 * (compact - ceil(4 * scale)), accuracy: 1)
+        let scale = DelimitedCellLayout.scale(for: font.pointSize)
         XCTAssertEqual(reading, ceil(measure + 8 * scale + 1), accuracy: 1)
         XCTAssertEqual(table.documentColumns[0].width, reading, accuracy: 1, "Initial and explicit fit agree")
         longColumn.width = reading
         host.layoutSubtreeIfNeeded()
-        XCTAssertEqual(table.rect(ofRow: 0).height, compact, accuracy: 1, "An indivisible Latin word is clipped, not fragmented")
-        XCTAssertGreaterThan(table.rect(ofRow: 1).height, compact, "The same width wraps permitted CJK boundaries")
-        XCTAssertGreaterThan(table.rect(ofRow: 2).height, compact, "Spaces allow natural wrapping")
-        XCTAssertEqual(table.rect(ofRow: 3).height, hardHeight, accuracy: 1, "Blank and trailing physical lines survive")
+        for row in 0..<table.numberOfRows {
+            XCTAssertEqual(table.rect(ofRow: row).height, compact, "Long Latin, CJK, prose and explicit line breaks are all single-line")
+        }
         let short = try XCTUnwrap(table.nativeColumn(for: 1))
-        XCTAssertLessThan(try fit(short), reading / 2)
+        XCTAssertLessThan(try fit(short), reading / 2, "A hidden continuation must not inflate the fitted width")
         func followingCellPixels(row: Int) throws -> Data {
             let cell = try XCTUnwrap(table.documentView(atColumn: 1, row: row, makeIfNecessary: false) as? NSTextField)
             XCTAssertEqual(cell.stringValue, "1")
@@ -95,15 +81,6 @@ final class DelimitedGridInteractionTests: XCTestCase {
         }
         XCTAssertEqual(try followingCellPixels(row: 0), try followingCellPixels(row: 4),
                        "Clipped Latin cannot paint over the same short sibling glyph")
-        let bitmap = try XCTUnwrap(grid.bitmapImageRepForCachingDisplay(in: grid.bounds))
-        grid.cacheDisplay(in: grid.bounds, to: bitmap)
-        let image = NSImage(size: grid.bounds.size)
-        image.addRepresentation(bitmap)
-        let evidence = XCTAttachment(image: image)
-        evidence.name = "Native CSV natural wrap and adjacent column"
-        evidence.lifetime = .keepAlways
-        add(evidence)
-
         let manual = reading * 2
         longColumn.width = manual
         host.layoutSubtreeIfNeeded()
@@ -121,7 +98,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), Data(original.utf8))
     }
 
-    func testHorizontalRevealKeepsWrappedRowGeometryStable() async throws {
+    func testHorizontalRevealKeepsSingleLineRowGeometryStable() async throws {
         let cjk = String(repeating: "中文材料", count: 20)
         let original = "Index,Details\n" + (0..<50).map { "row\($0),\(cjk)\n" }.joined()
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".csv")
@@ -139,8 +116,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         window.orderBack(nil)
         let grid = try await self.grid(in: host, showing: "row0")
         let table = grid.table
-        try await waitForLayout(in: host) { table.rect(ofRow: 0).height > table.rowHeight }
-        let initialHeight = table.rect(ofRow: 0).height
+        XCTAssertEqual(table.rect(ofRow: 0).height, table.rowHeight)
         try XCTUnwrap(table.nativeColumn(for: 0)).width = 680
         table.scrollDocumentColumnToVisible(1)
         host.layoutSubtreeIfNeeded()
@@ -149,8 +125,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         let row = 19
         clip.scroll(to: .zero)
         host.layoutSubtreeIfNeeded()
-        try await waitForLayout(in: host) { table.rect(ofRow: 0).height > initialHeight }
-        let wrapped = table.rect(ofRow: 0).height
+        XCTAssertEqual(table.rect(ofRow: 0).height, table.rowHeight)
         clip.scroll(to: CGPoint(x: 0, y: table.rect(ofRow: row).minY + 3))
         grid.scrollView.reflectScrolledClipView(clip)
         XCTAssertFalse(table.documentColumns(in: clip.bounds).contains(1))
@@ -158,7 +133,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
             XCTAssertEqual(table.row(at: clip.bounds.origin), row)
             XCTAssertEqual(clip.bounds.minY - table.rect(ofRow: row).minY, 3, accuracy: 1)
         }
-        try await waitForLayout(in: host) { table.rect(ofRow: row).height == wrapped }
+        XCTAssertEqual(table.rect(ofRow: row).height, table.rowHeight)
         assertTopRecord()
         let rowRect = table.rect(ofRow: row)
         let headerHeight = try XCTUnwrap(table.headerView).frame.height
@@ -297,11 +272,11 @@ final class DelimitedGridInteractionTests: XCTestCase {
         }
     }
 
-    func testNativeReadingFitAvoidsUnnecessaryCJKLinesAndHonorsManualWidths() async throws {
+    func testNativeReadingFitHonorsManualWidthsWithoutReflow() async throws {
         let short = String(repeating: "中文", count: 7)
-        let twoLines = String(repeating: "材料", count: 16)
+        let long = String(repeating: "材料", count: 16)
         let mixed = String(repeating: "alpha beta 中文材料 ", count: 8)
-        let original = "Description,ID,Latin\n\(short),1,brief\n\(twoLines),2,tiny\n\(mixed),3,small\n"
+        let original = "Description,ID,Latin\n\(short),1,brief\n\(long),2,tiny\n\(mixed),3,small\n"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".csv")
         try Data(original.utf8).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -319,9 +294,8 @@ final class DelimitedGridInteractionTests: XCTestCase {
         let table = grid.table
         let label = try XCTUnwrap(table.documentView(atColumn: 0, row: 0, makeIfNecessary: true) as? NSTextField)
         let font = try XCTUnwrap(label.font)
-        let scale = font.pointSize / CGFloat(FontSizeRole.table.defaultSize)
+        let scale = DelimitedCellLayout.scale(for: font.pointSize)
         let compact = table.rowHeight
-        let lineHeight = compact - ceil(4 * scale)
         let column = try XCTUnwrap(table.nativeColumn(for: 0))
         let native = try XCTUnwrap(table.tableColumns.firstIndex { $0 === column })
         let reading = grid.tableView(table, sizeToFitWidthOfColumn: native)
@@ -334,42 +308,20 @@ final class DelimitedGridInteractionTests: XCTestCase {
         XCTAssertEqual(label.bounds.width, table.documentCellFrame(atColumn: 0, row: 0).width, accuracy: 0.5)
         let content = try XCTUnwrap(label.cell).drawingRect(forBounds: label.bounds)
         XCTAssertEqual(content.width, label.bounds.width - 8 * scale, accuracy: 0.5,
-                       "Native drawing and row metrics must have the same effective width")
-        func evidence(_ name: String) throws {
+                       "Native drawing must leave the shared horizontal padding")
+        for width in [narrow, reading, narrow] {
+            column.width = width
             host.layoutSubtreeIfNeeded()
-            window.displayIfNeeded()
-            let bitmap = try XCTUnwrap(grid.bitmapImageRepForCachingDisplay(in: grid.bounds))
-            grid.cacheDisplay(in: grid.bounds, to: bitmap)
-            let image = NSImage(size: grid.bounds.size)
-            image.addRepresentation(bitmap)
-            let attachment = XCTAttachment(image: image)
-            attachment.name = name
-            attachment.lifetime = .keepAlways
-            add(attachment)
-        }
-        column.width = narrow
-        try await waitForLayout(in: host) {
-            table.rect(ofRow: 0).height == compact + lineHeight
-                && table.rect(ofRow: 1).height == compact + 2 * lineHeight
-        }
-        try evidence("Native narrow-Latin budget forces short CJK two lines and medium CJK three")
-        column.width = reading
-        try await waitForLayout(in: host) {
-            table.rect(ofRow: 0).height == compact && table.rect(ofRow: 1).height == compact + lineHeight
-        }
-        XCTAssertLessThanOrEqual(column.width, grid.scrollView.contentView.bounds.width)
-        XCTAssertGreaterThan(table.rect(ofRow: 2).height, compact, "Long mixed prose remains bounded and wrapped")
-        try evidence("Native readable fit uses one and two CJK lines without widening short Latin")
-        column.width = narrow
-        try await waitForLayout(in: host) {
-            table.rect(ofRow: 0).height == compact + lineHeight
-                && table.rect(ofRow: 1).height == compact + 2 * lineHeight
+            XCTAssertLessThanOrEqual(width, grid.scrollView.contentView.bounds.width)
+            for row in 0..<table.numberOfRows {
+                XCTAssertEqual(table.rect(ofRow: row).height, compact)
+            }
         }
         XCTAssertEqual(table.documentColumns[0].width, narrow, accuracy: 1, "A user-narrowed width is never auto-expanded")
         XCTAssertEqual(try Data(contentsOf: url), Data(original.utf8))
     }
 
-    func testHiddenLastOf4096ColumnsContributesStableWrappedHeight() async throws {
+    func testHiddenLastOf4096ColumnsNeverChangesRowHeight() async throws {
         let count = 4096
         let detail = String(repeating: "中文材料", count: 12)
         let header = (0..<count).map { "C\($0)" }.joined(separator: ",")
@@ -391,8 +343,8 @@ final class DelimitedGridInteractionTests: XCTestCase {
         let grid = try await self.grid(in: host, showing: "x", timeout: .seconds(20))
         let table = grid.table
         XCTAssertNil(table.nativeColumn(for: count - 1))
-        try await waitForLayout(in: host) { table.rect(ofRow: 0).height > table.rowHeight }
-        let height = table.rect(ofRow: 0).height
+        let height = table.rowHeight
+        XCTAssertEqual(table.rect(ofRow: 0).height, height)
         for _ in 0..<4 {
             for column in [count - 1, 0] {
                 table.scrollDocumentColumnToVisible(column)
@@ -410,16 +362,14 @@ final class DelimitedGridInteractionTests: XCTestCase {
         try XCTUnwrap(table.nativeColumn(for: count - 1)).width = 60
         try XCTUnwrap(table.nativeColumn(for: count - 1)).width = wider
         table.scrollDocumentColumnToVisible(0)
-        try await waitForLayout(in: host) {
-            table.rect(ofRow: 0).height < height && table.rect(ofRow: 0).height > table.rowHeight
-        }
-        let resized = table.rect(ofRow: 0).height
+        XCTAssertEqual(table.rect(ofRow: 0).height, height)
         table.scrollDocumentColumnToVisible(count - 1)
         host.layoutSubtreeIfNeeded()
-        XCTAssertEqual(table.rect(ofRow: 0).height, resized, "Canceled narrow-width work cannot overwrite the latest geometry")
+        XCTAssertEqual(table.rect(ofRow: 0).height, height, "Column resizing cannot change vertical geometry")
+        let field = try XCTUnwrap(table.documentView(atColumn: count - 1, row: 0, makeIfNecessary: true) as? NSTextField)
+        XCTAssertEqual(field.stringValue, detail, "The last column must actually mount and bind its own text")
         grid.detach()
-        try await Task.sleep(for: .milliseconds(30))
-        XCTAssertEqual(table.numberOfRows, 0, "No completed background layout can republish a closed projection")
+        XCTAssertEqual(table.numberOfRows, 0, "A closed projection is cleared immediately")
         XCTAssertEqual(try Data(contentsOf: url), Data(original.utf8))
     }
 
@@ -875,8 +825,8 @@ final class DelimitedGridInteractionTests: XCTestCase {
         XCTAssertEqual(file.text, original)
     }
 
-    func testMultilineRowsAndExpandingInlineEditorRetainPhysicalFields() async throws {
-        let original = "编号,文本,值\r\n001,含\tTab 字段,1\n002,\"包含\r\n换行\",=1+1\r\n003,中文🛰️11,11131\n"
+    func testSingleLineRowsAndExpandingInlineEditorRetainPhysicalFields() async throws {
+        let original = "编号,\"文本\r\n完整表头\",值\r\n001,含\tTab 字段,1\n002,\"包含\r\n换行\",=1+1\r\n003,中文🛰️11,11131\n004,包含,0\r\n"
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".csv")
         try Data(original.utf8).write(to: url)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -894,10 +844,27 @@ final class DelimitedGridInteractionTests: XCTestCase {
         let grid = try await self.grid(in: host, showing: "001")
         let table = grid.table
         XCTAssertEqual(table.rect(ofRow: 0).height, table.rowHeight)
-        XCTAssertGreaterThan(table.rect(ofRow: 1).height, table.rowHeight)
+        XCTAssertEqual(table.rect(ofRow: 1).height, table.rowHeight, "An embedded CRLF does not grow a displayed row")
         XCTAssertEqual(table.rect(ofRow: 2).height, table.rowHeight)
+        XCTAssertEqual(table.headerView?.frame.height, table.rowHeight, "A multiline title is also single-line")
+        func textPixels(row: Int) throws -> Data {
+            let rect = table.documentCellFrame(atColumn: 1, row: row).insetBy(dx: 1, dy: 1)
+            XCTAssertTrue(table.visibleRect.contains(rect))
+            let bitmap = try XCTUnwrap(table.bitmapImageRepForCachingDisplay(in: rect))
+            table.cacheDisplay(in: rect, to: bitmap)
+            let background = bitmap.colorAt(x: 0, y: 0)
+            XCTAssertTrue((0..<bitmap.pixelsHigh).contains { y in
+                (0..<bitmap.pixelsWide).contains { x in bitmap.colorAt(x: x, y: y) != background }
+            }, "The visible first line must not render blank")
+            return try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        }
+        XCTAssertEqual(try textPixels(row: 1), try textPixels(row: 3),
+                       "An embedded continuation must not change the first-line pixels")
         let multiline = try XCTUnwrap(table.documentView(atColumn: 1, row: 1, makeIfNecessary: true) as? NSTextField)
         XCTAssertEqual(multiline.stringValue, "包含\r\n换行")
+        table.onEdit(.init(row: 1, column: 1))
+        XCTAssertEqual(try XCTUnwrap(grid.activeEditor).string, "包含\r\n换行")
+        grid.cancelEditing()
         let widths = table.documentColumns.map(\.width)
         table.onEdit(.init(row: 0, column: 0))
         let editor = try XCTUnwrap(grid.activeEditor)
@@ -1640,6 +1607,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         let headers = (0..<120).map { "Column-\($0)" }
         var records = [headers]
         records += (0..<100).map { row in headers.indices.map { "\(row):\($0)" } }
+        records[54][79] = "\"53:79\r\n中文\(separator)继续\""
         func serialize(_ rows: [[String]]) -> String {
             rows.map { $0.joined(separator: separator) }.joined(separator: "\n") + "\n"
         }
@@ -1669,6 +1637,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         window.makeFirstResponder(table)
         XCTAssertGreaterThan(clip.bounds.minX, 3000)
         XCTAssertGreaterThan(clip.bounds.minY, 500)
+        XCTAssertEqual(table.rect(ofRow: 53).height, table.rowHeight)
 
         let header = try XCTUnwrap(table.headerView)
         func event(in view: NSView, at point: NSPoint) throws -> NSEvent {
