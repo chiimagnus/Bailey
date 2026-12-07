@@ -856,31 +856,18 @@ struct DockTabGroupView: View {
             project.openFile(path, inGroup: group.id)
             return
         }
+        performHistoricalDiffFileAction(.open, id: id, diff: diff)
+    }
+
+    private func performHistoricalDiffFileAction(
+        _ action: HistoricalWorkingFileAction, id: UUID, diff: DiffTab
+    ) {
         guard let revision = diff.historicalMenuRevision else { return }
-        let context = project.panelContext
-        let revisionOfConnection = context.connectionRevision
-        Task { @MainActor in
-            let result = await GitHistoricalFileLocator.resolve(
-                root: diff.repoRoot, path: diff.path, revision: revision,
-                backend: context.backend, forOpening: true
-            )
-            guard case .diff(let activeDiff)? = currentMenuTab(id)?.content, activeDiff === diff,
-                  project.matchesPanelTarget(context.identity),
-                  project.panelContext.connectionRevision == revisionOfConnection,
-                  !diff.isRetired, diff.readOnlyReason == nil else { return }
-            let error: String
-            switch result {
-            case .found(let path):
-                project.openFile((diff.repoRoot as NSString).appendingPathComponent(path), inGroup: group.id)
-                return
-            case .missing:
-                error = String(localized: "Historical file is not present in the working directory", table: "Git")
-            case .failed(let reason): error = reason
-            }
-            WorkspaceNativeDialogs.showError(
-                NSError(domain: "Bailey.Git", code: 1, userInfo: [NSLocalizedDescriptionKey: error]),
-                in: manager.attachedWindow
-            )
+        action.perform(root: diff.repoRoot, path: diff.path, revision: revision, project: project,
+                       manager: manager, groupID: group.id) {
+            guard case .diff(let current)? = currentMenuTab(id)?.content, current === diff else { return false }
+            return diff.workspaceIdentity == project.workspaceIdentity && !diff.isRetired
+                && diff.readOnlyReason == nil && diff.historicalMenuRevision == revision
         }
     }
 
@@ -1233,7 +1220,12 @@ struct DockTabGroupView: View {
                 }
                 actions.copyPathMenu()
                 Divider()
-            } else if previewToggle != nil || diff.historicalMenuRevision != nil {
+            } else if diff.historicalMenuRevision != nil {
+                HistoricalWorkingFileAction.pathMenu(isLocal: diff.workspaceIdentity == nil) {
+                    performHistoricalDiffFileAction($0, id: tabID, diff: diff)
+                }
+                Divider()
+            } else if previewToggle != nil {
                 Divider()
             }
         } else if case .diff = tab.content, previewToggle != nil {

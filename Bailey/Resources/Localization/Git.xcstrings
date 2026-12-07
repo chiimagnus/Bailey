@@ -3434,16 +3434,6 @@
         }
       }
     },
-    "Unable to open historical file" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法打开历史文件"
-          }
-        }
-      }
-    },
     "Unable to resolve historical file rename" : {
       "localizations" : {
         "zh-Hans" : {

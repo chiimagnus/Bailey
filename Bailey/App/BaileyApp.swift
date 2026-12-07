@@ -150,20 +150,27 @@ struct FocusedPathActions {
         NSPasteboard.general.setString(value.joined(separator: "\n"), forType: .string)
     }
 
-    @ViewBuilder
     func copyPathMenu(multiple: Bool = false) -> some View {
+        Self.copyPathMenu(multiple: multiple, canCopyRelative: !paths(false).isEmpty,
+                          perform: { copy(absolute: $0) })
+    }
+
+    @ViewBuilder
+    static func copyPathMenu(
+        multiple: Bool = false, canCopyRelative: Bool = true, perform: @escaping (Bool) -> Void
+    ) -> some View {
         Button(multiple ? String(localized: "Copy Paths", table: "Sidebar")
                         : String(localized: "Copy Path", table: "Sidebar")) {
-            copy(absolute: true)
+            perform(true)
         }
         .keyboardShortcut(PathMenuShortcut.copyAbsolute)
         .modifierKeyAlternate([.option, .shift]) {
             Button(multiple ? String(localized: "Copy Relative Paths", table: "Sidebar")
                             : String(localized: "Copy Relative Path", table: "Sidebar")) {
-                copy(absolute: false)
+                perform(false)
             }
             .keyboardShortcut(PathMenuShortcut.copyRelative)
-            .disabled(paths(false).isEmpty)
+            .disabled(!canCopyRelative)
         }
     }
 

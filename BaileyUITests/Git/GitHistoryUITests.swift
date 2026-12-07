@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import XCTest
 
@@ -204,7 +205,7 @@ final class GitHistoryUITests: XCTestCase {
         XCTAssertEqual(try revision(in: fixture), headHash)
     }
 
-    func testHistoricalDiffTabOpensTheRenamedCurrentFileWithoutPathCopy() throws {
+    func testGraphAndHistoricalDiffCopyAndRevealRenamedCurrentFile() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let original = try fixture.file("menu-old-name.txt", text: "committed bytes\n")
         try fixture.initializeGit()
@@ -213,26 +214,49 @@ final class GitHistoryUITests: XCTestCase {
         try fixture.git(["commit", "-qm", "Rename the file"])
         let current = fixture.root.appendingPathComponent("menu-new-name.txt")
         try "working bytes\n".write(to: current, atomically: true, encoding: .utf8)
+        try "unrelated replacement\n".write(to: original, atomically: true, encoding: .utf8)
+        try fixture.git(["add", "menu-old-name.txt"])
+        try fixture.git(["commit", "-qm", "Reuse the old name"])
 
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
         let window = app.windows.firstMatch
         try showHistoricalFile(original, commit: "E2E fixture history", fixture: fixture, app: app)
-        historicalFileRow(original, fixture: fixture, window: window).click()
+        let row = historicalFileRow(original, fixture: fixture, window: window)
+        openHistoricalMenu(original, fixture: fixture, window: window)
+        app.typeKey("c", modifierFlags: [.command, .option])
+        assertCopiedPath(current.path)
+        row.click()
         let diff = window.buttons["menu-old-name.txt (\(oldRevision.prefix(7)))"]
         XCTAssertTrue(diff.waitForExistence(timeout: 15))
         diff.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).rightClick()
-        let open = app.menuItems["Open File"]
-        XCTAssertTrue(open.waitForExistence(timeout: 8))
-        for title in ["Copy Path", "Copy Relative Path"] {
-            XCTAssertFalse(app.menuItems.matching(identifier: title).allElementsBoundByIndex
-                .contains { $0.isHittable }, "History must not offer a path copy command")
-        }
-        open.click()
+        XCTAssertTrue(app.menuItems["Open File"].waitForExistence(timeout: 8))
+        app.typeKey("c", modifierFlags: [.command, .option, .shift])
+        assertCopiedPath("menu-new-name.txt")
+        diff.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).rightClick()
+        let reveal = app.menuItems["Reveal in File Manager"]
+        XCTAssertTrue(reveal.waitForExistence(timeout: 8))
+        reveal.click()
+        let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        XCTAssertTrue(files.waitForExistence(timeout: 8))
+        let revealedFile = WorkspaceUITestSupport.fileRow(current, in: window)
+        XCTAssertTrue(revealedFile.waitForExistence(timeout: 10))
+        XCTAssertTrue(revealedFile.isSelected, "Reveal must select the renamed file in the Files tree")
+        diff.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).rightClick()
+        app.menuItems["Open File"].click()
         XCTAssertTrue(WorkspaceUITestSupport.fileTab(current, in: window).waitForExistence(timeout: 15))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: original.path))
+        XCTAssertEqual(try Data(contentsOf: original), Data("unrelated replacement\n".utf8))
         XCTAssertEqual(try Data(contentsOf: current), Data("working bytes\n".utf8))
         XCTAssertEqual(try fixture.git(["show", oldRevision + ":menu-old-name.txt"]),
                        Data("committed bytes\n".utf8))
+    }
+
+    private func assertCopiedPath(_ path: String, file: StaticString = #filePath, line: UInt = #line) {
+        let copied = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            NSPasteboard.general.string(forType: .string) == path
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [copied], timeout: 5), .completed,
+                       "Must copy the current file's path: \(path)", file: file, line: line)
+        XCTAssertNil(NSPasteboard.general.string(forType: .fileURL), file: file, line: line)
     }
 
     func testBinaryAndOversizeHistoricalRevisionsShowNativeReadRestrictions() throws {
@@ -414,7 +438,7 @@ final class GitHistoryUITests: XCTestCase {
         let project = app.buttons.matching(identifier: "bailey.project.row")
             .matching(NSPredicate(format: "label CONTAINS %@", fixture.root.path)).firstMatch
         XCTAssertTrue(project.waitForExistence(timeout: 15))
-        project.click()
+        if project.isHittable { project.click() }
         app.typeKey("g", modifierFlags: [.command, .shift])
         let git = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
         XCTAssertTrue(git.waitForExistence(timeout: 20))

@@ -1300,24 +1300,10 @@ struct GitPanel: View {
             guard file.status != "D", current() else { return }
             project.openHistoricalDiff(repoRoot: target.repository, path: file.path,
                 source: .revisionWorktree(hash: commit.hash), origPath: file.originalPath)
-        case .openWorkingFile:
-            guard file.status != "D", current() else { return }
-            Task { @MainActor in
-                let result = await GitHistoricalFileLocator.resolve(
-                    root: target.repository, path: file.path, revision: commit.hash,
-                    backend: context.backend, forOpening: true
-                )
-                guard current() else { return }
-                switch result {
-                case .found(let path):
-                    project.openFile((target.repository as NSString).appendingPathComponent(path))
-                case .missing:
-                    showHistoricalFileError(String(localized: "Historical file is not present in the working directory", table: "Git"),
-                                            window: window)
-                case .failed(let reason):
-                    showHistoricalFileError(reason, window: window)
-                }
-            }
+        case .workingFile(let action):
+            guard file.status != "D" else { return }
+            action.perform(root: target.repository, path: file.path, revision: commit.hash,
+                           project: project, manager: manager, isCurrentTarget: current)
         case .resetFile:
             let currentForWrite: @MainActor () -> Bool = {
                 current() && model.isCurrent(target)
@@ -1354,14 +1340,6 @@ struct GitPanel: View {
                 }
             }
         }
-    }
-
-    private func showHistoricalFileError(_ message: String, window: NSWindow) {
-        let alert = NSAlert()
-        alert.messageText = String(localized: "Unable to open historical file", table: "Git")
-        alert.informativeText = message
-        alert.addButton(withTitle: String(localized: "Close", table: "Sidebar"))
-        alert.beginSheetModal(for: window) { _ in }
     }
 
     private func presentArchiveDialog(
@@ -2030,7 +2008,7 @@ struct GitPanel: View {
                             },
                             canActOnWorktrees: !model.isBusy && model.hasCurrentWorktrees
                                 && model.canUseCurrentReferences,
-                            canRevealWorktreeInFinder: graphTarget.scope == "local",
+                            canRevealInFinder: graphTarget.scope == "local",
                             worktreeAction: { location, action in
                                 presentWorktreeAction(location, action: action)
                             },
