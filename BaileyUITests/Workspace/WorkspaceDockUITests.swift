@@ -785,21 +785,13 @@ final class WorkspaceDockUITests: XCTestCase {
 
         keep.click()
         app.menuBarItems["Workspace"].click()
-        let slot = close.frame
-        XCTAssertGreaterThan(slot.height, 0)
-        let normal = try XCTUnwrap(menuRowPixels(close, named: "System Close Tab"))
-        var held: Data?
+        XCTAssertGreaterThan(close.frame.height, 0)
+        try WorkspaceUITestSupport.assertOptionAlternate(close, others, leadingLabelOnly: true)
+        XCTAssertTrue(keep.isSelected)
         XCUIElement.perform(withKeyModifiers: .option) {
             XCTAssertTrue(others.isEnabled)
-            XCTAssertEqual(others.frame.midY, slot.midY, accuracy: 2,
-                           "The alternate must replace the row, not add another")
-            held = menuRowPixels(others, named: "System Option: Close Other Tabs")
+            others.click()
         }
-        XCTAssertNotEqual(try XCTUnwrap(held), normal)
-        XCTAssertEqual(close.frame.midY, slot.midY, accuracy: 2)
-        XCTAssertEqual(try XCTUnwrap(menuRowPixels(close, named: "System Release Option")), normal)
-        XCTAssertTrue(keep.isSelected)
-        XCUIElement.perform(withKeyModifiers: .option) { others.click() }
         XCTAssertTrue(other.waitForNonExistence(timeout: 15))
         XCTAssertTrue(keep.exists && keep.isSelected && files.exists && git.exists && window.exists)
 
