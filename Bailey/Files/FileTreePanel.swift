@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 
 enum FileTreeCommand {
+    case history(String)
     case copy([String], cut: Bool)
     case paste(into: String, move: Bool = false)
     case delete([String])
@@ -516,6 +517,7 @@ private struct FileTreeRow: View {
                                                openFile(item.path, .keep)
                                            })
                         .contextMenu { rowMenu(for: item) }
+                        .modifier(FileHistoryAnchor(anchor: item.isDirectory ? nil : .fileRow(item.path)))
                 }
                 .overlay {
                     nativeDragSurface(for: item, into: item.isDirectory
@@ -575,6 +577,12 @@ private struct FileTreeRow: View {
         if !isRemote && canCreate {
             Button(String(localized: "Open in Default App", table: "Sidebar")) {
                 NSWorkspace.shared.open(URL(fileURLWithPath: target.path))
+            }
+        }
+        if canCreate && !target.isDirectory {
+            Button(String(localized: "Show File History", table: "Git")) {
+                guard isCurrentTarget() else { return }
+                onCommand(.history(target.path))
             }
         }
         if canCreate {

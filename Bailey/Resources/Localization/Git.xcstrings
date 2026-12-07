@@ -1,6 +1,24 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "File History" : {
+      "localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "文件历史"}}}
+    },
+    "Show File History" : {
+      "localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "查看文件历史"}}}
+    },
+    "Load More" : {
+      "localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "加载更多"}}}
+    },
+    "No commits for this file" : {
+      "localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "此文件暂无提交记录"}}}
+    },
+    "Untracked files and files not yet committed have no history." : {
+      "localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "未跟踪或尚未提交的文件没有历史记录。"}}}
+    },
+    "Unable to read file history." : {
+      "localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "无法读取文件历史。"}}}
+    },
     "Before" : {
       "localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "旧版"}}}
     },

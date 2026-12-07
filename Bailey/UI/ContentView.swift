@@ -71,6 +71,10 @@ struct ContentView: View {
         .background {
             WorkspaceGitRefresh(manager: manager, git: git)
         }
+        .environment(\.fileHistoryOwner, manager)
+        .onChange(of: manager.selectedProjectID) {
+            manager.fileHistoryRequest = nil
+        }
         .focusedSceneValue(\.baileyGitModel, git)
         .onChange(of: colorScheme) {
             manager.refreshAppearance()

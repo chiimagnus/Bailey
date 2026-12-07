@@ -808,6 +808,7 @@ struct DockTabGroupView: View {
                         .id(file.id)
                     }
                 }
+                .modifier(FileHistoryAnchor(anchor: item.tabID.map(FileHistoryRequest.Anchor.tab)))
                 .onDisappear {
                     if let id = paneTab?.id, markdownOutlineTab == id { markdownOutlineTab = nil }
                 }
@@ -1014,6 +1015,15 @@ struct DockTabGroupView: View {
                               project.tabs.contains(where: { $0 === tab }) else { return }
                         project.dock.select(.tab(id))
                     },
+                    onFileHistory: { [weak project, weak manager, groupID = group.id] file in
+                        guard let project, let manager,
+                              project.dock.root.group(id: groupID)?.selected == .tab(id),
+                              let current = project.tabs.first(where: { $0.id == id }),
+                              case .file(let live) = current.content, live === file,
+                              file.workspaceIdentity == project.workspaceIdentity else { return }
+                        manager.showFileHistory(path: file.path, in: project, target: project.panelContext.identity,
+                                                tabID: id)
+                    },
                     onDiffHunk: hunkAction(for: tab),
                     onExternalFilesDropped: { FinderWindowDrop.receive(
                         $0, preferred: manager,
@@ -1150,6 +1160,14 @@ struct DockTabGroupView: View {
                         .disabled(!file.canRunLocalHTML || file.isSaving)
                     }
                 }
+            }
+        }
+        if case .file(let file) = tab.content, file.workspaceIdentity == project.workspaceIdentity {
+            Button(String(localized: "Show File History", table: "Git")) {
+                guard case .file(let current)? = currentMenuTab(tabID)?.content, current === file,
+                      file.workspaceIdentity == project.workspaceIdentity else { return }
+                manager.showFileHistory(path: file.path, in: project, target: project.panelContext.identity,
+                                        tabID: tabID)
             }
         }
         if let previewToggle {

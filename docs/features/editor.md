@@ -3,6 +3,8 @@
 本页维护原生源码缓冲、编码、输入法、Undo 和文本布局，供文件和 Diff 共用。
 [文件查看](file-viewer.md)、[查找替换](find.md)及[保存与关闭](file-saving.md)各自维护共享契约。
 
+在原生文本编辑器中右键，可[查看当前文件的 Git 历史](git-operations.md#单文件历史)。
+
 ## Invariants
 
 - **唯一正式编辑器是 Apple 原生 NSTextView + TextKit 2。** 文件与 Diff 都复用同一原生控件，

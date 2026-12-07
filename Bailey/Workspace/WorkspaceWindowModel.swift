@@ -16,6 +16,7 @@ enum ToolPanel {
 @MainActor
 @Observable
 final class WorkspaceWindowModel {
+    var fileHistoryRequest: FileHistoryRequest?
     let dockLayout: DockWindowLayout
     var projects: [Project] = [] {
         didSet {
@@ -1253,6 +1254,35 @@ final class WorkspaceWindowModel {
         return pasteboard.availableType(from: [FileTreeClipboard.type]) != nil
     }
 
+    func showFileHistory(path: String, in project: Project, target: PanelContext.Identity, tabID: UUID? = nil) {
+        guard !isClosed, selectedProject === project, project.matchesPanelTarget(target),
+              attachedWindow?.isKeyWindow == true else { return }
+        let context = project.panelContext
+        fileHistoryRequest = FileHistoryRequest(path: path, context: context,
+                                               connectionRevision: context.connectionRevision,
+                                               anchor: tabID.map(FileHistoryRequest.Anchor.tab) ?? .fileRow(path))
+    }
+
+    func isCurrentFileHistory(_ request: FileHistoryRequest) -> Bool {
+        guard !isClosed, fileHistoryRequest?.id == request.id, let project = selectedProject else { return false }
+        guard project.matchesPanelTarget(request.context.identity),
+              project.panelContext.connectionRevision == request.connectionRevision else { return false }
+        if case .tab(let id) = request.anchor {
+            guard let tab = project.tabs.first(where: { $0.id == id }),
+                  case .file(let file) = tab.content else { return false }
+            return file.path.utf8.elementsEqual(request.path.utf8)
+                && file.workspaceIdentity == request.context.identity.workspace
+        }
+        return true
+    }
+
+    func openFileHistoryEntry(_ entry: GitFileHistory.Entry, root: String, request: FileHistoryRequest) {
+        guard isCurrentFileHistory(request), let project = selectedProject else { return }
+        fileHistoryRequest = nil
+        project.openCommitDiff(repoRoot: root, path: entry.path, commitHash: entry.id,
+                               parentHash: entry.parent, status: entry.status, origPath: entry.originalPath)
+    }
+
     func performFileTreeCommand(
         _ command: FileTreeCommand, in project: Project, target: PanelContext.Identity,
         pasteboard: NSPasteboard = .general, onChange: @escaping () -> Void = {}
@@ -1273,6 +1303,8 @@ final class WorkspaceWindowModel {
             }
         }
         switch command {
+        case .history(let path):
+            showFileHistory(path: path, in: project, target: target)
         case .copy(let paths, let cut):
             guard !paths.isEmpty else { return }
             let local = target.workspace == nil
