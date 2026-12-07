@@ -580,6 +580,17 @@ final class KeyboardShortcutsTests: XCTestCase {
         wait(for: [unexpected], timeout: 0.05)
     }
 
+    func testImageLayerDuplicateIsNotAvailableToAnApplicationMenuCommand() throws {
+        let settings = load()
+        let before = try Data(contentsOf: configURL)
+        let duplicate = ShortcutBinding(key: "d", modifiers: .command)
+        XCTAssertThrowsError(try settings.setShortcut(duplicate, for: .newFile)) {
+            XCTAssertEqual($0 as? ShortcutBindingError, .reserved)
+        }
+        XCTAssertEqual(settings.shortcutBinding(for: .newFile), ShortcutCommand.newFile.defaultBinding)
+        XCTAssertEqual(try Data(contentsOf: configURL), before)
+    }
+
     func testSupportedLogicalKeysRoundTripAndReserveNativeInputs() throws {
         let settings = load()
         let valid: [(String, [String])] = [

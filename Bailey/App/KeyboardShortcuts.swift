@@ -388,8 +388,8 @@ struct ShortcutBinding: Hashable {
 
         switch modifiers {
         case .command:
-            // Native editing, app/window lifetime, Settings history and Help.
-            return "abceghimquvwxz.;[]`?".contains(key)
+            // Native editing (including image layer duplication), app/window lifetime, Settings history and Help.
+            return "abcdeghimquvwxz.;[]`?".contains(key)
         case [.option, .command]:
             // Native app/window variants, including the Close Other Tabs alternate.
             return "hmqw".contains(key)
