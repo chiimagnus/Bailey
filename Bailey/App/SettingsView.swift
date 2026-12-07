@@ -840,9 +840,8 @@ private struct SettingsSpaceSections: View {
     private func spaceDetails(_ space: WorkspaceWindowModel.Space, in owner: WorkspaceWindowModel) -> some View {
         let projects = owner.projects(inSpace: space.id)
         Section {
-            SpaceIdentityRow(owner: owner, space: space, subtitle: projectCount(projects.count))
+            SpaceIdentityRow(owner: owner, space: space)
                 .id(detail)
-
         }
         Section(String(localized: "Projects", table: "Settings")) {
             ForEach(projects) { project in
@@ -987,7 +986,6 @@ private struct SpaceProjectSettingsRow: View {
 private struct SpaceIdentityRow: View {
     let owner: WorkspaceWindowModel
     let space: WorkspaceWindowModel.Space
-    let subtitle: String
     @FocusState private var nameFocused: Bool
     @State private var name = ""
 
@@ -1002,15 +1000,11 @@ private struct SpaceIdentityRow: View {
                     .focused($nameFocused)
                     .accessibilityIdentifier("bailey.projects.space.name")
                     .onSubmit { commitName(); nameFocused = false }
-                HStack(spacing: 6) {
-                    Text(subtitle)
-                    if owner.selectedSpaceID == space.id {
-                        Text("·").accessibilityHidden(true)
-                        Text(String(localized: "Current Space", table: "Settings"))
-                    }
+                if owner.selectedSpaceID == space.id {
+                    Text(String(localized: "Current Space", table: "Settings"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                .font(.caption)
-                .foregroundStyle(.secondary)
             }
         }
         .padding(.vertical, 4)

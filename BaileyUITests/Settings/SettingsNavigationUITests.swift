@@ -127,6 +127,17 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertEqual(indicator.frame.midX, list.frame.midX, accuracy: 2)
         XCTAssertTrue(list.frame.contains(indicator.frame), "The selector belongs inside the scroll viewport")
 
+        let spaceRow = settings.buttons["bailey.settings.spaceRow"].firstMatch
+        XCTAssertTrue(spaceRow.waitForExistence(timeout: 5))
+        XCTAssertTrue(spaceRow.label.contains("1 project") || spaceRow.staticTexts["1 project"].exists)
+        spaceRow.click()
+        let projectRow = WorkspaceUITestSupport.element("bailey.settings.spaceProject", in: app)
+        XCTAssertTrue(projectRow.waitForExistence(timeout: 5))
+        XCTAssertEqual(projectRow.label, "OverlayProject")
+        XCTAssertTrue(settings.staticTexts["Current Space"].exists)
+        XCTAssertFalse(settings.staticTexts["1 project"].exists)
+        settings.buttons["bailey.settings.back"].click()
+
         toggle.click()
         XCTAssertTrue(indicator.waitForNonExistence(timeout: 5))
         XCTAssertEqual(list.frame.height, original.height, accuracy: 1)
