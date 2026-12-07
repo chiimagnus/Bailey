@@ -26,33 +26,9 @@ struct ShortcutSettingsFilter {
         }
     }
 
-    enum Category: String, CaseIterable, Identifiable {
-        case files
-
-        var id: Self { self }
-
-        var title: LocalizedStringResource {
-            switch self {
-            case .files: LocalizedStringResource("File Commands", table: "Settings")
-            }
-        }
-
-        var icon: String {
-            switch self {
-            case .files: "folder"
-            }
-        }
-
-        init(command: ShortcutCommand) {
-            switch command {
-            case .newFile, .newFolder: self = .files
-            }
-        }
-    }
-
     var query = ""
     var statuses: Set<Status> = []
-    var categories: Set<Category> = []
+    var categories: Set<ShortcutCommand.Category> = []
 
     func includes(_ entry: ShortcutSettingsEntry) -> Bool {
         (statuses.isEmpty || statuses.contains(entry.status))
@@ -68,7 +44,7 @@ struct ShortcutSettingsEntry: Identifiable {
     var conflict: ShortcutCommand?
 
     var id: ShortcutCommand { command }
-    var category: ShortcutSettingsFilter.Category { .init(command: command) }
+    var category: ShortcutCommand.Category { command.category }
     var status: ShortcutSettingsFilter.Status {
         if conflict != nil { return .conflicts }
         guard let binding else { return .unassigned }
@@ -106,7 +82,7 @@ struct ShortcutSettingsToolbar: ToolbarContent {
             }
             .accessibilityLabel(Text("Search Shortcuts", tableName: "Settings"))
             .accessibilityIdentifier("bailey.settings.shortcuts.search")
-            .popover(isPresented: presents(.search), arrowEdge: .top) {
+            .popover(isPresented: presents(.search), arrowEdge: .bottom) {
                 TextField(String(localized: "Search Shortcuts", table: "Settings"), text: $filter.query)
                     .textFieldStyle(.roundedBorder)
                     .accessibilityIdentifier("bailey.settings.shortcuts.query")
@@ -132,7 +108,7 @@ struct ShortcutSettingsToolbar: ToolbarContent {
             }
             .accessibilityLabel(Text("Filters", tableName: "Settings"))
             .accessibilityIdentifier("bailey.settings.shortcuts.filters")
-            .popover(isPresented: presents(.filters), arrowEdge: .top) {
+            .popover(isPresented: presents(.filters), arrowEdge: .bottom) {
                 ShortcutFilterPopover(filter: $filter, entries: ShortcutSettingsEntry.entries(in: settings))
             }
         }
@@ -150,7 +126,7 @@ private struct ShortcutFilterPopover: View {
 
     var body: some View {
         let statuses = ShortcutSettingsFilter.Status.allCases.filter { matches($0.title) }
-        let categories = ShortcutSettingsFilter.Category.allCases.filter { matches($0.title) }
+        let categories = ShortcutCommand.Category.allCases.filter { matches($0.title) }
         VStack(alignment: .leading, spacing: 8) {
             TextField(String(localized: "Search Filters", table: "Settings"), text: $query)
                 .textFieldStyle(.roundedBorder)
@@ -175,7 +151,7 @@ private struct ShortcutFilterPopover: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                         ForEach(categories) { category in
-                            option(category.title, icon: category.icon,
+                            option(category.title, icon: category.symbol,
                                    count: entries.count { $0.category == category },
                                    selection: membership(category, in: $filter.categories))
                             .accessibilityIdentifier("bailey.settings.shortcuts.filter.\(category.rawValue)")
@@ -249,7 +225,7 @@ struct ShortcutSettingsSections: View {
                     .foregroundStyle(.secondary)
             }
         } else {
-            ForEach(ShortcutSettingsFilter.Category.allCases) { category in
+            ForEach(ShortcutCommand.Category.allCases) { category in
                 let group = entries.filter { $0.category == category }
                 if !group.isEmpty {
                     Section {
@@ -420,9 +396,10 @@ struct ShortcutCaptureStroke {
         if event.modifierFlags.contains(.option) { modifiers.insert(.option) }
         if event.modifierFlags.contains(.shift) { modifiers.insert(.shift) }
         if event.modifierFlags.contains(.command) { modifiers.insert(.command) }
-        guard !event.modifierFlags.contains(.function),
-              let characters = event.charactersIgnoringModifiers, characters.count == 1,
+        guard let characters = event.charactersIgnoringModifiers, characters.count == 1,
               let key = characters.first else { return .unsupported }
+        // Arrow keys can carry AppKit's function flag without the Fn modifier.
+        if key.isASCII && event.modifierFlags.contains(.function) { return .unsupported }
         if key == KeyEquivalent.escape.character, modifiers.isEmpty { return .cancel }
         return .binding(ShortcutBinding(key: key, modifiers: modifiers))
     }

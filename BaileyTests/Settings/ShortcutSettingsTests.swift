@@ -30,6 +30,13 @@ final class ShortcutSettingsTests: XCTestCase {
         XCTAssertEqual(entries.filter(filter.includes).map(\.id), [.newFolder])
         filter.query = "no such command"
         XCTAssertTrue(entries.filter(filter.includes).isEmpty)
+
+        let workspace = ShortcutSettingsEntry(command: .commandPalette, binding: ShortcutCommand.commandPalette.defaultBinding,
+                                              hasOverride: false)
+        XCTAssertFalse(filter.includes(workspace))
+        filter.query = ""
+        XCTAssertTrue(filter.includes(defaultFile))
+        XCTAssertFalse(filter.includes(workspace), "A category filter must now exclude other command groups.")
     }
 
     func testRecorderCommitsOnceAfterHeldKeysRelease() throws {
@@ -63,6 +70,17 @@ final class ShortcutSettingsTests: XCTestCase {
         XCTAssertNil(stroke.receive(try event(.keyDown, key: "Q", code: 12, flags: [.shift, .command, .capsLock])))
         XCTAssertEqual(stroke.receive(try event(.keyUp, key: "Q", code: 12)),
                        .binding(ShortcutBinding(key: "q", modifiers: [.shift, .command])))
+    }
+
+    func testAppKitArrowCanMatchARegisteredDefaultDespiteItsFunctionFlag() throws {
+        var stroke = ShortcutCaptureStroke()
+        let command = ShortcutCommand.previousSpace
+        let arrow = String(command.defaultBinding.key)
+        XCTAssertNil(stroke.receive(try event(.keyDown, key: arrow, code: 123, flags: [.option, .command, .function])))
+        XCTAssertEqual(stroke.receive(try event(.keyUp, key: arrow, code: 123)), .binding(command.defaultBinding))
+        XCTAssertNil(stroke.receive(try event(.keyDown, key: "u", code: 32, flags: [.control, .command, .function])))
+        XCTAssertEqual(stroke.receive(try event(.keyUp, key: "u", code: 32)), .unsupported,
+                       "A real Fn modifier cannot silently become a different binding.")
     }
 
     private func event(_ type: NSEvent.EventType, key: String, code: UInt16,

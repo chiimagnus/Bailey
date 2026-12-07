@@ -1,3 +1,4 @@
+import CoreGraphics
 import XCTest
 
 @MainActor
@@ -40,6 +41,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         searchButton.click()
         let search = element("bailey.settings.shortcuts.query", in: app)
         XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(search.frame.minY, searchButton.frame.maxY - 4)
         app.typeText("Folder")
         app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
         XCTAssertTrue(folder.waitForExistence(timeout: 5))
@@ -48,7 +50,9 @@ final class ShortcutSettingsUITests: XCTestCase {
         filterButton.click()
         let filterSearch = element("bailey.settings.shortcuts.filterQuery", in: app)
         XCTAssertTrue(filterSearch.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(filterSearch.frame.minY, filterButton.frame.maxY - 4)
         filterSearch.click()
+        filterSearch.typeKey("a", modifierFlags: .command)
         filterSearch.typeText("Unassigned")
         let unassigned = element("bailey.settings.shortcuts.filter.unassigned", in: app)
         XCTAssertTrue(unassigned.waitForExistence(timeout: 5))
@@ -197,6 +201,28 @@ final class ShortcutSettingsUITests: XCTestCase {
             .contains("shortcuts.new-file"))
     }
 
+    func testToolbarFiltersRemainVisibleWhenSettingsMovesToTheTrailingDisplayEdge() throws {
+        continueAfterFailure = false
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", clipboardIsReadOnly: true)
+        let window = openShortcuts(in: app)
+        let display = CGDisplayBounds(CGMainDisplayID())
+        let original = window.frame
+        XCTAssertTrue(display.contains(original), "The fixture must start on the primary display.")
+        let move = CGVector(dx: display.maxX - original.maxX - 12, dy: 30)
+        let titlebar = window.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.035))
+        titlebar.click(forDuration: 0.2, thenDragTo: titlebar.withOffset(move))
+        let moved = window.frame
+        XCTAssertEqual(moved.maxX, display.maxX - 12, accuracy: 22)
+
+        let filter = window.buttons["bailey.settings.shortcuts.filters"]
+        filter.click()
+        let field = element("bailey.settings.shortcuts.filterQuery", in: app)
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(field.frame.minY, filter.frame.maxY - 4)
+        XCTAssertTrue(display.contains(field.frame), "The native popup must shift into the available screen region.")
+        XCTAssertGreaterThan(field.frame.midX, moved.midX, "Filters must remain anchored at the toolbar's trailing side.")
+    }
+
     private func contextualAction(_ title: String, target: XCUIElement, in app: XCUIApplication) {
         target.rightClick()
         let action = app.menuItems[title].firstMatch
@@ -211,7 +237,23 @@ final class ShortcutSettingsUITests: XCTestCase {
         let row = window.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Shortcuts")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5), window.debugDescription)
         row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
-        XCTAssertTrue(shortcut("new-file", in: window).waitForExistence(timeout: 5), window.debugDescription)
+        let filters = window.buttons["bailey.settings.shortcuts.filters"]
+        XCTAssertTrue(filters.waitForExistence(timeout: 5), window.debugDescription)
+        let file = shortcut("new-file", in: window)
+        if !file.isHittable {
+            // In the full catalog the leading Workspace section can fill the viewport.
+            filters.click()
+            let filterSearch = element("bailey.settings.shortcuts.filterQuery", in: app)
+            XCTAssertTrue(filterSearch.waitForExistence(timeout: 5))
+            filterSearch.click()
+            filterSearch.typeKey("a", modifierFlags: .command)
+            filterSearch.typeText("File Manager")
+            let category = element("bailey.settings.shortcuts.filter.files", in: app)
+            XCTAssertTrue(category.waitForExistence(timeout: 5))
+            category.click()
+            app.typeKey(.escape, modifierFlags: [])
+        }
+        XCTAssertTrue(file.waitForExistence(timeout: 5), window.debugDescription)
         return window
     }
 

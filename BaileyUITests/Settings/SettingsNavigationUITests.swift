@@ -326,6 +326,49 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertEqual(rows.count, 2)
     }
 
+    func testSpaceRestorationHintFollowsShortcutSettingsAndUnbinding() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: """
+            workspace.spaces-enabled = true
+            shortcuts.restore-closed-item = "control+command+u"
+            """)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        app.typeKey(",", modifierFlags: .command)
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        func open(_ title: String) {
+            let row = settings.outlines.staticTexts.matching(NSPredicate(format: "value == %@", title)).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 8))
+            row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        }
+
+        open("Spaces")
+        let add = settings.buttons["bailey.settings.addSpace"]
+        XCTAssertTrue(add.waitForExistence(timeout: 8))
+        add.click()
+        let name = settings.textFields["bailey.projects.space.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 8))
+        name.click()
+        app.typeKey("a", modifierFlags: .command)
+        name.typeText("Dog Park")
+        app.typeKey(.return, modifierFlags: [])
+        let note = settings.descendants(matching: .any).matching(identifier: "bailey.settings.spaceRestorationNote").firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 8))
+        XCTAssertEqual(note.label, "Closes its projects. Press ⌃⌘U to restore the space.")
+
+        open("Shortcuts")
+        let reopen = settings.buttons["bailey.settings.shortcuts.restore-closed-item"]
+        XCTAssertTrue(reopen.waitForExistence(timeout: 8))
+        reopen.rightClick()
+        let unbind = app.menuItems["Remove Shortcut"].firstMatch
+        XCTAssertTrue(unbind.waitForExistence(timeout: 5))
+        unbind.click()
+        settings.buttons["bailey.settings.back"].click()
+        XCTAssertTrue(note.waitForExistence(timeout: 8))
+        XCTAssertEqual(note.label, "Closes its projects.")
+    }
+
     func testSpaceProjectDragOnlyReordersWhenReleasedInTheProjectList() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

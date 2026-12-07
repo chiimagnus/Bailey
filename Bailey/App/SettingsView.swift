@@ -148,6 +148,7 @@ struct SettingsView: View {
                     if settings.spacesEnabled {
                         SettingsSpaceSections(application: application, detail: selectedPage.spaceTarget,
                                               openSpace: openSpace, isDeletingSpace: isDeletingSpace,
+                                              restoreShortcut: settings.shortcutBinding(for: .restoreClosedItem),
                                               deleteSpace: { spaceToDelete = $0 },
                                               openSSHProject: { target in
                                                   DispatchQueue.main.async { sshProjectRequest = SSHProjectRequest(target: target) }
@@ -793,6 +794,7 @@ private struct SettingsSpaceSections: View {
     let detail: WorkspaceApplication.SpaceSettingsTarget?
     let openSpace: (WorkspaceApplication.SpaceSettingsTarget) -> Void
     let isDeletingSpace: Bool
+    let restoreShortcut: ShortcutBinding?
     let deleteSpace: (WorkspaceApplication.SpaceSettingsTarget) -> Void
     let openSSHProject: (WorkspaceApplication.SpaceSettingsTarget) -> Void
     @State private var windows: [WorkspaceWindowModel] = []
@@ -959,24 +961,37 @@ private struct SettingsSpaceSections: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(String(localized: "Delete Space", table: "Settings"))
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 3) {
-                                Text(String(localized: "Closes its projects.", table: "Settings"))
-                                ConfirmationKeycap(text: "⇧")
-                                ConfirmationKeycap(text: "⌘")
-                                ConfirmationKeycap(text: "T")
-                                Text(String(localized: "brings it back.", table: "Settings"))
-                            }
-                            Text(String(localized: "Closes its projects. Press ⇧⌘T to restore the space.", table: "Settings"))
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(String(localized: "Closes its projects. Press ⇧⌘T to restore the space.", table: "Settings"))
+                        spaceRestorationNote
                     }
                 }
             }
         }
+    }
+
+    private var spaceRestorationNote: some View {
+        let consequence = String(localized: "Closes its projects.", table: "Settings")
+        let description = if let restoreShortcut {
+            String(localized: "Closes its projects. Press \(restoreShortcut.displayText) to restore the space.", table: "Settings")
+        } else { consequence }
+
+        return ViewThatFits(in: .horizontal) {
+            if let restoreShortcut {
+                HStack(spacing: 3) {
+                    Text(verbatim: consequence)
+                    let keys = restoreShortcut.keyboardShortcut.keycaps
+                    ForEach(keys.indices, id: \.self) { index in
+                        ConfirmationKeycap(text: keys[index])
+                    }
+                    Text("brings it back.", tableName: "Settings")
+                }
+            }
+            Text(verbatim: description)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(description)
+        .accessibilityIdentifier("bailey.settings.spaceRestorationNote")
     }
 
     private func addLocalProject(to target: WorkspaceApplication.SpaceSettingsTarget) {
