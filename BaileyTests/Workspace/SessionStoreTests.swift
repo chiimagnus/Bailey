@@ -24,10 +24,10 @@ final class SessionStoreTests: XCTestCase {
         window.selectProject(id: second.id)
         let initial = window.selectedSpaceID
         XCTAssertNil(window.makeWindowSnapshot().snapshot.spaces)
-        window.addSpace(named: " Research ")
+        window.addSpace(named: " Initial ", icon: "🎹")
         let research = window.selectedSpaceID
-        window.setSpaceIcon("👩🏽‍💻", for: research)
-        window.setSpaceIcon("not an icon", for: research)
+        window.updateSpace(research, name: "Research", icon: "👩🏽‍💻")
+        window.updateSpace(research, name: "Wrong", icon: "not an icon")
         XCTAssertNil(window.selectedProject)
         XCTAssertTrue(window.activeSpaceProjects.isEmpty)
         XCTAssertEqual(window.projects.count, 3)
@@ -48,7 +48,7 @@ final class SessionStoreTests: XCTestCase {
         let restored = workspaceApplication.makeWindow()
         XCTAssertTrue(restored.restore(from: try JSONDecoder().decode(SessionSnapshot.self, from: data), histories: [:]))
         XCTAssertEqual(restored.spaces.map(\.name), ["", "Research"])
-        XCTAssertEqual(restored.spaces.map(\.icon), ["🏠", "👩🏽‍💻"])
+        XCTAssertEqual(restored.spaces.map(\.icon), [WorkspaceWindowModel.Space.defaultIcon, "👩🏽‍💻"])
         XCTAssertEqual(WorkspaceWindowModel.Space.validatedIcon(" 🇸🇬 "), "🇸🇬")
         XCTAssertEqual(WorkspaceWindowModel.Space.validatedIcon("music.note"), "music.note")
         XCTAssertNil(WorkspaceWindowModel.Space.validatedIcon("1"))
@@ -58,6 +58,27 @@ final class SessionStoreTests: XCTestCase {
         restored.selectSpace(initial)
         XCTAssertEqual(restored.selectedProject?.customDirectory, "/fixture/first")
         XCTAssertTrue(window.selectedProject === third, "Changing another window cannot select a Space here")
+    }
+
+    func testOfflineEmojiCatalogIncludesFlagsAndCombinedSequences() {
+        XCTAssertGreaterThan(SpaceEmojiCatalog.entries.count, 3900)
+        XCTAssertEqual(SpaceEmojiCatalog.entries.count, SpaceEmojiCatalog.glyphs.count)
+        XCTAssertTrue(SpaceEmojiCatalog.matching("Singapore").contains { $0.glyph == "🇸🇬" })
+        XCTAssertTrue(SpaceEmojiCatalog.matching("科学家").contains { $0.glyph == "👩🏽‍🔬" })
+        XCTAssertTrue(SpaceEmojiCatalog.matching("👩🏽‍💻").contains { $0.glyph == "👩🏽‍💻" })
+    }
+
+    func testChangingDefaultSpaceIconDoesNotPersistLocalizedDefaultName() {
+        let window = workspaceApplication.makeWindow()
+        let initial = window.selectedSpaceID
+        window.updateSpace(initial, name: "", icon: "🎵")
+        XCTAssertEqual(window.spaces[0].name, "")
+        XCTAssertEqual(window.spaces[0].icon, "🎵")
+        let snapshot = window.makeWindowSnapshot().snapshot
+        let restored = workspaceApplication.makeWindow()
+        XCTAssertTrue(restored.restore(from: snapshot, histories: [:]))
+        XCTAssertEqual(restored.spaces[0].name, "")
+        XCTAssertEqual(restored.spaces[0].icon, "🎵")
     }
 
     func testClosingLastProjectAndRemovingEmptySpaceDoNotCloseOtherProjects() {

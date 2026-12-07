@@ -1,32 +1,62 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "Custom Emoji…": {
+    "Search Emoji": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "自定义表情符号…"
+            "value": "搜索 Emoji"
           }
         }
       }
     },
-    "Paste one emoji": {
+    "No matching Emoji": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "输入或粘贴一个表情符号"
+            "value": "没有匹配的 Emoji"
           }
         }
       }
     },
-    "System Symbols": {
+    "Custom Emoji": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "系统图标"
+            "value": "自定义 Emoji"
+          }
+        }
+      }
+    },
+    "Or paste an emoji": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "也可以粘贴一个 Emoji"
+          }
+        }
+      }
+    },
+    "Edit Space…": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "编辑空间…"
+          }
+        }
+      }
+    },
+    "Default Icon": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "默认图标"
           }
         }
       }
@@ -157,16 +187,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "新建空间…"
-          }
-        }
-      }
-    },
-    "Rename Space…": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "重命名空间…"
           }
         }
       }
@@ -505,16 +525,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "添加项目…"
-          }
-        }
-      }
-    },
-    "Add projects or SSH files" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "添加项目或 SSH 文件"
           }
         }
       }

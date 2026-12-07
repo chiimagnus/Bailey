@@ -620,10 +620,8 @@ private struct SettingsSpaceSections: View {
                     ForEach(owner.spaces) { space in
                         spaceRow(space, in: owner)
                     }
-                } header: {
-                    Text(String(localized: "Spaces", table: "Settings"))
                 } footer: {
-                    Text(String(localized: "Switch and customize spaces from the bottom of the Projects panel.", table: "Settings"))
+                    Text(String(localized: "Switch spaces in the Projects panel. Use its context menu to edit a space.", table: "Settings"))
                         .foregroundStyle(.secondary)
                 }
             } else {
@@ -661,21 +659,18 @@ private struct SettingsSpaceSections: View {
                     .padding(.vertical, 4)
             } else {
                 ForEach(projects) { project in
-                    Label {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(project.name)
-                                .accessibilityIdentifier("bailey.settings.spaceProject")
-                            Text(verbatim: project.customDirectory)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                        }
-                    } icon: {
+                    HStack(spacing: 8) {
                         Image(systemName: project.sshHost == nil ? "folder" : "network")
                             .foregroundStyle(.secondary)
+                            .frame(width: 18)
+                            .accessibilityHidden(true)
+                        Text(project.name)
+                            .lineLimit(1)
+                            .accessibilityIdentifier("bailey.settings.spaceProject")
                     }
-                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .help(project.customDirectory)
+                    .padding(.vertical, 3)
                 }
             }
         } label: {

@@ -1275,24 +1275,46 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let initial = space("Default Space")
         XCTAssertTrue(initial.waitForExistence(timeout: 10))
         let original = initial.frame
-        let add = WorkspaceUITestSupport.element("bailey.projects.addPicker", in: app)
-        XCTAssertTrue(add.exists)
-        XCTAssertEqual(initial.frame.midY, add.frame.midY, accuracy: 2)
-
+        XCTAssertFalse(WorkspaceUITestSupport.element("bailey.projects.addPicker", in: app).exists)
+        XCTAssertEqual(initial.value as? String, "Stack")
         initial.rightClick()
         let create = app.menuItems["New Space…"].firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 10))
         create.click()
         let dialog = window.sheets.firstMatch
-        let name = dialog.textFields.firstMatch
+        let name = dialog.textFields["bailey.projects.space.name"]
+        let icon = dialog.descendants(matching: .any).matching(identifier: "bailey.projects.space.emoji").firstMatch
+        let clipboard = NSPasteboard.general
+        func enterIcon(_ value: String) {
+            XCTAssertTrue(icon.waitForExistence(timeout: 10))
+            icon.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5)).click()
+            app.typeKey("a", modifierFlags: .command)
+            clipboard.clearContents()
+            XCTAssertTrue(clipboard.setString(value, forType: .string))
+            app.typeKey("v", modifierFlags: .command)
+        }
         XCTAssertTrue(name.waitForExistence(timeout: 10))
         name.click()
         name.typeText("Research")
-        XCTAssertEqual(name.value as? String, "Research")
+        let grid = dialog.scrollViews["bailey.projects.space.iconGrid"].firstMatch
+        XCTAssertTrue(grid.waitForExistence(timeout: 10))
+        XCTAssertGreaterThan(grid.frame.height, 140)
+        let iconGridScreenshot = XCTAttachment(screenshot: window.screenshot())
+        iconGridScreenshot.name = "Space Emoji picker grid"
+        iconGridScreenshot.lifetime = .keepAlways
+        add(iconGridScreenshot)
+        let search = dialog.textFields["bailey.projects.space.emojiSearch"]
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        search.click()
+        search.typeText("Singapore")
+        let flag = dialog.buttons["bailey.projects.space.icon.🇸🇬"]
+        XCTAssertTrue(flag.waitForExistence(timeout: 10))
+        flag.click()
         dialog.buttons["Save Space"].click()
 
         let research = space("Research")
         XCTAssertTrue(research.waitForExistence(timeout: 10))
+        XCTAssertEqual(research.value as? String, "🇸🇬")
         XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].exists)
         XCTAssertGreaterThanOrEqual(window.descendants(matching: .any).matching(identifier: "bailey.dock.divider").count, 2)
         XCTAssertTrue(initial.exists)
@@ -1304,31 +1326,22 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertEqual(initial.frame.midY, original.midY, accuracy: 2)
 
         research.rightClick()
-        let iconMenu = app.menuItems["Space Icon"].firstMatch
-        XCTAssertTrue(iconMenu.waitForExistence(timeout: 10))
-        iconMenu.hover()
-        let lab = app.menuItems["🎹"].firstMatch
-        XCTAssertTrue(lab.waitForExistence(timeout: 10))
-        lab.click()
-        XCTAssertEqual(research.value as? String, "🎹")
-        research.rightClick()
-        XCTAssertTrue(iconMenu.waitForExistence(timeout: 10))
-        iconMenu.hover()
-        let custom = app.menuItems["Custom Emoji…"].firstMatch
-        XCTAssertTrue(custom.waitForExistence(timeout: 10))
-        custom.click()
-        let emoji = dialog.textFields.firstMatch
-        XCTAssertTrue(emoji.waitForExistence(timeout: 10))
-        emoji.click()
+        let edit = app.menuItems["Edit Space…"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.menuItems["Rename Space…"].firstMatch.exists)
+        edit.click()
+        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        XCTAssertEqual(name.value as? String, "Research")
+        name.click()
         app.typeKey("a", modifierFlags: .command)
-        let clipboard = NSPasteboard.general
-        clipboard.clearContents()
-        XCTAssertTrue(clipboard.setString("👩🏽‍💻", forType: .string))
-        app.typeKey("v", modifierFlags: .command)
-        XCTAssertEqual(emoji.value as? String, "👩🏽‍💻")
+        name.typeText("Studio")
+        enterIcon("👩🏽‍💻")
         dialog.buttons["Save Space"].click()
-        XCTAssertEqual(research.value as? String, "👩🏽‍💻")
-        XCTAssertTrue(project("alpha").exists, "Changing an inactive icon cannot switch Spaces")
+        let studio = space("Studio")
+        XCTAssertTrue(studio.waitForExistence(timeout: 10))
+        XCTAssertFalse(research.exists)
+        XCTAssertEqual(studio.value as? String, "👩🏽‍💻")
+        XCTAssertTrue(project("alpha").exists, "Editing another Space cannot switch the active project")
 
         app.typeKey("q", modifierFlags: .command)
         let stopped = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in app.state == .notRunning },
@@ -1337,9 +1350,9 @@ final class WorkspaceRetentionUITests: XCTestCase {
         guard app.state == .notRunning else { return }
         app.launch()
         app.activate()
-        XCTAssertTrue(research.waitForExistence(timeout: 15))
-        XCTAssertEqual(research.value as? String, "👩🏽‍💻")
-        research.click()
+        XCTAssertTrue(studio.waitForExistence(timeout: 15))
+        XCTAssertEqual(studio.value as? String, "👩🏽‍💻")
+        studio.click()
         XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 10))
         XCTAssertFalse(project("alpha").exists)
         initial.click()

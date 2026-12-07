@@ -24,16 +24,16 @@ final class WorkspaceWindowModel {
         var selectedProjectID: UUID? = nil
         var icon = Self.defaultIcon
 
-        static let defaultIcon = "🏠"
+        static let defaultIcon = "square.stack"
 
         static func validatedIcon(_ value: String) -> String? {
             let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
             if Symbol(rawValue: value) != nil { return value }
-            guard value.count == 1 else { return nil }
+            if value.count != 1 { return SpaceEmojiCatalog.glyphs.contains(value) ? value : nil }
             let scalars = value.unicodeScalars
             let presented = scalars.contains { $0.properties.isEmojiPresentation }
                 || (scalars.contains { $0.value == 0xFE0F } && scalars.contains { $0.properties.isEmoji })
-            return presented ? value : nil
+            return presented || SpaceEmojiCatalog.glyphs.contains(value) ? value : nil
         }
 
         enum Symbol: String, CaseIterable {
@@ -675,29 +675,24 @@ final class WorkspaceWindowModel {
         requestSave()
     }
 
-    func addSpace(named name: String) {
+    func addSpace(named name: String, icon: String = Space.defaultIcon) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return }
-        let icons = ["📚", "🛠️", "🧪", "🎹", "🌐", "🎨", "📁"]
-        let icon = icons.first { candidate in !spaces.contains { $0.icon == candidate } } ?? Space.defaultIcon
+        guard !name.isEmpty, let icon = Space.validatedIcon(icon) else { return }
         let space = Space(id: UUID(), name: name, icon: icon)
         spaces.append(space)
         selectSpace(space.id)
     }
 
-    func renameSpace(_ id: UUID, to name: String) {
+    func updateSpace(_ id: UUID, name: String, icon: String) {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, let index = spaces.firstIndex(where: { $0.id == id }),
-              spaces[index].name != name else { return }
-        spaces[index].name = name
-        requestSave()
-    }
-
-    func setSpaceIcon(_ requested: String, for id: UUID) {
-        guard let icon = Space.validatedIcon(requested),
-              let index = spaces.firstIndex(where: { $0.id == id }),
-              spaces[index].icon != icon else { return }
-        spaces[index].icon = icon
+        guard let index = spaces.firstIndex(where: { $0.id == id }),
+              !name.isEmpty || spaces[index].name.isEmpty,
+              let icon = Space.validatedIcon(icon),
+              spaces[index].name != name || spaces[index].icon != icon else { return }
+        var edited = spaces[index]
+        edited.name = name
+        edited.icon = icon
+        spaces[index] = edited
         requestSave()
     }
 

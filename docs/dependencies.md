@@ -9,6 +9,16 @@
 不要在别处维护第二份完整版本清单；升级依赖或重新生成资源时同步核对必要契约与许可证索引，
 保留原有许可证、版权和署名，不翻译、覆盖或删减许可证原文。
 
+### Space Emoji
+
+空间选择器离线使用 [Unicode Emoji 17.0](https://unicode.org/Public/17.0.0/emoji/emoji-test.txt)
+的完整键盘条目和 [CLDR 48](https://github.com/unicode-org/cldr/tree/release-48/common)
+的中文注释（`annotations/zh.xml` 与 `annotationsDerived/zh.xml`）。
+用 [生成脚本](../scripts/generate-space-emoji-catalog.py) 读取上述三个文件并生成
+[检索表](../Bailey/Resources/Emoji/SpaceEmojiCatalog.tsv)，随 App 分发
+[Unicode 许可证](../Bailey/Resources/Emoji/UNICODE-LICENSE.txt)。
+更新时复查完整条目数、组合字符及中英文搜索；显示使用系统 Emoji 字形，不联网请求图像。
+
 ### Ghostty
 
 Xcode Package Dependencies 固定使用 `egoist-labs/libghostty-spm` 1.3.6；

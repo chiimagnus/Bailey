@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import SwiftUI
 
 /// Movable project-list panel; its workspace tab is the normal dock tab.
@@ -6,7 +7,6 @@ struct ProjectsPanelView: View {
     let manager: WorkspaceWindowModel
     private let settings = AppSettings.shared
     private let themeChanges = Theme.changes
-    @State private var showingProjectPicker = false
     @State private var draggedProjectID: UUID?
     @State private var contextProjectID: UUID?
     @State private var projectFrames: [UUID: CGRect] = [:]
@@ -53,6 +53,7 @@ struct ProjectsPanelView: View {
                                 close: { manager.close(project) },
                                 spaceDestinations: manager.spaces.filter { $0.id != manager.selectedSpaceID },
                                 moveToSpace: { manager.moveProject(project.id, toSpace: $0) },
+                                panelActions: { panelActions },
                                 isDragging: draggedProjectID == project.id,
                                 onDrag: { updateProjectDrag(source: project.id, location: $0) },
                                 onDragEnded: endProjectDrag,
@@ -83,59 +84,16 @@ struct ProjectsPanelView: View {
                     onAttachedToWindow: focusProjectList
                 )
             }
+            .accessibilityIdentifier("bailey.space.panel.list")
+            .contextMenu { panelActions }
             .onAppear { focusProjectList() }
             .onChange(of: isListActive) { _, active in
                 if active { focusProjectList() }
             }
 
-            ChromeIconButton(
-                systemImage: "plus",
-                tooltip: String(localized: "Add projects or SSH files", table: "Sidebar")
-            ) { showingProjectPicker.toggle() }
-            .accessibilityIdentifier("bailey.projects.addPicker")
-            .popover(isPresented: $showingProjectPicker, arrowEdge: .top) {
-                VStack(spacing: 2) {
-                    let addTitle = String(localized: "Add Projects…", table: "Sidebar")
-                    Button {
-                        showingProjectPicker = false
-                        manager.chooseFolders()
-                    } label: {
-                        HStack {
-                            Text(addTitle)
-                            Spacer(minLength: 0)
-                            Text(verbatim: "⇧⌘A").foregroundStyle(.secondary)
-                        }
-                        .padding(7)
-                        .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel(addTitle)
-                    .pointerStyle(.link)
-                    Button {
-                        showingProjectPicker = false
-                        manager.chooseSSHItems()
-                    } label: {
-                        Text(String(localized: "Add SSH Files or Projects…", table: "Sidebar"))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(7)
-                            .contentShape(Rectangle())
-                    }
-                    .pointerStyle(.link)
-                }
-                .buttonStyle(.plain)
-                .padding(6)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 8)
-            .frame(height: 24)
-            .overlay {
-                spaceSwitcher
-                    .padding(.horizontal, 36)
-            }
-            .overlay(alignment: .top) {
-                Rectangle()
-                    .fill(Color(nsColor: Theme.divider))
-                    .frame(height: 1)
-            }
+            spaceSwitcher
+                .padding(.horizontal, 6)
+                .frame(height: 24)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onPreferenceChange(ProjectFramePreferenceKey.self) { projectFrames = $0 }
@@ -165,121 +123,105 @@ struct ProjectsPanelView: View {
 
     private var spaceSwitcher: some View {
         GeometryReader { proxy in
-            ScrollViewReader { scroll in
-                ScrollView(.horizontal) {
-                    HStack(spacing: 0) {
-                        ForEach(manager.spaces) { space in
-                            let current = space.id == manager.selectedSpaceID
-                            Button {
-                                manager.selectSpace(space.id)
-                            } label: {
-                                SpaceGlyph(space: space)
-                                .font(.system(size: 12))
-                                .foregroundStyle(.primary)
-                                .opacity(current ? 1 : 0.48)
-                                .frame(width: 24, height: 22)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .help(space.displayName)
-                            .accessibilityLabel(space.displayName)
-                            .accessibilityValue(space.iconLabel)
-                            .accessibilityIdentifier("bailey.projects.space")
-                            .accessibilityAddTraits(current ? .isSelected : [])
-                            .contextMenu {
-                                Button(String(localized: "New Space…", table: "Sidebar")) {
-                                    editSpace(nil)
-                                }
-                                Button(String(localized: "Rename Space…", table: "Sidebar")) {
-                                    editSpace(space)
-                                }
-                                Menu(String(localized: "Space Icon", table: "Sidebar")) {
-                                    ForEach(["🏠", "📚", "🛠️", "🧪", "🎹", "🌐", "🎨", "📁"], id: \.self) { emoji in
-                                        Button(emoji) { manager.setSpaceIcon(emoji, for: space.id) }
-                                    }
-                                    Button(String(localized: "Custom Emoji…", table: "Sidebar")) {
-                                        editEmoji(space)
-                                    }
-                                    Divider()
-                                    Menu(String(localized: "System Symbols", table: "Sidebar")) {
-                                        ForEach(WorkspaceWindowModel.Space.Symbol.allCases, id: \.self) { symbol in
-                                            Button {
-                                                manager.setSpaceIcon(symbol.rawValue, for: space.id)
-                                            } label: {
-                                                Label(symbol.title, systemImage: symbol.rawValue)
-                                                    .labelStyle(.titleAndIcon)
-                                            }
-                                        }
-                                    }
-                                }
-                                if manager.canRemoveSpace(space.id) {
-                                    Button(String(localized: "Remove Empty Space", table: "Sidebar")) {
-                                        manager.removeSpace(space.id)
-                                    }
-                                }
-                            }
-                            .id(space.id)
+            if CGFloat(manager.spaces.count * 26 - 4) <= proxy.size.width {
+                spaceButtons.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollViewReader { scroll in
+                    ScrollView(.horizontal) { spaceButtons }
+                        .scrollIndicators(.hidden)
+                        .accessibilityIdentifier("bailey.projects.spaces")
+                        .onChange(of: manager.selectedSpaceID, initial: true) { _, selected in
+                            scroll.scrollTo(selected, anchor: .center)
                         }
-                    }
-                    .frame(minWidth: proxy.size.width, minHeight: proxy.size.height)
-                }
-                .scrollIndicators(.hidden)
-                .defaultScrollAnchor(.center, for: .alignment)
-                .accessibilityIdentifier("bailey.projects.spaces")
-                .onChange(of: manager.selectedSpaceID, initial: true) { _, selected in
-                    if CGFloat(manager.spaces.count * 24) > proxy.size.width {
-                        scroll.scrollTo(selected, anchor: .center)
-                    }
                 }
             }
         }
     }
 
+    private var spaceButtons: some View {
+        HStack(spacing: 4) {
+        ForEach(manager.spaces) { space in
+            let current = space.id == manager.selectedSpaceID
+            Button {
+                manager.selectSpace(space.id)
+            } label: {
+                SpaceGlyph(space: space)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(current ? .primary : .secondary)
+                    .frame(width: 22, height: 20)
+                    .background(current ? Color.primary.opacity(0.075) : .clear,
+                                in: RoundedRectangle(cornerRadius: 5))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(space.displayName)
+            .accessibilityLabel(space.displayName)
+            .accessibilityValue(space.iconLabel)
+            .accessibilityIdentifier("bailey.projects.space")
+            .accessibilityAddTraits(current ? .isSelected : [])
+            .contextMenu {
+                Button(String(localized: "Edit Space…", table: "Sidebar")) {
+                    afterMenu { editSpace(space) }
+                }
+                Divider()
+                panelActions
+                if manager.canRemoveSpace(space.id) {
+                    Divider()
+                    Button(role: .destructive) {
+                        manager.removeSpace(space.id)
+                    } label: {
+                        Text(String(localized: "Remove Empty Space", table: "Sidebar"))
+                    }
+                }
+            }
+            .id(space.id)
+        }
+        }
+    }
+
+    @ViewBuilder
+    private var panelActions: some View {
+        Button {
+            afterMenu { editSpace(nil) }
+        } label: {
+            Label(String(localized: "New Space…", table: "Sidebar"), systemImage: "square.stack.badge.plus")
+        }
+        Button {
+            afterMenu { manager.chooseFolders() }
+        } label: {
+            Label(String(localized: "Add Projects…", table: "Sidebar"), systemImage: "folder.badge.plus")
+        }
+        .keyboardShortcut("a", modifiers: [.command, .shift])
+        Button {
+            afterMenu { manager.chooseSSHItems() }
+        } label: {
+            Label(String(localized: "Add SSH Files or Projects…", table: "Sidebar"), systemImage: "network")
+        }
+    }
+
+    private func afterMenu(_ action: @escaping @MainActor () -> Void) {
+        guard let window = manager.attachedWindow else { return }
+        // Attach native sheets only after AppKit has left menu tracking.
+        DispatchQueue.main.async { [weak manager, weak window] in
+            guard let manager, let window, manager.attachedWindow === window,
+                  window.isKeyWindow, window.attachedSheet == nil, !manager.isClosed else { return }
+            action()
+        }
+    }
+
     private func editSpace(_ space: WorkspaceWindowModel.Space?) {
-        askSpaceInput(
-            title: space == nil ? String(localized: "New Space…", table: "Sidebar")
-                : String(localized: "Rename Space…", table: "Sidebar"),
-            placeholder: String(localized: "Space Name", table: "Sidebar"),
-            initialValue: space?.name ?? "", fieldID: "bailey.projects.space.name"
-        ) { manager, value in
-            if let space { manager.renameSpace(space.id, to: value) }
-            else { manager.addSpace(named: value) }
-        }
-    }
-
-    private func editEmoji(_ space: WorkspaceWindowModel.Space) {
-        askSpaceInput(
-            title: String(localized: "Custom Emoji…", table: "Sidebar"),
-            placeholder: String(localized: "Paste one emoji", table: "Sidebar"),
-            initialValue: space.systemIcon == nil ? space.icon : "",
-            fieldID: "bailey.projects.space.emoji"
-        ) { manager, value in
-            guard let icon = WorkspaceWindowModel.Space.validatedIcon(value),
-                  WorkspaceWindowModel.Space.Symbol(rawValue: icon) == nil else { return }
-            manager.setSpaceIcon(icon, for: space.id)
-        }
-    }
-
-    private func askSpaceInput(
-        title: String, placeholder: String, initialValue: String, fieldID: String,
-        apply: @escaping @MainActor (WorkspaceWindowModel, String) -> Void
-    ) {
         guard let window = manager.attachedWindow, window.isKeyWindow,
               window.attachedSheet == nil else { return }
-        let dialog = NSAlert()
-        dialog.messageText = title
-        let field = NSTextField(string: initialValue)
-        field.placeholderString = placeholder
-        field.frame = NSRect(x: 0, y: 0, width: 220, height: 24)
-        field.setAccessibilityIdentifier(fieldID)
-        dialog.accessoryView = field
-        dialog.window.initialFirstResponder = field
-        dialog.addButton(withTitle: String(localized: "Save Space", table: "Sidebar"))
-        dialog.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
-        dialog.beginSheetModal(for: window) { [weak manager, weak window] response in
+        let editor = SpaceEditorDialog(space: space)
+        editor.alert.beginSheetModal(for: window) { [weak manager, weak window] response in
             guard response == .alertFirstButtonReturn, let manager, let window,
-                  manager.attachedWindow === window, !manager.isClosed else { return }
-            apply(manager, field.stringValue)
+                  manager.attachedWindow === window, !manager.isClosed,
+                  let icon = editor.resolvedIcon else { return }
+            if let space {
+                manager.updateSpace(space.id, name: editor.name.stringValue, icon: icon)
+            } else {
+                manager.addSpace(named: editor.name.stringValue, icon: icon)
+            }
         }
     }
 
@@ -332,6 +274,147 @@ struct ProjectsPanelView: View {
     }
 }
 
+/// Both controls edit one draft, committed only after confirming the sheet.
+@MainActor @Observable
+private final class SpaceIconDraft {
+    var input: String { didSet { onChange?() } }
+    @ObservationIgnored var onChange: (() -> Void)?
+
+    init(icon: String) {
+        input = icon == WorkspaceWindowModel.Space.defaultIcon ? "" : icon
+    }
+
+    var resolvedIcon: String? {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? WorkspaceWindowModel.Space.defaultIcon
+            : WorkspaceWindowModel.Space.validatedIcon(text)
+    }
+}
+
+private struct SpaceEmojiPicker: View {
+    @Bindable var draft: SpaceIconDraft
+    @State private var query = ""
+    private let columns = Array(repeating: GridItem(.fixed(30), spacing: 4), count: 8)
+
+    var body: some View {
+        let matches = SpaceEmojiCatalog.matching(query)
+        VStack(alignment: .leading, spacing: 7) {
+            TextField(String(localized: "Search Emoji", table: "Sidebar"), text: $query)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("bailey.projects.space.emojiSearch")
+            ScrollViewReader { scroll in
+                ScrollView {
+                    LazyVGrid(columns: columns, spacing: 3) {
+                        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            tile(
+                                WorkspaceWindowModel.Space.defaultIcon,
+                                label: String(localized: "Default Icon", table: "Sidebar"),
+                                isDefault: true
+                            )
+                        }
+                        ForEach(matches) { entry in
+                            tile(entry.glyph, label: entry.name)
+                        }
+                    }
+                    .id("emojiGridTop")
+                }
+                .frame(height: 190)
+                .accessibilityIdentifier("bailey.projects.space.iconGrid")
+                .onChange(of: query) { scroll.scrollTo("emojiGridTop", anchor: .top) }
+                .overlay {
+                    if matches.isEmpty && !query.isEmpty {
+                        Text(String(localized: "No matching Emoji", table: "Sidebar"))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            TextField(String(localized: "Or paste an emoji", table: "Sidebar"), text: $draft.input)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel(String(localized: "Custom Emoji", table: "Sidebar"))
+                .accessibilityIdentifier("bailey.projects.space.emoji")
+        }
+        .frame(width: 288)
+    }
+
+    private func tile(_ value: String, label: String, isDefault: Bool = false) -> some View {
+        let selected = draft.resolvedIcon == value
+        return Button {
+            draft.input = isDefault ? "" : value
+        } label: {
+            Group {
+                if isDefault { Image(systemName: value).font(.system(size: 15)) }
+                else { Text(verbatim: value).font(.system(size: 18)) }
+            }
+            .frame(width: 30, height: 30)
+            .background(selected ? Color.accentColor.opacity(0.17) : .clear,
+                        in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(label)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("bailey.projects.space.icon." + value)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+@MainActor
+private final class SpaceEditorDialog: NSObject, NSTextFieldDelegate {
+    let alert = NSAlert()
+    let name: NSTextField
+    private let draft: SpaceIconDraft
+    private let preservesDefaultName: Bool
+
+    var resolvedIcon: String? { draft.resolvedIcon }
+
+    init(space: WorkspaceWindowModel.Space?) {
+        name = NSTextField(string: space?.name ?? "")
+        draft = SpaceIconDraft(icon: space?.icon ?? WorkspaceWindowModel.Space.defaultIcon)
+        preservesDefaultName = space?.name.isEmpty == true
+        super.init()
+
+        alert.messageText = space == nil
+            ? String(localized: "New Space…", table: "Sidebar")
+            : String(localized: "Edit Space…", table: "Sidebar")
+        let nameLabel = String(localized: "Space Name", table: "Sidebar")
+        name.setAccessibilityLabel(nameLabel)
+        name.setAccessibilityIdentifier("bailey.projects.space.name")
+        name.placeholderString = preservesDefaultName ? space?.displayName : nameLabel
+        name.delegate = self
+
+        let nameRow = NSStackView(views: [NSTextField(labelWithString: nameLabel), name])
+        nameRow.alignment = .firstBaseline
+        nameRow.spacing = 10
+        let heading = NSTextField(labelWithString: String(localized: "Space Icon", table: "Sidebar"))
+        heading.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
+        heading.textColor = .secondaryLabelColor
+
+        let picker = NSHostingView(rootView: SpaceEmojiPicker(draft: draft))
+        let body = NSStackView(views: [nameRow, heading, picker])
+        body.orientation = .vertical
+        body.alignment = .leading
+        body.spacing = 7
+        nameRow.widthAnchor.constraint(equalTo: picker.widthAnchor).isActive = true
+        body.setCustomSpacing(12, after: nameRow)
+        body.frame = NSRect(origin: .zero, size: body.fittingSize)
+        alert.accessoryView = body
+        alert.window.initialFirstResponder = name
+        alert.addButton(withTitle: String(localized: "Save Space", table: "Sidebar"))
+        alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
+        draft.onChange = { [weak self] in self?.validate() }
+        validate()
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        validate()
+    }
+
+    private func validate() {
+        let hasName = !name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        alert.buttons.first?.isEnabled = (preservesDefaultName || hasName) && resolvedIcon != nil
+    }
+}
+
 struct SpaceGlyph: View {
     let space: WorkspaceWindowModel.Space
 
@@ -352,7 +435,7 @@ private struct ProjectFramePreferenceKey: PreferenceKey {
     }
 }
 
-private struct SidebarProjectRow: View {
+private struct SidebarProjectRow<PanelActions: View>: View {
     let project: Project
     let index: Int
     let isSelected: Bool
@@ -365,6 +448,7 @@ private struct SidebarProjectRow: View {
     let close: () -> Void
     let spaceDestinations: [WorkspaceWindowModel.Space]
     let moveToSpace: (UUID) -> Void
+    @ViewBuilder let panelActions: () -> PanelActions
     let isDragging: Bool
     let onDrag: (CGPoint) -> Void
     let onDragEnded: () -> Void
@@ -398,6 +482,8 @@ private struct SidebarProjectRow: View {
             )
         }
         .contextMenu {
+            panelActions()
+            Divider()
             if !spaceDestinations.isEmpty {
                 Menu(String(localized: "Move to Space", table: "Sidebar")) {
                     ForEach(spaceDestinations) { space in

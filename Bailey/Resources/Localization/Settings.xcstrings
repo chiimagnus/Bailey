@@ -1,6 +1,16 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Switch spaces in the Projects panel. Use its context menu to edit a space.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在项目面板底部切换；右键图标可编辑该空间。"
+          }
+        }
+      }
+    },
     "Spaces": {
       "localizations": {
         "zh-Hans": {
@@ -57,16 +67,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "打开一个工作窗口，即可查看其中的空间。"
-          }
-        }
-      }
-    },
-    "Switch and customize spaces from the bottom of the Projects panel.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "在「项目」面板底部切换空间，右键可更换图标或改名。"
           }
         }
       }
