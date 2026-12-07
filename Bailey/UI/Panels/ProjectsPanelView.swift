@@ -5,6 +5,8 @@ import SwiftUI
 struct ProjectsPanelView: View {
     let manager: WorkspaceWindowModel
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.colorScheme) private var colorScheme
+    private static let spaceSwitcherHeight: CGFloat = 24
     private let settings = AppSettings.shared
     private let themeChanges = Theme.changes
     @State private var draggedProjectID: UUID?
@@ -27,7 +29,7 @@ struct ProjectsPanelView: View {
 
     var body: some View {
         let _ = themeChanges.revision
-        VStack(alignment: .leading, spacing: 0) {
+        ZStack(alignment: .bottom) {
             GeometryReader { viewport in
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -74,12 +76,17 @@ struct ProjectsPanelView: View {
                         }
                         .padding(.horizontal, 8)
                         .padding(.top, 8)
+                        .padding(.bottom, settings.spacesEnabled ? Self.spaceSwitcherHeight : 0)
                         .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .top)
                         .contentShape(Rectangle())
                         .contextMenu { panelActions }
                     }
                     .onChange(of: cursorProjectID) { _, id in
-                        if keyboardFocused, let id { proxy.scrollTo(id) }
+                        guard keyboardFocused, let id else { return }
+                        let lowerEdge = viewport.frame(in: .global).maxY - Self.spaceSwitcherHeight
+                        let needsClearance = settings.spacesEnabled
+                            && (projectFrames[id]?.maxY ?? .infinity) > lowerEdge
+                        proxy.scrollTo(id, anchor: needsClearance ? .center : nil)
                     }
                 }
             }
@@ -99,7 +106,7 @@ struct ProjectsPanelView: View {
             if settings.spacesEnabled {
                 spaceSwitcher
                     .padding(.horizontal, 6)
-                    .frame(height: 24)
+                    .frame(height: Self.spaceSwitcherHeight)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -147,44 +154,53 @@ struct ProjectsPanelView: View {
 
     private var spaceButtons: some View {
         HStack(spacing: 4) {
-        ForEach(manager.spaces) { space in
-            let current = space.id == manager.selectedSpaceID
-            Button {
-                manager.selectSpace(space.id)
-            } label: {
-                SpaceGlyph(icon: space.icon)
-                    .foregroundStyle(current ? .primary : .secondary)
+            ForEach(manager.spaces) { space in
+                let current = space.id == manager.selectedSpaceID
+                Button {
+                    manager.selectSpace(space.id)
+                } label: {
+                    ZStack {
+                        if current {
+                            RoundedRectangle(cornerRadius: 5)
+                                .fill(Color.primary.opacity(0.075))
+                                .accessibilityHidden(true)
+                        }
+                        SpaceGlyph(icon: space.icon)
+                            .foregroundStyle(current ? .primary : .secondary)
+                    }
                     .frame(width: 22, height: 20)
-                    .background(current ? Color.primary.opacity(0.075) : .clear,
-                                in: RoundedRectangle(cornerRadius: 5))
                     .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help(space.displayName)
-            .accessibilityLabel(space.displayName)
-            .accessibilityValue(space.iconLabel)
-            .accessibilityIdentifier("bailey.projects.space")
-            .accessibilityAddTraits(current ? .isSelected : [])
-            .contextMenu {
-                Button(String(localized: "Edit Space…", table: "Sidebar")) {
-                    afterMenu {
-                        showSpaceSettings(.init(window: manager.settingsIdentity, space: space.id))
-                    }
                 }
-                Divider()
-                panelActions
-                if manager.canRemoveSpace(space.id) {
+                .buttonStyle(.plain)
+                .help(space.displayName)
+                .accessibilityLabel(space.displayName)
+                .accessibilityValue(space.iconLabel)
+                .accessibilityIdentifier("bailey.projects.space")
+                .accessibilityAddTraits(current ? .isSelected : [])
+                .contextMenu {
+                    Button(String(localized: "Edit Space…", table: "Sidebar")) {
+                        afterMenu {
+                            showSpaceSettings(.init(window: manager.settingsIdentity, space: space.id))
+                        }
+                    }
                     Divider()
-                    Button(role: .destructive) {
-                        manager.removeSpace(space.id)
-                    } label: {
-                        Text(String(localized: "Remove Empty Space", table: "Sidebar"))
+                    panelActions
+                    if manager.canRemoveSpace(space.id) {
+                        Divider()
+                        Button(role: .destructive) {
+                            manager.removeSpace(space.id)
+                        } label: {
+                            Text(String(localized: "Remove Empty Space", table: "Sidebar"))
+                        }
                     }
                 }
+                .id(space.id)
             }
-            .id(space.id)
         }
-        }
+        .background(
+            Color(nsColor: Theme.terminal(dark: colorScheme == .dark).backgroundNSColor),
+            in: RoundedRectangle(cornerRadius: 5)
+        )
     }
 
     @ViewBuilder

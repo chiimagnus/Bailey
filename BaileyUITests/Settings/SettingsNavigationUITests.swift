@@ -100,6 +100,38 @@ final class SettingsNavigationUITests: XCTestCase {
         add(darkShot)
     }
 
+    func testSpaceSwitcherOverlaysTheProjectsViewport() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let project = try fixture.file("OverlayProject/README.md", text: "Workspace fixture\n").deletingLastPathComponent()
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "workspace.spaces-enabled = false\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    configurationHome: fixture.root, project: project)
+        let list = WorkspaceUITestSupport.element("bailey.space.panel.list", in: app)
+        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        let original = list.frame
+        XCTAssertGreaterThan(original.height, 100)
+
+        app.typeKey(",", modifierFlags: .command)
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        let row = settings.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Spaces")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        let toggle = settings.descendants(matching: .any).matching(identifier: "bailey.settings.spacesEnabled").firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        toggle.click()
+        let indicator = app.buttons["bailey.projects.space"].firstMatch
+        XCTAssertTrue(indicator.waitForExistence(timeout: 5))
+        XCTAssertEqual(list.frame.height, original.height, accuracy: 1)
+        XCTAssertEqual(indicator.frame.midX, list.frame.midX, accuracy: 2)
+        XCTAssertTrue(list.frame.contains(indicator.frame), "The selector belongs inside the scroll viewport")
+
+        toggle.click()
+        XCTAssertTrue(indicator.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(list.frame.height, original.height, accuracy: 1)
+    }
+
     func testSpacesSettingsShowsLiveProjectMembershipInNativeForm() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
