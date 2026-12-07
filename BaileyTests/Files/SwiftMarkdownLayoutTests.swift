@@ -2232,19 +2232,21 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
                 // Verify the reader canvas, not just the scrollbar position. Cache only the
                 // actual native content viewport, avoiding the floating Find controls.
                 let clip = scroll.contentView
-                let rect = host.convert(clip.bounds, from: clip).intersection(host.bounds).insetBy(dx: 2, dy: 2)
-                XCTAssertGreaterThan(rect.width, 20)
-                XCTAssertGreaterThan(rect.height, 10)
                 let horizontalOrigin = clip.bounds.minX
-                func capture() throws -> NSBitmapImageRep {
+                func capture() throws -> (bitmap: NSBitmapImageRep, width: CGFloat) {
                     host.layoutSubtreeIfNeeded()
                     window.displayIfNeeded()
+                    // Horizontal reveal can finish before the outer lazy reader
+                    // settles vertically. Sample the clip's current position.
+                    let rect = host.convert(clip.bounds, from: clip).intersection(host.bounds).insetBy(dx: 2, dy: 2)
+                    XCTAssertGreaterThan(rect.width, 20)
+                    XCTAssertGreaterThan(rect.height, 10)
                     let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: rect))
                     host.cacheDisplay(in: rect, to: image)
-                    return image
+                    return (image, rect.width)
                 }
                 try await Task.sleep(for: .milliseconds(100))
-                let active = try capture()
+                let (active, activeWidth) = try capture()
                 // Move the same already-revealed native clip, without issuing a new Find request.
                 clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY))
                 scroll.reflectScrolledClipView(clip)
@@ -2266,7 +2268,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
                 scroll.reflectScrolledClipView(clip)
                 find.query = ""
                 try await Task.sleep(for: .milliseconds(100))
-                let cleared = try capture()
+                let (cleared, _) = try capture()
                 XCTAssertEqual(clip.bounds.minX, horizontalOrigin, accuracy: 1)
                 XCTAssertEqual(active.pixelsWide, cleared.pixelsWide)
                 XCTAssertEqual(active.pixelsHigh, cleared.pixelsHigh)
@@ -2283,7 +2285,7 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
                     }
                 }
                 XCTAssertGreaterThan(highlightedPixels, 10, "An active Find hit must paint real pixels in the native horizontal clip")
-                let highlightedWidth = CGFloat(highlightedColumns.count) * rect.width / CGFloat(active.pixelsWide)
+                let highlightedWidth = CGFloat(highlightedColumns.count) * activeWidth / CGFloat(active.pixelsWide)
                 XCTAssertGreaterThan(highlightedWidth, 30, "\(name) must reveal the word, not only its first glyph")
 
             }
@@ -2384,6 +2386,65 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
                                   "A normal two-column table must not crop or escape the reader: \(body)")
                 }
                 window.close()
+            }
+        }
+    }
+
+    func testLongMarkdownCellDoesNotSqueezeOtherColumnsWhenResizing() async throws {
+        let longValue = String(repeating: "Unbroken", count: 72)
+        let sources = [
+            """
+            | [Details](details.md) | [Version number](version.md) | [Build target](build.md) |
+            | :--- | :---: | ---: |
+            | \(longValue) | `v1.0` | macOS |
+            """,
+            """
+            <table><tr><th><a href="details.md">Details</a></th>
+            <th align="center"><a href="version.md">Version number</a></th>
+            <th align="right"><a href="build.md">Build target</a></th></tr>
+            <tr><td>\(longValue)</td><td><code>v1.0</code></td><td>macOS</td></tr></table>
+            """
+        ]
+        let settings = AppSettings.shared
+        let originalSize = settings.readerFontSize
+        defer { settings.setFontSize(originalSize, for: .reader) }
+        settings.setFontSize(17, for: .reader)
+        let resource = PreviewResource(path: "/tmp/Bailey-Markdown-Layout/Skewed.md",
+                                       directory: "/tmp/Bailey-Markdown-Layout", backend: LocalWorkspaceBackend.shared)
+        for source in sources {
+            func glyphRects(_ view: NSView, in host: NSView) -> [CGRect] {
+                let own = (view as? MarkdownCursorRectView)?.linkRects.map { host.convert($0, from: view) } ?? []
+                return own + view.subviews.flatMap { glyphRects($0, in: host) }
+            }
+
+            let document = try await MarkdownDocument.parse(source)
+            let window = try visibleRenderingWindow(width: 520, height: 620)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            let host = NSHostingView(rootView: MarkdownPreview(document: document, revision: source,
+                                                               resource: resource))
+            host.sizingOptions = []
+            window.contentView = host
+            window.orderBack(nil)
+
+            for width: CGFloat in [520, 300, 520] {
+                window.setContentSize(CGSize(width: width, height: 620))
+                for _ in 0..<20 {
+                    host.layoutSubtreeIfNeeded()
+                    window.displayIfNeeded()
+                    await Task.yield()
+                }
+                let rects = glyphRects(host, in: host)
+                XCTAssertFalse(rects.isEmpty, "Expected actual header link glyphs")
+                XCTAssertTrue(rects.allSatisfy { $0.minX >= -1 && $0.maxX <= width + 1 },
+                              "The visible table must stay inside the reader at \(width)pt")
+                if width == 520 {
+                    let baselines = Set(rects.map { ($0.midY * 2).rounded() / 2 })
+                    XCTAssertEqual(baselines.count, 1,
+                                   "Short headers should fit on one line even alongside a very long cell: \(rects)")
+                    let starts = Set(rects.map { ($0.minX * 2).rounded() / 2 })
+                    XCTAssertEqual(starts.count, 3, "All three column links should remain visible")
+                }
             }
         }
     }
