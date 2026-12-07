@@ -63,7 +63,7 @@ struct DiffVersionPreviewView: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 4))
+                    .workspaceFloatingSurface(cornerRadius: 4)
                     .padding(4)
                     .allowsHitTesting(false)
             }

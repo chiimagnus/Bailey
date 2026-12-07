@@ -56,7 +56,7 @@ struct SVGFilePreview: View {
                             }
                         }
                         .padding(8)
-                        .background(.regularMaterial, in: .rect(cornerRadius: 8))
+                        .workspaceFloatingSurface()
                         .padding(8)
                     }
                 }

@@ -1697,6 +1697,56 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "menu contents stay unchanged\n")
     }
 
+    func testFloatingSpaceSwitcherLeavesTheLastProjectReachable() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "theme = \"dark\"\nworkspace.spaces-enabled = true\n")
+        let folders = try (1...24).map { index in
+            try fixture.file(String(format: "Workspace %02d Floating Controls/README.md", index),
+                             text: "Test project\n").deletingLastPathComponent()
+        }
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
+                                                    project: folders[0], clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
+            withBundleIdentifier: "chiimagnus.bailey.dev").compactMap(\.bundleURL).first)
+        let opened = expectation(description: "Add the long list through native application delivery")
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        NSWorkspace.shared.open(Array(folders.dropFirst()), withApplicationAt: bundle, configuration: configuration) { _, error in
+            XCTAssertNil(error)
+            opened.fulfill()
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: 15), .completed)
+
+        func row(_ index: Int) -> XCUIElement {
+            window.buttons.matching(identifier: "bailey.project.row")
+                .matching(NSPredicate(format: "label CONTAINS %@", folders[index].lastPathComponent))
+                .firstMatch
+        }
+        app.typeKey("1", modifierFlags: .command)
+        let first = row(0)
+        let indicator = window.buttons["bailey.projects.space"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 10))
+        XCTAssertTrue(indicator.isHittable)
+        first.click()
+        let appearance = XCTAttachment(screenshot: window.screenshot())
+        appearance.name = "Floating Space switcher over a populated Projects list"
+        appearance.lifetime = .keepAlways
+        add(appearance)
+        for _ in folders.dropFirst() {
+            app.typeKey(.downArrow, modifierFlags: [])
+        }
+        let last = row(folders.count - 1)
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            last.exists && last.isHittable && last.frame.maxY < indicator.frame.minY
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 12), .completed,
+                       "The last project must fully clear the floating switcher")
+        app.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(last.isSelected)
+    }
+
     func testSystemProjectMenuSelectsCurrentProjectAndCommandTwo() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

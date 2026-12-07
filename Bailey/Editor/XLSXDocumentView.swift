@@ -59,7 +59,7 @@ struct XLSXDocumentView: View {
                                 Text(String(localized: "This selection is too large to copy.", table: "Editor"))
                                     .font(.callout)
                                     .padding(8)
-                                    .background(.regularMaterial, in: .rect(cornerRadius: 8))
+                                    .workspaceFloatingSurface()
                                     .padding(8)
                             }
                         }

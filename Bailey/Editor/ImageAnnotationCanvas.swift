@@ -520,13 +520,13 @@ struct SwiftUIImageAnnotationCanvas: View {
     @ViewBuilder private var displayError: some View {
         if let textError = document.textError {
             Text(textError).font(.caption).foregroundStyle(.red)
-                .padding(8).background(.regularMaterial, in: .rect(cornerRadius: 8)).padding(8)
+                .padding(8).workspaceFloatingSurface().padding(8)
         } else if viewport.composition.failed || viewport.details.failed {
             Label(viewport.composition.failed
                   ? String(localized: "Could not render image annotations.", table: "Editor")
                   : String(localized: "Could not load original image pixels.", table: "Editor"),
                   systemImage: "exclamationmark.triangle")
-                .padding(8).background(.regularMaterial, in: .rect(cornerRadius: 8)).padding(8)
+                .padding(8).workspaceFloatingSurface().padding(8)
         }
     }
 

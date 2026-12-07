@@ -238,7 +238,7 @@ struct MarkdownPreview: View {
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                        .workspaceFloatingSurface()
                         .padding(.top, 8)
                         .allowsHitTesting(false)
                 }

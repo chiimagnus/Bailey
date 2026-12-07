@@ -5,8 +5,10 @@ import SwiftUI
 struct ProjectsPanelView: View {
     let manager: WorkspaceWindowModel
     @Environment(\.openWindow) private var openWindow
-    @Environment(\.colorScheme) private var colorScheme
     private static let spaceSwitcherHeight: CGFloat = 24
+    private static let spaceSwitcherBottomInset: CGFloat = 4
+    private static let spaceSwitcherSidePadding: CGFloat = 3
+    private static let spaceSwitcherClearance = spaceSwitcherHeight + spaceSwitcherBottomInset
     private let settings = AppSettings.shared
     private let themeChanges = Theme.changes
     @State private var draggedProjectID: UUID?
@@ -76,14 +78,14 @@ struct ProjectsPanelView: View {
                         }
                         .padding(.horizontal, 8)
                         .padding(.top, 8)
-                        .padding(.bottom, settings.spacesEnabled ? Self.spaceSwitcherHeight : 0)
+                        .padding(.bottom, settings.spacesEnabled ? Self.spaceSwitcherClearance : 0)
                         .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .top)
                         .contentShape(Rectangle())
                         .contextMenu { panelActions }
                     }
                     .onChange(of: cursorProjectID) { _, id in
                         guard keyboardFocused, let id else { return }
-                        let lowerEdge = viewport.frame(in: .global).maxY - Self.spaceSwitcherHeight
+                        let lowerEdge = viewport.frame(in: .global).maxY - Self.spaceSwitcherClearance
                         let needsClearance = settings.spacesEnabled
                             && (projectFrames[id]?.maxY ?? .infinity) > lowerEdge
                         proxy.scrollTo(id, anchor: needsClearance ? .center : nil)
@@ -107,6 +109,7 @@ struct ProjectsPanelView: View {
                 spaceSwitcher
                     .padding(.horizontal, 6)
                     .frame(height: Self.spaceSwitcherHeight)
+                    .padding(.bottom, Self.spaceSwitcherBottomInset)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -137,18 +140,24 @@ struct ProjectsPanelView: View {
 
     private var spaceSwitcher: some View {
         GeometryReader { proxy in
-            if CGFloat(manager.spaces.count * 26 - 4) <= proxy.size.width {
-                spaceButtons.frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollViewReader { scroll in
-                    ScrollView(.horizontal) { spaceButtons }
-                        .scrollIndicators(.hidden)
-                        .accessibilityIdentifier("bailey.projects.spaces")
-                        .onChange(of: manager.selectedSpaceID, initial: true) { _, selected in
-                            scroll.scrollTo(selected, anchor: .center)
-                        }
+            let requiredWidth = CGFloat(manager.spaces.count * 26 - 4) + 2 * Self.spaceSwitcherSidePadding
+            Group {
+                if requiredWidth <= proxy.size.width {
+                    spaceButtons
+                } else {
+                    ScrollViewReader { scroll in
+                        ScrollView(.horizontal) { spaceButtons }
+                            .scrollIndicators(.hidden)
+                            .accessibilityIdentifier("bailey.projects.spaces")
+                            .onChange(of: manager.selectedSpaceID, initial: true) { _, selected in
+                                scroll.scrollTo(selected, anchor: .center)
+                            }
+                    }
                 }
             }
+            .frame(width: min(requiredWidth, proxy.size.width), height: Self.spaceSwitcherHeight)
+            .workspaceFloatingSurface(cornerRadius: 7)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -197,10 +206,7 @@ struct ProjectsPanelView: View {
                 .id(space.id)
             }
         }
-        .background(
-            Color(nsColor: Theme.terminal(dark: colorScheme == .dark).backgroundNSColor),
-            in: RoundedRectangle(cornerRadius: 5)
-        )
+        .padding(.horizontal, Self.spaceSwitcherSidePadding)
     }
 
     @ViewBuilder

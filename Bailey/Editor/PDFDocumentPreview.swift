@@ -492,6 +492,6 @@ struct PDFDocumentView: View {
         .buttonStyle(.borderless)
         .labelStyle(.iconOnly)
         .padding(7)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+        .workspaceFloatingSurface()
     }
 }
