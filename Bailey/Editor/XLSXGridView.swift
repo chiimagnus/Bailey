@@ -190,7 +190,7 @@ private final class XLSXGridCanvas: NSView, NSMenuItemValidation {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
 
-    var rowHeight: CGFloat { typography.rowHeight() }
+    var rowHeight: CGFloat { typography.rowHeight }
     var headerHeight: CGFloat { rowHeight }
     lazy var gutterWidth = typography.recordGutterWidth(1)
     var columnWidth: CGFloat { ceil(max(118, typography.cell.pointSize * 8)) }
@@ -271,21 +271,21 @@ private final class XLSXGridCanvas: NSView, NSMenuItemValidation {
             let y = headerHeight + CGFloat(row - 1) * rowHeight - offset.y
             let frame = NSRect(x: 0, y: y, width: gutterWidth, height: rowHeight)
             DelimitedCellLayout.drawRecordLabel(String(row), font: typography.record, color: palette.recordText,
-                                              in: frame, rowHeight: rowHeight, scale: typography.scale)
+                                              in: frame, scale: typography.scale)
             DelimitedCellLayout.drawRules(in: frame, color: palette.grid, pixel: pixel)
         }
         NSGraphicsContext.restoreGraphicsState()
         let corner = NSRect(x: 0, y: 0, width: gutterWidth, height: headerHeight)
         DelimitedCellLayout.drawRecordLabel("#", font: typography.record, color: palette.recordText,
-                                          in: corner, rowHeight: headerHeight, scale: typography.scale)
+                                          in: corner, scale: typography.scale)
         DelimitedCellLayout.drawRules(in: corner, color: palette.grid, pixel: pixel)
     }
 
     private func drawLabel(_ value: String, font: NSFont, color: NSColor, in frame: NSRect) {
-        let firstLine = value.utf16.prefix(512).prefix(while: { $0 != 10 && $0 != 13 })
-        DelimitedCellLayout.draw(String(decoding: firstLine, as: UTF16.self), font: font, color: color,
-                               in: DelimitedCellLayout.textRect(in: frame, scale: typography.scale),
-                               lineHeight: typography.lineHeight)
+        DelimitedCellLayout.drawSingleLine(String(decoding: value.utf16.prefix(512), as: UTF16.self),
+                                           font: font, color: color,
+                                           in: DelimitedCellLayout.textRect(in: frame, scale: typography.scale),
+                                           lineHeight: typography.lineHeight)
     }
 
     private func coordinate(at point: NSPoint, clamped: Bool = false) -> XLSXCoordinate? {
@@ -452,8 +452,8 @@ private struct XLSXGridTypography {
         scale = DelimitedCellLayout.scale(for: size)
     }
 
-    func rowHeight(lines: Int = 1) -> CGFloat {
-        DelimitedCellLayout.rowHeight(lines: lines, lineHeight: lineHeight, scale: scale)
+    var rowHeight: CGFloat {
+        DelimitedCellLayout.rowHeight(lineHeight: lineHeight, scale: scale)
     }
 
     func recordGutterWidth(_ lastRow: Int) -> CGFloat {
@@ -474,18 +474,6 @@ extension DelimitedCellLayout {
             value /= 26
         }
         return String(decoding: symbols.reversed(), as: UTF8.self)
-    }
-
-    fileprivate static func drawRecordLabel(
-        _ title: String, font: NSFont, color: NSColor, in rect: NSRect, rowHeight: CGFloat, scale: CGFloat
-    ) {
-        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
-        let text = title as NSString
-        let size = text.size(withAttributes: attributes)
-        let padding = horizontalPadding(scale: scale)
-        text.draw(at: NSPoint(x: max(rect.minX, rect.maxX - size.width - padding),
-                              y: floor(rect.minY + min(rect.height, rowHeight) / 2 - size.height / 2)),
-                  withAttributes: attributes)
     }
 
     fileprivate static func drawRules(in rect: NSRect, color: NSColor, pixel: CGFloat) {

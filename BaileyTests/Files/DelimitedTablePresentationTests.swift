@@ -380,7 +380,7 @@ final class DelimitedTablePresentationTests: XCTestCase {
         }
     }
 
-    func testSingleCellProjectsChangedSortFilterAndNativeSizeWithoutLosingOtherColumnWidth() async throws {
+    func testSingleCellProjectsChangedSortFilterWithoutChangingRowHeightOrOtherColumnWidth() async throws {
         let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).csv")
         let original = "id,value,note\r\nA,1,one\r\nB,2,two\r\nC,3,three\r\n"
         try Data(original.utf8).write(to: url)
@@ -450,18 +450,18 @@ final class DelimitedTablePresentationTests: XCTestCase {
         let baseWidth = grid.table.documentColumns[2].width
         let multiline = "A considerably wider sampled field\r\n第二行"
         try edit(multiline, row: 0, column: 2)
-        // The field publishes before the asynchronous native row measurement.
-        _ = try await wait { value($0, 0, 2) == multiline && $0.table.rect(ofRow: 0).height > baseHeight }
-        XCTAssertGreaterThan(grid.table.rect(ofRow: 0).height, baseHeight)
+        _ = try await wait { value($0, 0, 2) == multiline }
+        XCTAssertEqual(grid.table.rect(ofRow: 0).height, baseHeight, accuracy: 1)
         XCTAssertEqual(grid.table.documentColumns[2].width, baseWidth, accuracy: 1,
-                       "Editing grows the row, not its automatic column")
+                       "Editing changes the field, not its row height or automatic column width")
         XCTAssertEqual(grid.table.documentColumns[0].width, pinnedWidth)
         file.documentUndoManager.undo()
-        _ = try await wait { value($0, 0, 2) == "one" && abs($0.table.rect(ofRow: 0).height - baseHeight) <= 1 }
+        _ = try await wait { value($0, 0, 2) == "one" }
         XCTAssertEqual(grid.table.rect(ofRow: 0).height, baseHeight, accuracy: 1)
         XCTAssertEqual(grid.table.documentColumns[2].width, baseWidth, accuracy: 1)
         file.documentUndoManager.redo()
-        _ = try await wait { value($0, 0, 2) == multiline && $0.table.rect(ofRow: 0).height > baseHeight }
+        _ = try await wait { value($0, 0, 2) == multiline }
+        XCTAssertEqual(grid.table.rect(ofRow: 0).height, baseHeight, accuracy: 1)
         XCTAssertEqual(grid.table.documentColumns[2].width, baseWidth, accuracy: 1)
 
         let settings = AppSettings.shared
@@ -1003,7 +1003,7 @@ final class DelimitedTablePresentationTests: XCTestCase {
         }
         let grid = try XCTUnwrap(mountedGrid(hosted))
         XCTAssertEqual(grid.table.numberOfRows, 3)
-        let scale = CGFloat(AppSettings.shared.tableFontSize / FontSizeRole.table.defaultSize)
+        let scale = DelimitedCellLayout.scale(for: CGFloat(AppSettings.shared.tableFontSize))
         XCTAssertEqual(grid.table.rowHeight, expectedCompactCSVRowHeight(CGFloat(AppSettings.shared.tableFontSize)))
         XCTAssertEqual(grid.table.headerView?.bounds.height, grid.table.rowHeight)
         XCTAssertLessThan(grid.table.documentColumns[0].width, 110 * scale)
@@ -1012,7 +1012,7 @@ final class DelimitedTablePresentationTests: XCTestCase {
         XCTAssertEqual(grid.table.documentColumns[5].width, ceil(longest + 8 * scale + 1))
         let notes = try XCTUnwrap(grid.table.documentView(atColumn: 5, row: 2, makeIfNecessary: true) as? NSTextField)
         XCTAssertEqual(notes.stringValue, "interrupted\nloading")
-        XCTAssertGreaterThan(grid.table.rect(ofRow: 2).height, grid.table.rect(ofRow: 1).height)
+        XCTAssertEqual(grid.table.rect(ofRow: 2).height, grid.table.rect(ofRow: 1).height)
         let selected = DelimitedTablePresentation.Cell(row: 0, column: 4)
         grid.table.select(selected, reveal: true)
         try XCTUnwrap(grid.table.nativeColumn(for: 4)).width = 194

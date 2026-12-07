@@ -316,7 +316,6 @@ final class DelimitedTableIndexTests: XCTestCase {
                         XCTAssertFalse(index.hasAmbiguousSeparator)
                         XCTAssertNil(index.issue)
                         XCTAssertEqual(index.records.map(\.lineEndingLength), [2, 2, 0])
-                        XCTAssertEqual(index.records.map(\.displayLineCount), [1, 1, 1])
                         let field = try XCTUnwrap(index.field(record: 1, column: 1))
                         XCTAssertEqual(text.substring(with: field.source), quoted ? "\"" + literal + "\"" : literal)
                         XCTAssertEqual(field.value(in: text),
