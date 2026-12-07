@@ -334,6 +334,13 @@ private struct DockTreeView: View {
                         .frame(width: entry.frame.width, height: entry.frame.height)
                         .position(x: entry.frame.midX, y: entry.frame.midY)
                 }
+                if AppSettings.shared.spacesEnabled,
+                   let pane = layout.panes.first(where: {
+                       project == nil ? $0.group.items.contains(.projects) : $0.group.selected == .projects
+                   }) {
+                    SpaceSwitcher(manager: manager, availableWidth: max(0, pane.frame.width - 2 * SpaceSwitcher.sideInset))
+                        .position(x: pane.frame.midX, y: pane.frame.maxY - SpaceSwitcher.bottomInset - SpaceSwitcher.height / 2)
+                }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
         }

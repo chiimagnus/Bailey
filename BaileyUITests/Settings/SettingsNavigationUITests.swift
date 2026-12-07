@@ -121,7 +121,7 @@ final class SettingsNavigationUITests: XCTestCase {
         let toggle = settings.descendants(matching: .any).matching(identifier: "bailey.settings.spacesEnabled").firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
         toggle.click()
-        let indicator = app.buttons["bailey.projects.space"].firstMatch
+        let indicator = WorkspaceUITestSupport.spacePicker(in: app)
         XCTAssertTrue(indicator.waitForExistence(timeout: 5))
         XCTAssertEqual(list.frame.height, original.height, accuracy: 1)
         XCTAssertEqual(indicator.frame.midX, list.frame.midX, accuracy: 2)
@@ -169,7 +169,7 @@ final class SettingsNavigationUITests: XCTestCase {
         add(initialShot)
         XCTAssertFalse(try String(contentsOf: config).contains("workspace.spaces-enabled = true"))
         XCTAssertFalse(window.buttons["bailey.settings.addSpace"].exists, window.debugDescription)
-        XCTAssertFalse(app.buttons["bailey.projects.space"].exists)
+        XCTAssertFalse(WorkspaceUITestSupport.spacePicker(in: app).exists)
         toggle.click()
         let defaultSpace = window.buttons["bailey.settings.spaceRow"].firstMatch
         XCTAssertTrue(defaultSpace.waitForExistence(timeout: 5))
@@ -241,7 +241,7 @@ final class SettingsNavigationUITests: XCTestCase {
         toggle.click()
         XCTAssertTrue(window.buttons["bailey.settings.addSpace"].waitForNonExistence(timeout: 5))
         XCTAssertFalse(try String(contentsOf: config).contains("workspace.spaces-enabled = true"))
-        XCTAssertFalse(app.buttons["bailey.projects.space"].exists)
+        XCTAssertFalse(WorkspaceUITestSupport.spacePicker(in: app).exists)
         let ungroupedProject = app.buttons.matching(identifier: "bailey.project.row").firstMatch
         XCTAssertTrue(ungroupedProject.waitForExistence(timeout: 6))
         toggle.click()

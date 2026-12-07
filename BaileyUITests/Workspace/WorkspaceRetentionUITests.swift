@@ -1272,7 +1272,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         XCTAssertEqual(title.label, "No open projects")
         XCTAssertTrue(window.staticTexts["Drop a folder here to add it as a project."].exists)
-        XCTAssertFalse(window.buttons["bailey.projects.space"].firstMatch.exists)
+        XCTAssertFalse(WorkspaceUITestSupport.spacePicker(in: window).exists)
         XCTAssertFalse(window.buttons["bailey.project.row"].firstMatch.exists)
         XCTAssertGreaterThanOrEqual(window.descendants(matching: .any).matching(identifier: "bailey.dock.divider").count, 2)
         let appearance = XCTAttachment(screenshot: window.screenshot())
@@ -1344,9 +1344,8 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertFalse(project("alpha").exists)
         let title = window.staticTexts["bailey.emptyState.title"]
         XCTAssertEqual(title.label, "Untitled Space")
-        let selectedSpace = window.buttons.matching(identifier: "bailey.projects.space")
-            .matching(NSPredicate(format: "label == %@", "Untitled Space")).firstMatch
-        XCTAssertEqual(selectedSpace.value as? String, "🇸🇬")
+        let selectedSpace = WorkspaceUITestSupport.spaceTab("Untitled Space", in: window)
+        XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(selectedSpace))
         let emptyAppearance = XCTAttachment(screenshot: window.screenshot())
         emptyAppearance.name = "Empty space - light"
         emptyAppearance.lifetime = .keepAlways
@@ -1373,6 +1372,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
     }
 
     func testProjectsFooterSpaceSwitchAndIconRestore() throws {
+        continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let first = try fixture.file("alpha/README.md", text: "# Alpha draft\n")
         _ = try fixture.file(".config/bailey-dev/config.toml", text: "workspace.spaces-enabled = true\n")
@@ -1380,20 +1380,26 @@ final class WorkspaceRetentionUITests: XCTestCase {
                                                    project: first.deletingLastPathComponent())
         let window = app.windows.firstMatch
         func space(_ label: String) -> XCUIElement {
-            window.buttons.matching(identifier: "bailey.projects.space").matching(
-                NSPredicate(format: "label == %@", label)
-            ).firstMatch
+            WorkspaceUITestSupport.spaceTab(label, in: window)
         }
         func project(_ name: String) -> XCUIElement {
             window.buttons.matching(identifier: "bailey.project.row").matching(
                 NSPredicate(format: "label CONTAINS %@", name)
             ).firstMatch
         }
+        let picker = WorkspaceUITestSupport.spacePicker(in: app)
+        guard picker.waitForExistence(timeout: 5) else {
+            XCTFail("Native space picker missing: \(app.debugDescription)")
+            return
+        }
         let initial = space("Default Space")
-        XCTAssertTrue(initial.waitForExistence(timeout: 10))
+        guard initial.waitForExistence(timeout: 5) else {
+            XCTFail("Default Space option missing: \(picker.debugDescription) — \(app.debugDescription)")
+            return
+        }
         let original = initial.frame
         XCTAssertFalse(WorkspaceUITestSupport.element("bailey.projects.addPicker", in: app).exists)
-        XCTAssertEqual(initial.value as? String, "Stack")
+        XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(initial))
         let activeProject = project("alpha")
         XCTAssertTrue(activeProject.waitForExistence(timeout: 5))
         activeProject.rightClick()
@@ -1436,7 +1442,9 @@ final class WorkspaceRetentionUITests: XCTestCase {
 
         let research = space("Research")
         XCTAssertTrue(research.waitForExistence(timeout: 10))
-        XCTAssertEqual(research.value as? String, "🇸🇬")
+        let tabs = WorkspaceUITestSupport.spaceOptions(in: window)
+        XCTAssertEqual(tabs.count, 2, "An SF Symbol to Emoji edit must not add a second tab for this Space")
+        XCTAssertFalse(WorkspaceUITestSupport.isSpaceTabSelected(research))
         XCTAssertTrue(activeProject.exists, "Creating and editing a Space must not switch the workspace")
         XCTAssertFalse(window.buttons["bailey.emptyState.addFolder"].exists)
         research.click()
@@ -1445,12 +1453,10 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(initial.exists)
         XCTAssertFalse(project("alpha").exists)
 
-        initial.click()
-        XCTAssertTrue(project("alpha").waitForExistence(timeout: 10))
-        XCTAssertFalse(window.buttons["bailey.emptyState.addFolder"].exists)
+        XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(research))
         XCTAssertEqual(initial.frame.midY, original.midY, accuracy: 2)
 
-        research.rightClick()
+        WorkspaceUITestSupport.spacePicker(in: window).coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).rightClick()
         let edit = app.menuItems["Edit Space…"].firstMatch
         XCTAssertTrue(edit.waitForExistence(timeout: 10))
         XCTAssertFalse(app.menuItems["Rename Space…"].firstMatch.exists)
@@ -1477,8 +1483,10 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let studio = space("Studio")
         XCTAssertTrue(studio.waitForExistence(timeout: 10))
         XCTAssertFalse(research.exists)
-        XCTAssertEqual(studio.value as? String, "👩🏽‍💻")
-        XCTAssertTrue(project("alpha").exists, "Editing another Space cannot switch the active project")
+        XCTAssertEqual(tabs.count, 2, "Changing Emoji must replace the icon, not insert another native tab")
+        XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(studio), "Editing the active Space must keep it selected")
+        initial.click()
+        XCTAssertTrue(project("alpha").waitForExistence(timeout: 10))
 
         app.typeKey("q", modifierFlags: .command)
         let stopped = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in app.state == .notRunning },
@@ -1488,7 +1496,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         app.launch()
         app.activate()
         XCTAssertTrue(studio.waitForExistence(timeout: 15))
-        XCTAssertEqual(studio.value as? String, "👩🏽‍💻")
+        XCTAssertFalse(WorkspaceUITestSupport.isSpaceTabSelected(studio))
         studio.click()
         XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 10))
         XCTAssertFalse(project("alpha").exists)

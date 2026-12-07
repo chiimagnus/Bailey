@@ -4,11 +4,6 @@ import SwiftUI
 /// Movable project-list panel; its workspace tab is the normal dock tab.
 struct ProjectsPanelView: View {
     let manager: WorkspaceWindowModel
-    @Environment(\.openWindow) private var openWindow
-    private static let spaceSwitcherHeight: CGFloat = 24
-    private static let spaceSwitcherBottomInset: CGFloat = 4
-    private static let spaceSwitcherSidePadding: CGFloat = 3
-    private static let spaceSwitcherClearance = spaceSwitcherHeight + spaceSwitcherBottomInset
     private let settings = AppSettings.shared
     private let themeChanges = Theme.changes
     @State private var draggedProjectID: UUID?
@@ -31,86 +26,77 @@ struct ProjectsPanelView: View {
 
     var body: some View {
         let _ = themeChanges.revision
-        ZStack(alignment: .bottom) {
-            GeometryReader { viewport in
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 3) {
-                            ForEach(Array(manager.displayedProjects.enumerated()), id: \.element.id) { index, project in
-                                SidebarProjectRow(
-                                    project: project,
-                                    index: index,
-                                    isSelected: project.id == manager.selectedProjectID,
-                                    listActive: isListActive,
-                                    focusRing: keyboardFocused && isListActive
-                                        && cursorProjectID == project.id,
-                                    isContextTarget: contextProjectID == project.id,
-                                    onContextClick: { contextProjectID = project.id },
-                                    onMenuClosed: {
-                                        if contextProjectID == project.id { contextProjectID = nil }
-                                    },
-                                    select: {
-                                        contextProjectID = nil
-                                        cursorProjectID = project.id
-                                        manager.selectProject(id: project.id)
-                                        keyboardOwner.focus()
-                                    },
-                                    close: { manager.close(project) },
-                                    spaceDestinations: settings.spacesEnabled
-                                        ? manager.spaces.filter { $0.id != manager.selectedSpaceID } : [],
-                                    moveToSpace: { manager.moveProject(project.id, toSpace: $0) },
-                                    panelActions: { panelActions },
-                                    isDragging: draggedProjectID == project.id,
-                                    onDrag: { updateProjectDrag(source: project.id, location: $0) },
-                                    onDragEnded: endProjectDrag,
-                                    fontSize: settings.panelFontSize
-                                )
-                                .id(project.id)
-                                .background {
-                                    GeometryReader { proxy in
-                                        Color.clear.preference(
-                                            key: ProjectFramePreferenceKey.self,
-                                            value: [project.id: proxy.frame(in: .global)]
-                                        )
-                                    }
+        GeometryReader { viewport in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 3) {
+                        ForEach(Array(manager.displayedProjects.enumerated()), id: \.element.id) { index, project in
+                            SidebarProjectRow(
+                                project: project,
+                                index: index,
+                                isSelected: project.id == manager.selectedProjectID,
+                                listActive: isListActive,
+                                focusRing: keyboardFocused && isListActive
+                                    && cursorProjectID == project.id,
+                                isContextTarget: contextProjectID == project.id,
+                                onContextClick: { contextProjectID = project.id },
+                                onMenuClosed: {
+                                    if contextProjectID == project.id { contextProjectID = nil }
+                                },
+                                select: {
+                                    contextProjectID = nil
+                                    cursorProjectID = project.id
+                                    manager.selectProject(id: project.id)
+                                    keyboardOwner.focus()
+                                },
+                                close: { manager.close(project) },
+                                spaceDestinations: settings.spacesEnabled
+                                    ? manager.spaces.filter { $0.id != manager.selectedSpaceID } : [],
+                                moveToSpace: { manager.moveProject(project.id, toSpace: $0) },
+                                panelActions: { ProjectsPanelMenu(manager: manager) },
+                                isDragging: draggedProjectID == project.id,
+                                onDrag: { updateProjectDrag(source: project.id, location: $0) },
+                                onDragEnded: endProjectDrag,
+                                fontSize: settings.panelFontSize
+                            )
+                            .id(project.id)
+                            .background {
+                                GeometryReader { proxy in
+                                    Color.clear.preference(
+                                        key: ProjectFramePreferenceKey.self,
+                                        value: [project.id: proxy.frame(in: .global)]
+                                    )
                                 }
                             }
                         }
-                        .padding(.horizontal, 8)
-                        .padding(.top, 8)
-                        .padding(.bottom, settings.spacesEnabled ? Self.spaceSwitcherClearance : 0)
-                        .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .top)
-                        .contentShape(Rectangle())
-                        .contextMenu { panelActions }
                     }
-                    .onChange(of: cursorProjectID) { _, id in
-                        guard keyboardFocused, let id else { return }
-                        let lowerEdge = viewport.frame(in: .global).maxY - Self.spaceSwitcherClearance
-                        let needsClearance = settings.spacesEnabled
-                            && (projectFrames[id]?.maxY ?? .infinity) > lowerEdge
-                        proxy.scrollTo(id, anchor: needsClearance ? .center : nil)
-                    }
+                    .padding(.horizontal, 8)
+                    .padding(.top, 8)
+                    .padding(.bottom, settings.spacesEnabled ? SpaceSwitcher.clearance : 0)
+                    .frame(maxWidth: .infinity, minHeight: viewport.size.height, alignment: .top)
+                    .contentShape(Rectangle())
+                    .contextMenu { ProjectsPanelMenu(manager: manager) }
+                }
+                .onChange(of: cursorProjectID) { _, id in
+                    guard keyboardFocused, let id else { return }
+                    let lowerEdge = viewport.frame(in: .global).maxY - SpaceSwitcher.clearance
+                    let needsClearance = settings.spacesEnabled
+                        && (projectFrames[id]?.maxY ?? .infinity) > lowerEdge
+                    proxy.scrollTo(id, anchor: needsClearance ? .center : nil)
                 }
             }
-            .background {
-                TreeKeyboardHost(
-                    owner: keyboardOwner, onKeyDown: handleProjectKey,
-                    onFocusChanged: { keyboardFocused = $0 },
-                    onAttachedToWindow: focusProjectList
-                )
-            }
-            .accessibilityIdentifier("bailey.space.panel.list")
-            .onAppear { focusProjectList() }
-            .onChange(of: isListActive) { _, active in
-                if active { focusProjectList() }
-            }
-
-            if settings.spacesEnabled {
-                spaceSwitcher
-                    .padding(.horizontal, 6)
-                    .frame(height: Self.spaceSwitcherHeight)
-                    .padding(.bottom, Self.spaceSwitcherBottomInset)
-            }
+        }
+        .background {
+            TreeKeyboardHost(
+                owner: keyboardOwner, onKeyDown: handleProjectKey,
+                onFocusChanged: { keyboardFocused = $0 },
+                onAttachedToWindow: focusProjectList
+            )
+        }
+        .accessibilityIdentifier("bailey.space.panel.list")
+        .onAppear { focusProjectList() }
+        .onChange(of: isListActive) { _, active in
+            if active { focusProjectList() }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onPreferenceChange(ProjectFramePreferenceKey.self) { projectFrames = $0 }
@@ -135,117 +121,6 @@ struct ProjectsPanelView: View {
         }
         .onDisappear {
             if draggedProjectID != nil { endProjectDrag() }
-        }
-    }
-
-    private var spaceSwitcher: some View {
-        GeometryReader { proxy in
-            let requiredWidth = CGFloat(manager.spaces.count * 26 - 4) + 2 * Self.spaceSwitcherSidePadding
-            Group {
-                if requiredWidth <= proxy.size.width {
-                    spaceButtons
-                } else {
-                    ScrollViewReader { scroll in
-                        ScrollView(.horizontal) { spaceButtons }
-                            .scrollIndicators(.hidden)
-                            .accessibilityIdentifier("bailey.projects.spaces")
-                            .onChange(of: manager.selectedSpaceID, initial: true) { _, selected in
-                                scroll.scrollTo(selected, anchor: .center)
-                            }
-                    }
-                }
-            }
-            .frame(width: min(requiredWidth, proxy.size.width), height: Self.spaceSwitcherHeight)
-            .workspaceFloatingSurface(cornerRadius: 7)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-    }
-
-    private var spaceButtons: some View {
-        HStack(spacing: 4) {
-            ForEach(manager.spaces) { space in
-                let current = space.id == manager.selectedSpaceID
-                Button {
-                    manager.selectSpace(space.id)
-                } label: {
-                    ZStack {
-                        if current {
-                            RoundedRectangle(cornerRadius: 5)
-                                .fill(Color.primary.opacity(0.075))
-                                .accessibilityHidden(true)
-                        }
-                        SpaceGlyph(icon: space.icon)
-                            .foregroundStyle(current ? .primary : .secondary)
-                    }
-                    .frame(width: 22, height: 20)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help(space.displayName)
-                .accessibilityLabel(space.displayName)
-                .accessibilityValue(space.iconLabel)
-                .accessibilityIdentifier("bailey.projects.space")
-                .accessibilityAddTraits(current ? .isSelected : [])
-                .contextMenu {
-                    Button(String(localized: "Edit Space…", table: "Sidebar")) {
-                        afterMenu {
-                            showSpaceSettings(.init(window: manager.settingsIdentity, space: space.id))
-                        }
-                    }
-                    Divider()
-                    panelActions
-                    if manager.canRemoveSpace(space.id) {
-                        Divider()
-                        Button(role: .destructive) {
-                            manager.removeSpace(space.id)
-                        } label: {
-                            Text(String(localized: "Remove Empty Space", table: "Sidebar"))
-                        }
-                    }
-                }
-                .id(space.id)
-            }
-        }
-        .padding(.horizontal, Self.spaceSwitcherSidePadding)
-    }
-
-    @ViewBuilder
-    private var panelActions: some View {
-        if settings.spacesEnabled {
-            Button {
-                afterMenu {
-                    guard settings.spacesEnabled else { return }
-                    if let target = manager.addSpaceForSettings() { showSpaceSettings(target) }
-                }
-            } label: {
-                Label(String(localized: "New Space…", table: "Sidebar"), systemImage: "square.stack.badge.plus")
-            }
-        }
-        Button {
-            afterMenu { manager.chooseFolders() }
-        } label: {
-            Label(String(localized: "Add Projects…", table: "Sidebar"), systemImage: "folder.badge.plus")
-        }
-        .keyboardShortcut("a", modifiers: [.command, .shift])
-        Button {
-            afterMenu { manager.chooseSSHItems() }
-        } label: {
-            Label(String(localized: "Add SSH Files or Projects…", table: "Sidebar"), systemImage: "network")
-        }
-    }
-
-    private func showSpaceSettings(_ target: WorkspaceApplication.SpaceSettingsTarget) {
-        manager.application.pendingSpaceSettings = target
-        openWindow(id: SettingsView.windowID)
-    }
-
-    private func afterMenu(_ action: @escaping @MainActor () -> Void) {
-        guard let window = manager.attachedWindow else { return }
-        // Attach native sheets only after AppKit has left menu tracking.
-        DispatchQueue.main.async { [weak manager, weak window] in
-            guard let manager, let window, manager.attachedWindow === window,
-                  window.isKeyWindow, window.attachedSheet == nil, !manager.isClosed else { return }
-            action()
         }
     }
 
@@ -295,6 +170,124 @@ struct ProjectsPanelView: View {
     private func endProjectDrag() {
         draggedProjectID = nil
         NSCursor.arrow.set()
+    }
+}
+
+/// Window-owned control keeps its native selection transition when the project pane remounts.
+struct SpaceSwitcher: View {
+    static let height: CGFloat = 24
+    static let bottomInset: CGFloat = 4
+    static let sideInset: CGFloat = 6
+    static let clearance = height + bottomInset
+
+    let manager: WorkspaceWindowModel
+    let availableWidth: CGFloat
+    @State private var contentWidth: CGFloat = 0
+    @State private var scrollPosition = ScrollPosition()
+
+    var body: some View {
+        let width = min(contentWidth > 0 ? contentWidth : availableWidth, availableWidth)
+        let selectedIndex = manager.spaces.firstIndex { $0.id == manager.selectedSpaceID } ?? 0
+        ScrollView(.horizontal) {
+            Group {
+                if #available(macOS 27.0, *) {
+                    picker.pickerStyle(.tabs)
+                } else {
+                    picker.pickerStyle(.segmented)
+                }
+            }
+            .labelsHidden()
+            .controlSize(.small)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(height: Self.height)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { contentWidth = $0 }
+        }
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .scrollPosition($scrollPosition)
+        .frame(width: width, height: Self.height)
+        .onChange(of: [CGFloat(selectedIndex), width, contentWidth]) {
+            guard contentWidth > width, width > 0 else { return }
+            let center = (CGFloat(selectedIndex) + 0.5) * contentWidth / CGFloat(manager.spaces.count)
+            scrollPosition.scrollTo(x: center - width / 2)
+        }
+        .contextMenu { ProjectsPanelMenu(manager: manager, spaceID: manager.selectedSpaceID) }
+    }
+
+    private var picker: some View {
+        Picker(String(localized: "Space", table: "Interface"), selection: Binding(
+            get: { manager.selectedSpaceID },
+            set: { manager.selectSpace($0) }
+        )) {
+            ForEach(manager.spaces) { space in
+                Image(nsImage: .spaceMenuIcon(space))
+                    .accessibilityLabel(space.displayName)
+                    .help(space.displayName)
+                    .tag(space.id)
+            }
+        }
+        .accessibilityIdentifier("bailey.projects.spacePicker")
+    }
+}
+
+private struct ProjectsPanelMenu: View {
+    let manager: WorkspaceWindowModel
+    var spaceID: UUID? = nil
+    @Environment(\.openWindow) private var openWindow
+
+    @ViewBuilder
+    var body: some View {
+        if let spaceID {
+            Button(String(localized: "Edit Space…", table: "Sidebar")) {
+                afterMenu {
+                    showSpaceSettings(.init(window: manager.settingsIdentity, space: spaceID))
+                }
+            }
+            if manager.canRemoveSpace(spaceID) {
+                Button(role: .destructive) {
+                    manager.removeSpace(spaceID)
+                } label: {
+                    Text(String(localized: "Remove Empty Space", table: "Sidebar"))
+                }
+            }
+            Divider()
+        }
+        if AppSettings.shared.spacesEnabled {
+            Button {
+                afterMenu {
+                    guard AppSettings.shared.spacesEnabled else { return }
+                    if let target = manager.addSpaceForSettings() { showSpaceSettings(target) }
+                }
+            } label: {
+                Label(String(localized: "New Space…", table: "Sidebar"), systemImage: "square.stack.badge.plus")
+            }
+        }
+        Button {
+            afterMenu { manager.chooseFolders() }
+        } label: {
+            Label(String(localized: "Add Projects…", table: "Sidebar"), systemImage: "folder.badge.plus")
+        }
+        .keyboardShortcut("a", modifiers: [.command, .shift])
+        Button {
+            afterMenu { manager.chooseSSHItems() }
+        } label: {
+            Label(String(localized: "Add SSH Files or Projects…", table: "Sidebar"), systemImage: "network")
+        }
+    }
+
+    private func showSpaceSettings(_ target: WorkspaceApplication.SpaceSettingsTarget) {
+        manager.application.pendingSpaceSettings = target
+        openWindow(id: SettingsView.windowID)
+    }
+
+    private func afterMenu(_ action: @escaping @MainActor () -> Void) {
+        guard let window = manager.attachedWindow else { return }
+        // Attach native sheets only after AppKit has left menu tracking.
+        DispatchQueue.main.async { [weak manager, weak window] in
+            guard let manager, let window, manager.attachedWindow === window,
+                  window.isKeyWindow, window.attachedSheet == nil, !manager.isClosed else { return }
+            action()
+        }
     }
 }
 

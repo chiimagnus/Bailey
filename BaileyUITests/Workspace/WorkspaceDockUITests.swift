@@ -1726,7 +1726,7 @@ final class WorkspaceDockUITests: XCTestCase {
         }
         app.typeKey("1", modifierFlags: .command)
         let first = row(0)
-        let indicator = window.buttons["bailey.projects.space"].firstMatch
+        let indicator = WorkspaceUITestSupport.spacePicker(in: window)
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         XCTAssertTrue(indicator.isHittable)
         first.click()
@@ -1744,7 +1744,10 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 12), .completed,
                        "The last project must fully clear the floating switcher")
         app.typeKey(.return, modifierFlags: [])
-        XCTAssertTrue(last.isSelected)
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            last.exists && last.isSelected
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed)
     }
 
     func testSystemProjectMenuSelectsCurrentProjectAndCommandTwo() throws {

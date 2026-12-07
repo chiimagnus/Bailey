@@ -24,6 +24,22 @@ enum WorkspaceUITestSupport {
         app.windows["settings"]
     }
 
+    static func spacePicker(in container: XCUIElement) -> XCUIElement {
+        container.descendants(matching: .any).matching(identifier: "bailey.projects.spacePicker").firstMatch
+    }
+
+    static func spaceTab(_ name: String, in container: XCUIElement) -> XCUIElement {
+        spaceOptions(in: container).matching(NSPredicate(format: "label == %@", name)).firstMatch
+    }
+
+    static func spaceOptions(in container: XCUIElement) -> XCUIElementQuery {
+        spacePicker(in: container).children(matching: .any)
+    }
+
+    static func isSpaceTabSelected(_ option: XCUIElement) -> Bool {
+        option.exists && (option.isSelected || String(describing: option.value ?? "") == "1")
+    }
+
     static func launch(
         in test: XCTestCase, language: String? = nil,
         configurationHome: URL? = nil, project: URL? = nil,
