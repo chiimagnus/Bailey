@@ -2049,7 +2049,7 @@ final class NativeLineNumberGutter: NSView {
                     button.frame = NSRect(x: bounds.maxX - Self.foldWidth,
                                           y: centerY - 7, width: Self.foldWidth, height: 14)
                     let label = collapsed ? String(localized: "Unfold", table: "Editor") : String(localized: "Fold", table: "Editor")
-                    button.toolTip = label
+                    button.setBaileyTooltip(label)
                     button.setAccessibilityLabel("\(label), \(number)")
                 }
             }

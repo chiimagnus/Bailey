@@ -158,20 +158,36 @@ private struct ImageAnnotationOutputPresentation: ViewModifier {
     let output: ImageAnnotationOutput
 
     func body(content: Content) -> some View {
-        content.alert(output.notice?.title ?? "", isPresented: Binding(
-            get: { output.notice != nil },
-            set: { if !$0 { output.dismissNotice() } }
-        ), presenting: output.notice) { notice in
-            switch notice {
-            case .replace(let replacement):
-                Button(String(localized: "Replace", table: "Editor"), role: .destructive) { output.confirm(replacement) }
-                Button(String(localized: "Cancel", table: "Editor"), role: .cancel) {}
-            case .failure:
-                EmptyView()
+        content
+            .alert(output.notice?.title ?? "", isPresented: Binding(
+                get: {
+                    if case .failure = output.notice { return true }
+                    return false
+                },
+                set: { if !$0, case .failure = output.notice { output.dismissNotice() } }
+            )) {
+                Button(String(localized: "OK", table: "Sidebar"), role: .cancel) {}
+            } message: {
+                Text(verbatim: output.notice?.message ?? "")
             }
-        } message: { notice in
-            Text(verbatim: notice.message)
-        }
+            .sheet(isPresented: Binding(
+                get: {
+                    if case .replace = output.notice { return true }
+                    return false
+                },
+                set: { if !$0, case .replace = output.notice { output.dismissNotice() } }
+            )) {
+                if case .replace(let replacement) = output.notice {
+                    ConfirmationCard(
+                        title: String(localized: "Replace existing export?", table: "Editor"),
+                        message: replacement.target.path,
+                        confirmTitle: String(localized: "Replace", table: "Editor"),
+                        destructive: true,
+                        cancel: { output.dismissNotice() },
+                        confirm: { output.confirm(replacement) }
+                    )
+                }
+            }
     }
 }
 

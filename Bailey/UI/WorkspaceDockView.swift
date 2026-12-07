@@ -631,9 +631,10 @@ struct DockTabGroupView: View {
         let style = diff.preferences.diffStyle
         return ChromeIconButton(
             systemImage: style.otherLayout.icon,
-            tooltip: style.switchTitle + " (⌥⌘U)",
+            tooltip: style.switchTitle,
             font: .system(size: 10, weight: .semibold),
-            iconSize: 14
+            iconSize: 14,
+            shortcut: DiffLayoutStyle.switchShortcut
         ) {
             guard let window = manager.attachedWindow, window.isVisible, window.attachedSheet == nil,
                   manager.selectedProject === project, !manager.isCommandPaletteVisible,

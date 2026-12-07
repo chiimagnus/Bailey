@@ -242,7 +242,7 @@ struct MarkdownNativeImage: View {
             Image(systemName: "photo")
         }
             .foregroundStyle(.secondary)
-            .help(failure ?? String(localized: "Image is missing, invalid, or outside the project.", table: "Editor"))
+            .tooltip(failure ?? String(localized: "Image is missing, invalid, or outside the project.", table: "Editor"))
     }
 
     @ViewBuilder

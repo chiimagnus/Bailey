@@ -121,7 +121,7 @@ final class RemotePaneHeaderView: NSView {
 
         label.stringValue = Self.title(for: state)
         label.textColor = Self.isProminent(state) ? .labelColor : .secondaryLabelColor
-        toolTip = Self.tooltip(for: state)
+        setBaileyTooltip(Self.tooltip(for: state))
         setAccessibilityLabel(label.stringValue)
 
         // The lamp is only meaningful while connected; its width collapses

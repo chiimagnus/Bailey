@@ -358,6 +358,7 @@ final class SVGPreviewScrollView: PreviewScrollView {
             alert.accessoryView = accessory
             alert.addButton(withTitle: String(localized: "Copy", table: "Editor"))
             alert.addButton(withTitle: String(localized: "Cancel", table: "Editor"))
+            alert.applyConfirmationKeys()
             outputSheet = alert.window
             alert.beginSheetModal(for: window) { [weak self, weak file] response in
                 guard let self, let file, self.outputRequest == request, self.outputFile === file else { return }

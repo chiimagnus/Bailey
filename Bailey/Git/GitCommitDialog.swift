@@ -119,8 +119,7 @@ final class GitCommitDialog {
             alert.addButton(withTitle: String(localized: "Yes, Drop", table: "Git"))
         }
         alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
-        alert.buttons[0].keyEquivalent = "\r"
-        alert.buttons[1].keyEquivalent = "\u{1b}"
+        alert.applyPrimaryKeys(destructive: action == .reset || action == .rebase || action == .drop)
         if !controls.arrangedSubviews.isEmpty {
             controls.frame = NSRect(x: 0, y: 0, width: 380, height: controls.fittingSize.height)
             alert.accessoryView = controls
@@ -173,8 +172,7 @@ final class GitBatchCommitDialog {
             alert.addButton(withTitle: String(localized: "Yes, Drop Selected", table: "Git"))
         }
         alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
-        alert.buttons[0].keyEquivalent = "\r"
-        alert.buttons[1].keyEquivalent = "\u{1b}"
+        alert.applyPrimaryKeys(destructive: action == .drop)
         if !controls.arrangedSubviews.isEmpty {
             controls.frame = NSRect(x: 0, y: 0, width: 380, height: controls.fittingSize.height)
             alert.accessoryView = controls
@@ -236,8 +234,7 @@ final class GitSquashDialog: NSObject, NSTextViewDelegate {
         content.frame = NSRect(x: 0, y: 0, width: 380, height: content.fittingSize.height)
         alert.accessoryView = content
         alert.buttons[0].isEnabled = !commitMessage.isEmpty
-        alert.buttons[0].keyEquivalent = "\r"
-        alert.buttons[1].keyEquivalent = "\u{1b}"
+        alert.applyPrimaryKeys(destructive: true)
         alert.window.initialFirstResponder = message
     }
 

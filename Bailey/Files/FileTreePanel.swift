@@ -121,7 +121,7 @@ struct FileTreePanel: View {
                     }
                     .buttonStyle(.plain)
                     .pointerStyle(.link)
-                    .help(String(localized: "Reveal in Finder", table: "Sidebar"))
+                    .tooltip(String(localized: "Reveal in Finder", table: "Sidebar"))
                 }
                 Menu {
                     Button(model.showExcluded

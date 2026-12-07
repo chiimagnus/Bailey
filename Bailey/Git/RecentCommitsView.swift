@@ -1323,7 +1323,7 @@ struct RecentCommitsView: View {
                         }
                         .buttonStyle(.plain)
                         .layoutPriority(1)
-                        .help(isOrdinaryCommit ? "" : commit.subject)
+                        .tooltip(isOrdinaryCommit ? "" : commit.subject)
                         .overlay {
                             if commit.worktree == nil {
                                 contextTarget(for: commitRowID(commit))
@@ -1350,7 +1350,7 @@ struct RecentCommitsView: View {
                                 .foregroundStyle(graphSecondaryText)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
-                                .help(worktree.path)
+                                .tooltip(worktree.path)
                                 .accessibilityLabel(worktree.path)
                         } else {
                         Button { copy(commit.hash) } label: {
@@ -1362,7 +1362,7 @@ struct RecentCommitsView: View {
                         }
                         .buttonStyle(.plain)
                         .pointerStyle(.link)
-                        .help(isOrdinaryCommit ? "" : commit.hash)
+                        .tooltip(isOrdinaryCommit ? "" : commit.hash)
                         .accessibilityLabel(String(localized: "Copy Commit Hash", table: "Git"))
                         .accessibilityIdentifier("bailey.git.history.copyHash")
 
@@ -1438,7 +1438,7 @@ struct RecentCommitsView: View {
             x: (8 + CGFloat(lane) * spacing - 7) * fontScale,
             y: Self.commitRowHeight(fontScale) / 2 - 7 * fontScale
         )
-        .help(title)
+        .tooltip(title)
         .accessibilityLabel(label)
         .accessibilityValue(commit.worktree?.path ?? commit.hash)
     }
@@ -1648,7 +1648,7 @@ struct RecentCommitsView: View {
         }
         .buttonStyle(.plain)
         .pointerStyle(.link)
-        .help(label + "\n" + paths.joined(separator: "\n"))
+        .tooltip(label + "\n" + paths.joined(separator: "\n"))
         .accessibilityLabel(label + ", " + String(localized: "Worktree", table: "Git")
                             + ": " + paths.joined(separator: ", "))
         .background {
@@ -1719,7 +1719,7 @@ struct RecentCommitsView: View {
         }
         .buttonStyle(.plain)
         .pointerStyle(.link)
-        .help(stash.selector + ": " + stash.message)
+        .tooltip(stash.selector + ": " + stash.message)
         .accessibilityLabel(stash.selector)
         .accessibilityAddTraits(
             selection.ids.contains(commitRowID(commit)) ? .isSelected : []
@@ -1780,7 +1780,7 @@ struct RecentCommitsView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
-                .help(hidden.map(\.name).joined(separator: ", "))
+                .tooltip(hidden.map(\.name).joined(separator: ", "))
                 .accessibilityLabel(hidden.map(\.name).joined(separator: ", "))
                 if isMultipleSelection(for: commitRowID(commit)) {
                     referencesMenu
@@ -1844,7 +1844,7 @@ struct RecentCommitsView: View {
         .overlay(outline.stroke(current ? palette.color(colorIndex)
                                         : graphTextColor.opacity(0.35),
                                 lineWidth: 1 * fontScale))
-        .help(reference.name + (matched.isEmpty ? ""
+        .tooltip(reference.name + (matched.isEmpty ? ""
               : "\n" + matched.map(\.path).joined(separator: "\n")))
         .accessibilityLabel(reference.name + (matched.isEmpty ? ""
             : ", " + String(localized: "Worktree", table: "Git")))

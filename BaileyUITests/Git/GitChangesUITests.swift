@@ -2330,7 +2330,8 @@ final class GitChangesUITests: XCTestCase {
         let cancel = app.windows.firstMatch.sheets.firstMatch.buttons["Cancel"]
         XCTAssertTrue(cancel.waitForExistence(timeout: 10),
                       "The multi-resource destructive action must open native confirmation")
-        cancel.click()
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 5))
         for (name, file) in zip(names, files) {
             XCTAssertEqual(try Data(contentsOf: file), Data("\(name) after\n".utf8))
             XCTAssertEqual(try fixture.git(["show", ":\(name).txt"]), Data("\(name) before\n".utf8))
@@ -2341,7 +2342,14 @@ final class GitChangesUITests: XCTestCase {
         requestDiscard()
         let confirm = app.windows.firstMatch.sheets.firstMatch.buttons["Discard Changes"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 10))
-        confirm.click()
+        app.typeKey(.return, modifierFlags: [])
+        for (name, file) in zip(names, files) {
+            XCTAssertEqual(try Data(contentsOf: file), Data("\(name) after\n".utf8),
+                           "Unmodified Return must not discard changes")
+        }
+        if !confirm.exists { requestDiscard() }
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        app.typeKey(.return, modifierFlags: .command)
         let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             (try? Data(contentsOf: files[0])) == Data("discard-a before\n".utf8)
                 && (try? Data(contentsOf: files[2])) == Data("discard-c before\n".utf8)

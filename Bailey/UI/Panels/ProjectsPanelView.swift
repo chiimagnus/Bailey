@@ -214,7 +214,7 @@ struct SpaceSwitcher: View {
 
     private func buttons(_ spaces: [WorkspaceWindowModel.Space], selection: UUID) -> some View {
         HStack(spacing: 0) {
-            ForEach(spaces) { space in
+            ForEach(Array(spaces.enumerated()), id: \.element.id) { index, space in
                 let selected = space.id == selection
                 Button { manager.selectSpace(space.id) } label: {
                     SpaceGlyph(icon: space.icon)
@@ -230,7 +230,8 @@ struct SpaceSwitcher: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(space.displayName)
+                .tooltip(space.displayName, alignment: .center,
+                         shortcut: WorkspaceWindowModel.Space.directShortcut(at: index))
                 .accessibilityLabel(space.displayName)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier("bailey.projects.space")

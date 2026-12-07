@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 // MARK: - Git panel
 
 struct GitPanel: View {
+    static let commitShortcut = KeyboardShortcut(.return, modifiers: .command)
     var settings: AppSettings = .shared
     private let themeChanges = Theme.changes
     @Environment(\.colorScheme) private var colorScheme
@@ -169,55 +170,46 @@ struct GitPanel: View {
                 .disabled(!hasCurrentPanelTarget)
             }
         }
-        .confirmationDialog(
-            discardTitle(for: pendingDiscard?.entry),
-            isPresented: Binding(
-                get: { pendingDiscard != nil },
-                set: { if !$0 { pendingDiscard = nil } }
-            ),
-            titleVisibility: .visible
-        ) {
-            Button(discardActionTitle(for: pendingDiscard?.entry),
-                   role: .destructive) {
-                if hasCurrentPanelTarget, let pendingDiscard {
-                    let trigger = OperationTrigger.entry(
-                        path: pendingDiscard.entry.path, operation: .discard
-                    )
-                    confirmReviewedDiscard([pendingDiscard], trigger: trigger)
-                }
-                pendingDiscard = nil
-            }
-            .disabled(model.isBusy || !hasCurrentPanelTarget || !model.canUseCurrentStatus)
-        }
-        .confirmationDialog(
-            discardAllTitle,
-            isPresented: Binding(
-                get: { confirmDiscardAll },
-                set: {
-                    confirmDiscardAll = $0
-                    if !$0 {
-                        pendingDiscardAll = []
-                        pendingDiscardAllTrigger = .discardAll
+        .sheet(isPresented: Binding(
+            get: { pendingDiscard != nil },
+            set: { if !$0 { pendingDiscard = nil } }
+        )) {
+            if let pendingDiscard {
+                ConfirmationCard(
+                    title: discardTitle(for: pendingDiscard.entry),
+                    confirmTitle: discardActionTitle(for: pendingDiscard.entry),
+                    destructive: true,
+                    canConfirm: canConfirmDiscard,
+                    cancel: { self.pendingDiscard = nil },
+                    confirm: {
+                        guard canConfirmDiscard else { return }
+                        let trigger = OperationTrigger.entry(
+                            path: pendingDiscard.entry.path, operation: .discard
+                        )
+                        confirmReviewedDiscard([pendingDiscard], trigger: trigger)
+                        self.pendingDiscard = nil
                     }
-                }
-            ),
-            titleVisibility: .visible
-        ) {
-            Button(pendingDiscardAllTrigger == .discardAll
-                   ? String(localized: "Discard All Changes", table: "Sidebar")
-                   : String(localized: "Discard Changes", table: "Sidebar"), role: .destructive) {
-                guard hasCurrentPanelTarget else {
-                    pendingDiscardAll = []
-                    confirmDiscardAll = false
-                    return
-                }
-                let snapshot = pendingDiscardAll
-                let trigger = pendingDiscardAllTrigger
-                confirmReviewedDiscard(snapshot, trigger: trigger)
-                pendingDiscardAll = []
-                confirmDiscardAll = false
+                )
             }
-            .disabled(model.isBusy || !hasCurrentPanelTarget || !model.canUseCurrentStatus)
+        }
+        .sheet(isPresented: Binding(
+            get: { confirmDiscardAll },
+            set: { if !$0 { dismissDiscardAll() } }
+        )) {
+            ConfirmationCard(
+                title: discardAllTitle,
+                confirmTitle: pendingDiscardAllTrigger == .discardAll
+                    ? String(localized: "Discard All Changes", table: "Sidebar")
+                    : String(localized: "Discard Changes", table: "Sidebar"),
+                destructive: true,
+                canConfirm: canConfirmDiscard,
+                cancel: dismissDiscardAll,
+                confirm: {
+                    guard canConfirmDiscard else { return }
+                    confirmReviewedDiscard(pendingDiscardAll, trigger: pendingDiscardAllTrigger)
+                    dismissDiscardAll()
+                }
+            )
         }
         .onChange(of: model.rootPath) {
             // A dialog must never carry a destructive file target across cwd.
@@ -336,7 +328,7 @@ struct GitPanel: View {
         }
         .buttonStyle(.plain)
         .pointerStyle(model.canUseCurrentReferences ? .link : .default)
-        .help(String(localized: "Switch or Create Branch", table: "Sidebar"))
+        .tooltip(String(localized: "Switch or Create Branch", table: "Sidebar"))
         .disabled(!model.canUseCurrentReferences)
         .accessibilityLabel(
             String(localized: "Current branch, \(model.branch ?? String(localized: "detached HEAD", table: "Sidebar"))", table: "Sidebar")
@@ -419,7 +411,7 @@ struct GitPanel: View {
         }
         .buttonStyle(.plain)
         .pointerStyle(model.canUseCurrentStatus ? .link : .default)
-        .help(String(localized: "More Actions…", table: "Sidebar"))
+        .tooltip(String(localized: "More Actions…", table: "Sidebar"))
         .disabled(!model.canUseCurrentStatus)
         .accessibilityLabel(String(localized: "More Git Actions", table: "Sidebar"))
         .accessibilityIdentifier("bailey.git.more-actions")
@@ -439,7 +431,7 @@ struct GitPanel: View {
         .disabled(disabled)
         .pointerStyle(disabled ? .default : .link)
         .opacity(disabled ? 0.4 : 1)
-        .help(help)
+        .tooltip(help)
         .accessibilityLabel(help)
     }
 
@@ -537,7 +529,7 @@ struct GitPanel: View {
                         }
                         .buttonStyle(.plain)
                         .pointerStyle(.link)
-                        .help(
+                        .tooltip(
                             operationExpanded
                                 ? String(localized: "Hide Git Output", table: "Sidebar")
                                 : String(localized: "Show Git Output", table: "Sidebar")
@@ -559,7 +551,7 @@ struct GitPanel: View {
                     }
                     .buttonStyle(.plain)
                     .pointerStyle(.link)
-                    .help(String(localized: "Dismiss", table: "Sidebar"))
+                    .tooltip(String(localized: "Dismiss", table: "Sidebar"))
                     .accessibilityLabel(String(localized: "Dismiss Git Error", table: "Sidebar"))
                 }
                 if operationExpanded, !operation.output.isEmpty {
@@ -674,6 +666,7 @@ struct GitPanel: View {
             alert.addButton(withTitle: String(localized: "Replace Existing Branch", table: "Git"))
             alert.addButton(withTitle: String(localized: "Choose Another Name", table: "Git"))
             alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
+            alert.applyConfirmationKeys(confirm: nil, cancel: 2, destructive: 0)
             alert.beginSheetModal(for: window) { answer in
                 guard isCurrent() else { return }
                 switch answer {
@@ -782,6 +775,7 @@ struct GitPanel: View {
             confirm.addButton(withTitle: String(localized: "Replace Existing Tag", table: "Git"))
             confirm.addButton(withTitle: String(localized: "Choose Another Name", table: "Git"))
             confirm.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
+            confirm.applyConfirmationKeys(confirm: nil, cancel: 2, destructive: 0)
             confirm.beginSheetModal(for: window) { answer in
                 guard isCurrent() else { return }
                 switch answer {
@@ -847,6 +841,7 @@ struct GitPanel: View {
             dialog.window.initialFirstResponder = path
             dialog.addButton(withTitle: String(localized: "Create Worktree", table: "Git"))
             dialog.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
+            dialog.applyConfirmationKeys()
             dialog.beginSheetModal(for: window) { response in
                 guard response == .alertFirstButtonReturn, isCurrent(),
                       model.canCreateWorktree(for: name) else { return }
@@ -887,6 +882,7 @@ struct GitPanel: View {
                         confirm.informativeText = name
                         confirm.addButton(withTitle: String(localized: "Yes, Force Delete Branch", table: "Git"))
                         confirm.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
+                        confirm.applyPrimaryKeys(destructive: true)
                         confirm.beginSheetModal(for: window) { answer in
                             guard answer == .alertFirstButtonReturn, isCurrent() else { return }
                             performOperation(.branchMenu) {
@@ -980,6 +976,7 @@ struct GitPanel: View {
             ].joined(separator: "\n")
             dialog.addButton(withTitle: String(localized: "Remove Worktree", table: "Git"))
             dialog.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
+            dialog.applyPrimaryKeys(destructive: true)
             dialog.beginSheetModal(for: window) { response in
                 guard response == .alertFirstButtonReturn, isCurrent() else { return }
                 performOperation(.moreMenu) {
@@ -1075,6 +1072,7 @@ struct GitPanel: View {
             alert.informativeText = selected.remote + " / " + selected.branch
             alert.addButton(withTitle: String(localized: "Yes, Delete", table: "Git"))
             alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
+            alert.applyPrimaryKeys(destructive: true)
             alert.beginSheetModal(for: window) { response in
                 guard response == .alertFirstButtonReturn, stillSelected() else { return }
                 performOperation(.branchMenu) {
@@ -1123,6 +1121,7 @@ struct GitPanel: View {
             existing.addButton(withTitle: String(localized: "Choose Another Name", table: "Git"))
             existing.addButton(withTitle: String(localized: "Checkout Existing Branch & Pull Changes", table: "Git"))
             existing.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
+            existing.applyConfirmationKeys(cancel: 2)
             existing.beginSheetModal(for: window) { choice in
                 guard isCurrent() else { return }
                 switch choice {
@@ -1266,6 +1265,7 @@ struct GitPanel: View {
             alert.accessoryView = always
             alert.addButton(withTitle: String(localized: "Proceed to Push", table: "Git"))
             alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
+            alert.applyConfirmationKeys()
             alert.beginSheetModal(for: window) { answer in
                 guard answer == .alertFirstButtonReturn, isCurrent() else { return }
                 if always.state == .on { settings.gitAlwaysProceedPushTag = true }
@@ -1319,6 +1319,7 @@ struct GitPanel: View {
                     + "\n\n" + file.path + "\n" + commit.hash
                 alert.addButton(withTitle: String(localized: "Yes, Reset File", table: "Git"))
                 alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
+                alert.applyPrimaryKeys(destructive: true)
                 alert.beginSheetModal(for: window) { answer in
                     guard answer == .alertFirstButtonReturn, currentForWrite() else { return }
                     performOperation(.commitMenu) {
@@ -1595,6 +1596,7 @@ struct GitPanel: View {
                         enabled: model.canCommit,
                         isLoading: operationIsLoading(.primaryAction),
                         help: commitButtonHelp,
+                        shortcut: model.canCommit ? Self.commitShortcut : nil,
                         action: performPrimaryAction
                     )
                     commitMenu
@@ -1624,7 +1626,7 @@ struct GitPanel: View {
                 performCommit(includeAll: false, trigger: .commitMenu)
             }
                 .keyboardShortcut(isCommitFieldFocused
-                    ? KeyboardShortcut(.return, modifiers: .command) : nil)
+                    ? Self.commitShortcut : nil)
                 .disabled(!model.canCommit)
             if !model.stagedEntries.isEmpty {
                 Button(String(localized: "Stage All & Commit", table: "Sidebar")) {
@@ -1660,12 +1662,13 @@ struct GitPanel: View {
         }
         .buttonStyle(.plain)
         .pointerStyle(.link)
-        .help(String(localized: "Commit Options", table: "Sidebar"))
+        .tooltip(String(localized: "Commit Options", table: "Sidebar"))
         .accessibilityLabel(String(localized: "Commit Options", table: "Sidebar"))
     }
 
     private func actionButton(
         icon: String, title: String, enabled: Bool, isLoading: Bool, help: String,
+        shortcut: KeyboardShortcut? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -1691,7 +1694,7 @@ struct GitPanel: View {
         .buttonStyle(.plain)
         .disabled(!enabled)
         .pointerStyle(enabled ? .link : .default)
-        .help(help)
+        .tooltip(help, shortcut: shortcut)
         .accessibilityLabel(
             isLoading ? String(localized: "\(title), in progress", table: "Sidebar") : title
         )
@@ -1795,7 +1798,7 @@ struct GitPanel: View {
                     }
                     .buttonStyle(.plain)
                     .pointerStyle(.link)
-                    .help(String(localized: "Clear Filter", table: "Sidebar"))
+                    .tooltip(String(localized: "Clear Filter", table: "Sidebar"))
                     .accessibilityLabel(String(localized: "Clear Git Filter", table: "Sidebar"))
                 }
             }
@@ -2780,6 +2783,16 @@ struct GitPanel: View {
             }
             .keyboardShortcut(PathMenuShortcut.reveal)
         }
+    }
+
+    private var canConfirmDiscard: Bool {
+        !model.isBusy && hasCurrentPanelTarget && model.canUseCurrentStatus
+    }
+
+    private func dismissDiscardAll() {
+        pendingDiscardAll = []
+        pendingDiscardAllTrigger = .discardAll
+        confirmDiscardAll = false
     }
 
     private func confirmReviewedDiscard(

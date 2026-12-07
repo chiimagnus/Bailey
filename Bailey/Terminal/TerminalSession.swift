@@ -711,12 +711,12 @@ extension TerminalSession {
         alert.addButton(withTitle: request.kind == .unsafePaste
             ? String(localized: "Paste", table: "Terminal")
             : String(localized: "Allow", table: "Terminal"))
-        let cancel = alert.addButton(
+        alert.addButton(
             withTitle: request.kind == .unsafePaste
                 ? String(localized: "Cancel", table: "Terminal")
                 : String(localized: "Deny", table: "Terminal")
         )
-        cancel.keyEquivalent = "\u{1b}"
+        alert.applyPrimaryKeys(destructive: request.kind == .unsafePaste)
 
         Task { @MainActor in
             let response = await alert.beginSheetModal(for: window)

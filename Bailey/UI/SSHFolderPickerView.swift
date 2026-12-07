@@ -128,7 +128,7 @@ struct SSHFolderPickerView: View {
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize(horizontal: true, vertical: false)
-                    .help(String(
+                    .tooltip(String(
                         localized: "SSH hosts are configured in ~/.ssh/config.",
                         table: "Terminal"
                     ))

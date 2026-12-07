@@ -27,6 +27,11 @@ final class WorkspaceWindowModel {
 
         static let defaultIcon = "square.stack"
 
+        static func directShortcut(at index: Int) -> KeyboardShortcut? {
+            guard (0..<9).contains(index) else { return nil }
+            return KeyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: [.command, .option])
+        }
+
         static func validatedIcon(_ value: String) -> String? {
             let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
             if Symbol(rawValue: value) != nil { return value }
@@ -1624,6 +1629,7 @@ final class WorkspaceWindowModel {
                 + "\n" + String(localized: "Remote deletion cannot be undone.", table: "Sidebar")
             alert.addButton(withTitle: String(localized: "Delete", table: "Sidebar"))
             alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
+            alert.applyPrimaryKeys(destructive: true)
             alert.beginSheetModal(for: window) { response in
                 guard response == .alertFirstButtonReturn else { return }
                 run(.delete, paths: paths, directory: nil)

@@ -85,7 +85,7 @@ struct FindWidget<Options: View, Replacement: View>: View {
                                 .minimumScaleFactor(0.75)
                                 .frame(width: countWidth - 4, alignment: .leading)
                                 .padding(.leading, 4)
-                                .help(count)
+                                .tooltip(count)
                                 .accessibilityIdentifier("bailey.find.count")
                         }
                         if !collapsed {
@@ -236,7 +236,7 @@ struct FindIconButton: View {
         .buttonStyle(.plain)
         .pointerStyle(enabled ? .link : .default)
         .onHover { hovered = $0 }
-        .help(title)
+        .tooltip(title)
         .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

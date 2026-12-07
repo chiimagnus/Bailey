@@ -162,6 +162,7 @@ final class BrowserWebView: WKWebView {
 @MainActor
 @Observable
 final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelegate {
+    static let reloadShortcut = KeyboardShortcut("r", modifiers: .command)
     enum InitialFocus {
         case addressBar
         case webContent
@@ -807,6 +808,7 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
             completion(.abort)
             return
         }
+        alert.applyConfirmationKeys(cancel: alert.buttons.count > 1 ? 1 : nil)
         alert.beginSheetModal(for: window, completionHandler: completion)
     }
 }
@@ -936,7 +938,8 @@ struct BrowserView: View {
                     browser.isLoading ? "xmark" : "arrow.clockwise",
                     help: browser.isLoading
                         ? String(localized: "Stop", table: "Browser")
-                        : String(localized: "Reload Page (⌘R)", table: "Browser"),
+                        : String(localized: "Reload Page", table: "Interface"),
+                    shortcut: browser.isLoading ? nil : BrowserTab.reloadShortcut,
                     disabled: browser.isBlank && !browser.isLoading,
                     action: browser.reloadOrStop
                 )
@@ -956,7 +959,7 @@ struct BrowserView: View {
                     .buttonStyle(.plain)
                     .pointerStyle(.link)
                     .simultaneousGesture(TapGesture().onEnded(onFocused))
-                    .help(String(localized: "Share", table: "Browser"))
+                    .tooltip(String(localized: "Share", table: "Browser"))
                     .accessibilityLabel(String(localized: "Share", table: "Browser"))
                 } else {
                     toolbarIcon("square.and.arrow.up", opticalYOffset: -1)
@@ -1059,6 +1062,7 @@ struct BrowserView: View {
     private func toolbarButton(
         _ systemImage: String,
         help: String,
+        shortcut: KeyboardShortcut? = nil,
         disabled: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
@@ -1071,7 +1075,7 @@ struct BrowserView: View {
         .buttonStyle(.plain)
         .disabled(disabled)
         .pointerStyle(disabled ? .default : .link)
-        .help(help)
+        .tooltip(help, edge: .below, shortcut: disabled ? nil : shortcut)
         .accessibilityLabel(help)
     }
 
