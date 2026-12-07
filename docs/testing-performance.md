@@ -14,6 +14,7 @@
 | Git | 状态可用、详情完成、进程数、读取量、SSH 往返 |
 | Diff | 数据读取、差异计算、TextKit 首屏、滚动与编辑 |
 | 多标签和空闲 | 冷开、重复切换、峰值内存、关闭后稳定内存、CPU 与唤醒 |
+| 空间切换 | 选中状态更新时间、目标编辑器挂载时间，以及实际操作可用性 |
 
 编辑器性能验收目标（不是已达成结果）：普通输入 P95 不超过 16 ms，
 10 万行极端输入 P95 不超过 32 ms；折叠 Diff 热视口几何在 Debug 下 P95 不超过 32 ms。
@@ -70,6 +71,11 @@ BAILEY_SESSION_PERSISTENCE_BENCHMARK=1 TEST_RUNNER_BAILEY_SESSION_PERSISTENCE_BE
   make test CONFIGURATION=Release \
   ONLY_TESTING=BaileyTests/SessionStoreTests/testReleasePersistenceAtWorkspaceCapacity
 ```
+
+空间切换由 `NativeContentIdentityIntegrationTests/testSpaceSwitchMountCostWithOpenProjects`
+在同窗两个空间各打开 8 或 100 个真实本机文本标签。每档两次预热后交替 30 次，分别记录选择调用和目标原生编辑器挂载，
+核对标签栏与编辑器对象的复用。挂载时间不等于屏幕首帧或动画帧率；
+点击原生空间标签后的项目、编辑器及 Files 选中由完整 App UI 用例核对。
 
 热操作至少重复 30 次，记录样本数、中位数、p95 与最差值；少量冷启动只报中位数和最差值。
 代码编辑性能要分别测裸原生视图与真实加载 Tree-sitter 着色的文件，

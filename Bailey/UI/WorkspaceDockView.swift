@@ -317,7 +317,6 @@ private struct DockTreeView: View {
                                 group: pane.group, project: project, manager: manager,
                                 git: git, dragging: dragging, isTopLeft: pane.id == layout.panes.first?.id
                             )
-                            .id(project.id)
                         } else {
                             EmptyDockGroup(
                                 group: pane.group, manager: manager,
@@ -491,6 +490,11 @@ struct DockTabGroupView: View {
 
     private enum HeaderAction: Hashable { case addPanel, diffLayout }
 
+    private nonisolated struct TabFrame: Equatable, Sendable {
+        let projectID: UUID
+        let frame: CGRect?
+    }
+
     private var active: DockItem? { group.selected }
 
     private var showsHeaderActions: Bool {
@@ -572,9 +576,16 @@ struct DockTabGroupView: View {
             canFocus: { canFocusGroup() && dragging.position == nil && !tabKeyboardFocused },
             onFocused: { if dragging.position == nil && !tabKeyboardFocused { focusGroup() } },
             onPrimaryClick: { project.dock.clearContextTarget() }
-        ).id(group.id))
+        ).id(project.id))
         .contentShape(Rectangle())
         .onHover { isGroupHovered = $0 }
+        .onChange(of: project.id) {
+            showingPanelPicker = false
+            focusedHeaderAction = nil
+            markdownOutlineTab = nil
+            dragGestureItem = nil
+            tabCursor = tabKeyboardFocused ? active : nil
+        }
     }
 
     private var header: some View {
@@ -752,20 +763,27 @@ struct DockTabGroupView: View {
                             isSelected: selectedItems.contains(item), isMounted: mounted)
                             .onHover { manager.attachedWindow?.isMovable = !$0 }
                             .opacity(draggedItems.contains(item) ? 0.6 : 1)
-                            .onGeometryChange(for: CGRect?.self, of: { geometry in
-                                guard let viewport = geometry.bounds(of: .scrollView(axis: .horizontal)) else { return nil }
-                                let visible = CGRect(origin: .zero, size: geometry.size).intersection(viewport)
-                                guard !visible.isEmpty else { return nil }
-                                let frame = geometry.frame(in: .global)
-                                return visible.offsetBy(dx: frame.minX, dy: frame.minY)
-                            }) { frame in
-                                guard manager.selectedProject === project,
-                                      project.dock.group(containing: item)?.id == group.id else { return }
-                                dragging.setTabFrame(frame, for: item, in: group.id, dock: project.dock)
-                            }
-                            .onDisappear {
-                                if manager.selectedProject === project && project.dock.group(containing: item)?.id != group.id {
-                                    dragging.setTabFrame(nil, for: item, in: group.id, dock: project.dock)
+                            .background {
+                                if mounted {
+                                    Color.clear
+                                        .onGeometryChange(for: TabFrame.self, of: { [projectID = project.id] geometry in
+                                            let viewport = geometry.bounds(of: .scrollView(axis: .horizontal))
+                                            let visible = viewport.map { CGRect(origin: .zero, size: geometry.size).intersection($0) }
+                                            let origin = geometry.frame(in: .global).origin
+                                            return TabFrame(projectID: projectID, frame: visible.flatMap {
+                                                $0.isEmpty ? nil : $0.offsetBy(dx: origin.x, dy: origin.y)
+                                            })
+                                        }) { measured in
+                                            guard measured.projectID == project.id,
+                                                  manager.selectedProject === project,
+                                                  project.dock.group(containing: item)?.id == group.id else { return }
+                                            dragging.setTabFrame(measured.frame, for: item, in: group.id, dock: project.dock)
+                                        }
+                                        .onDisappear {
+                                            if manager.selectedProject === project {
+                                                dragging.setTabFrame(nil, for: item, in: group.id, dock: project.dock)
+                                            }
+                                        }
                                 }
                             }
                             .highPriorityGesture(
@@ -786,7 +804,8 @@ struct DockTabGroupView: View {
                                             dragging.finish(project: project)
                                         }
                                         dragGestureItem = nil
-                                    }
+                                    },
+                                including: mounted || dragGestureItem == item ? .all : .none
                             )
                             .id(item)
                     }

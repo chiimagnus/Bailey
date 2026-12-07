@@ -1697,6 +1697,66 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "menu contents stay unchanged\n")
     }
 
+    func testNativeSpaceTabsSwitchBetweenTwoOpenEditors() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let alpha = try fixture.file("Alpha/alpha.txt", text: "Alpha original\n")
+        let beta = try fixture.file("Beta/beta.txt", text: "Beta original\n")
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "workspace.spaces-enabled = true\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
+                                                    project: alpha.deletingLastPathComponent(),
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        func row(_ name: String) -> XCUIElement {
+            window.buttons.matching(identifier: "bailey.project.row")
+                .matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        }
+        func open(_ file: URL) {
+            let fileRow = WorkspaceUITestSupport.fileRow(file, in: window)
+            XCTAssertTrue(fileRow.waitForExistence(timeout: 10))
+            fileRow.doubleClick()
+            XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: window).waitForExistence(timeout: 10))
+        }
+        open(alpha)
+        row("Alpha").rightClick()
+        let create = app.menuItems["New Space…"].firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout: 8))
+        create.click()
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        XCTAssertTrue(settings.textFields["bailey.projects.space.name"].waitForExistence(timeout: 8))
+        settings.buttons["_XCUI:CloseWindow"].click()
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 8))
+        app.activate()
+
+        let spaces = ["Default Space", "Untitled Space"].map { WorkspaceUITestSupport.spaceTab($0, in: window) }
+        XCTAssertTrue(spaces[1].waitForExistence(timeout: 8))
+        spaces[1].click()
+        XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 8))
+        let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
+            withBundleIdentifier: "chiimagnus.bailey.dev").compactMap(\.bundleURL).first)
+        let added = expectation(description: "Add a project to the second selected Space")
+        NSWorkspace.shared.open([beta.deletingLastPathComponent()], withApplicationAt: bundle,
+                                configuration: NSWorkspace.OpenConfiguration()) { _, error in
+            XCTAssertNil(error)
+            added.fulfill()
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [added], timeout: 15), .completed)
+        XCTAssertTrue(row("Beta").waitForExistence(timeout: 10))
+        open(beta)
+
+        let files = [alpha, beta]
+        for turn in 0..<8 {
+            let target = turn % 2
+            spaces[target].click()
+            XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(spaces[target]))
+            XCTAssertTrue(WorkspaceUITestSupport.fileTab(files[target], in: window).exists)
+            XCTAssertTrue(WorkspaceUITestSupport.fileRow(files[target], in: window).isSelected)
+            XCTAssertFalse(WorkspaceUITestSupport.fileTab(files[1 - target], in: window).exists)
+        }
+        XCTAssertEqual(try String(contentsOf: alpha, encoding: .utf8), "Alpha original\n")
+        XCTAssertEqual(try String(contentsOf: beta, encoding: .utf8), "Beta original\n")
+    }
+
     func testFloatingSpaceSwitcherLeavesTheLastProjectReachable() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
