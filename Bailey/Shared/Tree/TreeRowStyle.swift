@@ -642,9 +642,9 @@ struct TreeFolderRow<Accessory: View>: View {
                              compactSegment: compactSegment)
                     .modifier(layout)
                     .onTapGesture { if !nativeClickOwner { toggle() } }
-                    .tooltip(row.accessibilityLabel + "\n" + row.path)
                     .accessibilityElement(children: .contain)
                     .accessibilityLabel(row.accessibilityLabel)
+                    .accessibilityHint(Text(verbatim: row.path))
                     .accessibilityIdentifier("bailey.tree.folder")
                     .accessibilityAddTraits(.isButton)
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -707,7 +707,6 @@ struct TreeFileRow<Accessory: View>: View {
                     .simultaneousGesture(TapGesture(count: 2).onEnded {
                         if !nativeClickOwner { activate?() }
                     })
-                    .tooltip(row.accessibilityLabel + "\n" + row.path)
                     .accessibilityRepresentation {
                         Button(row.accessibilityLabel + ", " + row.path, action: open)
                             .accessibilityIdentifier(accessibilityID)

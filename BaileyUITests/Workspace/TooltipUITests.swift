@@ -2,6 +2,23 @@ import XCTest
 
 @MainActor
 final class TooltipUITests: XCTestCase {
+    func testFileRowHasNoDuplicateTooltipAndStillOffersCopyPath() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("Project/quiet.txt", text: "fixture\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
+                                                    project: file.deletingLastPathComponent(), clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.55)).hover()
+        row.hover()
+        let tip = app.descendants(matching: .any).matching(identifier: "bailey.tooltip").firstMatch
+        XCTAssertFalse(tip.waitForExistence(timeout: 1))
+        row.rightClick()
+        XCTAssertTrue(app.menuItems["Copy Path"].waitForExistence(timeout: 5))
+    }
+
     func testSpaceHintUsesKeyboardCapsAndDoesNotTakeFocus() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
