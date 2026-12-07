@@ -246,8 +246,8 @@ final class AppIdentityTests: XCTestCase {
         // Host tests do not own desktop focus. Exercise the same native menu
         // decoration with an explicit current-window identity; the UI test
         // verifies that AppKit supplies it when the actual menu is opened.
-        func track(current: NSWindow?, _ body: () throws -> Void) rethrows {
-            let restore = delegate.decorateWindowMenu(menu.items, currentWindow: current)
+        func track(current: NSWindow?, spacesEnabled: Bool = false, _ body: () throws -> Void) rethrows {
+            let restore = delegate.decorateWindowMenu(menu.items, currentWindow: current, spacesEnabled: spacesEnabled)
             defer { restore() }
             try body()
         }
@@ -282,6 +282,29 @@ final class AppIdentityTests: XCTestCase {
         try track(current: nil) {
             XCTAssertTrue(rowA.image === originalImageA)
             XCTAssertTrue(rowB.image === originalImageB)
+        }
+        let initial = first.selectedSpaceID
+        let research = try XCTUnwrap(first.addSpace(named: "Research"))
+        first.moveProject(bravo.id, toSpace: research)
+        first.selectProject(id: bravo.id)
+        try track(current: a, spacesEnabled: true) {
+            XCTAssertEqual(rowA.attributedTitle?.string, "Bravo 中文")
+            XCTAssertEqual(rowB.attributedTitle?.string, "Charlie")
+            XCTAssertTrue(rowA.target === a)
+            XCTAssertEqual(rowA.action, actionA)
+            XCTAssertEqual(menu.items.count, count)
+        }
+        first.selectSpace(initial)
+        try track(current: a, spacesEnabled: true) {
+            XCTAssertEqual(rowA.attributedTitle?.string, "Alpha 🌷 · Alpha 🌷")
+        }
+        _ = first.addSpace(named: "Empty")
+        try track(current: a, spacesEnabled: true) {
+            XCTAssertEqual(rowA.attributedTitle?.string, AppIdentity.displayName)
+            XCTAssertEqual(rowB.attributedTitle?.string, "Charlie")
+        }
+        try track(current: a) {
+            XCTAssertEqual(rowA.attributedTitle?.string, "Bravo 中文 · Alpha 🌷 · Alpha 🌷")
         }
         second.close(charlie)
         try track(current: b) {

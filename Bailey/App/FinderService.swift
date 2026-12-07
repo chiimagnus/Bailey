@@ -69,7 +69,7 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate {
         trackedPresentationMenu = menu
         let owner = NSApp.keyWindow.flatMap { workspace.owner(of: $0) }
         menuPresentation.beginTracking(
-            project: owner?.selectedProject, projects: owner?.activeSpaceProjects ?? []
+            project: owner?.selectedProject, projects: owner?.displayedProjects ?? []
         )
         if let windowMenu = NSApp.windowsMenu {
             windowMenuRestorations.append(decorateWindowMenu(windowMenu.items, currentWindow: NSApp.mainWindow ?? NSApp.keyWindow))
@@ -88,7 +88,8 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate {
 
     /// Decorate only AppKit's existing window-list rows, retaining their targets,
     /// native selection state, and menu ordering. Presentation lasts one tracking.
-    func decorateWindowMenu(_ items: [NSMenuItem], currentWindow: NSWindow?) -> () -> Void {
+    func decorateWindowMenu(_ items: [NSMenuItem], currentWindow: NSWindow?,
+                            spacesEnabled: Bool = AppSettings.shared.spacesEnabled) -> () -> Void {
         var restore: [() -> Void] = []
         for item in items {
             guard let window = item.target as? NSWindow,
@@ -96,10 +97,11 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate {
             let originalTitle = item.attributedTitle
             let originalPlainTitle = item.title
             let title = NSMutableAttributedString()
-            if owner.projects.isEmpty {
-                title.append(NSAttributedString(string: owner.windowTitle))
+            let projects = owner.displayedProjects(spacesEnabled: spacesEnabled)
+            if projects.isEmpty {
+                title.append(NSAttributedString(string: AppIdentity.displayName))
             } else {
-                for (index, project) in owner.projects.enumerated() {
+                for (index, project) in projects.enumerated() {
                     if index > 0 { title.append(NSAttributedString(string: " · ")) }
                     let attributes: [NSAttributedString.Key: Any] = project.id == owner.selectedProjectID
                         ? [.foregroundColor: NSColor.controlAccentColor] : [:]

@@ -82,7 +82,11 @@ final class WorkspaceWindowModel {
 
     var activeSpaceProjects: [Project] { projects(inSpace: selectedSpaceID) }
     var displayedProjects: [Project] {
-        AppSettings.shared.spacesEnabled ? activeSpaceProjects : projects
+        displayedProjects(spacesEnabled: AppSettings.shared.spacesEnabled)
+    }
+
+    func displayedProjects(spacesEnabled: Bool) -> [Project] {
+        spacesEnabled ? activeSpaceProjects : projects
     }
 
     var ungroupedFallbackProjectID: UUID? {
@@ -223,7 +227,8 @@ final class WorkspaceWindowModel {
     }
 
     var windowTitle: String {
-        projects.isEmpty ? AppIdentity.displayName : projects.map(\.name).joined(separator: " · ")
+        let visible = displayedProjects
+        return visible.isEmpty ? AppIdentity.displayName : visible.map(\.name).joined(separator: " · ")
     }
 
     // Use the installed system font's repertoire, restricted to nature and animals.
