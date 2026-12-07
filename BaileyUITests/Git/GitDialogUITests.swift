@@ -1472,7 +1472,7 @@ final class GitDialogUITests: XCTestCase {
         let cancel = first.buttons.matching(NSPredicate(format: "title IN %@",
             ["Cancel", "取消"])).firstMatch
         XCTAssertTrue(cancel.waitForExistence(timeout: 8))
-        cancel.click()
+        app.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(first.waitForNonExistence(timeout: 10))
         XCTAssertFalse(try fixture.git(["tag", "-l", "ui-delete"]).isEmpty)
         XCTAssertEqual(try fixture.git(["ls-remote", "origin", "refs/tags/ui-delete"]), remoteTag)
@@ -1485,7 +1485,10 @@ final class GitDialogUITests: XCTestCase {
         let delete = second.buttons.matching(NSPredicate(format: "title IN %@",
             ["Yes, Delete", "确认删除"])).firstMatch
         XCTAssertTrue(delete.waitForExistence(timeout: 8))
-        delete.click()
+        app.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(delete.exists, "Return must not delete a tag")
+        XCTAssertFalse(try fixture.git(["tag", "-l", "ui-delete"]).isEmpty)
+        app.typeKey(.return, modifierFlags: .command)
         let localGone = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             (try? fixture.git(["tag", "-l", "ui-delete"])) == Data()
         }, object: nil)

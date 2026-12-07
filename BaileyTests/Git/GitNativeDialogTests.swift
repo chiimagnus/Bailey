@@ -230,6 +230,34 @@ final class GitNativeDialogTests: XCTestCase {
         XCTAssertTrue(retry.alert.buttons[0].isEnabled)
     }
 
+    func testTagDeleteRequiresCommandReturnRegardlessOfConfiguredRemotes() throws {
+        let commandReturn = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+            windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+            isARepeat: false, keyCode: 36))
+        let plainReturn = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, characters: "\r", charactersIgnoringModifiers: "\r",
+            isARepeat: false, keyCode: 36))
+        for remotes in [[], ["origin"], ["origin", "mirror"]] {
+            let deletion = GitTagDialog(kind: .delete(remotes: remotes), title: "Delete", detail: "")
+            let primary = deletion.alert.buttons[0]
+            XCTAssertTrue(primary.hasDestructiveAction)
+            XCTAssertEqual(primary.keyEquivalent, "")
+            XCTAssertNil(deletion.alert.window.defaultButtonCell)
+            XCTAssertNil(AlertShortcuts.destructiveButton(in: deletion.alert.window, for: plainReturn))
+            XCTAssertTrue(AlertShortcuts.destructiveButton(in: deletion.alert.window, for: commandReturn) === primary)
+            XCTAssertEqual(deletion.alert.buttons[1].keyEquivalent, "\u{1b}")
+            XCTAssertNil(deletion.selectedDeleteRemote)
+            for kind in [GitTagDialog.Kind.create(remotes: remotes), .push(remotes: remotes, preferred: nil)] {
+                let normal = GitTagDialog(kind: kind, title: "Tag", detail: "", initialName: "v1")
+                XCTAssertEqual(normal.alert.buttons[0].keyEquivalent, "\r")
+                XCTAssertEqual(normal.alert.buttons[1].keyEquivalent, "\u{1b}")
+                XCTAssertNil(AlertShortcuts.destructiveButton(in: normal.alert.window, for: commandReturn))
+            }
+        }
+    }
+
     func testTagDeleteAndPushNeverSelectAnImplicitOtherRemote() {
         let local = GitTagDialog(kind: .delete(remotes: ["origin", "backup"]),
             title: "Delete", detail: "v1")

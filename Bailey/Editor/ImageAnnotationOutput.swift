@@ -182,7 +182,6 @@ private struct ImageAnnotationOutputPresentation: ViewModifier {
                         title: String(localized: "Replace existing export?", table: "Editor"),
                         message: replacement.target.path,
                         confirmTitle: String(localized: "Replace", table: "Editor"),
-                        destructive: true,
                         cancel: { output.dismissNotice() },
                         confirm: { output.confirm(replacement) }
                     )

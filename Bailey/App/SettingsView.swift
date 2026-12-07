@@ -221,7 +221,6 @@ struct SettingsView: View {
                     title: String(localized: "Delete \(name)?", table: "Settings"),
                     message: String(localized: "All projects and open tabs in this space will close. Files on disk will not be deleted.", table: "Settings"),
                     confirmTitle: String(localized: "Delete Space", table: "Settings"),
-                    destructive: true,
                     canConfirm: settings.spacesEnabled && owner.canRemoveSpace(space.id),
                     cancel: { spaceToDelete = nil },
                     confirm: { removeSpace(target) }
