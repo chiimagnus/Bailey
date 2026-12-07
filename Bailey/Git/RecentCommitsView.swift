@@ -70,7 +70,10 @@ struct RecentCommitsView: View {
     enum BranchAction { case rename, delete, push, merge, rebase, archive, createWorktree }
     enum RemoteAction { case checkout, fetch, merge, pull, delete, archive }
     enum TagAction { case details, delete, push, archive }
-    enum HistoricalFileAction { case viewRevision, compareWorktree, openWorkingFile, resetFile }
+    enum HistoricalFileAction {
+        case viewRevision, compareWorktree, resetFile
+        case workingFile(HistoricalWorkingFileAction)
+    }
     enum WorktreeAction { case open, revealInFinder, remove }
 
     /// Git Graph selection is independent of history topology, focus, and disclosure.
@@ -205,7 +208,7 @@ struct RecentCommitsView: View {
     let stashAction: (GitStatusModel.Stash, GitStatusModel.StashAction) -> Void
     let openWorktreeDiff: (GitStatusModel.WorktreeChanges, GitStatusModel.Entry, Bool) -> Void
     let canActOnWorktrees: Bool
-    let canRevealWorktreeInFinder: Bool
+    let canRevealInFinder: Bool
     let worktreeAction: (GitStatusModel.WorktreeLocation, WorktreeAction) -> Void
     let canCreateWorktree: (Reference) -> Bool
     let createWorktree: (Reference, Commit) -> Void
@@ -254,7 +257,7 @@ struct RecentCommitsView: View {
         stashAction: @escaping (GitStatusModel.Stash, GitStatusModel.StashAction) -> Void,
         openWorktreeDiff: @escaping (GitStatusModel.WorktreeChanges, GitStatusModel.Entry, Bool) -> Void,
         canActOnWorktrees: Bool,
-        canRevealWorktreeInFinder: Bool,
+        canRevealInFinder: Bool,
         worktreeAction: @escaping (GitStatusModel.WorktreeLocation, WorktreeAction) -> Void,
         canCreateWorktree: @escaping (Reference) -> Bool,
         createWorktree: @escaping (Reference, Commit) -> Void,
@@ -308,7 +311,7 @@ struct RecentCommitsView: View {
         self.stashAction = stashAction
         self.openWorktreeDiff = openWorktreeDiff
         self.canActOnWorktrees = canActOnWorktrees
-        self.canRevealWorktreeInFinder = canRevealWorktreeInFinder
+        self.canRevealInFinder = canRevealInFinder
         self.worktreeAction = worktreeAction
         self.canCreateWorktree = canCreateWorktree
         self.createWorktree = createWorktree
@@ -1674,7 +1677,7 @@ struct RecentCommitsView: View {
             worktreeAction(location, .open)
         }
         .disabled(!canActOnWorktrees || location.isPrunable)
-        if canRevealWorktreeInFinder {
+        if canRevealInFinder {
             Button(String(localized: "Reveal in Finder", table: "Git")) {
                 worktreeAction(location, .revealInFinder)
             }
@@ -2039,6 +2042,9 @@ struct RecentCommitsView: View {
                 .background { contextTarget(for: id) }
                 .contextMenu {
                     if !isMultipleSelection(for: id) {
+                        Button(String(localized: "Open File", table: "Sidebar")) {
+                            fileAction(commit, file, .workingFile(.open))
+                        }
                         Button(String(localized: "View File at Revision", table: "Git")) {
                             fileAction(commit, file, .viewRevision)
                         }
@@ -2047,8 +2053,9 @@ struct RecentCommitsView: View {
                             fileAction(commit, file, .compareWorktree)
                         }
                         .disabled(isBinaryFile(commit, file) && !FileTab.supportsVersionPreview(file.path))
-                        Button(String(localized: "Open Working File", table: "Git")) {
-                            fileAction(commit, file, .openWorkingFile)
+                        Divider()
+                        HistoricalWorkingFileAction.pathMenu(isLocal: canRevealInFinder) {
+                            fileAction(commit, file, .workingFile($0))
                         }
                         Divider()
                         Button(String(localized: "Reset File to Revision…", table: "Git")) {

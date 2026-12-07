@@ -823,14 +823,52 @@ struct DockTabGroupView: View {
     private var focusedTabPathActions: FocusedPathActions? {
         guard tabKeyboardFocused, isFocused,
               case .tab(let id)? = tabCursor ?? active,
-              let tab = project.tabs.first(where: { $0.id == id }),
-              case .file(let file) = tab.content else { return nil }
-        return FocusedPathActions.file(file, in: project, isValid: canFocusGroup)
+              let tab = project.tabs.first(where: { $0.id == id }) else { return nil }
+        return contentPathActions(for: tab)
     }
 
     private func contentPathActions(for tab: PaneTab) -> FocusedPathActions? {
-        guard case .file(let file) = tab.content else { return nil }
-        return FocusedPathActions.file(file, in: project, isValid: canFocusGroup)
+        switch tab.content {
+        case .file(let file):
+            return FocusedPathActions.file(file, in: project, isValid: canFocusGroup)
+        case .diff(let diff) where diff.source == .worktree || diff.source == .staged:
+            return .worktree(in: project) {
+                guard canFocusGroup(), let path = diffMenuPath(id: tab.id, diff: diff) else { return [] }
+                return [path]
+            }
+        default:
+            return nil
+        }
+    }
+
+    private func diffMenuPath(id: UUID, diff: DiffTab) -> String? {
+        guard case .diff(let current)? = currentMenuTab(id)?.content,
+              current === diff, diff.workspaceIdentity == project.workspaceIdentity else { return nil }
+        return diff.changesMenuFilePath
+    }
+
+    private func openDiffMenuFile(id: UUID, diff: DiffTab) {
+        guard case .diff(let current)? = currentMenuTab(id)?.content, current === diff,
+              diff.workspaceIdentity == project.workspaceIdentity,
+              !diff.isRetired, diff.readOnlyReason == nil else { return }
+
+        if let path = diffMenuPath(id: id, diff: diff) {
+            project.openFile(path, inGroup: group.id)
+            return
+        }
+        performHistoricalDiffFileAction(.open, id: id, diff: diff)
+    }
+
+    private func performHistoricalDiffFileAction(
+        _ action: HistoricalWorkingFileAction, id: UUID, diff: DiffTab
+    ) {
+        guard let revision = diff.historicalMenuRevision else { return }
+        action.perform(root: diff.repoRoot, path: diff.path, revision: revision, project: project,
+                       manager: manager, groupID: group.id) {
+            guard case .diff(let current)? = currentMenuTab(id)?.content, current === diff else { return false }
+            return diff.workspaceIdentity == project.workspaceIdentity && !diff.isRetired
+                && diff.readOnlyReason == nil && diff.historicalMenuRevision == revision
+        }
     }
 
     private func isMenuForTab(_ menu: NSMenu, item: DockItem) -> Bool {
@@ -1071,25 +1109,11 @@ struct DockTabGroupView: View {
         let tabID = tab.id
         let previewToggle = project.filePreviewToggle(for: tab)
         let hasActiveDocument = isProjectActive && project.focusedTab?.id == tabID
-        if let previewToggle {
-            let toggle = Button(previewToggle.title) {
-                guard isProjectActive, let current = currentMenuTab(tabID), project.focusedTab === current else { return }
-                project.toggleFilePreview(for: current)
-            }
-            .keyboardShortcut(FilePreviewMode.toggleShortcut)
-            .disabled(!hasActiveDocument || !previewToggle.canToggle)
-            if case .file = tab.content {
-                toggle.modifierKeyAlternate(.option) {
-                    Button(FilePreviewMode.sideBySide.title) {
-                        guard let current = focusedFileMenuTab(tabID) else { return }
-                        project.showFilePreviewSideBySide(for: current)
-                    }
-                    .keyboardShortcut(FilePreviewMode.sideBySideShortcut)
-                    .disabled(!hasActiveDocument || !previewToggle.canShowSideBySide)
-                }
-            } else {
-                toggle
-                Divider()
+        if case .diff(let diff) = tab.content, diff.workspaceIdentity == project.workspaceIdentity,
+           !diff.isRetired, diff.readOnlyReason == nil,
+           diff.changesMenuFilePath != nil || diff.historicalMenuRevision != nil {
+            Button(String(localized: "Open File", table: "Sidebar")) {
+                openDiffMenuFile(id: tabID, diff: diff)
             }
         }
         if case .file(let file) = tab.content {
@@ -1127,6 +1151,28 @@ struct DockTabGroupView: View {
                     }
                 }
             }
+        }
+        if let previewToggle {
+            let toggle = Button(previewToggle.title) {
+                guard isProjectActive, let current = currentMenuTab(tabID), project.focusedTab === current else { return }
+                project.toggleFilePreview(for: current)
+            }
+            .keyboardShortcut(FilePreviewMode.toggleShortcut)
+            .disabled(!hasActiveDocument || !previewToggle.canToggle)
+            if case .file = tab.content {
+                toggle.modifierKeyAlternate(.option) {
+                    Button(FilePreviewMode.sideBySide.title) {
+                        guard let current = focusedFileMenuTab(tabID) else { return }
+                        project.showFilePreviewSideBySide(for: current)
+                    }
+                    .keyboardShortcut(FilePreviewMode.sideBySideShortcut)
+                    .disabled(!hasActiveDocument || !previewToggle.canShowSideBySide)
+                }
+            } else {
+                toggle
+            }
+        }
+        if case .file(let file) = tab.content {
             if file.previewKind == .markdown {
                 Button(String(localized: "Outline…", table: "Editor")) {
                     guard case .file(let current)? = focusedFileMenuTab(tabID)?.content,
@@ -1150,26 +1196,39 @@ struct DockTabGroupView: View {
                 }
                 .keyboardShortcut(PathMenuShortcut.reveal)
             }
-            let relativeRoot = project.customDirectory == "/" ? "/" : project.customDirectory + "/"
-            let canCopyRelative = file.workspaceIdentity == project.workspaceIdentity && file.path.hasPrefix(relativeRoot)
-            Button(String(localized: "Copy Path", table: "Sidebar")) {
-                guard case .file(let current)? = currentMenuTab(tabID)?.content else { return }
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(current.path, forType: .string)
-            }
-            .keyboardShortcut(PathMenuShortcut.copyAbsolute)
-            .modifierKeyAlternate([.option, .shift]) {
-                Button(String(localized: "Copy Relative Path", table: "Sidebar")) {
-                    guard case .file(let current)? = currentMenuTab(tabID)?.content,
-                          current.workspaceIdentity == project.workspaceIdentity else { return }
-                    let root = project.customDirectory == "/" ? "/" : project.customDirectory + "/"
-                    guard current.path.hasPrefix(root) else { return }
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(String(current.path.dropFirst(root.count)), forType: .string)
+            let actions = FocusedPathActions.file(file, in: project) { currentMenuTab(tabID) != nil }
+            actions.copyPathMenu()
+            Divider()
+        }
+        if case .diff(let diff) = tab.content, diff.workspaceIdentity == project.workspaceIdentity,
+           !diff.isRetired, diff.readOnlyReason == nil {
+            if diff.changesMenuFilePath != nil {
+                let actions = FocusedPathActions.worktree(in: project) {
+                    diffMenuPath(id: tabID, diff: diff).map { [$0] } ?? []
                 }
-                .keyboardShortcut(PathMenuShortcut.copyRelative)
-                .disabled(!canCopyRelative)
+                Button(String(localized: "Reveal in File Manager", table: "Interface")) {
+                    guard let path = diffMenuPath(id: tabID, diff: diff) else { return }
+                    manager.revealFileInFileManager(path: path, workspace: diff.workspaceIdentity, in: project) {
+                        diffMenuPath(id: tabID, diff: diff) == path
+                    }
+                }
+                if diff.workspaceIdentity == nil {
+                    Button(String(localized: "Reveal in Finder", table: "Interface")) {
+                        actions.revealInFinder()
+                    }
+                    .keyboardShortcut(PathMenuShortcut.reveal)
+                }
+                actions.copyPathMenu()
+                Divider()
+            } else if diff.historicalMenuRevision != nil {
+                HistoricalWorkingFileAction.pathMenu(isLocal: diff.workspaceIdentity == nil) {
+                    performHistoricalDiffFileAction($0, id: tabID, diff: diff)
+                }
+                Divider()
+            } else if previewToggle != nil {
+                Divider()
             }
+        } else if case .diff = tab.content, previewToggle != nil {
             Divider()
         }
         if case .browser(let browser) = tab.content, !browser.urlString.isEmpty {

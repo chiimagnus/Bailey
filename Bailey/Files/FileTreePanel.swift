@@ -572,6 +572,11 @@ private struct FileTreeRow: View {
             ? model.contextSelection(for: item) : [target.path]
         let multiple = selection.count > 1
         let canCreate = selection.count == 1
+        if !isRemote && canCreate {
+            Button(String(localized: "Open in Default App", table: "Sidebar")) {
+                NSWorkspace.shared.open(URL(fileURLWithPath: target.path))
+            }
+        }
         if canCreate {
             let directory = target.isDirectory ? target.path : (target.path as NSString).deletingLastPathComponent
             let newFileTitle = String(localized: "New File…", table: "Sidebar")
@@ -593,11 +598,6 @@ private struct FileTreeRow: View {
             .keyboardShortcut("n", modifiers: [.command, .option])
         }
         if !isRemote {
-            if !multiple {
-                Button(String(localized: "Open in Default App", table: "Sidebar")) {
-                    NSWorkspace.shared.open(URL(fileURLWithPath: target.path))
-                }
-            }
             Button(String(localized: "Reveal in Finder", table: "Sidebar")) {
                 NSWorkspace.shared.activateFileViewerSelecting(
                     selection.map { URL(fileURLWithPath: $0) }

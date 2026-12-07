@@ -1300,24 +1300,10 @@ struct GitPanel: View {
             guard file.status != "D", current() else { return }
             project.openHistoricalDiff(repoRoot: target.repository, path: file.path,
                 source: .revisionWorktree(hash: commit.hash), origPath: file.originalPath)
-        case .openWorkingFile:
-            guard file.status != "D", current() else { return }
-            Task { @MainActor in
-                let result = await GitHistoricalFileLocator.resolve(
-                    root: target.repository, path: file.path, revision: commit.hash,
-                    backend: context.backend
-                )
-                guard current() else { return }
-                switch result {
-                case .found(let path):
-                    project.openFile((target.repository as NSString).appendingPathComponent(path))
-                case .missing:
-                    showHistoricalFileError(String(localized: "Historical file is not present in the working directory", table: "Git"),
-                                            window: window)
-                case .failed(let reason):
-                    showHistoricalFileError(reason, window: window)
-                }
-            }
+        case .workingFile(let action):
+            guard file.status != "D" else { return }
+            action.perform(root: target.repository, path: file.path, revision: commit.hash,
+                           project: project, manager: manager, isCurrentTarget: current)
         case .resetFile:
             let currentForWrite: @MainActor () -> Bool = {
                 current() && model.isCurrent(target)
@@ -1354,14 +1340,6 @@ struct GitPanel: View {
                 }
             }
         }
-    }
-
-    private func showHistoricalFileError(_ message: String, window: NSWindow) {
-        let alert = NSAlert()
-        alert.messageText = String(localized: "Unable to open historical file", table: "Git")
-        alert.informativeText = message
-        alert.addButton(withTitle: String(localized: "Close", table: "Sidebar"))
-        alert.beginSheetModal(for: window) { _ in }
     }
 
     private func presentArchiveDialog(
@@ -1901,23 +1879,7 @@ struct GitPanel: View {
                         title: String(localized: "CHANGES", table: "Sidebar"),
                         count: changes.changedCount,
                         isCollapsed: $changesCollapsed,
-                        actions: filterText.isEmpty ? [
-                            .init(
-                                systemImage: "arrow.uturn.backward",
-                                help: String(localized: "Discard All Changes", table: "Sidebar"),
-                                isLoading: operationIsLoading(.discardAll)
-                            ) {
-                                requestDiscardAll()
-                            },
-                            .init(
-                                systemImage: "plus",
-                                help: String(localized: "Stage All Changes", table: "Sidebar"),
-                                shortcut: KeyboardShortcut("y", modifiers: [.command, .shift]),
-                                isLoading: operationIsLoading(.stageAll)
-                            ) {
-                                performOperation(.stageAll, model.stageAll)
-                            },
-                        ] : [],
+                        actions: filterText.isEmpty ? changeHeaderActions : [],
                         actionsDisabled: model.isBusy,
                         menuActions: uncommittedMenuActions
                     )
@@ -2046,7 +2008,7 @@ struct GitPanel: View {
                             },
                             canActOnWorktrees: !model.isBusy && model.hasCurrentWorktrees
                                 && model.canUseCurrentReferences,
-                            canRevealWorktreeInFinder: graphTarget.scope == "local",
+                            canRevealInFinder: graphTarget.scope == "local",
                             worktreeAction: { location, action in
                                 presentWorktreeAction(location, action: action)
                             },
@@ -2123,7 +2085,7 @@ struct GitPanel: View {
                                      default: return false
                                      }
                                  })
-                    .focusedValue(\.baileyPathActions, focusedChangeRevealActions)
+                    .focusedValue(\.baileyPathActions, focusedChangePathActions)
             }
             .onAppear {
                 focusGitChanges()
@@ -2299,23 +2261,62 @@ struct GitPanel: View {
         return !keys.isEmpty && keys.allSatisfy { $0.section == kind.rawValue }
     }
 
-    private func revealablePaths(for target: ChangeSelection) -> [String] {
-        let root = model.repoRoot
+    private func changeFilePaths(for target: ChangeSelection) -> [String] {
+        let display = changesDisplay
         var seen: Set<String> = []
         return contextChanges(for: target).compactMap { key in
-            let path = (root as NSString).appendingPathComponent(key.path)
+            guard let index = display.selections.position(of: key),
+                  let entry = display.navigation[index].entry, model.canBrowse(entry) else { return nil }
+            let path = model.absolutePath(for: entry)
+            if remoteName == nil {
+                guard let state = LocalWorkspaceBackend.statSync(path),
+                      state.isRegular || state.isSymlink else { return nil }
+            } else {
+                // Porcelain already reports whether an SSH worktree entry was deleted.
+                guard entry.unstaged != "D", entry.staged != "D" else { return nil }
+            }
             return seen.insert(path).inserted ? path : nil
         }
     }
 
-    private var focusedChangeRevealActions: FocusedPathActions {
-        FocusedPathActions(paths: { _ in [] }, revealablePaths: {
-            guard remoteName == nil, isGitActive, hasCurrentPanelTarget, keyboardFocused else { return [] }
+    private func revealablePaths(for target: ChangeSelection) -> [String] {
+        guard remoteName == nil else { return [] }
+        let root = model.repoRoot
+        var seen: Set<String> = []
+        return contextChanges(for: target).compactMap { key in
+            let path = (root as NSString).appendingPathComponent(key.path)
+            return FileManager.default.fileExists(atPath: path) && seen.insert(path).inserted ? path : nil
+        }
+    }
+
+    private func changeFilePathActions(for key: ChangeSelection) -> FocusedPathActions? {
+        guard let project else { return nil }
+        return .worktree(in: project) { changeFilePaths(for: key) }
+    }
+
+    private var focusedChangePathActions: FocusedPathActions {
+        func target() -> ChangeSelection? {
+            guard isGitActive, hasCurrentPanelTarget, keyboardFocused,
+                  keyboardOwner.view?.window?.firstResponder === keyboardOwner.view
+            else { return nil }
             let visible = changesDisplay.selections
-            guard let key = model.selectedChanges.isEmpty ? selectedChange
-                : visible.ordered(model.selectedChanges)?.first else { return [] }
+            return model.selectedChanges.isEmpty ? selectedChange
+                : visible.ordered(model.selectedChanges)?.first
+        }
+        return FocusedPathActions(paths: { absolute in
+            guard let key = target() else { return [] }
+            return changeFilePathActions(for: key)?.paths(absolute) ?? []
+        }, revealablePaths: {
+            guard let key = target() else { return [] }
             return revealablePaths(for: key)
         })
+    }
+
+    private func revealChangeInFiles(_ key: ChangeSelection) {
+        guard let project, !isGroupContext(key), let path = changeFilePaths(for: key).first else { return }
+        manager.revealFileInFileManager(path: path, workspace: project.workspaceIdentity, in: project) {
+            changeFilePaths(for: key).first == path
+        }
     }
 
     /// A mixed STAGED / CHANGES / MERGE selection must never be partially mutated.
@@ -2342,11 +2343,7 @@ struct GitPanel: View {
         guard contextChange == key, menu !== NSApp.mainMenu, menu.supermenu == nil else { return false }
         if menu.items.contains(where: { $0.title == kind.indexActionTitle }) { return true }
 
-        // A mixed local selection offers only Finder; other Finder menus have different actions.
-        let items = menu.items.filter { !$0.isSeparatorItem }
-        guard remoteName == nil, items.count == 1, let item = items.first else { return false }
-        return item.title == String(localized: "Reveal in Finder", table: "Sidebar")
-            && item.keyEquivalent == "r" && item.keyEquivalentModifierMask == [.command, .option]
+        return PathMenuShortcut.hasPathActions(menu)
     }
 
     private func dismissContextChange(_ key: ChangeSelection) {
@@ -2457,6 +2454,7 @@ struct GitPanel: View {
         let disabled = model.isBusy || !model.canUseCurrentStatus
             || (isGroupContext(key) && !allowsBatchMutation)
         let actions = kind.inlineActions(
+            canDiscard: kind == .unstaged && canDiscardChangeSelection(key),
             isStageLoading: operationIsLoading(stageTrigger),
             isUnstageLoading: operationIsLoading(unstageTrigger),
             isDiscardLoading: operationIsLoading(discardTrigger),
@@ -2585,11 +2583,11 @@ struct GitPanel: View {
             isRemote: remoteName != nil,
             multipleSelection: isGroupContext(key),
             canBatchOperate: allowsBatchMutation,
-            revealBatch: {
-                NSWorkspace.shared.activateFileViewerSelecting(
-                    revealablePaths(for: key).map { URL(fileURLWithPath: $0) }
-                )
-            },
+            canDiscard: kind == .unstaged && (isGroupContext(key)
+                ? canDiscardChangeSelection(key) : entry.supportsChangesDiscard),
+            pathActions: changeFilePathActions(for: key),
+            revealInFiles: { revealChangeInFiles(key) },
+            finderPaths: { revealablePaths(for: key) },
             disabled: model.isBusy || !model.canUseCurrentStatus,
             isStageLoading: operationIsLoading(stageTrigger),
             isUnstageLoading: operationIsLoading(unstageTrigger),
@@ -2617,7 +2615,7 @@ struct GitPanel: View {
             discard: {
                 guard hasCurrentPanelTarget else { return }
                 let entries = selectedEntries(for: key, kind: kind)
-                guard !entries.isEmpty else { return }
+                guard canDiscardChanges(entries) else { return }
                 if entries.count > 1 {
                     requestDiscard(entries, trigger: discardTrigger)
                 } else if remoteName == nil {
@@ -2759,11 +2757,13 @@ struct GitPanel: View {
                     }
                 }.disabled(model.isBusy || !model.canUseCurrentStatus || !available)
                 if kind == .unstaged {
-                    Button(String(localized: "Discard Changes…", table: "Sidebar")) {
-                        requestDiscard(selectedEntries(for: target, kind: kind),
-                                       trigger: .entry(path: path, operation: .discard))
-                    }.disabled(model.isBusy || !model.canUseCurrentStatus || !available)
-                    if !multiple && valid && flags[path] == true {
+                    if canDiscardChangeSelection(target) {
+                        Button(String(localized: "Discard Changes…", table: "Sidebar")) {
+                            requestDiscard(selectedEntries(for: target, kind: kind),
+                                           trigger: .entry(path: path, operation: .discard))
+                        }.disabled(model.isBusy || !model.canUseCurrentStatus || !available)
+                    }
+                    if !multiple && valid && flags[path]?.contains(.untracked) == true {
                         Button(String(localized: "Add to .gitignore", table: "Git")) {
                             ignorePaths([path], isDirectory: true)
                         }.disabled(model.isBusy)
@@ -2850,10 +2850,20 @@ struct GitPanel: View {
         }
     }
 
+    private func canDiscardChangeSelection(_ target: ChangeSelection) -> Bool {
+        let keys = contextChanges(for: target)
+        let flags = changesDisplay.pathFlags[.unstaged] ?? [:]
+        return !keys.isEmpty && keys.allSatisfy { flags[$0.path]?.contains(.newFile) == false }
+    }
+
+    private func canDiscardChanges(_ entries: [GitStatusModel.Entry]) -> Bool {
+        !entries.isEmpty && entries.allSatisfy(\.supportsChangesDiscard)
+    }
+
     private func requestDiscard(
         _ entries: [GitStatusModel.Entry], trigger: OperationTrigger
     ) {
-        guard hasCurrentPanelTarget, !entries.isEmpty else { return }
+        guard hasCurrentPanelTarget, canDiscardChanges(entries) else { return }
         if remoteName != nil {
             prepareRemoteDiscard(entries, all: true, trigger: trigger)
         } else {
@@ -2906,41 +2916,17 @@ struct GitPanel: View {
         // There is no Trash on the remote: these files are deleted outright,
         // so the confirmation says so and names the full path.
         if let remoteName {
-            if entry.isUntracked {
-                return String(
-                    localized: "Delete \(entry.path) on \(remoteName)? A remote file is deleted outright, not moved to the Trash.", table: "Sidebar",
-                    comment: "Remote discard confirmation. The placeholders are a repository-relative path and a remote machine as user@host."
-                )
-            }
             if entry.isWorktreeRename, let original = entry.origPath {
                 return String(
                     localized: "Undo this rename? \(entry.path) is deleted on \(remoteName) and \(original) is restored.", table: "Sidebar",
                     comment: "Remote rename discard confirmation. The placeholders are the new path, a remote machine as user@host, and the old path."
                 )
             }
-            if entry.isWorktreeCopy {
-                return String(
-                    localized: "Discard this copy? \(entry.path) is deleted on \(remoteName), not moved to the Trash.", table: "Sidebar",
-                    comment: "Remote copy discard confirmation. The placeholders are a path and a remote machine as user@host."
-                )
-            }
-        }
-        if entry.isUntracked {
-            return String(
-                localized: "Delete \(entry.fileName)? Its contents will move to the Trash.", table: "Sidebar",
-                comment: "Discard confirmation. The placeholder is an untracked file name."
-            )
         }
         if entry.isWorktreeRename, let original = entry.origPath {
             return String(
                 localized: "Undo this rename? \(entry.fileName) will move to the Trash and \((original as NSString).lastPathComponent) will be restored.", table: "Sidebar",
                 comment: "Rename discard confirmation. The placeholders are the new and old file names."
-            )
-        }
-        if entry.isWorktreeCopy {
-            return String(
-                localized: "Discard this copy? \(entry.fileName) will move to the Trash.", table: "Sidebar",
-                comment: "Copy discard confirmation. The placeholder is a file name."
             )
         }
         return String(
@@ -2951,11 +2937,6 @@ struct GitPanel: View {
 
     private func discardActionTitle(for entry: GitStatusModel.Entry?) -> String {
         guard let entry else { return String(localized: "Discard Changes", table: "Sidebar") }
-        if entry.isUntracked || entry.isWorktreeCopy {
-            return remoteName == nil
-                ? String(localized: "Move to Trash", table: "Sidebar")
-                : String(localized: "Delete", table: "Sidebar")
-        }
         if entry.isWorktreeRename { return String(localized: "Undo Rename", table: "Sidebar") }
         return String(localized: "Discard Changes", table: "Sidebar")
     }
@@ -2963,22 +2944,41 @@ struct GitPanel: View {
     private var discardAllTitle: String {
         guard let remoteName else {
             return String(
-                localized: "Discard the \(pendingDiscardAll.count) reviewed changes? Untracked and moved files go to the Trash.", table: "Sidebar",
+                localized: "Discard the \(pendingDiscardAll.count) reviewed changes? New files are kept; undoing a rename moves its new path to the Trash.", table: "Sidebar",
                 comment: "Discard-all confirmation. The placeholder is a number of changes."
             )
         }
         return String(
-            localized: "Discard the \(pendingDiscardAll.count) reviewed changes? Untracked and moved files are deleted outright on \(remoteName), not moved to the Trash.", table: "Sidebar",
+            localized: "Discard the \(pendingDiscardAll.count) reviewed changes? New files are kept. When undoing a rename, its new path is deleted outright on \(remoteName), not moved to the Trash.", table: "Sidebar",
             comment: "Remote discard-all confirmation. The placeholders are a number of changes and a remote machine as user@host."
         )
     }
 
+    private var changeHeaderActions: [PanelInlineActions.Action] {
+        let stage = PanelInlineActions.Action(
+            systemImage: "plus", help: String(localized: "Stage All Changes", table: "Sidebar"),
+            shortcut: KeyboardShortcut("y", modifiers: [.command, .shift]),
+            isLoading: operationIsLoading(.stageAll)
+        ) {
+            performOperation(.stageAll, model.stageAll)
+        }
+        guard model.changedEntries.contains(where: \.supportsChangesDiscard) else { return [stage] }
+        return [
+            .init(systemImage: "arrow.uturn.backward",
+                  help: String(localized: "Discard All Changes", table: "Sidebar"),
+                  isLoading: operationIsLoading(.discardAll), perform: requestDiscardAll),
+            stage,
+        ]
+    }
+
     private func requestDiscardAll() {
         guard hasCurrentPanelTarget else { return }
+        let entries = model.changedEntries.filter(\.supportsChangesDiscard)
+        guard !entries.isEmpty else { return }
         if remoteName != nil {
-            prepareRemoteDiscard(model.changedEntries, all: true)
+            prepareRemoteDiscard(entries, all: true)
         } else {
-            pendingDiscardAll = model.prepareLocalDiscard(model.changedEntries)
+            pendingDiscardAll = model.prepareLocalDiscard(entries)
             pendingDiscardAllTrigger = .discardAll
             confirmDiscardAll = !pendingDiscardAll.isEmpty
         }
@@ -3210,7 +3210,10 @@ private struct GitEntryRow: View {
     let isRemote: Bool
     let multipleSelection: Bool
     let canBatchOperate: Bool
-    let revealBatch: () -> Void
+    let canDiscard: Bool
+    let pathActions: FocusedPathActions?
+    let revealInFiles: () -> Void
+    let finderPaths: () -> [String]
     let disabled: Bool
     let isStageLoading: Bool
     let isUnstageLoading: Bool
@@ -3230,6 +3233,7 @@ private struct GitEntryRow: View {
     var body: some View {
         let actionsDisabled = disabled || (multipleSelection && !canBatchOperate)
         let actions = kind.inlineActions(
+            canDiscard: canDiscard,
             isStageLoading: isStageLoading, isUnstageLoading: isUnstageLoading,
             isDiscardLoading: isDiscardLoading, stage: stage, unstage: unstage, discard: discard
         )
@@ -3251,7 +3255,7 @@ private struct GitEntryRow: View {
             PanelInlineActions.accessibilityButtons(actions, disabled: actionsDisabled)
         }
         .overlay {
-            if !isRemote || !multipleSelection || canBatchOperate {
+            if !isRemote || !multipleSelection || canBatchOperate || pathActions?.paths(true).isEmpty == false {
                 ContextMenuClickTarget(
                     onContextClick: onContextClick, onMenuClosed: onMenuClosed,
                     isExpectedMenu: isExpectedMenu
@@ -3264,6 +3268,8 @@ private struct GitEntryRow: View {
     @ViewBuilder
     private var menu: some View {
         let showOpenFile = !multipleSelection && canOpenFile()
+        let hasPath = pathActions?.paths(true).isEmpty == false
+        let canRevealInFinder = !finderPaths().isEmpty
         if showOpenFile {
             Button(kind == .merge
                    ? String(localized: "Open Conflicted File", table: "Sidebar")
@@ -3279,41 +3285,39 @@ private struct GitEntryRow: View {
             Button(kind.indexActionTitle, action: kind == .staged ? unstage : stage)
                 .disabled(disabled)
             if kind == .unstaged {
-                Button(multipleSelection ? String(localized: "Discard Changes…", table: "Sidebar")
-                       : destructiveMenuTitle) { discard() }
-                    .disabled(disabled)
+                if canDiscard {
+                    Button(!multipleSelection && entry.isWorktreeRename
+                           ? String(localized: "Undo Rename…", table: "Sidebar")
+                           : String(localized: "Discard Changes…", table: "Sidebar"), action: discard)
+                        .disabled(disabled)
+                }
                 if !multipleSelection, let ignore {
                     Button(String(localized: "Add to .gitignore", table: "Git"), action: ignore)
                         .disabled(disabled)
                 }
             }
-            if !isRemote { Divider() }
+            if hasPath || canRevealInFinder { Divider() }
         }
-        if !isRemote {
+        if let pathActions, hasPath {
+            if !multipleSelection {
+                Button(String(localized: "Reveal in File Manager", table: "Interface"), action: revealInFiles)
+            }
+        }
+        if canRevealInFinder {
             Button(String(localized: "Reveal in Finder", table: "Sidebar")) {
-                if multipleSelection {
-                    revealBatch()
-                } else {
-                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: absolutePath)])
-                }
+                let paths = finderPaths()
+                guard !paths.isEmpty else { return }
+                NSWorkspace.shared.activateFileViewerSelecting(paths.map { URL(fileURLWithPath: $0) })
             }
             .keyboardShortcut(PathMenuShortcut.reveal)
         }
-    }
-
-    private var destructiveMenuTitle: String {
-        if entry.isUntracked || entry.isWorktreeCopy {
-            return isRemote
-                ? String(localized: "Delete…", table: "Sidebar")
-                : String(localized: "Move to Trash…", table: "Sidebar")
-        }
-        if entry.isWorktreeRename { return String(localized: "Undo Rename…", table: "Sidebar") }
-        return String(localized: "Discard Changes…", table: "Sidebar")
+        if let pathActions, hasPath { pathActions.copyPathMenu(multiple: multipleSelection) }
     }
 }
 
 private extension GitEntryRow.Kind {
     func inlineActions(
+        canDiscard: Bool,
         isStageLoading: Bool, isUnstageLoading: Bool, isDiscardLoading: Bool,
         stage: @escaping () -> Void, unstage: @escaping () -> Void, discard: @escaping () -> Void
     ) -> [PanelInlineActions.Action] {
@@ -3323,11 +3327,14 @@ private extension GitEntryRow.Kind {
                           isLoading: self == .staged ? isUnstageLoading : isStageLoading,
                           perform: self == .staged ? unstage : stage)]
         case .unstaged:
+            let index = PanelInlineActions.Action(systemImage: "plus", help: indexActionTitle,
+                                                  isLoading: isStageLoading, perform: stage)
+            guard canDiscard else { return [index] }
             return [
                 .init(systemImage: "arrow.uturn.backward",
                       help: String(localized: "Discard Changes", table: "Sidebar"),
                       isLoading: isDiscardLoading, perform: discard),
-                .init(systemImage: "plus", help: indexActionTitle, isLoading: isStageLoading, perform: stage),
+                index,
             ]
         }
     }

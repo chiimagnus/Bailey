@@ -577,6 +577,53 @@ final class NativeGitHistoryFileTests: XCTestCase {
         XCTAssertTrue(try git(["status", "--porcelain=v1"], in: root).isEmpty)
     }
 
+    func testOpeningHistoricalFileFollowsRenameRatherThanReusedPath() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = "old [draft].txt"
+        let moved = "moved 草稿.txt"
+        let originalURL = root.appendingPathComponent(original)
+        try Data("original\n".utf8).write(to: originalURL)
+        _ = try git(["add", "-A"], in: root)
+        _ = try git(["commit", "-qm", "initial"], in: root)
+        let revision = try git(["rev-parse", "HEAD"], in: root)
+
+        let unchanged = await GitHistoricalFileLocator.resolve(
+            root: root.path, path: original, revision: revision,
+            backend: LocalWorkspaceBackend.shared, forOpening: true
+        )
+        XCTAssertEqual(unchanged, .found(original))
+
+        _ = try git(["mv", "--", original, moved], in: root)
+        _ = try git(["commit", "-qm", "renamed"], in: root)
+        try Data("a different file\n".utf8).write(to: originalURL)
+        _ = try git(["add", "-A"], in: root)
+        _ = try git(["commit", "-qm", "different file at old path"], in: root)
+        let renamed = await GitHistoricalFileLocator.resolve(
+            root: root.path, path: original, revision: revision,
+            backend: LocalWorkspaceBackend.shared, forOpening: true
+        )
+        XCTAssertEqual(renamed, .found(moved))
+
+        _ = try git(["mv", "--", original, "unrelated.txt"], in: root)
+        _ = try git(["commit", "-qm", "move unrelated replacement"], in: root)
+        try Data("another different file\n".utf8).write(to: originalURL)
+        _ = try git(["add", "-A"], in: root)
+        _ = try git(["commit", "-qm", "second reuse"], in: root)
+        let renamedAfterSecondReuse = await GitHistoricalFileLocator.resolve(
+            root: root.path, path: original, revision: revision,
+            backend: LocalWorkspaceBackend.shared, forOpening: true
+        )
+        XCTAssertEqual(renamedAfterSecondReuse, .found(moved))
+
+        _ = try git(["rm", "--", moved], in: root)
+        let noLongerExists = await GitHistoricalFileLocator.resolve(
+            root: root.path, path: original, revision: revision,
+            backend: LocalWorkspaceBackend.shared, forOpening: true
+        )
+        XCTAssertEqual(noLongerExists, .missing)
+    }
+
     func testHistoricalRenameAcrossCommittedAndStagedStepsResolvesFinalFile() async throws {
         for format in ["sha1", "sha256"] {
             let root = try repository(objectFormat: format)
