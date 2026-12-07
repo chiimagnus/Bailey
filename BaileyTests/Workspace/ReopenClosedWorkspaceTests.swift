@@ -39,4 +39,58 @@ final class ReopenClosedWorkspaceTests: XCTestCase {
         XCTAssertFalse(window.reopenLastClosed())
         XCTAssertEqual(try Data(contentsOf: url), Data("original".utf8))
     }
+
+    func testReopensProjectWithItsTabsThenResolvesEarlierClosedTab() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let older = root.appendingPathComponent("older.txt")
+        let current = root.appendingPathComponent("current.txt")
+        try Data("older".utf8).write(to: older)
+        try Data("current".utf8).write(to: current)
+        let app = WorkspaceApplication()
+        let window = app.makeWindow()
+        defer { window.windowClosed() }
+        window.addLocalFolders([root])
+        let initial = try XCTUnwrap(window.selectedProject)
+        initial.openFile(older.path)
+        initial.closePanels([.tab(try XCTUnwrap(initial.selectedTabID))])
+        initial.openFile(current.path)
+        window.close(initial)
+
+        XCTAssertTrue(window.projects.isEmpty)
+        XCTAssertTrue(window.reopenLastClosed())
+        let restored = try XCTUnwrap(window.selectedProject)
+        XCTAssertNotEqual(initial.id, restored.id)
+        XCTAssertEqual(restored.tabs.count, 1)
+        guard let tab = restored.tabs.first, case .file(let model) = tab.content else {
+            return XCTFail("Expected the current file tab")
+        }
+        XCTAssertEqual(model.path, current.path)
+        XCTAssertTrue(window.reopenLastClosed())
+        XCTAssertEqual(restored.tabs.count, 2)
+        XCTAssertEqual(Set(restored.tabs.compactMap { tab -> String? in
+            if case .file(let file) = tab.content { return file.path }
+            return nil
+        }),
+                       Set([older.path, current.path]))
+        XCTAssertFalse(window.reopenLastClosed())
+    }
+
+    func testReopeningUsesAnAlreadyAddedProjectWithoutReplacingItsTabs() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = WorkspaceApplication()
+        let window = app.makeWindow()
+        defer { window.windowClosed() }
+        window.addLocalFolders([root])
+        let initial = try XCTUnwrap(window.selectedProject)
+        window.close(initial)
+        window.addLocalFolders([root])
+        let replacement = try XCTUnwrap(window.selectedProject)
+        XCTAssertTrue(window.reopenLastClosed())
+        XCTAssertEqual(window.projects.map(\.id), [replacement.id])
+        XCTAssertFalse(window.reopenLastClosed())
+    }
 }

@@ -1,6 +1,16 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Reopen Closed Project" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新打开已关闭的项目"
+          }
+        }
+      }
+    },
     "Reopen Closed Tab" : {
       "localizations" : {
         "zh-Hans" : {

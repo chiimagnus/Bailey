@@ -170,8 +170,18 @@ final class WorkspaceWindowModel {
             requestSave()
         }
     }
+    private struct ClosedProject {
+        let previousID: UUID
+        var spaceID: UUID
+        let position: Int
+        let wasSelected: Bool
+        let snapshot: SessionSnapshot.ProjectSnapshot
+        let histories: [String: String]
+    }
+
     private enum ClosedWorkspaceItem {
         case tab(Project.ClosedTab)
+        case project(ClosedProject)
     }
 
     private var recentlyClosed: [ClosedWorkspaceItem] = []
@@ -186,12 +196,26 @@ final class WorkspaceWindowModel {
             && !isCommandPaletteVisible && !isSSHFolderPickerVisible
     }
 
+    private func canReopen(_ item: ClosedWorkspaceItem) -> Bool {
+        switch item {
+        case .tab(let closed):
+            projects.contains { $0.id == closed.projectID && !$0.isClosingPanels }
+        case .project(let closed):
+            spaces.contains { $0.id == closed.spaceID }
+        }
+    }
+
     var canReopenLastClosed: Bool {
-        canRouteReopen && recentlyClosed.contains { record in
-            switch record {
-            case .tab(let closed):
-                projects.contains { $0.id == closed.projectID && !$0.isClosingPanels }
-            }
+        canRouteReopen && recentlyClosed.contains { canReopen($0) }
+    }
+
+    var reopenMenuTitle: String {
+        let item = recentlyClosed.last { canReopen($0) }
+        return switch item {
+        case .project:
+            String(localized: "Reopen Closed Project", table: "Interface")
+        default:
+            String(localized: "Reopen Closed Tab", table: "Interface")
         }
     }
 
@@ -211,9 +235,51 @@ final class WorkspaceWindowModel {
                     selectProject(id: project.id)
                     return true
                 }
+            case .project(let closed):
+                recentlyClosed.removeLast()
+                if let project = reopenProject(closed) {
+                    if closed.wasSelected, selectedSpaceID == closed.spaceID,
+                       spaceID(for: project.id) == closed.spaceID {
+                        selectProject(id: project.id)
+                    }
+                    return true
+                }
             }
         }
         return false
+    }
+
+    private func closedProject(_ project: Project) -> ClosedProject? {
+        guard let index = projects.firstIndex(where: { $0 === project }) else { return nil }
+        var histories: [String: String] = [:]
+        let snapshot = makeProjectSnapshot(project, histories: &histories)
+        return ClosedProject(previousID: project.id, spaceID: spaceID(for: project.id),
+                             position: index, wasSelected: selectedProjectID == project.id,
+                             snapshot: snapshot, histories: histories)
+    }
+
+    private func reopenProject(_ closed: ClosedProject) -> Project? {
+        guard spaces.contains(where: { $0.id == closed.spaceID }) else { return nil }
+        let saved = closed.snapshot
+        let project: Project
+        if let existing = projects.first(where: {
+            $0.sshHost == saved.sshHost && $0.customDirectory == saved.customDirectory
+                && $0.pinnedFile == saved.pinnedFile
+        }) {
+            // Do not create duplicate roots, overwrite current tabs, or move a project since re-added elsewhere.
+            project = existing
+        } else {
+            guard let restored = restoreProject(from: saved, histories: closed.histories) else { return nil }
+            project = restored
+            if closed.spaceID != defaultSpaceID { projectSpaces[project.id] = closed.spaceID }
+            projects.insert(project, at: min(closed.position, projects.count))
+        }
+        for index in recentlyClosed.indices {
+            guard case .tab(let old) = recentlyClosed[index], old.projectID == closed.previousID else { continue }
+            recentlyClosed[index] = .tab(.init(projectID: project.id, snapshot: old.snapshot,
+                                               groupID: old.groupID, indexInGroup: old.indexInGroup))
+        }
+        return project
     }
 
     private(set) var isCommandPaletteVisible = false
@@ -749,6 +815,7 @@ final class WorkspaceWindowModel {
         guard canStartProjectRemoval(project) else { return }
         let edits = editsNeedingSave(in: [project])
         guard !edits.isEmpty else {
+            if let closed = closedProject(project) { rememberClosed(.project(closed)) }
             removeProjects([project])
             return
         }
@@ -761,6 +828,7 @@ final class WorkspaceWindowModel {
             guard await saveBeforeRemovingProjects([project], edits: edits, isCurrent: {
                 !self.isClosed && self.projects.contains { $0 === project }
             }), canStartProjectRemoval(project), editsNeedingSave(in: [project]).isEmpty else { return }
+            if let closed = closedProject(project) { rememberClosed(.project(closed)) }
             removeProjects([project])
         }
     }
@@ -2181,34 +2249,9 @@ final class WorkspaceWindowModel {
     /// A terminal retains its history key across snapshots and restoration.
     /// A tab without persisted history has no reference in the saved layout.
     func makeWindowSnapshot() -> (snapshot: SessionSnapshot, histories: [String: String]) {
-        typealias ProjectSnapshot = SessionSnapshot.ProjectSnapshot
         var histories: [String: String] = [:]
         let snapshot = SessionSnapshot(
-            projects: projects.map { project in
-                // A tab holding nothing but remote content is not written at
-                // all, so the surviving tabs decide the selected index below.
-                let savedTabs = project.tabs.compactMap { tab -> (PaneTab, ProjectSnapshot.TabSnapshot)? in
-                    guard var saved = project.tabSnapshot(tab) else { return nil }
-                    if case .session(let session) = tab.content,
-                       let history = session.persistedHistory,
-                       !history.isEmpty {
-                        let key = session.historyPersistenceKey
-                        histories[key] = history
-                        saved.historyKey = key
-                    }
-                    return (tab, saved)
-                }
-                let tabs = savedTabs.map(\.1)
-                return ProjectSnapshot(
-                    customDirectory: project.customDirectory,
-                    sshHost: project.sshHost,
-                    pinnedFile: project.pinnedFile,
-                    tabs: tabs,
-                    selectedTabIndex: savedTabs.firstIndex { $0.0.id == project.selectedTabID },
-                    groups: project.dock.snapshot(tabIDs: savedTabs.map { $0.0.id }),
-                    customName: project.customName
-                )
-            },
+            projects: projects.map { makeProjectSnapshot($0, histories: &histories) },
             selectedProjectIndex: projects.firstIndex { $0.id == selectedProjectID },
             layout: dockLayout.root,
             gitWorktreeFolders: git.worktreeFolderSnapshot,
@@ -2228,6 +2271,47 @@ final class WorkspaceWindowModel {
         return (snapshot, histories)
     }
 
+    private func makeProjectSnapshot(_ project: Project, histories: inout [String: String])
+        -> SessionSnapshot.ProjectSnapshot {
+        typealias ProjectSnapshot = SessionSnapshot.ProjectSnapshot
+        // A tab holding nothing but remote content is not written at
+        // all, so the surviving tabs decide the selected index below.
+        let savedTabs = project.tabs.compactMap { tab -> (PaneTab, ProjectSnapshot.TabSnapshot)? in
+            guard var saved = project.tabSnapshot(tab) else { return nil }
+            if case .session(let session) = tab.content,
+               let history = session.persistedHistory,
+               !history.isEmpty {
+                let key = session.historyPersistenceKey
+                histories[key] = history
+                saved.historyKey = key
+            }
+            return (tab, saved)
+        }
+        let tabs = savedTabs.map(\.1)
+        return ProjectSnapshot(
+            customDirectory: project.customDirectory,
+            sshHost: project.sshHost,
+            pinnedFile: project.pinnedFile,
+            tabs: tabs,
+            selectedTabIndex: savedTabs.firstIndex { $0.0.id == project.selectedTabID },
+            groups: project.dock.snapshot(tabIDs: savedTabs.map { $0.0.id }),
+            customName: project.customName
+        )
+    }
+
+    private func restoreProject(from saved: SessionSnapshot.ProjectSnapshot,
+                                histories: [String: String]) -> Project? {
+        guard let directory = saved.customDirectory, directory.hasPrefix("/"),
+              saved.sshHost != nil || saved.pinnedFile == nil else { return nil }
+        let project = Project(customDirectory: directory, sshHost: saved.sshHost,
+                              pinnedFile: saved.pinnedFile, customName: saved.customName, layout: dockLayout)
+        let tabs = project.restoreTabs(from: saved.tabs, histories: histories)
+        let savedTab = saved.selectedTabIndex.flatMap { tabs.indices.contains($0) ? tabs[$0] : nil }
+        if let tab = savedTab ?? tabs.last { project.selectTab(tab.id) }
+        project.restoreDock(saved.groups)
+        return project
+    }
+
     /// Rebuilds projects and tabs from the saved window snapshot.
     func restore(from snapshot: SessionSnapshot, histories: [String: String]) -> Bool {
         guard snapshot.layout.groups.allSatisfy({ group in
@@ -2237,14 +2321,7 @@ final class WorkspaceWindowModel {
         dockLayout.root = snapshot.layout
         var restoredProjectIDs: [Int: UUID] = [:]
         for (index, saved) in snapshot.projects.enumerated() {
-            guard let directory = saved.customDirectory, directory.hasPrefix("/"),
-                  saved.sshHost != nil || saved.pinnedFile == nil else { continue }
-            let project = Project(customDirectory: directory, sshHost: saved.sshHost,
-                                  pinnedFile: saved.pinnedFile, customName: saved.customName, layout: dockLayout)
-            let tabs = project.restoreTabs(from: saved.tabs, histories: histories)
-            let savedTab = saved.selectedTabIndex.flatMap { tabs.indices.contains($0) ? tabs[$0] : nil }
-            if let tab = savedTab ?? tabs.last { project.selectTab(tab.id) }
-            project.restoreDock(saved.groups)
+            guard let project = restoreProject(from: saved, histories: histories) else { continue }
             projects.append(project)
             restoredProjectIDs[index] = project.id
         }

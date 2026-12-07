@@ -410,7 +410,7 @@ private struct BaileyCommands: Commands {
                 .disabled(manager?.canCloseOtherPanels != true)
             }
 
-            Button(String(localized: "Reopen Closed Tab", table: "Interface")) {
+            Button(manager?.reopenMenuTitle ?? String(localized: "Reopen Closed Tab", table: "Interface")) {
                 manager?.reopenLastClosed()
             }
             .keyboardShortcut("t", modifiers: [.command, .shift])
