@@ -298,7 +298,8 @@ final class AppIdentityTests: XCTestCase {
         try track(current: a, spacesEnabled: true) {
             XCTAssertEqual(rowA.attributedTitle?.string, "Alpha 🌷 · Alpha 🌷")
         }
-        _ = first.addSpace(named: "Empty")
+        let empty = try XCTUnwrap(first.addSpace(named: "Empty"))
+        first.selectSpace(empty)
         try track(current: a, spacesEnabled: true) {
             XCTAssertEqual(rowA.attributedTitle?.string, AppIdentity.displayName)
             XCTAssertEqual(rowB.attributedTitle?.string, "Charlie")

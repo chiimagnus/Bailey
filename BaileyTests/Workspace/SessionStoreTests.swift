@@ -82,7 +82,6 @@ final class SessionStoreTests: XCTestCase {
         owner.addLocalFolders([folders[0]])
         let current = try XCTUnwrap(owner.selectedProject)
         let background = try XCTUnwrap(owner.addSpace(named: "Background"))
-        owner.selectSpace(foreground)
         owner.addLocalFolders([folders[0], folders[1], folders[2]], toSpace: background)
         XCTAssertTrue(owner.selectedProject === current)
         XCTAssertEqual(owner.selectedSpaceID, foreground)
@@ -106,7 +105,6 @@ final class SessionStoreTests: XCTestCase {
         owner.selectProject(id: projects[2].id)
         let background = try XCTUnwrap(owner.addSpace(named: "Background"))
         for index in [1, 3, 4] { owner.moveProject(projects[index].id, toSpace: background) }
-        owner.selectSpace(foreground)
         owner.moveProject(projects[1].id, to: projects[4].id)
         XCTAssertEqual(owner.projects.map(\.name), titles, "Unscoped reorder only works in the active Space")
         owner.moveProject(projects[1].id, to: projects[4].id, inSpace: background)
@@ -156,8 +154,8 @@ final class SessionStoreTests: XCTestCase {
         window.selectProject(id: second.id)
         let initial = window.selectedSpaceID
         XCTAssertNil(window.makeWindowSnapshot().snapshot.spaces)
-        window.addSpace(named: " Initial ", icon: "🎹")
-        let research = window.selectedSpaceID
+        let research = try XCTUnwrap(window.addSpace(named: " Initial ", icon: "🎹"))
+        window.selectSpace(research)
         window.updateSpace(research, name: "Research", icon: "👩🏽‍💻")
         window.updateSpace(research, name: "Wrong", icon: "not an icon")
         XCTAssertNil(window.selectedProject)
@@ -193,6 +191,32 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertTrue(window.selectedProject === third, "Changing another window cannot select a Space here")
     }
 
+    func testCreatingSpaceForSettingsPreservesTheCurrentWorkspace() throws {
+        let window = workspaceApplication.makeWindow()
+        let current = try XCTUnwrap(window.addSpace(named: "Current"))
+        window.selectSpace(current)
+        let project = Project(customDirectory: "/fixture/project", layout: window.dockLayout)
+        window.projects = [project]
+        window.moveProject(project.id, toSpace: current)
+        window.selectProject(id: project.id)
+
+        let target = try XCTUnwrap(window.addSpaceForSettings())
+
+        XCTAssertEqual(target.window, window.settingsIdentity)
+        XCTAssertNotEqual(target.space, current)
+        XCTAssertEqual(window.selectedSpaceID, current)
+        XCTAssertTrue(window.selectedProject === project)
+        XCTAssertTrue(window.projects(inSpace: target.space).isEmpty)
+
+        let restored = workspaceApplication.makeWindow()
+        XCTAssertTrue(restored.restore(from: window.makeWindowSnapshot().snapshot, histories: [:]))
+        XCTAssertEqual(restored.selectedSpaceID, current)
+        XCTAssertEqual(restored.selectedProject?.customDirectory, "/fixture/project")
+        XCTAssertTrue(restored.spaces.contains { $0.id == target.space })
+        restored.selectSpace(target.space)
+        XCTAssertNil(restored.selectedProject)
+    }
+
     func testSpaceMenuNavigationWrapsInWindowOrderAndRestoresTheProject() throws {
         let window = workspaceApplication.makeWindow()
         let other = workspaceApplication.makeWindow()
@@ -206,6 +230,7 @@ final class SessionStoreTests: XCTestCase {
 
         let middle = try XCTUnwrap(window.addSpace(named: "Middle"))
         let last = try XCTUnwrap(window.addSpace(named: "Last"))
+        window.selectSpace(last)
         window.moveSpace(last, to: defaultSpace)
         XCTAssertEqual(window.spaces.map(\.id), [last, defaultSpace, middle])
         window.selectAdjacentSpace(backward: true, spacesEnabled: false)
@@ -228,10 +253,9 @@ final class SessionStoreTests: XCTestCase {
     func testSpaceOrderRestoresWithoutChangingTheDefaultOrActiveSpace() throws {
         let window = workspaceApplication.makeWindow()
         let originalDefault = window.selectedSpaceID
-        window.addSpace(named: "Design", icon: "🎨")
-        let design = window.selectedSpaceID
-        window.addSpace(named: "Terminal", icon: "terminal")
-        let terminal = window.selectedSpaceID
+        let design = try XCTUnwrap(window.addSpace(named: "Design", icon: "🎨"))
+        let terminal = try XCTUnwrap(window.addSpace(named: "Terminal", icon: "terminal"))
+        window.selectSpace(terminal)
         window.moveSpace(terminal, to: originalDefault)
         window.moveSpace(design, to: UUID())
         XCTAssertEqual(window.spaces.map(\.id), [terminal, originalDefault, design])
@@ -289,15 +313,15 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(restored.spaces[0].icon, "🎵")
     }
 
-    func testClosingLastProjectAndRemovingEmptySpaceDoNotCloseOtherProjects() {
+    func testClosingLastProjectAndRemovingEmptySpaceDoNotCloseOtherProjects() throws {
         let window = workspaceApplication.makeWindow()
         let first = Project(customDirectory: "/fixture/first", layout: window.dockLayout)
         let second = Project(customDirectory: "/fixture/second", layout: window.dockLayout)
         window.projects = [first, second]
         window.selectProject(id: first.id)
-        window.addSpace(named: "Other")
-        let other = window.selectedSpaceID
+        let other = try XCTUnwrap(window.addSpace(named: "Other"))
         window.moveProject(second.id, toSpace: other)
+        window.selectSpace(other)
         window.selectProject(index: 0)
         XCTAssertFalse(window.canRemoveSpace(other))
         window.removeSpace(other)

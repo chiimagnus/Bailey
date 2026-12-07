@@ -726,7 +726,7 @@ final class WorkspaceWindowModel {
         guard !isClosed, !name.isEmpty, let icon = Space.validatedIcon(icon) else { return nil }
         let space = Space(id: UUID(), name: name, icon: icon)
         spaces.append(space)
-        selectSpace(space.id)
+        requestSave()
         return space.id
     }
 

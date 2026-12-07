@@ -1295,21 +1295,25 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(settings.textFields["bailey.projects.space.name"].waitForExistence(timeout: 5))
         settings.buttons["_XCUI:CloseWindow"].click()
         XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 5))
-        XCTAssertFalse(project("alpha").exists)
+        XCTAssertTrue(project("alpha").waitForExistence(timeout: 5), "Adding a Space must retain the active project")
+        XCTAssertFalse(window.buttons["bailey.emptyState.addFolder"].exists)
 
         let spaceMenu = app.menuBarItems["Space"]
         XCTAssertTrue(spaceMenu.waitForExistence(timeout: 5))
         XCTAssertFalse(app.menuBarItems["Project"].exists)
         spaceMenu.click()
         let defaultEntry = app.menuItems["Default Space"]
-        let activeEntry = app.menuItems["Untitled Space"]
+        let newEntry = app.menuItems["Untitled Space"]
         XCTAssertTrue(defaultEntry.waitForExistence(timeout: 5))
-        XCTAssertTrue(activeEntry.isHittable)
+        XCTAssertTrue(newEntry.isHittable)
         let menuAppearance = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         menuAppearance.name = "Space menu - current and inactive rows"
         menuAppearance.lifetime = .keepAlways
         add(menuAppearance)
+        newEntry.click()
+        XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 5))
+        XCTAssertFalse(project("alpha").exists)
+        spaceMenu.click()
         defaultEntry.click()
         XCTAssertTrue(project("alpha").waitForExistence(timeout: 10))
         XCTAssertFalse(window.buttons["bailey.emptyState.addFolder"].exists)
@@ -1347,7 +1351,9 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let original = initial.frame
         XCTAssertFalse(WorkspaceUITestSupport.element("bailey.projects.addPicker", in: app).exists)
         XCTAssertEqual(initial.value as? String, "Stack")
-        initial.rightClick()
+        let activeProject = project("alpha")
+        XCTAssertTrue(activeProject.waitForExistence(timeout: 5))
+        activeProject.rightClick()
         let create = app.menuItems["New Space…"].firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 10))
         create.click()
@@ -1388,7 +1394,10 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let research = space("Research")
         XCTAssertTrue(research.waitForExistence(timeout: 10))
         XCTAssertEqual(research.value as? String, "🇸🇬")
-        XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].exists)
+        XCTAssertTrue(activeProject.exists, "Creating and editing a Space must not switch the workspace")
+        XCTAssertFalse(window.buttons["bailey.emptyState.addFolder"].exists)
+        research.click()
+        XCTAssertTrue(window.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 5))
         XCTAssertGreaterThanOrEqual(window.descendants(matching: .any).matching(identifier: "bailey.dock.divider").count, 2)
         XCTAssertTrue(initial.exists)
         XCTAssertFalse(project("alpha").exists)

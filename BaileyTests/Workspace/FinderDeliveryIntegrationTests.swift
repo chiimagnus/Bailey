@@ -35,8 +35,8 @@ final class FinderDeliveryIntegrationTests: XCTestCase {
         defer { window.windowClosed() }
         window.addLocalFolders([elsewhere])
         let other = try XCTUnwrap(window.selectedProject)
-        window.addSpace(named: "Empty")
-        let intendedSpace = window.selectedSpaceID
+        let intendedSpace = try XCTUnwrap(window.addSpace(named: "Empty"))
+        window.selectSpace(intendedSpace)
         XCTAssertEqual(window.openExternalLocalItems([elsewhere, incoming]), [incoming])
         XCTAssertTrue(other.tabs.isEmpty)
         window.selectSpace(intendedSpace)
@@ -410,8 +410,8 @@ final class FinderDeliveryIntegrationTests: XCTestCase {
         manager.attach(to: window)
         defer { window.close() }
         XCTAssertTrue(FinderWindowDrop.receive([NSItemProvider(object: root as NSURL)], preferred: manager))
-        manager.addSpace(named: "Second empty Space")
-        let target = manager.selectedSpaceID
+        let target = try XCTUnwrap(manager.addSpace(named: "Second empty Space"))
+        manager.selectSpace(target)
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertTrue(manager.projects.isEmpty)
         XCTAssertEqual(manager.selectedSpaceID, target)

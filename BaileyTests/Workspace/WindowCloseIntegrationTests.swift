@@ -77,7 +77,8 @@ final class WindowCloseIntegrationTests: XCTestCase {
         let project = Project(customDirectory: "/fixture", layout: window.dockLayout)
         window.projects = [project]
         window.selectProject(id: project.id)
-        window.addSpace(named: "Other")
+        let other = try XCTUnwrap(window.addSpace(named: "Other"))
+        window.selectSpace(other)
         XCTAssertNil(window.selectedProject)
 
         let backend = WindowSaveFixture("original")
