@@ -410,6 +410,12 @@ private struct BaileyCommands: Commands {
                 .disabled(manager?.canCloseOtherPanels != true)
             }
 
+            Button(String(localized: "Reopen Closed Tab", table: "Interface")) {
+                manager?.reopenLastClosed()
+            }
+            .keyboardShortcut("t", modifiers: [.command, .shift])
+            .disabled(manager?.canReopenLastClosed != true)
+
             let entries = menuPresentation.panelEntries(for: manager?.selectedProject)
             if !entries.isEmpty {
                 Divider()

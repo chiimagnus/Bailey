@@ -1,6 +1,16 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Reopen Closed Tab" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新打开已关闭的标签页"
+          }
+        }
+      }
+    },
     "Bailey Help" : {
       "localizations" : {
         "zh-Hans" : {

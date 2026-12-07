@@ -132,6 +132,7 @@ final class WorkspaceWindowModel {
             for project in oldValue where !projects.contains(where: { $0 === project }) {
                 projectSpaces.removeValue(forKey: project.id)
                 project.onSnapshotChange = nil
+                project.onClosedTabs = nil
                 project.onPresentationWindow = nil
                 project.fileTree.onError = nil
                 project.dock.onActiveItemChange = nil
@@ -169,6 +170,52 @@ final class WorkspaceWindowModel {
             requestSave()
         }
     }
+    private enum ClosedWorkspaceItem {
+        case tab(Project.ClosedTab)
+    }
+
+    private var recentlyClosed: [ClosedWorkspaceItem] = []
+
+    private func rememberClosed(_ item: ClosedWorkspaceItem) {
+        recentlyClosed.append(item)
+        if recentlyClosed.count > 40 { recentlyClosed.removeFirst(recentlyClosed.count - 40) }
+    }
+
+    private var canRouteReopen: Bool {
+        !isClosed && attachedWindow?.attachedSheet == nil
+            && !isCommandPaletteVisible && !isSSHFolderPickerVisible
+    }
+
+    var canReopenLastClosed: Bool {
+        canRouteReopen && recentlyClosed.contains { record in
+            switch record {
+            case .tab(let closed):
+                projects.contains { $0.id == closed.projectID && !$0.isClosingPanels }
+            }
+        }
+    }
+
+    @discardableResult
+    func reopenLastClosed() -> Bool {
+        guard canRouteReopen else { return false }
+        while let record = recentlyClosed.last {
+            switch record {
+            case .tab(let closed):
+                guard let project = projects.first(where: { $0.id == closed.projectID }) else {
+                    recentlyClosed.removeLast()
+                    continue
+                }
+                guard !project.isClosingPanels else { return false }
+                recentlyClosed.removeLast()
+                if project.reopenClosedTab(closed) {
+                    selectProject(id: project.id)
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     private(set) var isCommandPaletteVisible = false
     private(set) var isSSHFolderPickerVisible = false
     let tabSwitcher = TabSwitcherController()
@@ -598,6 +645,10 @@ final class WorkspaceWindowModel {
 
     private func bind(_ project: Project) {
         project.onSnapshotChange = { [weak self] in self?.requestSave() }
+        project.onClosedTabs = { [weak self] tabs in
+            guard let self, !self.isClosed else { return }
+            for tab in tabs { self.rememberClosed(.tab(tab)) }
+        }
         project.onPresentationWindow = { [weak self] in self?.attachedWindow }
         project.fileTree.onError = { [weak self, weak project] title, detail in
             guard let self, let project, !self.isClosed,
@@ -2137,24 +2188,15 @@ final class WorkspaceWindowModel {
                 // A tab holding nothing but remote content is not written at
                 // all, so the surviving tabs decide the selected index below.
                 let savedTabs = project.tabs.compactMap { tab -> (PaneTab, ProjectSnapshot.TabSnapshot)? in
-                    guard let content = Self.contentSnapshot(
-                        tab.content, sshHost: project.sshHost
-                    ) else { return nil }
-                    var historyKey: String?
+                    guard var saved = project.tabSnapshot(tab) else { return nil }
                     if case .session(let session) = tab.content,
                        let history = session.persistedHistory,
                        !history.isEmpty {
                         let key = session.historyPersistenceKey
                         histories[key] = history
-                        historyKey = key
+                        saved.historyKey = key
                     }
-                    let isLocalFile = if case .file(let file) = tab.content {
-                        file.workspaceIdentity == nil
-                    } else { false }
-                    return (tab, ProjectSnapshot.TabSnapshot(
-                        content: content, historyKey: historyKey,
-                        localFile: isLocalFile
-                    ))
+                    return (tab, saved)
                 }
                 let tabs = savedTabs.map(\.1)
                 return ProjectSnapshot(
@@ -2184,35 +2226,6 @@ final class WorkspaceWindowModel {
             defaultSpaceID: savesSpaces ? defaultSpaceID : nil
         )
         return (snapshot, histories)
-    }
-
-    /// A remote path can be saved only when its SSH host is pinned on the
-    /// sidebar item. Otherwise relaunch could read a same-named Mac file.
-    private static func isSnapshotable(_ content: PaneContent, sshHost: String?) -> Bool {
-        let identity = sshHost.map { "ssh:" + $0 }
-        switch content {
-        case .file(let file): return file.workspaceIdentity == nil || file.workspaceIdentity == identity
-        case .diff(let diff): return diff.workspaceIdentity == identity
-        case .session, .browser: return true
-        }
-    }
-
-    private static func contentSnapshot(
-        _ content: PaneContent, sshHost: String?
-    ) -> SessionSnapshot.ProjectSnapshot.ContentSnapshot? {
-        guard isSnapshotable(content, sshHost: sshHost) else { return nil }
-        switch content {
-        case .session(let session):
-            return .session(workingDirectory: session.currentDirectoryPath)
-        case .file(let file):
-            return .file(path: file.path, editorState: file.editorState)
-        case .browser(let browser):
-            return .browser(url: browser.snapshotURL)
-        case .diff(let diff):
-            return .diff(repoRoot: diff.repoRoot, path: diff.path,
-                         source: diff.source, untracked: diff.untracked,
-                         origPath: diff.origPath)
-        }
     }
 
     /// Rebuilds projects and tabs from the saved window snapshot.
