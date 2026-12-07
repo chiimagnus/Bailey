@@ -116,10 +116,10 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate {
             }
 
             guard spacesEnabled, window === currentWindow,
-                  let space = owner.spaces.first(where: { $0.id == owner.selectedSpaceID }) else { continue }
+                  let space = owner.selectedSpace else { continue }
             let originalImage = item.image
             let originalStateImage = item.onStateImage
-            item.image = .spaceMenuIcon(space)
+            item.image = .spaceIcon(space)
             // Keep AppKit selection; the active Space icon replaces the visible checkmark.
             item.onStateImage = NSImage(size: NSSize(width: 1, height: 1))
             restore.append {
@@ -317,7 +317,7 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate {
 }
 
 extension NSImage {
-    static func spaceMenuIcon(_ space: WorkspaceWindowModel.Space) -> NSImage {
+    static func spaceIcon(_ space: WorkspaceWindowModel.Space) -> NSImage {
         if space.systemIcon == nil, let emoji = menuEmoji(space.icon) { return emoji }
         let symbol = space.systemIcon?.rawValue ?? WorkspaceWindowModel.Space.defaultIcon
         return NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage()

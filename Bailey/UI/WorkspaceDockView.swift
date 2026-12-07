@@ -407,8 +407,7 @@ private struct EmptyDockGroup: View {
                 ProjectsPanelView(manager: manager)
             } else if showsAddProject {
                 WorkspaceEmptyState(
-                    space: AppSettings.shared.spacesEnabled
-                        ? manager.spaces.first { $0.id == manager.selectedSpaceID } : nil,
+                    space: AppSettings.shared.spacesEnabled ? manager.selectedSpace : nil,
                     addProject: manager.chooseFolders
                 )
             } else {

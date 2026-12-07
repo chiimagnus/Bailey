@@ -220,7 +220,7 @@ struct SpaceSwitcher: View {
             set: { manager.selectSpace($0) }
         )) {
             ForEach(manager.spaces) { space in
-                Image(nsImage: .spaceMenuIcon(space))
+                Image(nsImage: .spaceIcon(space))
                     .accessibilityLabel(space.displayName)
                     .help(space.displayName)
                     .tag(space.id)

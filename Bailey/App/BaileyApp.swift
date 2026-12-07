@@ -500,7 +500,7 @@ private struct BaileyCommands: Commands {
                         }) {
                             ContentMenuLabel(
                                 title: space.displayName,
-                                icon: NSImage.spaceMenuIcon(space),
+                                icon: NSImage.spaceIcon(space),
                                 isSelected: manager.selectedSpaceID == space.id
                             )
                         }

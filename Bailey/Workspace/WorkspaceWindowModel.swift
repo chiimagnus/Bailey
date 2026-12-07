@@ -66,7 +66,6 @@ final class WorkspaceWindowModel {
         }
 
         var systemIcon: Symbol? { Symbol(rawValue: icon) }
-        var iconLabel: String { systemIcon?.title ?? icon }
 
         var displayName: String {
             name.isEmpty ? String(localized: "Default Space", table: "Sidebar") : name
@@ -230,6 +229,8 @@ final class WorkspaceWindowModel {
         let visible = displayedProjects
         return visible.isEmpty ? AppIdentity.displayName : visible.map(\.name).joined(separator: " · ")
     }
+
+    var selectedSpace: Space? { spaces.first { $0.id == selectedSpaceID } }
 
     var selectedProject: Project? {
         projects.first { $0.id == selectedProjectID }
@@ -2171,7 +2172,7 @@ final class WorkspaceWindowModel {
         git.restoreWorktreeFolders(snapshot.gitWorktreeFolders)
         let visible = activeSpaceProjects
         let restoredSelection = snapshot.selectedProjectIndex.flatMap { restoredProjectIDs[$0] }
-            ?? spaces.first { $0.id == selectedSpaceID }?.selectedProjectID
+            ?? selectedSpace?.selectedProjectID
         selectedProjectID = visible.first { $0.id == restoredSelection }?.id ?? visible.first?.id
         prepareRestoredBrowsers()
         return true
