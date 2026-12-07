@@ -98,6 +98,28 @@ struct MarkdownFilePreview: View {
     }
 }
 
+/// The native Outline and File History popovers use the same size limits.
+enum OutlinePopoverLayout {
+    static let selection = Color(nsColor: .unemphasizedSelectedContentBackgroundColor)
+
+    static func width(for available: CGSize?) -> CGFloat {
+        min(336, max(220, (available?.width ?? 360) - 24))
+    }
+
+    static func heightLimit(for available: CGSize?) -> CGFloat {
+        min(300, max(96, (available?.height ?? 600) - 90))
+    }
+}
+
+struct OutlinePopoverSurface: ViewModifier {
+    let availableSize: CGSize?
+
+    func body(content: Content) -> some View {
+        content.font(.system(size: 12))
+            .frame(width: OutlinePopoverLayout.width(for: availableSize))
+    }
+}
+
 struct MarkdownOutlineView: View {
     let file: FileTab
     var usesSource = true
@@ -107,10 +129,8 @@ struct MarkdownOutlineView: View {
 
     @State private var cursor: Int?
     @State private var currentSection: Int?
-    @State private var hovered: MarkdownDocument.HeadingIdentity?
     @State private var consumer = UUID()
     @FocusState private var focused: Bool
-    @Environment(\.colorScheme) private var colorScheme
 
     private let rowHeight: CGFloat = 27
     private let listPadding: CGFloat = 6
@@ -118,22 +138,16 @@ struct MarkdownOutlineView: View {
     var body: some View {
         let snapshot = file.currentMarkdownSnapshot
         let headings = snapshot?.document.headingOutline ?? []
-        let theme = MarkdownReaderColors.theme(dark: colorScheme == .dark)
-        let foreground = Color(nsColor: theme.foregroundNSColor)
-        let secondary = Color(nsColor: theme.surfaceNSColor(elevation: 0.73))
-        let accent = Color(nsColor: theme.accentNSColor)
-        let hoverFill = foreground.opacity(0.12)
-        let width = min(336, max(220, (availableSize?.width ?? 360) - 24))
-        let heightLimit = min(300, max(96, (availableSize?.height ?? 600) - 90))
+        let heightLimit = OutlinePopoverLayout.heightLimit(for: availableSize)
 
         let candidate = cursor ?? currentSection ?? 0
         Group {
             if file.markdownFailed {
-                status(Text("Could not render Markdown.", tableName: "Editor").foregroundStyle(secondary))
+                status(Text("Could not render Markdown.", tableName: "Editor").foregroundStyle(.secondary))
             } else if snapshot == nil {
                 status(ProgressView().controlSize(.small))
             } else if headings.isEmpty {
-                status(Text("No headings", tableName: "Editor").foregroundStyle(secondary))
+                status(Text("No headings", tableName: "Editor").foregroundStyle(.secondary))
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -142,7 +156,6 @@ struct MarkdownOutlineView: View {
                                 let heading = headings[index]
                                 let selected = candidate == index
                                 let current = currentSection == index
-                                let over = hovered == heading.id
                                 let title = heading.title.isEmpty
                                     ? String(localized: "Untitled Heading", table: "Editor") : heading.title
                                 Button { choose(heading, snapshot: snapshot) } label: {
@@ -153,30 +166,12 @@ struct MarkdownOutlineView: View {
                                         .padding(.trailing, 20)
                                         .frame(maxWidth: .infinity, alignment: .leading)
                                         .frame(height: rowHeight)
-                                        .background(over ? hoverFill : selected ? accent.opacity(0.14) : .clear,
+                                        .background(selected ? OutlinePopoverLayout.selection : .clear,
                                                     in: RoundedRectangle(cornerRadius: 6))
-                                        .overlay(alignment: .leading) {
-                                            if selected {
-                                                Capsule().fill(accent).frame(width: 2, height: 13)
-                                                    .padding(.leading, 4)
-                                                    .allowsHitTesting(false)
-                                            }
-                                        }
-                                        .overlay(alignment: .trailing) {
-                                            if current {
-                                                Circle().fill(accent).frame(width: 5, height: 5)
-                                                    .padding(.trailing, 9)
-                                                    .allowsHitTesting(false)
-                                            }
-                                        }
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                                 .pointerStyle(.link)
-                                .onHover { inside in
-                                    if inside { hovered = heading.id }
-                                    else if hovered == heading.id { hovered = nil }
-                                }
                                 .help(title)
                                 .accessibilityLabel(title)
                                 .accessibilityValue(current
@@ -216,12 +211,7 @@ struct MarkdownOutlineView: View {
                 }
             }
         }
-        .font(.system(size: 12))
-        .foregroundStyle(foreground)
-        .frame(width: width)
-        .background {
-            if !theme.isBaileyDefault { Color(nsColor: theme.surfaceNSColor(elevation: 0.055)) }
-        }
+        .modifier(OutlinePopoverSurface(availableSize: availableSize))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Outline", tableName: "Editor"))
         .onAppear {
@@ -232,7 +222,6 @@ struct MarkdownOutlineView: View {
         .onChange(of: file.textPreviewRequestID) { _, _ in file.refreshMarkdown(for: consumer) }
         .onChange(of: snapshot?.request, initial: true) { _, _ in
             cursor = nil
-            hovered = nil
             currentSection = Self.section(in: file, usesSource: usesSource)
         }
         .onDisappear {
@@ -283,7 +272,6 @@ struct MarkdownOutlineView: View {
 
     private func moveCursor(to index: Int, count: Int) -> KeyPress.Result {
         guard count > 0 else { return .ignored }
-        hovered = nil
         cursor = min(max(0, index), count - 1)
         return .handled
     }

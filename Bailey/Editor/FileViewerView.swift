@@ -2605,6 +2605,7 @@ struct FileViewerView: View {
     var onMarkdownLink: (MarkdownNavigation) async -> Bool = { _ in false }
     var onPDFLink: (URL) -> Void = { _ in }
     var onRevealFileSource: () -> Void = {}
+    var onFileHistory: (() -> Void)?
 
     private let settings = AppSettings.shared
     private let themeChanges = Theme.changes
@@ -2674,7 +2675,8 @@ struct FileViewerView: View {
                             canFocus: canFocus,
                             onFocused: onFocused,
                             resourceDirectory: resourceDirectory,
-                            onMarkdownNavigation: onMarkdownLink
+                            onMarkdownNavigation: onMarkdownLink,
+                            onFileHistory: file.isGitVersionPreview ? nil : onFileHistory
                         )
                         .id(file.reloadRevision)
                         .overlay(alignment: .topTrailing) {

@@ -3,6 +3,8 @@
 Files、Git 工作区、暂存区和提交历史共用同一套树语义。
 本页维护共享树行、导航、缓存及刷新；磁盘操作见 [文件操作](file-operations.md)。
 
+Files 单选文件时，可以从右键菜单[查看该文件的 Git 历史](git-operations.md#单文件历史)。
+
 ## Invariants
 
 - **一份树模型、一套行组件。** 不为 Files 或某个 Git 区域分别实现目录压缩、状态与交互。

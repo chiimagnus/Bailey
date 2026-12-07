@@ -16,6 +16,7 @@ struct PanelContentView: View {
     var onMarkdownLink: (FileTab, MarkdownNavigation) async -> Bool = { _, _ in false }
     var onPDFLink: (FileTab, URL) -> Void = { _, _ in }
     var onRevealFileSource: () -> Void = {}
+    var onFileHistory: ((FileTab) -> Void)?
     var onDiffHunk: ((GitDiffHunk.Request) -> Void)?
     var onExternalFilesDropped: ([NSItemProvider]) -> Bool = { _ in false }
 
@@ -50,7 +51,10 @@ struct PanelContentView: View {
                     onPDFLink: { [weak file, onPDFLink] url in
                         if let file { onPDFLink(file, url) }
                     },
-                    onRevealFileSource: onRevealFileSource
+                    onRevealFileSource: onRevealFileSource,
+                    onFileHistory: onFileHistory.map { action in
+                        { [weak file] in if let file { action(file) } }
+                    }
                 )
                 .onDrop(of: [UTType.fileURL.identifier], isTargeted: nil, perform: onExternalFilesDropped)
             case .browser(let browser):

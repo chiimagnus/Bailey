@@ -205,6 +205,133 @@ final class GitHistoryUITests: XCTestCase {
         XCTAssertEqual(try revision(in: fixture), headHash)
     }
 
+    func testHistoryAndMarkdownOutlineAttachToTheSameTabWithTheSameWidth() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("Guide.md", text: "# First\n\nBody.\n\n## Second\n")
+        try fixture.initializeGit()
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        app.typeKey("e", modifierFlags: [.command, .shift])
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        let tab = WorkspaceUITestSupport.fileTab(file, in: window)
+        XCTAssertTrue(tab.waitForExistence(timeout: 12))
+        let editor = app.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 12))
+        editor.click()
+
+        func popup(_ title: String, whenVisible marker: XCUIElement) -> CGRect {
+            tab.rightClick()
+            let action = app.menuItems[title]
+            XCTAssertTrue(action.waitForExistence(timeout: 10))
+            XCTAssertTrue(action.isEnabled)
+            action.click()
+            XCTAssertTrue(marker.waitForExistence(timeout: 15))
+            let popup = app.popovers.firstMatch
+            XCTAssertTrue(popup.exists)
+            let frame = popup.frame
+            let attachment = XCTAttachment(screenshot: popup.screenshot())
+            attachment.name = title + " system popover"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            let anchor = tab.frame
+            XCTAssertLessThan(min(abs(frame.minY - anchor.maxY), abs(frame.maxY - anchor.minY)), 22)
+            XCTAssertTrue(frame.minX <= anchor.midX && frame.maxX >= anchor.midX)
+            app.typeKey(.escape, modifierFlags: [])
+            XCTAssertTrue(marker.waitForNonExistence(timeout: 8))
+            return frame
+        }
+
+        let outline = popup("Outline…", whenVisible: app.buttons["bailey.markdown.outline.second"])
+        let history = popup("Show File History",
+                            whenVisible: app.buttons.matching(identifier: "bailey.file-history.entry").firstMatch)
+        XCTAssertEqual(history.width, outline.width, accuracy: 3)
+        XCTAssertEqual(history.midX, outline.midX, accuracy: 3)
+    }
+
+    func testFileHistoryPopoverFromFilesAndEditorOpensOnlyTheSelectedDiff() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let old = try fixture.file("before.txt", text: "committed first version\n")
+        let sibling = try fixture.file("sibling.txt", text: "unrelated sibling first version\n")
+        try fixture.initializeGit()
+        let initial = try revision(in: fixture)
+        try fixture.git(["mv", "before.txt", "after.txt"])
+        try "unrelated sibling change\n".write(to: sibling, atomically: true, encoding: .utf8)
+        try fixture.git(["add", "."])
+        try fixture.git(["commit", "-qm", "Rename file and add sibling"])
+        let current = fixture.root.appendingPathComponent("after.txt")
+        try "uncommitted working content\n".write(to: current, atomically: true, encoding: .utf8)
+        try "different newly created file\n".write(to: old, atomically: true, encoding: .utf8)
+
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        app.typeKey("e", modifierFlags: [.command, .shift])
+        let row = WorkspaceUITestSupport.fileRow(current, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 12))
+        let menu = app.menuItems["Show File History"]
+        func openFromFiles(_ row: XCUIElement) {
+            row.rightClick()
+            XCTAssertTrue(menu.waitForExistence(timeout: 8))
+            // The native tree popup can lose its AX menu item during hover synthesis.
+            app.typeKey("s", modifierFlags: [])
+            app.typeKey(.return, modifierFlags: [])
+        }
+        openFromFiles(row)
+        let entries = app.buttons.matching(identifier: "bailey.file-history.entry")
+        let first = entries.matching(NSPredicate(format: "label CONTAINS %@", "E2E fixture history")).firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 15))
+        XCTAssertEqual(entries.count, 2)
+        XCTAssertEqual(window.sheets.count, 0, "File History must be a popover, not a modal sheet")
+        XCTAssertFalse(window.buttons.matching(identifier: "bailey.tab.diff").firstMatch.exists)
+        first.click()
+        XCTAssertTrue(first.waitForNonExistence(timeout: 10))
+        let historical = window.buttons.matching(identifier: "bailey.tab.diff")
+            .matching(NSPredicate(format: "label CONTAINS %@", String(initial.prefix(7)))).firstMatch
+        XCTAssertTrue(historical.waitForExistence(timeout: 15))
+        let immutable = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let text = window.textViews.allElementsBoundByIndex.map { $0.value as? String ?? "" }.joined()
+            return text.contains("committed first version") && !text.contains("uncommitted working content")
+                && !text.contains("unrelated sibling")
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [immutable], timeout: 15), .completed)
+
+        let untracked = WorkspaceUITestSupport.fileRow(old, in: window)
+        XCTAssertTrue(untracked.waitForExistence(timeout: 10))
+        openFromFiles(untracked)
+        XCTAssertTrue(app.staticTexts["No commits for this file"].waitForExistence(timeout: 12))
+        XCTAssertEqual(entries.count, 0)
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(app.staticTexts["No commits for this file"].waitForNonExistence(timeout: 8))
+
+        app.activate()
+        row.doubleClick()
+        let file = WorkspaceUITestSupport.fileTab(current, in: window)
+        XCTAssertTrue(file.waitForExistence(timeout: 12))
+        file.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).click()
+        let editor = app.textViews.matching(
+            NSPredicate(format: "value CONTAINS %@", "uncommitted working content")).firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 15))
+        editor.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.25)).rightClick()
+        XCTAssertTrue(menu.waitForExistence(timeout: 8))
+        menu.click()
+        XCTAssertTrue(first.waitForExistence(timeout: 12))
+        XCTAssertEqual(entries.count, 2)
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(first.waitForNonExistence(timeout: 8))
+        file.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).rightClick()
+        XCTAssertTrue(menu.waitForExistence(timeout: 8))
+        menu.click()
+        XCTAssertTrue(first.waitForExistence(timeout: 12))
+        XCTAssertEqual(entries.count, 2)
+        XCTAssertEqual(try Data(contentsOf: current), Data("uncommitted working content\n".utf8))
+        XCTAssertEqual(try fixture.git(["show", "HEAD:after.txt"]), Data("committed first version\n".utf8))
+    }
+
     func testGraphAndHistoricalDiffCopyAndRevealRenamedCurrentFile() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let original = try fixture.file("menu-old-name.txt", text: "committed bytes\n")

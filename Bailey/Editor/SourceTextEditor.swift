@@ -47,6 +47,7 @@ struct SourceTextEditor: NSViewRepresentable {
     var onFocused: () -> Void = {}
     var resourceDirectory: String? = nil
     var onMarkdownNavigation: ((MarkdownNavigation) async -> Bool)? = nil
+    var onFileHistory: (() -> Void)?
 
     private var onResignFirstResponder: () -> Void {
         { [weak file] in
@@ -74,6 +75,7 @@ struct SourceTextEditor: NSViewRepresentable {
         if let textView {
             textView.onBecomeFirstResponder = onFocused
             textView.onResignFirstResponder = onResignFirstResponder
+            textView.onFileHistory = onFileHistory
             context.coordinator.bindNavigation(file.canPreviewMarkdown ? onMarkdownNavigation : nil, directory: resourceDirectory, to: textView)
             apply(to: textView, scrollView: scrollView)
         }
@@ -189,6 +191,7 @@ struct SourceTextEditor: NSViewRepresentable {
         (textView as? FocusReportingTextView)?.onBecomeFirstResponder = onFocused
         (textView as? FocusReportingTextView)?.onResignFirstResponder = onResignFirstResponder
         if let editor = textView as? FocusReportingTextView {
+            editor.onFileHistory = onFileHistory
             context.coordinator.bindNavigation(file.canPreviewMarkdown ? onMarkdownNavigation : nil, directory: resourceDirectory, to: editor)
         }
         apply(to: textView, scrollView: scrollView)
@@ -213,6 +216,7 @@ struct SourceTextEditor: NSViewRepresentable {
               container.scrollView.superview === container else { return }
         (container.scrollView.documentView as? FocusReportingTextView)?.onBecomeFirstResponder = nil
         (container.scrollView.documentView as? FocusReportingTextView)?.onResignFirstResponder = nil
+        (container.scrollView.documentView as? FocusReportingTextView)?.onFileHistory = nil
         coordinator.unbindNavigation()
         container.scrollView.removeFromSuperview()
         if coordinator.file?.editorView === container.scrollView {
@@ -640,6 +644,25 @@ final class SourceEditorContainer: NSView {
 final class FocusReportingTextView: NativeCodeTextView {
     var onBecomeFirstResponder: (() -> Void)?
     var onResignFirstResponder: (() -> Void)?
+    var onFileHistory: (() -> Void)?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let original = super.menu(for: event)
+        guard onFileHistory != nil else { return original }
+        let menu = original?.copy() as? NSMenu ?? NSMenu()
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        let action = NSMenuItem(title: String(localized: "Show File History", table: "Git"),
+                                action: #selector(showFileHistory), keyEquivalent: "")
+        action.target = self
+        menu.addItem(action)
+        return menu
+    }
+
+    @objc private func showFileHistory() {
+        guard window?.isKeyWindow == true else { return }
+        onFileHistory?()
+    }
+
     weak var navigationCoordinator: SourceTextEditor.Coordinator? {
         didSet {
             // AppKit keeps an inVisibleRect area current as the clip moves.

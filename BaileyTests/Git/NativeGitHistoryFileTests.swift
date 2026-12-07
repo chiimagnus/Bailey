@@ -577,6 +577,113 @@ final class NativeGitHistoryFileTests: XCTestCase {
         XCTAssertTrue(try git(["status", "--porcelain=v1"], in: root).isEmpty)
     }
 
+    func testFileHistoryFollowsRenameAndStopsAtCurrentFilesOwnAddition() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let backend = LocalWorkspaceBackend.shared
+        let old = "old [draft].txt"
+        let moved = "moved 例\nname.txt"
+        let source = root.appendingPathComponent(old)
+        let destination = root.appendingPathComponent(moved)
+        try Data("committed original\n".utf8).write(to: source)
+        _ = try git(["add", "."], in: root)
+        _ = try git(["commit", "-qm", "original addition"], in: root)
+        let add = try git(["rev-parse", "HEAD"], in: root)
+        _ = try git(["mv", "--", old, moved], in: root)
+        try Data("sibling-only bytes\n".utf8).write(to: root.appendingPathComponent("sibling.txt"))
+        _ = try git(["add", "."], in: root)
+        _ = try git(["commit", "-qm", "rename and sibling"], in: root)
+        let rename = try git(["rev-parse", "HEAD"], in: root)
+        try Data("untracked old spelling\n".utf8).write(to: source)
+        let untracked = try await GitFileHistory.target(for: source.path, backend: backend)
+        XCTAssertNil(untracked)
+        _ = try git(["add", "--", old], in: root)
+        _ = try git(["commit", "-qm", "replacement addition"], in: root)
+        let replacement = try git(["rev-parse", "HEAD"], in: root)
+        try Data("working bytes are not in history\n".utf8).write(to: destination)
+
+        let movedTarget = try await GitFileHistory.target(for: destination.path, backend: backend)
+        let subject = try XCTUnwrap(movedTarget)
+        let first = try await GitFileHistory.page(for: subject, limit: 1, backend: backend)
+        XCTAssertEqual(first.entries.map(\.id), [rename])
+        XCTAssertTrue(first.hasMore)
+        let full = try await GitFileHistory.page(for: subject, limit: 10, backend: backend)
+        XCTAssertEqual(full.entries.map(\.id), [rename, add])
+        XCTAssertEqual(full.entries.map(\.path), [moved, old])
+        XCTAssertEqual(full.entries.map(\.status), ["R", "A"])
+        XCTAssertEqual(full.entries.first?.originalPath, old)
+        XCTAssertEqual(full.entries.first?.parent, add)
+        XCTAssertEqual(full.entries.first?.author, "History")
+        XCTAssertEqual(full.entries.first?.subject, "rename and sibling")
+        XCTAssertFalse(full.hasMore)
+
+        let newTarget = try await GitFileHistory.target(for: source.path, backend: backend)
+        let onlyNew = try await GitFileHistory.page(for: XCTUnwrap(newTarget), limit: 10, backend: backend)
+        XCTAssertEqual(onlyNew.entries.map(\.id), [replacement])
+        XCTAssertFalse(onlyNew.hasMore)
+        XCTAssertEqual(try Data(contentsOf: destination), Data("working bytes are not in history\n".utf8))
+    }
+
+    func testFileHistoryUsesFirstParentRenameAndKeepsTheOriginalHeadAcrossPages() async throws {
+        let root = try repository(objectFormat: "sha256")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let backend = LocalWorkspaceBackend.shared
+        let folder = root.appendingPathComponent("nested")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("initial\n".utf8).write(to: folder.appendingPathComponent("before.txt"))
+        _ = try git(["add", "."], in: root)
+        _ = try git(["commit", "-qm", "initial nested file"], in: root)
+        let original = try git(["rev-parse", "HEAD"], in: root)
+        _ = try git(["switch", "-qc", "feature"], in: root)
+        _ = try git(["mv", "nested/before.txt", "nested/after.txt"], in: root)
+        _ = try git(["commit", "-qm", "renamed on feature"], in: root)
+        _ = try git(["switch", "-q", "main"], in: root)
+        _ = try git(["commit", "--allow-empty", "-qm", "main first parent"], in: root)
+        let mainParent = try git(["rev-parse", "HEAD"], in: root)
+        _ = try git(["merge", "--no-ff", "feature", "-qm", "merge recorded rename"], in: root)
+        let merge = try git(["rev-parse", "HEAD"], in: root)
+        let file = folder.appendingPathComponent("after.txt")
+        let opened = try await GitFileHistory.target(for: file.path, backend: backend)
+        let subject = try XCTUnwrap(opened)
+        XCTAssertEqual(subject.path, "nested/after.txt")
+        let first = try await GitFileHistory.page(for: subject, limit: 1, backend: backend)
+        XCTAssertTrue(first.hasMore)
+        XCTAssertEqual(first.entries.first?.id, merge)
+        XCTAssertEqual(first.entries.first?.parent, mainParent)
+        XCTAssertEqual(first.entries.first?.originalPath, "nested/before.txt")
+
+        try Data("after opening the sheet\n".utf8).write(to: file)
+        _ = try git(["commit", "-qam", "new head"], in: root)
+        let more = try await GitFileHistory.page(for: subject, limit: 10, backend: backend)
+        XCTAssertEqual(more.entries.map(\.id), [merge, original])
+        XCTAssertFalse(more.hasMore)
+    }
+
+    func testFileHistoryAnUnbornRepoNewIndexEntryAndStagedRename() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let backend = LocalWorkspaceBackend.shared
+        let file = root.appendingPathComponent("first.txt")
+        try Data("initial bytes\n".utf8).write(to: file)
+        _ = try git(["add", "."], in: root)
+        let unborn = try await GitFileHistory.target(for: file.path, backend: backend)
+        XCTAssertNil(unborn)
+        _ = try git(["commit", "-qm", "initial revision"], in: root)
+        let revision = try git(["rev-parse", "HEAD"], in: root)
+        _ = try git(["mv", "first.txt", "staged.txt"], in: root)
+        let staged = try await GitFileHistory.target(
+            for: root.appendingPathComponent("staged.txt").path, backend: backend
+        )
+        let current = try await GitFileHistory.page(for: XCTUnwrap(staged), limit: 10, backend: backend)
+        XCTAssertEqual(current.entries.map(\.id), [revision])
+        XCTAssertEqual(current.entries.map(\.path), ["first.txt"])
+        let added = root.appendingPathComponent("new.txt")
+        try Data("new file\n".utf8).write(to: added)
+        _ = try git(["add", "new.txt"], in: root)
+        let neverCommitted = try await GitFileHistory.target(for: added.path, backend: backend)
+        XCTAssertNil(neverCommitted)
+    }
+
     func testOpeningHistoricalFileFollowsRenameRatherThanReusedPath() async throws {
         let root = try repository()
         defer { try? FileManager.default.removeItem(at: root) }
