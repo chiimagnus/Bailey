@@ -424,6 +424,107 @@ final class SharedTreeUITests: XCTestCase {
             atPath: fixture.root.appendingPathComponent("context-created.txt").path))
     }
 
+    func testLoadedCustomNewItemBindingsReachOnlyTheActiveNativeMenuTarget() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let home = try WorkspaceUITestFixture(in: self)
+        let original = try fixture.file("a-context/original.txt", text: "context bytes\n")
+        let focused = try fixture.file("z-focused/keep.txt", text: "focused bytes\n")
+        let config = try home.file(".config/bailey-dev/config.toml", text: """
+            shortcuts.new-file = "control+command+u"
+            shortcuts.new-folder = "control+command+i"
+            """)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: home.root, project: fixture.root,
+            clipboardIsReadOnly: true
+        )
+        let window = app.windows.firstMatch
+        let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        XCTAssertTrue(files.waitForExistence(timeout: 15))
+        files.click()
+        let contextRow = window.staticTexts["a-context"]
+        let focusedRow = window.staticTexts["z-focused"]
+        XCTAssertTrue(contextRow.waitForExistence(timeout: 15))
+        XCTAssertTrue(focusedRow.waitForExistence(timeout: 15))
+        let fileName = window.textFields.matching(
+            NSPredicate(format: "placeholderValue == %@", "File name")
+        ).firstMatch
+        let folderName = window.textFields.matching(
+            NSPredicate(format: "placeholderValue == %@", "Folder name")
+        ).firstMatch
+
+        focusedRow.click()
+        app.typeKey("n", modifierFlags: .command)
+        app.typeKey("n", modifierFlags: [.command, .option])
+        XCTAssertFalse(fileName.waitForExistence(timeout: 1))
+        XCTAssertFalse(folderName.waitForExistence(timeout: 1))
+
+        contextRow.rightClick()
+        let menu = app.menus.matching(identifier: "bailey.tree.folder").firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 8))
+        XCTAssertTrue(WorkspaceUITestSupport.menuItem("New File…", in: menu).exists)
+        menu.typeKey("u", modifierFlags: [.control, .command])
+        XCTAssertTrue(fileName.waitForExistence(timeout: 12))
+        fileName.click()
+        fileName.typeText("custom-context.txt\n")
+        let newFile = fixture.root.appendingPathComponent("a-context/custom-context.txt")
+        let createdFile = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            FileManager.default.fileExists(atPath: newFile.path)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [createdFile], timeout: 10), .completed)
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: fixture.root.appendingPathComponent("z-focused/custom-context.txt").path))
+
+        // Dismiss a second popup without repairing focus by clicking a different target.
+        focusedRow.click()
+        contextRow.rightClick()
+        XCTAssertTrue(menu.waitForExistence(timeout: 8))
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        XCTAssertTrue(menu.waitForNonExistence(timeout: 8))
+        app.typeKey("i", modifierFlags: [.control, .command])
+        XCTAssertTrue(folderName.waitForExistence(timeout: 12))
+        folderName.click()
+        folderName.typeText("custom-focused\n")
+        let newFolder = fixture.root.appendingPathComponent("z-focused/custom-focused")
+        let createdFolder = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            var directory = ObjCBool(false)
+            return FileManager.default.fileExists(atPath: newFolder.path,
+                                                 isDirectory: &directory) && directory.boolValue
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [createdFolder], timeout: 10), .completed)
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: fixture.root.appendingPathComponent("a-context/custom-focused").path))
+        XCTAssertEqual(try String(contentsOf: original, encoding: .utf8), "context bytes\n")
+        XCTAssertEqual(try String(contentsOf: focused, encoding: .utf8), "focused bytes\n")
+
+        app.typeKey("q", modifierFlags: .command)
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 12))
+        let reloaded = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: home.root, project: fixture.root,
+            clipboardIsReadOnly: true
+        )
+        XCTAssertTrue(reloaded.windows.firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(try String(contentsOf: config, encoding: .utf8).contains("control+command+u"))
+        let relaunchedFiles = WorkspaceUITestSupport.element("bailey.dock.files", in: reloaded)
+        XCTAssertTrue(relaunchedFiles.waitForExistence(timeout: 15))
+        relaunchedFiles.click()
+        let folder = reloaded.windows.firstMatch.staticTexts["z-focused"]
+        XCTAssertTrue(folder.waitForExistence(timeout: 15))
+        folder.click()
+        reloaded.typeKey("u", modifierFlags: [.control, .command])
+        let relaunchedFileName = reloaded.windows.firstMatch.textFields.matching(
+            NSPredicate(format: "placeholderValue == %@", "File name")
+        ).firstMatch
+        XCTAssertTrue(relaunchedFileName.waitForExistence(timeout: 12))
+        relaunchedFileName.click()
+        relaunchedFileName.typeText("custom-restarted.txt\n")
+        let reopenedFile = fixture.root.appendingPathComponent("z-focused/custom-restarted.txt")
+        let reopened = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            FileManager.default.fileExists(atPath: reopenedFile.path)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [reopened], timeout: 10), .completed)
+    }
+
     func testSystemShortcutsKeepTheirTargetsDuringFilesContextTracking() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let target = try fixture.file("target.txt", text: "untouched\n")

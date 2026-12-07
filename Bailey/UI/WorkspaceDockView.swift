@@ -747,8 +747,9 @@ struct DockTabGroupView: View {
                     systemImage: isDirectory ? "folder.badge.plus" : "doc.badge.plus"
                 )
                 Spacer(minLength: 0)
-                Text(verbatim: isDirectory ? "⌥⌘N" : "⌘N")
-                    .foregroundStyle(.secondary)
+                if let binding = AppSettings.shared.shortcutBinding(for: isDirectory ? .newFolder : .newFile) {
+                    Text(verbatim: binding.displayText).foregroundStyle(.secondary)
+                }
             }
             .padding(7)
             .contentShape(Rectangle())

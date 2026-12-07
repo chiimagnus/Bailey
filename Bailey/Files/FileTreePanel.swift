@@ -570,6 +570,7 @@ private struct FileTreeRow: View {
 
     @ViewBuilder
     private func rowMenu(for target: FileTreeModel.Item) -> some View {
+        let settings = AppSettings.shared
         let selection = target.path == item.path
             ? model.contextSelection(for: item) : [target.path]
         let multiple = selection.count > 1
@@ -594,7 +595,7 @@ private struct FileTreeRow: View {
                     await model.beginNewFile(in: directory)
                 }
             }
-            .keyboardShortcut("n", modifiers: .command)
+            .keyboardShortcut(settings.shortcut(for: .newFile))
 
             let newFolderTitle = String(localized: "New Folder…", table: "Sidebar")
             Button(newFolderTitle) {
@@ -603,7 +604,7 @@ private struct FileTreeRow: View {
                     await model.beginNewFolder(in: directory)
                 }
             }
-            .keyboardShortcut("n", modifiers: [.command, .option])
+            .keyboardShortcut(settings.shortcut(for: .newFolder))
         }
         if !isRemote {
             Button(String(localized: "Reveal in Finder", table: "Sidebar")) {

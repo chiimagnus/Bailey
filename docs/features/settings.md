@@ -52,6 +52,17 @@ Browser 默认开启「用系统默认浏览器打开网页链接」，适用于
 
 恢复默认重置普通偏好，不删除独立隧道、窗口快照或 Bark 凭据。
 
+## 菜单快捷键配置
+
+同一新建命令在系统 File 菜单、Files 右键菜单、命令面板和标签栏添加菜单使用同一有效快捷键。
+修改配置不改变它们的操作目标，详见[新建与打开](file-operations.md#新建与打开)。
+
+`config.toml` 缺省使用默认；例如 `shortcuts.new-file = "control+command+u"` 更换组合，
+`shortcuts.new-folder = false` 仅解除按键。无效或冲突的手工配置回退默认；
+保留能解析的条目供修正，不在读取时重写配置文件。
+当前新建命令除自身默认外，只支持未被既有命令占用的 Ctrl+Command+英文字母组合；
+保留系统的查询释义、全屏和锁屏（Ctrl+Command+D/F/Q）。恢复默认会清除受管理的快捷键覆盖。
+
 ## Git 设置与托管平台
 
 提交与仓库网页链接见 [Git 托管平台](git-graph.md#托管平台与-git-remotes)。

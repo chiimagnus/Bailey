@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import Foundation
+import SwiftUI
 
 /// The app-specific language macOS should use when Bailey next launches.
 ///
@@ -288,6 +289,80 @@ final class AppSettings {
         didSet { save() }
     }
 
+    private static let shortcutPrefix = "shortcuts."
+    // The same parsed values are used for validation, activation and serialization.
+    // Keep unrecognized entries so an unrelated preference edit cannot discard them.
+    private var shortcutOverrides: [String: TOML.Value]
+    var hasShortcutOverrides: Bool {
+        ShortcutCommand.allCases.contains(where: hasShortcutOverride(for:))
+    }
+
+    func hasShortcutOverride(for command: ShortcutCommand) -> Bool {
+        shortcutOverrides[command.rawValue] != nil
+    }
+
+    func shortcutBinding(for command: ShortcutCommand) -> ShortcutBinding? {
+        if shortcutOverrides[command.rawValue]?.bool == false { return nil }
+        guard let binding = configuredShortcut(for: command),
+              conflictingCommand(for: binding, excluding: command) == nil else {
+            return command.defaultBinding
+        }
+        return binding
+    }
+
+    func shortcut(for command: ShortcutCommand) -> KeyboardShortcut? {
+        guard let binding = shortcutBinding(for: command) else { return nil }
+        if binding == command.defaultBinding {
+            return KeyboardShortcut(KeyEquivalent(binding.key), modifiers: binding.modifiers)
+        }
+        return binding.keyboardShortcut
+    }
+
+    func shortcutConflict(for command: ShortcutCommand) -> ShortcutCommand? {
+        guard let binding = configuredShortcut(for: command) else { return nil }
+        return conflictingCommand(for: binding, excluding: command)
+    }
+
+    func setShortcut(_ binding: ShortcutBinding?, for command: ShortcutCommand) throws {
+        if let binding {
+            if let other = conflictingCommand(for: binding, excluding: command) {
+                throw ShortcutBindingError.conflict(other)
+            }
+            guard command.supports(binding) else { throw ShortcutBindingError.unsupported }
+        }
+        var overrides = shortcutOverrides
+        if binding == command.defaultBinding {
+            overrides.removeValue(forKey: command.rawValue)
+        } else {
+            overrides[command.rawValue] = binding.map { .string($0.configValue) } ?? .bool(false)
+        }
+        try applyShortcutOverrides(overrides)
+    }
+
+    func resetShortcut(for command: ShortcutCommand) throws {
+        try setShortcut(command.defaultBinding, for: command)
+    }
+
+    private func configuredShortcut(for command: ShortcutCommand) -> ShortcutBinding? {
+        guard let raw = shortcutOverrides[command.rawValue]?.string,
+              let binding = ShortcutBinding(configValue: raw),
+              command.supports(binding) else { return nil }
+        return binding
+    }
+
+    private func conflictingCommand(for binding: ShortcutBinding, excluding command: ShortcutCommand) -> ShortcutCommand? {
+        ShortcutCommand.allCases.first { other in
+            other != command && shortcutOverrides[other.rawValue]?.bool != false
+                && (configuredShortcut(for: other) ?? other.defaultBinding) == binding
+        }
+    }
+
+    private func applyShortcutOverrides(_ overrides: [String: TOML.Value]) throws {
+        guard shortcutOverrides != overrides else { return }
+        try persist(exclude: filesExclude, shortcutOverrides: overrides)
+        shortcutOverrides = overrides
+    }
+
     private(set) var fileExclusions: FilesExcludeGlob
     var filesExclude: [String] { fileExclusions.patterns }
 
@@ -311,6 +386,10 @@ final class AppSettings {
 
         let existing = TOML.parse(at: settingsURL)
         let toml = existing ?? [:]
+        shortcutOverrides = Dictionary(uniqueKeysWithValues: toml.compactMap { key, value in
+            guard key.hasPrefix(Self.shortcutPrefix) else { return nil }
+            return (String(key.dropFirst(Self.shortcutPrefix.count)), value)
+        })
         theme = toml["theme"]?.string.flatMap(AppTheme.init(rawValue:)) ?? .system
         themeDark = Self.knownTheme(
             toml["theme-dark"]?.string,
@@ -410,6 +489,9 @@ final class AppSettings {
         wrapLines = false
         longLineDisplayWidth = .standard
         restoreTerminalHistory = false
+        do {
+            try applyShortcutOverrides(shortcutOverrides.filter { ShortcutCommand(rawValue: $0.key) == nil })
+        } catch { NSLog("bailey: failed to reset shortcuts: \(error)") }
         do { try applyFilesExclude(Self.defaultFilesExclude) }
         catch { NSLog("bailey: failed to reset Files exclusions: \(error)") }
     }
@@ -419,7 +501,10 @@ final class AppSettings {
         catch { NSLog("bailey: failed to write \(settingsURL.path): \(error)") }
     }
 
-    private func persist(exclude: [String], hostingRules: [String]? = nil) throws {
+    private func persist(
+        exclude: [String], hostingRules: [String]? = nil,
+        shortcutOverrides: [String: TOML.Value]? = nil
+    ) throws {
         var lines: [String] = []
         if theme != .system {
             lines.append("theme = \(TOML.quote(theme.rawValue))")
@@ -479,6 +564,12 @@ final class AppSettings {
         if exclude != Self.defaultFilesExclude {
             lines.append("files.exclude = \(TOML.list(exclude))")
         }
+        let shortcuts = shortcutOverrides ?? self.shortcutOverrides
+        for key in shortcuts.keys.sorted() {
+            if let value = shortcuts[key] {
+                lines.append("\(Self.shortcutPrefix)\(key) = \(value.encoded)")
+            }
+        }
         let dir = settingsURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(
             at: dir, withIntermediateDirectories: true)
@@ -491,11 +582,20 @@ final class AppSettings {
 /// TOML subset used by Bailey: dotted keys, tables, primitive values,
 /// one-line arrays and comments.
 enum TOML {
-    enum Value {
+    enum Value: Equatable {
         case string(String)
         case number(Double)
         case bool(Bool)
         case array([Value])
+
+        var encoded: String {
+            switch self {
+            case .string(let value): TOML.quote(value)
+            case .number(let value): TOML.number(value)
+            case .bool(let value): String(value)
+            case .array(let values): "[" + values.map(\.encoded).joined(separator: ", ") + "]"
+            }
+        }
 
         var string: String? {
             if case .string(let s) = self { return s }

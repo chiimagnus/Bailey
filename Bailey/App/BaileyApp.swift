@@ -257,6 +257,7 @@ final class MainMenuPresentation {
 private struct BaileyCommands: Commands {
     let application: WorkspaceApplication
     let menuPresentation: MainMenuPresentation
+    private let settings = AppSettings.shared
     @FocusedValue(\.baileyManager) private var focusedManager: WorkspaceWindowModel?
     @FocusedValue(\.baileySettingsReopenOwner) private var settingsReopenOwner: WorkspaceWindowModel?
     @FocusedValue(\.baileyGitModel) private var focusedGitModel: GitStatusModel?
@@ -291,6 +292,8 @@ private struct BaileyCommands: Commands {
     }
 
     var body: some Commands {
+        let newFileShortcut = settings.shortcut(for: .newFile)
+        let newFolderShortcut = settings.shortcut(for: .newFolder)
         let _ = application.registerWindowOpener {
             openWindow(id: "main")
         }
@@ -539,14 +542,14 @@ private struct BaileyCommands: Commands {
                 let action = manager?.newItemAction(isDirectory: false)
                 Task { await action?() }
             }
-            .keyboardShortcut("n", modifiers: .command)
+            .keyboardShortcut(newFileShortcut)
             .disabled(manager?.selectedProject == nil)
 
             Button(String(localized: "New Folder…", table: "Sidebar")) {
                 let action = manager?.newItemAction(isDirectory: true)
                 Task { await action?() }
             }
-            .keyboardShortcut("n", modifiers: [.command, .option])
+            .keyboardShortcut(newFolderShortcut)
             .disabled(manager?.selectedProject == nil)
 
             Button(String(localized: "Open File…", table: "Interface")) {

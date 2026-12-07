@@ -308,11 +308,12 @@ struct CommandPaletteView: View {
     // MARK: - Commands
 
     private var commands: [PaletteCommand] {
+        let settings = AppSettings.shared
         var items: [PaletteCommand] = [
-            PaletteCommand(id: "new-file", title: LocalizedStringResource("New File…", table: "Sidebar"), systemImage: "doc.badge.plus", shortcut: "⌘N") {
+            PaletteCommand(id: "new-file", title: LocalizedStringResource("New File…", table: "Sidebar"), systemImage: "doc.badge.plus", shortcut: settings.shortcutBinding(for: .newFile)?.displayText) {
                 Task { await manager.newFile() }
             },
-            PaletteCommand(id: "new-folder", title: LocalizedStringResource("New Folder…", table: "Sidebar"), systemImage: "folder.badge.plus", shortcut: "⌥⌘N") {
+            PaletteCommand(id: "new-folder", title: LocalizedStringResource("New Folder…", table: "Sidebar"), systemImage: "folder.badge.plus", shortcut: settings.shortcutBinding(for: .newFolder)?.displayText) {
                 Task { await manager.newFolder() }
             },
             PaletteCommand(id: "new-session", title: LocalizedStringResource("New Terminal", table: "Interface"), systemImage: "terminal", shortcut: "⌘T") {
