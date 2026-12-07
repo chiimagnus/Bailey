@@ -155,23 +155,21 @@ struct FocusedPathActions {
                           perform: { copy(absolute: $0) })
     }
 
-    @ViewBuilder
     static func copyPathMenu(
-        multiple: Bool = false, canCopyRelative: Bool = true, perform: @escaping (Bool) -> Void
+        settings: AppSettings = .shared, multiple: Bool = false,
+        canCopyAbsolute: Bool = true, canCopyRelative: Bool = true,
+        perform: @escaping (Bool) -> Void
     ) -> some View {
-        Button(multiple ? String(localized: "Copy Paths", table: "Sidebar")
-                        : String(localized: "Copy Path", table: "Sidebar")) {
-            perform(true)
+        Menu(multiple ? String(localized: "Copy Paths", table: "Sidebar")
+                      : String(localized: "Copy Path", table: "Sidebar")) {
+            Button(String(localized: "Absolute Path", table: "Sidebar")) { perform(true) }
+                .keyboardShortcut(settings.shortcut(for: .copyAbsolutePath))
+                .disabled(!canCopyAbsolute)
+            Button(String(localized: "Relative Path", table: "Sidebar")) { perform(false) }
+                .keyboardShortcut(settings.shortcut(for: .copyRelativePath))
+                .disabled(!canCopyRelative)
         }
-        .keyboardShortcut(PathMenuShortcut.copyAbsolute)
-        .modifierKeyAlternate([.option, .shift]) {
-            Button(multiple ? String(localized: "Copy Relative Paths", table: "Sidebar")
-                            : String(localized: "Copy Relative Path", table: "Sidebar")) {
-                perform(false)
-            }
-            .keyboardShortcut(PathMenuShortcut.copyRelative)
-            .disabled(!canCopyRelative)
-        }
+        .disabled(!canCopyAbsolute && !canCopyRelative)
     }
 
     func revealInFinder() {
@@ -324,26 +322,22 @@ private struct BaileyCommands: Commands {
             Button(String(localized: "Move Here", table: "Sidebar")) {
                 NSApp.sendAction(#selector(TreeKeyboardView.moveTo(_:)), to: nil, from: nil)
             }
-            .keyboardShortcut("v", modifiers: [.command, .option])
+            .keyboardShortcut(settings.shortcut(for: .moveFilesHere))
             .disabled(tree?.canEditCommand?(.moveTo) != true)
 
             Button(String(localized: "Deselect", table: "Sidebar")) {
                 NSApp.sendAction(#selector(TreeKeyboardView.deselectAll(_:)), to: nil, from: nil)
             }
-            .keyboardShortcut("a", modifiers: [.command, .option])
+            .keyboardShortcut(settings.shortcut(for: .deselect))
             .disabled(tree?.canEditCommand?(.deselectAll) != true)
 
-            Button(String(localized: "Copy Path", table: "Sidebar")) {
-                pathActions?.copy(absolute: true)
+            FocusedPathActions.copyPathMenu(
+                settings: settings,
+                canCopyAbsolute: pathActions?.paths(true).isEmpty == false,
+                canCopyRelative: pathActions?.paths(false).isEmpty == false
+            ) { absolute in
+                pathActions?.copy(absolute: absolute)
             }
-            .keyboardShortcut(PathMenuShortcut.copyAbsolute)
-            .disabled(pathActions?.paths(true).isEmpty != false)
-
-            Button(String(localized: "Copy Relative Path", table: "Sidebar")) {
-                pathActions?.copy(absolute: false)
-            }
-            .keyboardShortcut(PathMenuShortcut.copyRelative)
-            .disabled(pathActions?.paths(false).isEmpty != false)
 
             Divider()
 
@@ -605,7 +599,7 @@ private struct BaileyCommands: Commands {
             Button(String(localized: "Reveal in Finder", table: "Sidebar")) {
                 pathActions?.revealInFinder()
             }
-            .keyboardShortcut(PathMenuShortcut.reveal)
+            .keyboardShortcut(settings.shortcut(for: .revealInFinder))
             .disabled(pathActions?.revealablePaths().isEmpty != false)
 
             Button(fileProjectForMenu?.fileTree.showExcluded == true

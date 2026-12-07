@@ -252,16 +252,6 @@
         }
       }
     },
-    "Copy Relative Paths" : {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "复制所选相对路径"
-          }
-        }
-      }
-    },
     "Cut" : {
       "localizations" : {
         "zh-Hans" : {
@@ -755,6 +745,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "复制"
+          }
+        }
+      }
+    },
+    "Absolute Path" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "绝对路径"
+          }
+        }
+      }
+    },
+    "Relative Path" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "相对路径"
           }
         }
       }

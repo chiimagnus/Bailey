@@ -10,7 +10,9 @@ enum HistoricalWorkingFileAction {
     case revealInFinder
 
     @ViewBuilder
-    static func pathMenu(isLocal: Bool, perform: @escaping (Self) -> Void) -> some View {
+    static func pathMenu(
+        isLocal: Bool, settings: AppSettings = .shared, perform: @escaping (Self) -> Void
+    ) -> some View {
         Button(String(localized: "Reveal in File Manager", table: "Interface")) {
             perform(.revealInFiles)
         }
@@ -18,9 +20,9 @@ enum HistoricalWorkingFileAction {
             Button(String(localized: "Reveal in Finder", table: "Interface")) {
                 perform(.revealInFinder)
             }
-            .keyboardShortcut(PathMenuShortcut.reveal)
+            .keyboardShortcut(settings.shortcut(for: .revealInFinder))
         }
-        FocusedPathActions.copyPathMenu { perform(.copyPath(absolute: $0)) }
+        FocusedPathActions.copyPathMenu(settings: settings) { perform(.copyPath(absolute: $0)) }
     }
 
     func perform(

@@ -328,48 +328,58 @@ final class AppIdentityTests: XCTestCase {
     }
 
     @MainActor
-    func testNativeEditAlternatesPreservePrimaryRowsAndUniqueShortcuts() throws {
+    func testNativeEditKeepsStandardRespondersAndIndependentUniqueShortcuts() throws {
         let main = try XCTUnwrap(NSApp.mainMenu)
-        let menus = main.items.compactMap(\.submenu)
-        let edit = try XCTUnwrap(menus.first { menu in
+        let edit = try XCTUnwrap(main.items.compactMap(\.submenu).first { menu in
             menu.items.contains { $0.action == #selector(TreeKeyboardView.copy(_:)) }
                 && menu.items.contains { $0.action == #selector(TreeKeyboardView.paste(_:)) }
         })
-        let groups: [(Selector, String, [(String, NSEvent.ModifierFlags)])] = [
-            (#selector(TreeKeyboardView.copy(_:)), "c", [
-                ("Copy Path", [.command, .option]), ("Copy Relative Path", [.command, .option, .shift])
-            ]),
-            (#selector(TreeKeyboardView.paste(_:)), "v", [("Move Here", [.command, .option])]),
-            (#selector(TreeKeyboardView.selectAll(_:)), "a", [("Deselect", [.command, .option])])
+        let standard: [(Selector, String, NSEvent.ModifierFlags)] = [
+            (#selector(TreeKeyboardView.cut(_:)), "x", .command),
+            (#selector(TreeKeyboardView.copy(_:)), "c", .command),
+            (#selector(TreeKeyboardView.paste(_:)), "v", .command),
+            (#selector(TreeKeyboardView.selectAll(_:)), "a", .command),
+            (#selector(TreeKeyboardView.delete(_:)), String(UnicodeScalar(NSBackspaceCharacter)!), [])
         ]
-        for (action, key, alternates) in groups {
-            let primary = try XCTUnwrap(edit.items.first { $0.action == action })
-            XCTAssertNil(primary.target, "Standard Edit items must resolve the active responder")
-            XCTAssertEqual(primary.keyEquivalent, key)
-            XCTAssertEqual(primary.keyEquivalentModifierMask, .command)
-            XCTAssertFalse(primary.isAlternate)
-            for (offset, (title, modifiers)) in alternates.enumerated() {
-                let item = try XCTUnwrap(edit.item(at: edit.index(of: primary) + offset + 1))
-                XCTAssertEqual(item.title, String(localized: String.LocalizationValue(title), table: "Sidebar"))
-                XCTAssertTrue(item.isAlternate)
-                XCTAssertEqual(item.keyEquivalent, key)
-                XCTAssertEqual(item.keyEquivalentModifierMask, modifiers)
-                XCTAssertEqual(menus.flatMap(\.items).filter {
-                    $0.keyEquivalent == key && $0.keyEquivalentModifierMask == modifiers
-                }.count, 1)
-            }
+        for (action, key, modifiers) in standard {
+            let matches = edit.items.filter { $0.action == action }
+            XCTAssertEqual(matches.count, 1)
+            let item = try XCTUnwrap(matches.first)
+            XCTAssertNil(item.target, "Standard Edit items must resolve the active responder")
+            XCTAssertEqual(item.keyEquivalent, key)
+            XCTAssertEqual(item.keyEquivalentModifierMask, modifiers)
+            XCTAssertFalse(item.isAlternate)
         }
+
+        let copy = try XCTUnwrap(edit.items.first {
+            $0.title == String(localized: "Copy Path", table: "Sidebar")
+        })
+        XCTAssertTrue(copy.keyEquivalent.isEmpty)
+        XCTAssertFalse(copy.isAlternate)
+        let paths = try XCTUnwrap(copy.submenu)
+        paths.update()
         let file = try XCTUnwrap(main.items.first {
             $0.title == String(localized: "File", table: "Interface")
         }?.submenu)
-        let reveal = try XCTUnwrap(file.items.first {
-            $0.title == String(localized: "Reveal in Finder", table: "Sidebar")
-        })
-        XCTAssertEqual(reveal.keyEquivalent, "r")
-        XCTAssertEqual(reveal.keyEquivalentModifierMask, [.command, .option])
-        XCTAssertEqual(menus.flatMap(\.items).filter {
-            $0.keyEquivalent == "r" && $0.keyEquivalentModifierMask == [.command, .option]
-        }.count, 1)
+        let defaults: [(NSMenu, String, String, NSEvent.ModifierFlags)] = [
+            (paths, "Absolute Path", "c", [.command, .option]),
+            (paths, "Relative Path", "c", [.command, .option, .shift]),
+            (edit, "Move Here", "v", [.command, .option]),
+            (edit, "Deselect", "a", [.command, .option]),
+            (file, "Reveal in Finder", "r", [.command, .option])
+        ]
+        let items = systemMenuItems(in: main)
+        for (menu, title, key, modifiers) in defaults {
+            let item = try XCTUnwrap(menu.items.first {
+                $0.title == String(localized: String.LocalizationValue(title), table: "Sidebar")
+            })
+            XCTAssertEqual(item.keyEquivalent, key)
+            XCTAssertEqual(item.keyEquivalentModifierMask, modifiers)
+            XCTAssertFalse(item.isAlternate, "A user binding is not synthesized from a primary item")
+            XCTAssertEqual(items.filter {
+                $0.keyEquivalent == key && $0.keyEquivalentModifierMask == modifiers
+            }.count, 1, "Each rebindable action has exactly one native system menu entry")
+        }
     }
 
     @MainActor
@@ -632,12 +642,12 @@ final class AppIdentityTests: XCTestCase {
         XCTAssertEqual(delete.keyEquivalentModifierMask, .command,
                        "Adding a Panel row must not reconfigure the unrelated Edit menu")
 
-        let editChange = NSMenuItem(title: "Edit Probe", action: #selector(TreeKeyboardView.copy(_:)),
-                                    keyEquivalent: "")
-        edit.addItem(editChange)
-        defer { edit.removeItem(editChange) }
+        let deleteIndex = edit.index(of: delete)
+        XCTAssertGreaterThanOrEqual(deleteIndex, 0)
+        edit.removeItem(delete)
+        edit.insertItem(delete, at: deleteIndex)
         XCTAssertEqual(delete.keyEquivalent, originalKey,
-                       "Edit changes must still restore the native Delete shortcut")
+                       "Re-registering the actual native Delete item must restore its shortcut")
         XCTAssertTrue(delete.keyEquivalentModifierMask.isEmpty)
     }
 

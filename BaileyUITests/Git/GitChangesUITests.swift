@@ -2080,8 +2080,10 @@ final class GitChangesUITests: XCTestCase {
         let edit = app.menuBars.menuBarItems["Edit"]
         edit.click()
         XCTAssertFalse(WorkspaceUITestSupport.menuItem("Copy", in: edit).isEnabled)
-        XCTAssertTrue(WorkspaceUITestSupport.menuItem("Copy Path", in: edit).isEnabled)
-        XCTAssertTrue(WorkspaceUITestSupport.menuItem("Copy Relative Path", in: edit).isEnabled)
+        let editCopyPath = WorkspaceUITestSupport.menuItem("Copy Path", in: edit)
+        XCTAssertTrue(editCopyPath.isEnabled)
+        XCTAssertTrue(try WorkspaceUITestSupport.visibleSubmenuItem("Relative Path", below: editCopyPath).isEnabled)
+        XCTAssertTrue(try WorkspaceUITestSupport.visibleSubmenuItem("Absolute Path", below: editCopyPath).isEnabled)
         app.typeKey(.escape, modifierFlags: [])
 
         b.rightClick()
@@ -2090,12 +2092,11 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertTrue(menu.menuItems["Open File"].exists)
         XCTAssertFalse(menu.menuItems["Open Changes"].exists)
         XCTAssertFalse(menu.menuItems["Copy"].exists)
-        let absolute = menu.menuItems["Copy Path"]
-        let relative = menu.menuItems["Copy Relative Path"]
-        XCTAssertTrue(absolute.exists && relative.exists)
-        XCTAssertLessThan(menu.menuItems["Open File"].frame.midY, absolute.frame.midY)
-        XCTAssertEqual(absolute.frame.midY, relative.frame.midY, accuracy: 2,
-                       "Path variants must occupy the same native menu row")
+        let copyPath = menu.menuItems["Copy Path"]
+        XCTAssertTrue(copyPath.exists)
+        XCTAssertLessThan(menu.menuItems["Open File"].frame.midY, copyPath.frame.midY)
+        XCTAssertFalse(menu.menuItems["Copy Paths"].exists,
+                       "A single changed file must use a single path submenu")
         XCTAssertFalse(menu.menuItems["Select All"].exists)
         XCTAssertFalse(menu.menuItems["Deselect"].exists)
         app.typeKey("c", modifierFlags: [.command, .option])
@@ -2182,7 +2183,7 @@ final class GitChangesUITests: XCTestCase {
             XCTAssertFalse(menu.menuItems[forbidden].exists, "Batch menu unexpectedly includes \(forbidden)")
         }
         XCTAssertTrue(menu.menuItems["Reveal in Finder"].exists)
-        XCTAssertTrue(menu.menuItems["Copy Relative Paths"].exists)
+        XCTAssertTrue(menu.menuItems["Copy Paths"].exists)
         app.typeKey("c", modifierFlags: [.command, .option, .shift])
         let copiedBoth = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             let text = NSPasteboard.general.string(forType: .string) ?? ""
@@ -2219,7 +2220,7 @@ final class GitChangesUITests: XCTestCase {
         deletedRow.rightClick()
         let changesMenu = app.menus.matching(identifier: "bailey.tree.file").firstMatch
         XCTAssertTrue(changesMenu.waitForExistence(timeout: 8))
-        for title in ["Open File", "Copy Path", "Copy Relative Path", "Reveal in Finder"] {
+        for title in ["Open File", "Copy Path", "Copy Paths", "Reveal in Finder"] {
             XCTAssertFalse(changesMenu.menuItems[title].exists)
         }
         app.typeKey(.escape, modifierFlags: [])
@@ -2231,7 +2232,7 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertTrue(existingDiff.waitForExistence(timeout: 15))
 
         existingDiff.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).rightClick()
-        XCTAssertTrue(app.menuItems["Copy Relative Path"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.menuItems["Copy Path"].waitForExistence(timeout: 8))
         app.typeKey("c", modifierFlags: [.command, .option, .shift])
         WorkspaceUITestSupport.assertClipboard("menu-existing.txt", "The Staged Diff tab supplies the path")
         XCTAssertTrue(existingDiff.isSelected, "Copy must keep the Staged Diff in view")

@@ -1488,7 +1488,13 @@ final class WorkspaceDockUITests: XCTestCase {
         let fixture = try WorkspaceUITestFixture(in: self)
         let first = try fixture.file("left.txt", text: "first\n")
         let second = try fixture.file("right.txt", text: "second\n")
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        let config = try WorkspaceUITestFixture(in: self)
+        _ = try config.file(".config/bailey-dev/config.toml", text: """
+        shortcuts.copy-relative-path = "control+command+u"
+        """)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: config.root, project: fixture.root
+        )
         let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
             withBundleIdentifier: "chiimagnus.bailey.dev").compactMap(\.bundleURL).first)
         XCTAssertTrue(bundle.path.contains("DerivedData-Dev/Build/Products/Debug/"))
@@ -1512,20 +1518,20 @@ final class WorkspaceDockUITests: XCTestCase {
         a.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).rightClick()
         XCTAssertNotEqual(try contextOutlinePixels(of: a), before,
                           "The inactive tab must visibly become the native context target")
-        XCTAssertTrue(app.menuItems["Copy Relative Path"].waitForExistence(timeout: 8))
-        app.typeKey("c", modifierFlags: [.command, .option, .shift])
+        XCTAssertTrue(app.menuItems["Copy Path"].firstMatch.waitForExistence(timeout: 8))
+        app.typeKey("u", modifierFlags: [.command, .control])
         let copiedContextPath = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             NSPasteboard.general.string(forType: .string) == "left.txt"
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [copiedContextPath], timeout: 5), .completed,
-                       "The File menu must use the right-clicked inactive tab, not the active one")
+                       "The right-click menu must use the inactive target, not the active tab")
         XCTAssertTrue(a.exists && b.isSelected)
-        app.typeKey("c", modifierFlags: [.command, .option, .shift])
+        app.typeKey("u", modifierFlags: [.command, .control])
         let copiedActivePath = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             NSPasteboard.general.string(forType: .string) == "right.txt"
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [copiedActivePath], timeout: 5), .completed,
-                       "After context copy, the File menu must return to the active tab")
+                       "The same shortcut outside the right-click menu must target the active tab")
         a.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).rightClick()
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(a.waitForNonExistence(timeout: 12))

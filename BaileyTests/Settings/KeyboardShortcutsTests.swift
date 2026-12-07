@@ -198,6 +198,125 @@ final class KeyboardShortcutsTests: XCTestCase {
         XCTAssertNil(newFolder.badge)
     }
 
+    func testCopyPathSubmenuUsesRebindingAndLeavesUnboundActionClickable() throws {
+        let settings = load()
+        try settings.setShortcut(.init(key: "j", modifiers: [.command, .control]), for: .copyAbsolutePath)
+        try settings.setShortcut(nil, for: .copyRelativePath)
+        let reloaded = load()
+        var copied: [Bool] = []
+        let menu = NSHostingMenu(rootView: FocusedPathActions.copyPathMenu(
+            settings: reloaded, canCopyAbsolute: true, canCopyRelative: true
+        ) { copied.append($0) })
+        menu.update()
+        let parent = try XCTUnwrap(menu.items.first {
+            $0.title == String(localized: "Copy Path", table: "Sidebar")
+        })
+        let submenu = try XCTUnwrap(parent.submenu)
+        submenu.update()
+        let absolute = try XCTUnwrap(submenu.items.first {
+            $0.title == String(localized: "Absolute Path", table: "Sidebar")
+        })
+        let relative = try XCTUnwrap(submenu.items.first {
+            $0.title == String(localized: "Relative Path", table: "Sidebar")
+        })
+        XCTAssertEqual(absolute.keyEquivalent, "j")
+        XCTAssertEqual(absolute.keyEquivalentModifierMask, [.command, .control])
+        XCTAssertTrue(relative.keyEquivalent.isEmpty)
+        XCTAssertFalse(relative.isAlternate)
+        XCTAssertTrue(relative.isEnabled)
+        let reassigned = try keyDown("j", modifiers: [.command, .control], keyCode: 38)
+        XCTAssertTrue(menu.performKeyEquivalent(with: reassigned), "Parent menu must dispatch into the submenu")
+        let oldAbsolute = try keyDown("c", modifiers: [.command, .option], keyCode: 8)
+        let oldRelative = try keyDown("C", modifiers: [.command, .option, .shift], keyCode: 8)
+        XCTAssertFalse(menu.performKeyEquivalent(with: oldAbsolute))
+        XCTAssertFalse(menu.performKeyEquivalent(with: oldRelative))
+        XCTAssertEqual(copied, [true])
+        submenu.performActionForItem(at: submenu.index(of: relative))
+        XCTAssertEqual(copied, [true, false])
+    }
+
+    func testCopyPathSubmenuKeepsAvailablePathTypesIndependent() throws {
+        let menu = NSHostingMenu(rootView: FocusedPathActions.copyPathMenu(
+            settings: load(), canCopyAbsolute: true, canCopyRelative: false
+        ) { _ in XCTFail("An availability check must not copy anything") })
+        menu.update()
+        let parent = try XCTUnwrap(menu.items.first { $0.submenu != nil })
+        let submenu = try XCTUnwrap(parent.submenu)
+        submenu.update()
+        XCTAssertTrue(parent.isEnabled)
+        XCTAssertEqual(submenu.items.filter(\.isEnabled).map(\.title),
+                       [String(localized: "Absolute Path", table: "Sidebar")])
+    }
+
+    func testHistoricalFinderMenuUsesItsOwnBindingAndKeepsUnboundActionAvailable() throws {
+        let settings = load()
+        let title = String(localized: "Reveal in Finder", table: "Interface")
+        var reveals = 0
+        func makeMenu(_ settings: AppSettings, isLocal: Bool) -> NSMenu {
+            let menu = NSHostingMenu(rootView: HistoricalWorkingFileAction.pathMenu(
+                isLocal: isLocal, settings: settings
+            ) { action in
+                if case .revealInFinder = action { reveals += 1 }
+            })
+            menu.update()
+            return menu
+        }
+        let stock = makeMenu(settings, isLocal: true)
+        let original = try XCTUnwrap(stock.items.first { $0.title == title })
+        XCTAssertEqual(original.keyEquivalent, "r")
+        XCTAssertEqual(original.keyEquivalentModifierMask, [.command, .option])
+        XCTAssertFalse(makeMenu(settings, isLocal: false).items.contains { $0.title == title })
+
+        try settings.setShortcut(.init(key: "k", modifiers: [.command, .control]), for: .revealInFinder)
+        let reloaded = load()
+        XCTAssertEqual(reloaded.shortcutBinding(for: .reloadPage), ShortcutCommand.reloadPage.defaultBinding)
+        let rebound = makeMenu(reloaded, isLocal: true)
+        let reassigned = try keyDown("k", modifiers: [.command, .control], keyCode: 40)
+        let old = try keyDown("r", modifiers: [.command, .option], keyCode: 15)
+        let reload = try keyDown("r", modifiers: .command, keyCode: 15)
+        XCTAssertFalse(rebound.performKeyEquivalent(with: old))
+        XCTAssertFalse(rebound.performKeyEquivalent(with: reload))
+        XCTAssertTrue(rebound.performKeyEquivalent(with: reassigned))
+        XCTAssertEqual(reveals, 1)
+
+        try settings.setShortcut(nil, for: .revealInFinder)
+        let unbound = makeMenu(load(), isLocal: true)
+        let item = try XCTUnwrap(unbound.items.first { $0.title == title })
+        XCTAssertTrue(item.isEnabled)
+        XCTAssertTrue(item.keyEquivalent.isEmpty)
+        XCTAssertFalse(unbound.performKeyEquivalent(with: old))
+        XCTAssertFalse(unbound.performKeyEquivalent(with: reassigned))
+        unbound.performActionForItem(at: unbound.index(of: item))
+        XCTAssertEqual(reveals, 2, "Unbinding must not remove the explicit Finder action")
+    }
+
+    private func keyDown(_ character: String, modifiers: NSEvent.ModifierFlags, keyCode: UInt16) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+            windowNumber: 0, context: nil, characters: character, charactersIgnoringModifiers: character,
+            isARepeat: false, keyCode: keyCode
+        ))
+    }
+
+    func testEditMenuDefaultsCanBeReassignedOnlyAfterTheirOwnersReleaseThem() throws {
+        let settings = load()
+        let commands: [ShortcutCommand] = [
+            .copyAbsolutePath, .copyRelativePath, .revealInFinder, .moveFilesHere, .deselect,
+        ]
+        for command in commands {
+            let binding = command.defaultBinding
+            XCTAssertThrowsError(try settings.setShortcut(binding, for: .newFile)) {
+                XCTAssertEqual($0 as? ShortcutBindingError, .conflict(command))
+            }
+            try settings.setShortcut(nil, for: command)
+            try settings.setShortcut(binding, for: .newFile)
+            XCTAssertEqual(load().shortcutBinding(for: .newFile), binding)
+            XCTAssertNil(load().shortcutBinding(for: command))
+            try settings.resetShortcut(for: .newFile)
+            try settings.resetShortcut(for: command)
+        }
+    }
+
     func testEveryCurrentlyAvailableLetterRoundTripsAsALogicalKey() throws {
         let settings = load()
         for key in "abceghijklmnoprstuvwxyz" {
@@ -221,6 +340,10 @@ final class KeyboardShortcutsTests: XCTestCase {
             (.showFiles, "e", [.shift, .command]), (.showGit, "g", [.shift, .command]),
             (.newFile, "n", .command), (.newFolder, "n", [.option, .command]),
             (.openFile, "o", .command), (.stageAll, "y", [.shift, .command]),
+            (.copyAbsolutePath, "c", [.command, .option]),
+            (.copyRelativePath, "c", [.command, .option, .shift]),
+            (.revealInFinder, "r", [.command, .option]),
+            (.moveFilesHere, "v", [.command, .option]), (.deselect, "a", [.command, .option]),
             (.diffLayout, "u", [.option, .command]), (.newTerminal, "t", .command),
             (.clearTerminal, "k", .command), (.focusAddressBar, "l", .command),
             (.reloadPage, "r", .command), (.newWindow, "n", [.shift, .command]),
@@ -342,6 +465,7 @@ final class KeyboardShortcutsTests: XCTestCase {
         let customized: [ShortcutCommand: Character] = [
             .addProjects: "j", .stageAll: "g", .restoreClosedItem: "t", .diffLayout: "o",
             .openFile: "i", .clearTerminal: "k", .reloadPage: "r", .newWindow: "n",
+            .moveFilesHere: "v", .deselect: "a",
         ]
         for (command, key) in customized {
             try settings.setShortcut(.init(key: key, modifiers: [.control, .command]), for: command)
@@ -480,8 +604,7 @@ final class KeyboardShortcutsTests: XCTestCase {
             "command+q", "control+command+q", "option+command+q", "shift+option+command+q",
             "command+w", "option+command+w",
             "command+[", "command+]",
-            "option+command+c", "shift+option+command+c", "option+command+r",
-            "option+command+a", "option+command+v", "shift+command+?", "command+?",
+            "shift+command+?", "command+?",
             "shift+command+3", "shift+command+#", "control+command+d", "control+command+f",
         ] {
             let binding = try XCTUnwrap(ShortcutBinding(configValue: wire))

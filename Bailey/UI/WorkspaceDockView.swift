@@ -1355,7 +1355,7 @@ struct DockTabGroupView: View {
                           current.workspaceIdentity == nil else { return }
                     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: current.path)])
                 }
-                .keyboardShortcut(PathMenuShortcut.reveal)
+                .keyboardShortcut(AppSettings.shared.shortcut(for: .revealInFinder))
             }
             let actions = FocusedPathActions.file(file, in: project) { currentMenuTab(tabID) != nil }
             actions.copyPathMenu()
@@ -1377,7 +1377,7 @@ struct DockTabGroupView: View {
                     Button(String(localized: "Reveal in Finder", table: "Interface")) {
                         actions.revealInFinder()
                     }
-                    .keyboardShortcut(PathMenuShortcut.reveal)
+                    .keyboardShortcut(AppSettings.shared.shortcut(for: .revealInFinder))
                 }
                 actions.copyPathMenu()
                 Divider()

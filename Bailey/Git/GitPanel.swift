@@ -2768,7 +2768,7 @@ struct GitPanel: View {
                     revealablePaths(for: target).map { URL(fileURLWithPath: $0) }
                 )
             }
-            .keyboardShortcut(PathMenuShortcut.reveal)
+            .keyboardShortcut(AppSettings.shared.shortcut(for: .revealInFinder))
         }
     }
 
@@ -3308,7 +3308,7 @@ private struct GitEntryRow: View {
                 guard !paths.isEmpty else { return }
                 NSWorkspace.shared.activateFileViewerSelecting(paths.map { URL(fileURLWithPath: $0) })
             }
-            .keyboardShortcut(PathMenuShortcut.reveal)
+            .keyboardShortcut(AppSettings.shared.shortcut(for: .revealInFinder))
         }
         if let pathActions, hasPath { pathActions.copyPathMenu(multiple: multipleSelection) }
     }

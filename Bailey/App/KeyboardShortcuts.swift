@@ -5,6 +5,11 @@ enum ShortcutCommand: String, CaseIterable {
     case newFile = "new-file"
     case newFolder = "new-folder"
     case openFile = "open-file"
+    case copyAbsolutePath = "copy-absolute-path"
+    case copyRelativePath = "copy-relative-path"
+    case revealInFinder = "reveal-in-finder"
+    case moveFilesHere = "move-files-here"
+    case deselect = "deselect"
     case saveFile = "save-file"
     case find = "find"
     case showFiles = "show-files"
@@ -110,7 +115,8 @@ enum ShortcutCommand: String, CaseIterable {
         case .tabPosition1, .tabPosition2, .tabPosition3,
              .tabPosition4, .tabPosition5, .tabPosition6,
              .tabPosition7, .tabPosition8, .tabPosition9: .workspace
-        case .newFile, .newFolder, .openFile, .saveFile, .find, .showFiles: .files
+        case .newFile, .newFolder, .openFile, .saveFile, .find, .showFiles,
+             .copyAbsolutePath, .copyRelativePath, .revealInFinder, .moveFilesHere, .deselect: .files
         case .showGit, .stageAll, .diffLayout: .git
         case .newTerminal, .clearTerminal: .terminal
         case .focusAddressBar, .reloadPage: .browser
@@ -135,6 +141,11 @@ enum ShortcutCommand: String, CaseIterable {
         case .newFile: LocalizedStringResource("New File…", table: "Sidebar")
         case .newFolder: LocalizedStringResource("New Folder…", table: "Sidebar")
         case .openFile: LocalizedStringResource("Open File…", table: "Interface")
+        case .copyAbsolutePath: LocalizedStringResource("Copy Path", table: "Sidebar")
+        case .copyRelativePath: LocalizedStringResource("Copy Relative Path", table: "Sidebar")
+        case .revealInFinder: LocalizedStringResource("Reveal in Finder", table: "Sidebar")
+        case .moveFilesHere: LocalizedStringResource("Move Here", table: "Sidebar")
+        case .deselect: LocalizedStringResource("Deselect", table: "Sidebar")
         case .saveFile: LocalizedStringResource("Save", table: "Interface")
         case .find: LocalizedStringResource("Find…", table: "Interface")
         case .showFiles: LocalizedStringResource("File Manager", table: "Sidebar")
@@ -179,6 +190,11 @@ enum ShortcutCommand: String, CaseIterable {
         case .newFile: ShortcutBinding(key: "n", modifiers: .command)
         case .newFolder: ShortcutBinding(key: "n", modifiers: [.command, .option])
         case .openFile: ShortcutBinding(key: "o", modifiers: .command)
+        case .copyAbsolutePath: ShortcutBinding(key: "c", modifiers: [.command, .option])
+        case .copyRelativePath: ShortcutBinding(key: "c", modifiers: [.command, .option, .shift])
+        case .revealInFinder: ShortcutBinding(key: "r", modifiers: [.command, .option])
+        case .moveFilesHere: ShortcutBinding(key: "v", modifiers: [.command, .option])
+        case .deselect: ShortcutBinding(key: "a", modifiers: [.command, .option])
         case .saveFile: ShortcutBinding(key: "s", modifiers: .command)
         case .find: ShortcutBinding(key: "f", modifiers: .command)
         case .showFiles: ShortcutBinding(key: "e", modifiers: [.command, .shift])
@@ -375,13 +391,13 @@ struct ShortcutBinding: Hashable {
             // Native editing, app/window lifetime, Settings history and Help.
             return "abceghimquvwxz.;[]`?".contains(key)
         case [.option, .command]:
-            // Files/Edit alternate commands and native app/window variants.
-            return "achmqrvw".contains(key)
+            // Native app/window variants, including the Close Other Tabs alternate.
+            return "hmqw".contains(key)
         case [.shift, .command]:
             // Confirmation-sensitive lifecycle, system capture, Help and File preview.
             return "3456#$%^/gqvwz`?".contains(key)
         case [.shift, .option, .command]:
-            return "cqv".contains(key)
+            return "qv".contains(key)
         case [.control, .command]:
             return "dfq".contains(key)
         default:

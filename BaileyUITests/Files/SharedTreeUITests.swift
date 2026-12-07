@@ -38,8 +38,31 @@ final class SharedTreeUITests: XCTestCase {
         app.typeKey(XCUIKeyboardKey.downArrow, modifierFlags: [])
         app.typeKey("a", modifierFlags: .command)
         XCTAssertTrue(a.isSelected && b.isSelected, "Files still owns keyboard focus after deselection")
-        app.typeKey("a", modifierFlags: [.command, .option])
-        XCTAssertFalse(a.isSelected || b.isSelected, "The Files-native Edit shortcut also works off-menu")
+        func assertNativeDeselect(_ context: String) {
+            app.typeKey("a", modifierFlags: [.command, .option])
+            let deselected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                !a.isSelected && !b.isSelected
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [deselected], timeout: 3), .completed, context)
+        }
+        assertNativeDeselect("The Files-native Edit shortcut works without opening the main menu")
+
+        app.typeKey("a", modifierFlags: .command)
+        XCTAssertTrue(a.isSelected && b.isSelected)
+        let edit = app.menuBars.menuBarItems["Edit"]
+        edit.click()
+        let deselect = WorkspaceUITestSupport.menuItem("Deselect", in: edit)
+        XCTAssertTrue(deselect.isEnabled)
+        app.typeKey(.escape, modifierFlags: [])
+        let editDismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard deselect.exists else { return true }
+            let frame = deselect.frame
+            return frame.width <= 0 || frame.height <= 0 || !frame.midX.isFinite || !frame.midY.isFinite
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [editDismissed], timeout: 5), .completed,
+                       "The actual Edit menu must finish dismissing before testing off-menu input")
+        XCTAssertTrue(a.isSelected && b.isSelected, "Closing Edit must leave the selection alone")
+        assertNativeDeselect("The Files-native shortcut works again after the real Edit menu closes")
         app.typeKey(XCUIKeyboardKey.space, modifierFlags: [])
         XCTAssertTrue(!a.isSelected && b.isSelected, "Edit Deselect preserves the Files cursor")
 
@@ -145,7 +168,10 @@ final class SharedTreeUITests: XCTestCase {
         target.rightClick()
         let menu = app.windows.firstMatch.menus.matching(identifier: "bailey.tree.folder").firstMatch
         let command = WorkspaceUITestSupport.menuItem("Move Here", in: menu)
-        try WorkspaceUITestSupport.assertOptionAlternate(WorkspaceUITestSupport.menuItem("Paste", in: menu), command)
+        let paste = WorkspaceUITestSupport.menuItem("Paste", in: menu)
+        XCTAssertTrue(paste.exists && command.exists)
+        XCTAssertNotEqual(paste.frame.midY, command.frame.midY,
+                          "Move Here and Paste are distinct native commands without holding Option")
         XCTAssertTrue(command.isEnabled, "Public Finder file URLs are eligible for explicit move")
         app.typeKey("v", modifierFlags: [.command, .option])
         let moved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -218,7 +244,7 @@ final class SharedTreeUITests: XCTestCase {
         XCTAssertTrue(target.waitForExistence(timeout: 15))
         first.click()
         target.rightClick()
-        XCTAssertTrue(app.menuItems["Copy Relative Path"].waitForExistence(timeout: 8),
+        XCTAssertTrue(app.menuItems["Copy Path"].waitForExistence(timeout: 8),
                       "Context target must expose its own menu")
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         XCTAssertTrue(first.isSelected && !target.isSelected,
@@ -248,7 +274,7 @@ final class SharedTreeUITests: XCTestCase {
         b.rightClick()
         XCTAssertTrue(a.isSelected && !b.isSelected,
                       "Right click must preserve Selection while targeting B temporarily")
-        XCTAssertTrue(app.menuItems["Copy Relative Path"].waitForExistence(timeout: 8),
+        XCTAssertTrue(app.menuItems["Copy Path"].waitForExistence(timeout: 8),
                       "Right-click menu must remain open when Cmd-C is sent")
         app.typeKey("c", modifierFlags: .command)
 
@@ -276,7 +302,7 @@ final class SharedTreeUITests: XCTestCase {
         b.rightClick()
         XCTAssertTrue(a.isSelected && !b.isSelected,
                       "Right click must preserve Selection while targeting B temporarily")
-        XCTAssertTrue(app.menuItems["Copy Relative Path"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.menuItems["Copy Path"].waitForExistence(timeout: 8))
         app.typeKey("c", modifierFlags: .command)
 
         expectFilesClipboard(target.path)
@@ -377,7 +403,7 @@ final class SharedTreeUITests: XCTestCase {
         let firstMenu = app.menus.matching(identifier: "bailey.tree.folder").firstMatch
         XCTAssertTrue(firstMenu.waitForExistence(timeout: 10))
         XCTAssertTrue(WorkspaceUITestSupport.menuItem("New File…", in: firstMenu).exists)
-        XCTAssertTrue(firstMenu.menuItems["Copy Relative Path"].exists)
+        XCTAssertTrue(firstMenu.menuItems["Copy Path"].exists)
         firstMenu.typeKey("n", modifierFlags: .command)
         let fileName = window.textFields.matching(
             NSPredicate(format: "placeholderValue == %@", "File name")
@@ -399,7 +425,7 @@ final class SharedTreeUITests: XCTestCase {
         let secondMenu = app.menus.matching(identifier: "bailey.tree.folder").firstMatch
         XCTAssertTrue(secondMenu.waitForExistence(timeout: 10))
         XCTAssertTrue(WorkspaceUITestSupport.menuItem("New Folder…", in: secondMenu).exists)
-        XCTAssertTrue(secondMenu.menuItems["Copy Relative Path"].exists)
+        XCTAssertTrue(secondMenu.menuItems["Copy Path"].exists)
         secondMenu.typeKey("n", modifierFlags: [.option, .command])
         let folderName = window.textFields.matching(
             NSPredicate(format: "placeholderValue == %@", "Folder name")
@@ -593,12 +619,12 @@ final class SharedTreeUITests: XCTestCase {
         XCTAssertTrue(c.waitForExistence(timeout: 15))
         a.click()
         b.rightClick()
-        XCTAssertTrue(app.menuItems["Copy Relative Path"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.menuItems["Copy Path"].waitForExistence(timeout: 8))
         XCTAssertTrue(a.isSelected && !b.isSelected && !c.isSelected)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
         c.rightClick()
-        XCTAssertTrue(app.menuItems["Copy Relative Path"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.menuItems["Copy Path"].waitForExistence(timeout: 8))
         XCTAssertTrue(a.isSelected && !b.isSelected && !c.isSelected)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         XCTAssertTrue(a.isSelected && !b.isSelected && !c.isSelected)
@@ -693,7 +719,7 @@ final class SharedTreeUITests: XCTestCase {
             .matching(identifier: "bailey.tree.folder.component.0").firstMatch
         XCTAssertTrue(component.waitForExistence(timeout: 10))
         component.rightClick()
-        XCTAssertTrue(app.menuItems["Copy Relative Path"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.menuItems["Copy Path"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.menuItems["Unfold Directory"].exists)
         XCTAssertFalse(app.menuItems["Fold Directory"].exists)
         app.typeKey("c", modifierFlags: [.command, .option, .shift])
@@ -753,7 +779,7 @@ final class SharedTreeUITests: XCTestCase {
                 "Git Graph must not retain path-copy context targets on compact segments")
             compact().rightClick()
             XCTAssertFalse(window.menuItems["Copy Path"].exists)
-            XCTAssertFalse(window.menuItems["Copy Relative Path"].exists)
+            XCTAssertFalse(window.menuItems["Copy Paths"].exists)
             let before = compact().value as? String
             compact().click()
             XCTAssertNotEqual(compact().value as? String, before)

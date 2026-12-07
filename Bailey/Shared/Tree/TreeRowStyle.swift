@@ -6,12 +6,6 @@ enum TreeEditAction {
     case cut, copy, paste, moveTo, delete, selectAll, deselectAll
 }
 
-enum PathMenuShortcut {
-    static let copyAbsolute = KeyboardShortcut("c", modifiers: [.command, .option])
-    static let copyRelative = KeyboardShortcut("c", modifiers: [.command, .option, .shift])
-    static let reveal = KeyboardShortcut("r", modifiers: [.command, .option])
-}
-
 /// Only pointer input in this tree's window may modify a click selection.
 /// AX presses and unrelated keyboard events must not inherit stale modifiers.
 @MainActor

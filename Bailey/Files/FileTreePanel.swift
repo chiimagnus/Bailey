@@ -603,7 +603,7 @@ private struct FileTreeRow: View {
                     selection.map { URL(fileURLWithPath: $0) }
                 )
             }
-            .keyboardShortcut(PathMenuShortcut.reveal)
+            .keyboardShortcut(settings.shortcut(for: .revealInFinder))
         }
         if !isRemote || canCreate {
             Divider()
@@ -619,26 +619,16 @@ private struct FileTreeRow: View {
             if isCurrentTarget() { onCommand(.copy(selection, cut: false)) }
         }
         .keyboardShortcut("c", modifiers: .command)
-        .modifierKeyAlternate(.option) {
-            Button(multiple ? String(localized: "Copy Paths", table: "Sidebar")
-                   : String(localized: "Copy Path", table: "Sidebar")) {
-                guard isCurrentTarget() else { return }
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(selection.joined(separator: "\n"), forType: .string)
-            }
-            .keyboardShortcut(PathMenuShortcut.copyAbsolute)
-        }
-        .modifierKeyAlternate([.option, .shift]) {
-            Button(multiple ? String(localized: "Copy Relative Paths", table: "Sidebar")
-                   : String(localized: "Copy Relative Path", table: "Sidebar")) {
-                guard isCurrentTarget() else { return }
-                let root = model.rootPath == "/" ? "/" : model.rootPath + "/"
-                let paths = selection.filter { $0.hasPrefix(root) }
-                    .map { String($0.dropFirst(root.count)) }
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string)
-            }
-            .keyboardShortcut(PathMenuShortcut.copyRelative)
+
+        FocusedPathActions.copyPathMenu(
+            settings: settings, multiple: multiple,
+            canCopyRelative: !FocusedPathActions.relativePaths(selection, in: model.rootPath).isEmpty
+        ) { absolute in
+            guard isCurrentTarget() else { return }
+            let paths = absolute ? selection : FocusedPathActions.relativePaths(selection, in: model.rootPath)
+            guard !paths.isEmpty else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string)
         }
 
         if !multiple && target.isDirectory {
@@ -646,21 +636,17 @@ private struct FileTreeRow: View {
             let hasFiles = isRemote
                 ? NSPasteboard.general.availableType(from: [FileTreeClipboard.type]) != nil
                 : FileTreeClipboard.canReadFiles()
-            let paste = Button(pasteTitle) {
+            Button(pasteTitle) {
                 if isCurrentTarget() { onCommand(.paste(into: target.path)) }
             }
             .keyboardShortcut("v", modifiers: .command)
             .disabled(!hasFiles)
-            if isRemote {
-                paste
-            } else {
-                paste.modifierKeyAlternate(.option) {
-                    Button(String(localized: "Move Here", table: "Sidebar")) {
-                        if isCurrentTarget() { onCommand(.paste(into: target.path, move: true)) }
-                    }
-                    .keyboardShortcut("v", modifiers: [.command, .option])
-                    .disabled(!hasFiles)
+            if !isRemote {
+                Button(String(localized: "Move Here", table: "Sidebar")) {
+                    if isCurrentTarget() { onCommand(.paste(into: target.path, move: true)) }
                 }
+                .keyboardShortcut(settings.shortcut(for: .moveFilesHere))
+                .disabled(!hasFiles)
             }
         }
         Divider()
