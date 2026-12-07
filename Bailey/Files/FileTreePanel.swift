@@ -571,12 +571,14 @@ private struct FileTreeRow: View {
         let selection = target.path == item.path
             ? model.contextSelection(for: item) : [target.path]
         let multiple = selection.count > 1
-        if !multiple && target.isDirectory {
+        let canCreate = selection.count == 1
+        if canCreate {
+            let directory = target.isDirectory ? target.path : (target.path as NSString).deletingLastPathComponent
             let newFileTitle = String(localized: "New File…", table: "Sidebar")
             Button(newFileTitle) {
                 Task {
                     guard isCurrentTarget() else { return }
-                    await model.beginNewFile(in: target.path)
+                    await model.beginNewFile(in: directory)
                 }
             }
             .keyboardShortcut("n", modifiers: .command)
@@ -585,7 +587,7 @@ private struct FileTreeRow: View {
             Button(newFolderTitle) {
                 Task {
                     guard isCurrentTarget() else { return }
-                    await model.beginNewFolder(in: target.path)
+                    await model.beginNewFolder(in: directory)
                 }
             }
             .keyboardShortcut("n", modifiers: [.command, .option])
@@ -603,7 +605,7 @@ private struct FileTreeRow: View {
             }
             .keyboardShortcut(PathMenuShortcut.reveal)
         }
-        if !isRemote || (!multiple && target.isDirectory) {
+        if !isRemote || canCreate {
             Divider()
         }
         let cutTitle = String(localized: "Cut", table: "Sidebar")

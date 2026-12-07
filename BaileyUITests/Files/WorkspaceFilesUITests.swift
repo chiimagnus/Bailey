@@ -1498,6 +1498,8 @@ final class WorkspaceFilesUITests: XCTestCase {
                        "Multi-selection must not silently open only one file")
         XCTAssertFalse(selectedMenu.menuItems["Open in Default App"].exists)
         XCTAssertFalse(selectedMenu.menuItems["Paste"].exists)
+        XCTAssertFalse(selectedMenu.menuItems["New File…"].exists)
+        XCTAssertFalse(selectedMenu.menuItems["New Folder…"].exists)
         XCTAssertTrue(selectedMenu.menuItems["Copy"].exists,
                       "Copy transfers the selected files, not just their paths")
         XCTAssertTrue(selectedMenu.menuItems["Copy Paths"].exists)
@@ -2018,18 +2020,56 @@ final class WorkspaceFilesUITests: XCTestCase {
         XCTAssertTrue(row.waitForExistence(timeout: 15))
         let fileMenu = try fileContextMenu(for: row, in: app)
         let fileActions = Set(fileMenu.menuItems.allElementsBoundByIndex.map(\.title))
-        for title in ["Open in Default App", "Reveal in Finder", "Cut", "Copy",
-                      "Copy Path", "Copy Relative Path", "Rename", "Move to Trash"] {
+        for title in ["New File…", "New Folder…", "Open in Default App", "Reveal in Finder", "Cut",
+                      "Copy", "Copy Path", "Copy Relative Path", "Rename", "Move to Trash"] {
             XCTAssertTrue(fileActions.contains(title), "Missing file action: \(title)")
         }
-        for title in ["Open", "Move To…", "Duplicate", "New File…", "New Folder…",
-                      "Paste", "Open to the Side", "cd Here", "Unfold Directory", "Fold Directory"] {
+        for title in ["Open", "Move To…", "Duplicate", "Paste", "Open to the Side",
+                      "cd Here", "Unfold Directory", "Fold Directory"] {
             XCTAssertFalse(fileActions.contains(title), "Redundant file action: \(title)")
         }
         XCUIElement.perform(withKeyModifiers: [.option, .shift]) {
             fileMenu.menuItems["Copy Relative Path"].click()
         }
         XCTAssertEqual(NSPasteboard.general.string(forType: .string), "folder/leaf.txt")
+
+        let otherFolder = window.descendants(matching: .any)
+            .matching(identifier: "bailey.tree.folder")
+            .matching(NSPredicate(format: "label == %@", "folder copy")).firstMatch
+        XCTAssertTrue(otherFolder.waitForExistence(timeout: 10))
+        otherFolder.click()
+
+        let parent = nested.deletingLastPathComponent()
+        for (title, placeholder, name, isFolder) in [
+            ("New File…", "File name", "same level file.txt", false),
+            ("New Folder…", "Folder name", "same level folder", true)
+        ] {
+            let menu = try fileContextMenu(for: row, in: app)
+            let action = WorkspaceUITestSupport.menuItem(title, in: menu)
+            XCTAssertTrue(action.isEnabled)
+            action.click()
+
+            let field = window.textFields.matching(
+                NSPredicate(format: "placeholderValue == %@", placeholder)
+            ).firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 10))
+            field.typeText(name + "\n")
+            let created = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                var actualFolder = ObjCBool(false)
+                return FileManager.default.fileExists(
+                    atPath: parent.appendingPathComponent(name).path, isDirectory: &actualFolder
+                ) && actualFolder.boolValue == isFolder
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [created], timeout: 15), .completed)
+            XCTAssertFalse(FileManager.default.fileExists(
+                atPath: fixture.root.appendingPathComponent(name).path
+            ))
+            XCTAssertFalse(FileManager.default.fileExists(
+                atPath: folderCopy.deletingLastPathComponent().appendingPathComponent(name).path
+            ))
+            otherFolder.click()
+        }
+        XCTAssertEqual(try Data(contentsOf: parent.appendingPathComponent("same level file.txt")), Data())
         XCTAssertEqual(try Data(contentsOf: nested), Data("menu bytes\n".utf8))
     }
 
