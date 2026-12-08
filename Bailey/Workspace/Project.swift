@@ -874,8 +874,7 @@ final class Project: nonisolated Identifiable {
     /// Returns `true` if the user backed out — Cancel, or a save
     /// that failed — so a batch close can stop before tearing down other tabs.
     ///
-    /// This is `async` on purpose: awaiting the sheet means each prompt in a
-    /// batch is presented only after the previous one has fully dismissed.
+    /// Await each decision; the window presents queued sheets one at a time.
     @discardableResult
     private func saveBeforeClosing(
         _ content: PaneContent, in window: NSWindow?, hadPendingSave: Bool = false, rememberingClose: Bool
@@ -898,10 +897,13 @@ final class Project: nonisolated Identifiable {
     private func confirmCloseUnsaved(
         _ content: PaneContent, in window: NSWindow?, rememberingClose: Bool
     ) async -> Bool {
-        let response = await ProjectCloseConfirmation.present(title: content.title, in: window)
+        let response = await WorkspaceDialogs.owner(of: window)?.confirmClose(content.title) { [weak self] in
+            guard let self, let window, self.closeSheetWindow === window else { return false }
+            return self.tabs.contains { $0.content.id == content.id }
+        } ?? .cancel
 
         switch response {
-        case .alertFirstButtonReturn: // Save
+        case .save:
             await content.save()
             // Keep the tab open if the write failed; the error bar shows why.
             guard !content.hasUnresolvedSave else {
@@ -910,10 +912,10 @@ final class Project: nonisolated Identifiable {
             }
             removeTabWithContent(content.id, rememberingClose: rememberingClose)
             return false
-        case .alertSecondButtonReturn: // Don't Save
+        case .discard:
             removeTabWithContent(content.id, rememberingClose: rememberingClose)
             return false
-        default: // Cancel
+        case .cancel:
             content.suspendAutoSaveForClose(false)
             return true
         }

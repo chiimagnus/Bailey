@@ -164,35 +164,18 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
     }
 
     func testNativeUnsavedConfirmationPreservesSheetAndButtonSemantics() async throws {
-        let alert = ProjectCloseConfirmation.alert(title: "draft.txt")
-        XCTAssertEqual(alert.alertStyle, .warning)
-        let title = "draft.txt"
-        XCTAssertEqual(alert.messageText, String(
-            localized: "Do you want to save the changes you made to \(title)?", table: "Workspace",
-            comment: "Unsaved file or diff confirmation. The placeholder is a file name."
-        ))
-        XCTAssertEqual(alert.informativeText, String(
-            localized: "Your changes will be lost if you don't save them.", table: "Workspace"
-        ))
-        XCTAssertEqual(alert.buttons.map(\.title), [
-            String(localized: "Save", table: "Workspace"),
-            String(localized: "Don’t Save", table: "Workspace"),
-            String(localized: "Cancel", table: "Workspace"),
-        ])
-        XCTAssertEqual(alert.buttons[1].keyEquivalent, "")
-        XCTAssertEqual(alert.buttons[2].keyEquivalent, "\u{1b}")
-
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 600, height: 400),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        let dialogs = WorkspaceDialogs()
+        mountWorkspaceDialogs(dialogs, in: window)
         window.orderFront(nil)
-        defer { window.close() }
-        let response = Task { await ProjectCloseConfirmation.present(title: "draft.txt", in: window) }
-        try await settle { window.attachedSheet != nil }
-        let sheet = try XCTUnwrap(window.attachedSheet)
-        window.endSheet(sheet, returnCode: .alertThirdButtonReturn)
+        defer { dialogs.cancelAll(); window.close() }
+        let response = Task { await dialogs.confirmClose("draft.txt", isCurrent: { true }) }
+        try await chooseWorkspaceDialog(.cancel, in: window)
+        try await settle { window.attachedSheet == nil && dialogs.sheet == nil }
         let result = await response.value
-        XCTAssertEqual(result, .alertThirdButtonReturn)
+        XCTAssertEqual(result, .cancel)
         try await settle { window.attachedSheet == nil }
     }
 

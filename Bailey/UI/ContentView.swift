@@ -59,6 +59,7 @@ struct ContentView: View {
         .onChange(of: manager.ungroupedFallbackProjectID, initial: true) { _, id in
             if let id { manager.selectProject(id: id) }
         }
+        .modifier(WorkspaceDialogPresentation(dialogs: manager.dialogs, window: { manager.attachedWindow }))
         .environment(\.fileHistoryOwner, manager)
         .focusedSceneValue(\.baileyGitModel, git)
         .onChange(of: colorScheme) {
@@ -167,33 +168,7 @@ struct FinderWindowDrop: DropDelegate {
     }
 }
 
-/// Native presentation only. Project handles the save and tab-removal decision.
-@MainActor
-enum ProjectCloseConfirmation {
-    static func alert(title: String) -> NSAlert {
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = String(
-            localized: "Do you want to save the changes you made to \(title)?", table: "Workspace",
-            comment: "Unsaved file or diff confirmation. The placeholder is a file name."
-        )
-        alert.informativeText = String(
-            localized: "Your changes will be lost if you don't save them.", table: "Workspace"
-        )
-        alert.addButton(withTitle: String(localized: "Save", table: "Workspace"))
-        alert.addButton(withTitle: String(localized: "Don’t Save", table: "Workspace"))
-        alert.addButton(withTitle: String(localized: "Cancel", table: "Workspace"))
-        alert.applyConfirmationKeys(cancel: 2, destructive: 1)
-        return alert
-    }
-
-    static func present(title: String, in window: NSWindow?) async -> NSApplication.ModalResponse {
-        guard let window, window.isVisible else { return .cancel }
-        return await alert(title: title).beginSheetModal(for: window)
-    }
-}
-
-/// AppKit dialogs for the currently owned Bailey window. Business-side
+/// Native Open/Save panels for the currently owned Bailey window. Business-side
 /// validation and project mutations remain on WorkspaceWindowModel.
 @MainActor
 enum WorkspaceNativeDialogs {
@@ -236,7 +211,7 @@ enum WorkspaceNativeDialogs {
     }
 
     static func showError(_ error: Error, in window: NSWindow?) {
-        guard let window else { return }
-        NSAlert(error: error).beginSheetModal(for: window, completionHandler: { _ in })
+        let issue = error as NSError
+        WorkspaceDialogs.owner(of: window)?.inform(issue.localizedDescription, issue.localizedRecoverySuggestion ?? "")
     }
 }
