@@ -1022,14 +1022,12 @@ final class WorkspaceWindowModel {
         let space = space ?? selectedSpaceID
         guard !isClosed, draggedID != targetID, spaces.contains(where: { $0.id == space }) else { return false }
         let slots = projects.indices.filter { spaceID(for: projects[$0].id) == space }
-        var ordered = slots.map { projects[$0] }
-        guard let source = ordered.firstIndex(where: { $0.id == draggedID }),
-              let target = ordered.firstIndex(where: { $0.id == targetID }) else { return false }
+        let ordered = slots.map { projects[$0] }
+        guard let target = ordered.firstIndex(where: { $0.id == targetID }),
+              let reordered = Self.projectsMoving(draggedID, to: target, in: ordered) else { return false }
 
-        let dragged = ordered.remove(at: source)
-        ordered.insert(dragged, at: target)
         var updated = projects
-        for (index, item) in zip(slots, ordered) { updated[index] = item }
+        for (index, item) in zip(slots, reordered) { updated[index] = item }
         projects = updated
         return true
     }
@@ -1037,15 +1035,19 @@ final class WorkspaceWindowModel {
     func moveDisplayedProject(_ source: UUID, to target: UUID) {
         if AppSettings.shared.spacesEnabled {
             moveProject(source, to: target)
-        } else {
-            guard !isClosed, source != target,
-                  let first = projects.firstIndex(where: { $0.id == source }),
-                  let last = projects.firstIndex(where: { $0.id == target }) else { return }
-            var updated = projects
-            let moved = updated.remove(at: first)
-            updated.insert(moved, at: last)
-            projects = updated
+        } else if !isClosed, let slot = projects.firstIndex(where: { $0.id == target }),
+                  let reordered = Self.projectsMoving(source, to: slot, in: projects) {
+            projects = reordered
         }
+    }
+
+    static func projectsMoving(_ source: UUID, to slot: Int, in projects: [Project]) -> [Project]? {
+        guard projects.indices.contains(slot),
+              let index = projects.firstIndex(where: { $0.id == source }), index != slot else { return nil }
+        var reordered = projects
+        let moved = reordered.remove(at: index)
+        reordered.insert(moved, at: slot)
+        return reordered
     }
 
     func selectProject(id: UUID) {

@@ -2082,6 +2082,55 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: second, encoding: .utf8), "bravo stays intact\n")
     }
 
+    func testProjectsTabCommitsOnlyInsideItsProjectList() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let first = try fixture.file("ReorderAlpha/README.md", text: "Alpha\n").deletingLastPathComponent()
+        let second = try fixture.file("ReorderBeta/README.md", text: "Beta\n").deletingLastPathComponent()
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "workspace.spaces-enabled = true\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
+                                                    project: first, clipboardIsReadOnly: true)
+        let main = app.windows["main-AppWindow-1"]
+        let rows = main.buttons.matching(identifier: "bailey.project.row")
+        func row(_ name: String) -> XCUIElement {
+            rows.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+        }
+        let alpha = row(first.lastPathComponent), beta = row(second.lastPathComponent)
+        let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
+            withBundleIdentifier: "chiimagnus.bailey.dev"
+        ).compactMap(\.bundleURL).first)
+        let opened = expectation(description: "Register the second temporary project")
+        NSWorkspace.shared.open([second], withApplicationAt: bundle, configuration: NSWorkspace.OpenConfiguration()) {
+            _, error in
+            XCTAssertNil(error)
+            opened.fulfill()
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: 8), .completed)
+        XCTAssertTrue(beta.waitForExistence(timeout: 8))
+        alpha.click()
+        XCTAssertTrue(alpha.isSelected)
+        XCTAssertLessThan(alpha.frame.midY, beta.frame.midY)
+
+        func center(_ element: XCUIElement) -> XCUICoordinate {
+            element.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5))
+        }
+        let list = main.descendants(matching: .any).matching(identifier: "bailey.space.panel.list").firstMatch
+        XCTAssertTrue(list.exists)
+        let outside = main.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: list.frame.maxX - main.frame.minX + 15, dy: alpha.frame.midY - main.frame.minY)
+        )
+        center(beta).click(forDuration: 0.16, thenDragTo: outside)
+        XCTAssertLessThan(alpha.frame.midY, beta.frame.midY, "Releasing outside the list must cancel")
+        XCTAssertEqual(main.title, "ReorderAlpha · ReorderBeta")
+        center(beta).click(forDuration: 0.16, thenDragTo: center(alpha))
+        let swapped = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            beta.frame.midY < alpha.frame.midY && beta.frame.height > 0 &&
+                main.title == "ReorderBeta · ReorderAlpha"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [swapped], timeout: 5), .completed)
+        XCTAssertTrue(alpha.isSelected, "Reorder must not change the active project")
+    }
+
     func testProjectKeyboardCursorAndContextSurviveBackgroundDeletion() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let firstFile = try fixture.file("alpha-workspace/unchanged.txt", text: "alpha bytes\n")

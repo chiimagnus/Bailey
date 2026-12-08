@@ -6,9 +6,8 @@ struct ProjectsPanelView: View {
     let manager: WorkspaceWindowModel
     private let settings = AppSettings.shared
     private let themeChanges = Theme.changes
-    @State private var draggedProjectID: UUID?
+    @State private var reorder = ProjectRowReorder()
     @State private var contextProjectID: UUID?
-    @State private var projectFrames: [UUID: CGRect] = [:]
     @State private var keyboardOwner = TreeKeyboardOwner()
     @State private var keyboardFocused = false
     @State private var cursorProjectID: UUID?
@@ -27,6 +26,8 @@ struct ProjectsPanelView: View {
     var body: some View {
         let _ = themeChanges.revision
         let displayedProjects = manager.displayedProjects
+        let ids = displayedProjects.map(\.id)
+        let preview = reorder.preview(displayedProjects)
         let listActive = isListActive
         let destinations = settings.spacesEnabled
             ? manager.spaces.filter { $0.id != manager.selectedSpaceID } : []
@@ -57,20 +58,14 @@ struct ProjectsPanelView: View {
                                 spaceDestinations: destinations,
                                 moveToSpace: { manager.moveProject(project.id, toSpace: $0) },
                                 panelActions: { ProjectsPanelMenu(manager: manager) },
-                                isDragging: draggedProjectID == project.id,
-                                onDrag: { updateProjectDrag(source: project.id, location: $0) },
-                                onDragEnded: endProjectDrag,
+                                drag: ProjectRowDrag(reorder: $reorder, id: project.id, enabled: ids.count > 1,
+                                    ids: { manager.displayedProjects.map(\.id) },
+                                    move: { manager.moveDisplayedProject(project.id, to: $0) }
+                                ),
                                 fontSize: settings.panelFontSize
                             )
                             .id(project.id)
-                            .background {
-                                GeometryReader { proxy in
-                                    Color.clear.preference(
-                                        key: ProjectFramePreferenceKey.self,
-                                        value: [project.id: proxy.frame(in: .global)]
-                                    )
-                                }
-                            }
+                            .projectRowLayout(project.id, slot: index, preview: preview, reorder: $reorder)
                         }
                     }
                     .padding(.horizontal, 8)
@@ -84,7 +79,7 @@ struct ProjectsPanelView: View {
                     guard keyboardFocused, let id else { return }
                     let lowerEdge = viewport.frame(in: .global).maxY - SpaceSwitcher.clearance
                     let needsClearance = settings.spacesEnabled
-                        && (projectFrames[id]?.maxY ?? .infinity) > lowerEdge
+                        && (reorder.frames[id]?.bounds.maxY ?? .infinity) > lowerEdge
                     proxy.scrollTo(id, anchor: needsClearance ? .center : nil)
                 }
             }
@@ -102,12 +97,11 @@ struct ProjectsPanelView: View {
             if active { focusProjectList() }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onPreferenceChange(ProjectFramePreferenceKey.self) { projectFrames = $0 }
         .onChange(of: manager.selectedProjectID) { _, id in
             contextProjectID = nil
             if keyboardFocused { cursorProjectID = id }
         }
-        .onChange(of: displayedProjects.map(\.id)) { _, ids in
+        .onChange(of: ids) { _, ids in
             let valid = Set(ids)
             if let cursorProjectID, !valid.contains(cursorProjectID) {
                 self.cursorProjectID = manager.selectedProjectID.flatMap {
@@ -117,14 +111,10 @@ struct ProjectsPanelView: View {
             if let contextProjectID, !valid.contains(contextProjectID) {
                 self.contextProjectID = nil
             }
-            if let draggedProjectID, !valid.contains(draggedProjectID) {
-                endProjectDrag()
-            }
-            projectFrames = projectFrames.filter { valid.contains($0.key) }
+            if let source = reorder.source, !valid.contains(source) { reorder.cancel(source) }
+            reorder.frames = reorder.frames.filter { valid.contains($0.key) }
         }
-        .onDisappear {
-            if draggedProjectID != nil { endProjectDrag() }
-        }
+        .onDisappear { reorder.cancel() }
     }
 
     private func focusProjectList() {
@@ -155,25 +145,6 @@ struct ProjectsPanelView: View {
         return true
     }
 
-    private func updateProjectDrag(source: UUID, location: CGPoint) {
-        guard manager.displayedProjects.contains(where: { $0.id == source }) else {
-            endProjectDrag()
-            return
-        }
-        draggedProjectID = source
-        NSCursor.closedHand.set()
-        guard let target = projectFrames.first(where: {
-            $0.key != source && $0.value.contains(location)
-        })?.key else { return }
-        withAnimation(.easeInOut(duration: 0.12)) {
-            manager.moveDisplayedProject(source, to: target)
-        }
-    }
-
-    private func endProjectDrag() {
-        draggedProjectID = nil
-        NSCursor.arrow.set()
-    }
 }
 
 /// The window owns the switcher; project changes do not remount it.
@@ -297,14 +268,6 @@ private struct ProjectsPanelMenu: View {
     }
 }
 
-private struct ProjectFramePreferenceKey: PreferenceKey {
-    static let defaultValue: [UUID: CGRect] = [:]
-
-    static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
-        value.merge(nextValue()) { $1 }
-    }
-}
-
 private struct SidebarProjectRow<PanelActions: View>: View {
     let project: Project
     let shortcutHint: String?
@@ -319,9 +282,7 @@ private struct SidebarProjectRow<PanelActions: View>: View {
     let spaceDestinations: [WorkspaceWindowModel.Space]
     let moveToSpace: (UUID) -> Void
     @ViewBuilder let panelActions: () -> PanelActions
-    let isDragging: Bool
-    let onDrag: (CGPoint) -> Void
-    let onDragEnded: () -> Void
+    let drag: ProjectRowDrag
     let fontSize: Double
 
     @State private var isHovering = false
@@ -333,12 +294,7 @@ private struct SidebarProjectRow<PanelActions: View>: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("bailey.project.row")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .highPriorityGesture(
-            DragGesture(minimumDistance: 4, coordinateSpace: .global)
-                .onChanged { onDrag($0.location) }
-                .onEnded { _ in onDragEnded() }
-        )
-        .opacity(isDragging ? 0.65 : 1)
+        .modifier(drag)
         .modifier(RowHighlightStyle(
             isSelected: isSelected, listActive: listActive,
             focusRing: focusRing, contextRing: isContextTarget,

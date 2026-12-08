@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 
 @MainActor
@@ -377,28 +378,43 @@ final class SettingsNavigationUITests: XCTestCase {
         let gamma = try fixture.file("DragProjectGamma/README.md", text: "Gamma\n").deletingLastPathComponent()
         _ = try fixture.file(".config/bailey-dev/config.toml", text: "workspace.spaces-enabled = true\n")
         let app = try WorkspaceUITestSupport.launch(
-            in: self, language: "en", configurationHome: fixture.root, project: alpha
+            in: self, language: "en", configurationHome: fixture.root, project: alpha, clipboardIsReadOnly: true
         )
+        let main = app.windows["main-AppWindow-1"]
+        let projectRows = main.buttons.matching(identifier: "bailey.project.row")
+        func panelRow(_ name: String) -> XCUIElement {
+            projectRows.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+        }
+        let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
+            withBundleIdentifier: "chiimagnus.bailey.dev"
+        ).compactMap(\.bundleURL).first)
+        for folder in [beta, gamma] {
+            let opened = expectation(description: "Register \(folder.lastPathComponent)")
+            NSWorkspace.shared.open([folder], withApplicationAt: bundle,
+                                    configuration: NSWorkspace.OpenConfiguration()) { _, error in
+                XCTAssertNil(error)
+                opened.fulfill()
+            }
+            XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: 10), .completed)
+            XCTAssertTrue(panelRow(folder.lastPathComponent).waitForExistence(timeout: 10))
+        }
 
-        func openSpaceDetails() -> XCUIElement {
-            app.typeKey(",", modifierFlags: .command)
-            let settings = WorkspaceUITestSupport.settingsWindow(in: app)
-            XCTAssertTrue(settings.waitForExistence(timeout: 10))
-            let spaces = settings.outlines.staticTexts["Spaces"].firstMatch
-            XCTAssertTrue(spaces.waitForExistence(timeout: 5))
-            spaces.click()
-            let space = settings.buttons["bailey.settings.spaceRow"].firstMatch
-            let detail = settings.textFields["bailey.projects.space.name"]
-            // A reopened Settings window can restore the detail directly.
-            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                detail.exists || space.exists
+        func openSpaceDetails() throws -> XCUIElement {
+            let space = WorkspaceUITestSupport.spaceOptions(in: main).firstMatch
+            XCTAssertTrue(space.waitForExistence(timeout: 8))
+            space.rightClick()
+            let edits = app.menuItems.matching(identifier: "Edit Space…")
+            let menuReady = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                edits.allElementsBoundByIndex.contains(where: \.isHittable)
             }, object: nil)
-            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
-            if !detail.exists { space.click() }
+            XCTAssertEqual(XCTWaiter.wait(for: [menuReady], timeout: 5), .completed)
+            try XCTUnwrap(edits.allElementsBoundByIndex.first(where: \.isHittable)).click()
+            let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+            XCTAssertTrue(settings.textFields["bailey.projects.space.name"].waitForExistence(timeout: 8))
             return settings
         }
 
-        let settings = openSpaceDetails()
+        let settings = try openSpaceDetails()
         let rows = settings.descendants(matching: .any).matching(identifier: "bailey.settings.spaceProject")
         let grips = settings.descendants(matching: .any).matching(identifier: "bailey.settings.spaceGrip")
         func row(_ name: String) -> XCUIElement { rows.matching(NSPredicate(format: "label == %@", name)).firstMatch }
@@ -407,22 +423,19 @@ final class SettingsNavigationUITests: XCTestCase {
         }
         func assertOrder(_ names: [String], _ message: String, line: UInt = #line) {
             let expected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                rows.allElementsBoundByIndex.sorted { $0.frame.midY < $1.frame.midY }.map(\.label) == names
+                let positions = names.map { row($0).frame.midY }
+                return positions.allSatisfy { $0.isFinite && $0 > 0 } &&
+                    zip(positions, positions.dropFirst()).allSatisfy { $0.0 < $0.1 }
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [expected], timeout: 5), .completed, message, line: line)
         }
         XCTAssertTrue(row("DragProjectAlpha").waitForExistence(timeout: 8))
-        for folder in [beta, gamma] {
-            settings.descendants(matching: .any).matching(identifier: "bailey.settings.spaceAddProject").firstMatch.click()
-            let local = app.menuItems["Add Local Folder…"].firstMatch
-            XCTAssertTrue(local.waitForExistence(timeout: 5))
-            local.click()
-            try WorkspaceUITestSupport.choose(folder, in: app, window: settings)
-            XCTAssertTrue(row(folder.lastPathComponent).waitForExistence(timeout: 8))
-        }
         let initial = ["DragProjectAlpha", "DragProjectBeta", "DragProjectGamma"]
         assertOrder(initial, "Fixture must contain three visible projects in registration order")
 
+        func center(_ element: XCUIElement) -> XCUICoordinate {
+            element.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        }
         let start = grip("DragProjectAlpha")
         let last = row("DragProjectGamma")
         XCTAssertTrue(start.isHittable)
@@ -430,32 +443,24 @@ final class SettingsNavigationUITests: XCTestCase {
         let outside = settings.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0)).withOffset(
             CGVector(dx: 64, dy: last.frame.midY - settings.frame.minY)
         )
-        start.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            .click(forDuration: 0.25, thenDragTo: outside)
+        center(start).click(forDuration: 0.25, thenDragTo: outside)
         assertOrder(initial, "Releasing over the sidebar at the same height as another project must cancel")
 
-        start.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            .withOffset(CGVector(dx: 9, dy: 0))
-            .click(forDuration: 0.25, thenDragTo: last.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)))
+        center(start).withOffset(CGVector(dx: 9, dy: 0)).click(forDuration: 0.25, thenDragTo: center(last))
         let reordered = ["DragProjectBeta", "DragProjectGamma", "DragProjectAlpha"]
         assertOrder(reordered, "The handle must respond next to its visible dots, and move to the last row")
 
-        start.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            .click(forDuration: 0.25, thenDragTo: row("DragProjectBeta").coordinate(
-                withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)
-            ))
-        assertOrder(initial, "Dragging back onto the first project row must move it to the start")
+        center(row("DragProjectAlpha")).click(forDuration: 0.25, thenDragTo: center(row("DragProjectBeta")))
+        assertOrder(initial, "Like Projects, the project name itself is a drag source")
 
-        grip("DragProjectBeta").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-            .click(forDuration: 0.25, thenDragTo: row("DragProjectAlpha").coordinate(
-                withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)
-            ))
+        center(grip("DragProjectBeta")).click(forDuration: 0.25, thenDragTo: center(row("DragProjectAlpha")))
         let saved = ["DragProjectBeta", "DragProjectAlpha", "DragProjectGamma"]
         assertOrder(saved, "The adjacent reorder must take effect before closing Settings")
         settings.buttons["_XCUI:CloseWindow"].click()
         XCTAssertTrue(settings.waitForNonExistence(timeout: 8))
-        _ = openSpaceDetails()
+        _ = try openSpaceDetails()
         assertOrder(saved, "Reopening Settings must keep the project order")
+
     }
 
     func testSpaceProjectSettingsAddRenameAndRemoveWithoutDeletingFiles() throws {
