@@ -1090,10 +1090,11 @@ struct DockTabGroupView: View {
             } catch {
                 guard currentMenuTab(tabID)?.content.id == file.id,
                       let window = manager.attachedWindow else { return }
-                let alert = NSAlert()
-                alert.messageText = String(localized: "Could not open the saved HTML.", table: "Editor")
-                alert.informativeText = error.localizedDescription
-                alert.beginSheetModal(for: window) { _ in }
+                manager.dialogs.inform(
+                    String(localized: "Could not open the saved HTML.", table: "Editor"),
+                    error.localizedDescription,
+                    isCurrent: { manager.attachedWindow === window && currentMenuTab(tabID)?.content.id == file.id }
+                )
             }
         }
     }
@@ -1225,13 +1226,13 @@ struct DockTabGroupView: View {
                     repository: diff.repoRoot, scope: target.scope, affectedPaths: [absolute], indexOnly: true
                 )
             }
-            guard !success, visible(), window.attachedSheet == nil else { return }
-            let alert = NSAlert()
-            alert.messageText = request.action.title
-            alert.informativeText = (request.action == .restore ? nil : git.lastError) ?? String(localized:
+            guard !success, visible() else { return }
+            let message = (request.action == .restore ? nil : git.lastError) ?? String(localized:
                 "These changes no longer match the file. Review the refreshed diff and try again.", table: "Git")
-            alert.addButton(withTitle: String(localized: "Close", table: "Sidebar"))
-            alert.beginSheetModal(for: window) { _ in }
+            manager.dialogs.inform(
+                request.action.title, message,
+                acknowledgement: String(localized: "Close", table: "Sidebar"), isCurrent: visible
+            )
         }
     }
 

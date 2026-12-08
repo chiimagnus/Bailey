@@ -188,6 +188,7 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     @ObservationIgnored private(set) var preparedWebView: BrowserWebView?
     @ObservationIgnored private var restoredAddress: String?
     private(set) var isRetired = false
+    @ObservationIgnored private var pageDialog: (owner: WorkspaceDialogs, id: UUID)?
 
     var webView: BrowserWebView {
         if let preparedWebView { return preparedWebView }
@@ -303,6 +304,8 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
     func retireContent() {
         guard !isRetired else { return }
         isRetired = true
+        if let pageDialog { pageDialog.owner.cancel(pageDialog.id) }
+        pageDialog = nil
         restoredAddress = nil
         observations.removeAll()
         prepareForFaviconNavigation()
@@ -754,11 +757,17 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping @MainActor () -> Void
     ) {
-        let alert = NSAlert()
-        alert.messageText = webView.title ?? String(localized: "Webpage", table: "Browser")
-        alert.informativeText = message
-        alert.addButton(withTitle: String(localized: "OK", table: "Browser"))
-        present(alert, for: webView) { _ in completionHandler() }
+        guard let window = webView.window, let dialogs = WorkspaceDialogs.owner(of: window),
+              pageDialog == nil, canPresentPageDialog(webView, in: window) else { completionHandler(); return }
+        let title = webView.title ?? String(localized: "Webpage", table: "Browser")
+        let id = dialogs.inform(title, message, isCurrent: { [weak self, weak webView, weak window] in
+            guard let webView, let window else { return false }
+            return self?.canPresentPageDialog(webView, in: window) == true
+        }, dismissed: { [weak self] in
+            self?.pageDialog = nil
+            completionHandler()
+        })
+        pageDialog = (dialogs, id)
     }
 
     func webView(
@@ -767,13 +776,8 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping @MainActor (Bool) -> Void
     ) {
-        let alert = NSAlert()
-        alert.messageText = webView.title ?? String(localized: "Webpage", table: "Browser")
-        alert.informativeText = message
-        alert.addButton(withTitle: String(localized: "OK", table: "Browser"))
-        alert.addButton(withTitle: String(localized: "Cancel", table: "Browser"))
-        present(alert, for: webView) { response in
-            completionHandler(response == .alertFirstButtonReturn)
+        presentPageDecision(webView, message: message, initialText: nil) {
+            completionHandler($0 != nil)
         }
     }
 
@@ -784,31 +788,58 @@ final class BrowserTab: NSObject, Identifiable, WKNavigationDelegate, WKUIDelega
         initiatedByFrame frame: WKFrameInfo,
         completionHandler: @escaping @MainActor (String?) -> Void
     ) {
-        let alert = NSAlert()
-        alert.messageText = webView.title ?? String(localized: "Webpage", table: "Browser")
-        alert.informativeText = prompt
-        alert.addButton(withTitle: String(localized: "OK", table: "Browser"))
-        alert.addButton(withTitle: String(localized: "Cancel", table: "Browser"))
-        let field = NSTextField(string: defaultText ?? "")
-        field.frame = NSRect(x: 0, y: 0, width: 280, height: 24)
-        alert.accessoryView = field
-        present(alert, for: webView) { response in
-            completionHandler(response == .alertFirstButtonReturn ? field.stringValue : nil)
-        }
+        presentPageDecision(webView, message: prompt, initialText: defaultText ?? "", completion: completionHandler)
     }
 
-    private func present(
-        _ alert: NSAlert,
-        for webView: WKWebView,
-        completion: @escaping (NSApplication.ModalResponse) -> Void
+    private func canPresentPageDialog(_ webView: WKWebView, in window: NSWindow) -> Bool {
+        !isRetired && webView === preparedWebView && webView.window === window
+            && window.isVisible && !webView.isHiddenOrHasHiddenAncestor
+    }
+
+    private func presentPageDecision(
+        _ webView: WKWebView, message: String, initialText: String?,
+        completion: @escaping @MainActor (String?) -> Void
     ) {
-        guard !isRetired, let window = webView.window, window.isVisible,
-              !webView.isHiddenOrHasHiddenAncestor else {
-            completion(.abort)
-            return
+        guard let window = webView.window, let dialogs = WorkspaceDialogs.owner(of: window),
+              pageDialog == nil, canPresentPageDialog(webView, in: window) else { completion(nil); return }
+        let title = webView.title ?? String(localized: "Webpage", table: "Browser")
+        let resolve: (String?) -> Void = { [weak self] value in
+            self?.pageDialog = nil
+            completion(value)
         }
-        alert.applyConfirmationKeys(cancel: alert.buttons.count > 1 ? 1 : nil)
-        alert.beginSheetModal(for: window, completionHandler: completion)
+        let input = initialText.map { BrowserPageDialogInput(value: $0) }
+        let cancel = { resolve(nil) }
+        let id = dialogs.presentForm(title: title, message: message, isCurrent: { [weak self, weak webView, weak window] in
+            guard let webView, let window else { return false }
+            return self?.canPresentPageDialog(webView, in: window) == true
+        }, cancel: cancel, actions: [
+            .init(title: String(localized: "Cancel", table: "Browser"), kind: .cancel, perform: cancel),
+            .init(title: String(localized: "OK", table: "Browser"), kind: .confirm) { resolve(input?.value ?? "") },
+        ]) { submit in
+            if let input { BrowserPageDialogField(input: input, prompt: message, submit: submit) }
+        }
+        pageDialog = (dialogs, id)
+    }
+}
+
+@Observable
+private final class BrowserPageDialogInput {
+    var value: String
+    init(value: String) { self.value = value }
+}
+
+private struct BrowserPageDialogField: View {
+    @Bindable var input: BrowserPageDialogInput
+    let prompt: String
+    let submit: () -> Void
+    @FocusState private var editing: Bool
+
+    var body: some View {
+        TextField("", text: $input.value)
+            .accessibilityLabel(Text(verbatim: prompt))
+            .focused($editing)
+            .onSubmit(submit)
+            .onAppear { editing = true }
     }
 }
 

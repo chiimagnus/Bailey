@@ -74,7 +74,11 @@ final class GitStatusModel {
         var isStaged: Bool { staged != "." && staged != "?" }
         var isWorktreeRename: Bool { unstaged == "R" && origPath != nil }
         var isWorktreeCopy: Bool { unstaged == "C" && origPath != nil }
-        var supportsChangesDiscard: Bool { !isUntracked && !isWorktreeCopy }
+        /// Git reports untracked embedded repositories as one trailing-slash entry.
+        /// A file discard must never recursively remove an entire nested checkout.
+        var supportsExplicitDiscard: Bool { !isWorktreeCopy && !path.hasSuffix("/") }
+        var discardRemovesWorkingFile: Bool { isUntracked || isWorktreeRename }
+        var supportsDiscardAll: Bool { supportsExplicitDiscard && !isUntracked }
 
         /// The unstaged half of an indexed rename/copy compares the index
         /// destination with the working destination, not the pre-rename path.
@@ -874,7 +878,7 @@ final class GitStatusModel {
     nonisolated struct ChangePathFlags: OptionSet, Sendable {
         let rawValue: UInt8
         static let untracked = Self(rawValue: 1 << 0)
-        static let newFile = Self(rawValue: 1 << 1)
+        static let undiscardable = Self(rawValue: 1 << 1)
     }
 
     nonisolated struct StatusPresentation: Sendable {
@@ -904,7 +908,7 @@ final class GitStatusModel {
                     var path = entry.path[...]
                     var flags: ChangePathFlags = []
                     if entry.staged == "?" { flags.insert(.untracked) }
-                    if !entry.supportsChangesDiscard { flags.insert(.newFile) }
+                    if !entry.supportsExplicitDiscard { flags.insert(.undiscardable) }
                     while true {
                         let key = String(path)
                         result[key, default: []].formUnion(flags)
@@ -2379,7 +2383,10 @@ final class GitStatusModel {
         guard backend is LocalWorkspaceBackend, isRepo, canUseCurrentStatus else { return [] }
         let context = discardContext
         let current = entryMembership[.unstaged] ?? []
-        return entries.filter { isCurrent($0) && current.contains($0) }.map { entry in
+        guard entries.allSatisfy({ $0.supportsExplicitDiscard && isCurrent($0) && current.contains($0) }) else {
+            return []
+        }
+        return entries.map { entry in
             let fingerprints = Dictionary(uniqueKeysWithValues: discardPaths(for: entry).map {
                 ($0, localFingerprint(at: absoluteDiscardPath($0, for: entry)))
             })
@@ -2396,7 +2403,7 @@ final class GitStatusModel {
         }
         let context = discardContext
         let current = entryMembership[.unstaged] ?? []
-        guard entries.allSatisfy({ isCurrent($0) && current.contains($0) }) else {
+        guard entries.allSatisfy({ $0.supportsExplicitDiscard && isCurrent($0) && current.contains($0) }) else {
             throw DiscardReviewError.stale
         }
         var reviews: [PendingDiscard] = []
@@ -2586,7 +2593,8 @@ final class GitStatusModel {
         isCurrentTarget: (@MainActor () -> Bool)? = nil,
         completion: (@MainActor (Bool) -> Void)? = nil
     ) {
-        guard validate(entry), (isCurrentTarget?() ?? true) else {
+        guard entry.supportsExplicitDiscard, entryMembership[.unstaged]?.contains(entry) == true,
+              validate(entry), (isCurrentTarget?() ?? true) else {
             completion?(false)
             return
         }
@@ -2594,20 +2602,23 @@ final class GitStatusModel {
             perform(
                 label: String(localized: "Remove intent-to-add for \(entry.fileName)", table: "Git"),
                 commands: [[
-                    "--literal-pathspecs", "rm", "--cached", "-f", "--", entry.path,
-                ]], requiredStatus: .core, isCurrentTarget: isCurrentTarget, completion: { [weak self] success in
+                    "--literal-pathspecs", "rm", "--cached", "--", entry.path,
+                ]], requiredStatus: .core, prepare: discardPreparation(for: [entry]),
+                isCurrentTarget: isCurrentTarget, completion: { [weak self] success in
                 guard success else { completion?(false); return }
                 self?.trash(
                     paths: [entry.path],
-                    label: String(localized: "Move \(entry.fileName) to Trash", table: "Git"),
+                    expectedUntrackedPaths: [entry.path],
+                    label: String(localized: "Discard changes in \(entry.fileName)", table: "Git"),
                     completedBefore: String(localized: "Removed the intent-to-add index entry.", table: "Git"),
                     isCurrentTarget: isCurrentTarget, completion: completion
                 )
             })
-        } else if entry.isUntracked || entry.isWorktreeCopy {
+        } else if entry.isUntracked {
             trash(
                 paths: [entry.path],
-                label: String(localized: "Move \(entry.fileName) to Trash", table: "Git"),
+                expectedUntrackedPaths: [entry.path],
+                label: String(localized: "Discard changes in \(entry.fileName)", table: "Git"),
                 isCurrentTarget: isCurrentTarget, completion: completion
             )
         } else if entry.isWorktreeRename, let original = entry.origPath {
@@ -2619,7 +2630,7 @@ final class GitStatusModel {
                     guard success else { completion?(false); return }
                     self?.trash(
                         paths: [entry.path],
-                        label: String(localized: "Move \(entry.fileName) to Trash", table: "Git"),
+                        label: String(localized: "Discard changes in \(entry.fileName)", table: "Git"),
                         completedBefore: String(localized: "Restored \((original as NSString).lastPathComponent).", table: "Git"),
                         isCurrentTarget: isCurrentTarget, completion: completion
                     )
@@ -2642,32 +2653,34 @@ final class GitStatusModel {
         completion: (@MainActor (Bool) -> Void)? = nil
     ) {
         guard !entries.isEmpty else { completion?(false); return }
-        guard entries.allSatisfy(isCurrent), (isCurrentTarget?() ?? true) else {
+        let current = entryMembership[.unstaged] ?? []
+        guard entries.allSatisfy({ $0.supportsExplicitDiscard && isCurrent($0) && current.contains($0) }),
+              (isCurrentTarget?() ?? true) else {
             cancelStaleDiscard()
             completion?(false)
             return
         }
         let intentToAdd = entries.filter(\.isIntentToAdd)
-        let moved = entries.filter { $0.isWorktreeRename || $0.isWorktreeCopy }
-        let untracked = entries.filter(\.isUntracked).map(\.path) + moved.map(\.path)
-        let renamedOriginals = moved.filter(\.isWorktreeRename).compactMap(\.origPath)
-        let tracked = entries.filter {
-            !$0.isUntracked && !$0.isWorktreeRename && !$0.isWorktreeCopy
-        }.map(\.path) + renamedOriginals
+        let renames = entries.filter(\.isWorktreeRename)
+        let newPaths = entries.filter(\.isUntracked).map(\.path)
+        let removals = newPaths + renames.map(\.path)
+        let tracked = entries.filter { !$0.isUntracked && !$0.isWorktreeRename }.map(\.path)
+            + renames.compactMap(\.origPath)
         var commands: [[String]] = []
         if !tracked.isEmpty {
             commands.append(["--literal-pathspecs", "restore", "--worktree", "--"] + tracked)
         }
         if !intentToAdd.isEmpty {
             commands.append(
-                ["--literal-pathspecs", "rm", "--cached", "-f", "--"]
+                ["--literal-pathspecs", "rm", "--cached", "--"]
                     + intentToAdd.map(\.path)
             )
         }
-        guard !commands.isEmpty || !untracked.isEmpty else { completion?(false); return }
+        guard !commands.isEmpty || !removals.isEmpty else { completion?(false); return }
 
         if commands.isEmpty {
-            trash(paths: untracked, label: String(localized: "Move untracked files to Trash", table: "Git"),
+            trash(paths: removals, expectedUntrackedPaths: newPaths,
+                  label: String(localized: "Discard Changes", table: "Sidebar"),
                   isCurrentTarget: isCurrentTarget, completion: completion)
         } else {
             var completedSteps: [String] = []
@@ -2682,17 +2695,50 @@ final class GitStatusModel {
                 )
             }
             perform(label: String(localized: "Discard all changes", table: "Git"), commands: commands,
-                    requiredStatus: .core, isCurrentTarget: isCurrentTarget,
+                    requiredStatus: .core, prepare: discardPreparation(for: entries),
+                    isCurrentTarget: isCurrentTarget,
                     completion: { [weak self] success in
-                guard success, !untracked.isEmpty else { completion?(success); return }
+                guard success, !removals.isEmpty else { completion?(success); return }
                 self?.trash(
-                    paths: untracked,
+                    paths: removals,
+                    expectedUntrackedPaths: newPaths,
                     label: String(localized: "Finish discarding all changes", table: "Git"),
                     completedBefore: completedSteps.joined(separator: "\n"),
                     isCurrentTarget: isCurrentTarget, completion: completion
                 )
             })
         }
+    }
+
+    /// A file fingerprint cannot reveal a change to the index or ignore rules.
+    /// Validate every newly added target before changing any tracked path or index entry.
+    private func discardPreparation(for entries: [Entry]) -> (@MainActor () async -> Bool)? {
+        let additions = entries.filter(\.isUntracked)
+        guard !additions.isEmpty else { return nil }
+        let root = repoRoot
+        let backend = backend
+        return {
+            let status = await GitCommandExecution.run(
+                Self.discardStatusArguments(for: additions.map(\.path)), in: root, backend: backend
+            )
+            guard status.status == 0 else { return false }
+            let live = Self.parseStatus(status.stdout).entries
+            let unstagedAdditions = Set(live.filter(\.isUntracked).map {
+                DiscardAddition(path: $0.path, intentToAdd: $0.isIntentToAdd)
+            })
+            return additions.allSatisfy {
+                unstagedAdditions.contains(DiscardAddition(path: $0.path, intentToAdd: $0.isIntentToAdd))
+            }
+        }
+    }
+
+    private nonisolated struct DiscardAddition: Hashable {
+        let path: String
+        let intentToAdd: Bool
+    }
+
+    private nonisolated static func discardStatusArguments(for paths: [String]) -> [String] {
+        ["--literal-pathspecs", "status", "--porcelain=v2", "-z", "--untracked-files=all", "--"] + paths
     }
 
     func cancelStaleDiscard() {
@@ -4159,7 +4205,8 @@ final class GitStatusModel {
     }
 
     private func trash(
-        paths: [String], label: String, completedBefore: String? = nil,
+        paths: [String], expectedUntrackedPaths: [String] = [],
+        label: String, completedBefore: String? = nil,
         isCurrentTarget: (@MainActor () -> Bool)? = nil,
         completion: (@MainActor (Bool) -> Void)? = nil
     ) {
@@ -4180,6 +4227,7 @@ final class GitStatusModel {
         ))
 
         let backend = backend
+        let movesToTrash = backend is LocalWorkspaceBackend
         Task { [weak self, operations] in
             let result = await Task.detached(priority: .userInitiated) {
                 guard await (isCurrentTarget?() ?? true) else {
@@ -4209,6 +4257,17 @@ final class GitStatusModel {
                         moved: [],
                         failure: String(localized: "Branch or HEAD changed before the file action could run. Review the current changes and try again.", table: "Git")
                     )
+                }
+                if !expectedUntrackedPaths.isEmpty {
+                    let status = await GitCommandExecution.run(
+                        Self.discardStatusArguments(for: expectedUntrackedPaths),
+                        in: expectedRepositoryRoot, backend: backend
+                    )
+                    let untracked = Set(Self.parseStatus(status.stdout).entries.filter { $0.staged == "?" }.map(\.path))
+                    guard status.status == 0, Set(expectedUntrackedPaths).isSubset(of: untracked) else {
+                        return TrashResult(moved: [], failure: String(localized:
+                            "Files changed while the confirmation was open. Review them and try again.", table: "Git"))
+                    }
                 }
                 var moved: [String] = []
                 var failure: String?
@@ -4248,14 +4307,16 @@ final class GitStatusModel {
                 let completedResult = completedBefore.map { $0 + "\n" } ?? ""
                 let partialResult = result.moved.isEmpty
                     ? ""
-                    : "\n\n" + String(localized: "Moved to Trash before the failure:", table: "Git") + "\n"
-                        + result.moved.joined(separator: "\n")
+                    : "\n\n" + (movesToTrash
+                        ? String(localized: "Moved to Trash before the failure:", table: "Git")
+                        : String(localized: "Permanently deleted before the failure:", table: "Git"))
+                        + "\n" + result.moved.joined(separator: "\n")
                 let output = completedResult + failure + partialResult
                 self.lastError = result.moved.isEmpty
                     ? completedResult + failure
-                    : completedResult + String(
-                        localized: "\(failure) (\(result.moved.count) items were already moved to Trash.)", table: "Git"
-                    )
+                    : completedResult + (movesToTrash
+                        ? String(localized: "\(failure) (\(result.moved.count) items were already moved to Trash.)", table: "Git")
+                        : String(localized: "\(failure) (\(result.moved.count) items were already permanently deleted.)", table: "Git"))
                 self.operation = Operation(
                     id: operationID, label: label, state: .failed(exitCode: -1),
                     output: output, startedAt: self.operation?.startedAt ?? finishedAt,
@@ -4264,8 +4325,9 @@ final class GitStatusModel {
             } else {
                 let output = [
                     completedBefore,
-                    String(localized: "Moved to Trash:", table: "Git") + "\n"
-                        + result.moved.joined(separator: "\n"),
+                    (movesToTrash ? String(localized: "Moved to Trash:", table: "Git")
+                        : String(localized: "Permanently deleted:", table: "Git"))
+                        + "\n" + result.moved.joined(separator: "\n"),
                 ].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
                 self.operation = Operation(
                     id: operationID, label: label, state: .succeeded,

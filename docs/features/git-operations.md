@@ -51,8 +51,9 @@ Drop 不额外禁止 Tag 或同节点 Ref，detached HEAD 同样适用。
 允许快进时，“不创建提交”并不阻止 HEAD 前移。冲突及 Hook 失败保留真实 index、工作区和错误，
 仍在现有终端继续、跳过或中止相应 Git 操作。
 
-弹窗绑定发起窗口、项目、机器、仓库和明确选择的 Worktree，
-确认及异步预检后重新核对。
+确认和输入使用发起 Git 面板的 SwiftUI Sheet；仅告知的提示使用 SwiftUI Alert。
+操作在 Sheet 关闭后执行或打开下一步，并重新核对发起窗口、项目、机器、仓库和所选 Worktree。
+外观及快捷键见 [确认框](../ui.md#确认框)。
 会改工作区的历史操作先等待目标 Worktree 同一机器的文件和 Diff 保存；
 失败或保存期间再次编辑会停止，标签不关闭。执行前发现新编辑、在途写入，
 或正文虽干净但编码转换仍有保存错误时也会拒绝；
@@ -233,7 +234,7 @@ HEAD、作者、文件树、提交数、索引选项、非法拓扑与过期目�
 `GitRemoteBranchActionTests` 核对确认期间 Fetch 目标变化、Force 重试与正常快进；
 `GitStashActionTests` 核对 Stash 身份及 Pop／Drop／Branch。
 
-`GitNativeDialogTests` 检查实际 NSAlert 的默认选项、按钮联动、目标选择及取消。
+`GitNativeDialogTests` 核对表单的默认值、风险判定、目标选择和输入约束。
 `GitDialogUITests` 保留完整 Bailey Dev 的 Graph → 菜单 → 原窗口 Sheet → 实际 Git 操作，
 包括多选、跨窗归属和交互式 Rebase。交互式 Rebase 使用 `/bin/sh -c` 内联编辑器，
 避免跨进程执行 UI Runner 沙盒脚本；`GitInteractiveRebaseIntegrationTests` 核对真实 PTY、

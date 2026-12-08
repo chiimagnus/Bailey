@@ -53,11 +53,10 @@ struct GitPanel: View {
         Binding(get: { model.commitMessage }, set: { model.commitMessage = $0 })
     }
     @FocusState private var isCommitFieldFocused: Bool
-    @State private var pendingDiscard: GitStatusModel.PendingDiscard?
-    @State private var pendingDiscardAll: [GitStatusModel.PendingDiscard] = []
-    @State private var pendingDiscardAllTrigger: OperationTrigger = .discardAll
-    @State private var preparingDiscard = false
-    @State private var confirmDiscardAll = false
+    @State private var gitDialog: GitDialog?
+    @State private var dialogActionAfterDismissal: (@MainActor () -> Void)?
+    @State private var gitNotice: GitNotice?
+    @State private var remoteDiscardPreparation: Task<Void, Never>?
     @State private var mergeCollapsed = false
     @State private var stagedCollapsed = false
     @State private var changesCollapsed = false
@@ -94,6 +93,44 @@ struct GitPanel: View {
     @Environment(\.panelFontScale) private var panelFontScale
 
     private enum KeyboardRegion { case changes, graph }
+
+    private struct GitNotice {
+        let title: String
+        let message: String
+    }
+
+    private var showGitNotice: Binding<Bool> {
+        Binding(get: { gitNotice != nil }, set: { if !$0 { gitNotice = nil } })
+    }
+
+    private var preparingDiscard: Bool { remoteDiscardPreparation != nil }
+
+    private var canPresentGitDialog: Bool {
+        gitDialog == nil && gitNotice == nil && dialogActionAfterDismissal == nil && !preparingDiscard
+    }
+
+    private func presentGitDialog<Content: View>(
+        @ViewBuilder _ content: @escaping (@escaping GitDialog.Finish) -> Content
+    ) {
+        guard canPresentGitDialog else { return }
+        gitDialog = GitDialog(content: content)
+    }
+
+    private func presentGitForm<Content: View>(
+        _ view: @escaping (@escaping GitDialog.Finish, @escaping @MainActor () -> Void) -> Content,
+        submit: @escaping @MainActor () -> Void
+    ) {
+        presentGitDialog { finish in view(finish, submit) }
+    }
+
+    private func presentGitDestructive(
+        title: String, message: String, actionTitle: String, submit: @escaping @MainActor () -> Void
+    ) {
+        presentGitDialog { finish in
+            ConfirmationCard(title: title, message: message, confirmTitle: actionTitle,
+                             cancel: { finish({}) }, confirm: { finish(submit) })
+        }
+    }
 
     private typealias ChangeSelection = GitStatusModel.ChangeSelection
 
@@ -169,61 +206,37 @@ struct GitPanel: View {
                 .disabled(!hasCurrentPanelTarget)
             }
         }
-        .sheet(isPresented: Binding(
-            get: { pendingDiscard != nil },
-            set: { if !$0 { pendingDiscard = nil } }
-        )) {
-            if let pendingDiscard {
-                ConfirmationCard(
-                    title: discardTitle(for: pendingDiscard.entry),
-                    confirmTitle: discardActionTitle(for: pendingDiscard.entry),
-                    canConfirm: canConfirmDiscard,
-                    cancel: { self.pendingDiscard = nil },
-                    confirm: {
-                        guard canConfirmDiscard else { return }
-                        let trigger = OperationTrigger.entry(
-                            path: pendingDiscard.entry.path, operation: .discard
-                        )
-                        confirmReviewedDiscard([pendingDiscard], trigger: trigger)
-                        self.pendingDiscard = nil
-                    }
-                )
+        .sheet(item: $gitDialog, onDismiss: {
+            let action = dialogActionAfterDismissal
+            dialogActionAfterDismissal = nil
+            action?()
+        }) { dialog in
+            dialog.content { action in
+                guard gitDialog?.id == dialog.id else { return }
+                dialogActionAfterDismissal = action
+                gitDialog = nil
             }
+            .tint(Color.accentColor)
         }
-        .sheet(isPresented: Binding(
-            get: { confirmDiscardAll },
-            set: { if !$0 { dismissDiscardAll() } }
-        )) {
-            ConfirmationCard(
-                title: discardAllTitle,
-                confirmTitle: pendingDiscardAllTrigger == .discardAll
-                    ? String(localized: "Discard All Changes", table: "Sidebar")
-                    : String(localized: "Discard Changes", table: "Sidebar"),
-                canConfirm: canConfirmDiscard,
-                cancel: dismissDiscardAll,
-                confirm: {
-                    guard canConfirmDiscard else { return }
-                    confirmReviewedDiscard(pendingDiscardAll, trigger: pendingDiscardAllTrigger)
-                    dismissDiscardAll()
-                }
-            )
+        .alert(gitNotice?.title ?? "", isPresented: showGitNotice, presenting: gitNotice) { _ in
+            Button(String(localized: "OK", table: "Sidebar"), role: .cancel) {}
+        } message: { notice in
+            Text(verbatim: notice.message)
         }
         .onChange(of: model.rootPath) {
-            // A dialog must never carry a destructive file target across cwd.
-            pendingDiscard = nil
-            pendingDiscardAll = []
-            pendingDiscardAllTrigger = .discardAll
-            confirmDiscardAll = false
+            // A dialog must never carry a target across working directories.
+            clearGitPresentation()
         }
         .onChange(of: model.repositoryIdentity) {
             resetRepositoryDrafts()
         }
         .onChange(of: model.currentScope) {
-            pendingDiscard = nil
-            pendingDiscardAll = []
-            pendingDiscardAllTrigger = .discardAll
-            confirmDiscardAll = false
+            clearGitPresentation()
         }
+        .onChange(of: manager.selectedProject?.id) {
+            clearGitPresentation()
+        }
+        .onDisappear(perform: clearGitPresentation)
         .onChange(of: model.isBusy) {
             if !model.isBusy { operationTrigger = nil }
         }
@@ -608,12 +621,12 @@ struct GitPanel: View {
             manager.attachedWindow === window && manager.selectedProject === project
                 && project.matchesPanelTarget(context.identity)
                 && model.matchesPanelTarget(context.identity)
-                && model.isCurrent(target, requiresStableHead: dialog.checkout.state == .on)
+                && model.isCurrent(target, requiresStableHead: dialog.checkout)
         }
-        dialog.alert.beginSheetModal(for: window) { response in
-            guard response == .alertFirstButtonReturn, isCurrent() else { return }
-            let name = dialog.name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            let checkout = dialog.checkout.state == .on
+        presentGitForm(dialog.view) {
+            guard isCurrent() else { return }
+            let name = dialog.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let checkout = dialog.checkout
             let run: @MainActor () -> Void = {
                 performOperation(.branchMenu) {
                     model.createBranch(named: name, at: commit?.hash,
@@ -633,7 +646,7 @@ struct GitPanel: View {
                            model.operation?.gitError?.localizedCaseInsensitiveContains("already exists") == true,
                            isCurrent() {
                             presentBranchReplacement(name: name, checkout: checkout,
-                                commit: commit, target: target, window: window,
+                                commit: commit, target: target,
                                 isCurrent: isCurrent)
                         }
                     }
@@ -641,7 +654,7 @@ struct GitPanel: View {
             }
             if model.refsByName["refs/heads/" + name] != nil {
                 presentBranchReplacement(name: name, checkout: checkout,
-                    commit: commit, target: target, window: window, isCurrent: isCurrent)
+                    commit: commit, target: target, isCurrent: isCurrent)
             } else {
                 run()
             }
@@ -650,43 +663,47 @@ struct GitPanel: View {
 
     private func presentBranchReplacement(
         name: String, checkout: Bool, commit: GitStatusModel.RecentCommit?,
-        target: GitStatusModel.ActionTarget, window: NSWindow,
+        target: GitStatusModel.ActionTarget,
         isCurrent: @escaping @MainActor () -> Bool
     ) {
         guard isCurrent() else { return }
         Task { @MainActor in
             guard let oid = await model.referenceOID(named: "refs/heads/" + name, target: target),
                   isCurrent() else { return }
-            let alert = NSAlert()
-            alert.messageText = String(localized: "Branch already exists", table: "Git")
-            alert.informativeText = name
-            alert.addButton(withTitle: String(localized: "Replace Existing Branch", table: "Git"))
-            alert.addButton(withTitle: String(localized: "Choose Another Name", table: "Git"))
-            alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
-            alert.applyConfirmationKeys(confirm: nil, cancel: 2, destructive: 0)
-            alert.beginSheetModal(for: window) { answer in
-                guard isCurrent() else { return }
-                switch answer {
-                case .alertFirstButtonReturn:
-                    performOperation(.branchMenu) {
-                        model.createBranch(named: name, at: commit?.hash,
-                            checkout: checkout, replacing: oid, target: target,
-                            prepare: {
-                                if !checkout { return true }
-                                return await manager.application.saveBeforeGitAction(repository: target.repository,
-                                    scope: target.scope, isCurrent: isCurrent)
-                            }, isCurrentTarget: {
-                                isCurrent() && (!checkout || manager.application.canRunGitAction(
-                                    repository: target.repository, scope: target.scope))
-                            }, completion: { success in
-                                if success, checkout {
-                                    manager.application.reloadAfterGitAction(repository: target.repository, scope: target.scope)
-                                }
-                            })
+            presentGitDialog { finish in
+                GitDialogForm(title: String(localized: "Branch already exists", table: "Git"), detail: name) {
+                    EmptyView()
+                } actions: {
+                    ConfirmationButton(String(localized: "Cancel", table: "Sidebar"), kind: .cancel) { finish({}) }
+                    ConfirmationButton(String(localized: "Choose Another Name", table: "Git"),
+                                       kind: .secondary) {
+                        finish {
+                            guard isCurrent() else { return }
+                            presentBranchCreate(at: commit, initialName: name, initialCheckout: checkout)
+                        }
                     }
-                case .alertSecondButtonReturn:
-                    presentBranchCreate(at: commit, initialName: name, initialCheckout: checkout)
-                default: break
+                    ConfirmationButton(String(localized: "Replace Existing Branch", table: "Git"),
+                                       kind: .destructive) {
+                        finish {
+                            guard isCurrent() else { return }
+                            performOperation(.branchMenu) {
+                                model.createBranch(named: name, at: commit?.hash,
+                                    checkout: checkout, replacing: oid, target: target,
+                                    prepare: {
+                                        if !checkout { return true }
+                                        return await manager.application.saveBeforeGitAction(repository: target.repository,
+                                            scope: target.scope, isCurrent: isCurrent)
+                                    }, isCurrentTarget: {
+                                        isCurrent() && (!checkout || manager.application.canRunGitAction(
+                                            repository: target.repository, scope: target.scope))
+                                    }, completion: { success in
+                                        if success, checkout {
+                                            manager.application.reloadAfterGitAction(repository: target.repository, scope: target.scope)
+                                        }
+                                    })
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -716,12 +733,12 @@ struct GitPanel: View {
                 && model.isCurrent(target, requiresStableHead: false)
                 && model.recentCommits.contains(where: { $0.hash == commit.hash })
         }
-        dialog.alert.beginSheetModal(for: window) { response in
-            guard response == .alertFirstButtonReturn, isCurrent() else { return }
-            let name = dialog.name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        presentGitForm(dialog.view) {
+            guard isCurrent() else { return }
+            let name = dialog.name.trimmingCharacters(in: .whitespacesAndNewlines)
             let type = dialog.selectedType
-            let message = dialog.message.string
-            let remote = dialog.selectedCreateRemote
+            let message = dialog.message
+            let remote = dialog.selectedRemote
             let submit: @MainActor () -> Void = {
                 performOperation(.branchMenu) {
                     model.createTag(named: name, at: commit.hash, type: type,
@@ -734,14 +751,14 @@ struct GitPanel: View {
                                 ), isCurrent() else { return }
                                 presentTagPushWarning(name: name, commitOID: commit.hash,
                                     oid: oid, remotes: [remote], target: target,
-                                    window: window, isCurrent: isCurrent)
+                                    isCurrent: isCurrent)
                             }
                         } else if !success,
                                   model.operation?.gitError?.localizedCaseInsensitiveContains(
                                     "already exists") == true {
                             presentTagReplacement(name: name, type: type,
                                 message: message, remote: remote, commit: commit,
-                                target: target, window: window, isCurrent: isCurrent)
+                                target: target, isCurrent: isCurrent)
                         }
                     }
                 }
@@ -749,7 +766,7 @@ struct GitPanel: View {
             if model.refsByName["refs/tags/" + name] != nil {
                 presentTagReplacement(name: name, type: type, message: message,
                     remote: remote, commit: commit, target: target,
-                    window: window, isCurrent: isCurrent)
+                    isCurrent: isCurrent)
             } else {
                 submit()
             }
@@ -759,42 +776,46 @@ struct GitPanel: View {
     private func presentTagReplacement(
         name: String, type: GitStatusModel.TagType, message: String,
         remote: String?, commit: GitStatusModel.RecentCommit,
-        target: GitStatusModel.ActionTarget, window: NSWindow,
+        target: GitStatusModel.ActionTarget,
         isCurrent: @escaping @MainActor () -> Bool
     ) {
         guard isCurrent() else { return }
         Task { @MainActor in
             guard let previous = await model.referenceOID(named: "refs/tags/" + name, target: target),
                   isCurrent() else { return }
-            let confirm = NSAlert()
-            confirm.messageText = String(localized: "Tag already exists", table: "Git")
-            confirm.informativeText = name
-            confirm.addButton(withTitle: String(localized: "Replace Existing Tag", table: "Git"))
-            confirm.addButton(withTitle: String(localized: "Choose Another Name", table: "Git"))
-            confirm.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
-            confirm.applyConfirmationKeys(confirm: nil, cancel: 2, destructive: 0)
-            confirm.beginSheetModal(for: window) { answer in
-                guard isCurrent() else { return }
-                switch answer {
-                case .alertFirstButtonReturn:
-                    performOperation(.branchMenu) {
-                        model.createTag(named: name, at: commit.hash, type: type,
-                            message: message, replacing: previous, target: target) { success in
-                            guard success, let remote, isCurrent() else { return }
-                            Task { @MainActor in
-                                guard let oid = await model.tagOID(
-                                    named: name, pointingAt: commit.hash, target: target
-                                ), isCurrent() else { return }
-                                presentTagPushWarning(name: name, commitOID: commit.hash,
-                                    oid: oid, remotes: [remote], target: target,
-                                    window: window, isCurrent: isCurrent)
+            presentGitDialog { finish in
+                GitDialogForm(title: String(localized: "Tag already exists", table: "Git"), detail: name) {
+                    EmptyView()
+                } actions: {
+                    ConfirmationButton(String(localized: "Cancel", table: "Sidebar"), kind: .cancel) { finish({}) }
+                    ConfirmationButton(String(localized: "Choose Another Name", table: "Git"),
+                                       kind: .secondary) {
+                        finish {
+                            guard isCurrent() else { return }
+                            presentTagCreate(at: commit, initialName: name,
+                                initialType: type, initialMessage: message, initialRemote: remote)
+                        }
+                    }
+                    ConfirmationButton(String(localized: "Replace Existing Tag", table: "Git"),
+                                       kind: .destructive) {
+                        finish {
+                            guard isCurrent() else { return }
+                            performOperation(.branchMenu) {
+                                model.createTag(named: name, at: commit.hash, type: type,
+                                    message: message, replacing: previous, target: target) { success in
+                                    guard success, let remote, isCurrent() else { return }
+                                    Task { @MainActor in
+                                        guard let oid = await model.tagOID(
+                                            named: name, pointingAt: commit.hash, target: target
+                                        ), isCurrent() else { return }
+                                        presentTagPushWarning(name: name, commitOID: commit.hash,
+                                            oid: oid, remotes: [remote], target: target,
+                                            isCurrent: isCurrent)
+                                    }
+                                }
                             }
                         }
                     }
-                case .alertSecondButtonReturn:
-                    presentTagCreate(at: commit, initialName: name,
-                        initialType: type, initialMessage: message, initialRemote: remote)
-                default: break
                 }
             }
         }
@@ -828,25 +849,22 @@ struct GitPanel: View {
             let suggested = (parent as NSString).appendingPathComponent(
                 basename + "-" + name.replacingOccurrences(of: "/", with: "-")
             )
-            let dialog = NSAlert()
-            dialog.messageText = String(localized: "Create Worktree…", table: "Git")
-            dialog.informativeText = name
-            let path = NSTextField(string: suggested)
-            path.placeholderString = String(localized: "Absolute Worktree Directory", table: "Git")
-            path.frame = NSRect(x: 0, y: 0, width: 410, height: 24)
-            dialog.accessoryView = path
-            dialog.window.initialFirstResponder = path
-            dialog.addButton(withTitle: String(localized: "Create Worktree", table: "Git"))
-            dialog.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
-            dialog.applyConfirmationKeys()
-            dialog.beginSheetModal(for: window) { response in
-                guard response == .alertFirstButtonReturn, isCurrent(),
-                      model.canCreateWorktree(for: name) else { return }
-                performOperation(.branchMenu) {
-                    model.createWorktree(
-                        for: name, at: path.stringValue, expectedOID: commit.hash,
-                        target: target, isCurrentTarget: isCurrent
-                    )
+            presentGitDialog { finish in
+                GitDialogValueForm(
+                    title: String(localized: "Create Worktree…", table: "Git"), detail: name,
+                    confirmTitle: String(localized: "Create Worktree", table: "Git"),
+                    value: suggested, finish: finish
+                ) { path in
+                    GitDialogField(label: String(localized: "Absolute Worktree Directory", table: "Git"),
+                                   text: path)
+                } submit: { path in
+                    guard isCurrent(), model.canCreateWorktree(for: name) else { return }
+                    performOperation(.branchMenu) {
+                        model.createWorktree(
+                            for: name, at: path, expectedOID: commit.hash,
+                            target: target, isCurrentTarget: isCurrent
+                        )
+                    }
                 }
             }
         case .merge, .rebase:
@@ -856,32 +874,30 @@ struct GitPanel: View {
             let dialog = GitBranchDialog(kind: .rename,
                 title: String(localized: "Rename Branch…", table: "Git"),
                 detail: name, initialName: name)
-            dialog.alert.beginSheetModal(for: window) { response in
-                guard response == .alertFirstButtonReturn, isCurrent() else { return }
+            presentGitForm(dialog.view) {
+                guard isCurrent() else { return }
                 performOperation(.branchMenu) {
-                    model.renameBranch(from: name, to: dialog.name.stringValue, target: target)
+                    model.renameBranch(from: name, to: dialog.name, target: target)
                 }
             }
         case .delete:
             let remotes = model.trackingRemotes(for: name)
             let dialog = GitBranchDialog(kind: .delete(remotes: remotes),
                 title: String(localized: "Delete Branch…", table: "Git"), detail: name)
-            dialog.alert.beginSheetModal(for: window) { response in
-                guard response == .alertFirstButtonReturn, isCurrent() else { return }
-                let remoteNames = dialog.deleteRemotes.state == .on ? remotes : []
-                let force = dialog.forceDelete.state == .on
+            presentGitForm(dialog.view) {
+                guard isCurrent() else { return }
+                let remoteNames = dialog.deleteRemotes ? remotes : []
+                let force = dialog.forceDelete
                 performOperation(.branchMenu) {
                     model.deleteBranch(name, force: force, remoteNames: remoteNames, target: target) { success in
                         guard !success, !force, isCurrent(),
                               model.operation?.gitError?.localizedCaseInsensitiveContains("not fully merged") == true else { return }
-                        let confirm = NSAlert()
-                        confirm.messageText = String(localized: "Branch is not fully merged", table: "Git")
-                        confirm.informativeText = name
-                        confirm.addButton(withTitle: String(localized: "Yes, Force Delete Branch", table: "Git"))
-                        confirm.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
-                        confirm.applyPrimaryKeys(destructive: true)
-                        confirm.beginSheetModal(for: window) { answer in
-                            guard answer == .alertFirstButtonReturn, isCurrent() else { return }
+                        presentGitDestructive(
+                            title: String(localized: "Branch is not fully merged", table: "Git"),
+                            message: name,
+                            actionTitle: String(localized: "Yes, Force Delete Branch", table: "Git")
+                        ) {
+                            guard isCurrent() else { return }
                             performOperation(.branchMenu) {
                                 model.deleteBranch(name, force: true, remoteNames: remoteNames, target: target)
                             }
@@ -895,12 +911,12 @@ struct GitPanel: View {
                 guard isCurrent() else { return }
                 let dialog = GitBranchDialog(kind: .push(remotes: model.remotes, preferred: preferred),
                     title: String(localized: "Push Branch…", table: "Git"), detail: name)
-                dialog.alert.beginSheetModal(for: window) { response in
-                    guard response == .alertFirstButtonReturn, isCurrent() else { return }
+                presentGitForm(dialog.view) {
+                    guard isCurrent() else { return }
                     performOperation(.branchMenu) {
                         model.pushBranch(name, remotes: dialog.selectedRemotes,
-                            setUpstream: dialog.setUpstream.state == .on,
-                            mode: dialog.selectedPushMode, target: target)
+                            setUpstream: dialog.setUpstream,
+                            mode: dialog.pushMode, target: target)
                     }
                 }
             }
@@ -952,30 +968,24 @@ struct GitPanel: View {
                 URL(fileURLWithPath: location.path, isDirectory: true)
             ])
         case .remove:
-            guard !location.isMain, !location.isLocked, !location.isPrunable else { return }
+            guard canPresentGitDialog, !location.isMain, !location.isLocked, !location.isPrunable else { return }
             guard !manager.application.isWorktreeInUse(path: location.path, scope: target.scope) else {
-                let warning = NSAlert()
-                warning.messageText = String(localized: "Worktree is in use", table: "Git")
-                warning.informativeText = String(
-                    localized: "Close the Worktree's projects, editors and terminals before removing it.",
-                    table: "Git"
+                gitNotice = GitNotice(
+                    title: String(localized: "Worktree is in use", table: "Git"),
+                    message: String(localized: "Close the Worktree's projects, editors and terminals before removing it.", table: "Git")
                 )
-                warning.addButton(withTitle: String(localized: "OK", table: "Sidebar"))
-                warning.beginSheetModal(for: window)
                 return
             }
-            let dialog = NSAlert()
-            dialog.messageText = String(localized: "Remove Worktree…", table: "Git")
-            dialog.informativeText = [
-                location.path,
-                location.branch ?? String(localized: "Detached HEAD", table: "Git"),
-                String(localized: "Only clean Worktrees can be removed. The branch is preserved.", table: "Git")
-            ].joined(separator: "\n")
-            dialog.addButton(withTitle: String(localized: "Remove Worktree", table: "Git"))
-            dialog.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
-            dialog.applyPrimaryKeys(destructive: true)
-            dialog.beginSheetModal(for: window) { response in
-                guard response == .alertFirstButtonReturn, isCurrent() else { return }
+            presentGitDestructive(
+                title: String(localized: "Remove Worktree…", table: "Git"),
+                message: [
+                    location.path,
+                    location.branch ?? String(localized: "Detached HEAD", table: "Git"),
+                    String(localized: "Only clean Worktrees can be removed. The branch is preserved.", table: "Git")
+                ].joined(separator: "\n"),
+                actionTitle: String(localized: "Remove Worktree", table: "Git")
+            ) {
+                guard isCurrent() else { return }
                 performOperation(.moreMenu) {
                     model.removeWorktree(location, target: target, isCurrentTarget: {
                         isCurrent() && !manager.application.isWorktreeInUse(
@@ -1026,7 +1036,7 @@ struct GitPanel: View {
         switch action {
         case .checkout:
             presentRemoteCheckoutDialog(
-                selected, localName: selected.branch, window: window,
+                selected, localName: selected.branch,
                 target: target, isCurrent: stillSelected,
                 prepare: saveBeforeChangingWorktree,
                 canMutate: canMutateWorktree, completion: onFinish
@@ -1037,11 +1047,11 @@ struct GitPanel: View {
             let dialog = GitBranchDialog(kind: .remoteFetch,
                 title: String(localized: "Fetch into Local Branch…", table: "Git"),
                 detail: reference.name)
-            dialog.alert.beginSheetModal(for: window) { response in
-                guard response == .alertFirstButtonReturn, stillSelected() else { return }
+            presentGitForm(dialog.view) {
+                guard stillSelected() else { return }
                 performOperation(.branchMenu) {
                     model.fetchIntoLocalBranch(
-                        selected, force: dialog.forceFetch.state == .on,
+                        selected, force: dialog.forceFetch,
                         destinationOID: destinationOID, target: target
                     )
                 }
@@ -1052,26 +1062,24 @@ struct GitPanel: View {
             let dialog = GitBranchDialog(kind: .remotePull,
                 title: String(localized: "Pull into Current Branch…", table: "Git"),
                 detail: reference.name)
-            dialog.alert.beginSheetModal(for: window) { response in
-                guard response == .alertFirstButtonReturn, stillSelected() else { return }
+            presentGitForm(dialog.view) {
+                guard stillSelected() else { return }
                 performOperation(.branchMenu) {
                     model.pullRemoteBranch(selected,
-                        noFastForward: dialog.noFastForward.state == .on,
-                        squash: dialog.squash.state == .on, target: target,
+                        noFastForward: dialog.noFastForward,
+                        squash: dialog.squash, target: target,
                         prepare: saveBeforeChangingWorktree,
                         isCurrentTarget: canMutateWorktree, completion: onFinish
                     )
                 }
             }
         case .delete:
-            let alert = NSAlert()
-            alert.messageText = String(localized: "Delete Remote Branch…", table: "Git")
-            alert.informativeText = selected.remote + " / " + selected.branch
-            alert.addButton(withTitle: String(localized: "Yes, Delete", table: "Git"))
-            alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
-            alert.applyPrimaryKeys(destructive: true)
-            alert.beginSheetModal(for: window) { response in
-                guard response == .alertFirstButtonReturn, stillSelected() else { return }
+            presentGitDestructive(
+                title: String(localized: "Delete Remote Branch…", table: "Git"),
+                message: selected.remote + " / " + selected.branch,
+                actionTitle: String(localized: "Yes, Delete", table: "Git")
+            ) {
+                guard stillSelected() else { return }
                 performOperation(.branchMenu) {
                     model.deleteRemoteBranch(selected, target: target)
                 }
@@ -1085,7 +1093,7 @@ struct GitPanel: View {
 
     private func presentRemoteCheckoutDialog(
         _ selected: GitStatusModel.RemoteBranchTarget, localName: String,
-        window: NSWindow, target: GitStatusModel.ActionTarget,
+        target: GitStatusModel.ActionTarget,
         isCurrent: @escaping @MainActor () -> Bool,
         prepare: @escaping @MainActor () async -> Bool,
         canMutate: @escaping @MainActor () -> Bool,
@@ -1096,9 +1104,9 @@ struct GitPanel: View {
             title: String(localized: "Checkout Remote Branch…", table: "Git"),
             detail: selected.remote + " / " + selected.branch,
             initialName: localName)
-        dialog.alert.beginSheetModal(for: window) { response in
-            guard response == .alertFirstButtonReturn, isCurrent() else { return }
-            let name = dialog.name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        presentGitForm(dialog.view) {
+            guard isCurrent() else { return }
+            let name = dialog.name.trimmingCharacters(in: .whitespacesAndNewlines)
             let performCheckout: @MainActor (Bool) -> Void = { useExisting in
                 performOperation(.branchMenu) {
                     model.checkoutRemoteBranch(selected, localName: name,
@@ -1112,25 +1120,29 @@ struct GitPanel: View {
                 performCheckout(false)
                 return
             }
-            let existing = NSAlert()
-            existing.messageText = String(localized: "Branch already exists", table: "Git")
-            existing.informativeText = name
-            existing.addButton(withTitle: String(localized: "Choose Another Name", table: "Git"))
-            existing.addButton(withTitle: String(localized: "Checkout Existing Branch & Pull Changes", table: "Git"))
-            existing.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
-            existing.applyConfirmationKeys(cancel: 2)
-            existing.beginSheetModal(for: window) { choice in
-                guard isCurrent() else { return }
-                switch choice {
-                case .alertFirstButtonReturn:
-                    presentRemoteCheckoutDialog(
-                        selected, localName: name, window: window, target: target,
-                        isCurrent: isCurrent, prepare: prepare,
-                        canMutate: canMutate, completion: completion
-                    )
-                case .alertSecondButtonReturn:
-                    performCheckout(true)
-                default: break
+            presentGitDialog { finish in
+                GitDialogForm(title: String(localized: "Branch already exists", table: "Git"), detail: name) {
+                    EmptyView()
+                } actions: {
+                    ConfirmationButton(String(localized: "Cancel", table: "Sidebar"), kind: .cancel) { finish({}) }
+                    ConfirmationButton(String(localized: "Checkout Existing Branch & Pull Changes", table: "Git"),
+                                       kind: .secondary) {
+                        finish {
+                            guard isCurrent() else { return }
+                            performCheckout(true)
+                        }
+                    }
+                    ConfirmationButton(String(localized: "Choose Another Name", table: "Git"),
+                                       kind: .confirm) {
+                        finish {
+                            guard isCurrent() else { return }
+                            presentRemoteCheckoutDialog(
+                                selected, localName: name, target: target,
+                                isCurrent: isCurrent, prepare: prepare,
+                                canMutate: canMutate, completion: completion
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1181,9 +1193,6 @@ struct GitPanel: View {
                 case .valid: verification = String(localized: "Signature Verified", table: "Git")
                 case .unverified: verification = String(localized: "Signature Unverified", table: "Git")
                 }
-                let alert = NSAlert()
-                alert.messageText = String(localized: "Tag Details", table: "Git")
-                alert.informativeText = name
                 let body = [
                     String(localized: "Tag Object", table: "Git") + ": " + details.objectOID,
                     String(localized: "Commit", table: "Git") + ": " + details.commitOID,
@@ -1191,26 +1200,29 @@ struct GitPanel: View {
                     String(localized: "Signature", table: "Git") + ": " + verification,
                     "", details.message
                 ].joined(separator: "\n")
-                let text = NSTextView()
-                text.isEditable = false
-                text.isSelectable = true
-                text.string = body
-                text.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-                let scroll = NSScrollView()
-                scroll.documentView = text
-                scroll.hasVerticalScroller = true
-                scroll.frame = NSRect(x: 0, y: 0, width: 480, height: 190)
-                alert.accessoryView = scroll
-                alert.addButton(withTitle: String(localized: "Close", table: "Sidebar"))
-                alert.beginSheetModal(for: window) { _ in }
+                presentGitDialog { finish in
+                    GitDialogForm(title: String(localized: "Tag Details", table: "Git"), detail: name) {
+                        ScrollView {
+                            Text(verbatim: body)
+                                .font(.system(.body, design: .monospaced))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(height: 190)
+                    } actions: {
+                        ConfirmationButton(String(localized: "Close", table: "Sidebar"), kind: .confirm) {
+                            finish({})
+                        }
+                    }
+                }
             }
         case .delete:
             let dialog = GitTagDialog(kind: .delete(remotes: model.remotes),
                 title: String(localized: "Delete Tag…", table: "Git"), detail: name)
-            dialog.alert.beginSheetModal(for: window) { answer in
-                guard answer == .alertFirstButtonReturn, isCurrent() else { return }
+            presentGitForm(dialog.view) {
+                guard isCurrent() else { return }
                 performOperation(.branchMenu) {
-                    model.deleteTag(name, fromRemote: dialog.selectedDeleteRemote, target: target)
+                    model.deleteTag(name, fromRemote: dialog.selectedRemote, target: target)
                 }
             }
         case .push:
@@ -1219,11 +1231,11 @@ struct GitPanel: View {
                 guard isCurrent() else { return }
                 let dialog = GitTagDialog(kind: .push(remotes: model.remotes, preferred: preferred),
                     title: String(localized: "Push Tag…", table: "Git"), detail: name)
-                dialog.alert.beginSheetModal(for: window) { answer in
-                    guard answer == .alertFirstButtonReturn, isCurrent() else { return }
+                presentGitForm(dialog.view) {
+                    guard isCurrent() else { return }
                     presentTagPushWarning(name: name, commitOID: commit.hash, oid: oid,
                         remotes: dialog.selectedPushRemotes, target: target,
-                        window: window, isCurrent: isCurrent)
+                        isCurrent: isCurrent)
                 }
             }
         case .archive:
@@ -1234,7 +1246,7 @@ struct GitPanel: View {
 
     private func presentTagPushWarning(
         name: String, commitOID: String, oid: String, remotes: [String],
-        target: GitStatusModel.ActionTarget, window: NSWindow,
+        target: GitStatusModel.ActionTarget,
         isCurrent: @escaping @MainActor () -> Bool
     ) {
         guard !remotes.isEmpty, isCurrent() else { return }
@@ -1252,21 +1264,21 @@ struct GitPanel: View {
                 push()
                 return
             }
-            let alert = NSAlert()
-            alert.messageText = String(localized: "Tag Commit May Not Be on the Remote", table: "Git")
-            alert.informativeText = String(localized:
-                "The selected commit was not found in locally tracked branches of: \(unknown.joined(separator: ", ")). Push the tag anyway?",
-                table: "Git")
-            let always = NSButton(checkboxWithTitle:
-                String(localized: "Always Proceed", table: "Git"), target: nil, action: nil)
-            alert.accessoryView = always
-            alert.addButton(withTitle: String(localized: "Proceed to Push", table: "Git"))
-            alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
-            alert.applyConfirmationKeys()
-            alert.beginSheetModal(for: window) { answer in
-                guard answer == .alertFirstButtonReturn, isCurrent() else { return }
-                if always.state == .on { settings.gitAlwaysProceedPushTag = true }
-                push()
+            presentGitDialog { finish in
+                GitDialogValueForm(
+                    title: String(localized: "Tag Commit May Not Be on the Remote", table: "Git"),
+                    detail: String(localized:
+                        "The selected commit was not found in locally tracked branches of: \(unknown.joined(separator: ", ")). Push the tag anyway?",
+                        table: "Git"),
+                    confirmTitle: String(localized: "Proceed to Push", table: "Git"),
+                    value: false, finish: finish
+                ) { always in
+                    Toggle(isOn: always) { Text("Always Proceed", tableName: "Git") }
+                } submit: { always in
+                    guard isCurrent() else { return }
+                    if always { settings.gitAlwaysProceedPushTag = true }
+                    push()
+                }
             }
         }
     }
@@ -1309,16 +1321,14 @@ struct GitPanel: View {
             Task { @MainActor in
                 guard let state = await model.historicalFileState(file.path, target: target),
                       currentForWrite() else { return }
-                let alert = NSAlert()
-                alert.messageText = String(localized: "Reset File to Revision", table: "Git")
-                alert.informativeText = String(localized:
-                    "The selected revision will replace this file in both the Git index and working directory. Any local changes to this file will be lost.", table: "Git")
-                    + "\n\n" + file.path + "\n" + commit.hash
-                alert.addButton(withTitle: String(localized: "Yes, Reset File", table: "Git"))
-                alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
-                alert.applyPrimaryKeys(destructive: true)
-                alert.beginSheetModal(for: window) { answer in
-                    guard answer == .alertFirstButtonReturn, currentForWrite() else { return }
+                presentGitDestructive(
+                    title: String(localized: "Reset File to Revision", table: "Git"),
+                    message: String(localized:
+                        "The selected revision will replace this file in both the Git index and working directory. Any local changes to this file will be lost.", table: "Git")
+                        + "\n\n" + file.path + "\n" + commit.hash,
+                    actionTitle: String(localized: "Yes, Reset File", table: "Git")
+                ) {
+                    guard currentForWrite() else { return }
                     performOperation(.commitMenu) {
                         model.resetHistoricalFile(file.path, at: commit, target: target,
                             expectedFileState: state,
@@ -1395,29 +1405,29 @@ struct GitPanel: View {
             guard targets.contains(chosen), isCurrent(chosen) else { return }
             let repository = chosen.worktree?.path ?? target.repository
             let isStillCurrent: @MainActor () -> Bool = { isCurrent(chosen) }
-            let resetMode = GitStatusModel.ResetMode.allCases[max(0, dialog?.resetMode.indexOfSelectedItem ?? 1)]
+            let resetMode = dialog?.resetMode ?? .mixed
             let changesWorktree = action != .reset || resetMode == .hard
             var interactiveLaunch: (@MainActor () throws -> Void)?
-            if action == .rebase, dialog?.interactive.state == .on {
+            if action == .rebase, dialog?.interactive == true {
                 interactiveLaunch = {
                     _ = try project.newInteractiveGitSession(
                         repository: repository, arguments: ["rebase", "--interactive", commit.hash], context: context
                     )
                 }
             }
-            if action == .checkout, dialog?.alwaysAccept.state == .on {
+            if action == .checkout, dialog?.alwaysAccept == true {
                 settings.gitAlwaysAcceptCheckout = true
             }
             performOperation(.commitMenu) {
                 model.actOnCommit(
                     commit, action: action, target: target,
-                    parent: max(1, (dialog?.parent.indexOfSelectedItem ?? 0) + 1),
-                    recordOrigin: dialog?.recordOrigin.state == .on,
-                    noCommit: dialog?.noCommit.state == .on,
-                    noFastForward: dialog?.noFastForward.state == .on,
-                    squash: dialog?.squash.state == .on,
+                    parent: dialog?.parent ?? 1,
+                    recordOrigin: dialog?.recordOrigin == true,
+                    noCommit: dialog?.noCommit == true,
+                    noFastForward: dialog?.noFastForward == true,
+                    squash: dialog?.squash == true,
                     resetMode: resetMode,
-                    ignoreDate: dialog?.ignoreDate.state != .off,
+                    ignoreDate: dialog?.ignoreDate ?? true,
                     interactiveLaunch: interactiveLaunch,
                     selectedRef: selectedRefName.map { ($0, commit.hash) },
                     worktreeTarget: chosen,
@@ -1441,8 +1451,7 @@ struct GitPanel: View {
             return
         }
         let dialog = GitCommitDialog(action: action, commit: commit, target: target, worktrees: targets)
-        dialog.alert.beginSheetModal(for: window) { response in
-            guard response == .alertFirstButtonReturn else { return }
+        presentGitForm(dialog.view) {
             execute(dialog)
         }
     }
@@ -1477,17 +1486,16 @@ struct GitPanel: View {
         let dialog = GitBatchCommitDialog(
             action: action, commits: commits, target: target, worktrees: targets
         )
-        dialog.alert.beginSheetModal(for: window) { response in
+        presentGitForm(dialog.view) {
             let chosen = dialog.worktree.selected
-            guard response == .alertFirstButtonReturn,
-                  targets.contains(chosen), isCurrent(chosen) else { return }
+            guard targets.contains(chosen), isCurrent(chosen) else { return }
             let repository = chosen.worktree?.path ?? target.repository
             let isStillCurrent: @MainActor () -> Bool = { isCurrent(chosen) }
             performOperation(.commitMenu) {
                 model.actOnCommits(
                     hashes, action: action, target: target,
-                    recordOrigin: dialog.recordOrigin.state == .on,
-                    noCommit: dialog.noCommit.state == .on,
+                    recordOrigin: dialog.recordOrigin,
+                    noCommit: dialog.noCommit,
                     worktreeTarget: chosen,
                     prepare: {
                         await manager.application.saveBeforeGitAction(
@@ -1535,9 +1543,9 @@ struct GitPanel: View {
             count: hashes.count, suggestedMessage: oldest.subject,
             target: target, worktrees: targets
         )
-        dialog.alert.beginSheetModal(for: window) { response in
+        presentGitForm(dialog.view) {
             let chosen = dialog.worktree.selected
-            guard response == .alertFirstButtonReturn, targets.contains(chosen),
+            guard targets.contains(chosen),
                   isCurrent(chosen), !dialog.commitMessage.isEmpty else { return }
             let repository = chosen.worktree?.path ?? target.repository
             let isStillCurrent: @MainActor () -> Bool = { isCurrent(chosen) }
@@ -2573,7 +2581,7 @@ struct GitPanel: View {
             multipleSelection: isGroupContext(key),
             canBatchOperate: allowsBatchMutation,
             canDiscard: kind == .unstaged && (isGroupContext(key)
-                ? canDiscardChangeSelection(key) : entry.supportsChangesDiscard),
+                ? canDiscardChangeSelection(key) : entry.supportsExplicitDiscard),
             pathActions: changeFilePathActions(for: key),
             revealInFiles: { revealChangeInFiles(key) },
             finderPaths: { revealablePaths(for: key) },
@@ -2602,16 +2610,7 @@ struct GitPanel: View {
                 }
             },
             discard: {
-                guard hasCurrentPanelTarget else { return }
-                let entries = selectedEntries(for: key, kind: kind)
-                guard canDiscardChanges(entries) else { return }
-                if entries.count > 1 {
-                    requestDiscard(entries, trigger: discardTrigger)
-                } else if remoteName == nil {
-                    pendingDiscard = model.prepareLocalDiscard(entries).first
-                } else {
-                    prepareRemoteDiscard(entries, all: false)
-                }
+                requestDiscard(selectedEntries(for: key, kind: kind), trigger: discardTrigger)
             },
             absolutePath: model.absolutePath(for: entry)
         )
@@ -2650,11 +2649,11 @@ struct GitPanel: View {
                 && model.stashes.contains(stash)
         }
         let dialog = GitStashDialog(action: action, stash: stash, target: target)
-        dialog.alert.beginSheetModal(for: window) { response in
-            guard response == .alertFirstButtonReturn, isCurrent() else { return }
+        presentGitForm(dialog.view) {
+            guard isCurrent() else { return }
             performOperation(.moreMenu) {
-                model.actOnStash(stash, action: action, reinstateIndex: dialog.reinstateIndex.state == .on,
-                    branchName: dialog.name.stringValue, target: target,
+                model.actOnStash(stash, action: action, reinstateIndex: dialog.reinstateIndex,
+                    branchName: dialog.name, target: target,
                     expectedStashes: selectedStashes, prepare: {
                         await manager.application.saveBeforeGitAction(repository: target.repository, scope: target.scope, isCurrent: isCurrent)
                     }, isCurrentTarget: {
@@ -2678,9 +2677,9 @@ struct GitPanel: View {
                 && project.matchesPanelTarget(context.identity)
                 && model.matchesPanelTarget(context.identity) && model.isCurrent(target)
         }
-        dialog.alert.beginSheetModal(for: window) { response in
-            guard response == .alertFirstButtonReturn, isCurrent() else { return }
-            let mode: GitStatusModel.ResetMode = dialog.resetMode.indexOfSelectedItem == 1 ? .hard : .mixed
+        presentGitForm(dialog.view) {
+            guard isCurrent() else { return }
+            let mode = dialog.resetMode
             let writesWorktree = action != .reset || mode == .hard
             let prepare: @MainActor () async -> Bool = {
                 if !writesWorktree { return true }
@@ -2696,14 +2695,14 @@ struct GitPanel: View {
             performOperation(.moreMenu) {
                 switch action {
                 case .stash:
-                    model.stash(message: dialog.message.stringValue,
-                        includeUntracked: dialog.includeUntracked.state == .on, target: target,
+                    model.stash(message: dialog.message,
+                        includeUntracked: dialog.includeUntracked, target: target,
                         prepare: prepare, isCurrentTarget: validate, completion: completion)
                 case .reset:
                     model.resetUncommitted(mode: mode, target: target, prepare: prepare,
                                            isCurrentTarget: validate, completion: completion)
                 case .clean:
-                    model.cleanUntracked(includeDirectories: dialog.directories.state == .on,
+                    model.cleanUntracked(includeDirectories: dialog.directories,
                         target: target, prepare: prepare, isCurrentTarget: validate, completion: completion)
                 }
             }
@@ -2775,10 +2774,42 @@ struct GitPanel: View {
         !model.isBusy && hasCurrentPanelTarget && model.canUseCurrentStatus
     }
 
-    private func dismissDiscardAll() {
-        pendingDiscardAll = []
-        pendingDiscardAllTrigger = .discardAll
-        confirmDiscardAll = false
+    private func clearGitPresentation() {
+        remoteDiscardPreparation?.cancel()
+        remoteDiscardPreparation = nil
+        dialogActionAfterDismissal = nil
+        gitDialog = nil
+        gitNotice = nil
+    }
+
+    private func presentReviewedDiscard(
+        _ reviews: [GitStatusModel.PendingDiscard], trigger: OperationTrigger
+    ) {
+        guard !reviews.isEmpty, let project, let window = manager.attachedWindow else { return }
+        let context = project.panelContext.identity
+        let target = model.actionTarget()
+        let canConfirm: @MainActor () -> Bool = {
+            canConfirmDiscard && manager.attachedWindow === window && manager.selectedProject === project
+                && project.matchesPanelTarget(context) && model.isCurrent(target)
+        }
+        let title = reviewedDiscardTitle(reviews, trigger: trigger)
+        let action: String
+        if trigger == .discardAll {
+            action = String(localized: "Discard All Changes", table: "Sidebar")
+        } else if reviews.count == 1 {
+            action = discardActionTitle(for: reviews.first?.entry)
+        } else {
+            action = String(localized: "Discard Changes", table: "Sidebar")
+        }
+        presentGitDialog { finish in
+            ConfirmationCard(title: title, confirmTitle: action, canConfirm: canConfirm(),
+                             cancel: { finish({}) }, confirm: {
+                finish {
+                    guard canConfirm() else { return }
+                    confirmReviewedDiscard(reviews, trigger: trigger)
+                }
+            })
+        }
     }
 
     private func confirmReviewedDiscard(
@@ -2842,7 +2873,7 @@ struct GitPanel: View {
                     }
                 }
             } catch {
-                if !(error is CancellationError) {
+                if isCurrent(), !(error is CancellationError) {
                     WorkspaceNativeDialogs.showError(error, in: window)
                 }
             }
@@ -2852,28 +2883,26 @@ struct GitPanel: View {
     private func canDiscardChangeSelection(_ target: ChangeSelection) -> Bool {
         let keys = contextChanges(for: target)
         let flags = changesDisplay.pathFlags[.unstaged] ?? [:]
-        return !keys.isEmpty && keys.allSatisfy { flags[$0.path]?.contains(.newFile) == false }
-    }
-
-    private func canDiscardChanges(_ entries: [GitStatusModel.Entry]) -> Bool {
-        !entries.isEmpty && entries.allSatisfy(\.supportsChangesDiscard)
+        return !keys.isEmpty && keys.allSatisfy {
+            $0.section == GitEntryRow.Kind.unstaged.rawValue
+                && flags[$0.path]?.contains(.undiscardable) == false
+        }
     }
 
     private func requestDiscard(
         _ entries: [GitStatusModel.Entry], trigger: OperationTrigger
     ) {
-        guard hasCurrentPanelTarget, canDiscardChanges(entries) else { return }
+        guard canPresentGitDialog, hasCurrentPanelTarget, !entries.isEmpty,
+              entries.allSatisfy(\.supportsExplicitDiscard) else { return }
         if remoteName != nil {
-            prepareRemoteDiscard(entries, all: true, trigger: trigger)
+            prepareRemoteDiscard(entries, trigger: trigger)
         } else {
             let reviews = model.prepareLocalDiscard(entries)
             guard reviews.count == entries.count else {
                 model.cancelStaleDiscard()
                 return
             }
-            pendingDiscardAll = reviews
-            pendingDiscardAllTrigger = trigger
-            confirmDiscardAll = true
+            presentReviewedDiscard(reviews, trigger: trigger)
         }
     }
 
@@ -2928,6 +2957,12 @@ struct GitPanel: View {
                 comment: "Rename discard confirmation. The placeholders are the new and old file names."
             )
         }
+        if entry.discardRemovesWorkingFile {
+            if let remoteName {
+                return String(localized: "Discard \(entry.path)? It will be permanently deleted on \(remoteName).", table: "Sidebar")
+            }
+            return String(localized: "Discard \(entry.path)? It will move to the Trash.", table: "Sidebar")
+        }
         return String(
             localized: "Discard changes in \(entry.fileName)?", table: "Sidebar",
             comment: "Discard confirmation. The placeholder is a file name."
@@ -2940,15 +2975,27 @@ struct GitPanel: View {
         return String(localized: "Discard Changes", table: "Sidebar")
     }
 
-    private var discardAllTitle: String {
+    private func reviewedDiscardTitle(
+        _ reviews: [GitStatusModel.PendingDiscard], trigger: OperationTrigger
+    ) -> String {
+        if trigger != .discardAll {
+            if reviews.count == 1 { return discardTitle(for: reviews.first?.entry) }
+            if !reviews.contains(where: { $0.entry.discardRemovesWorkingFile }) {
+                return String(localized: "Discard the selected changes?", table: "Sidebar")
+            }
+            if let remoteName {
+                return String(localized: "Discard the selected changes? New files and rename destinations in this selection will be permanently deleted on \(remoteName).", table: "Sidebar")
+            }
+            return String(localized: "Discard the selected changes? New files and rename destinations in this selection will move to the Trash.", table: "Sidebar")
+        }
         guard let remoteName else {
             return String(
-                localized: "Discard the \(pendingDiscardAll.count) reviewed changes? New files are kept; undoing a rename moves its new path to the Trash.", table: "Sidebar",
+                localized: "Discard the \(reviews.count) reviewed changes? New files are kept; undoing a rename moves its new path to the Trash.", table: "Sidebar",
                 comment: "Discard-all confirmation. The placeholder is a number of changes."
             )
         }
         return String(
-            localized: "Discard the \(pendingDiscardAll.count) reviewed changes? New files are kept. When undoing a rename, its new path is deleted outright on \(remoteName), not moved to the Trash.", table: "Sidebar",
+            localized: "Discard the \(reviews.count) reviewed changes? New files are kept. When undoing a rename, its new path is deleted outright on \(remoteName), not moved to the Trash.", table: "Sidebar",
             comment: "Remote discard-all confirmation. The placeholders are a number of changes and a remote machine as user@host."
         )
     }
@@ -2961,7 +3008,7 @@ struct GitPanel: View {
         ) {
             performOperation(.stageAll, model.stageAll)
         }
-        guard model.changedEntries.contains(where: \.supportsChangesDiscard) else { return [stage] }
+        guard model.changedEntries.contains(where: \.supportsDiscardAll) else { return [stage] }
         return [
             .init(systemImage: "arrow.uturn.backward",
                   help: String(localized: "Discard All Changes", table: "Sidebar"),
@@ -2971,21 +3018,18 @@ struct GitPanel: View {
     }
 
     private func requestDiscardAll() {
-        guard hasCurrentPanelTarget else { return }
-        let entries = model.changedEntries.filter(\.supportsChangesDiscard)
+        guard canPresentGitDialog, hasCurrentPanelTarget else { return }
+        let entries = model.changedEntries.filter(\.supportsDiscardAll)
         guard !entries.isEmpty else { return }
         if remoteName != nil {
-            prepareRemoteDiscard(entries, all: true)
+            prepareRemoteDiscard(entries, trigger: .discardAll)
         } else {
-            pendingDiscardAll = model.prepareLocalDiscard(entries)
-            pendingDiscardAllTrigger = .discardAll
-            confirmDiscardAll = !pendingDiscardAll.isEmpty
+            presentReviewedDiscard(model.prepareLocalDiscard(entries), trigger: .discardAll)
         }
     }
 
     private func prepareRemoteDiscard(
-        _ entries: [GitStatusModel.Entry], all: Bool,
-        trigger: OperationTrigger = .discardAll
+        _ entries: [GitStatusModel.Entry], trigger: OperationTrigger
     ) {
         guard let window = manager.attachedWindow, hasCurrentPanelTarget,
               !preparingDiscard, !entries.isEmpty, model.canUseCurrentStatus else { return }
@@ -2993,27 +3037,24 @@ struct GitPanel: View {
         let ownsReview: @MainActor () -> Bool = {
             manager.attachedWindow === window && hasCurrentPanelTarget && model.canBrowse(target)
         }
-        preparingDiscard = true
-        Task {
-            defer { preparingDiscard = false }
-            do {
-                let snapshots = try await model.prepareRemoteDiscard(entries)
-                guard ownsReview() else { return }
-                if all {
-                    pendingDiscardAll = snapshots
-                    pendingDiscardAllTrigger = trigger
-                    confirmDiscardAll = true
-                } else {
-                    pendingDiscard = snapshots.first
+        remoteDiscardPreparation = Task {
+            let result: Result<[GitStatusModel.PendingDiscard], Error>
+            do { result = .success(try await model.prepareRemoteDiscard(entries)) }
+            catch { result = .failure(error) }
+            guard !Task.isCancelled else { return }
+            remoteDiscardPreparation = nil
+            guard ownsReview() else { return }
+            switch result {
+            case .success(let snapshots):
+                presentReviewedDiscard(snapshots, trigger: trigger)
+            case .failure(let error):
+                if let reviewError = error as? GitStatusModel.DiscardReviewError, case .stale = reviewError {
+                    model.cancelStaleDiscard()
+                    return
                 }
-            } catch GitStatusModel.DiscardReviewError.stale {
-                if ownsReview() { model.cancelStaleDiscard() }
-            } catch {
-                guard ownsReview(), window.isVisible, !(error is CancellationError) else { return }
-                let alert = NSAlert()
-                alert.messageText = String(localized: "Could not verify remote files", table: "Sidebar")
-                alert.informativeText = error.localizedDescription
-                alert.beginSheetModal(for: window, completionHandler: nil)
+                guard window.isVisible, !(error is CancellationError) else { return }
+                gitNotice = GitNotice(title: String(localized: "Could not verify remote files", table: "Sidebar"),
+                                      message: error.localizedDescription)
             }
         }
     }
@@ -3169,10 +3210,7 @@ struct GitPanel: View {
         showFilter = false
         operationExpanded = false
         operationTrigger = nil
-        pendingDiscard = nil
-        pendingDiscardAll = []
-        pendingDiscardAllTrigger = .discardAll
-        confirmDiscardAll = false
+        clearGitPresentation()
         mergeCollapsed = false
         stagedCollapsed = false
         changesCollapsed = false
@@ -3204,7 +3242,7 @@ private struct GitEntryRow: View {
     let onContextClick: () -> Void
     let onMenuClosed: () -> Void
     /// Whether this repository is on another machine, where discarding an
-    /// untracked or copied file deletes it rather than moving it to the Trash.
+    /// new file deletes it rather than moving it to the Trash.
     let isRemote: Bool
     let multipleSelection: Bool
     let canBatchOperate: Bool

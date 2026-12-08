@@ -371,6 +371,7 @@ final class WorkspaceWindowModel {
 
     @ObservationIgnored private var browserRestoration: Task<Void, Never>?
 
+    let dialogs = WorkspaceDialogs()
     let application: WorkspaceApplication
     let git: GitStatusModel
 
@@ -745,6 +746,7 @@ final class WorkspaceWindowModel {
                 .sink { [weak self] _ in self?.windowClosed() }
         }
         self.window = window
+        dialogs.attach(to: window)
         application.didAttach(self)
     }
 
@@ -759,13 +761,12 @@ final class WorkspaceWindowModel {
             guard let self, let project, !self.isClosed,
                   self.projects.contains(where: { $0 === project }),
                   let window = self.attachedWindow, window.isVisible else { return }
-            let alert = NSAlert()
-            alert.messageText = title
-            alert.informativeText = detail
-            alert.alertStyle = .warning
             window.makeKeyAndOrderFront(nil)
             NSApp.activate()
-            alert.beginSheetModal(for: window, completionHandler: { _ in })
+            self.dialogs.inform(title, detail, isCurrent: { [weak self, weak project, weak window] in
+                guard let self, let project, let window, self.attachedWindow === window else { return false }
+                return self.projects.contains { $0 === project }
+            })
         }
         project.dock.onActiveItemChange = { [weak self, weak project] previous, _ in
             guard let self, let project, !self.openingFilesAfterExplicitReveal else { return }
@@ -1845,20 +1846,24 @@ final class WorkspaceWindowModel {
                 return
             }
             guard let window else { return }
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = String(
+            let title = String(
                 localized: "Delete \(paths.count) files on \(workspace)?", table: "Sidebar",
                 comment: "Permanent remote deletion. Count and SSH host."
             )
-            alert.informativeText = paths.joined(separator: "\n")
+            let message = paths.joined(separator: "\n")
                 + "\n" + String(localized: "Remote deletion cannot be undone.", table: "Sidebar")
-            alert.addButton(withTitle: String(localized: "Delete", table: "Sidebar"))
-            alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
-            alert.applyPrimaryKeys(destructive: true)
-            alert.beginSheetModal(for: window) { response in
-                guard response == .alertFirstButtonReturn else { return }
-                run(.delete, paths: paths, directory: nil)
+            let isCurrent = { [weak self, weak project, weak window] in
+                guard let self, let project, let window else { return false }
+                return self.attachedWindow === window && self.selectedProject === project
+                    && project.matchesPanelTarget(target) && project.fileTree.rootPath == root
+            }
+            dialogs.present(isCurrent: isCurrent) { finish in
+                ConfirmationCard(
+                    title: title, message: message,
+                    confirmTitle: String(localized: "Delete", table: "Sidebar"),
+                    cancel: { finish({}) },
+                    confirm: { finish { run(.delete, paths: paths, directory: nil) } }
+                )
             }
         }
     }
@@ -2241,6 +2246,7 @@ final class WorkspaceWindowModel {
     func windowClosed() {
         guard !didCloseWindow else { return }
         didCloseWindow = true
+        dialogs.cancelAll()
         spaceDraft = nil
         browserRestoration?.cancel()
         browserRestoration = nil

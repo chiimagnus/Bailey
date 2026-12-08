@@ -164,35 +164,18 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
     }
 
     func testNativeUnsavedConfirmationPreservesSheetAndButtonSemantics() async throws {
-        let alert = ProjectCloseConfirmation.alert(title: "draft.txt")
-        XCTAssertEqual(alert.alertStyle, .warning)
-        let title = "draft.txt"
-        XCTAssertEqual(alert.messageText, String(
-            localized: "Do you want to save the changes you made to \(title)?", table: "Workspace",
-            comment: "Unsaved file or diff confirmation. The placeholder is a file name."
-        ))
-        XCTAssertEqual(alert.informativeText, String(
-            localized: "Your changes will be lost if you don't save them.", table: "Workspace"
-        ))
-        XCTAssertEqual(alert.buttons.map(\.title), [
-            String(localized: "Save", table: "Workspace"),
-            String(localized: "Don’t Save", table: "Workspace"),
-            String(localized: "Cancel", table: "Workspace"),
-        ])
-        XCTAssertEqual(alert.buttons[1].keyEquivalent, "")
-        XCTAssertEqual(alert.buttons[2].keyEquivalent, "\u{1b}")
-
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 600, height: 400),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        let dialogs = WorkspaceDialogs()
+        mountWorkspaceDialogs(dialogs, in: window)
         window.orderFront(nil)
-        defer { window.close() }
-        let response = Task { await ProjectCloseConfirmation.present(title: "draft.txt", in: window) }
-        try await settle { window.attachedSheet != nil }
-        let sheet = try XCTUnwrap(window.attachedSheet)
-        window.endSheet(sheet, returnCode: .alertThirdButtonReturn)
+        defer { dialogs.cancelAll(); window.close() }
+        let response = Task { await dialogs.confirmClose("draft.txt", isCurrent: { true }) }
+        try await chooseWorkspaceDialog(.cancel, in: window)
+        try await settle { window.attachedSheet == nil && dialogs.sheet == nil }
         let result = await response.value
-        XCTAssertEqual(result, .alertThirdButtonReturn)
+        XCTAssertEqual(result, .cancel)
         try await settle { window.attachedSheet == nil }
     }
 
@@ -774,13 +757,13 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
             styleMask: [.titled], backing: .buffered, defer: false
         )
         window.isReleasedWhenClosed = false
-        defer { window.close() }
-        let host = NSHostingView(rootView: BrowserView(
+        let dialogs = WorkspaceDialogs()
+        defer { browser.retireContent(); dialogs.cancelAll(); window.close() }
+        mountWorkspaceDialogs(dialogs, in: window, content: BrowserView(
             browser: browser, isFocused: true, onFocused: {}, onNewBrowserTab: { _ in }
         ))
-        window.contentView = host
         window.orderFront(nil)
-        host.layoutSubtreeIfNeeded()
+        window.contentView?.layoutSubtreeIfNeeded()
         browser.webView.loadHTMLString("<title>Delegate fixture</title>", baseURL: nil)
         try await settle { browser.title == "Delegate fixture" && !browser.isLoading }
 
@@ -788,29 +771,56 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
             _ = try await browser.webView.evaluateJavaScript("alert('Native alert check')")
             return true
         }
-        try await settle { window.attachedSheet != nil }
-        let alertSheet = try XCTUnwrap(window.attachedSheet)
-        window.endSheet(alertSheet, returnCode: .alertFirstButtonReturn)
+        try await chooseWorkspaceDialog(.confirm, in: window)
+        try await settle { window.attachedSheet == nil && dialogs.notice == nil }
         let alertCompleted = try await alertTask.value
         XCTAssertTrue(alertCompleted)
 
         let confirmTask = Task {
             try await browser.webView.evaluateJavaScript("confirm('Native confirmation')") as? Bool
         }
-        try await settle { window.attachedSheet != nil }
-        let confirmSheet = try XCTUnwrap(window.attachedSheet)
-        window.endSheet(confirmSheet, returnCode: .alertSecondButtonReturn)
+        try await chooseWorkspaceDialog(.cancel, in: window)
+        try await settle { window.attachedSheet == nil && dialogs.sheet == nil }
         let confirmed = try await confirmTask.value
         XCTAssertEqual(confirmed, false)
 
         let promptTask = Task {
             try await browser.webView.evaluateJavaScript("prompt('Native prompt', 'default-text')") as? String
         }
-        try await settle { window.attachedSheet != nil }
-        let promptSheet = try XCTUnwrap(window.attachedSheet)
-        window.endSheet(promptSheet, returnCode: .alertFirstButtonReturn)
+        try await chooseWorkspaceDialog(.confirm, in: window)
+        try await settle { window.attachedSheet == nil && dialogs.sheet == nil }
         let prompted = try await promptTask.value
         XCTAssertEqual(prompted, "default-text")
+
+        let canceledPrompt = Task {
+            try await browser.webView.evaluateJavaScript("prompt('Cancel prompt') === null") as? Bool
+        }
+        try await chooseWorkspaceDialog(.cancel, in: window)
+        try await settle { window.attachedSheet == nil && dialogs.sheet == nil }
+        let wasCanceled = try await canceledPrompt.value
+        XCTAssertEqual(wasCanceled, true)
+
+        let pending = Task {
+            try await browser.webView.evaluateJavaScript("confirm('Close window while waiting')") as? Bool
+        }
+        try await settle { dialogs.sheet != nil }
+        dialogs.cancelAll()
+        let canceled = try await pending.value
+        XCTAssertEqual(canceled, false)
+
+        // Mount the same presenter again to match the close path of a still-open window.
+        dialogs.attach(to: window)
+        var retiredRequestFinished = false
+        let retiring = Task { @MainActor in
+            defer { retiredRequestFinished = true }
+            // Retiring the WebView also unloads the page, so WebKit may report
+            // the canceled evaluation as an error rather than returning false.
+            _ = try? await browser.webView.evaluateJavaScript("confirm('Retire the tab')")
+        }
+        defer { retiring.cancel() }
+        try await settle { window.attachedSheet != nil && dialogs.sheet != nil }
+        browser.retireContent()
+        try await settle { retiredRequestFinished && window.attachedSheet == nil && dialogs.sheet == nil }
     }
 
     func testBrowserAndEditorStateSurviveViewRemount() async throws {

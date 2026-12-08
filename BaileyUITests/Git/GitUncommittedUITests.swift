@@ -3,39 +3,37 @@ import XCTest
 
 @MainActor
 final class GitUncommittedUITests: XCTestCase {
-    func testResetCancelThenMixedThenHardPreservesCorrectGitBoundaries() throws {
-        let fixture = try WorkspaceUITestFixture(in: self)
-        try verifyIsolatedRepository(fixture)
-        let tracked = try fixture.file("tracked.txt", text: "HEAD bytes\n")
-        try fixture.initializeGit()
-        let head = try fixture.git(["rev-parse", "HEAD"])
-        try "index bytes\n".write(to: tracked, atomically: true, encoding: .utf8)
-        try fixture.git(["add", "--", "tracked.txt"])
-        try "worktree bytes\n".write(to: tracked, atomically: true, encoding: .utf8)
-        let untracked = try fixture.file("kept-untracked.txt", text: "keep this file\n")
+    func testResetCancelThenMixedPreservesCorrectGitBoundaries() throws {
+        continueAfterFailure = false
+        let (fixture, tracked, untracked, head) = try resetFixture()
         let app = try WorkspaceUITestSupport.launch(in: self, project: fixture.root)
         showGit(in: app)
 
         func resetDialog() throws -> XCUIElement {
             try presentDialog(named: ["Reset…", "复位…"], app: app)
         }
-        func clickButton(in sheet: XCUIElement, titles: [String]) {
-            let button = sheet.buttons.matching(NSPredicate(format: "title IN %@", titles)).firstMatch
-            XCTAssertTrue(button.waitForExistence(timeout: 8))
-            button.click()
-        }
         let first = try resetDialog()
         let mode = first.popUpButtons.firstMatch
         XCTAssertTrue(mode.waitForExistence(timeout: 8))
         let initial = String(describing: mode.value ?? "")
         XCTAssertTrue(initial.contains("Mixed"), "The default reset must preserve working files")
-        clickButton(in: first, titles: ["Cancel", "取消"])
+        let cancel = first.buttons.matching(NSPredicate(format: "label IN %@", ["Cancel", "取消"])).firstMatch
+        let confirm = first.buttons.matching(NSPredicate(format: "label IN %@", ["Yes, Reset", "是，重置"])).firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 8))
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8))
+        XCTAssertLessThan(cancel.frame.midX, confirm.frame.midX)
+        XCTAssertEqual(cancel.frame.midY, confirm.frame.midY, accuracy: 2)
+        app.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(first.exists, "Plain Return must not submit a destructive reset")
+        XCTAssertEqual(try fixture.git(["show", ":tracked.txt"]), Data("index bytes\n".utf8))
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(first.waitForNonExistence(timeout: 10))
         XCTAssertEqual(try fixture.git(["show", ":tracked.txt"]), Data("index bytes\n".utf8))
         XCTAssertEqual(try Data(contentsOf: tracked), Data("worktree bytes\n".utf8))
         XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), head)
 
-        let mixed = try resetDialog()
-        clickButton(in: mixed, titles: ["Yes, Reset", "是，重置"])
+        _ = try resetDialog()
+        app.typeKey(.return, modifierFlags: .command)
         let indexReset = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             (try? fixture.git(["show", ":tracked.txt"])) == Data("HEAD bytes\n".utf8)
         }, object: nil)
@@ -44,17 +42,33 @@ final class GitUncommittedUITests: XCTestCase {
                        "Mixed reset must not overwrite the worktree")
         XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), head)
 
-        let hard = try resetDialog()
+        XCTAssertEqual(try Data(contentsOf: untracked), Data("keep this file\n".utf8))
+    }
+
+    func testHardResetRequiresExplicitModeAndPreservesUntrackedFiles() throws {
+        continueAfterFailure = false
+        let (fixture, tracked, untracked, head) = try resetFixture()
+        let app = try WorkspaceUITestSupport.launch(in: self, project: fixture.root)
+        showGit(in: app)
+        let modes = ["Reset…", "复位…"]
+        let hard = try presentDialog(named: modes, app: app)
         let popUp = hard.popUpButtons.firstMatch
         XCTAssertTrue(popUp.waitForExistence(timeout: 8))
         popUp.click()
         let hardOption = app.menuItems.matching(NSPredicate(
-            format: "title BEGINSWITH %@", "Hard"
+            format: "title BEGINSWITH %@ OR label BEGINSWITH %@", "Hard", "Hard"
         )).firstMatch
-        XCTAssertTrue(hardOption.waitForExistence(timeout: 8),
-                      "Hard must require explicitly selecting the destructive option")
-        hardOption.click()
-        clickButton(in: hard, titles: ["Yes, Reset", "是，重置"])
+        if hardOption.exists {
+            hardOption.click()
+        } else {
+            app.typeText("Hard")
+            app.typeKey(.return, modifierFlags: [])
+        }
+        XCTAssertTrue(String(describing: popUp.value ?? "").contains("Hard"),
+                      "Hard must be explicitly selected before confirmation")
+        let confirm = hard.buttons.matching(NSPredicate(format: "label IN %@", ["Yes, Reset", "是，重置"])).firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8))
+        confirm.click()
         let worktreeReset = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             (try? Data(contentsOf: tracked)) == Data("HEAD bytes\n".utf8)
         }, object: nil)
@@ -65,6 +79,19 @@ final class GitUncommittedUITests: XCTestCase {
         XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), head)
         XCTAssertEqual(try fixture.git(["status", "--porcelain=v1"]),
                        Data("?? kept-untracked.txt\n".utf8))
+    }
+
+    private func resetFixture() throws -> (WorkspaceUITestFixture, URL, URL, Data) {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        try verifyIsolatedRepository(fixture)
+        let tracked = try fixture.file("tracked.txt", text: "HEAD bytes\n")
+        try fixture.initializeGit()
+        let head = try fixture.git(["rev-parse", "HEAD"])
+        try "index bytes\n".write(to: tracked, atomically: true, encoding: .utf8)
+        try fixture.git(["add", "--", "tracked.txt"])
+        try "worktree bytes\n".write(to: tracked, atomically: true, encoding: .utf8)
+        let untracked = try fixture.file("kept-untracked.txt", text: "keep this file\n")
+        return (fixture, tracked, untracked, head)
     }
 
     func testStashCancelThenConfirmChangesOnlyTheIsolatedRepository() throws {
@@ -80,7 +107,7 @@ final class GitUncommittedUITests: XCTestCase {
 
         let first = try presentDialog(named: ["Stash…", "储藏…"], app: app)
         let cancel = first.buttons.matching(NSPredicate(
-            format: "title IN %@", ["Cancel", "取消"]
+            format: "label IN %@", ["Cancel", "取消"]
         )).firstMatch
         XCTAssertTrue(cancel.waitForExistence(timeout: 8))
         cancel.click()
@@ -92,13 +119,14 @@ final class GitUncommittedUITests: XCTestCase {
         let second = try presentDialog(named: ["Stash…", "储藏…"], app: app)
         let message = second.textFields.firstMatch
         XCTAssertTrue(message.waitForExistence(timeout: 10))
-        message.click()
-        message.typeText("isolated E2E stash")
+        app.typeText("isolated E2E stash")
+        XCTAssertEqual(message.value as? String, "isolated E2E stash",
+                       "The stash form should focus its message field when opened")
         let confirm = second.buttons.matching(NSPredicate(
-            format: "title IN %@", ["Yes, Stash", "是，储藏"]
+            format: "label IN %@", ["Yes, Stash", "是，储藏"]
         )).firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 8))
-        confirm.click()
+        app.typeKey(.return, modifierFlags: [])
 
         let stashed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             (try? fixture.git(["stash", "list"]))
@@ -132,7 +160,7 @@ final class GitUncommittedUITests: XCTestCase {
         )).firstMatch.waitForExistence(timeout: 8),
         "Clean must warn that files and directories are permanently deleted")
         let cancel = first.buttons.matching(NSPredicate(
-            format: "title IN %@", ["Cancel", "取消"]
+            format: "label IN %@", ["Cancel", "取消"]
         )).firstMatch
         XCTAssertTrue(cancel.waitForExistence(timeout: 8))
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
@@ -149,7 +177,7 @@ final class GitUncommittedUITests: XCTestCase {
 
         let second = try presentDialog(named: ["Clean…", "清理…"], app: app)
         let confirm = second.buttons.matching(NSPredicate(
-            format: "title IN %@", ["Yes, Clean", "是，清理"]
+            format: "label IN %@", ["Yes, Clean", "是，清理"]
         )).firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 8))
         confirm.click()

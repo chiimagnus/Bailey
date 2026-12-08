@@ -191,12 +191,14 @@ final class WindowCloseIntegrationTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.orderFront(nil)
         project.onPresentationWindow = { window }
-        defer { window.close() }
+        let dialogs = WorkspaceDialogs()
+        mountWorkspaceDialogs(dialogs, in: window)
+        defer { dialogs.cancelAll(); window.close() }
 
         project.close(tab)
         try await wait { window.attachedSheet != nil }
         XCTAssertTrue(project.tabs.contains { $0 === tab })
-        window.endSheet(try XCTUnwrap(window.attachedSheet), returnCode: .alertFirstButtonReturn)
+        try await chooseWorkspaceDialog(.confirm, in: window)
         try await wait { window.attachedSheet == nil && !file.autoSaveSuspendedForClose }
         XCTAssertTrue(project.tabs.contains { $0 === tab },
                       "Save cannot silently dismiss an encoding conversion that still failed")
@@ -204,16 +206,44 @@ final class WindowCloseIntegrationTests: XCTestCase {
 
         project.close(tab)
         try await wait { window.attachedSheet != nil }
-        window.endSheet(try XCTUnwrap(window.attachedSheet), returnCode: .alertThirdButtonReturn)
+        try await chooseWorkspaceDialog(.cancel, in: window)
         try await wait { window.attachedSheet == nil && !file.autoSaveSuspendedForClose }
         XCTAssertTrue(project.tabs.contains { $0 === tab }, "Cancel must preserve the file")
 
         project.close(tab)
         try await wait { window.attachedSheet != nil }
-        window.endSheet(try XCTUnwrap(window.attachedSheet), returnCode: .alertSecondButtonReturn)
+        try await chooseWorkspaceDialog(.destructive, in: window)
         try await wait { project.tabs.isEmpty }
         let stored = await backend.currentText()
         XCTAssertEqual(stored, "original", "Only Don't Save may intentionally discard conversion")
+    }
+
+    func testExplicitSaveAfterCloseVetoWritesTheOwningDraft() async throws {
+        let backend = WindowSaveFixture("original")
+        let project = Project(customDirectory: "/fixture", layout: .init())
+        let file = FileTab(path: "/fixture/draft.txt", backend: backend, workspaceIdentity: nil)
+        try await file.waitForText()
+        let tab = PaneTab(content: .file(file))
+        project.append(tab)
+        file.replaceFixtureText("retry saves the draft")
+        file.refreshDirtyState()
+
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 720, height: 520),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let dialogs = WorkspaceDialogs()
+        mountWorkspaceDialogs(dialogs, in: window)
+        project.onPresentationWindow = { window }
+        window.orderFront(nil)
+        defer { dialogs.cancelAll(); window.close() }
+
+        project.close(tab)
+        try await wait { window.attachedSheet != nil }
+        await backend.permitWrites()
+        try await chooseWorkspaceDialog(.confirm, in: window)
+        try await wait { project.tabs.isEmpty }
+        let stored = await backend.currentText()
+        XCTAssertEqual(stored, "retry saves the draft")
     }
 
     func testReopenMenuWaitsForLatestTabWithoutOfferingAnOlderProject() async throws {
@@ -311,7 +341,9 @@ final class WindowCloseIntegrationTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.orderFront(nil)
         project.onPresentationWindow = { window }
-        defer { window.close() }
+        let dialogs = WorkspaceDialogs()
+        mountWorkspaceDialogs(dialogs, in: window)
+        defer { dialogs.cancelAll(); window.close() }
         first.replaceFixtureText("saved first draft")
         first.refreshDirtyState()
         await firstBackend.pauseOneWrite()
@@ -324,7 +356,7 @@ final class WindowCloseIntegrationTests: XCTestCase {
         XCTAssertFalse(project.tabs.contains { $0 === firstTab }, "An already accepted save is not rolled back")
         XCTAssertTrue(project.tabs.contains { $0 === browser }, "Clean resources must wait for all newly dirty drafts")
         XCTAssertNotNil(project.dock.group(containing: .files))
-        window.endSheet(try XCTUnwrap(window.attachedSheet), returnCode: .alertThirdButtonReturn)
+        try await chooseWorkspaceDialog(.cancel, in: window)
         try await wait { !project.isClosingPanels }
         XCTAssertEqual(project.tabs.map(\.id), [browser.id, lateTab.id])
         XCTAssertTrue(late.isDirty)
@@ -357,6 +389,7 @@ final class WindowCloseIntegrationTests: XCTestCase {
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         manager.attach(to: window)
+        mountWorkspaceDialogs(manager.dialogs, in: window)
         window.orderFront(nil)
         defer { window.close() }
         file.replaceFixtureText("unsaved 中文 😀")
@@ -366,7 +399,7 @@ final class WindowCloseIntegrationTests: XCTestCase {
         try await wait { window.attachedSheet != nil }
         XCTAssertNotNil(project.dock.group(containing: .files))
         XCTAssertEqual(project.tabs.map(\.id), [draft.id, browser.id])
-        window.endSheet(try XCTUnwrap(window.attachedSheet), returnCode: .alertThirdButtonReturn)
+        try await chooseWorkspaceDialog(.cancel, in: window)
         try await wait { !project.isClosingPanels }
         XCTAssertTrue(file.isDirty)
         let original = await backend.currentText()
@@ -533,17 +566,11 @@ final class WindowCloseIntegrationTests: XCTestCase {
         firstWindow.isReleasedWhenClosed = false
         secondWindow.isReleasedWhenClosed = false
         defer {
-            if let sheet = firstWindow.attachedSheet {
-                firstWindow.endSheet(sheet, returnCode: .alertThirdButtonReturn)
-            }
-            if let sheet = secondWindow.attachedSheet {
-                secondWindow.endSheet(sheet, returnCode: .alertThirdButtonReturn)
-            }
             firstWindow.close()
             secondWindow.close()
         }
-        firstWindow.contentView = NSView(frame: frame)
-        secondWindow.contentView = NSView(frame: frame)
+        mountWorkspaceDialogs(first.dialogs, in: firstWindow)
+        mountWorkspaceDialogs(second.dialogs, in: secondWindow)
         first.attach(to: firstWindow)
         second.attach(to: secondWindow)
         firstWindow.orderFront(nil)
@@ -558,8 +585,7 @@ final class WindowCloseIntegrationTests: XCTestCase {
         try await wait { firstWindow.attachedSheet != nil }
         XCTAssertNil(secondWindow.attachedSheet,
                      "Another window must never own this project's close alert")
-        let firstSheet = try XCTUnwrap(firstWindow.attachedSheet)
-        firstWindow.endSheet(firstSheet, returnCode: .alertThirdButtonReturn)
+        try await chooseWorkspaceDialog(.cancel, in: firstWindow)
         try await wait { !file.autoSaveSuspendedForClose }
         let firstAttempts = await backend.writes
         XCTAssertEqual(firstAttempts, 1, "Repeated closing must share a single save and sheet")
@@ -567,8 +593,7 @@ final class WindowCloseIntegrationTests: XCTestCase {
 
         project.close(tab)
         try await wait { firstWindow.attachedSheet != nil }
-        let retrySheet = try XCTUnwrap(firstWindow.attachedSheet)
-        firstWindow.endSheet(retrySheet, returnCode: .alertThirdButtonReturn)
+        try await chooseWorkspaceDialog(.cancel, in: firstWindow)
         try await wait { !file.autoSaveSuspendedForClose }
         let retryAttempts = await backend.writes
         XCTAssertEqual(retryAttempts, 2, "Cancel must allow a later explicit retry")
@@ -597,8 +622,7 @@ final class WindowCloseIntegrationTests: XCTestCase {
         project.closePanels(targets)
         try await wait { firstWindow.attachedSheet != nil }
         XCTAssertNil(secondWindow.attachedSheet)
-        let batchSheet = try XCTUnwrap(firstWindow.attachedSheet)
-        firstWindow.endSheet(batchSheet, returnCode: .alertThirdButtonReturn)
+        try await chooseWorkspaceDialog(.cancel, in: firstWindow)
         try await wait { !file.autoSaveSuspendedForClose && !secondFile.autoSaveSuspendedForClose }
         XCTAssertEqual(project.tabs.count, 3, "Cancel must retain unclosed clean and dirty tabs")
         XCTAssertTrue(project.tabs.contains { $0 === retainedBrowser },
@@ -646,12 +670,10 @@ final class WindowCloseIntegrationTests: XCTestCase {
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer {
-            if let sheet = window.attachedSheet {
-                window.endSheet(sheet, returnCode: .alertThirdButtonReturn)
-            }
             window.close()
         }
         manager.attach(to: window)
+        mountWorkspaceDialogs(manager.dialogs, in: window)
         window.orderFront(nil)
         dirtyFile.replaceFixtureText("edited while awaiting confirmation")
         dirtyFile.refreshDirtyState()
@@ -664,8 +686,7 @@ final class WindowCloseIntegrationTests: XCTestCase {
                        "Repeating the batch close must not remove clean tabs while Cancel remains possible")
         try await wait { window.attachedSheet != nil }
         XCTAssertEqual(project.tabs.count, 2)
-        let sheet = try XCTUnwrap(window.attachedSheet)
-        window.endSheet(sheet, returnCode: .alertThirdButtonReturn)
+        try await chooseWorkspaceDialog(.cancel, in: window)
         try await wait { !dirtyFile.autoSaveSuspendedForClose }
         XCTAssertEqual(project.tabs.map(\.id), [draft.id, cleanTab.id])
         XCTAssertTrue(dirtyFile.isDirty)
@@ -691,12 +712,10 @@ final class WindowCloseIntegrationTests: XCTestCase {
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer {
-            if let sheet = window.attachedSheet {
-                window.endSheet(sheet, returnCode: .alertThirdButtonReturn)
-            }
             window.close()
         }
         manager.attach(to: window)
+        mountWorkspaceDialogs(manager.dialogs, in: window)
         window.orderFront(nil)
         file.replaceFixtureText("edited")
         file.refreshDirtyState()
@@ -708,7 +727,7 @@ final class WindowCloseIntegrationTests: XCTestCase {
         manager.closeOtherPanels()
         try await wait { window.attachedSheet != nil }
         XCTAssertEqual(project.tabs.map(\.id), tabs.map(\.id))
-        window.endSheet(try XCTUnwrap(window.attachedSheet), returnCode: .alertThirdButtonReturn)
+        try await chooseWorkspaceDialog(.cancel, in: window)
         try await wait { !file.autoSaveSuspendedForClose && manager.canCloseOtherPanels }
         XCTAssertEqual(project.tabs.map(\.id), tabs.map(\.id))
         XCTAssertTrue(file.isDirty)

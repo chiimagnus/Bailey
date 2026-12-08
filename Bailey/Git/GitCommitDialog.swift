@@ -1,244 +1,264 @@
-import AppKit
+import SwiftUI
 
-@MainActor
+@Observable
 final class GitWorktreeTargetPicker {
     let targets: [GitStatusModel.WorktreeTarget]
     let currentPath: String
-    let control = NSPopUpButton()
+    var index = 0
 
     init(_ targets: [GitStatusModel.WorktreeTarget], currentPath: String) {
         precondition(!targets.isEmpty)
         self.targets = targets
         self.currentPath = currentPath
-        for target in targets {
-            let title: String
-            switch target {
-            case .current:
-                title = String(localized: "Current Worktree", table: "Git") + " — " + currentPath
-            case .worktree(let location):
-                title = (location.branch ?? String(localized: "Detached HEAD", table: "Git"))
-                    + " — " + location.path
-            }
-            control.addItem(withTitle: title)
-        }
-        control.setAccessibilityIdentifier("bailey.git.target-worktree")
-        control.widthAnchor.constraint(equalToConstant: 350).isActive = true
     }
 
-    var selected: GitStatusModel.WorktreeTarget {
-        targets[control.indexOfSelectedItem]
-    }
-
+    var selected: GitStatusModel.WorktreeTarget { targets[index] }
     var solePath: String? {
         guard targets.count == 1 else { return nil }
         return targets[0].worktree?.path ?? currentPath
     }
 
-    func add(to controls: NSStackView) {
-        guard targets.count > 1 else { return }
-        controls.addArrangedSubview(NSTextField(
-            labelWithString: String(localized: "Target Worktree", table: "Git")
-        ))
-        controls.addArrangedSubview(control)
+    func title(for target: GitStatusModel.WorktreeTarget) -> String {
+        switch target {
+        case .current:
+            String(localized: "Current Worktree", table: "Git") + " — " + currentPath
+        case .worktree(let location):
+            (location.branch ?? String(localized: "Detached HEAD", table: "Git")) + " — " + location.path
+        }
+    }
+
+    @ViewBuilder var view: some View {
+        @Bindable var picker = self
+        if targets.count > 1 {
+            Picker(selection: $picker.index) {
+                ForEach(targets.indices, id: \.self) { index in
+                    Text(verbatim: self.title(for: self.targets[index])).tag(index)
+                }
+            } label: { Text("Target Worktree", tableName: "Git") }
+                .accessibilityIdentifier("bailey.git.target-worktree")
+        }
     }
 }
 
-@MainActor
+@Observable
 final class GitCommitDialog {
-    let alert = NSAlert()
-    let parent = NSPopUpButton()
-    let recordOrigin = NSButton(checkboxWithTitle: String(localized: "Record Origin", table: "Git"), target: nil, action: nil)
-    let noCommit = NSButton(checkboxWithTitle: String(localized: "No Commit", table: "Git"), target: nil, action: nil)
-    let noFastForward = NSButton(checkboxWithTitle: String(localized: "Create Commit Even If Fast-forward Is Possible", table: "Git"), target: nil, action: nil)
-    let squash = NSButton(checkboxWithTitle: String(localized: "Squash Commits", table: "Git"), target: nil, action: nil)
-    let alwaysAccept = NSButton(checkboxWithTitle: String(localized: "Always Accept", table: "Git"), target: nil, action: nil)
-    let interactive = NSButton(checkboxWithTitle: String(localized: "Launch Interactive Rebase in New Terminal", table: "Git"), target: nil, action: nil)
-    let ignoreDate = NSButton(checkboxWithTitle: String(localized: "Ignore Date", table: "Git"), target: nil, action: nil)
-    let resetMode = NSPopUpButton()
+    let action: GitStatusModel.CommitAction
     let worktree: GitWorktreeTargetPicker
+    let commit: GitStatusModel.RecentCommit
+    let target: GitStatusModel.ActionTarget
+    var parent = 1
+    var recordOrigin = false
+    var noCommit = false
+    var noFastForward: Bool
+    var squash = false
+    var alwaysAccept = false
+    var interactive = false
+    var ignoreDate = true
+    var resetMode: GitStatusModel.ResetMode = .mixed
 
     init(action: GitStatusModel.CommitAction, commit: GitStatusModel.RecentCommit,
-         target: GitStatusModel.ActionTarget,
-         worktrees: [GitStatusModel.WorktreeTarget]) {
+         target: GitStatusModel.ActionTarget, worktrees: [GitStatusModel.WorktreeTarget]) {
+        self.action = action
+        self.commit = commit
+        self.target = target
         worktree = GitWorktreeTargetPicker(worktrees, currentPath: target.repository)
-        alert.messageText = action.title
-        alert.informativeText = (worktree.solePath.map {
+        noFastForward = action == .merge
+    }
+
+    var isDestructive: Bool { action == .reset || action == .rebase || action == .drop }
+    var detail: String {
+        let context = (worktree.solePath.map {
             String(localized: "Repository \(target.scope): \($0)", table: "Git") + "\n"
-        } ?? "") + String(
-            localized: "Commit \(commit.shortHash): \(commit.subject)", table: "Git"
-        )
-        let controls = NSStackView()
-        controls.orientation = .vertical
-        controls.alignment = .leading
-        controls.spacing = 8
-        worktree.add(to: controls)
+        } ?? "") + String(localized: "Commit \(commit.shortHash): \(commit.subject)", table: "Git")
+        let note: String
         switch action {
-        case .checkout:
-            alert.informativeText += "\n" + String(localized: "Checkout leaves you in detached HEAD. Create a branch to keep new commits.", table: "Git")
-            controls.addArrangedSubview(alwaysAccept)
-            alert.addButton(withTitle: String(localized: "Yes, Checkout", table: "Git"))
-        case .cherryPick, .revert:
-            if commit.parentHashes.count > 1 {
-                controls.addArrangedSubview(NSTextField(labelWithString: String(localized: "Mainline Parent", table: "Git")))
-                for (index, hash) in commit.parentHashes.enumerated() {
-                    parent.addItem(withTitle: "\(index + 1): \(hash.prefix(8))")
-                }
-                controls.addArrangedSubview(parent)
-            }
-            if action == .cherryPick {
-                controls.addArrangedSubview(recordOrigin)
-                controls.addArrangedSubview(noCommit)
-                alert.addButton(withTitle: String(localized: "Yes, Cherry Pick", table: "Git"))
-            } else {
-                alert.addButton(withTitle: String(localized: "Yes, Revert", table: "Git"))
-            }
-        case .merge:
-            noFastForward.state = .on
-            controls.addArrangedSubview(noFastForward)
-            controls.addArrangedSubview(squash)
-            controls.addArrangedSubview(noCommit)
-            alert.informativeText += "\n" + String(localized: "No Commit does not prevent a fast-forward when that is allowed.", table: "Git")
-            alert.addButton(withTitle: String(localized: "Yes, Merge", table: "Git"))
-        case .rebase:
-            ignoreDate.state = .on
-            controls.addArrangedSubview(interactive)
-            controls.addArrangedSubview(ignoreDate)
-            alert.informativeText += "\n" + String(localized: "Ignore Date applies only to non-interactive rebase.", table: "Git")
-            alert.addButton(withTitle: String(localized: "Yes, Rebase", table: "Git"))
-        case .reset:
-            for mode in GitStatusModel.ResetMode.allCases { resetMode.addItem(withTitle: mode.title) }
-            resetMode.selectItem(at: 1)
-            controls.addArrangedSubview(resetMode)
-            alert.informativeText += "\n" + String(localized: "Hard permanently overwrites tracked files and may delete untracked paths obstructing their restoration. Ordinary untracked files are kept.", table: "Git")
-            alert.addButton(withTitle: String(localized: "Yes, Reset", table: "Git"))
-        case .drop:
-            alert.informativeText += "\n" + String(
-                localized: "This rewrites local history. Remote branches and tags are not force-pushed.",
-                table: "Git"
-            )
-            alert.addButton(withTitle: String(localized: "Yes, Drop", table: "Git"))
+        case .checkout: note = String(localized: "Checkout leaves you in detached HEAD. Create a branch to keep new commits.", table: "Git")
+        case .merge: note = String(localized: "No Commit does not prevent a fast-forward when that is allowed.", table: "Git")
+        case .rebase: note = String(localized: "Ignore Date applies only to non-interactive rebase.", table: "Git")
+        case .reset: note = gitHardResetWarning
+        case .drop: note = gitHistoryRewriteWarning
+        case .cherryPick, .revert: return context
         }
-        alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
-        alert.applyPrimaryKeys(destructive: action == .reset || action == .rebase || action == .drop)
-        if !controls.arrangedSubviews.isEmpty {
-            controls.frame = NSRect(x: 0, y: 0, width: 380, height: controls.fittingSize.height)
-            alert.accessoryView = controls
+        return context + "\n" + note
+    }
+
+    private var confirmTitle: String {
+        switch action {
+        case .checkout: String(localized: "Yes, Checkout", table: "Git")
+        case .cherryPick: String(localized: "Yes, Cherry Pick", table: "Git")
+        case .revert: String(localized: "Yes, Revert", table: "Git")
+        case .merge: String(localized: "Yes, Merge", table: "Git")
+        case .rebase: String(localized: "Yes, Rebase", table: "Git")
+        case .reset: String(localized: "Yes, Reset", table: "Git")
+        case .drop: String(localized: "Yes, Drop", table: "Git")
+        }
+    }
+
+    func view(finish: @escaping GitDialog.Finish, submit: @escaping @MainActor () -> Void) -> some View {
+        @Bindable var form = self
+        return GitDialogForm(title: action.title, detail: detail) {
+            VStack(alignment: .leading, spacing: 8) {
+                self.worktree.view
+                switch self.action {
+                case .checkout:
+                    Toggle(isOn: $form.alwaysAccept) { Text("Always Accept", tableName: "Git") }
+                case .cherryPick, .revert:
+                    if self.commit.parentHashes.count > 1 {
+                        Picker(selection: $form.parent) {
+                            ForEach(self.commit.parentHashes.indices, id: \.self) { index in
+                                Text(verbatim: "\(index + 1): \(self.commit.parentHashes[index].prefix(8))").tag(index + 1)
+                            }
+                        } label: { Text("Mainline Parent", tableName: "Git") }
+                    }
+                    if self.action == .cherryPick {
+                        GitCherryPickOptions(recordOrigin: $form.recordOrigin, noCommit: $form.noCommit)
+                    }
+                case .merge:
+                    Toggle(isOn: $form.noFastForward) {
+                        Text("Create Commit Even If Fast-forward Is Possible", tableName: "Git")
+                    }
+                    Toggle(isOn: $form.squash) { Text("Squash Commits", tableName: "Git") }
+                    Toggle(isOn: $form.noCommit) { Text("No Commit", tableName: "Git") }
+                case .rebase:
+                    Toggle(isOn: $form.interactive) { Text("Launch Interactive Rebase in New Terminal", tableName: "Git") }
+                    Toggle(isOn: $form.ignoreDate) { Text("Ignore Date", tableName: "Git") }
+                case .reset:
+                    GitResetPicker(mode: $form.resetMode, modes: GitStatusModel.ResetMode.allCases)
+                case .drop: EmptyView()
+                }
+            }
+        } actions: {
+            ConfirmationButton(String(localized: "Cancel", table: "Sidebar"), kind: .cancel) { finish({}) }
+            ConfirmationButton(self.confirmTitle, kind: self.isDestructive ? .destructive : .confirm) { finish(submit) }
         }
     }
 }
 
-@MainActor
+@Observable
 final class GitBatchCommitDialog {
-    let alert = NSAlert()
-    let recordOrigin = NSButton(
-        checkboxWithTitle: String(localized: "Record Origin", table: "Git"),
-        target: nil, action: nil
-    )
-    let noCommit = NSButton(
-        checkboxWithTitle: String(localized: "No Commit", table: "Git"),
-        target: nil, action: nil
-    )
+    let action: GitStatusModel.CommitBatchAction
     let worktree: GitWorktreeTargetPicker
+    let detail: String
+    var recordOrigin = false
+    var noCommit = false
 
     init(action: GitStatusModel.CommitBatchAction, commits: [GitStatusModel.RecentCommit],
-         target: GitStatusModel.ActionTarget,
-         worktrees: [GitStatusModel.WorktreeTarget]) {
-        worktree = GitWorktreeTargetPicker(worktrees, currentPath: target.repository)
+         target: GitStatusModel.ActionTarget, worktrees: [GitStatusModel.WorktreeTarget]) {
         precondition(commits.count >= 2)
-        alert.messageText = action.title
-        let summary = commits.prefix(5).map { "\($0.shortHash)  \($0.subject)" }
-            .joined(separator: "\n")
+        self.action = action
+        worktree = GitWorktreeTargetPicker(worktrees, currentPath: target.repository)
+        let summary = commits.prefix(5).map { "\($0.shortHash)  \($0.subject)" }.joined(separator: "\n")
         let remaining = commits.count > 5 ? "\n…" : ""
-        alert.informativeText = (worktree.solePath.map {
+        let repository = worktree.solePath.map {
             String(localized: "Repository \(target.scope): \($0)", table: "Git") + "\n"
-        } ?? "") + String(
-            localized: "Selected \(commits.count) commits", table: "Git"
-        ) + "\n" + summary + remaining
-        let controls = NSStackView()
-        controls.orientation = .vertical
-        controls.alignment = .leading
-        controls.spacing = 8
-        worktree.add(to: controls)
+        } ?? ""
+        detail = repository + String(localized: "Selected \(commits.count) commits", table: "Git")
+            + "\n" + summary + remaining + (action == .drop ? "\n" + gitHistoryRewriteWarning : "")
+    }
+
+    var isDestructive: Bool { action == .drop }
+
+    private var confirmTitle: String {
         switch action {
-        case .cherryPick:
-            controls.addArrangedSubview(recordOrigin)
-            controls.addArrangedSubview(noCommit)
-            alert.addButton(withTitle: String(localized: "Yes, Cherry Pick Selected", table: "Git"))
-        case .revert:
-            alert.addButton(withTitle: String(localized: "Yes, Revert Selected", table: "Git"))
-        case .drop:
-            alert.informativeText += "\n" + String(localized:
-                "This rewrites local history. Remote branches and tags are not force-pushed.", table: "Git")
-            alert.addButton(withTitle: String(localized: "Yes, Drop Selected", table: "Git"))
+        case .cherryPick: String(localized: "Yes, Cherry Pick Selected", table: "Git")
+        case .revert: String(localized: "Yes, Revert Selected", table: "Git")
+        case .drop: String(localized: "Yes, Drop Selected", table: "Git")
         }
-        alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
-        alert.applyPrimaryKeys(destructive: action == .drop)
-        if !controls.arrangedSubviews.isEmpty {
-            controls.frame = NSRect(x: 0, y: 0, width: 380, height: controls.fittingSize.height)
-            alert.accessoryView = controls
+    }
+
+    func view(finish: @escaping GitDialog.Finish, submit: @escaping @MainActor () -> Void) -> some View {
+        @Bindable var form = self
+        return GitDialogForm(title: action.title, detail: detail) {
+            VStack(alignment: .leading, spacing: 8) {
+                self.worktree.view
+                if self.action == .cherryPick {
+                    GitCherryPickOptions(recordOrigin: $form.recordOrigin, noCommit: $form.noCommit)
+                }
+            }
+        } actions: {
+            ConfirmationButton(String(localized: "Cancel", table: "Sidebar"), kind: .cancel) { finish({}) }
+            ConfirmationButton(self.confirmTitle, kind: self.isDestructive ? .destructive : .confirm) { finish(submit) }
         }
     }
 }
 
-@MainActor
-final class GitSquashDialog: NSObject, NSTextViewDelegate {
-    let alert = NSAlert()
-    let message = NSTextView(frame: NSRect(x: 0, y: 0, width: 380, height: 112))
+@Observable
+final class GitSquashDialog {
     let worktree: GitWorktreeTargetPicker
+    let detail: String
+    var message: String
 
-    var commitMessage: String {
-        message.string.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
+    var commitMessage: String { message.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     init(count: Int, suggestedMessage: String,
          target: GitStatusModel.ActionTarget, worktrees: [GitStatusModel.WorktreeTarget]) {
         precondition(count >= 2)
         worktree = GitWorktreeTargetPicker(worktrees, currentPath: target.repository)
-        super.init()
-        alert.messageText = String(localized: "Squash Selected Commits…", table: "Git")
+        message = suggestedMessage
         let countLabel = String(localized: "Combine \(count) selected commits into one.", table: "Git",
                                 comment: "Number of commits to rewrite.")
-        let risk = String(localized:
-            "This rewrites local history. Remote branches and tags are not force-pushed.", table: "Git")
-        alert.informativeText = (worktree.solePath.map { $0 + "\n" } ?? "")
-            + countLabel + "\n" + risk
-        alert.addButton(withTitle: String(localized: "Yes, Squash", table: "Git"))
-        alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
-
-        let label = NSTextField(labelWithString: String(localized: "New Commit Message", table: "Git"))
-        let scroll = NSScrollView()
-        scroll.hasVerticalScroller = true
-        scroll.borderType = .bezelBorder
-        scroll.translatesAutoresizingMaskIntoConstraints = false
-        scroll.widthAnchor.constraint(equalToConstant: 380).isActive = true
-        scroll.heightAnchor.constraint(equalToConstant: 112).isActive = true
-
-        message.isRichText = false
-        message.isAutomaticQuoteSubstitutionEnabled = false
-        message.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
-        message.textContainer?.widthTracksTextView = true
-        message.isVerticallyResizable = true
-        message.autoresizingMask = [.width]
-        message.string = suggestedMessage
-        message.delegate = self
-        message.setAccessibilityIdentifier("bailey.git.squash.message")
-        scroll.documentView = message
-
-        let content = NSStackView()
-        content.orientation = .vertical
-        content.alignment = .leading
-        content.spacing = 8
-        worktree.add(to: content)
-        content.addArrangedSubview(label)
-        content.addArrangedSubview(scroll)
-        content.frame = NSRect(x: 0, y: 0, width: 380, height: content.fittingSize.height)
-        alert.accessoryView = content
-        alert.buttons[0].isEnabled = !commitMessage.isEmpty
-        alert.applyPrimaryKeys(destructive: true)
-        alert.window.initialFirstResponder = message
+        detail = (worktree.solePath.map { $0 + "\n" } ?? "") + countLabel + "\n" + gitHistoryRewriteWarning
     }
 
-    func textDidChange(_ notification: Notification) {
-        alert.buttons[0].isEnabled = !commitMessage.isEmpty
+    func view(finish: @escaping GitDialog.Finish, submit: @escaping @MainActor () -> Void) -> some View {
+        GitSquashForm(form: self, finish: finish, submit: submit)
     }
+}
+
+private struct GitSquashForm: View {
+    @Bindable var form: GitSquashDialog
+    @FocusState private var focused: Bool
+    let finish: GitDialog.Finish
+    let submit: @MainActor () -> Void
+
+    var body: some View {
+        GitDialogForm(title: String(localized: "Squash Selected Commits…", table: "Git"), detail: form.detail) {
+            VStack(alignment: .leading, spacing: 8) {
+                form.worktree.view
+                Text("New Commit Message", tableName: "Git")
+                TextEditor(text: $form.message)
+                    .font(.system(.body, design: .monospaced))
+                    .frame(height: 112)
+                    .focused($focused)
+                    .defaultFocus($focused, true)
+                    .accessibilityLabel(Text("New Commit Message", tableName: "Git"))
+                    .accessibilityIdentifier("bailey.git.squash.message")
+            }
+        } actions: {
+            ConfirmationButton(String(localized: "Cancel", table: "Sidebar"), kind: .cancel) { finish({}) }
+            ConfirmationButton(String(localized: "Yes, Squash", table: "Git"), kind: .destructive) {
+                finish(submit)
+            }
+            .disabled(form.commitMessage.isEmpty)
+        }
+    }
+}
+
+private struct GitCherryPickOptions: View {
+    @Binding var recordOrigin: Bool
+    @Binding var noCommit: Bool
+
+    var body: some View {
+        Toggle(isOn: $recordOrigin) { Text("Record Origin", tableName: "Git") }
+        Toggle(isOn: $noCommit) { Text("No Commit", tableName: "Git") }
+    }
+}
+
+struct GitResetPicker: View {
+    @Binding var mode: GitStatusModel.ResetMode
+    let modes: [GitStatusModel.ResetMode]
+
+    var body: some View {
+        Picker(selection: $mode) {
+            ForEach(modes, id: \.self) { mode in Text(verbatim: mode.title).tag(mode) }
+        } label: { Text("Reset Mode", tableName: "Git") }
+    }
+}
+
+private var gitHistoryRewriteWarning: String {
+    String(localized: "This rewrites local history. Remote branches and tags are not force-pushed.", table: "Git")
+}
+
+var gitHardResetWarning: String {
+    String(localized: "Hard permanently overwrites tracked files and may delete untracked paths obstructing their restoration. Ordinary untracked files are kept.", table: "Git")
 }

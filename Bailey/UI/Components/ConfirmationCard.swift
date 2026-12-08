@@ -15,7 +15,89 @@ struct ConfirmationKeycap: View {
     }
 }
 
+/// Standard confirmation actions stay together at the sheet's bottom trailing edge.
+struct ConfirmationActions<Actions: View>: View {
+    @ViewBuilder var actions: () -> Actions
+
+    var body: some View {
+        HStack {
+            Spacer(minLength: 0)
+            actions()
+        }
+    }
+}
+
+struct ConfirmationButton: View {
+    enum Kind {
+        case cancel, secondary, confirm, destructive
+
+        var shortcut: KeyboardShortcut? {
+            switch self {
+            case .cancel: AlertShortcuts.cancel
+            case .secondary: nil
+            case .confirm: .defaultAction
+            case .destructive: AlertShortcuts.destructive
+            }
+        }
+
+        var keycaps: [String] {
+            switch self {
+            case .cancel: AlertShortcuts.cancellationKeys
+            case .secondary: []
+            case .confirm: AlertShortcuts.confirmationKeys
+            case .destructive: AlertShortcuts.destructiveKeys
+            }
+        }
+    }
+
+    let title: String
+    let kind: Kind
+    let action: () -> Void
+
+    init(_ title: String, kind: Kind, action: @escaping () -> Void) {
+        self.title = title
+        self.kind = kind
+        self.action = action
+    }
+
+    var body: some View {
+        switch kind {
+        case .cancel:
+            Button(role: .cancel, action: action) { label }
+                .buttonStyle(.bordered)
+                .tint(Color.primary)
+                .keyboardShortcut(kind.shortcut)
+                .accessibilityLabel(title)
+        case .secondary:
+            Button(action: action) { Text(verbatim: title) }
+                .buttonStyle(.bordered)
+                .tint(Color.primary)
+        case .confirm:
+            Button(action: action) { label }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(kind.shortcut)
+                .accessibilityLabel(title)
+        case .destructive:
+            Button(role: .destructive, action: action) { label }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+                .keyboardShortcut(kind.shortcut)
+                .accessibilityLabel(title)
+        }
+    }
+
+    private var label: some View {
+        HStack(spacing: 8) {
+            Text(verbatim: title)
+            HStack(spacing: 2) {
+                ForEach(kind.keycaps, id: \.self) { ConfirmationKeycap(text: $0) }
+            }
+        }
+    }
+}
+
 /// A fitted, window-owned SwiftUI sheet for destructive confirmation.
+/// SwiftUI's macOS alert bridge drops the keycaps and can make a Command-Return button the default.
 struct ConfirmationCard: View {
     let title: String
     var message: String? = nil
@@ -25,68 +107,33 @@ struct ConfirmationCard: View {
     let confirm: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "trash")
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.title3)
                     .foregroundStyle(.red)
-                    .frame(width: 40, height: 40)
-                    .background(.white.opacity(0.08), in: .rect(cornerRadius: 9))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(verbatim: title)
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.headline)
                         .accessibilityAddTraits(.isHeader)
                     if let message, !message.isEmpty {
                         Text(verbatim: message)
-                            .font(.system(size: 12))
+                            .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            HStack(spacing: 6) {
-                Spacer(minLength: 0)
-                Button(role: .cancel, action: cancel) {
-                    buttonLabel(String(localized: "Cancel", table: "Sidebar"), keys: AlertShortcuts.cancellationKeys,
-                                fill: .white.opacity(0.08))
-                }
-                .keyboardShortcut(AlertShortcuts.cancel)
-                .accessibilityLabel(String(localized: "Cancel", table: "Sidebar"))
-                Button(role: .destructive, action: confirm) {
-                    buttonLabel(confirmTitle, keys: AlertShortcuts.destructiveKeys,
-                                fill: Color(red: 0.53, green: 0.15, blue: 0.12))
-                }
-                .keyboardShortcut(AlertShortcuts.destructive)
-                .accessibilityLabel(confirmTitle)
-                .disabled(!canConfirm)
-                .opacity(canConfirm ? 1 : 0.5)
+            ConfirmationActions {
+                ConfirmationButton(String(localized: "Cancel", table: "Sidebar"), kind: .cancel, action: cancel)
+                ConfirmationButton(confirmTitle, kind: .destructive, action: confirm)
+                    .disabled(!canConfirm)
             }
-            .buttonStyle(.plain)
         }
-        .padding(12)
+        .padding(20)
         .frame(width: 380)
-        .foregroundStyle(.white)
-        .background(Color(white: 0.12), in: .rect(cornerRadius: 20))
-        .overlay { RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.12)) }
-        .environment(\.colorScheme, .dark)
-        .presentationBackground(.clear)
         .presentationSizing(.fitted)
-    }
-
-    private func buttonLabel(_ title: String, keys: [String], fill: Color) -> some View {
-        HStack(spacing: 8) {
-            Text(verbatim: title)
-                .font(.system(size: 13, weight: .medium))
-            HStack(spacing: 2) {
-                ForEach(keys, id: \.self) { ConfirmationKeycap(text: $0) }
-            }
-        }
-        .padding(.leading, 9)
-        .padding(.trailing, 4)
-        .frame(minHeight: 28)
-        .background(fill, in: .rect(cornerRadius: 8))
-        .contentShape(.rect(cornerRadius: 8))
     }
 }

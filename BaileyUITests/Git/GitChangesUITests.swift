@@ -2186,12 +2186,13 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertFalse(a.isSelected || b.isSelected)
     }
 
-    func testUntrackedGitChangesFileHasNoTrashOrDiscardAction() throws {
+    func testUntrackedGitChangesFileCanBeDiscardedExplicitlyButNotByDiscardAll() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let tracked = try fixture.file("tracked.txt", text: "original\n")
         try fixture.initializeGit()
-        let newFile = try fixture.file("untracked-menu.txt", text: "keep these bytes\n")
+        let newFile = try fixture.file("untracked-menu.txt", text: "discard only on confirmation\n")
+        let other = try fixture.file("untracked-neighbor.txt", text: "keep these bytes\n")
         try "edited\n".write(to: tracked, atomically: true, encoding: .utf8)
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
         let window = app.windows.firstMatch
@@ -2205,7 +2206,7 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertTrue(menu.waitForExistence(timeout: 8))
         XCTAssertTrue(menu.menuItems["Stage Changes"].exists)
         XCTAssertFalse(menu.menuItems["Move to Trash…"].exists)
-        XCTAssertFalse(menu.menuItems["Discard Changes…"].exists)
+        XCTAssertTrue(menu.menuItems["Discard Changes…"].exists)
         app.typeKey(.escape, modifierFlags: [])
         let trackedRow = WorkspaceUITestSupport.fileRow(tracked, in: window, relativeTo: fixture.root)
         XCTAssertTrue(trackedRow.waitForExistence(timeout: 15))
@@ -2226,8 +2227,34 @@ final class GitChangesUITests: XCTestCase {
             (try? Data(contentsOf: tracked)) == Data("original\n".utf8)
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 15), .completed)
-        XCTAssertEqual(try Data(contentsOf: newFile), Data("keep these bytes\n".utf8))
-        XCTAssertEqual(try fixture.git(["status", "--porcelain=v1"]), Data("?? untracked-menu.txt\n".utf8))
+        XCTAssertEqual(try Data(contentsOf: newFile), Data("discard only on confirmation\n".utf8))
+        XCTAssertEqual(try Data(contentsOf: other), Data("keep these bytes\n".utf8))
+
+        func requestNewFileDiscard() -> XCUIElement {
+            row.rightClick()
+            let action = menu.menuItems["Discard Changes…"]
+            XCTAssertTrue(action.waitForExistence(timeout: 8))
+            action.click()
+            let confirm = window.sheets.firstMatch.buttons["Discard Changes"]
+            XCTAssertTrue(confirm.waitForExistence(timeout: 8))
+            return confirm
+        }
+        let cancelled = requestNewFileDiscard()
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(cancelled.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(try Data(contentsOf: newFile), Data("discard only on confirmation\n".utf8))
+
+        let explicitConfirm = requestNewFileDiscard()
+        app.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(explicitConfirm.exists, "Unmodified Return must not discard a new file")
+        XCTAssertEqual(try Data(contentsOf: newFile), Data("discard only on confirmation\n".utf8))
+        app.typeKey(.return, modifierFlags: .command)
+        let removed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !FileManager.default.fileExists(atPath: newFile.path)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [removed], timeout: 15), .completed)
+        XCTAssertEqual(try Data(contentsOf: other), Data("keep these bytes\n".utf8))
+        XCTAssertEqual(try fixture.git(["status", "--porcelain=v1"]), Data("?? untracked-neighbor.txt\n".utf8))
     }
 
     func testGitChangesBatchMenuCopiesPathsWithoutFileObjectOrSingleFileActions() throws {

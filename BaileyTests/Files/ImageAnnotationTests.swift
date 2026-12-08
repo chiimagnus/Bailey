@@ -3730,10 +3730,12 @@ final class ImageAnnotationTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.orderFront(nil)
         project.onPresentationWindow = { window }
-        defer { window.close(); file.retireContent() }
+        let dialogs = WorkspaceDialogs()
+        mountWorkspaceDialogs(dialogs, in: window)
+        defer { dialogs.cancelAll(); window.close(); file.retireContent() }
         project.close(tab)
         try await waitFor("Native annotation close sheet") { window.attachedSheet != nil }
-        window.endSheet(try XCTUnwrap(window.attachedSheet), returnCode: .alertFirstButtonReturn)
+        try await chooseWorkspaceDialog(.confirm, in: window)
         try await waitFor("Conflicted save vetoes the close") { !file.autoSaveSuspendedForClose && file.saveError != nil }
         XCTAssertTrue(project.tabs.contains { $0 === tab })
         XCTAssertTrue(file.isDirty)
@@ -3741,7 +3743,7 @@ final class ImageAnnotationTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: sidecar), accepted)
         project.close(tab)
         try await waitFor("Native discard confirmation") { window.attachedSheet != nil }
-        window.endSheet(try XCTUnwrap(window.attachedSheet), returnCode: .alertSecondButtonReturn)
+        try await chooseWorkspaceDialog(.destructive, in: window)
         try await waitFor("Explicit discard closes annotation tab") { project.tabs.isEmpty }
         XCTAssertEqual(try Data(contentsOf: path), original)
         XCTAssertEqual(try Data(contentsOf: sidecar), accepted)

@@ -3,6 +3,7 @@ import GhosttyTerminal
 import Darwin
 import Foundation
 import Observation
+import SwiftUI
 
 /// One long-lived terminal process rendered by one terminal surface. Normally
 /// that process is the user's login shell; an SSH project launches its host
@@ -690,58 +691,40 @@ extension TerminalSession {
     }
 
     func terminalDidRequestClipboardConfirmation(_ request: TerminalClipboardRequest) {
-        guard let window = surface.window else {
+        guard let window = surface.window, let dialogs = WorkspaceDialogs.owner(of: window) else {
             request.deny()
             return
         }
 
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        switch request.kind {
-        case .unsafePaste:
-            alert.messageText = String(localized: "Warning: Potentially Unsafe Paste", table: "Terminal")
-            alert.informativeText =
-                String(localized: "Pasting this text to the terminal may be dangerous because it looks like one or more commands may execute.", table: "Terminal")
-        case .programRead:
-            alert.messageText = String(localized: "Authorize Clipboard Access", table: "Terminal")
-            alert.informativeText =
-                String(localized: "A program is attempting to read from the clipboard. The current clipboard contents are shown below.", table: "Terminal")
-        }
-        alert.accessoryView = Self.clipboardPreview(request.contents)
-        alert.addButton(withTitle: request.kind == .unsafePaste
-            ? String(localized: "Paste", table: "Terminal")
-            : String(localized: "Allow", table: "Terminal"))
-        alert.addButton(
-            withTitle: request.kind == .unsafePaste
-                ? String(localized: "Cancel", table: "Terminal")
-                : String(localized: "Deny", table: "Terminal")
-        )
-        alert.applyPrimaryKeys(destructive: request.kind == .unsafePaste)
-
-        Task { @MainActor in
-            let response = await alert.beginSheetModal(for: window)
-            if response == .alertFirstButtonReturn {
-                request.approve()
-            } else {
-                request.deny()
+        let unsafePaste = request.kind == .unsafePaste
+        let title = unsafePaste
+            ? String(localized: "Warning: Potentially Unsafe Paste", table: "Terminal")
+            : String(localized: "Authorize Clipboard Access", table: "Terminal")
+        let message = unsafePaste
+            ? String(localized: "Pasting this text to the terminal may be dangerous because it looks like one or more commands may execute.", table: "Terminal")
+            : String(localized: "A program is attempting to read from the clipboard. The current clipboard contents are shown below.", table: "Terminal")
+        dialogs.presentForm(title: title, message: message, isCurrent: { [weak self, weak window] in
+            guard let self, let window else { return false }
+            return !self.hasExited && !self.isTerminating && self.surface.window === window
+        }, cancel: request.deny, actions: [
+            .init(
+                title: unsafePaste ? String(localized: "Cancel", table: "Terminal")
+                    : String(localized: "Deny", table: "Terminal"),
+                kind: .cancel, perform: request.deny
+            ),
+            .init(
+                title: unsafePaste ? String(localized: "Paste", table: "Terminal")
+                    : String(localized: "Allow", table: "Terminal"),
+                kind: unsafePaste ? .destructive : .confirm, perform: request.approve
+            ),
+        ]) { _ in
+            ScrollView {
+                Text(verbatim: String(request.contents.prefix(4096)))
+                    .font(.system(.caption, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .frame(height: 120)
         }
-    }
-
-    /// Bounded, read-only preview of the text under decision, mirroring
-    /// the preview area in Ghostty's own confirmation dialog.
-    private static func clipboardPreview(_ contents: String) -> NSView {
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 120))
-        scroll.hasVerticalScroller = true
-        scroll.borderType = .bezelBorder
-        let text = NSTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
-        text.isEditable = false
-        text.font = .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
-        // A pathological clipboard can be arbitrarily large; the decision
-        // only needs a glimpse.
-        text.string = String(contents.prefix(4096))
-        text.autoresizingMask = [.width]
-        scroll.documentView = text
-        return scroll
     }
 }
