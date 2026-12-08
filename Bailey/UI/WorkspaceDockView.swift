@@ -575,14 +575,18 @@ struct DockTabGroupView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(DockGroupFocusReader(
-            groupID: group.id,
-            isActive: isFocused,
-            focusesEmptySpace: active?.tabID == nil,
-            canFocus: { canFocusGroup() && dragging.position == nil && !tabKeyboardFocused },
-            onFocused: { if dragging.position == nil && !tabKeyboardFocused { focusGroup() } },
-            onPrimaryClick: { project.dock.clearContextTarget() }
-        ).id(project.id))
+        .background {
+            DockGroupFocusReader(
+                groupID: group.id,
+                isActive: isFocused,
+                focusesEmptySpace: active?.tabID == nil,
+                canFocus: { canFocusGroup() && dragging.position == nil && !tabKeyboardFocused },
+                onFocused: { if dragging.position == nil && !tabKeyboardFocused { focusGroup() } },
+                onPrimaryClick: { project.dock.clearContextTarget() }
+            )
+            .id(project.id)
+            .focusedValue(\.baileyNonTextShortcutFocus, true)
+        }
         .contentShape(Rectangle())
         .onHover { isGroupHovered = $0 }
         .onChange(of: project.id) {

@@ -303,12 +303,12 @@ final class AppSettings {
         shortcutPreferences.bindings[command]
     }
 
-    func shortcut(for command: ShortcutCommand) -> KeyboardShortcut? {
+    func shortcut(for command: ShortcutCommand, permitsInputSensitive: Bool = true) -> KeyboardShortcut? {
         guard let binding = shortcutBinding(for: command) else { return nil }
         if binding == command.defaultBinding {
             return KeyboardShortcut(KeyEquivalent(binding.key), modifiers: binding.modifiers)
         }
-        return binding.keyboardShortcut
+        return permitsInputSensitive || !binding.requiresNonTextContext ? binding.keyboardShortcut : nil
     }
 
     func shortcutConflict(for command: ShortcutCommand) -> ShortcutCommand? {

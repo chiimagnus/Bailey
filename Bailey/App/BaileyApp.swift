@@ -158,15 +158,16 @@ struct FocusedPathActions {
     static func copyPathMenu(
         settings: AppSettings = .shared, multiple: Bool = false,
         canCopyAbsolute: Bool = true, canCopyRelative: Bool = true,
+        permitsInputSensitive: Bool = true,
         perform: @escaping (Bool) -> Void
     ) -> some View {
         Menu(multiple ? String(localized: "Copy Paths", table: "Sidebar")
                       : String(localized: "Copy Path", table: "Sidebar")) {
             Button(String(localized: "Absolute Path", table: "Sidebar")) { perform(true) }
-                .keyboardShortcut(settings.shortcut(for: .copyAbsolutePath))
+                .keyboardShortcut(settings.shortcut(for: .copyAbsolutePath, permitsInputSensitive: permitsInputSensitive))
                 .disabled(!canCopyAbsolute)
             Button(String(localized: "Relative Path", table: "Sidebar")) { perform(false) }
-                .keyboardShortcut(settings.shortcut(for: .copyRelativePath))
+                .keyboardShortcut(settings.shortcut(for: .copyRelativePath, permitsInputSensitive: permitsInputSensitive))
                 .disabled(!canCopyRelative)
         }
         .disabled(!canCopyAbsolute && !canCopyRelative)
@@ -184,6 +185,18 @@ extension FocusedValues {
     @Entry var baileySettingsReopenOwner: WorkspaceWindowModel?
     @Entry var baileyGitModel: GitStatusModel?
     @Entry var baileyPathActions: FocusedPathActions?
+    @Entry var baileyNonTextShortcutFocus: Bool?
+}
+
+/// Native responders which explicitly claim non-text shortcut focus. This
+/// reads the window's current input owner; it does not store or move focus.
+@MainActor
+enum ShortcutDispatchFocus {
+    static func isNonTextInput(in window: NSWindow) -> Bool {
+        guard let responder = window.firstResponder as? NSView, responder.window === window,
+              !responder.isHiddenOrHasHiddenAncestor else { return false }
+        return responder is TreeKeyboardView || responder is DockGroupFocusView
+    }
 }
 
 // Both SwiftUI's commands and AppKit's tracking refer to the same localized menu paths.
@@ -260,6 +273,7 @@ private struct BaileyCommands: Commands {
     @FocusedValue(\.baileySettingsReopenOwner) private var settingsReopenOwner: WorkspaceWindowModel?
     @FocusedValue(\.baileyGitModel) private var focusedGitModel: GitStatusModel?
     @FocusedValue(\.baileyPathActions) private var focusedPathActions: FocusedPathActions?
+    @FocusedValue(\.baileyNonTextShortcutFocus) private var focusedNonTextShortcut: Bool?
     @Environment(\.openWindow) private var openWindow
     private var pathActions: FocusedPathActions? {
         manager != nil ? focusedPathActions : nil
@@ -289,9 +303,25 @@ private struct BaileyCommands: Commands {
         return settingsReopenOwner
     }
 
+    // The focused value invalidates Commands when focus moves within a window;
+    // the first responder check makes the installed equivalent agree with AppKit.
+    private var permitsInputSensitive: Bool {
+        guard focusedNonTextShortcut == true, let window = manager?.attachedWindow,
+              window.attachedSheet == nil, NSApp.modalWindow == nil else { return false }
+        return ShortcutDispatchFocus.isNonTextInput(in: window)
+    }
+
+    private func menuShortcut(_ command: ShortcutCommand) -> KeyboardShortcut? {
+        settings.shortcut(for: command, permitsInputSensitive: permitsInputSensitive)
+    }
+
+    private func positionMenuShortcut(_ family: ShortcutCommand.PositionFamily, at index: Int) -> KeyboardShortcut? {
+        family.command(at: index).flatMap { menuShortcut($0) }
+    }
+
     var body: some Commands {
-        let newFileShortcut = settings.shortcut(for: .newFile)
-        let newFolderShortcut = settings.shortcut(for: .newFolder)
+        let newFileShortcut = menuShortcut(.newFile)
+        let newFolderShortcut = menuShortcut(.newFolder)
         let _ = application.registerWindowOpener {
             openWindow(id: "main")
         }
@@ -299,7 +329,7 @@ private struct BaileyCommands: Commands {
             Button(String(localized: "Settings…", table: "Interface")) {
                 openWindow(id: SettingsView.windowID)
             }
-            .keyboardShortcut(settings.shortcut(for: .settings))
+            .keyboardShortcut(menuShortcut(.settings))
         }
         CommandGroup(replacing: .newItem) {}
         CommandGroup(replacing: .saveItem) {}
@@ -313,7 +343,7 @@ private struct BaileyCommands: Commands {
             Button(String(localized: "Save", table: "Interface")) {
                 manager?.saveSelectedFile()
             }
-            .keyboardShortcut(settings.shortcut(for: .saveFile))
+            .keyboardShortcut(menuShortcut(.saveFile))
             .disabled(manager?.canSaveSelectedFile != true)
         }
 
@@ -322,19 +352,20 @@ private struct BaileyCommands: Commands {
             Button(String(localized: "Move Here", table: "Sidebar")) {
                 NSApp.sendAction(#selector(TreeKeyboardView.moveTo(_:)), to: nil, from: nil)
             }
-            .keyboardShortcut(settings.shortcut(for: .moveFilesHere))
+            .keyboardShortcut(menuShortcut(.moveFilesHere))
             .disabled(tree?.canEditCommand?(.moveTo) != true)
 
             Button(String(localized: "Deselect", table: "Sidebar")) {
                 NSApp.sendAction(#selector(TreeKeyboardView.deselectAll(_:)), to: nil, from: nil)
             }
-            .keyboardShortcut(settings.shortcut(for: .deselect))
+            .keyboardShortcut(menuShortcut(.deselect))
             .disabled(tree?.canEditCommand?(.deselectAll) != true)
 
             FocusedPathActions.copyPathMenu(
                 settings: settings,
                 canCopyAbsolute: pathActions?.paths(true).isEmpty == false,
-                canCopyRelative: pathActions?.paths(false).isEmpty == false
+                canCopyRelative: pathActions?.paths(false).isEmpty == false,
+                permitsInputSensitive: permitsInputSensitive
             ) { absolute in
                 pathActions?.copy(absolute: absolute)
             }
@@ -344,7 +375,7 @@ private struct BaileyCommands: Commands {
             Button(String(localized: "Find…", table: "Interface")) {
                 manager?.showFind()
             }
-            .keyboardShortcut(settings.shortcut(for: .find))
+            .keyboardShortcut(menuShortcut(.find))
             .disabled(manager?.canFind != true)
         }
 
@@ -357,7 +388,7 @@ private struct BaileyCommands: Commands {
             Button(String(localized: "Command Palette…", table: "Interface")) {
                 manager?.toggleCommandPalette()
             }
-            .keyboardShortcut(settings.shortcut(for: .commandPalette))
+            .keyboardShortcut(menuShortcut(.commandPalette))
             .disabled(manager == nil)
 
             Divider()
@@ -378,7 +409,7 @@ private struct BaileyCommands: Commands {
             Button(reopenOwner?.reopenMenuTitle ?? String(localized: "Reopen Closed Tab", table: "Interface")) {
                 reopenOwner?.reopenLastClosed()
             }
-            .keyboardShortcut(settings.shortcut(for: .restoreClosedItem))
+            .keyboardShortcut(menuShortcut(.restoreClosedItem))
             .disabled(reopenOwner?.canReopenLastClosed != true)
 
             Divider()
@@ -388,13 +419,13 @@ private struct BaileyCommands: Commands {
                     Button(String(localized: "Next Space", table: "Interface")) {
                         manager?.selectAdjacentSpace(backward: false)
                     }
-                    .keyboardShortcut(settings.shortcut(for: .nextSpace))
+                    .keyboardShortcut(menuShortcut(.nextSpace))
                     .disabled((manager?.spaces.count ?? 0) < 2)
 
                     Button(String(localized: "Previous Space", table: "Interface")) {
                         manager?.selectAdjacentSpace(backward: true)
                     }
-                    .keyboardShortcut(settings.shortcut(for: .previousSpace))
+                    .keyboardShortcut(menuShortcut(.previousSpace))
                     .disabled((manager?.spaces.count ?? 0) < 2)
 
                     if let manager {
@@ -410,7 +441,7 @@ private struct BaileyCommands: Commands {
                                     isSelected: manager.selectedSpaceID == space.id
                                 )
                             }
-                            .keyboardShortcut(settings.positionShortcut(.space, at: index))
+                            .keyboardShortcut(positionMenuShortcut(.space, at: index))
                         }
                     }
                 }
@@ -420,7 +451,7 @@ private struct BaileyCommands: Commands {
                 Button(String(localized: "Add Projects…", table: "Interface")) {
                     manager?.chooseFolders()
                 }
-                .keyboardShortcut(settings.shortcut(for: .addProjects))
+                .keyboardShortcut(menuShortcut(.addProjects))
                 .disabled(manager == nil)
 
                 Button(String(localized: "Add SSH Files or Projects…", table: "Interface")) {
@@ -433,13 +464,13 @@ private struct BaileyCommands: Commands {
                 Button(String(localized: "Next Project", table: "Interface")) {
                     manager?.selectNextProject(inActiveSpace: AppSettings.shared.spacesEnabled)
                 }
-                .keyboardShortcut(settings.shortcut(for: .nextProject))
+                .keyboardShortcut(menuShortcut(.nextProject))
                 .disabled((manager?.displayedProjects.count ?? 0) < 2)
 
                 Button(String(localized: "Previous Project", table: "Interface")) {
                     manager?.selectPreviousProject(inActiveSpace: AppSettings.shared.spacesEnabled)
                 }
-                .keyboardShortcut(settings.shortcut(for: .previousProject))
+                .keyboardShortcut(menuShortcut(.previousProject))
                 .disabled((manager?.displayedProjects.count ?? 0) < 2)
 
                 Button(String(localized: "Close Project", table: "Sidebar")) {
@@ -459,7 +490,7 @@ private struct BaileyCommands: Commands {
                         }) {
                             ProjectMenuLabel(item: item, presentation: menuPresentation, manager: manager)
                         }
-                        .keyboardShortcut(settings.positionShortcut(.project, at: item.index))
+                        .keyboardShortcut(positionMenuShortcut(.project, at: item.index))
                     }
                 }
             }
@@ -468,13 +499,13 @@ private struct BaileyCommands: Commands {
                 Button(String(localized: "Next Tab", table: "Interface")) {
                     manager?.selectNextPanel()
                 }
-                .keyboardShortcut(settings.shortcut(for: .nextTab))
+                .keyboardShortcut(menuShortcut(.nextTab))
                 .disabled((manager?.selectedProject?.dock.tabOrder.count ?? 0) < 2)
 
                 Button(String(localized: "Previous Tab", table: "Interface")) {
                     manager?.selectPreviousPanel()
                 }
-                .keyboardShortcut(settings.shortcut(for: .previousTab))
+                .keyboardShortcut(menuShortcut(.previousTab))
                 .disabled((manager?.selectedProject?.dock.tabOrder.count ?? 0) < 2)
 
                 Button(String(localized: "Switch Recent Tab", table: "Interface")) {
@@ -497,7 +528,7 @@ private struct BaileyCommands: Commands {
                         Button(action: { manager?.selectPanel(item.id) }) {
                             PanelMenuLabel(item: item, presentation: menuPresentation, project: manager?.selectedProject)
                         }
-                        .keyboardShortcut(settings.positionShortcut(.tab, at: item.index))
+                        .keyboardShortcut(positionMenuShortcut(.tab, at: item.index))
                     }
                 }
             }
@@ -516,14 +547,14 @@ private struct BaileyCommands: Commands {
                 ToolMenuLabel(item: .files, title: String(localized: "File Manager", table: "Sidebar"),
                               project: manager?.selectedProject, presentation: menuPresentation)
             }
-            .keyboardShortcut(settings.shortcut(for: .showFiles))
+            .keyboardShortcut(menuShortcut(.showFiles))
             .disabled(manager?.selectedProject == nil)
 
             Button(action: { manager?.showPanel(.git) }) {
                 ToolMenuLabel(item: .git, title: String(localized: "Git Manager", table: "Sidebar"),
                               project: manager?.selectedProject, presentation: menuPresentation)
             }
-            .keyboardShortcut(settings.shortcut(for: .showGit))
+            .keyboardShortcut(menuShortcut(.showGit))
             .disabled(manager?.selectedProject == nil)
         }
 
@@ -545,7 +576,7 @@ private struct BaileyCommands: Commands {
             Button(String(localized: "Open File…", table: "Interface")) {
                 manager?.chooseFiles()
             }
-            .keyboardShortcut(settings.shortcut(for: .openFile))
+            .keyboardShortcut(menuShortcut(.openFile))
             .disabled(manager?.selectedProject == nil)
 
             Divider()
@@ -554,12 +585,12 @@ private struct BaileyCommands: Commands {
             let togglePreview = Button(previewTitle ?? FilePreviewMode.preview.title) {
                 manager?.toggleFilePreview()
             }
-            .keyboardShortcut(settings.shortcut(for: .togglePreview))
+            .keyboardShortcut(menuShortcut(.togglePreview))
             .disabled(previewTitle == nil)
             let sideBySide = Button(FilePreviewMode.sideBySide.title) {
                 manager?.showFilePreviewSideBySide()
             }
-            .keyboardShortcut(settings.shortcut(for: .sideBySidePreview))
+            .keyboardShortcut(menuShortcut(.sideBySidePreview))
             .disabled(manager?.canShowFilePreviewSideBySide != true)
             if settings.usesDefaultPreviewAlternate {
                 togglePreview.modifierKeyAlternate(.option) { sideBySide }
@@ -603,7 +634,7 @@ private struct BaileyCommands: Commands {
             Button(String(localized: "Reveal in Finder", table: "Sidebar")) {
                 pathActions?.revealInFinder()
             }
-            .keyboardShortcut(settings.shortcut(for: .revealInFinder))
+            .keyboardShortcut(menuShortcut(.revealInFinder))
             .disabled(pathActions?.revealablePaths().isEmpty != false)
 
             Button(fileProjectForMenu?.fileTree.showExcluded == true
@@ -620,14 +651,14 @@ private struct BaileyCommands: Commands {
                     guard let git = gitForMenu, git.canStageAllChanges else { return }
                     git.stageAll()
                 }
-                .keyboardShortcut(settings.shortcut(for: .stageAll))
+                .keyboardShortcut(menuShortcut(.stageAll))
                 .disabled(gitForMenu?.canStageAllChanges != true)
 
                 Button(gitForMenu?.defaultCommitTitle ?? String(localized: "Commit", table: "Sidebar")) {
                     guard let git = gitForMenu, git.canCommit else { return }
                     git.commit(message: git.commitMessage, includeAll: false)
                 }
-                .keyboardShortcut(settings.shortcut(for: .commit))
+                .keyboardShortcut(menuShortcut(.commit))
                 .disabled(gitForMenu?.canCommit != true)
             }
 
@@ -636,7 +667,7 @@ private struct BaileyCommands: Commands {
             Button(diffLayoutMenuTitle) {
                 manager?.toggleDiffLayout()
             }
-            .keyboardShortcut(settings.shortcut(for: .diffLayout))
+            .keyboardShortcut(menuShortcut(.diffLayout))
             .disabled(manager?.diffLayoutTarget == nil)
         }
 
@@ -644,7 +675,7 @@ private struct BaileyCommands: Commands {
             Button(String(localized: "New Terminal", table: "Interface")) {
                 manager?.newSession()
             }
-            .keyboardShortcut(settings.shortcut(for: .newTerminal))
+            .keyboardShortcut(menuShortcut(.newTerminal))
             .disabled(manager?.selectedProject == nil)
 
             Divider()
@@ -652,7 +683,7 @@ private struct BaileyCommands: Commands {
             Button(String(localized: "Clear Terminal", table: "Interface")) {
                 manager?.clearActiveTerminal()
             }
-            .keyboardShortcut(settings.shortcut(for: .clearTerminal))
+            .keyboardShortcut(menuShortcut(.clearTerminal))
             .disabled(manager?.canClearActiveTerminal != true)
         }
 
@@ -667,13 +698,13 @@ private struct BaileyCommands: Commands {
             Button(String(localized: "Focus Address Bar", table: "Interface")) {
                 manager?.focusBrowserAddressBar()
             }
-            .keyboardShortcut(settings.shortcut(for: .focusAddressBar))
+            .keyboardShortcut(menuShortcut(.focusAddressBar))
             .disabled(manager?.hasSelectedBrowser != true)
 
             Button(String(localized: "Reload Page", table: "Interface")) {
                 manager?.reloadSelectedBrowser()
             }
-            .keyboardShortcut(settings.shortcut(for: .reloadPage))
+            .keyboardShortcut(menuShortcut(.reloadPage))
             .disabled(manager?.hasSelectedBrowser != true)
 
             Button(String(localized: "Stop Loading", table: "Interface")) {
@@ -693,7 +724,7 @@ private struct BaileyCommands: Commands {
             Button(String(localized: "New Window", table: "Interface")) {
                 openWindow(id: "main")
             }
-            .keyboardShortcut(settings.shortcut(for: .newWindow))
+            .keyboardShortcut(menuShortcut(.newWindow))
 
             Button(
                 String(localized: NSApp.keyWindow?.styleMask.contains(.fullScreen) == true
@@ -709,19 +740,19 @@ private struct BaileyCommands: Commands {
             Button(String(localized: "Zoom In", table: "Interface")) {
                 manager?.zoomContent(.increase)
             }
-            .keyboardShortcut(settings.shortcut(for: .zoomIn))
+            .keyboardShortcut(menuShortcut(.zoomIn))
             .disabled(manager?.canZoomContent != true)
 
             Button(String(localized: "Zoom Out", table: "Interface")) {
                 manager?.zoomContent(.decrease)
             }
-            .keyboardShortcut(settings.shortcut(for: .zoomOut))
+            .keyboardShortcut(menuShortcut(.zoomOut))
             .disabled(manager?.canZoomContent != true)
 
             Button(String(localized: "Reset Zoom", table: "Interface")) {
                 manager?.zoomContent(.reset)
             }
-            .keyboardShortcut(settings.shortcut(for: .resetZoom))
+            .keyboardShortcut(menuShortcut(.resetZoom))
             .disabled(manager?.canZoomContent != true)
         }
     }

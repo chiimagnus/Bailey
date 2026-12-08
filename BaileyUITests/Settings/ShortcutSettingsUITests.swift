@@ -20,7 +20,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertTrue(recording.waitForExistence(timeout: 5), window.debugDescription)
         app.typeKey("u", modifierFlags: [])
         XCTAssertTrue(issue.waitForExistence(timeout: 5))
-        XCTAssertTrue((issue.value as? String ?? issue.label).contains("Use Command"))
+        XCTAssertTrue((issue.value as? String ?? issue.label).contains("Use a modifier"))
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(window.exists, "Recording must take precedence over Close Window.")
         app.typeKey("q", modifierFlags: .command)
@@ -131,6 +131,59 @@ final class ShortcutSettingsUITests: XCTestCase {
         WorkspaceUITestSupport.finishSession()
         let relaunched = try launch()
         XCTAssertEqual(shortcut("new-file", in: openShortcuts(in: relaunched)).value as? String, "⇧⌘J")
+    }
+
+    func testShiftOnlyShortcutKeepsTypingAndFollowsTheNativeFilesFocus() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let original = "let value = 42\n"
+        let source = try fixture.file("Project/source.swift", text: original)
+        let existing = try fixture.file("Project/inside/existing.txt", text: "unchanged")
+        let project = source.deletingLastPathComponent()
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: #"shortcuts.new-file = "shift+j""# + "\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    configurationHome: fixture.root, project: project,
+                                                    clipboardIsReadOnly: true)
+        let workspace = app.windows["main-AppWindow-1"]
+        WorkspaceUITestSupport.element("bailey.dock.files", in: app).click()
+        let row = WorkspaceUITestSupport.fileRow(source, in: workspace)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        let editor = workspace.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 15))
+        let folder = workspace.descendants(matching: .any).matching(identifier: "bailey.tree.folder")
+            .matching(NSPredicate(format: "label == %@", "inside")).firstMatch
+        XCTAssertTrue(folder.waitForExistence(timeout: 10))
+        let name = workspace.textFields.matching(NSPredicate(format: "placeholderValue == %@", "File name")).firstMatch
+
+        // Arm Files, then type immediately after crossing back into the editor.
+        folder.click()
+        editor.click()
+        app.typeKey("j", modifierFlags: .shift)
+        let edited = try XCTUnwrap(editor.value as? String)
+        XCTAssertEqual(edited.filter { $0 == "J" }.count, 1)
+        XCTAssertEqual(edited.replacingOccurrences(of: "J", with: ""), original)
+        XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), original)
+        XCTAssertFalse(name.exists, "The native editor must receive Shift-J instead of opening a Files draft.")
+
+        folder.click()
+        app.typeKey("j", modifierFlags: .shift)
+        XCTAssertTrue(name.waitForExistence(timeout: 5))
+        name.typeText("from-focused-tree.txt\n")
+        assertCreated(existing.deletingLastPathComponent().appendingPathComponent("from-focused-tree.txt"))
+        XCTAssertEqual(try String(contentsOf: existing, encoding: .utf8), "unchanged")
+
+        // Losing the key window must revoke the previous Files registration,
+        // even though that window still has a selected folder and a real responder.
+        folder.click()
+        app.typeKey("n", modifierFlags: [.command, .shift])
+        let empty = app.windows.containing(.button, identifier: "bailey.emptyState.addFolder").firstMatch
+        XCTAssertTrue(empty.waitForExistence(timeout: 12))
+        XCTAssertEqual(app.windows.count, 2)
+        XCTAssertTrue(workspace.exists)
+        app.typeKey("j", modifierFlags: .shift)
+        XCTAssertFalse(name.exists)
+        XCTAssertFalse(empty.sheets.firstMatch.exists)
     }
 
     func testFailedWriteAndSwitchingWindowsDiscardCaptureWithoutChangingBinding() throws {

@@ -274,6 +274,9 @@ struct ShortcutSettingsSections: View {
                 .accessibilityValue(hasFocus ? prompt :
                     entry.binding?.displayText ?? String(localized: "Unassigned", table: "Settings"))
                 .accessibilityIdentifier("bailey.settings.shortcuts.\(entry.command.rawValue)")
+                .tooltip(!isRecording && entry.status == .customized && entry.binding?.requiresNonTextContext == true
+                         ? String(localized: "Works outside input areas, such as the file tree.", table: "Settings")
+                         : "")
                 .background {
                     if isRecording {
                         ShortcutKeyboardCapture { input in capture(input, for: entry.command) }
@@ -354,7 +357,7 @@ struct ShortcutSettingsSections: View {
             ))
         } catch ShortcutBindingError.unsupported {
             issue = Issue(command: command, message: LocalizedStringResource(
-                "Use Command and a supported key. You can add other modifiers.", table: "Settings"
+                "Use a modifier and a supported key.", table: "Settings"
             ))
         } catch {
             let detail = error.localizedDescription

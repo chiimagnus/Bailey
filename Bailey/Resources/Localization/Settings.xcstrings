@@ -191,12 +191,22 @@
         }
       }
     },
-    "Use Command and a supported key. You can add other modifiers." : {
+    "Use a modifier and a supported key." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请用 Command 加一个受支持的按键，还可以叠加其他修饰键。"
+            "value" : "请按一个修饰键和一个受支持的按键。"
+          }
+        }
+      }
+    },
+    "Works outside input areas, such as the file tree." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在文件树等非输入区域生效。"
           }
         }
       }

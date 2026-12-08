@@ -89,7 +89,7 @@ final class TreeKeyboardView: NSView, NSMenuItemValidation {
     }
 }
 
-struct TreeKeyboardHost: NSViewRepresentable {
+struct TreeKeyboardHost: View {
     let owner: TreeKeyboardOwner
     let onKeyDown: (NSEvent) -> Bool
     let onFocusChanged: (Bool) -> Void
@@ -97,20 +97,29 @@ struct TreeKeyboardHost: NSViewRepresentable {
     var onEditCommand: ((TreeEditAction) -> Void)? = nil
     var canEditCommand: ((TreeEditAction) -> Bool)? = nil
 
+    var body: some View {
+        TreeKeyboardRepresentable(host: self)
+            .focusedValue(\.baileyNonTextShortcutFocus, true)
+    }
+}
+
+private struct TreeKeyboardRepresentable: NSViewRepresentable {
+    let host: TreeKeyboardHost
+
     func makeNSView(context: Context) -> TreeKeyboardView {
         let view = TreeKeyboardView()
-        owner.view = view
+        host.owner.view = view
         updateNSView(view, context: context)
         return view
     }
 
     func updateNSView(_ view: TreeKeyboardView, context: Context) {
         // 旧宿主可能晚于新宿主收到更新；只有 makeNSView 可以登记键盘所有权。
-        view.onKeyDown = onKeyDown
-        view.onEditCommand = onEditCommand
-        view.canEditCommand = canEditCommand
-        view.onFocusChanged = onFocusChanged
-        view.onAttachedToWindow = onAttachedToWindow
+        view.onKeyDown = host.onKeyDown
+        view.onEditCommand = host.onEditCommand
+        view.canEditCommand = host.canEditCommand
+        view.onFocusChanged = host.onFocusChanged
+        view.onAttachedToWindow = host.onAttachedToWindow
     }
 
     static func dismantleNSView(_ view: TreeKeyboardView, coordinator: ()) {

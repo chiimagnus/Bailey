@@ -375,24 +375,35 @@ struct ShortcutBinding: Hashable {
         hasher.combine(modifiers.rawValue)
     }
 
+    // New menu equivalents without Command may otherwise take text input,
+    // including Option dead keys and Control characters, before the responder.
+    // Existing native defaults keep the scope they already had.
+    var requiresNonTextContext: Bool { !modifiers.contains(.command) }
+
     fileprivate var isSupportedCustomKey: Bool {
         let recognized: EventModifiers = [.control, .option, .shift, .command]
-        guard modifiers.contains(.command), modifiers.subtracting(recognized).isEmpty else { return false }
-        if key.isASCII && ("a"..."z").contains(key) { return true }
-        if isSpaceSwitchArrow && modifiers == [.command, .option] { return true }
-        // Native Shift can change the character carried by the event. Accept
-        // stock shifted shortcut defaults, but not new shifted punctuation rules.
-        return !modifiers.contains(.shift) && "0123456789,.-=[]/;\\'".contains(key)
+        guard !modifiers.isEmpty, modifiers.subtracting(recognized).isEmpty else { return false }
+        if isFunctionKey { return true }
+        if isSpaceSwitchArrow {
+            return modifiers == [.command, .option] || modifiers == .option
+        }
+        if !key.isASCII {
+            return key.unicodeScalars.count == 1 && (key.isLetter || key.isNumber || key.isPunctuation || key.isSymbol)
+        }
+        if ("a"..."z").contains(key) { return true }
+        // The key before Shift is canonical. A produced symbol can be a
+        // second spelling for the same equivalent (for example ⌘+).
+        if modifiers == [.shift, .command] && key == "=" { return false }
+        return "0123456789,.-=[]/;\\'".contains(key)
     }
 
     fileprivate var isReserved: Bool {
-        guard modifiers.contains(.command) else { return false }
         let arrowOrInputKey = [
             KeyEquivalent.upArrow, .downArrow, .home, .end, .pageUp, .pageDown,
             .space, .tab, .return, .escape, .delete, .deleteForward,
         ]
         if arrowOrInputKey.contains(where: { $0.character == key }) { return true }
-        if isSpaceSwitchArrow { return modifiers != [.command, .option] }
+        if isSpaceSwitchArrow { return modifiers != [.command, .option] && modifiers != .option }
 
         switch modifiers {
         case .command:
