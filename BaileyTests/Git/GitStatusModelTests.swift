@@ -2951,6 +2951,58 @@ final class GitStatusModelTests: XCTestCase {
         XCTAssertEqual(runs, 1)
     }
 
+    func testRemoteCoreResolvesAndReturnsTheRepositoryRootOnce() async throws {
+        let fixture = FileManager.default.temporaryDirectory
+            .appendingPathComponent("bailey-remote-root-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: fixture) }
+
+        for name in ["repo 路径 $'scoped'", "repo with trailing newline\n"] {
+            let root = fixture.appendingPathComponent(name)
+            let nested = root.appendingPathComponent("nested")
+            try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+            for args in [
+                ["init", "-q", "-b", "main"],
+                ["-c", "user.name=Fixture", "-c", "user.email=fixture@invalid",
+                 "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "baseline"],
+            ] {
+                let result = GitCommandExecution.run(args, in: root.path)
+                XCTAssertEqual(result.status, 0, result.stderr)
+            }
+            let head = GitCommandExecution.run(["rev-parse", "HEAD"], in: root.path)
+                .stdout.trimmingCharacters(in: .newlines)
+            XCTAssertFalse(head.isEmpty)
+            let contents = Data("worktree text\n".utf8)
+            let changed = root.appendingPathComponent("root-only.txt")
+            try contents.write(to: changed)
+            let backend = DiscardRemoteWorkspaceFixture()
+            let model = GitStatusModel()
+            model.sync(root: nested.path, backend: backend, scope: "ssh:once")
+            defer { model.sync(root: "", backend: backend, scope: "ssh:once") }
+            try await wait { model.hasResolvedStatus && !model.isRefreshing }
+
+            XCTAssertNil(model.statusError)
+            XCTAssertNil(model.detailError)
+            let canonical = try XCTUnwrap(realpath(root.path, nil))
+            defer { free(canonical) }
+            XCTAssertEqual(model.repoRoot, String(cString: canonical))
+            XCTAssertEqual(model.branch, "main")
+            XCTAssertEqual(model.headOID, head)
+            XCTAssertTrue(model.canUseCurrentReferences)
+            XCTAssertTrue(model.canUseCurrentHistory)
+            XCTAssertEqual(model.changedEntries.map(\.path), ["root-only.txt"])
+            XCTAssertEqual(try Data(contentsOf: changed), contents)
+            XCTAssertEqual(GitCommandExecution.run(["rev-parse", "HEAD"], in: root.path)
+                .stdout.trimmingCharacters(in: .newlines), head)
+            XCTAssertEqual(GitCommandExecution.run(["diff", "--cached", "--name-only"], in: root.path).stdout, "")
+
+            let batches = await backend.commands.filter { $0.hasPrefix("sh -s ") }
+            let core = try XCTUnwrap(batches.first)
+            XCTAssertEqual(core.components(separatedBy: "--show-toplevel").count - 1, 1,
+                           "The first successful resolution is also the framed root result")
+            XCTAssertTrue(batches.dropFirst().allSatisfy { !$0.contains("--show-toplevel") })
+        }
+    }
+
     func testStatusRefreshDoesNotReadChangedFileBodies() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

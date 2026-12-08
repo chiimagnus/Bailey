@@ -52,6 +52,16 @@ nonisolated struct TextFileEncoding: Hashable, Sendable {
     private var isUTF16: Bool { foundation == .utf16LittleEndian || foundation == .utf16BigEndian }
 
     func encoded(_ text: String) -> Data? {
+        if foundation == .utf8 {
+            // The native Swift string is already valid UTF-8. Its decoder
+            // consumes an initial BOM, so that scalar cannot round-trip as text.
+            guard text.unicodeScalars.first?.value != 0xfeff else { return nil }
+            if signature.isEmpty { return Data(text.utf8) }
+            var bytes = Data(signature)
+            bytes.reserveCapacity(signature.count + text.utf8.count)
+            bytes.append(contentsOf: text.utf8)
+            return bytes
+        }
         guard let contents = text.data(using: foundation, allowLossyConversion: false),
               let recovered = String(data: contents, encoding: foundation),
               recovered.utf16.elementsEqual(text.utf16) else { return nil }
@@ -135,7 +145,7 @@ nonisolated struct TextFileEncoding: Hashable, Sendable {
         return text
     }
 
-    private static func codingCookie(in bytes: Data) -> String? {
+    private static func codingCookie(in bytes: some Collection<UInt8>) -> String? {
         // Python's declaration must occur in one of the first two physical lines.
         let head = bytes.prefix(512).split(separator: 10, omittingEmptySubsequences: false).prefix(2)
         let expression = try? NSRegularExpression(
@@ -153,7 +163,7 @@ nonisolated struct TextFileEncoding: Hashable, Sendable {
     }
 
     private static func contradictsDeclaration(_ text: String, chosen: TextFileEncoding) -> Bool {
-        guard let name = codingCookie(in: Data(text.utf8)) else { return false }
+        guard let name = codingCookie(in: text.utf8) else { return false }
         switch name.replacingOccurrences(of: "_", with: "-") {
         case "mbcs":
             return chosen != .gbk && !chosen.name.hasPrefix("Windows-")

@@ -26,7 +26,16 @@
 解析器冷启动先完成独立预热；关闭标签时直接检查所有者及其 Tree-sitter 树对象已释放，
 并记录持有期间与关闭后的进程堆变化用于诊断。共享 XCTest 进程的全局堆还包含其它
 异步测试活动，不能用全局分配差值推断某个已析构的语法树仍存活。
-原生文件标签跨 0／8／16／32 MiB 测试应检查完整保存后重开字节，再检查关闭释放；
+原生文件标签跨 0／8／16／32 MiB 测试应检查完整保存后重开字节，再检查关闭释放。
+完整 App 的近 32 MiB 复验以键盘编辑、保存、撤销、再次保存、关闭和重开验证结果，
+测试进程分块生成与验证 SHA-256，不从无障碍接口读取全文。对照 App 及其子进程的物理内存，
+并区分打开、输入、写入和关闭阶段；XCTest 动作耗时包含界面同步，不能当作纯写入时间。
+
+```sh
+BAILEY_LARGE_EDITOR_BENCHMARK=1 TEST_RUNNER_BAILEY_LARGE_EDITOR_BENCHMARK=1 make test:ui CONFIGURATION=Release \
+  ONLY_TESTING=BaileyUITests/EditorNavigationUITests/testMaximumPlainTextPreservesNativeInputSaveUndoAndReopen
+```
+
 大文件标签关闭后 RSS 不回落时，先核查真实文件／TextKit 所有者、旧 `NSTextStorage` 的正文长度，
 再用 `vmmap` 区分 `Malloc Large/Small (empty)` 驻留页与实际物理占用，
 用 `heap` 区分活跃分配与分配器碎片；不能把空闲驻留页当成仍存活的完整正文，

@@ -65,6 +65,7 @@ struct PaneTabItem: View {
     var isKeyboardFocused = false
     let isPaneFocused: Bool
     let isContextTarget: Bool
+    var mountsTooltip = true
     let select: () -> Void
     var body: some View {
         switch tab.content {
@@ -85,7 +86,7 @@ struct PaneTabItem: View {
                 isContextTarget: isContextTarget, isDirty: file.isDirty, isBrowsing: isBrowsing,
                 select: select
             )
-            .tooltip(file.path)
+            .tooltip(file.path, showsHover: mountsTooltip)
             .accessibilityIdentifier("bailey.tab.file")
             .accessibilityValue(file.path)
         case .browser(let browser):
@@ -96,7 +97,7 @@ struct PaneTabItem: View {
                 isKeyboardFocused: isKeyboardFocused, isPaneFocused: isPaneFocused,
                 isContextTarget: isContextTarget, select: select
             )
-            .tooltip(browser.urlString)
+            .tooltip(browser.urlString, showsHover: mountsTooltip)
         case .diff(let diff):
             TabItemChrome(
                 systemImage: "plus.forwardslash.minus", fileIconPath: diff.path,
@@ -106,7 +107,7 @@ struct PaneTabItem: View {
                 isContextTarget: isContextTarget, isDirty: diff.isDirty, isBrowsing: isBrowsing,
                 select: select
             )
-            .tooltip(diff.path)
+            .tooltip(diff.path, showsHover: mountsTooltip)
             .accessibilityIdentifier("bailey.tab.diff")
         }
     }
