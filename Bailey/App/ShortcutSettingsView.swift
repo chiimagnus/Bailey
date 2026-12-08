@@ -73,6 +73,7 @@ struct ShortcutSettingsToolbar: ToolbarContent {
 
     let settings: AppSettings
     @Binding var filter: ShortcutSettingsFilter
+    @Environment(\.self) private var environment
     @State private var popup: Popup?
     @FocusState private var commandSearchFocused: Bool
 
@@ -101,7 +102,12 @@ struct ShortcutSettingsToolbar: ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
             Button { popup = .filters } label: {
                 Image(systemName: "line.3.horizontal.decrease")
-                    .foregroundStyle(filter.hasAppliedOptions ? Color.accentColor : Color.primary)
+                    .foregroundStyle(filter.hasAppliedOptions ? filterMarkColor : Color.primary)
+                    .background {
+                        Circle()
+                            .fill(filter.hasAppliedOptions ? Color.accentColor : Color.clear)
+                            .frame(width: 24, height: 24)
+                    }
             }
             .accessibilityLabel(Text("Filters", tableName: "Settings"))
             .accessibilityIdentifier("bailey.settings.shortcuts.filters")
@@ -109,6 +115,13 @@ struct ShortcutSettingsToolbar: ToolbarContent {
                 ShortcutFilterPopover(filter: $filter, entries: ShortcutSettingsEntry.entries(in: settings))
             }
         }
+    }
+
+    private var filterMarkColor: Color {
+        let accent = Color.accentColor.resolve(in: environment)
+        let luminance = 0.2126 * accent.linearRed + 0.7152 * accent.linearGreen + 0.0722 * accent.linearBlue
+        // White gives the filled mark at least 3:1 contrast below this linear luminance.
+        return luminance <= 0.3 ? .white : .black
     }
 
     private func presents(_ value: Popup) -> Binding<Bool> {
