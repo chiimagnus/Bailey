@@ -22,27 +22,24 @@ final class ShortcutSearchTests: XCTestCase {
         XCTAssertFalse(folder.matches("⌃N"), "Pasted keycaps must not fall back to the base letter.")
     }
 
-    func testKeySearchUsesFullEffectiveBindingAndIntersectsTextAndCategory() {
+    func testKeySearchUsesFullEffectiveBindingAndIntersectsText() {
         let file = entry(.newFile)
         let fallbackFolder = ShortcutSettingsEntry(command: .newFolder,
                                                    binding: ShortcutCommand.newFolder.defaultBinding,
                                                    hasOverride: true, conflict: .newFile)
         let unassigned = ShortcutSettingsEntry(command: .newFolder, binding: nil, hasOverride: true)
-        var filter = ShortcutSettingsFilter()
-        filter.keyQuery = ShortcutCommand.newFile.defaultBinding
-        XCTAssertTrue(filter.includes(file))
-        XCTAssertFalse(filter.includes(fallbackFolder), "Different modifiers must not match the same base key.")
-        XCTAssertFalse(filter.includes(unassigned))
-        filter.query = "folder"
-        XCTAssertFalse(filter.includes(file))
-        filter.keyQuery = ShortcutCommand.newFolder.defaultBinding
-        XCTAssertTrue(filter.includes(fallbackFolder), "Search the active fallback, not the conflicting override.")
-        filter.categories = [.terminal]
-        XCTAssertFalse(filter.includes(fallbackFolder))
-        filter.categories = []
-        filter.keyQuery = nil
-        XCTAssertEqual(filter.query, "folder")
-        XCTAssertTrue(filter.includes(unassigned))
+        var search = ShortcutSettingsSearch()
+        search.keyQuery = ShortcutCommand.newFile.defaultBinding
+        XCTAssertTrue(search.includes(file))
+        XCTAssertFalse(search.includes(fallbackFolder), "Different modifiers must not match the same base key.")
+        XCTAssertFalse(search.includes(unassigned))
+        search.query = "folder"
+        XCTAssertFalse(search.includes(file))
+        search.keyQuery = ShortcutCommand.newFolder.defaultBinding
+        XCTAssertTrue(search.includes(fallbackFolder), "Search the active fallback, not the conflicting override.")
+        search.keyQuery = nil
+        XCTAssertEqual(search.query, "folder")
+        XCTAssertTrue(search.includes(unassigned))
     }
 
     func testCommandTextNormalizesWidthCaseDiacriticsAndRetainsOrderedCJK() {

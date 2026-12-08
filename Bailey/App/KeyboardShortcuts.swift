@@ -94,17 +94,6 @@ enum ShortcutCommand: String, CaseIterable {
             case .window: LocalizedStringResource("Window", table: "Interface")
             }
         }
-
-        var symbol: String {
-            switch self {
-            case .workspace: "square.stack"
-            case .files: "folder"
-            case .git: "arrow.triangle.branch"
-            case .terminal: "terminal"
-            case .browser: "globe"
-            case .window: "macwindow"
-            }
-        }
     }
 
     var category: Category {

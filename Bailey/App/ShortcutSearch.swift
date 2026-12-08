@@ -1,5 +1,14 @@
 import SwiftUI
 
+struct ShortcutSettingsSearch {
+    var query = ""
+    var keyQuery: ShortcutBinding?
+
+    func includes(_ entry: ShortcutSettingsEntry) -> Bool {
+        (keyQuery == nil || entry.binding == keyQuery) && (query.isEmpty || entry.matches(query))
+    }
+}
+
 enum ShortcutCommandSearch {
     static func matches(_ query: String, title: String, identifier: String, shortcut: String?) -> Bool {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)

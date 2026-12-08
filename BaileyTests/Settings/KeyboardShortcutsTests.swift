@@ -129,7 +129,7 @@ final class KeyboardShortcutsTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(entries.first { $0.command == .showGit }).overrideHasUnsupportedModifiers)
         XCTAssertTrue(try XCTUnwrap(entries.first { $0.command == .find }).overrideHasUnsupportedModifiers)
         XCTAssertFalse(try XCTUnwrap(entries.first { $0.command == .openFile }).overrideHasUnsupportedModifiers)
-        var search = ShortcutSettingsFilter()
+        var search = ShortcutSettingsSearch()
         search.keyQuery = try XCTUnwrap(ShortcutBinding(configValue: "shift+j"))
         XCTAssertTrue(search.includes(file))
         search.keyQuery = ShortcutCommand.tabPosition1.defaultBinding
