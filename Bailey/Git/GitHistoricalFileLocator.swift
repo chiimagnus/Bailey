@@ -22,7 +22,7 @@ enum HistoricalWorkingFileAction {
             }
             .keyboardShortcut(settings.shortcut(for: .revealInFinder, allowingScopedOverrides: true))
         }
-        FocusedPathActions.copyPathMenu(settings: settings, allowingScopedOverrides: true) {
+        FocusedPathActions.copyPathMenu {
             perform(.copyPath(absolute: $0))
         }
     }

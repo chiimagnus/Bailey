@@ -615,22 +615,25 @@ private struct FileTreeRow: View {
         }
         .keyboardShortcut("x", modifiers: .command)
 
-        let copyTitle = String(localized: "Copy", table: "Sidebar")
-        Button(copyTitle) {
-            if isCurrentTarget() { onCommand(.copy(selection, cut: false)) }
-        }
-        .keyboardShortcut("c", modifiers: .command)
-
-        FocusedPathActions.copyPathMenu(
-            settings: settings, multiple: multiple,
-            canCopyRelative: !FocusedPathActions.relativePaths(selection, in: model.rootPath).isEmpty,
-            allowingScopedOverrides: true
-        ) { absolute in
+        let relativePaths = FocusedPathActions.relativePaths(selection, in: model.rootPath)
+        let copyPath: (Bool) -> Void = { absolute in
             guard isCurrentTarget() else { return }
-            let paths = absolute ? selection : FocusedPathActions.relativePaths(selection, in: model.rootPath)
+            let paths = absolute ? selection : relativePaths
             guard !paths.isEmpty else { return }
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string)
+        }
+        Button(String(localized: "Copy", table: "Sidebar")) {
+            if isCurrentTarget() { onCommand(.copy(selection, cut: false)) }
+        }
+        .keyboardShortcut("c", modifiers: .command)
+        .modifierKeyAlternate(.option) {
+            FocusedPathActions.copyPathButton(absolute: true, multiple: multiple, perform: copyPath)
+        }
+        .modifierKeyAlternate([.option, .shift]) {
+            FocusedPathActions.copyPathButton(
+                absolute: false, multiple: multiple, canCopy: !relativePaths.isEmpty, perform: copyPath
+            )
         }
 
         if !multiple && target.isDirectory {
@@ -638,17 +641,21 @@ private struct FileTreeRow: View {
             let hasFiles = isRemote
                 ? NSPasteboard.general.availableType(from: [FileTreeClipboard.type]) != nil
                 : FileTreeClipboard.canReadFiles()
-            Button(pasteTitle) {
+            let paste = Button(pasteTitle) {
                 if isCurrentTarget() { onCommand(.paste(into: target.path)) }
             }
             .keyboardShortcut("v", modifiers: .command)
             .disabled(!hasFiles)
-            if !isRemote {
-                Button(String(localized: "Move Here", table: "Sidebar")) {
-                    if isCurrentTarget() { onCommand(.paste(into: target.path, move: true)) }
+            if isRemote {
+                paste
+            } else {
+                paste.modifierKeyAlternate(.option) {
+                    Button(String(localized: "Move Here", table: "Sidebar")) {
+                        if isCurrentTarget() { onCommand(.paste(into: target.path, move: true)) }
+                    }
+                    .keyboardShortcut(ShortcutCommand.moveFilesHere.defaultShortcut)
+                    .disabled(!hasFiles)
                 }
-                .keyboardShortcut(settings.shortcut(for: .moveFilesHere, allowingScopedOverrides: true))
-                .disabled(!hasFiles)
             }
         }
         Divider()

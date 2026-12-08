@@ -307,7 +307,7 @@ final class AppSettings {
         guard let binding = shortcutBinding(for: command),
               allowingScopedOverrides || !command.usesScopedShortcut(binding) else { return nil }
         if binding == command.defaultBinding {
-            return KeyboardShortcut(KeyEquivalent(binding.key), modifiers: binding.modifiers)
+            return command.defaultShortcut
         }
         return binding.keyboardShortcut
     }

@@ -2158,8 +2158,7 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertFalse(WorkspaceUITestSupport.menuItem("Copy", in: edit).isEnabled)
         let editCopyPath = WorkspaceUITestSupport.menuItem("Copy Path", in: edit)
         XCTAssertTrue(editCopyPath.isEnabled)
-        XCTAssertTrue(try WorkspaceUITestSupport.visibleSubmenuItem("Relative Path", below: editCopyPath).isEnabled)
-        XCTAssertTrue(try WorkspaceUITestSupport.visibleSubmenuItem("Absolute Path", below: editCopyPath).isEnabled)
+        XCTAssertTrue(WorkspaceUITestSupport.menuItem("Copy Relative Path", in: edit).isEnabled)
         app.typeKey(.escape, modifierFlags: [])
 
         b.rightClick()

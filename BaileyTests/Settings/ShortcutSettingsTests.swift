@@ -6,28 +6,28 @@ import XCTest
 @MainActor
 final class ShortcutSettingsTests: XCTestCase {
     func testTextSearchIncludesEveryShortcutRegardlessOfBindingState() {
-        let defaultFile = ShortcutSettingsEntry(command: .newFile, binding: ShortcutCommand.newFile.defaultBinding,
+        let defaultFile = ShortcutSettingsEntry(command: .showFiles, binding: ShortcutCommand.showFiles.defaultBinding,
                                                  hasOverride: false)
         let custom = ShortcutBinding(key: "u", modifiers: [.control, .command])
-        let customFolder = ShortcutSettingsEntry(command: .newFolder, binding: custom, hasOverride: true)
-        let unassigned = ShortcutSettingsEntry(command: .copyAbsolutePath, binding: nil, hasOverride: true)
-        let conflicted = ShortcutSettingsEntry(command: .saveFile, binding: ShortcutCommand.saveFile.defaultBinding,
-                                               hasOverride: true, conflict: .newFolder)
+        let customFolder = ShortcutSettingsEntry(command: .newWindow, binding: custom, hasOverride: true)
+        let unassigned = ShortcutSettingsEntry(command: .commandPalette, binding: nil, hasOverride: true)
+        let conflicted = ShortcutSettingsEntry(command: .focusAddressBar, binding: ShortcutCommand.focusAddressBar.defaultBinding,
+                                               hasOverride: true, conflict: .newWindow)
         let entries = [defaultFile, customFolder, unassigned, conflicted]
         var search = ShortcutSettingsSearch()
-        XCTAssertEqual(entries.filter(search.includes).map(\.id), [.newFile, .newFolder, .copyAbsolutePath, .saveFile])
-        XCTAssertEqual(entries.filter(search.includes).compactMap(\.conflict), [.newFolder])
+        XCTAssertEqual(entries.filter(search.includes).map(\.id), [.showFiles, .newWindow, .commandPalette, .focusAddressBar])
+        XCTAssertEqual(entries.filter(search.includes).compactMap(\.conflict), [.newWindow])
 
-        search.query = "  nEw FOLDER "
-        XCTAssertEqual(entries.filter(search.includes).map(\.id), [.newFolder])
+        search.query = "  nEw WINDOW "
+        XCTAssertEqual(entries.filter(search.includes).map(\.id), [.newWindow])
         search.query = custom.displayText
-        XCTAssertEqual(entries.filter(search.includes).map(\.id), [.newFolder])
+        XCTAssertEqual(entries.filter(search.includes).map(\.id), [.newWindow])
         search.query = "no such command"
         XCTAssertTrue(entries.filter(search.includes).isEmpty)
     }
 
     func testShortcutRowsKeepTheirDisplayGroupsWithoutRestrictingSearch() {
-        let commands: [ShortcutCommand] = [.commandPalette, .newFile, .showGit, .newTerminal, .reloadPage, .newWindow]
+        let commands: [ShortcutCommand] = [.commandPalette, .showFiles, .showGit, .newTerminal, .reloadPage, .newWindow]
         let entries = commands.map { ShortcutSettingsEntry(command: $0, binding: $0.defaultBinding, hasOverride: false) }
         let categories: [ShortcutCommand.Category] = [.workspace, .files, .git, .terminal, .browser, .window]
         XCTAssertEqual(ShortcutCommand.Category.allCases, categories)
@@ -36,20 +36,20 @@ final class ShortcutSettingsTests: XCTestCase {
         var search = ShortcutSettingsSearch()
         XCTAssertEqual(entries.filter(search.includes).map(\.id), commands)
         search.query = "new"
-        XCTAssertEqual(entries.filter(search.includes).map(\.id), [.newFile, .newTerminal, .newWindow])
+        XCTAssertEqual(entries.filter(search.includes).map(\.id), [.newTerminal, .newWindow])
     }
 
     func testScopeHintDescribesTheEffectiveBindingRatherThanTheStoredOverride() {
         let position = ShortcutCommand.tabPosition1
         let fallback = ShortcutSettingsEntry(command: position, binding: position.defaultBinding,
-                                             hasOverride: true, conflict: .newFile)
+                                             hasOverride: true, conflict: .showFiles)
         let scoped: [EventModifiers] = [.control, .option, .shift, [.control, .option, .shift]]
         for flags in scoped {
-            let custom = ShortcutSettingsEntry(command: .newFile, binding: .init(key: "j", modifiers: flags),
+            let custom = ShortcutSettingsEntry(command: .showFiles, binding: .init(key: "j", modifiers: flags),
                                                hasOverride: true)
             XCTAssertTrue(custom.hasScopedShortcut)
         }
-        let command = ShortcutSettingsEntry(command: .newFile,
+        let command = ShortcutSettingsEntry(command: .showFiles,
                                            binding: .init(key: "j", modifiers: [.command, .shift]), hasOverride: true)
         let unbound = ShortcutSettingsEntry(command: position, binding: nil, hasOverride: true)
         XCTAssertFalse(fallback.hasScopedShortcut)
@@ -127,6 +127,28 @@ final class ShortcutSettingsTests: XCTestCase {
             menu.update()
             XCTAssertTrue(menu.performKeyEquivalent(with: down), expected.configValue)
             XCTAssertEqual(calls, 1)
+        }
+    }
+
+    func testBothPlainDeleteKeysClearOnlyInBindingRecorder() throws {
+        let inputs: [(String, UInt16, NSEvent.ModifierFlags)] = [
+            ("\u{7f}", 51, []),
+            ("\u{f728}", 117, .function),
+        ]
+        var stroke = ShortcutCaptureStroke()
+        for (character, code, flags) in inputs {
+            XCTAssertNil(stroke.receive(try event(.keyDown, key: character, code: code, flags: flags)))
+            XCTAssertNil(stroke.receive(try event(.keyDown, key: character, code: code, flags: flags, repeats: true)))
+            guard case let .binding(plain)? = stroke.receive(try event(.keyUp, key: character, code: code)) else {
+                return XCTFail("Search must still receive the recorded key, not an edit action.")
+            }
+            XCTAssertTrue(plain.clearsShortcutWhenRecording)
+            XCTAssertNil(stroke.receive(try event(.keyDown, key: character, code: code, flags: flags.union(.command))))
+            guard case let .binding(modified)? = stroke.receive(try event(.keyUp, key: character, code: code)) else {
+                return XCTFail("Modified Delete must remain a normal captured key, not clear the binding.")
+            }
+            XCTAssertEqual(plain.key, modified.key)
+            XCTAssertFalse(modified.clearsShortcutWhenRecording)
         }
     }
 

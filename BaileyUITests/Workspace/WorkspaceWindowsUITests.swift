@@ -3,7 +3,7 @@ import XCTest
 
 @MainActor
 final class WorkspaceWindowsUITests: XCTestCase {
-    func testCustomOrdinaryWindowAndFilePickerShortcutsPreserveSheetOwnership() throws {
+    func testWindowAndFixedOpenFileShortcutsPreserveSheetOwnership() throws {
         continueAfterFailure = false
         let project = try WorkspaceUITestFixture(in: self)
         let home = try WorkspaceUITestFixture(in: self)
@@ -36,7 +36,7 @@ final class WorkspaceWindowsUITests: XCTestCase {
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         XCTAssertTrue(second.sheets.firstMatch.waitForNonExistence(timeout: 10))
 
-        // The fresh window cannot use an established project's open-file shortcut.
+        // The retired override cannot open a picker in either window.
         app.typeKey("i", modifierFlags: [.control, .command])
         XCTAssertFalse(second.sheets.firstMatch.waitForExistence(timeout: 1))
         let owner = app.windows.matching(identifier: firstIdentifier).allElementsBoundByIndex
@@ -54,6 +54,8 @@ final class WorkspaceWindowsUITests: XCTestCase {
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         XCTAssertTrue(projectWindow.sheets.firstMatch.waitForNonExistence(timeout: 10))
         app.typeKey("i", modifierFlags: [.control, .command])
+        XCTAssertFalse(projectWindow.sheets.firstMatch.waitForExistence(timeout: 1))
+        app.typeKey("o", modifierFlags: .command)
         try WorkspaceUITestSupport.choose(file, in: app, window: projectWindow)
         XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: projectWindow).waitForExistence(timeout: 15))
         XCTAssertFalse(app.windows.allElementsBoundByIndex.contains { $0.sheets.firstMatch.exists })

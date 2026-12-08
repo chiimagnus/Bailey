@@ -151,25 +151,34 @@ struct FocusedPathActions {
     }
 
     func copyPathMenu(multiple: Bool = false) -> some View {
-        Self.copyPathMenu(multiple: multiple, canCopyRelative: !paths(false).isEmpty,
-                          allowingScopedOverrides: true, perform: { copy(absolute: $0) })
+        Self.copyPathMenu(multiple: multiple, canCopyRelative: !paths(false).isEmpty) {
+            copy(absolute: $0)
+        }
     }
 
     static func copyPathMenu(
-        settings: AppSettings = .shared, multiple: Bool = false,
-        canCopyAbsolute: Bool = true, canCopyRelative: Bool = true, allowingScopedOverrides: Bool = false,
+        multiple: Bool = false, canCopyRelative: Bool = true, perform: @escaping (Bool) -> Void
+    ) -> some View {
+        copyPathButton(absolute: true, multiple: multiple, perform: perform)
+            .modifierKeyAlternate([.option, .shift]) {
+                copyPathButton(absolute: false, multiple: multiple, canCopy: canCopyRelative, perform: perform)
+            }
+    }
+
+    static func copyPathButton(
+        absolute: Bool, multiple: Bool = false, canCopy: Bool = true,
         perform: @escaping (Bool) -> Void
     ) -> some View {
-        Menu(multiple ? String(localized: "Copy Paths", table: "Sidebar")
-                      : String(localized: "Copy Path", table: "Sidebar")) {
-            Button(String(localized: "Absolute Path", table: "Sidebar")) { perform(true) }
-                .keyboardShortcut(settings.shortcut(for: .copyAbsolutePath, allowingScopedOverrides: allowingScopedOverrides))
-                .disabled(!canCopyAbsolute)
-            Button(String(localized: "Relative Path", table: "Sidebar")) { perform(false) }
-                .keyboardShortcut(settings.shortcut(for: .copyRelativePath, allowingScopedOverrides: allowingScopedOverrides))
-                .disabled(!canCopyRelative)
+        let title = if absolute {
+            multiple ? String(localized: "Copy Paths", table: "Sidebar")
+                : String(localized: "Copy Path", table: "Sidebar")
+        } else {
+            multiple ? String(localized: "Copy Relative Paths", table: "Sidebar")
+                : String(localized: "Copy Relative Path", table: "Sidebar")
         }
-        .disabled(!canCopyAbsolute && !canCopyRelative)
+        return Button(title) { perform(absolute) }
+            .keyboardShortcut((absolute ? ShortcutCommand.copyAbsolutePath : .copyRelativePath).defaultShortcut)
+            .disabled(!canCopy)
     }
 
     func revealInFinder() {
@@ -339,22 +348,20 @@ private struct BaileyCommands: Commands {
             Button(String(localized: "Move Here", table: "Sidebar")) {
                 NSApp.sendAction(#selector(TreeKeyboardView.moveTo(_:)), to: nil, from: nil)
             }
-            .keyboardShortcut(menuShortcut(.moveFilesHere))
+            .keyboardShortcut(ShortcutCommand.moveFilesHere.defaultShortcut)
             .disabled(tree?.canEditCommand?(.moveTo) != true)
 
             Button(String(localized: "Deselect", table: "Sidebar")) {
                 NSApp.sendAction(#selector(TreeKeyboardView.deselectAll(_:)), to: nil, from: nil)
             }
-            .keyboardShortcut(menuShortcut(.deselect))
+            .keyboardShortcut(ShortcutCommand.deselect.defaultShortcut)
             .disabled(tree?.canEditCommand?(.deselectAll) != true)
 
-            FocusedPathActions.copyPathMenu(
-                settings: settings,
-                canCopyAbsolute: pathActions?.paths(true).isEmpty == false,
-                canCopyRelative: pathActions?.paths(false).isEmpty == false,
-                allowingScopedOverrides: allowsScopedShortcutOverrides
-            ) { absolute in
-                pathActions?.copy(absolute: absolute)
+            FocusedPathActions.copyPathButton(absolute: true, canCopy: pathActions?.paths(true).isEmpty == false) {
+                pathActions?.copy(absolute: $0)
+            }
+            FocusedPathActions.copyPathButton(absolute: false, canCopy: pathActions?.paths(false).isEmpty == false) {
+                pathActions?.copy(absolute: $0)
             }
 
             Divider()

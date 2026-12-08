@@ -9,14 +9,15 @@ final class ShortcutSettingsUITests: XCTestCase {
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
                                                     configurationHome: fixture.root, clipboardIsReadOnly: true)
         let window = openShortcuts(in: app)
-        let newFile = shortcut("new-file", in: window)
-        let folder = shortcut("new-folder", in: window)
+        searchShortcuts("tab", in: window)
+        let nextTab = shortcut("next-tab", in: window)
+        let previousTab = shortcut("previous-tab", in: window)
         let recording = recorder(in: window)
         let issue = window.staticTexts["bailey.settings.shortcuts.issue"]
         let config = configURL(in: fixture)
         let initial = try Data(contentsOf: config)
 
-        newFile.click()
+        nextTab.click()
         XCTAssertTrue(recording.waitForExistence(timeout: 5), window.debugDescription)
         app.typeKey("u", modifierFlags: [])
         XCTAssertTrue(issue.waitForExistence(timeout: 5))
@@ -34,17 +35,17 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: config), initial)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         XCTAssertTrue(recording.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(newFile.exists)
+        XCTAssertTrue(nextTab.exists)
         XCTAssertFalse(issue.exists)
         XCTAssertEqual(try Data(contentsOf: config), initial)
 
-        newFile.click()
+        nextTab.click()
         XCTAssertTrue(recording.waitForExistence(timeout: 5), window.debugDescription)
         app.typeKey("4", modifierFlags: [.control, .command])
         XCTAssertTrue(recording.waitForNonExistence(timeout: 5))
-        XCTAssertEqual(newFile.value as? String, "⌃⌘4")
+        XCTAssertEqual(nextTab.value as? String, "⌃⌘4")
         XCTAssertTrue(try String(contentsOf: config, encoding: .utf8)
-            .contains("shortcuts.new-file = \"control+command+4\""))
+            .contains("shortcuts.next-tab = \"control+command+4\""))
 
         let representative: [(XCUIElement.KeyModifierFlags, String, String)] = [
             (.option, "⌥J", "option+j"),
@@ -52,34 +53,31 @@ final class ShortcutSettingsUITests: XCTestCase {
             ([.control, .shift], "⌃⇧J", "control+shift+j"),
         ]
         for (modifiers, display, stored) in representative {
-            newFile.click()
+            nextTab.click()
             XCTAssertTrue(recording.waitForExistence(timeout: 5))
             app.typeKey("j", modifierFlags: modifiers)
             XCTAssertTrue(recording.waitForNonExistence(timeout: 5))
-            XCTAssertEqual(newFile.value as? String, display)
+            XCTAssertEqual(nextTab.value as? String, display)
             XCTAssertTrue(try String(contentsOf: config, encoding: .utf8)
-                .contains("shortcuts.new-file = \"\(stored)\""))
+                .contains("shortcuts.next-tab = \"\(stored)\""))
         }
-        newFile.click()
+        nextTab.click()
         XCTAssertTrue(recording.waitForExistence(timeout: 5))
         app.typeKey("a", modifierFlags: [.control])
         XCTAssertTrue(recording.waitForNonExistence(timeout: 5))
-        XCTAssertEqual(newFile.value as? String, "⌃A")
-        folder.click()
+        XCTAssertEqual(nextTab.value as? String, "⌃A")
+        previousTab.click()
         XCTAssertTrue(recording.waitForExistence(timeout: 5))
         app.typeKey("0", modifierFlags: [.control])
         XCTAssertTrue(recording.waitForNonExistence(timeout: 5))
-        XCTAssertEqual(folder.value as? String, "⌃0")
+        XCTAssertEqual(previousTab.value as? String, "⌃0")
         let saved = try String(contentsOf: config, encoding: .utf8)
-        XCTAssertTrue(saved.contains("shortcuts.new-file = \"control+a\""))
-        XCTAssertTrue(saved.contains("shortcuts.new-folder = \"control+0\""))
+        XCTAssertTrue(saved.contains("shortcuts.next-tab = \"control+a\""))
+        XCTAssertTrue(saved.contains("shortcuts.previous-tab = \"control+0\""))
 
-        let search = window.toolbars.firstMatch.searchFields.firstMatch
-        XCTAssertTrue(search.waitForExistence(timeout: 5), window.debugDescription)
-        search.click()
-        search.typeText("nwfldr")
-        XCTAssertTrue(folder.waitForExistence(timeout: 5))
-        XCTAssertTrue(newFile.waitForNonExistence(timeout: 5))
+        searchShortcuts("prvtb", in: window)
+        XCTAssertTrue(previousTab.waitForExistence(timeout: 5))
+        XCTAssertTrue(nextTab.waitForNonExistence(timeout: 5))
 
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(window.waitForNonExistence(timeout: 5), "After recording ends, Close Window works normally.")
@@ -91,8 +89,8 @@ final class ShortcutSettingsUITests: XCTestCase {
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
                                                     configurationHome: fixture.root, clipboardIsReadOnly: true)
         let window = openShortcuts(in: app)
-        let file = shortcut("new-file", in: window)
-        let folder = shortcut("new-folder", in: window)
+        let terminal = shortcut("new-terminal", in: window)
+        let reopen = shortcut("restore-closed-item", in: window)
         let query = window.toolbars.firstMatch.searchFields.firstMatch
         let keySearch = window.buttons["bailey.settings.shortcuts.keySearch"]
         let config = configURL(in: fixture)
@@ -100,35 +98,35 @@ final class ShortcutSettingsUITests: XCTestCase {
 
         keySearch.click()
         assertValue("Press Shortcut", of: keySearch)
-        app.typeKey("n", modifierFlags: [.option, .command])
-        assertValue("⌥⌘N", of: keySearch)
-        XCTAssertTrue(folder.waitForExistence(timeout: 5))
-        XCTAssertTrue(file.waitForNonExistence(timeout: 5), "An extra modifier must not match ⌘N.")
+        app.typeKey("t", modifierFlags: [.shift, .command])
+        assertValue("⇧⌘T", of: keySearch)
+        XCTAssertTrue(reopen.waitForExistence(timeout: 5))
+        XCTAssertTrue(terminal.waitForNonExistence(timeout: 5), "An extra modifier must not match ⌘T.")
 
         query.click()
-        query.typeText("file")
+        query.typeText("new terminal")
         XCTAssertTrue(window.staticTexts["No Matching Shortcuts"].waitForExistence(timeout: 5))
         keySearch.click()
-        XCTAssertTrue(file.waitForExistence(timeout: 5))
-        XCTAssertTrue(folder.waitForNonExistence(timeout: 5))
-        XCTAssertEqual(query.value as? String, "file")
+        XCTAssertTrue(terminal.waitForExistence(timeout: 5))
+        XCTAssertTrue(reopen.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(query.value as? String, "new terminal")
 
         keySearch.click()
         assertValue("Press Shortcut", of: keySearch)
         app.typeKey(.escape, modifierFlags: [])
         assertValue("", of: keySearch)
-        XCTAssertTrue(file.exists)
-        XCTAssertEqual(query.value as? String, "file")
+        XCTAssertTrue(terminal.exists)
+        XCTAssertEqual(query.value as? String, "new terminal")
 
         keySearch.click()
         assertValue("Press Shortcut", of: keySearch)
         app.typeKey("w", modifierFlags: .command)
         assertValue("⌘W", of: keySearch)
         XCTAssertTrue(window.exists, "Searching for Close Window must not close Settings.")
-        XCTAssertTrue(file.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(terminal.waitForNonExistence(timeout: 5))
         keySearch.click()
-        XCTAssertTrue(file.waitForExistence(timeout: 5))
-        XCTAssertEqual(query.value as? String, "file")
+        XCTAssertTrue(terminal.waitForExistence(timeout: 5))
+        XCTAssertEqual(query.value as? String, "new terminal")
         XCTAssertEqual(try Data(contentsOf: config), initial)
 
         keySearch.click()
@@ -142,12 +140,47 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: config), initial)
     }
 
+    func testFixedCommandsHaveNoRowsButEditableCommandsRemainAvailable() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let config = try fixture.file(".config/bailey-dev/config.toml", text: """
+            shortcuts.new-file = "control+command+u"
+            shortcuts.save-file = false
+            shortcuts.new-terminal = "option+command+j"
+            """)
+        let initial = try Data(contentsOf: config)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    configurationHome: fixture.root, clipboardIsReadOnly: true)
+        let window = openShortcuts(in: app)
+        let fixedCommands = [
+            ("new-file", "New File…"), ("new-folder", "New Folder…"), ("open-file", "Open File…"),
+            ("copy-absolute-path", "Copy Path"), ("copy-relative-path", "Copy Relative Path"),
+            ("reveal-in-finder", "Reveal in Finder"), ("move-files-here", "Move Here"), ("deselect", "Deselect"),
+            ("save-file", "Save"), ("find", "Find…"), ("settings", "Settings…"),
+        ]
+        for (id, label) in fixedCommands {
+            searchShortcuts(id, in: window)
+            XCTAssertTrue(window.staticTexts["No Matching Shortcuts"].waitForExistence(timeout: 5), id)
+            XCTAssertFalse(shortcut(id, in: window).exists, id)
+            XCTAssertFalse(restoreShortcut(id, in: window).exists, id)
+            XCTAssertFalse(window.staticTexts[label].exists, "A fixed command must not be a grayed-out row: \(label)")
+        }
+
+        searchShortcuts("new terminal", in: window)
+        let terminal = shortcut("new-terminal", in: window)
+        XCTAssertTrue(terminal.waitForExistence(timeout: 5))
+        XCTAssertTrue(terminal.isEnabled)
+        XCTAssertEqual(terminal.value as? String, "⌥⌘J")
+        XCTAssertTrue(restoreShortcut("new-terminal", in: window).isEnabled)
+        XCTAssertEqual(try Data(contentsOf: config), initial)
+    }
+
     func testToolbarSearchFindsTheBuiltInControlNumberWithoutWriting() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
                                                     configurationHome: fixture.root, clipboardIsReadOnly: true)
-        let window = openShortcuts(in: app, revealFileCommands: false)
+        let window = openShortcuts(in: app)
         let config = configURL(in: fixture)
         let initial = try Data(contentsOf: config)
         let keySearch = window.buttons["bailey.settings.shortcuts.keySearch"]
@@ -158,6 +191,57 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertTrue(shortcut("tab-position-1", in: window).waitForExistence(timeout: 5))
         XCTAssertFalse(shortcut("tab-position-2", in: window).exists)
         XCTAssertEqual(try Data(contentsOf: config), initial)
+    }
+
+    func testDeleteKeysOnlyUnassignTheActivelyRecordedShortcut() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let config = try fixture.file(".config/bailey-dev/config.toml", text:
+            #"shortcuts.show-files = "control+command+u""# + "\n")
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: fixture.root, clipboardIsReadOnly: true
+        )
+        let window = openShortcuts(in: app)
+        let original = try Data(contentsOf: config)
+        let keySearch = window.buttons["bailey.settings.shortcuts.keySearch"]
+        keySearch.click()
+        assertValue("Press Shortcut", of: keySearch)
+        app.typeKey(.forwardDelete, modifierFlags: [])
+        assertValue("⌦", of: keySearch)
+        XCTAssertEqual(try Data(contentsOf: config), original, "Key search never edits a binding.")
+        keySearch.click()
+
+        searchShortcuts("show-files", in: window)
+        let action = shortcut("show-files", in: window)
+        assertValue("⌃⌘U", of: action)
+        app.typeKey(.delete, modifierFlags: [])
+        XCTAssertEqual(try Data(contentsOf: config), original)
+        searchShortcuts("show-files", in: window)
+
+        action.click()
+        assertValue("Press Shortcut", of: action)
+        app.typeKey(.escape, modifierFlags: [])
+        assertValue("⌃⌘U", of: action)
+        XCTAssertEqual(try Data(contentsOf: config), original)
+
+        for key in [XCUIKeyboardKey.delete, .forwardDelete] {
+            action.click()
+            assertValue("Press Shortcut", of: action)
+            app.typeKey(key, modifierFlags: [])
+            assertValue("Unassigned", of: action)
+            XCTAssertTrue(try String(contentsOf: config, encoding: .utf8)
+                .contains("shortcuts.show-files = false"))
+            let cleared = try Data(contentsOf: config)
+
+            action.click()
+            assertValue("Press Shortcut", of: action)
+            app.typeKey(key, modifierFlags: [])
+            assertValue("Unassigned", of: action)
+            XCTAssertEqual(try Data(contentsOf: config), cleared, "Unassigning twice need not write.")
+
+            restoreShortcut("show-files", in: window).click()
+            assertValue("⇧⌘E", of: action)
+        }
     }
 
     private func assertValue(_ value: String, of view: XCUIElement) {
@@ -171,8 +255,8 @@ final class ShortcutSettingsUITests: XCTestCase {
     func testLiveBindingAndKeycapSurviveSettingsAndApplicationReopening() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
-        let existing = try fixture.file("Project/inside/existing.txt", text: "original")
-        let project = fixture.root.appendingPathComponent("Project")
+        let file = try fixture.file("Project/existing.txt", text: "original")
+        let project = file.deletingLastPathComponent()
         func launch() throws -> XCUIApplication {
             try WorkspaceUITestSupport.launch(in: self, language: "en",
                                               configurationHome: fixture.root, project: project,
@@ -181,47 +265,35 @@ final class ShortcutSettingsUITests: XCTestCase {
 
         let app = try launch()
         let settings = openShortcuts(in: app)
-        let newFile = shortcut("new-file", in: settings)
-        newFile.click()
+        searchShortcuts("new terminal", in: settings)
+        let terminal = shortcut("new-terminal", in: settings)
+        terminal.click()
         XCTAssertTrue(recorder(in: settings).waitForExistence(timeout: 5), settings.debugDescription)
         let modifiers: XCUIElement.KeyModifierFlags = [.shift, .command]
         app.typeKey("j", modifierFlags: modifiers)
         XCTAssertTrue(recorder(in: settings).waitForNonExistence(timeout: 5))
-        XCTAssertEqual(newFile.value as? String, "⇧⌘J")
+        XCTAssertEqual(terminal.value as? String, "⇧⌘J")
         XCTAssertTrue(try String(contentsOf: configURL(in: fixture), encoding: .utf8)
-            .contains("shortcuts.new-file = \"shift+command+j\""))
+            .contains("shortcuts.new-terminal = \"shift+command+j\""))
 
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
         let workspace = app.windows["main-AppWindow-1"]
-        workspace.descendants(matching: .any).matching(identifier: "bailey.dock.files").firstMatch.click()
-        let folder = workspace.descendants(matching: .any).matching(identifier: "bailey.tree.folder")
-            .matching(NSPredicate(format: "label == %@", "inside")).firstMatch
-        XCTAssertTrue(folder.waitForExistence(timeout: 10))
-        folder.click()
-        let name = workspace.textFields.matching(NSPredicate(format: "placeholderValue == %@", "File name")).firstMatch
-        app.typeKey("n", modifierFlags: .command)
-        XCTAssertFalse(name.exists, "The old key equivalent must stop working before restart.")
+        let tab = terminalTab(in: workspace)
+        XCTAssertFalse(tab.exists)
+        app.typeKey("t", modifierFlags: .command)
+        XCTAssertFalse(tab.exists, "The old key equivalent must stop working before restart.")
         app.typeKey("j", modifierFlags: modifiers)
-        XCTAssertTrue(name.waitForExistence(timeout: 5), "The system menu must use the new binding immediately.")
-        name.typeText("from-main-menu.txt\n")
-        let menuFile = existing.deletingLastPathComponent().appendingPathComponent("from-main-menu.txt")
-        assertCreated(menuFile)
+        XCTAssertTrue(tab.waitForExistence(timeout: 10), "The reconfigured native shortcut must open a terminal.")
+        let reopenedSettings = openShortcuts(in: app)
+        searchShortcuts("new terminal", in: reopenedSettings)
+        XCTAssertEqual(shortcut("new-terminal", in: reopenedSettings).value as? String, "⇧⌘J")
 
-        folder.rightClick()
-        let popup = app.menus.matching(identifier: "bailey.tree.folder").firstMatch
-        XCTAssertTrue(popup.waitForExistence(timeout: 5))
-        XCTAssertTrue(popup.menuItems["New File…"].exists)
-        app.typeKey("j", modifierFlags: modifiers)
-        XCTAssertTrue(name.waitForExistence(timeout: 5), "The open Files menu must use the same updated key equivalent.")
-        name.typeText("from-context-menu.txt\n")
-        assertCreated(existing.deletingLastPathComponent().appendingPathComponent("from-context-menu.txt"))
-        XCTAssertEqual(try String(contentsOf: existing, encoding: .utf8), "original")
-
-        XCTAssertEqual(shortcut("new-file", in: openShortcuts(in: app)).value as? String, "⇧⌘J")
         WorkspaceUITestSupport.finishSession()
         let relaunched = try launch()
-        XCTAssertEqual(shortcut("new-file", in: openShortcuts(in: relaunched)).value as? String, "⇧⌘J")
+        let relaunchedSettings = openShortcuts(in: relaunched)
+        searchShortcuts("new terminal", in: relaunchedSettings)
+        XCTAssertEqual(shortcut("new-terminal", in: relaunchedSettings).value as? String, "⇧⌘J")
     }
 
     func testControlOnlyReachesTheActualFilesTreeButNotItsEditor() throws {
@@ -230,14 +302,9 @@ final class ShortcutSettingsUITests: XCTestCase {
         let original = "let value = 42\n"
         let source = try fixture.file("Project/source.swift", text: original)
         let existing = try fixture.file("Project/inside/existing.txt", text: "unchanged")
-        let project = source.deletingLastPathComponent()
-        _ = try fixture.file(".config/bailey-dev/config.toml", text: """
-            shortcuts.new-file = "control+a"
-            shortcuts.new-folder = "control+0"
-            """ + "\n")
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
-                                                    configurationHome: fixture.root, project: project,
-                                                    clipboardIsReadOnly: true)
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: #"shortcuts.new-terminal = "control+a""# + "\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
+                                                    project: source.deletingLastPathComponent(), clipboardIsReadOnly: true)
         let window = app.windows["main-AppWindow-1"]
         WorkspaceUITestSupport.element("bailey.dock.files", in: app).click()
         let row = WorkspaceUITestSupport.fileRow(source, in: window)
@@ -249,8 +316,8 @@ final class ShortcutSettingsUITests: XCTestCase {
             .matching(NSPredicate(format: "label == %@", "inside")).firstMatch
         XCTAssertTrue(folder.waitForExistence(timeout: 5))
         let child = WorkspaceUITestSupport.fileRow(existing, in: window)
-        let fileName = window.textFields.matching(NSPredicate(format: "placeholderValue == %@", "File name")).firstMatch
-        let folderName = window.textFields.matching(NSPredicate(format: "placeholderValue == %@", "Folder name")).firstMatch
+        let tab = terminalTab(in: window)
+        XCTAssertFalse(tab.exists)
 
         folder.click()
         editor.click()
@@ -258,9 +325,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         app.typeKey("a", modifierFlags: [.control])
         app.typeKey("q", modifierFlags: [.shift])
         XCTAssertEqual(editor.value as? String, "Q" + original, "Control-A remains native beginning-of-line.")
-        app.typeKey("0", modifierFlags: [.control])
-        XCTAssertFalse(fileName.exists)
-        XCTAssertFalse(folderName.exists)
+        XCTAssertFalse(tab.exists, "The editor must not invoke the Files-scoped shortcut.")
         XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), original)
 
         folder.click()
@@ -269,19 +334,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         app.typeKey(.leftArrow, modifierFlags: [])
         XCTAssertTrue(child.waitForNonExistence(timeout: 5), "Native tree navigation proves real keyboard focus.")
         app.typeKey("a", modifierFlags: [.control])
-        XCTAssertTrue(fileName.waitForExistence(timeout: 5))
-        fileName.typeText("from-control.txt\n")
-        assertCreated(existing.deletingLastPathComponent().appendingPathComponent("from-control.txt"))
-
-        folder.click()
-        app.typeKey("0", modifierFlags: [.control])
-        XCTAssertTrue(folderName.waitForExistence(timeout: 5))
-        folderName.typeText("control-zero\n")
-        var isDirectory: ObjCBool = false
-        let created = existing.deletingLastPathComponent().appendingPathComponent("control-zero")
-        assertCreated(created)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: created.path, isDirectory: &isDirectory))
-        XCTAssertTrue(isDirectory.boolValue)
+        XCTAssertTrue(tab.waitForExistence(timeout: 10), "The same shortcut must open a terminal from the Files tree.")
         XCTAssertEqual(try String(contentsOf: existing, encoding: .utf8), "unchanged")
     }
 
@@ -290,7 +343,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         let fixture = try WorkspaceUITestFixture(in: self)
         let source = try fixture.file("Project/probe.swift", text: "let marker = true\n")
         let mark = fixture.root.appendingPathComponent("terminal-control-marker")
-        _ = try fixture.file(".config/bailey-dev/config.toml", text: #"shortcuts.new-file = "control+a""# + "\n")
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: #"shortcuts.show-files = "control+a""# + "\n")
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
                                                     project: source.deletingLastPathComponent(), clipboardIsReadOnly: true)
         let window = app.windows["main-AppWindow-1"]
@@ -304,7 +357,6 @@ final class ShortcutSettingsUITests: XCTestCase {
         app.typeText("e\n")
         assertCreated(mark)
         XCTAssertEqual(try String(contentsOf: mark, encoding: .utf8), "native_control_a\n")
-        XCTAssertFalse(window.textFields.matching(NSPredicate(format: "placeholderValue == %@", "File name")).firstMatch.exists)
     }
 
     func testShiftOnlyShortcutKeepsTypingAndFollowsTheNativeFilesFocus() throws {
@@ -314,7 +366,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         let source = try fixture.file("Project/source.swift", text: original)
         let existing = try fixture.file("Project/inside/existing.txt", text: "unchanged")
         let project = source.deletingLastPathComponent()
-        _ = try fixture.file(".config/bailey-dev/config.toml", text: #"shortcuts.new-file = "shift+j""# + "\n")
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: #"shortcuts.new-terminal = "shift+j""# + "\n")
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
                                                     configurationHome: fixture.root, project: project,
                                                     clipboardIsReadOnly: true)
@@ -328,7 +380,8 @@ final class ShortcutSettingsUITests: XCTestCase {
         let folder = workspace.descendants(matching: .any).matching(identifier: "bailey.tree.folder")
             .matching(NSPredicate(format: "label == %@", "inside")).firstMatch
         XCTAssertTrue(folder.waitForExistence(timeout: 10))
-        let name = workspace.textFields.matching(NSPredicate(format: "placeholderValue == %@", "File name")).firstMatch
+        let tab = terminalTab(in: workspace)
+        XCTAssertFalse(tab.exists)
 
         // Move from Files to the editor; the scoped binding cannot consume typing.
         folder.click()
@@ -338,7 +391,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertEqual(edited.filter { $0 == "J" }.count, 1)
         XCTAssertEqual(edited.replacingOccurrences(of: "J", with: ""), original)
         XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), original)
-        XCTAssertFalse(name.exists, "The native editor must receive Shift-J instead of opening a Files draft.")
+        XCTAssertFalse(tab.exists, "The native editor must receive Shift-J instead of opening a terminal.")
 
         folder.click()
         let child = WorkspaceUITestSupport.fileRow(existing, in: workspace)
@@ -346,17 +399,16 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertTrue(child.waitForExistence(timeout: 5))
         app.typeKey(.leftArrow, modifierFlags: [])
         XCTAssertTrue(child.waitForNonExistence(timeout: 5), "Native tree navigation proves real keyboard focus.")
-        app.typeKey("n", modifierFlags: [.command])
-        XCTAssertFalse(name.exists, "The previous default must not run.")
+        app.typeKey("t", modifierFlags: .command)
+        XCTAssertFalse(tab.exists, "The previous default must not run.")
         app.typeKey("j", modifierFlags: .shift)
-        XCTAssertTrue(name.waitForExistence(timeout: 5), "The actual Files focus uses the saved binding.")
-        name.typeText("from-focused-tree.txt\n")
-        assertCreated(existing.deletingLastPathComponent().appendingPathComponent("from-focused-tree.txt"))
+        XCTAssertTrue(tab.waitForExistence(timeout: 10), "The actual Files focus uses the saved binding.")
         XCTAssertEqual(try String(contentsOf: existing, encoding: .utf8), "unchanged")
         let window = openShortcuts(in: app)
-        XCTAssertEqual(shortcut("new-file", in: window).value as? String, "⇧J")
+        searchShortcuts("new terminal", in: window)
+        XCTAssertEqual(shortcut("new-terminal", in: window).value as? String, "⇧J")
         XCTAssertEqual(try String(contentsOf: configURL(in: fixture), encoding: .utf8),
-                       #"shortcuts.new-file = "shift+j""# + "\n")
+                       #"shortcuts.new-terminal = "shift+j""# + "\n")
     }
 
     func testFailedWriteAndSwitchingWindowsDiscardCaptureWithoutChangingBinding() throws {
@@ -365,14 +417,15 @@ final class ShortcutSettingsUITests: XCTestCase {
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
                                                     configurationHome: fixture.root, clipboardIsReadOnly: true)
         let window = openShortcuts(in: app)
-        let newFile = shortcut("new-file", in: window)
+        searchShortcuts("next tab", in: window)
+        let nextTab = shortcut("next-tab", in: window)
         let recording = recorder(in: window)
         let config = configURL(in: fixture)
         let saved = fixture.root.appendingPathComponent("saved-config.toml")
         try FileManager.default.moveItem(at: config, to: saved)
         try FileManager.default.createDirectory(at: config, withIntermediateDirectories: false)
 
-        newFile.click()
+        nextTab.click()
         XCTAssertTrue(recording.waitForExistence(timeout: 5), window.debugDescription)
         app.typeKey("u", modifierFlags: [.control, .command])
         let issue = window.staticTexts["bailey.settings.shortcuts.issue"]
@@ -390,101 +443,102 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertTrue(recording.waitForNonExistence(timeout: 5))
         try FileManager.default.removeItem(at: config)
         try FileManager.default.moveItem(at: saved, to: config)
-        XCTAssertFalse(try String(contentsOf: config, encoding: .utf8).contains("shortcuts.new-file"))
-        XCTAssertEqual(shortcut("new-file", in: openShortcuts(in: app)).value as? String, "⌘N")
+        XCTAssertFalse(try String(contentsOf: config, encoding: .utf8).contains("shortcuts.next-tab"))
+        let reopened = openShortcuts(in: app)
+        searchShortcuts("next tab", in: reopened)
+        XCTAssertEqual(shortcut("next-tab", in: reopened).value as? String, "⇧⌘]")
     }
 
     func testManualConflictsStayVisibleAndCanBeResolvedByRowActions() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         _ = try fixture.file(".config/bailey-dev/config.toml", text: """
-            shortcuts.new-file = "control+command+u"
-            shortcuts.new-folder = "control+command+u"
+            shortcuts.next-tab = "control+command+u"
+            shortcuts.previous-tab = "control+command+u"
             """)
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
                                                     configurationHome: fixture.root, clipboardIsReadOnly: true)
         let window = openShortcuts(in: app)
-        let file = shortcut("new-file", in: window)
-        let folder = shortcut("new-folder", in: window)
-        XCTAssertEqual(file.value as? String, "⌘N")
-        XCTAssertEqual(folder.value as? String, "⌥⌘N")
+        searchShortcuts("tab", in: window)
+        let nextTab = shortcut("next-tab", in: window)
+        let previousTab = shortcut("previous-tab", in: window)
+        XCTAssertEqual(nextTab.value as? String, "⇧⌘]")
+        XCTAssertEqual(previousTab.value as? String, "⇧⌘[")
         let issues = window.staticTexts.matching(identifier: "bailey.settings.shortcuts.issue")
         XCTAssertEqual(issues.count, 2)
 
-        let resetFile = restoreShortcut("new-file", in: window)
-        let resetFolder = restoreShortcut("new-folder", in: window)
-        XCTAssertTrue(resetFile.waitForExistence(timeout: 5))
-        XCTAssertTrue(resetFile.isEnabled, "A stored conflict must be removable even when the default is already shown.")
-        resetFile.click()
-        XCTAssertFalse(resetFile.isEnabled)
-        XCTAssertTrue(resetFolder.isEnabled)
-        XCTAssertTrue(file.exists)
-        XCTAssertEqual(folder.value as? String, "⌃⌘U")
+        let resetNext = restoreShortcut("next-tab", in: window)
+        let resetPrevious = restoreShortcut("previous-tab", in: window)
+        XCTAssertTrue(resetNext.waitForExistence(timeout: 5))
+        XCTAssertTrue(resetNext.isEnabled, "A stored conflict must be removable even when the default is already shown.")
+        resetNext.click()
+        XCTAssertFalse(resetNext.isEnabled)
+        XCTAssertTrue(resetPrevious.isEnabled)
+        XCTAssertTrue(nextTab.exists)
+        XCTAssertEqual(previousTab.value as? String, "⌃⌘U")
         XCTAssertEqual(issues.count, 0)
 
-        contextualAction("Remove Shortcut", target: file, in: app)
-        XCTAssertEqual(file.value as? String, "Unassigned")
+        contextualAction("Remove Shortcut", target: nextTab, in: app)
+        XCTAssertEqual(nextTab.value as? String, "Unassigned")
         XCTAssertTrue(try String(contentsOf: configURL(in: fixture), encoding: .utf8)
-            .contains("shortcuts.new-file = false"))
-        XCTAssertTrue(resetFile.isEnabled)
-        resetFile.click()
-        XCTAssertFalse(resetFile.isEnabled)
-        XCTAssertEqual(file.value as? String, "⌘N")
+            .contains("shortcuts.next-tab = false"))
+        XCTAssertTrue(resetNext.isEnabled)
+        resetNext.click()
+        XCTAssertFalse(resetNext.isEnabled)
+        XCTAssertEqual(nextTab.value as? String, "⇧⌘]")
         XCTAssertFalse(try String(contentsOf: configURL(in: fixture), encoding: .utf8)
-            .contains("shortcuts.new-file"))
+            .contains("shortcuts.next-tab"))
         XCTAssertTrue(try String(contentsOf: configURL(in: fixture), encoding: .utf8)
-            .contains("shortcuts.new-folder = \"control+command+u\""))
+            .contains("shortcuts.previous-tab = \"control+command+u\""))
     }
 
     func testRestoreShortcutKeepsSearchAndEndsRecordingForTheResetRow() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let config = try fixture.file(".config/bailey-dev/config.toml", text: """
-            shortcuts.new-file = "j"
-            shortcuts.new-folder = "control+command+u"
+            shortcuts.next-tab = "j"
+            shortcuts.previous-tab = "control+command+u"
             """)
         let initial = try Data(contentsOf: config)
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
                                                     configurationHome: fixture.root, clipboardIsReadOnly: true)
         let window = openShortcuts(in: app)
-        let file = shortcut("new-file", in: window)
-        let folder = shortcut("new-folder", in: window)
-        let search = window.toolbars.firstMatch.searchFields.firstMatch
-        search.click()
-        search.typeText("file")
-        XCTAssertTrue(file.waitForExistence(timeout: 5))
-        XCTAssertTrue(folder.waitForNonExistence(timeout: 5))
-        let reset = restoreShortcut("new-file", in: window)
+        let nextTab = shortcut("next-tab", in: window)
+        let previousTab = shortcut("previous-tab", in: window)
+        let search = searchShortcuts("next tab", in: window)
+        XCTAssertTrue(nextTab.waitForExistence(timeout: 5))
+        XCTAssertTrue(previousTab.waitForNonExistence(timeout: 5))
+        let reset = restoreShortcut("next-tab", in: window)
         XCTAssertTrue(reset.waitForExistence(timeout: 5))
-        XCTAssertEqual(reset.label, "Restore the default shortcut for New File…")
+        XCTAssertEqual(reset.label, "Restore the default shortcut for Next Tab")
         XCTAssertTrue(reset.isHittable)
         XCTAssertTrue(reset.isEnabled, "An inactive stored override must be removable.")
-        XCTAssertEqual(file.value as? String, "⌘N", "A bare key falls back before any reset.")
+        XCTAssertEqual(nextTab.value as? String, "⇧⌘]", "A bare key falls back before any reset.")
         let issue = window.staticTexts["bailey.settings.shortcuts.issue"]
         XCTAssertTrue(issue.waitForExistence(timeout: 5))
         XCTAssertTrue((issue.value as? String ?? issue.label).contains("using the default shortcut"))
         XCTAssertEqual(try Data(contentsOf: config), initial, "Loading the fallback must preserve the stored override.")
-        XCTAssertLessThan(file.frame.maxX, reset.frame.minX)
+        XCTAssertLessThan(nextTab.frame.maxX, reset.frame.minX)
         XCTAssertTrue(window.frame.contains(reset.frame))
 
-        file.click()
+        nextTab.click()
         XCTAssertTrue(recorder(in: window).waitForExistence(timeout: 5))
         reset.click()
         XCTAssertTrue(recorder(in: window).waitForNonExistence(timeout: 5))
-        XCTAssertEqual(search.value as? String, "file")
+        XCTAssertEqual(search.value as? String, "next tab")
         XCTAssertFalse(reset.isEnabled)
-        XCTAssertEqual(file.value as? String, "⌘N")
+        XCTAssertEqual(nextTab.value as? String, "⇧⌘]")
         XCTAssertFalse(issue.exists)
-        XCTAssertFalse(folder.exists)
+        XCTAssertFalse(previousTab.exists)
         let saved = try String(contentsOf: config, encoding: .utf8)
-        XCTAssertFalse(saved.contains("shortcuts.new-file"))
-        XCTAssertTrue(saved.contains("shortcuts.new-folder = \"control+command+u\""))
+        XCTAssertFalse(saved.contains("shortcuts.next-tab"))
+        XCTAssertTrue(saved.contains("shortcuts.previous-tab = \"control+command+u\""))
     }
 
     func testNativeSearchControlsStayVisibleAtTheTrailingDisplayEdge() throws {
         continueAfterFailure = false
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", clipboardIsReadOnly: true)
-        let window = openShortcuts(in: app, revealFileCommands: false)
+        let window = openShortcuts(in: app)
         let display = CGDisplayBounds(CGMainDisplayID())
         let original = window.frame
         XCTAssertTrue(display.contains(original), "The fixture must start on the primary display.")
@@ -509,7 +563,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         action.click()
     }
 
-    private func openShortcuts(in app: XCUIApplication, revealFileCommands: Bool = true) -> XCUIElement {
+    private func openShortcuts(in app: XCUIApplication) -> XCUIElement {
         app.typeKey(",", modifierFlags: .command)
         let window = WorkspaceUITestSupport.settingsWindow(in: app)
         XCTAssertTrue(window.waitForExistence(timeout: 10))
@@ -518,20 +572,22 @@ final class ShortcutSettingsUITests: XCTestCase {
         row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
         let keySearch = window.buttons["bailey.settings.shortcuts.keySearch"]
         XCTAssertTrue(keySearch.waitForExistence(timeout: 5), window.debugDescription)
-        guard revealFileCommands else { return window }
-
-        let file = shortcut("new-file", in: window)
-        let folder = shortcut("new-folder", in: window)
-        if !file.isHittable || !folder.isHittable {
-            let form = window.scrollViews.containing(.button, identifier: "bailey.settings.shortcuts.new-file").firstMatch
-            XCTAssertTrue(form.waitForExistence(timeout: 5), window.debugDescription)
-            for _ in 0..<12 where !file.isHittable || !folder.isHittable {
-                form.scroll(byDeltaX: 0, deltaY: -240)
-            }
-        }
-        XCTAssertTrue(file.isHittable, window.debugDescription)
-        XCTAssertTrue(folder.isHittable, window.debugDescription)
         return window
+    }
+
+    @discardableResult
+    private func searchShortcuts(_ text: String, in window: XCUIElement) -> XCUIElement {
+        let field = window.toolbars.firstMatch.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5), window.debugDescription)
+        field.click()
+        field.typeKey("a", modifierFlags: .command)
+        field.typeText(text)
+        assertValue(text, of: field)
+        return field
+    }
+
+    private func terminalTab(in window: XCUIElement) -> XCUIElement {
+        window.descendants(matching: .any).matching(identifier: "bailey.tab.terminal").firstMatch
     }
 
     private func recorder(in window: XCUIElement) -> XCUIElement {
