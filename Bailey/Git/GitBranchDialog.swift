@@ -1,6 +1,6 @@
-import AppKit
+import SwiftUI
 
-@MainActor
+@Observable
 final class GitBranchDialog {
     enum Kind {
         case create(checkout: Bool)
@@ -12,163 +12,116 @@ final class GitBranchDialog {
         case remotePull
     }
 
-    let alert = NSAlert()
-    let name = NSTextField()
-    let checkout = NSButton(checkboxWithTitle: String(localized: "Check out", table: "Git"), target: nil, action: nil)
-    let forceDelete = NSButton(checkboxWithTitle: String(localized: "Force Delete", table: "Git"), target: nil, action: nil)
-    let deleteRemotes = NSButton(checkboxWithTitle: String(localized: "Delete on Remote(s)", table: "Git"), target: nil, action: nil)
-    let setUpstream = NSButton(checkboxWithTitle: String(localized: "Set Upstream", table: "Git"), target: nil, action: nil)
-    let forceFetch = NSButton(checkboxWithTitle: String(localized: "Force Fetch", table: "Git"), target: nil, action: nil)
-    let noFastForward = NSButton(checkboxWithTitle: String(localized: "Create New Commit Even If Fast-Forward", table: "Git"), target: nil, action: nil)
-    let squash = NSButton(checkboxWithTitle: String(localized: "Squash", table: "Git"), target: nil, action: nil)
-    let pushMode = NSPopUpButton()
-    private(set) var remoteButtons: [(name: String, button: NSButton)] = []
-    private var validator: GitNameFieldValidator?
-    private var remoteValidator: GitRemoteSelectionValidator?
-    private var riskSelection: AlertRiskSelection?
-
-    var selectedRemotes: [String] {
-        remoteButtons.compactMap { $0.button.state == .on ? $0.name : nil }
-    }
-
-    var selectedPushMode: GitStatusModel.BranchPushMode {
-        GitStatusModel.BranchPushMode.allCases[max(0, pushMode.indexOfSelectedItem)]
-    }
+    let kind: Kind
+    let title: String
+    let detail: String
+    var name: String
+    var checkout = false
+    var forceDelete = false
+    var deleteRemotes = false
+    var setUpstream = true
+    var forceFetch = false
+    var noFastForward = false
+    var squash = false
+    var pushMode: GitStatusModel.BranchPushMode = .normal
+    var remoteSelection: Set<String> = []
 
     init(kind: Kind, title: String, detail: String, initialName: String = "") {
-        alert.messageText = title
-        alert.informativeText = detail
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 8
-
+        self.kind = kind
+        self.title = title
+        self.detail = detail
+        self.name = initialName
         switch kind {
-        case .create(let selected):
-            addNameField(to: stack, initialName: initialName)
-            checkout.state = selected ? .on : .off
-            stack.addArrangedSubview(checkout)
-            alert.addButton(withTitle: String(localized: "Create Branch", table: "Git"))
-        case .rename:
-            addNameField(to: stack, initialName: initialName)
-            alert.addButton(withTitle: String(localized: "Rename Branch", table: "Git"))
-        case .remoteCheckout:
-            addNameField(to: stack, initialName: initialName)
-            alert.addButton(withTitle: String(localized: "Checkout Branch", table: "Git"))
-        case .remoteFetch:
-            stack.addArrangedSubview(forceFetch)
-            alert.addButton(withTitle: String(localized: "Yes, Fetch", table: "Git"))
-        case .remotePull:
-            stack.addArrangedSubview(noFastForward)
-            stack.addArrangedSubview(squash)
-            alert.addButton(withTitle: String(localized: "Yes, Pull", table: "Git"))
-        case .delete(let remotes):
-            stack.addArrangedSubview(forceDelete)
-            if !remotes.isEmpty {
-                stack.addArrangedSubview(deleteRemotes)
-                stack.addArrangedSubview(NSTextField(wrappingLabelWithString: remotes.joined(separator: ", ")))
-            }
-            alert.addButton(withTitle: String(localized: "Yes, Delete", table: "Git"))
+        case .create(let checkout): self.checkout = checkout
         case .push(let remotes, let preferred):
-            if remotes.isEmpty {
-                alert.informativeText = String(localized: "No Git remote is configured", table: "Git")
-            }
-            setUpstream.state = .on
-            stack.addArrangedSubview(setUpstream)
-            stack.addArrangedSubview(NSTextField(labelWithString: String(localized: "Push Mode", table: "Git")))
-            for title in [
-                String(localized: "Normal", table: "Git"),
-                String(localized: "Force With Lease", table: "Git"),
-                String(localized: "Force", table: "Git"),
-            ] { pushMode.addItem(withTitle: title) }
-            pushMode.selectItem(at: 0)
-            stack.addArrangedSubview(pushMode)
-            stack.addArrangedSubview(NSTextField(labelWithString: String(localized: "Remotes", table: "Git")))
-            for remote in remotes {
-                let button = NSButton(checkboxWithTitle: remote, target: nil, action: nil)
-                button.state = remote == preferred ? .on : .off
-                remoteButtons.append((remote, button))
-                stack.addArrangedSubview(button)
-            }
-            alert.addButton(withTitle: String(localized: "Yes, Push", table: "Git"))
+            if let preferred, remotes.contains(preferred) { remoteSelection.insert(preferred) }
+        default: break
         }
+    }
 
-        alert.addButton(withTitle: String(localized: "Cancel", table: "Sidebar"))
-        if !stack.arrangedSubviews.isEmpty {
-            stack.frame = NSRect(x: 0, y: 0, width: 375, height: stack.fittingSize.height)
-            alert.accessoryView = stack
-        }
+    var selectedRemotes: [String] {
+        guard case .push(let remotes, _) = kind else { return [] }
+        return remotes.filter { remoteSelection.contains($0) }
+    }
+
+    var canConfirm: Bool {
         switch kind {
-        case .delete:
-            alert.applyPrimaryKeys(destructive: true)
-        case .push:
-            riskSelection = AlertRiskSelection(alert: alert, control: pushMode) { [weak self] in
-                (self?.pushMode.indexOfSelectedItem ?? 0) > 0
-            }
-        case .remoteFetch:
-            riskSelection = AlertRiskSelection(alert: alert, control: forceFetch) { [weak self] in
-                self?.forceFetch.state == .on
-            }
-        default:
-            alert.applyConfirmationKeys()
-        }
-        if case .create = kind { attachValidator() }
-        if case .rename = kind { attachValidator() }
-        if case .remoteCheckout = kind { attachValidator() }
-        if case .push = kind {
-            let validator = GitRemoteSelectionValidator(
-                button: alert.buttons[0], options: remoteButtons.map(\.button)
-            )
-            remoteValidator = validator
-            for item in remoteButtons {
-                item.button.target = validator
-                item.button.action = #selector(GitRemoteSelectionValidator.update)
-            }
-            validator.update()
+        case .create, .rename, .remoteCheckout:
+            return !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .push: return !selectedRemotes.isEmpty
+        default: return true
         }
     }
 
-    private func addNameField(to stack: NSStackView, initialName: String) {
-        stack.addArrangedSubview(NSTextField(labelWithString: String(localized: "Branch name", table: "Sidebar")))
-        name.stringValue = initialName
-        name.placeholderString = String(localized: "Branch name", table: "Sidebar")
-        name.frame = NSRect(x: 0, y: 0, width: 340, height: 24)
-        name.widthAnchor.constraint(greaterThanOrEqualToConstant: 300).isActive = true
-        stack.addArrangedSubview(name)
-        alert.window.initialFirstResponder = name
+    var isDestructive: Bool {
+        switch kind {
+        case .delete: true
+        case .push: pushMode != .normal
+        case .remoteFetch: forceFetch
+        default: false
+        }
     }
 
-    private func attachValidator() {
-        let validator = GitNameFieldValidator(button: alert.buttons[0])
-        name.delegate = validator
-        self.validator = validator
-        alert.buttons[0].isEnabled = !name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-}
-
-@MainActor
-final class GitRemoteSelectionValidator: NSObject {
-    private weak var button: NSButton?
-    private let options: [NSButton]
-
-    init(button: NSButton, options: [NSButton]) {
-        self.button = button
-        self.options = options
+    private var confirmTitle: String {
+        switch kind {
+        case .create: String(localized: "Create Branch", table: "Git")
+        case .rename: String(localized: "Rename Branch", table: "Git")
+        case .delete: String(localized: "Yes, Delete", table: "Git")
+        case .push: String(localized: "Yes, Push", table: "Git")
+        case .remoteCheckout: String(localized: "Checkout Branch", table: "Git")
+        case .remoteFetch: String(localized: "Yes, Fetch", table: "Git")
+        case .remotePull: String(localized: "Yes, Pull", table: "Git")
+        }
     }
 
-    @objc func update() {
-        button?.isEnabled = options.contains(where: { $0.state == .on })
+    func view(finish: @escaping GitDialog.Finish, submit: @escaping @MainActor () -> Void) -> some View {
+        let message = if case .push(let remotes, _) = kind, remotes.isEmpty {
+            String(localized: "No Git remote is configured", table: "Git")
+        } else { detail }
+        return GitDialogForm(title: title, detail: message) {
+            self.controls
+        } actions: {
+            ConfirmationButton(String(localized: "Cancel", table: "Sidebar"), kind: .cancel) { finish({}) }
+            ConfirmationButton(self.confirmTitle, kind: self.isDestructive ? .destructive : .confirm) { finish(submit) }
+                .disabled(!self.canConfirm)
+        }
     }
-}
 
-@MainActor
-final class GitNameFieldValidator: NSObject, NSTextFieldDelegate {
-    private weak var button: NSButton?
-
-    init(button: NSButton) { self.button = button }
-
-    func controlTextDidChange(_ notification: Notification) {
-        guard let text = notification.object as? NSTextField else { return }
-        button?.isEnabled = !text.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    @ViewBuilder private var controls: some View {
+        @Bindable var form = self
+        VStack(alignment: .leading, spacing: 8) {
+            switch kind {
+            case .create, .rename, .remoteCheckout:
+                let title = String(localized: "Branch name", table: "Sidebar")
+                Text(verbatim: title)
+                GitDialogField(label: title, text: $form.name)
+                if case .create = kind {
+                    Toggle(isOn: $form.checkout) { Text("Check out", tableName: "Git") }
+                }
+            case .remoteFetch:
+                Toggle(isOn: $form.forceFetch) { Text("Force Fetch", tableName: "Git") }
+            case .remotePull:
+                Toggle(isOn: $form.noFastForward) {
+                    Text("Create New Commit Even If Fast-Forward", tableName: "Git")
+                }
+                Toggle(isOn: $form.squash) { Text("Squash", tableName: "Git") }
+            case .delete(let remotes):
+                Toggle(isOn: $form.forceDelete) { Text("Force Delete", tableName: "Git") }
+                if !remotes.isEmpty {
+                    Toggle(isOn: $form.deleteRemotes) { Text("Delete on Remote(s)", tableName: "Git") }
+                    Text(verbatim: remotes.joined(separator: ", ")).foregroundStyle(.secondary)
+                }
+            case .push(let remotes, _):
+                if !remotes.isEmpty {
+                    Toggle(isOn: $form.setUpstream) { Text("Set Upstream", tableName: "Git") }
+                    Picker(selection: $form.pushMode) {
+                        Text("Normal", tableName: "Git").tag(GitStatusModel.BranchPushMode.normal)
+                        Text("Force With Lease", tableName: "Git").tag(GitStatusModel.BranchPushMode.forceWithLease)
+                        Text("Force", tableName: "Git").tag(GitStatusModel.BranchPushMode.force)
+                    } label: { Text("Push Mode", tableName: "Git") }
+                    GitDialogRemoteOptions(remotes: remotes, selected: $form.remoteSelection)
+                }
+            }
+        }
     }
 }

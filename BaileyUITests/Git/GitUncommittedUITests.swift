@@ -29,13 +29,23 @@ final class GitUncommittedUITests: XCTestCase {
         XCTAssertTrue(mode.waitForExistence(timeout: 8))
         let initial = String(describing: mode.value ?? "")
         XCTAssertTrue(initial.contains("Mixed"), "The default reset must preserve working files")
-        clickButton(in: first, titles: ["Cancel", "取消"])
+        let cancel = first.buttons.matching(NSPredicate(format: "title IN %@", ["Cancel", "取消"])).firstMatch
+        let confirm = first.buttons.matching(NSPredicate(format: "title IN %@", ["Yes, Reset", "是，重置"])).firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 8))
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8))
+        XCTAssertLessThan(cancel.frame.midX, confirm.frame.midX)
+        XCTAssertEqual(cancel.frame.midY, confirm.frame.midY, accuracy: 2)
+        app.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(first.exists, "Plain Return must not submit a destructive reset")
+        XCTAssertEqual(try fixture.git(["show", ":tracked.txt"]), Data("index bytes\n".utf8))
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(first.waitForNonExistence(timeout: 10))
         XCTAssertEqual(try fixture.git(["show", ":tracked.txt"]), Data("index bytes\n".utf8))
         XCTAssertEqual(try Data(contentsOf: tracked), Data("worktree bytes\n".utf8))
         XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), head)
 
-        let mixed = try resetDialog()
-        clickButton(in: mixed, titles: ["Yes, Reset", "是，重置"])
+        _ = try resetDialog()
+        app.typeKey(.return, modifierFlags: .command)
         let indexReset = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             (try? fixture.git(["show", ":tracked.txt"])) == Data("HEAD bytes\n".utf8)
         }, object: nil)
@@ -92,13 +102,14 @@ final class GitUncommittedUITests: XCTestCase {
         let second = try presentDialog(named: ["Stash…", "储藏…"], app: app)
         let message = second.textFields.firstMatch
         XCTAssertTrue(message.waitForExistence(timeout: 10))
-        message.click()
-        message.typeText("isolated E2E stash")
+        app.typeText("isolated E2E stash")
+        XCTAssertEqual(message.value as? String, "isolated E2E stash",
+                       "The stash form should focus its message field when opened")
         let confirm = second.buttons.matching(NSPredicate(
             format: "title IN %@", ["Yes, Stash", "是，储藏"]
         )).firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 8))
-        confirm.click()
+        app.typeKey(.return, modifierFlags: [])
 
         let stashed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             (try? fixture.git(["stash", "list"]))
