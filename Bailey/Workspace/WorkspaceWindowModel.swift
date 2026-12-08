@@ -1118,16 +1118,13 @@ final class WorkspaceWindowModel {
     /// A File menu command must remain available while another pane has focus.
     var diffLayoutTarget: DiffTab? {
         guard let project = selectedProject else { return nil }
-        let preferred = project.dock.activeGroup?.selected == .git
-            ? project.selectedTab?.content : project.focusedContent
-        let contents = [preferred].compactMap { $0 } + project.tabsByRecency.map(\.content)
-        for content in contents {
-            guard case .diff(let diff) = content,
+        let preferred = project.dock.activeGroup?.selected == .git ? project.selectedTab : project.focusedTab
+        return project.recentTabTarget(preferring: preferred) { tab in
+            guard case .diff(let diff) = tab.content,
                   diff.workspaceIdentity == project.workspaceIdentity,
-                  diff.canChangeLayout else { continue }
+                  diff.canChangeLayout else { return nil }
             return diff
         }
-        return nil
     }
 
     func toggleDiffLayout() {
@@ -1499,11 +1496,13 @@ final class WorkspaceWindowModel {
 
     var canSaveSelectedFile: Bool { selectedProject?.focusedContent?.isDirty == true }
 
-    private var focusedDocumentMenuTab: PaneTab? {
+    private var documentMenuProject: Project? {
         guard !isClosed, !isCommandPaletteVisible, !isSSHFolderPickerVisible,
               attachedWindow?.isKeyWindow == true, attachedWindow?.attachedSheet == nil else { return nil }
-        return selectedProject?.focusedTab
+        return selectedProject
     }
+
+    private var focusedDocumentMenuTab: PaneTab? { documentMenuProject?.focusedTab }
 
     var focusedFileMenuTab: PaneTab? {
         guard let tab = focusedDocumentMenuTab, case .file = tab.content else { return nil }
@@ -1550,25 +1549,36 @@ final class WorkspaceWindowModel {
         }
     }
 
-    private var activeFilePreviewTarget: (Project, PaneTab)? {
-        guard let project = selectedProject, project.dock.contextTarget == nil,
-              let tab = focusedDocumentMenuTab else { return nil }
+    private var filePreviewCommandTarget: (Project, PaneTab)? {
+        guard let project = documentMenuProject, !project.isClosingPanels,
+              project.dock.contextTarget == nil else { return nil }
+        if let displayed = project.focusedTab {
+            // An explicit document or web tab must not switch some hidden file.
+            // A terminal, like Files or Git, leaves the recent document eligible.
+            switch displayed.content {
+            case .session: break
+            case .file, .diff, .browser: return (project, displayed)
+            }
+        }
+        guard let tab = project.recentTabTarget(matching: { tab in
+            project.filePreviewToggle(for: tab) == nil ? nil : tab
+        }) else { return nil }
         return (project, tab)
     }
 
     var filePreviewMenuTitle: String? {
-        guard let (project, tab) = activeFilePreviewTarget,
+        guard let (project, tab) = filePreviewCommandTarget,
               let toggle = project.filePreviewToggle(for: tab), toggle.canToggle else { return nil }
         return toggle.title
     }
 
     func toggleFilePreview() {
-        guard let (project, tab) = activeFilePreviewTarget else { return }
+        guard let (project, tab) = filePreviewCommandTarget else { return }
         project.toggleFilePreview(for: tab)
     }
 
     private var sideBySideFilePreviewTarget: (Project, PaneTab)? {
-        guard let (project, tab) = activeFilePreviewTarget,
+        guard let (project, tab) = filePreviewCommandTarget,
               project.filePreviewToggle(for: tab)?.canShowSideBySide == true else { return nil }
         return (project, tab)
     }

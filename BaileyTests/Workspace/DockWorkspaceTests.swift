@@ -66,8 +66,13 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertTrue(manager.focusedFileMenuTab === tab)
         project.dock.clearContextTarget()
         project.dock.select(.files)
-        XCTAssertNil(manager.focusedFileMenuTab)
-        XCTAssertNil(manager.filePreviewMenuTitle)
+        XCTAssertNil(manager.focusedFileMenuTab, "The tab context menu still follows the active document")
+        XCTAssertEqual(manager.filePreviewMenuTitle, FilePreviewMode.source.title,
+                       "The File menu should resolve the current project's recent Markdown from Files")
+        manager.toggleFilePreview()
+        XCTAssertEqual(project.filePreviewMode(for: tab), .source)
+        XCTAssertEqual(project.dock.activeGroup?.selected, .files, "Toggling a document must not activate it")
+        XCTAssertEqual(try Data(contentsOf: path), Data("# Security\n\nBody.\n".utf8))
         project.selectTab(tab.id)
         window.permitsKey = false
         XCTAssertNil(manager.focusedFileMenuTab)
@@ -90,6 +95,99 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertNotNil(project.focusedTab)
         XCTAssertNil(manager.focusedFileMenuTab)
         XCTAssertNil(manager.filePreviewMenuTitle)
+    }
+
+    func testRecentFilePreviewMenuKeepsRealFilesAndWorkspaceScopes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let window = FileMenuTestWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        manager.attach(to: window)
+        window.permitsKey = true
+        manager.addLocalFolders([root])
+        let project = try XCTUnwrap(manager.selectedProject)
+
+        let fixtures = [
+            ("article.md", "# Paper\n", FilePreviewKind.markdown),
+            ("article.mdx", "# Note\n", .markdown),
+            ("table.csv", "name,value\nA,1\n", .delimited),
+            ("table.tsv", "name\tvalue\nA\t1\n", .delimited),
+            ("figure.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>\n", .svg),
+            ("browser.htm", "<p>Page</p>\n", .html),
+        ]
+        var opened: [PaneTab] = []
+        for (index, (name, source, kind)) in fixtures.enumerated() {
+            let url = root.appendingPathComponent(name)
+            try Data(source.utf8).write(to: url)
+            manager.openFile(url.path)
+            let tab = try XCTUnwrap(project.selectedTab)
+            guard case .file(let file) = tab.content else { return XCTFail("Expected a local file") }
+            try await file.waitForText()
+            opened.append(tab)
+            let tool: DockItem = index.isMultiple(of: 2) ? .files : .git
+            project.dock.select(tool)
+            let starting = project.filePreviewMode(for: tab)
+            let next: FilePreviewMode = starting == .source ? .preview : .source
+            XCTAssertEqual(manager.filePreviewMenuTitle, next.title(for: kind), name)
+            manager.toggleFilePreview()
+            XCTAssertEqual(project.filePreviewMode(for: tab), next, name)
+            XCTAssertEqual(project.dock.activeGroup?.selected, tool, name)
+            manager.toggleFilePreview()
+            XCTAssertEqual(project.filePreviewMode(for: tab), starting, name)
+            XCTAssertEqual(try Data(contentsOf: url), Data(source.utf8), name)
+        }
+
+        let markdown = try XCTUnwrap(opened.first)
+        let csv = opened[2]
+        project.selectTab(markdown.id)
+        project.selectTab(csv.id)
+        let originalCSVMode = project.filePreviewMode(for: csv)
+        let plain = root.appendingPathComponent("plain.txt")
+        try "Plain source".write(to: plain, atomically: true, encoding: .utf8)
+        manager.openFile(plain.path)
+        XCTAssertNil(manager.filePreviewMenuTitle, "An explicit ordinary document must not choose another tab")
+        XCTAssertFalse(manager.canShowFilePreviewSideBySide)
+        manager.toggleFilePreview()
+        XCTAssertEqual(project.filePreviewMode(for: csv), originalCSVMode)
+
+        project.dock.select(.files)
+        let filesGroup = project.dock.activeGroupID
+        XCTAssertTrue(manager.canShowFilePreviewSideBySide)
+        manager.showFilePreviewSideBySide()
+        XCTAssertEqual(project.filePreviewMode(for: csv), .sideBySide, "Use the chosen recent CSV for the alternate")
+        XCTAssertFalse(manager.canShowFilePreviewSideBySide)
+        XCTAssertEqual(project.dock.activeGroupID, filesGroup)
+        manager.toggleFilePreview()
+        XCTAssertEqual(project.filePreviewMode(for: csv), .source)
+        XCTAssertEqual(project.dock.activeGroupID, filesGroup)
+        manager.closePanel(.tab(csv.id), in: project)
+        for _ in 0..<100 where project.tabs.contains(where: { $0 === csv }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertFalse(project.tabs.contains { $0 === csv })
+        manager.toggleFilePreview()
+        XCTAssertEqual(project.filePreviewMode(for: markdown), .preview, "A closed tab cannot remain the target")
+
+        let normalSpace = manager.selectedSpaceID
+        let emptySpace = try XCTUnwrap(manager.addSpace(named: "Empty"))
+        manager.selectSpace(emptySpace)
+        XCTAssertNil(manager.filePreviewMenuTitle, "An empty Space cannot use the hidden project's documents")
+        manager.toggleFilePreview()
+        XCTAssertEqual(project.filePreviewMode(for: markdown), .preview)
+        manager.selectSpace(normalSpace)
+        XCTAssertNotNil(manager.filePreviewMenuTitle)
+
+        let other = Project(customDirectory: root.path + "/other", layout: manager.dockLayout)
+        manager.projects.append(other)
+        manager.selectProject(id: other.id)
+        XCTAssertNil(manager.filePreviewMenuTitle, "An empty project cannot use another project's recent document")
+        manager.toggleFilePreview()
+        XCTAssertEqual(project.filePreviewMode(for: markdown), .preview)
     }
 
     func testCloseOthersKeepsBackgroundGroupSelectionWithoutActivatingIt() throws {

@@ -2395,7 +2395,7 @@ final class MarkdownPreviewUITests: XCTestCase {
         fileMenu.click()
         XCUIElement.perform(withKeyModifiers: .option) {
             XCTAssertTrue(systemSplit.exists)
-            XCTAssertFalse(systemSplit.isEnabled, "Tools must not borrow the last focused file")
+            XCTAssertTrue(systemSplit.isEnabled, "The File menu can resolve this project's recent document from Projects")
         }
         app.typeKey(.escape, modifierFlags: [])
         openGreyMenu(current, reason: "Projects owns focus although the editor still displays this file")
