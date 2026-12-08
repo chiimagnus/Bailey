@@ -184,6 +184,7 @@ extension FocusedValues {
     @Entry var baileySettingsReopenOwner: WorkspaceWindowModel?
     @Entry var baileyGitModel: GitStatusModel?
     @Entry var baileyPathActions: FocusedPathActions?
+    @Entry var baileyShortcutKeyboardOwner: TreeKeyboardOwner?
 }
 
 // Both SwiftUI's commands and AppKit's tracking refer to the same localized menu paths.
@@ -260,6 +261,7 @@ private struct BaileyCommands: Commands {
     @FocusedValue(\.baileySettingsReopenOwner) private var settingsReopenOwner: WorkspaceWindowModel?
     @FocusedValue(\.baileyGitModel) private var focusedGitModel: GitStatusModel?
     @FocusedValue(\.baileyPathActions) private var focusedPathActions: FocusedPathActions?
+    @FocusedValue(\.baileyShortcutKeyboardOwner) private var shortcutKeyboardOwner: TreeKeyboardOwner?
     @Environment(\.openWindow) private var openWindow
     private var pathActions: FocusedPathActions? {
         manager != nil ? focusedPathActions : nil
@@ -289,12 +291,11 @@ private struct BaileyCommands: Commands {
         return settingsReopenOwner
     }
 
-    // Use the existing Files/Git focus publication to refresh the menu.
-    // The window responder decides whether new non-Command shortcuts may be installed.
+    // Path actions describe the current selection, not who receives keyboard input.
     private var allowsScopedShortcutOverrides: Bool {
-        guard let window = manager?.attachedWindow, focusedPathActions != nil,
+        guard let window = manager?.attachedWindow,
               window.attachedSheet == nil, NSApp.modalWindow == nil else { return false }
-        return TreeKeyboardView.ownsKeyboard(in: window)
+        return shortcutKeyboardOwner?.ownsKeyboard(in: window) == true
     }
 
     private func menuShortcut(_ command: ShortcutCommand) -> KeyboardShortcut? {

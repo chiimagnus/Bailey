@@ -832,8 +832,12 @@ final class KeyboardShortcutsTests: XCTestCase {
         let content = try XCTUnwrap(window.contentView)
         let editor = NSTextView(frame: .zero)
         let tree = TreeKeyboardView(frame: .zero)
+        let owner = TreeKeyboardOwner()
+        owner.view = tree
+        let unscopedTree = TreeKeyboardView(frame: .zero)
         content.addSubview(editor)
         content.addSubview(tree)
+        content.addSubview(unscopedTree)
         var calls = 0
         let strokes: [(CGEventFlags, EventModifiers)] = [
             (.maskControl, .control), (.maskShift, .shift), (.maskAlternate, .option),
@@ -850,7 +854,7 @@ final class KeyboardShortcutsTests: XCTestCase {
             try settings.setShortcut(binding, for: .newFile)
             func dispatch() -> Bool {
                 let shortcut = settings.shortcut(for: .newFile,
-                    allowingScopedOverrides: TreeKeyboardView.ownsKeyboard(in: window))
+                    allowingScopedOverrides: owner.ownsKeyboard(in: window))
                 let menu = NSHostingMenu(rootView: Button("Create") { calls += 1 }.keyboardShortcut(shortcut))
                 menu.update()
                 return menu.performKeyEquivalent(with: event)
@@ -860,6 +864,8 @@ final class KeyboardShortcutsTests: XCTestCase {
             XCTAssertTrue(dispatch(), wire)
             XCTAssertTrue(window.makeFirstResponder(editor))
             XCTAssertFalse(dispatch(), wire)
+            XCTAssertTrue(window.makeFirstResponder(unscopedTree))
+            XCTAssertFalse(dispatch(), "A different native tree cannot borrow this owner's scoped binding")
             XCTAssertTrue(window.makeFirstResponder(tree))
             tree.isHidden = true
             XCTAssertFalse(dispatch(), wire)

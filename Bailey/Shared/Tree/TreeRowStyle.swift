@@ -26,6 +26,11 @@ final class TreeKeyboardOwner {
         guard let view, let window = view.window else { return }
         window.makeFirstResponder(view)
     }
+
+    func ownsKeyboard(in window: NSWindow) -> Bool {
+        guard let view, view.window === window, !view.isHiddenOrHasHiddenAncestor else { return false }
+        return window.firstResponder === view
+    }
 }
 
 final class TreeKeyboardView: NSView, NSMenuItemValidation {
@@ -37,12 +42,6 @@ final class TreeKeyboardView: NSView, NSMenuItemValidation {
 
     override var acceptsFirstResponder: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    static func ownsKeyboard(in window: NSWindow) -> Bool {
-        guard let tree = window.firstResponder as? TreeKeyboardView,
-              tree.window === window, !tree.isHiddenOrHasHiddenAncestor else { return false }
-        return true
-    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()

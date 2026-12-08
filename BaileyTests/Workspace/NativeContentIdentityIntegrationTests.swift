@@ -168,6 +168,53 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         }
     }
 
+    func testScopedShortcutChecksItsExactNativeResponderWithoutRequiringAFile() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let config = root.appendingPathComponent("config.toml")
+        try Data("shortcuts.previous-tab = \"shift+j\"\n".utf8).write(to: config)
+        let settings = AppSettings(configURL: config)
+        let strip = TreeKeyboardView()
+        let owner = TreeKeyboardOwner()
+        owner.view = strip
+        let unrelated = TreeKeyboardView()
+        let anotherOwner = TreeKeyboardOwner()
+        anotherOwner.view = unrelated
+        let input = NSTextField(string: "")
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 220, height: 100))
+        [strip, unrelated, input].forEach { view.addSubview($0) }
+        let window = NSWindow(contentRect: NSRect(x: -2000, y: -2000, width: 220, height: 100),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        defer { window.close() }
+        let otherWindow = NSWindow(contentRect: window.frame,
+                                   styleMask: [.titled], backing: .buffered, defer: false)
+        otherWindow.isReleasedWhenClosed = false
+        defer { otherWindow.close() }
+
+        XCTAssertTrue(window.makeFirstResponder(strip))
+        XCTAssertTrue(owner.ownsKeyboard(in: window))
+        XCTAssertFalse(anotherOwner.ownsKeyboard(in: window))
+        XCTAssertFalse(owner.ownsKeyboard(in: otherWindow))
+        XCTAssertEqual(settings.shortcut(for: .previousTab, allowingScopedOverrides: owner.ownsKeyboard(in: window))?.keycaps,
+                       ["⇧", "J"])
+        owner.view = unrelated
+        XCTAssertFalse(owner.ownsKeyboard(in: window), "A remounted owner must not recognize its retired view")
+        XCTAssertTrue(window.makeFirstResponder(unrelated))
+        XCTAssertTrue(owner.ownsKeyboard(in: window))
+        owner.view = strip
+        XCTAssertTrue(window.makeFirstResponder(strip))
+        strip.isHidden = true
+        XCTAssertFalse(owner.ownsKeyboard(in: window))
+        strip.isHidden = false
+        XCTAssertTrue(window.makeFirstResponder(input))
+        XCTAssertFalse(owner.ownsKeyboard(in: window))
+        XCTAssertNotEqual(settings.shortcut(for: .previousTab, allowingScopedOverrides: owner.ownsKeyboard(in: window))?.keycaps,
+                          ["⇧", "J"])
+    }
+
     func testTabStripNativeKeyboardNavigatesWithoutDisplayingUntilReturn() async throws {
         let manager = workspaceApplication.makeWindow()
         defer { manager.windowClosed() }

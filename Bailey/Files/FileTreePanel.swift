@@ -254,6 +254,7 @@ private struct FileTreeScrollView: View {
                                  onEditCommand: performEdit,
                                  canEditCommand: canPerformEdit)
                     .focusedValue(\.baileyPathActions, focusedPathActions)
+                    .focusedValue(\.baileyShortcutKeyboardOwner, keyboardFocused && isActive ? keyboardOwner : nil)
             }
             .onAppear { if isActive { focusSelectedRow() } }
             .onChange(of: isActive) { _, active in
