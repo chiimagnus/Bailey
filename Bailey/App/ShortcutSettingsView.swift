@@ -178,7 +178,9 @@ struct ShortcutSettingsSections: View {
         case .unsupported:
             return update(command) { throw ShortcutBindingError.unsupported }
         case .binding(let binding):
-            return update(command) { try settings.setShortcut(binding, for: command) }
+            return update(command) {
+                try settings.setShortcut(binding.clearsShortcutWhenRecording ? nil : binding, for: command)
+            }
         }
     }
 
@@ -216,6 +218,12 @@ struct ShortcutSettingsSections: View {
 enum ShortcutCaptureInput: Equatable {
     case cancel, focusAcquired, focusUnavailable, unsupported
     case binding(ShortcutBinding)
+}
+
+extension ShortcutBinding {
+    var clearsShortcutWhenRecording: Bool {
+        modifiers.isEmpty && (key == KeyEquivalent.delete.character || key == KeyEquivalent.deleteForward.character)
+    }
 }
 
 /// Commit on key-up, so holding a captured shortcut cannot repeat into the menu.

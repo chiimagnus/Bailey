@@ -193,6 +193,57 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: config), initial)
     }
 
+    func testDeleteKeysOnlyUnassignTheActivelyRecordedShortcut() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let config = try fixture.file(".config/bailey-dev/config.toml", text:
+            #"shortcuts.show-files = "control+command+u""# + "\n")
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: fixture.root, clipboardIsReadOnly: true
+        )
+        let window = openShortcuts(in: app)
+        let original = try Data(contentsOf: config)
+        let keySearch = window.buttons["bailey.settings.shortcuts.keySearch"]
+        keySearch.click()
+        assertValue("Press Shortcut", of: keySearch)
+        app.typeKey(.forwardDelete, modifierFlags: [])
+        assertValue("⌦", of: keySearch)
+        XCTAssertEqual(try Data(contentsOf: config), original, "Key search never edits a binding.")
+        keySearch.click()
+
+        searchShortcuts("show-files", in: window)
+        let action = shortcut("show-files", in: window)
+        assertValue("⌃⌘U", of: action)
+        app.typeKey(.delete, modifierFlags: [])
+        XCTAssertEqual(try Data(contentsOf: config), original)
+        searchShortcuts("show-files", in: window)
+
+        action.click()
+        assertValue("Press Shortcut", of: action)
+        app.typeKey(.escape, modifierFlags: [])
+        assertValue("⌃⌘U", of: action)
+        XCTAssertEqual(try Data(contentsOf: config), original)
+
+        for key in [XCUIKeyboardKey.delete, .forwardDelete] {
+            action.click()
+            assertValue("Press Shortcut", of: action)
+            app.typeKey(key, modifierFlags: [])
+            assertValue("Unassigned", of: action)
+            XCTAssertTrue(try String(contentsOf: config, encoding: .utf8)
+                .contains("shortcuts.show-files = false"))
+            let cleared = try Data(contentsOf: config)
+
+            action.click()
+            assertValue("Press Shortcut", of: action)
+            app.typeKey(key, modifierFlags: [])
+            assertValue("Unassigned", of: action)
+            XCTAssertEqual(try Data(contentsOf: config), cleared, "Unassigning twice need not write.")
+
+            restoreShortcut("show-files", in: window).click()
+            assertValue("⇧⌘E", of: action)
+        }
+    }
+
     private func assertValue(_ value: String, of view: XCUIElement) {
         let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { object, _ in
             guard let element = object as? XCUIElement, element.exists else { return false }

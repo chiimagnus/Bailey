@@ -130,6 +130,28 @@ final class ShortcutSettingsTests: XCTestCase {
         }
     }
 
+    func testBothPlainDeleteKeysClearOnlyInBindingRecorder() throws {
+        let inputs: [(String, UInt16, NSEvent.ModifierFlags)] = [
+            ("\u{7f}", 51, []),
+            ("\u{f728}", 117, .function),
+        ]
+        var stroke = ShortcutCaptureStroke()
+        for (character, code, flags) in inputs {
+            XCTAssertNil(stroke.receive(try event(.keyDown, key: character, code: code, flags: flags)))
+            XCTAssertNil(stroke.receive(try event(.keyDown, key: character, code: code, flags: flags, repeats: true)))
+            guard case let .binding(plain)? = stroke.receive(try event(.keyUp, key: character, code: code)) else {
+                return XCTFail("Search must still receive the recorded key, not an edit action.")
+            }
+            XCTAssertTrue(plain.clearsShortcutWhenRecording)
+            XCTAssertNil(stroke.receive(try event(.keyDown, key: character, code: code, flags: flags.union(.command))))
+            guard case let .binding(modified)? = stroke.receive(try event(.keyUp, key: character, code: code)) else {
+                return XCTFail("Modified Delete must remain a normal captured key, not clear the binding.")
+            }
+            XCTAssertEqual(plain.key, modified.key)
+            XCTAssertFalse(modified.clearsShortcutWhenRecording)
+        }
+    }
+
     func testCaptureDistinguishesEditingKeysAndGenuineFunctionKeys() throws {
         let fixtures: [(raw: String, code: UInt16, flags: NSEvent.ModifierFlags, wire: String)] = [
             ("\u{7f}", 51, .control, "control+delete"),
