@@ -389,12 +389,16 @@ final class AppIdentityTests: XCTestCase {
         let file = try XCTUnwrap(main.items.first {
             $0.title == String(localized: "File", table: "Interface")
         }?.submenu)
+        let finderTitle = String(localized: "Reveal in Finder", table: "Sidebar")
+        let reveal = try XCTUnwrap(edit.items.first { $0.title == finderTitle })
+        XCTAssertEqual(edit.index(of: reveal), edit.index(of: relative) + 1)
+        XCTAssertFalse(file.items.contains { $0.title == finderTitle })
         let defaults: [(NSMenu, String, String, NSEvent.ModifierFlags)] = [
             (edit, "Copy Path", "c", [.command, .option]),
             (edit, "Copy Relative Path", "c", [.command, .option, .shift]),
             (edit, "Move Here", "v", [.command, .option]),
             (edit, "Deselect", "a", [.command, .option]),
-            (file, "Reveal in Finder", "r", [.command, .option])
+            (edit, "Reveal in Finder", "r", [.command, .option])
         ]
         let items = systemMenuItems(in: main)
         for (menu, title, key, modifiers) in defaults {

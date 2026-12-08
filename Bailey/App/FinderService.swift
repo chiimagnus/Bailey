@@ -186,6 +186,7 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuIt
             }
             if !item.isAlternate,
                item.action == #selector(TreeKeyboardView.delete(_:))
+                || Self.matches(item, .revealInFinder)
                 || Self.editAlternates.contains(where: { group in
                     item.action == group.primary || group.commands.contains { Self.matches(item, $0) }
                 }) {
@@ -283,6 +284,12 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuIt
             if !delete.keyEquivalentModifierMask.isEmpty { delete.keyEquivalentModifierMask = [] }
         }
 
+        func place(_ item: NSMenuItem, after preceding: NSMenuItem) {
+            guard edit.index(of: item) != edit.index(of: preceding) + 1 else { return }
+            edit.removeItem(item)
+            edit.insertItem(item, at: edit.index(of: preceding) + 1)
+        }
+
         // Edit's primary rows belong to AppKit. Attach the original SwiftUI
         // actions as adjacent native alternatives, preserving targets and validation.
         for group in Self.editAlternates {
@@ -290,12 +297,14 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuIt
             for command in group.commands {
                 guard let alternate = edit.items.first(where: { Self.matches($0, command) }) else { continue }
                 if !alternate.isAlternate { alternate.isAlternate = true }
-                if edit.index(of: alternate) != edit.index(of: preceding) + 1 {
-                    edit.removeItem(alternate)
-                    edit.insertItem(alternate, at: edit.index(of: preceding) + 1)
-                }
+                place(alternate, after: preceding)
                 preceding = alternate
             }
+        }
+
+        if let relative = edit.items.first(where: { Self.matches($0, .copyRelativePath) }),
+           let reveal = edit.items.first(where: { Self.matches($0, .revealInFinder) }) {
+            place(reveal, after: relative)
         }
     }
 

@@ -383,6 +383,12 @@ private struct BaileyCommands: Commands {
                 pathActions?.copy(absolute: $0)
             }
 
+            Button(String(localized: "Reveal in Finder", table: "Sidebar")) {
+                pathActions?.revealInFinder()
+            }
+            .keyboardShortcut(menuShortcut(.revealInFinder))
+            .disabled(pathActions?.revealablePaths().isEmpty != false)
+
             Divider()
 
             Button(String(localized: "Find…", table: "Interface")) {
@@ -614,12 +620,6 @@ private struct BaileyCommands: Commands {
             .disabled(encodingMenu?.canSave != true)
 
             Divider()
-
-            Button(String(localized: "Reveal in Finder", table: "Sidebar")) {
-                pathActions?.revealInFinder()
-            }
-            .keyboardShortcut(menuShortcut(.revealInFinder))
-            .disabled(pathActions?.revealablePaths().isEmpty != false)
 
             Button(fileProjectForMenu?.fileTree.showExcluded == true
                 ? String(localized: "Hide Excluded Files", table: "Sidebar")
