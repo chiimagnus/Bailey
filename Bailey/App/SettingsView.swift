@@ -1111,10 +1111,8 @@ private struct SpaceProjectSettingsRow: View {
                 renaming = true
             }
             if owner.spaces.count > 1 {
-                Menu(String(localized: "Move to Space", table: "Sidebar")) {
-                    ForEach(owner.spaces.filter { $0.id != space }) { destination in
-                        Button(destination.displayName) { owner.moveProject(project.id, toSpace: destination.id) }
-                    }
+                MoveProjectToSpaceMenu(destinations: owner.spaces.filter { $0.id != space }) {
+                    owner.moveProject(project.id, toSpace: $0)
                 }
             }
             Divider()

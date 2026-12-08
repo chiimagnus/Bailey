@@ -355,11 +355,7 @@ private struct SidebarProjectRow<PanelActions: View>: View {
             panelActions()
             Divider()
             if !spaceDestinations.isEmpty {
-                Menu(String(localized: "Move to Space", table: "Sidebar")) {
-                    ForEach(spaceDestinations) { space in
-                        Button(space.displayName) { moveToSpace(space.id) }
-                    }
-                }
+                MoveProjectToSpaceMenu(destinations: spaceDestinations, move: moveToSpace)
                 Divider()
             }
             Button(String(localized: "Close Project", table: "Sidebar")) {
