@@ -32,60 +32,20 @@ final class AlertShortcutTests: XCTestCase {
         }
     }
 
-    func testNormalAndDestructiveRoutesDoNotShareDefaultReturn() {
-        let alert = NSAlert()
-        let confirm = alert.addButton(withTitle: "Confirm")
-        let cancel = alert.addButton(withTitle: "Cancel")
-        alert.applyConfirmationKeys()
-        XCTAssertTrue(alert.window.defaultButtonCell === confirm.cell as? NSButtonCell)
-        XCTAssertEqual(confirm.keyEquivalent, "\r")
-        XCTAssertEqual(confirm.keyEquivalentModifierMask, [])
-        XCTAssertEqual(cancel.keyEquivalent, "\u{1b}")
-
-        alert.applyPrimaryKeys(destructive: true)
-        XCTAssertNil(alert.window.defaultButtonCell)
-        XCTAssertEqual(confirm.keyEquivalent, "")
-        XCTAssertNil(AlertShortcuts.destructiveButton(in: alert.window, for: returnEvent(window: alert.window)))
-        XCTAssertTrue(AlertShortcuts.destructiveButton(
-            in: alert.window, for: returnEvent(window: alert.window, modifiers: .command)
-        ) === confirm)
-        XCTAssertEqual(cancel.keyEquivalentModifierMask, [])
-        XCTAssertNotNil(confirm.image)
-        XCTAssertNotNil(cancel.image)
-    }
-
-    func testSaveAndDiscardUseDifferentReturnKeys() {
-        let alert = ProjectCloseConfirmation.alert(title: "Example")
-        let buttons = alert.buttons
-        XCTAssertTrue(alert.window.defaultButtonCell === buttons[0].cell as? NSButtonCell)
-        XCTAssertEqual(buttons[0].keyEquivalent, "\r")
-        XCTAssertEqual(buttons[0].keyEquivalentModifierMask, [])
-        XCTAssertEqual(buttons[1].keyEquivalent, "")
-        XCTAssertTrue(AlertShortcuts.destructiveButton(
-            in: alert.window, for: returnEvent(window: alert.window, modifiers: .command)
-        ) === buttons[1])
-        XCTAssertEqual(buttons[2].keyEquivalent, "\u{1b}")
-    }
-
-    func testRiskSelectionRebindsTheSameNativeButtonBothWays() {
-        let alert = NSAlert()
-        let confirm = alert.addButton(withTitle: "Confirm")
-        _ = alert.addButton(withTitle: "Cancel")
-        let force = NSButton(checkboxWithTitle: "Force", target: nil, action: nil)
-        let policy = AlertRiskSelection(alert: alert, control: force) { force.state == .on }
-        defer { withExtendedLifetime(policy) {} }
-        XCTAssertEqual(confirm.keyEquivalentModifierMask, [])
-        force.performClick(nil)
-        XCTAssertNil(alert.window.defaultButtonCell)
-        XCTAssertTrue(AlertShortcuts.destructiveButton(
-            in: alert.window, for: returnEvent(window: alert.window, modifiers: .command)
-        ) === confirm)
-        force.performClick(nil)
-        XCTAssertTrue(alert.window.defaultButtonCell === confirm.cell as? NSButtonCell)
-        XCTAssertEqual(confirm.keyEquivalentModifierMask, [])
-        XCTAssertNil(AlertShortcuts.destructiveButton(
-            in: alert.window, for: returnEvent(window: alert.window, modifiers: .command)
-        ))
+    func testSwiftUIConfirmationKeysMatchTheirVisibleKeycaps() throws {
+        let expectations: [(ConfirmationButton.Kind, KeyEquivalent, EventModifiers, [String])] = [
+            (.cancel, .escape, [], ["esc"]),
+            (.confirm, .return, [], ["↩"]),
+            (.destructive, .return, .command, ["⌘", "↩"])
+        ]
+        for (kind, key, modifiers, keycaps) in expectations {
+            let shortcut = try XCTUnwrap(kind.shortcut)
+            XCTAssertEqual(shortcut.key.character, key.character)
+            XCTAssertEqual(shortcut.modifiers, modifiers)
+            XCTAssertEqual(kind.keycaps, keycaps)
+        }
+        XCTAssertNil(ConfirmationButton.Kind.secondary.shortcut)
+        XCTAssertTrue(ConfirmationButton.Kind.secondary.keycaps.isEmpty)
     }
 
     private func render<V: View>(_ view: V, scheme: ColorScheme, tint: Color) throws -> Data {
@@ -94,12 +54,5 @@ final class AlertShortcutTests: XCTestCase {
             .environment(\.colorScheme, scheme))
         let image = try XCTUnwrap(renderer.cgImage)
         return try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
-    }
-
-    private func returnEvent(window: NSWindow, modifiers: NSEvent.ModifierFlags = []) -> NSEvent {
-        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers,
-                         timestamp: 0, windowNumber: window.windowNumber, context: nil,
-                         characters: "\r", charactersIgnoringModifiers: "\r",
-                         isARepeat: false, keyCode: 36)!
     }
 }

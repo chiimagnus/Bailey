@@ -30,6 +30,24 @@ struct ConfirmationActions<Actions: View>: View {
 struct ConfirmationButton: View {
     enum Kind {
         case cancel, secondary, confirm, destructive
+
+        var shortcut: KeyboardShortcut? {
+            switch self {
+            case .cancel: AlertShortcuts.cancel
+            case .secondary: nil
+            case .confirm: .defaultAction
+            case .destructive: AlertShortcuts.destructive
+            }
+        }
+
+        var keycaps: [String] {
+            switch self {
+            case .cancel: AlertShortcuts.cancellationKeys
+            case .secondary: []
+            case .confirm: AlertShortcuts.confirmationKeys
+            case .destructive: AlertShortcuts.destructiveKeys
+            }
+        }
     }
 
     let title: String
@@ -45,34 +63,34 @@ struct ConfirmationButton: View {
     var body: some View {
         switch kind {
         case .cancel:
-            Button(role: .cancel, action: action) { label(AlertShortcuts.cancellationKeys) }
+            Button(role: .cancel, action: action) { label }
                 .buttonStyle(.bordered)
                 .tint(Color.primary)
-                .keyboardShortcut(AlertShortcuts.cancel)
+                .keyboardShortcut(kind.shortcut)
                 .accessibilityLabel(title)
         case .secondary:
             Button(action: action) { Text(verbatim: title) }
                 .buttonStyle(.bordered)
                 .tint(Color.primary)
         case .confirm:
-            Button(action: action) { label(AlertShortcuts.confirmationKeys) }
+            Button(action: action) { label }
                 .buttonStyle(.borderedProminent)
-                .keyboardShortcut(.defaultAction)
+                .keyboardShortcut(kind.shortcut)
                 .accessibilityLabel(title)
         case .destructive:
-            Button(role: .destructive, action: action) { label(AlertShortcuts.destructiveKeys) }
+            Button(role: .destructive, action: action) { label }
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
-                .keyboardShortcut(AlertShortcuts.destructive)
+                .keyboardShortcut(kind.shortcut)
                 .accessibilityLabel(title)
         }
     }
 
-    private func label(_ keys: [String]) -> some View {
+    private var label: some View {
         HStack(spacing: 8) {
             Text(verbatim: title)
             HStack(spacing: 2) {
-                ForEach(keys, id: \.self) { ConfirmationKeycap(text: $0) }
+                ForEach(kind.keycaps, id: \.self) { ConfirmationKeycap(text: $0) }
             }
         }
     }
