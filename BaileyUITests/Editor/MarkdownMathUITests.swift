@@ -225,6 +225,68 @@ final class MarkdownMathUITests: XCTestCase {
         add(screenshot)
     }
 
+
+    func testNumberedDisplayEquationRendersItsNumberInNativePreview() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let latex = #"\begin{cases}x^2,&x\geq0\\0,&x<0\end{cases}\tag{4}"#
+        let source = "# Equation\n\nNative $x^2$ before.\n\n$$\n\(latex)\n$$\n\nAfter."
+        let file = try fixture.file("Equation Label.md", text: source)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true
+        )
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        XCTAssertTrue(window.textViews.firstMatch.waitForExistence(timeout: 10))
+        let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
+        if !preview.exists {
+            let tab = WorkspaceUITestSupport.fileTab(file, in: window)
+            XCTAssertTrue(tab.waitForExistence(timeout: 8))
+            tab.rightClick()
+            let actions = app.menus["bailey.tab.file"].menuItems.matching(identifier: "Show Preview")
+            let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                actions.allElementsBoundByIndex.contains(where: \.isHittable)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 5), .completed)
+            try XCTUnwrap(actions.allElementsBoundByIndex.first(where: \.isHittable)).click()
+        }
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        let equation = preview.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@", "Math: " + latex)
+        ).firstMatch
+        guard equation.waitForExistence(timeout: 12) else {
+            return XCTFail("The original formula needs an accessible native preview")
+        }
+        XCTAssertGreaterThan(equation.frame.height, 20, "Numbered cases must retain the native two-row formula")
+
+        // SwiftUI exposes the Canvas wrapper as AXOther without its value.
+        // Confirm the right-aligned label actually paints ink.
+        let painted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard let bitmap = NSBitmapImageRep(data: equation.screenshot().pngRepresentation),
+                  bitmap.pixelsWide > 120, bitmap.pixelsHigh > 20 else { return false }
+            func luminance(_ x: Int, _ y: Int) -> CGFloat? {
+                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return nil }
+                return (color.redComponent + color.greenComponent + color.blueComponent) / 3
+            }
+            var contrast = 0
+            for y in bitmap.pixelsHigh / 5..<(bitmap.pixelsHigh * 4 / 5) {
+                guard let background = luminance(4, y) else { continue }
+                for x in (bitmap.pixelsWide * 9 / 10)..<(bitmap.pixelsWide - 2) {
+                    if let pixel = luminance(x, y), abs(pixel - background) > 0.18 { contrast += 1 }
+                }
+            }
+            return contrast > 25
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [painted], timeout: 8), .completed,
+                       "The equation number must be drawn at the right edge, not only present in source")
+        let evidence = XCTAttachment(screenshot: equation.screenshot())
+        evidence.name = "Native numbered equation"
+        evidence.lifetime = .keepAlways
+        add(evidence)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), source)
+    }
+
     func testNativeInlineAndDisplayMathRenderWithoutWebViews() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("Equations.md", text: [

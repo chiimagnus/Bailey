@@ -1204,6 +1204,30 @@ final class SwiftMarkdownNativeTests: XCTestCase {
         XCTAssertEqual(formulas, [#"\text{www.example.org} + x[^inside]"#])
     }
 
+
+    func testDisplayEquationLabelOnlyRecognizesOneTrailingTopLevelLiteral() {
+        for (source, body, label) in [
+            (#"x^2\tag{7}"#, "x^2", "(7)"),
+            (#"x+\text{note}\tag {S-2a.1}"#, #"x+\text{note}"#, "(S-2a.1)"),
+            (#"\begin{cases}x,&x>0\\0,&x<0\end{cases}\tag{4}"#,
+             #"\begin{cases}x,&x>0\\0,&x<0\end{cases}"#, "(4)"),
+            ("x+1\n\\tag{2}\n", "x+1", "(2)"),
+        ] {
+            let extracted = MarkdownMath.displayLabel(in: source)
+            XCTAssertEqual(extracted?.body, body, source)
+            XCTAssertEqual(extracted?.label, label, source)
+        }
+        for source in [
+            #"\tag{1}"#, #"x\tag{}"#, #"x\tag{ }"#, #"x\tag*{2}"#,
+            #"x\tag{\text{2}}"#, #"x\tag{1}\tag{2}"#, #"x\tag{2}+y"#,
+            #"x\text{\tag{2}}"#, #"\begin{aligned}x\tag{2}"#,
+            #"x\\tag{2}"#, #"x % \tag{2}"#, #"x\tag{1"#,
+            #"x\tag{"# + String(repeating: "x", count: 25) + "}",
+        ] {
+            XCTAssertNil(MarkdownMath.displayLabel(in: source), source)
+        }
+    }
+
     func testDollarFencesRespectMarkdownContainersAndLiteralBoundaries() async throws {
         let quote = "> 引用\n> $$\n> \\begin{aligned}\n> x &= y \\\\\n> z &= w\n> \\end{aligned}\n> $$\n> 结束"
         let list = "- 开始\n  $$\n  \\text{www.example.org} + x_1\n  $$\n  结束"
