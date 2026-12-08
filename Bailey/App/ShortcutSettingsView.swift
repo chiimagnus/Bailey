@@ -20,9 +20,11 @@ struct ShortcutSettingsEntry: Identifiable {
     let binding: ShortcutBinding?
     let hasOverride: Bool
     var conflict: ShortcutCommand?
+    var overrideHasUnsupportedModifiers = false
 
     var id: ShortcutCommand { command }
     var category: ShortcutCommand.Category { command.category }
+    var hasScopedShortcut: Bool { binding.map(command.usesScopedShortcut) == true }
 
     func matches(_ query: String) -> Bool {
         ShortcutCommandSearch.matches(query, title: String(localized: command.title),
@@ -32,7 +34,8 @@ struct ShortcutSettingsEntry: Identifiable {
     static func entries(in settings: AppSettings) -> [Self] {
         ShortcutCommand.allCases.map {
             Self(command: $0, binding: settings.shortcutBinding(for: $0),
-                 hasOverride: settings.hasShortcutOverride(for: $0), conflict: settings.shortcutConflict(for: $0))
+                 hasOverride: settings.hasShortcutOverride(for: $0), conflict: settings.shortcutConflict(for: $0),
+                 overrideHasUnsupportedModifiers: settings.shortcutOverrideHasUnsupportedModifiers(for: $0))
         }
     }
 }
@@ -176,8 +179,8 @@ struct ShortcutSettingsSections: View {
                 .accessibilityValue(hasFocus ? prompt :
                     entry.binding?.displayText ?? String(localized: "Unassigned", table: "Settings"))
                 .accessibilityIdentifier("bailey.settings.shortcuts.\(entry.command.rawValue)")
-                .tooltip(!isRecording && entry.status == .customized && entry.binding?.requiresNonTextContext == true
-                         ? String(localized: "Works outside input areas, such as the file tree.", table: "Settings")
+                .tooltip(!isRecording && entry.hasScopedShortcut
+                         ? String(localized: "Works in a focused tree, the tab bar, or a relevant context menu.", table: "Settings")
                          : "")
                 .background {
                     if isRecording {
@@ -213,6 +216,9 @@ struct ShortcutSettingsSections: View {
 
     private func message(for entry: ShortcutSettingsEntry) -> LocalizedStringResource? {
         if let issue, issue.command == entry.command { return issue.message }
+        if entry.overrideHasUnsupportedModifiers {
+            return LocalizedStringResource("Unsupported modifiers; using the default shortcut.", table: "Settings")
+        }
         guard let conflict = entry.conflict else { return nil }
         let name = String(localized: conflict.title)
         return LocalizedStringResource("Conflicts with \(name); using the default shortcut.", table: "Settings")
@@ -257,10 +263,11 @@ struct ShortcutSettingsSections: View {
             issue = Issue(command: command, message: LocalizedStringResource(
                 "This shortcut is already used by macOS or a built-in action.", table: "Settings"
             ))
-        } catch ShortcutBindingError.unsupported {
-            issue = Issue(command: command, message: LocalizedStringResource(
-                "Use a modifier and a supported key.", table: "Settings"
-            ))
+        } catch ShortcutBindingError.unsupportedModifiers, ShortcutBindingError.unsupported {
+            let message = command.allowsNonCommandShortcut
+                ? LocalizedStringResource("Use at least one modifier and a supported key.", table: "Settings")
+                : LocalizedStringResource("Use Command and a supported key. You can add other modifiers.", table: "Settings")
+            issue = Issue(command: command, message: message)
         } catch {
             let detail = error.localizedDescription
             issue = Issue(command: command, message: LocalizedStringResource(

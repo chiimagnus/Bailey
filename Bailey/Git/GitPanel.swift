@@ -1566,9 +1566,6 @@ struct GitPanel: View {
     // MARK: Commit box
 
     var commitShortcut: KeyboardShortcut? { settings.shortcut(for: .commit) }
-    private var commitInputShortcut: KeyboardShortcut? {
-        settings.shortcut(for: .commit, permitsInputSensitive: false)
-    }
 
     private var commitBox: some View {
         VStack(spacing: 6) {
@@ -1598,7 +1595,7 @@ struct GitPanel: View {
                         enabled: model.canCommit,
                         isLoading: operationIsLoading(.primaryAction),
                         help: commitButtonHelp,
-                        shortcut: model.canCommit ? (isCommitFieldFocused ? commitInputShortcut : commitShortcut) : nil,
+                        shortcut: model.canCommit ? commitShortcut : nil,
                         action: performPrimaryAction
                     )
                     commitMenu
@@ -1627,7 +1624,7 @@ struct GitPanel: View {
             Button(model.defaultCommitTitle) {
                 performCommit(includeAll: false, trigger: .commitMenu)
             }
-                .keyboardShortcut(isCommitFieldFocused ? commitInputShortcut : nil)
+                .keyboardShortcut(isCommitFieldFocused ? commitShortcut : nil)
                 .disabled(!model.canCommit)
             if !model.stagedEntries.isEmpty {
                 Button(String(localized: "Stage All & Commit", table: "Sidebar")) {
@@ -1702,7 +1699,7 @@ struct GitPanel: View {
     }
 
     private var commitFieldPlaceholder: String {
-        guard let keys = commitInputShortcut?.keycaps.joined(),
+        guard let keys = commitShortcut?.keycaps.joined(),
               !model.stagedEntries.isEmpty || model.willStageForCommit else {
             return String(localized: "Commit message", table: "Sidebar")
         }

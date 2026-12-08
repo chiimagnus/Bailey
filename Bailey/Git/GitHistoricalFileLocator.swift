@@ -20,9 +20,11 @@ enum HistoricalWorkingFileAction {
             Button(String(localized: "Reveal in Finder", table: "Interface")) {
                 perform(.revealInFinder)
             }
-            .keyboardShortcut(settings.shortcut(for: .revealInFinder))
+            .keyboardShortcut(settings.shortcut(for: .revealInFinder, allowingScopedOverrides: true))
         }
-        FocusedPathActions.copyPathMenu(settings: settings) { perform(.copyPath(absolute: $0)) }
+        FocusedPathActions.copyPathMenu(settings: settings, allowingScopedOverrides: true) {
+            perform(.copyPath(absolute: $0))
+        }
     }
 
     func perform(

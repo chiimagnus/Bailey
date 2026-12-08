@@ -152,22 +152,21 @@ struct FocusedPathActions {
 
     func copyPathMenu(multiple: Bool = false) -> some View {
         Self.copyPathMenu(multiple: multiple, canCopyRelative: !paths(false).isEmpty,
-                          perform: { copy(absolute: $0) })
+                          allowingScopedOverrides: true, perform: { copy(absolute: $0) })
     }
 
     static func copyPathMenu(
         settings: AppSettings = .shared, multiple: Bool = false,
-        canCopyAbsolute: Bool = true, canCopyRelative: Bool = true,
-        permitsInputSensitive: Bool = true,
+        canCopyAbsolute: Bool = true, canCopyRelative: Bool = true, allowingScopedOverrides: Bool = false,
         perform: @escaping (Bool) -> Void
     ) -> some View {
         Menu(multiple ? String(localized: "Copy Paths", table: "Sidebar")
                       : String(localized: "Copy Path", table: "Sidebar")) {
             Button(String(localized: "Absolute Path", table: "Sidebar")) { perform(true) }
-                .keyboardShortcut(settings.shortcut(for: .copyAbsolutePath, permitsInputSensitive: permitsInputSensitive))
+                .keyboardShortcut(settings.shortcut(for: .copyAbsolutePath, allowingScopedOverrides: allowingScopedOverrides))
                 .disabled(!canCopyAbsolute)
             Button(String(localized: "Relative Path", table: "Sidebar")) { perform(false) }
-                .keyboardShortcut(settings.shortcut(for: .copyRelativePath, permitsInputSensitive: permitsInputSensitive))
+                .keyboardShortcut(settings.shortcut(for: .copyRelativePath, allowingScopedOverrides: allowingScopedOverrides))
                 .disabled(!canCopyRelative)
         }
         .disabled(!canCopyAbsolute && !canCopyRelative)
@@ -185,18 +184,6 @@ extension FocusedValues {
     @Entry var baileySettingsReopenOwner: WorkspaceWindowModel?
     @Entry var baileyGitModel: GitStatusModel?
     @Entry var baileyPathActions: FocusedPathActions?
-    @Entry var baileyNonTextShortcutFocus: Bool?
-}
-
-/// Native responders which explicitly claim non-text shortcut focus. This
-/// reads the window's current input owner; it does not store or move focus.
-@MainActor
-enum ShortcutDispatchFocus {
-    static func isNonTextInput(in window: NSWindow) -> Bool {
-        guard let responder = window.firstResponder as? NSView, responder.window === window,
-              !responder.isHiddenOrHasHiddenAncestor else { return false }
-        return responder is TreeKeyboardView || responder is DockGroupFocusView
-    }
 }
 
 // Both SwiftUI's commands and AppKit's tracking refer to the same localized menu paths.
@@ -273,7 +260,6 @@ private struct BaileyCommands: Commands {
     @FocusedValue(\.baileySettingsReopenOwner) private var settingsReopenOwner: WorkspaceWindowModel?
     @FocusedValue(\.baileyGitModel) private var focusedGitModel: GitStatusModel?
     @FocusedValue(\.baileyPathActions) private var focusedPathActions: FocusedPathActions?
-    @FocusedValue(\.baileyNonTextShortcutFocus) private var focusedNonTextShortcut: Bool?
     @Environment(\.openWindow) private var openWindow
     private var pathActions: FocusedPathActions? {
         manager != nil ? focusedPathActions : nil
@@ -303,20 +289,20 @@ private struct BaileyCommands: Commands {
         return settingsReopenOwner
     }
 
-    // The focused value invalidates Commands when focus moves within a window;
-    // the first responder check makes the installed equivalent agree with AppKit.
-    private var permitsInputSensitive: Bool {
-        guard focusedNonTextShortcut == true, let window = manager?.attachedWindow,
+    // Use the existing Files/Git focus publication to refresh the menu.
+    // The window responder decides whether new non-Command shortcuts may be installed.
+    private var allowsScopedShortcutOverrides: Bool {
+        guard let window = manager?.attachedWindow, focusedPathActions != nil,
               window.attachedSheet == nil, NSApp.modalWindow == nil else { return false }
-        return ShortcutDispatchFocus.isNonTextInput(in: window)
+        return TreeKeyboardView.ownsKeyboard(in: window)
     }
 
     private func menuShortcut(_ command: ShortcutCommand) -> KeyboardShortcut? {
-        settings.shortcut(for: command, permitsInputSensitive: permitsInputSensitive)
+        settings.shortcut(for: command, allowingScopedOverrides: allowsScopedShortcutOverrides)
     }
 
     private func positionMenuShortcut(_ family: ShortcutCommand.PositionFamily, at index: Int) -> KeyboardShortcut? {
-        family.command(at: index).flatMap { menuShortcut($0) }
+        settings.positionShortcut(family, at: index, allowingScopedOverrides: allowsScopedShortcutOverrides)
     }
 
     var body: some Commands {
@@ -365,7 +351,7 @@ private struct BaileyCommands: Commands {
                 settings: settings,
                 canCopyAbsolute: pathActions?.paths(true).isEmpty == false,
                 canCopyRelative: pathActions?.paths(false).isEmpty == false,
-                permitsInputSensitive: permitsInputSensitive
+                allowingScopedOverrides: allowsScopedShortcutOverrides
             ) { absolute in
                 pathActions?.copy(absolute: absolute)
             }

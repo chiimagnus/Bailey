@@ -63,6 +63,24 @@ final class ShortcutSettingsTests: XCTestCase {
         XCTAssertFalse(filter.hasSelectedCategories)
     }
 
+    func testScopeHintDescribesTheEffectiveBindingRatherThanTheStoredOverride() {
+        let position = ShortcutCommand.tabPosition1
+        let fallback = ShortcutSettingsEntry(command: position, binding: position.defaultBinding,
+                                             hasOverride: true, conflict: .newFile)
+        let scoped: [EventModifiers] = [.control, .option, .shift, [.control, .option, .shift]]
+        for flags in scoped {
+            let custom = ShortcutSettingsEntry(command: .newFile, binding: .init(key: "j", modifiers: flags),
+                                               hasOverride: true)
+            XCTAssertTrue(custom.hasScopedShortcut)
+        }
+        let command = ShortcutSettingsEntry(command: .newFile,
+                                           binding: .init(key: "j", modifiers: [.command, .shift]), hasOverride: true)
+        let unbound = ShortcutSettingsEntry(command: position, binding: nil, hasOverride: true)
+        XCTAssertFalse(fallback.hasScopedShortcut)
+        XCTAssertFalse(command.hasScopedShortcut)
+        XCTAssertFalse(unbound.hasScopedShortcut)
+    }
+
     func testRecorderCommitsOnceAfterHeldKeysRelease() throws {
         var stroke = ShortcutCaptureStroke()
         let command: NSEvent.ModifierFlags = [.command, .control]

@@ -586,7 +586,7 @@ private struct FileTreeRow: View {
                     await model.beginNewFile(in: directory)
                 }
             }
-            .keyboardShortcut(settings.shortcut(for: .newFile))
+            .keyboardShortcut(settings.shortcut(for: .newFile, allowingScopedOverrides: true))
 
             let newFolderTitle = String(localized: "New Folder…", table: "Sidebar")
             Button(newFolderTitle) {
@@ -595,7 +595,7 @@ private struct FileTreeRow: View {
                     await model.beginNewFolder(in: directory)
                 }
             }
-            .keyboardShortcut(settings.shortcut(for: .newFolder))
+            .keyboardShortcut(settings.shortcut(for: .newFolder, allowingScopedOverrides: true))
         }
         if !isRemote {
             Button(String(localized: "Reveal in Finder", table: "Sidebar")) {
@@ -603,7 +603,7 @@ private struct FileTreeRow: View {
                     selection.map { URL(fileURLWithPath: $0) }
                 )
             }
-            .keyboardShortcut(settings.shortcut(for: .revealInFinder))
+            .keyboardShortcut(settings.shortcut(for: .revealInFinder, allowingScopedOverrides: true))
         }
         if !isRemote || canCreate {
             Divider()
@@ -622,7 +622,8 @@ private struct FileTreeRow: View {
 
         FocusedPathActions.copyPathMenu(
             settings: settings, multiple: multiple,
-            canCopyRelative: !FocusedPathActions.relativePaths(selection, in: model.rootPath).isEmpty
+            canCopyRelative: !FocusedPathActions.relativePaths(selection, in: model.rootPath).isEmpty,
+            allowingScopedOverrides: true
         ) { absolute in
             guard isCurrentTarget() else { return }
             let paths = absolute ? selection : FocusedPathActions.relativePaths(selection, in: model.rootPath)
@@ -645,7 +646,7 @@ private struct FileTreeRow: View {
                 Button(String(localized: "Move Here", table: "Sidebar")) {
                     if isCurrentTarget() { onCommand(.paste(into: target.path, move: true)) }
                 }
-                .keyboardShortcut(settings.shortcut(for: .moveFilesHere))
+                .keyboardShortcut(settings.shortcut(for: .moveFilesHere, allowingScopedOverrides: true))
                 .disabled(!hasFiles)
             }
         }

@@ -575,18 +575,14 @@ struct DockTabGroupView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background {
-            DockGroupFocusReader(
-                groupID: group.id,
-                isActive: isFocused,
-                focusesEmptySpace: active?.tabID == nil,
-                canFocus: { canFocusGroup() && dragging.position == nil && !tabKeyboardFocused },
-                onFocused: { if dragging.position == nil && !tabKeyboardFocused { focusGroup() } },
-                onPrimaryClick: { project.dock.clearContextTarget() }
-            )
-            .id(project.id)
-            .focusedValue(\.baileyNonTextShortcutFocus, true)
-        }
+        .background(DockGroupFocusReader(
+            groupID: group.id,
+            isActive: isFocused,
+            focusesEmptySpace: active?.tabID == nil,
+            canFocus: { canFocusGroup() && dragging.position == nil && !tabKeyboardFocused },
+            onFocused: { if dragging.position == nil && !tabKeyboardFocused { focusGroup() } },
+            onPrimaryClick: { project.dock.clearContextTarget() }
+        ).id(project.id))
         .contentShape(Rectangle())
         .onHover { isGroupHovered = $0 }
         .onChange(of: project.id) {
@@ -1323,14 +1319,14 @@ struct DockTabGroupView: View {
                 guard isProjectActive, let current = currentMenuTab(tabID), project.focusedTab === current else { return }
                 project.toggleFilePreview(for: current)
             }
-            .keyboardShortcut(settings.shortcut(for: .togglePreview))
+            .keyboardShortcut(settings.shortcut(for: .togglePreview, allowingScopedOverrides: true))
             .disabled(!hasActiveDocument || !previewToggle.canToggle)
             if case .file = tab.content {
                 let sideBySide = Button(FilePreviewMode.sideBySide.title) {
                     guard let current = focusedFileMenuTab(tabID) else { return }
                     project.showFilePreviewSideBySide(for: current)
                 }
-                .keyboardShortcut(settings.shortcut(for: .sideBySidePreview))
+                .keyboardShortcut(settings.shortcut(for: .sideBySidePreview, allowingScopedOverrides: true))
                 .disabled(!hasActiveDocument || !previewToggle.canShowSideBySide)
                 if settings.usesDefaultPreviewAlternate {
                     toggle.modifierKeyAlternate(.option) { sideBySide }

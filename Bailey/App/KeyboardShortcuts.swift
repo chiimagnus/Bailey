@@ -233,16 +233,35 @@ enum ShortcutCommand: String, CaseIterable {
         }
     }
 
+    // These operations need a focused document, terminal or web view, not a tree menu.
+    var allowsNonCommandShortcut: Bool {
+        switch self {
+        case .saveFile, .find, .clearTerminal, .focusAddressBar, .reloadPage: false
+        default: true
+        }
+    }
+
+    func usesScopedShortcut(_ binding: ShortcutBinding) -> Bool {
+        binding != defaultBinding && !binding.modifiers.contains(.command)
+    }
+
+    func hasUnsupportedModifiers(_ binding: ShortcutBinding) -> Bool {
+        binding != defaultBinding && (binding.modifiers.isEmpty
+            || (!allowsNonCommandShortcut && !binding.modifiers.contains(.command)))
+    }
+
     func validate(_ binding: ShortcutBinding) throws {
         if binding == defaultBinding { return }
+        if hasUnsupportedModifiers(binding) { throw ShortcutBindingError.unsupportedModifiers }
         if binding.isReserved { throw ShortcutBindingError.reserved }
         guard binding.isSupportedCustomKey else { throw ShortcutBindingError.unsupported }
     }
 }
 
 extension AppSettings {
-    func positionShortcut(_ family: ShortcutCommand.PositionFamily, at index: Int) -> KeyboardShortcut? {
-        family.command(at: index).flatMap { shortcut(for: $0) }
+    func positionShortcut(_ family: ShortcutCommand.PositionFamily, at index: Int,
+                          allowingScopedOverrides: Bool = false) -> KeyboardShortcut? {
+        family.command(at: index).flatMap { shortcut(for: $0, allowingScopedOverrides: allowingScopedOverrides) }
     }
 
     /// A nil alternate shortcut still inherits the primary key from SwiftUI.
@@ -254,6 +273,7 @@ extension AppSettings {
 }
 
 enum ShortcutBindingError: Error, Equatable {
+    case unsupportedModifiers
     case unsupported
     case reserved
     case conflict(ShortcutCommand)
@@ -305,9 +325,16 @@ struct ShortcutPreferences {
         conflicts = rejected
     }
 
+    func overrideHasUnsupportedModifiers(for command: ShortcutCommand) -> Bool {
+        guard let raw = overrides[command.rawValue]?.string,
+              let binding = ShortcutBinding(configValue: raw) else { return false }
+        return command.hasUnsupportedModifiers(binding)
+    }
+
     func setting(_ binding: ShortcutBinding?, for command: ShortcutCommand) throws -> Self {
         if let binding {
-            if let owner = ShortcutCommand.allCases.first(where: { $0 != command && bindings[$0] == binding }) {
+            if let owner = ShortcutCommand.allCases.first(where: { $0 != command && bindings[$0] == binding }),
+               !command.hasUnsupportedModifiers(binding) {
                 throw ShortcutBindingError.conflict(owner)
             }
             try command.validate(binding)
@@ -375,18 +402,10 @@ struct ShortcutBinding: Hashable {
         hasher.combine(modifiers.rawValue)
     }
 
-    // New menu equivalents without Command may otherwise take text input,
-    // including Option dead keys and Control characters, before the responder.
-    // Existing native defaults keep the scope they already had.
-    var requiresNonTextContext: Bool { !modifiers.contains(.command) }
-
     fileprivate var isSupportedCustomKey: Bool {
         let recognized: EventModifiers = [.control, .option, .shift, .command]
-        guard !modifiers.isEmpty, modifiers.subtracting(recognized).isEmpty else { return false }
-        if isFunctionKey { return true }
-        if isSpaceSwitchArrow {
-            return modifiers == [.command, .option] || modifiers == .option
-        }
+        guard modifiers.subtracting(recognized).isEmpty else { return false }
+        if isFunctionKey || isSpaceSwitchArrow { return true }
         if !key.isASCII {
             return key.unicodeScalars.count == 1 && (key.isLetter || key.isNumber || key.isPunctuation || key.isSymbol)
         }
@@ -403,7 +422,7 @@ struct ShortcutBinding: Hashable {
             .space, .tab, .return, .escape, .delete, .deleteForward,
         ]
         if arrowOrInputKey.contains(where: { $0.character == key }) { return true }
-        if isSpaceSwitchArrow { return modifiers != [.command, .option] && modifiers != .option }
+        if isSpaceSwitchArrow { return modifiers != [.command, .option] }
 
         switch modifiers {
         case .command:

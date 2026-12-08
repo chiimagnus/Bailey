@@ -38,6 +38,12 @@ final class TreeKeyboardView: NSView, NSMenuItemValidation {
     override var acceptsFirstResponder: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    static func ownsKeyboard(in window: NSWindow) -> Bool {
+        guard let tree = window.firstResponder as? TreeKeyboardView,
+              tree.window === window, !tree.isHiddenOrHasHiddenAncestor else { return false }
+        return true
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if window != nil { onAttachedToWindow() }
@@ -89,7 +95,7 @@ final class TreeKeyboardView: NSView, NSMenuItemValidation {
     }
 }
 
-struct TreeKeyboardHost: View {
+struct TreeKeyboardHost: NSViewRepresentable {
     let owner: TreeKeyboardOwner
     let onKeyDown: (NSEvent) -> Bool
     let onFocusChanged: (Bool) -> Void
@@ -97,29 +103,20 @@ struct TreeKeyboardHost: View {
     var onEditCommand: ((TreeEditAction) -> Void)? = nil
     var canEditCommand: ((TreeEditAction) -> Bool)? = nil
 
-    var body: some View {
-        TreeKeyboardRepresentable(host: self)
-            .focusedValue(\.baileyNonTextShortcutFocus, true)
-    }
-}
-
-private struct TreeKeyboardRepresentable: NSViewRepresentable {
-    let host: TreeKeyboardHost
-
     func makeNSView(context: Context) -> TreeKeyboardView {
         let view = TreeKeyboardView()
-        host.owner.view = view
+        owner.view = view
         updateNSView(view, context: context)
         return view
     }
 
     func updateNSView(_ view: TreeKeyboardView, context: Context) {
         // 旧宿主可能晚于新宿主收到更新；只有 makeNSView 可以登记键盘所有权。
-        view.onKeyDown = host.onKeyDown
-        view.onEditCommand = host.onEditCommand
-        view.canEditCommand = host.canEditCommand
-        view.onFocusChanged = host.onFocusChanged
-        view.onAttachedToWindow = host.onAttachedToWindow
+        view.onKeyDown = onKeyDown
+        view.onEditCommand = onEditCommand
+        view.canEditCommand = canEditCommand
+        view.onFocusChanged = onFocusChanged
+        view.onAttachedToWindow = onAttachedToWindow
     }
 
     static func dismantleNSView(_ view: TreeKeyboardView, coordinator: ()) {
