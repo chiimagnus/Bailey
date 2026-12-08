@@ -98,7 +98,8 @@ enum ShortcutCommand: String, CaseIterable {
 
     var isCustomizable: Bool {
         switch self {
-        case .copyAbsolutePath, .copyRelativePath, .moveFilesHere, .deselect: false
+        case .copyAbsolutePath, .copyRelativePath, .moveFilesHere, .deselect,
+             .newFile, .newFolder, .openFile, .revealInFinder, .saveFile, .find, .settings: false
         default: true
         }
     }

@@ -452,7 +452,7 @@ final class SharedTreeUITests: XCTestCase {
             atPath: fixture.root.appendingPathComponent("context-created.txt").path))
     }
 
-    func testLoadedCustomNewItemBindingsReachOnlyTheActiveNativeMenuTarget() throws {
+    func testFixedNewItemBindingsReachOnlyTheActiveNativeMenuTarget() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let home = try WorkspaceUITestFixture(in: self)
@@ -482,8 +482,8 @@ final class SharedTreeUITests: XCTestCase {
         ).firstMatch
 
         focusedRow.click()
-        app.typeKey("n", modifierFlags: .command)
-        app.typeKey("n", modifierFlags: [.command, .option])
+        app.typeKey("u", modifierFlags: [.control, .command])
+        app.typeKey("i", modifierFlags: [.control, .command])
         XCTAssertFalse(fileName.waitForExistence(timeout: 1))
         XCTAssertFalse(folderName.waitForExistence(timeout: 1))
 
@@ -491,7 +491,7 @@ final class SharedTreeUITests: XCTestCase {
         let menu = app.menus.matching(identifier: "bailey.tree.folder").firstMatch
         XCTAssertTrue(menu.waitForExistence(timeout: 8))
         XCTAssertTrue(WorkspaceUITestSupport.menuItem("New File…", in: menu).exists)
-        menu.typeKey("u", modifierFlags: [.control, .command])
+        menu.typeKey("n", modifierFlags: .command)
         XCTAssertTrue(fileName.waitForExistence(timeout: 12))
         fileName.click()
         fileName.typeText("custom-context.txt\n")
@@ -509,7 +509,7 @@ final class SharedTreeUITests: XCTestCase {
         XCTAssertTrue(menu.waitForExistence(timeout: 8))
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         XCTAssertTrue(menu.waitForNonExistence(timeout: 8))
-        app.typeKey("i", modifierFlags: [.control, .command])
+        app.typeKey("n", modifierFlags: [.command, .option])
         XCTAssertTrue(folderName.waitForExistence(timeout: 12))
         folderName.click()
         folderName.typeText("custom-focused\n")
@@ -539,7 +539,7 @@ final class SharedTreeUITests: XCTestCase {
         let folder = reloaded.windows.firstMatch.staticTexts["z-focused"]
         XCTAssertTrue(folder.waitForExistence(timeout: 15))
         folder.click()
-        reloaded.typeKey("u", modifierFlags: [.control, .command])
+        reloaded.typeKey("n", modifierFlags: .command)
         let relaunchedFileName = reloaded.windows.firstMatch.textFields.matching(
             NSPredicate(format: "placeholderValue == %@", "File name")
         ).firstMatch
