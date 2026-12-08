@@ -131,6 +131,16 @@
         }
       }
     },
+    "Restore the default shortcut for %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复「%@」的默认快捷键"
+          }
+        }
+      }
+    },
     "Already used by %@" : {
       "localizations" : {
         "zh-Hans" : {

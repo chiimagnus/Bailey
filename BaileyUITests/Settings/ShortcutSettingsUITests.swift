@@ -411,7 +411,13 @@ final class ShortcutSettingsUITests: XCTestCase {
         let issues = window.staticTexts.matching(identifier: "bailey.settings.shortcuts.issue")
         XCTAssertEqual(issues.count, 2)
 
-        contextualAction("Restore Default Shortcut", target: file, in: app)
+        let resetFile = restoreShortcut("new-file", in: window)
+        let resetFolder = restoreShortcut("new-folder", in: window)
+        XCTAssertTrue(resetFile.waitForExistence(timeout: 5))
+        XCTAssertTrue(resetFile.isEnabled, "A stored conflict must be removable even when the default is already shown.")
+        resetFile.click()
+        XCTAssertFalse(resetFile.isEnabled)
+        XCTAssertTrue(resetFolder.isEnabled)
         XCTAssertTrue(file.exists)
         XCTAssertEqual(folder.value as? String, "⌃⌘U")
         XCTAssertEqual(issues.count, 0)
@@ -420,10 +426,59 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertEqual(file.value as? String, "Unassigned")
         XCTAssertTrue(try String(contentsOf: configURL(in: fixture), encoding: .utf8)
             .contains("shortcuts.new-file = false"))
-        contextualAction("Restore Default Shortcut", target: file, in: app)
+        XCTAssertTrue(resetFile.isEnabled)
+        resetFile.click()
+        XCTAssertFalse(resetFile.isEnabled)
         XCTAssertEqual(file.value as? String, "⌘N")
         XCTAssertFalse(try String(contentsOf: configURL(in: fixture), encoding: .utf8)
             .contains("shortcuts.new-file"))
+        XCTAssertTrue(try String(contentsOf: configURL(in: fixture), encoding: .utf8)
+            .contains("shortcuts.new-folder = \"control+command+u\""))
+    }
+
+    func testRestoreShortcutKeepsSearchAndEndsRecordingForTheResetRow() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let config = try fixture.file(".config/bailey-dev/config.toml", text: """
+            shortcuts.new-file = "j"
+            shortcuts.new-folder = "control+command+u"
+            """)
+        let initial = try Data(contentsOf: config)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    configurationHome: fixture.root, clipboardIsReadOnly: true)
+        let window = openShortcuts(in: app)
+        let file = shortcut("new-file", in: window)
+        let folder = shortcut("new-folder", in: window)
+        let search = window.toolbars.firstMatch.searchFields.firstMatch
+        search.click()
+        search.typeText("file")
+        XCTAssertTrue(file.waitForExistence(timeout: 5))
+        XCTAssertTrue(folder.waitForNonExistence(timeout: 5))
+        let reset = restoreShortcut("new-file", in: window)
+        XCTAssertTrue(reset.waitForExistence(timeout: 5))
+        XCTAssertEqual(reset.label, "Restore the default shortcut for New File…")
+        XCTAssertTrue(reset.isHittable)
+        XCTAssertTrue(reset.isEnabled, "An inactive stored override must be removable.")
+        XCTAssertEqual(file.value as? String, "⌘N", "A bare key falls back before any reset.")
+        let issue = window.staticTexts["bailey.settings.shortcuts.issue"]
+        XCTAssertTrue(issue.waitForExistence(timeout: 5))
+        XCTAssertTrue((issue.value as? String ?? issue.label).contains("using the default shortcut"))
+        XCTAssertEqual(try Data(contentsOf: config), initial, "Loading the fallback must preserve the stored override.")
+        XCTAssertLessThan(file.frame.maxX, reset.frame.minX)
+        XCTAssertTrue(window.frame.contains(reset.frame))
+
+        file.click()
+        XCTAssertTrue(recorder(in: window).waitForExistence(timeout: 5))
+        reset.click()
+        XCTAssertTrue(recorder(in: window).waitForNonExistence(timeout: 5))
+        XCTAssertEqual(search.value as? String, "file")
+        XCTAssertFalse(reset.isEnabled)
+        XCTAssertEqual(file.value as? String, "⌘N")
+        XCTAssertFalse(issue.exists)
+        XCTAssertFalse(folder.exists)
+        let saved = try String(contentsOf: config, encoding: .utf8)
+        XCTAssertFalse(saved.contains("shortcuts.new-file"))
+        XCTAssertTrue(saved.contains("shortcuts.new-folder = \"control+command+u\""))
     }
 
     func testAllCategoryFiltersAreVisibleAndSelectableAtTheTrailingDisplayEdge() throws {
@@ -511,6 +566,10 @@ final class ShortcutSettingsUITests: XCTestCase {
 
     private func shortcut(_ id: String, in window: XCUIElement) -> XCUIElement {
         window.buttons["bailey.settings.shortcuts." + id]
+    }
+
+    private func restoreShortcut(_ id: String, in window: XCUIElement) -> XCUIElement {
+        window.buttons["bailey.settings.shortcuts.restore." + id]
     }
 
     private func category(_ id: String, in app: XCUIApplication) -> XCUIElement {

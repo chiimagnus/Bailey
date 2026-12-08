@@ -187,6 +187,7 @@ struct ShortcutSettingsSections: View {
                         ShortcutKeyboardCapture { input in capture(input, for: entry.command) }
                     }
                 }
+                restoreButton(for: entry)
             }
             if let message = message(for: entry) {
                 Text(message)
@@ -203,15 +204,29 @@ struct ShortcutSettingsSections: View {
                     update(entry.command) { try settings.setShortcut(nil, for: entry.command) }
                 }
             }
-            if entry.hasOverride {
-                Button(String(localized: "Restore Default Shortcut", table: "Settings")) {
-                    update(entry.command) { try settings.resetShortcut(for: entry.command) }
-                }
-            }
         }
         .onDisappear {
             if recording?.command == entry.command { recording = nil }
         }
+    }
+
+    private func restoreButton(for entry: ShortcutSettingsEntry) -> some View {
+        let name = String(localized: entry.command.title)
+        return Button {
+            recording = nil
+            update(entry.command) { try settings.resetShortcut(for: entry.command) }
+        } label: {
+            Image(systemName: "arrow.uturn.backward")
+                .font(.callout)
+                .foregroundStyle(entry.hasOverride ? .secondary : .tertiary)
+                .frame(width: 20, height: 20)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(!entry.hasOverride)
+        .tooltip(entry.hasOverride ? String(localized: "Restore Default Shortcut", table: "Settings") : "")
+        .accessibilityLabel(Text("Restore the default shortcut for \(name)", tableName: "Settings"))
+        .accessibilityIdentifier("bailey.settings.shortcuts.restore.\(entry.command.rawValue)")
     }
 
     private func message(for entry: ShortcutSettingsEntry) -> LocalizedStringResource? {
