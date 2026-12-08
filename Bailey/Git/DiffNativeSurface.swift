@@ -578,7 +578,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
     ) {
         pane.applyTypography(font: font, paragraphStyle: style, textColor: palette.text,
                              longLineDisplayWidth: longLineDisplayWidth)
-        pane.presentReview(document, id: id, font: font, style: style, color: palette.text)
+        pane.presentReview(document, id: id, font: font, color: palette.text)
     }
 
     private func restoreAnchor(to pane: DiffCodePaneView, rows: [DiffRow]) {

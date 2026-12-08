@@ -1777,21 +1777,24 @@ final class DiffCodePaneView: NSView {
     /// re-renders skip the expensive document swap when nothing changed.
     var renderedDisplayID: UUID?
     private var paintedSyntax = IndexSet()
-    private var reviewPalette: (NSFont, NSParagraphStyle, NSColor)?
+    private var reviewPalette: (font: NSFont, color: NSColor)?
 
-    func presentReview(_ document: DiffSideDocument, id: UUID, font: NSFont,
-                       style: NSParagraphStyle, color: NSColor) {
+    func presentReview(_ document: DiffSideDocument, id: UUID, font: NSFont, color: NSColor) {
+        // The installed paragraph style already reflects the pane's width
+        // policy. Replacing it with the base style re-enables wrapping inside
+        // a fixed-height Diff row when the theme or document changes.
+        let style = textView.defaultParagraphStyle ?? DiffTypography.paragraphStyle(for: font)
         let base: [NSAttributedString.Key: Any] = [
             .font: font, .paragraphStyle: style, .foregroundColor: color,
         ]
         if renderedDisplayID != id {
             setReviewSyntax([])
             renderedDisplayID = id
-            reviewPalette = (font, style, color)
+            reviewPalette = (font, color)
             setReviewDocument(NSAttributedString(string: document.text, attributes: base),
                               decorations: .review(document))
-        } else if reviewPalette.map({ $0.0 != font || !$0.1.isEqual(style) || $0.2 != color }) ?? true {
-            reviewPalette = (font, style, color)
+        } else if reviewPalette?.font != font || reviewPalette?.color != color {
+            reviewPalette = (font, color)
             if let storage = textView.textStorage, storage.length > 0 {
                 storage.addAttributes(base, range: NSRange(location: 0, length: storage.length))
             }

@@ -59,6 +59,164 @@ final class DiffLongLineLayoutTests: XCTestCase {
         return expected
     }
 
+    func testReviewLongHTMLNeverPaintsIntoFollowingRowsAfterReloadAndRestyle() throws {
+        let old = htmlLine(upTo: 26_000) + "\nlet followingLine = 7;\n"
+        let new = "short replacement\nlet followingLine = 7;\n"
+        let projection = DiffComputation.compute(oldText: old, newText: new)
+        let font = NSFont.monospacedSystemFont(ofSize: 17, weight: .regular)
+        let style = DiffTypography.paragraphStyle(for: font)
+        for (document, gutter) in [(projection.unified, DiffGutterLayout.single),
+                                   (projection.splitLeft, .oldOnly)] {
+            for width in [LongLineDisplayWidth.compact, .standard, .expanded] {
+                let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 560, height: 180),
+                                      styleMask: [.titled], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                let pane = DiffCodePaneView(mode: .review, gutterLayout: gutter)
+                window.contentView = pane
+                defer { pane.retireNativeDocument(); window.close() }
+
+                let id = UUID()
+                let view = pane.textView
+                let manager = view.nativeLayoutManager
+                func install(_ document: DiffSideDocument, id: UUID, color: NSColor) {
+                    pane.applyTypography(font: font, paragraphStyle: style, textColor: color,
+                                         longLineDisplayWidth: width)
+                    pane.presentReview(document, id: id, font: font, color: color)
+                    pane.layoutSubtreeIfNeeded()
+                    manager.textViewportLayoutController.layoutViewport()
+                }
+                func assertNoOverlap(in document: DiffSideDocument) throws {
+                    XCTAssertTrue(view.truncatesLongLines)
+                    XCTAssertFalse(view.wrapsLines)
+                    XCTAssertEqual(view.string, document.text)
+                    let projected = document.text as NSString
+                    let following = projected.range(of: "let followingLine")
+                    XCTAssertNotEqual(following.location, NSNotFound)
+                    let content = view.nativeContentManager
+                    let comparison = try XCTUnwrap(NSTextRange(
+                        NSRange(location: 0, length: NSMaxRange(following)), in: content))
+                    manager.ensureLayout(for: comparison)
+                    let first = try XCTUnwrap(manager.textLayoutFragment(for: comparison.location))
+                    let nextLocation = try XCTUnwrap(content.location(comparison.location, offsetBy: following.location))
+                    let next = try XCTUnwrap(manager.textLayoutFragment(for: nextLocation))
+                    let lines = first.textLineFragments.filter { $0.characterRange.length > 0 }
+                    XCTAssertEqual(lines.count, 1,
+                                   "A fixed Git row must not paint a wrapped tail after \(gutter)/\(width)")
+                    let last = try XCTUnwrap(lines.last)
+                    XCTAssertLessThanOrEqual(first.layoutFragmentFrame.minY + last.typographicBounds.maxY,
+                                             next.layoutFragmentFrame.minY + 0.5)
+                    let paragraph = try XCTUnwrap(view.textStorage?.attribute(
+                        .paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+                    XCTAssertEqual(paragraph.lineBreakMode, .byTruncatingTail)
+                }
+
+                install(document, id: id, color: .textColor)
+                try assertNoOverlap(in: document)
+                // Theme changes must not undo clipping on a still-wide document.
+                install(document, id: id, color: .systemBlue)
+                try assertNoOverlap(in: document)
+                let changed = DiffComputation.compute(
+                    oldText: old.replacingOccurrences(of: " = 7", with: " = 8"),
+                    newText: new.replacingOccurrences(of: " = 7", with: " = 8"))
+                let nextDocument = gutter == .single ? changed.unified : changed.splitLeft
+                install(nextDocument, id: UUID(), color: .textColor)
+                try assertNoOverlap(in: nextDocument)
+            }
+        }
+    }
+
+    func testWorktreeSplitDrawsFoldedChangesInBothPanesAfterResizeAndReattach() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("Workspace.swift")
+        func git(_ args: [String]) throws {
+            let result = GitCommandExecution.run(args, in: root.path)
+            guard result.status == 0 else { throw NSError(domain: result.stderr, code: Int(result.status)) }
+        }
+        let source = ("import AppKit\n" + (2...680).map { "let line\($0) = \($0)\n" }.joined())
+        let inserted = (0..<16).map { "let inserted\($0) = \($0)\n" }.joined()
+        let edited = source.replacingOccurrences(of: "let line318", with: inserted + "let line318")
+        try Data(source.utf8).write(to: file)
+        try git(["init", "-q"])
+        try git(["add", "Workspace.swift"])
+        try git(["-c", "user.name=Bailey Test", "-c", "user.email=test@example.test",
+                 "-c", "commit.gpgsign=false", "commit", "-qm", "Baseline"])
+        try Data(edited.utf8).write(to: file)
+
+        let domain = "bailey-diff-split-rendering-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let preferences = DiffViewPreferences(defaults: defaults)
+        preferences.diffStyle = .split
+        let tab = DiffTab(repoRoot: root.path, path: "Workspace.swift", source: .worktree,
+                          untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared,
+                          workspaceIdentity: nil, preferences: preferences)
+        let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 800, height: 260),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close(); tab.retireContent() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while !tab.canPresentNativeContent && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(tab.canPresentNativeContent)
+        let surface = tab.mountNativeSurface()
+        window.contentView = surface
+        surface.render()
+        surface.layoutSubtreeIfNeeded()
+        let panes = surface.subviews.compactMap { $0 as? DiffCodePaneView }.filter { !$0.isHidden }
+        let left = try XCTUnwrap(panes.first { !$0.textView.isEditable })
+        let right = try XCTUnwrap(panes.first { $0.textView.isEditable })
+
+        func visible(_ pane: DiffCodePaneView, where includes: (DiffDecorations.Row) -> Bool) -> DiffVisibleRow? {
+            let viewport = pane.scrollView.contentView.bounds
+            return DiffRowGeometry.visibleRows(textView: pane.textView, decorations: pane.decorations).first {
+                !$0.isContinuation && $0.frame.maxY > viewport.minY && $0.frame.minY < viewport.maxY
+                    && pane.decorations.rows.indices.contains($0.index) && includes(pane.decorations.rows[$0.index])
+            }
+        }
+
+        func scrollBoth(from pane: DiffCodePaneView, to y: CGFloat) {
+            let clip = pane.scrollView.contentView
+            clip.scroll(to: NSPoint(x: 0, y: y))
+            pane.scrollView.reflectScrolledClipView(clip)
+            XCTAssertEqual(left.scrollOffset.y, right.scrollOffset.y, accuracy: 1)
+        }
+
+        func assertPairedRows(old: Int, new: Int, phase: String) throws {
+            for pane in [left, right] { pane.layoutSubtreeIfNeeded() }
+            let leftRow = try XCTUnwrap(visible(left) { $0.oldLine == old }, "\(phase): baseline row")
+            let rightRow = try XCTUnwrap(visible(right) { $0.newLine == new }, "\(phase): worktree row")
+            XCTAssertEqual(leftRow.frame.minY - left.scrollOffset.y,
+                           rightRow.frame.minY - right.scrollOffset.y, accuracy: 1,
+                           "\(phase): corresponding source must stay on the same screen row")
+        }
+
+        try assertPairedRows(old: 317, new: 317, phase: "first display with collapsed prefix")
+        scrollBoth(from: right, to: 0)
+        for pane in [left, right] {
+            let fold = try XCTUnwrap(visible(pane) { $0.collapsed?.hiddenLines == 314 })
+            XCTAssertEqual(fold.frame.minY, 0, accuracy: 1, "Both gutters must paint the leading fold")
+            let gutter = try XCTUnwrap(pane.subviews.compactMap { $0 as? DiffGutterView }.first)
+            XCTAssertNotNil(gutter.accessibilityChildren()?.first as? NSAccessibilityElement)
+        }
+        XCTAssertNotNil(visible(right) { $0.kind == .added })
+        XCTAssertFalse(left.textView.string.contains("import AppKit"))
+        XCTAssertEqual(right.textView.string, edited)
+
+        scrollBoth(from: left, to: 260)
+        try assertPairedRows(old: 318, new: 334, phase: "linked scroll into the tail")
+        window.setContentSize(NSSize(width: 460, height: 190))
+        surface.layoutSubtreeIfNeeded()
+        try assertPairedRows(old: 318, new: 334, phase: "narrow split after resize")
+        window.contentView = nil
+        window.contentView = surface
+        surface.layoutSubtreeIfNeeded()
+        try assertPairedRows(old: 318, new: 334, phase: "retained tab remount")
+        XCTAssertEqual(try Data(contentsOf: file), Data(edited.utf8))
+    }
+
     func testCompactBoundaryMixedHTMLShapesABoundedNativeElementAndFindsOriginalTail() async throws {
         let source = htmlLine(upTo: (5 << 20) - 1)
         XCTAssertGreaterThan(source.utf8.count, 4 << 20)

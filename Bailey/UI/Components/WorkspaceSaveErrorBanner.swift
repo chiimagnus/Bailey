@@ -139,17 +139,7 @@ private struct WorkspaceSaveConflictReview: NSViewRepresentable {
         pane.applyTypography(font: font, paragraphStyle: style, textColor: color,
                              longLineDisplayWidth: settings.longLineDisplayWidth)
         let initial = pane.renderedDisplayID == nil
-        let storage = pane.textView.textStorage
-        if !initial, let storage, storage.length > 0,
-           storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont == font,
-           storage.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle == style,
-           storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor == color {
-            return
-        }
-        pane.renderedDisplayID = comparison.context.failure.id
-        pane.setReviewDocument(NSAttributedString(string: comparison.review.text,
-            attributes: [.font: font, .paragraphStyle: style, .foregroundColor: color]),
-            decorations: .review(comparison.review))
+        pane.presentReview(comparison.review, id: comparison.context.failure.id, font: font, color: color)
         if initial, let row = comparison.review.rows.firstIndex(where: { $0.kind == .added || $0.kind == .removed }) {
             pane.scrollToRow(max(0, row - 3))
         }
