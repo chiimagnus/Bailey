@@ -395,7 +395,12 @@ final class GitDialogUITests: XCTestCase {
         try fixture.git(["-c", "user.name=BaileyUITest", "-c",
                          "user.email=tests@example.invalid", "commit", "-qam", "later HEAD"])
         let current = try fixture.git(["rev-parse", "HEAD"])
-        let app = try launchGit(fixture)
+        let remoteFixture = try WorkspaceUITestFixture(in: self)
+        let bare = remoteFixture.root.appendingPathComponent("remote.git")
+        try fixture.git(["init", "--bare", bare.path])
+        try fixture.git(["remote", "add", "origin", bare.path])
+        let app = try launchGit(fixture, language: "en")
+
         for isTag in [false, true] {
             let name = isTag ? "ui-late-tag" : "ui-late-branch"
             let ref = (isTag ? "refs/tags/" : "refs/heads/") + name
@@ -414,21 +419,20 @@ final class GitDialogUITests: XCTestCase {
             input.click()
             input.typeText(name)
             if isTag {
-                let annotation = createdSheet.textViews.firstMatch
-                XCTAssertTrue(annotation.waitForExistence(timeout: 8))
-                annotation.click()
-                annotation.typeText("late collision annotation")
+                let push = createdSheet.checkBoxes["Push to Remote"]
+                XCTAssertTrue(push.waitForExistence(timeout: 8))
+                XCTAssertEqual(String(describing: push.value ?? ""), "0")
+                push.click()
+                XCTAssertEqual(String(describing: push.value ?? ""), "1")
             } else {
-                let checkout = createdSheet.checkBoxes.matching(NSPredicate(
-                    format: "title IN %@", ["Check out", "创建后检出"])).firstMatch
+                let checkout = createdSheet.checkBoxes["Check out"]
                 XCTAssertTrue(checkout.waitForExistence(timeout: 8))
                 XCTAssertEqual(String(describing: checkout.value ?? ""), "0")
             }
             XCTAssertThrowsError(try fixture.git(["rev-parse", "--verify", ref]))
             try fixture.git(["update-ref", ref, String(decoding: current, as: UTF8.self)
                 .trimmingCharacters(in: .whitespacesAndNewlines)])
-            let create = createdSheet.buttons.matching(NSPredicate(format: "title IN %@",
-                isTag ? ["Add Tag", "添加标签"] : ["Create Branch", "创建分支"])).firstMatch
+            let create = createdSheet.buttons[isTag ? "Add Tag" : "Create Branch"]
             XCTAssertTrue(create.waitForExistence(timeout: 8))
             create.click()
             let collision = app.windows.firstMatch.sheets.firstMatch
@@ -442,17 +446,16 @@ final class GitDialogUITests: XCTestCase {
             XCTAssertTrue(retryName.waitForExistence(timeout: 12))
             XCTAssertEqual(retryName.value as? String, name)
             if isTag {
-                let message = retry.textViews.firstMatch
-                XCTAssertTrue(message.waitForExistence(timeout: 8))
-                XCTAssertEqual(message.value as? String, "late collision annotation")
+                let push = retry.checkBoxes["Push to Remote"]
+                XCTAssertTrue(push.waitForExistence(timeout: 8))
+                XCTAssertEqual(String(describing: push.value ?? ""), "1")
+                XCTAssertTrue(try fixture.git(["ls-remote", "origin", ref]).isEmpty)
             } else {
-                let checkout = retry.checkBoxes.matching(NSPredicate(
-                    format: "title IN %@", ["Check out", "创建后检出"])).firstMatch
+                let checkout = retry.checkBoxes["Check out"]
                 XCTAssertTrue(checkout.waitForExistence(timeout: 8))
                 XCTAssertEqual(String(describing: checkout.value ?? ""), "0")
             }
-            let cancel = retry.buttons.matching(NSPredicate(
-                format: "title IN %@", ["Cancel", "取消"])).firstMatch
+            let cancel = retry.buttons["Cancel"]
             XCTAssertTrue(cancel.waitForExistence(timeout: 8))
             cancel.click()
             XCTAssertTrue(retry.waitForNonExistence(timeout: 10))
@@ -465,7 +468,7 @@ final class GitDialogUITests: XCTestCase {
         }
     }
 
-    func testHistoricalTagReplacementRejectsMovedRefAndRetainsAnnotation() throws {
+    func testHistoricalTagReplacementRejectsMovedObjectAndWritesLightweight() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("tag-replace.txt", text: "selected\n")
         try fixture.initializeGit()
@@ -487,80 +490,64 @@ final class GitDialogUITests: XCTestCase {
 
         func presentCreate() -> XCUIElement {
             openCommitMenu("E2E fixture history", in: app)
-            let item = app.menuItems.matching(NSPredicate(format: "title IN %@",
-                ["Create Tag at Commit…", "在此创建标签…"])).firstMatch
+            let item = app.menuItems["Create Tag at Commit…"]
             XCTAssertTrue(item.waitForExistence(timeout: 8))
             item.click()
             let sheet = app.windows.firstMatch.sheets.firstMatch
             XCTAssertTrue(sheet.waitForExistence(timeout: 15))
             let name = sheet.textFields.firstMatch
-            let note = sheet.textViews.firstMatch
             XCTAssertTrue(name.waitForExistence(timeout: 8))
-            XCTAssertTrue(note.waitForExistence(timeout: 8))
             name.click()
             name.typeText("ui-replace-tag")
-            note.click()
-            note.typeText("E2E annotation retained")
-            let create = sheet.buttons.matching(NSPredicate(format: "title IN %@",
-                ["Add Tag", "添加标签"])).firstMatch
+            let create = sheet.buttons["Add Tag"]
             XCTAssertTrue(create.waitForExistence(timeout: 8))
             create.click()
             let replacement = app.windows.firstMatch.sheets.firstMatch
-            let button = replacement.buttons.matching(NSPredicate(format: "title IN %@",
-                ["Replace Existing Tag", "替换已有标签"])).firstMatch
+            let button = replacement.buttons["Replace Existing Tag"]
             XCTAssertTrue(button.waitForExistence(timeout: 15))
             return replacement
         }
 
         let first = presentCreate()
-        let choose = first.buttons.matching(NSPredicate(format: "title IN %@",
-            ["Choose Another Name", "选择其他名称"])).firstMatch
+        let choose = first.buttons["Choose Another Name"]
         XCTAssertTrue(choose.waitForExistence(timeout: 8))
         choose.click()
         let retry = app.windows.firstMatch.sheets.firstMatch
         let name = retry.textFields.firstMatch
-        let annotation = retry.textViews.firstMatch
         XCTAssertTrue(name.waitForExistence(timeout: 12))
-        XCTAssertTrue(annotation.waitForExistence(timeout: 8))
         XCTAssertEqual(name.value as? String, "ui-replace-tag")
-        XCTAssertEqual(annotation.value as? String, "E2E annotation retained")
-        let type = retry.popUpButtons.firstMatch
-        XCTAssertTrue(type.waitForExistence(timeout: 8))
-        XCTAssertTrue(["Annotated", "带注释标签"].contains(type.value as? String ?? ""))
-        let cancel = retry.buttons.matching(NSPredicate(format: "title IN %@",
-            ["Cancel", "取消"])).firstMatch
+        let cancel = retry.buttons["Cancel"]
         XCTAssertTrue(cancel.waitForExistence(timeout: 8))
         cancel.click()
         XCTAssertTrue(retry.waitForNonExistence(timeout: 10))
         XCTAssertEqual(try fixture.git(["rev-parse", ref]), oldOID)
 
         let stale = presentCreate()
-        try fixture.git(["update-ref", ref, String(decoding: moved, as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)])
-        XCTAssertEqual(try fixture.git(["rev-parse", ref]), moved)
-        stale.buttons.matching(NSPredicate(format: "title IN %@",
-            ["Replace Existing Tag", "替换已有标签"])).firstMatch.click()
+        try fixture.git(["tag", "--no-sign", "-a", "-f", "-m", "external annotation", "ui-replace-tag",
+                         String(decoding: existing, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)])
+        let movedTag = try fixture.git(["rev-parse", ref])
+        XCTAssertNotEqual(movedTag, oldOID)
+        XCTAssertEqual(try fixture.git(["rev-parse", ref + "^{commit}"]), existing)
+        stale.buttons["Replace Existing Tag"].click()
         XCTAssertTrue(stale.waitForNonExistence(timeout: 10))
         let unexpectedMutation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            (try? fixture.git(["rev-parse", ref])) != moved
+            (try? fixture.git(["rev-parse", ref])) != movedTag
         }, object: nil)
         unexpectedMutation.isInverted = true
         XCTAssertEqual(XCTWaiter.wait(for: [unexpectedMutation], timeout: 2), .completed,
-                       "Stale tag confirmation must never overwrite externally changed OID")
-        XCTAssertEqual(try fixture.git(["rev-parse", ref]), moved)
+                       "Even changing only the annotation invalidates the old confirmation")
+        XCTAssertEqual(try fixture.git(["rev-parse", ref]), movedTag)
 
         let fresh = presentCreate()
-        let replace = fresh.buttons.matching(NSPredicate(format: "title IN %@",
-            ["Replace Existing Tag", "替换已有标签"])).firstMatch
+        let replace = fresh.buttons["Replace Existing Tag"]
         XCTAssertTrue(replace.waitForExistence(timeout: 8))
         replace.click()
         let updated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             (try? fixture.git(["rev-parse", ref + "^{commit}"])) == selected
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 25), .completed)
-        XCTAssertEqual(try fixture.git(["cat-file", "-t", ref]), Data("tag\n".utf8))
-        XCTAssertTrue(String(decoding: try fixture.git(["cat-file", "-p", ref]),
-                             as: UTF8.self).contains("E2E annotation retained"))
+        XCTAssertEqual(try fixture.git(["cat-file", "-t", ref]), Data("commit\n".utf8))
+        XCTAssertEqual(try fixture.git(["rev-parse", ref]), selected)
         XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), moved)
         XCTAssertEqual(try Data(contentsOf: file), Data("moved\n".utf8))
         XCTAssertEqual(try fixture.git(["status", "--porcelain=v1"]), Data())
@@ -1501,7 +1488,7 @@ final class GitDialogUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), Data("working head\n".utf8))
     }
 
-    func testHistoricalTagSheetPreservesAnnotationAndCreatesAtChosenCommit() throws {
+    func testHistoricalTagSheetOnlyShowsNameAndCreatesLightweightAtChosenCommit() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("tag.txt", text: "old\n")
         try fixture.initializeGit()
@@ -1512,77 +1499,117 @@ final class GitDialogUITests: XCTestCase {
         try fixture.git(["commit", "-qam", "post-tag revision"])
         let head = try fixture.git(["rev-parse", "HEAD"])
         XCTAssertNotEqual(old, head)
-        let app = try launchGit(fixture)
+        let app = try launchGit(fixture, language: "en")
 
-        func present() -> XCUIElement {
-            openCommitMenu("E2E fixture history", in: app)
-            let option = app.menuItems.matching(NSPredicate(
-                format: "title IN %@", ["Create Tag at Commit…", "在此创建标签…"])).firstMatch
-            XCTAssertTrue(option.waitForExistence(timeout: 10))
-            option.click()
-            let sheet = app.windows.firstMatch.sheets.firstMatch
-            XCTAssertTrue(sheet.waitForExistence(timeout: 15))
-            return sheet
-        }
-        let initial = present()
+        let initial = openTagCreation(in: app)
         let name = initial.textFields.firstMatch
-        let note = initial.textViews.firstMatch
-        let type = initial.popUpButtons.firstMatch
         XCTAssertTrue(name.waitForExistence(timeout: 8))
-        XCTAssertTrue(note.waitForExistence(timeout: 8))
-        XCTAssertTrue(type.waitForExistence(timeout: 8))
-        let add = initial.buttons.matching(NSPredicate(
-            format: "title IN %@", ["Add Tag", "添加标签"])).firstMatch
+        XCTAssertEqual(initial.textFields.count, 1)
+        XCTAssertEqual(initial.textViews.count, 0)
+        XCTAssertEqual(initial.popUpButtons.count, 0)
+        XCTAssertEqual(initial.checkBoxes.count, 0)
+        for label in ["Add Tag", "Repository ", "Commit ", "Tag Type", "Tag Message"] {
+            XCTAssertFalse(initial.staticTexts.matching(NSPredicate(
+                format: "label BEGINSWITH %@", label)).firstMatch.exists, label)
+        }
+        let add = initial.buttons["Add Tag"]
         XCTAssertTrue(add.waitForExistence(timeout: 8))
         XCTAssertFalse(add.isEnabled)
         name.click()
-        name.typeText("ui-annotated-old")
-        note.click()
-        note.typeText("E2E annotation retained")
-        type.click()
-        let lightweight = app.menuItems.matching(NSPredicate(
-            format: "title IN %@", ["Lightweight", "轻量标签"])).firstMatch
-        XCTAssertTrue(lightweight.waitForExistence(timeout: 8))
-        lightweight.click()
-        XCTAssertEqual(note.value as? String, "E2E annotation retained",
-                       "Switching to lightweight must not erase the unsaved annotation")
-        type.click()
-        let annotated = app.menuItems.matching(NSPredicate(
-            format: "title IN %@", ["Annotated", "带注释标签"])).firstMatch
-        XCTAssertTrue(annotated.waitForExistence(timeout: 8))
-        annotated.click()
-        XCTAssertEqual(note.value as? String, "E2E annotation retained")
-        let cancel = initial.buttons.matching(NSPredicate(
-            format: "title IN %@", ["Cancel", "取消"])).firstMatch
-        XCTAssertTrue(cancel.waitForExistence(timeout: 8))
-        cancel.click()
+        name.typeText("ui-lightweight-old")
+        app.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(initial.waitForNonExistence(timeout: 10))
-        XCTAssertThrowsError(try fixture.git(["rev-parse", "--verify", "refs/tags/ui-annotated-old"]))
-        XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), head)
+        let ref = "refs/tags/ui-lightweight-old"
+        XCTAssertThrowsError(try fixture.git(["rev-parse", "--verify", ref]))
 
-        let confirmed = present()
+        let confirmed = openTagCreation(in: app)
         let tagName = confirmed.textFields.firstMatch
-        let annotation = confirmed.textViews.firstMatch
         XCTAssertTrue(tagName.waitForExistence(timeout: 8))
-        XCTAssertTrue(annotation.waitForExistence(timeout: 8))
         tagName.click()
-        tagName.typeText("ui-annotated-old")
-        annotation.click()
-        annotation.typeText("E2E selected old revision")
-        let create = confirmed.buttons.matching(NSPredicate(
-            format: "title IN %@", ["Add Tag", "添加标签"])).firstMatch
-        XCTAssertTrue(create.isEnabled)
-        create.click()
+        tagName.typeText("ui-lightweight-old")
+        XCTAssertTrue(confirmed.buttons["Add Tag"].isEnabled)
+        app.typeKey(.return, modifierFlags: [])
         let tagged = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            (try? fixture.git(["rev-parse", "refs/tags/ui-annotated-old^{commit}"])) == old
+            (try? fixture.git(["rev-parse", ref])) == old
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [tagged], timeout: 25), .completed)
-        XCTAssertEqual(try fixture.git(["cat-file", "-t", "refs/tags/ui-annotated-old"]),
-                       Data("tag\n".utf8))
-        XCTAssertTrue(String(decoding: try fixture.git(["cat-file", "-p", "refs/tags/ui-annotated-old"]),
-                             as: UTF8.self).contains("E2E selected old revision"))
+        XCTAssertEqual(try fixture.git(["cat-file", "-t", ref]), Data("commit\n".utf8))
         XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), head)
         XCTAssertEqual(try Data(contentsOf: file), Data("new\n".utf8))
+    }
+
+    func testTagCreationPushesOnlySelectedRemoteAndCancellationKeepsLocalTag() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let remoteFixture = try WorkspaceUITestFixture(in: self)
+        _ = try fixture.file("tag-push.txt", text: "selected\n")
+        try fixture.initializeGit()
+        let head = try fixture.git(["rev-parse", "HEAD"])
+        for remote in ["origin", "backup"] {
+            let bare = remoteFixture.root.appendingPathComponent(remote + ".git")
+            try fixture.git(["init", "--bare", bare.path])
+            try fixture.git(["remote", "add", remote, bare.path])
+        }
+        let app = try launchGit(fixture, language: "en")
+
+        for shouldPush in [false, true] {
+            let tag = shouldPush ? "ui-push-backup" : "ui-cancel-push"
+            let ref = "refs/tags/" + tag
+            let sheet = openTagCreation(in: app)
+            let name = sheet.textFields.firstMatch
+            XCTAssertTrue(name.waitForExistence(timeout: 8))
+            name.click()
+            name.typeText(tag)
+            let push = sheet.checkBoxes["Push to Remote"]
+            let add = sheet.buttons["Add Tag"]
+            let backup = sheet.radioButtons["backup"]
+            XCTAssertTrue(push.waitForExistence(timeout: 8))
+            XCTAssertEqual(String(describing: push.value ?? ""), "0")
+            XCTAssertEqual(sheet.popUpButtons.count, 0)
+            XCTAssertFalse(backup.exists)
+            XCTAssertTrue(add.isEnabled)
+            push.click()
+            XCTAssertTrue(backup.waitForExistence(timeout: 8))
+            XCTAssertFalse(add.isEnabled, "Do not pick a remote implicitly")
+            backup.click()
+            XCTAssertTrue(add.isEnabled)
+            add.click()
+
+            let warning = app.windows.firstMatch.sheets.firstMatch
+            let proceed = warning.buttons["Proceed to Push"]
+            XCTAssertTrue(proceed.waitForExistence(timeout: 12))
+            XCTAssertEqual(try fixture.git(["rev-parse", ref]), head)
+            XCTAssertEqual(try fixture.git(["cat-file", "-t", ref]), Data("commit\n".utf8))
+            XCTAssertTrue(try fixture.git(["ls-remote", "origin", ref]).isEmpty)
+            XCTAssertTrue(try fixture.git(["ls-remote", "backup", ref]).isEmpty)
+            if shouldPush {
+                proceed.click()
+                let expected = String(decoding: head, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    + "\t" + ref + "\n"
+                let pushed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    (try? fixture.git(["ls-remote", "backup", ref])) == Data(expected.utf8)
+                }, object: nil)
+                XCTAssertEqual(XCTWaiter.wait(for: [pushed], timeout: 15), .completed)
+            } else {
+                warning.buttons["Cancel"].click()
+                XCTAssertTrue(warning.waitForNonExistence(timeout: 8))
+                XCTAssertTrue(try fixture.git(["ls-remote", "backup", ref]).isEmpty)
+            }
+            XCTAssertTrue(try fixture.git(["ls-remote", "origin", ref]).isEmpty)
+            XCTAssertEqual(try fixture.git(["rev-parse", ref]), head)
+        }
+        XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), head)
+        XCTAssertEqual(try fixture.git(["status", "--porcelain=v1"]), Data())
+    }
+
+    private func openTagCreation(in app: XCUIApplication) -> XCUIElement {
+        openCommitMenu("E2E fixture history", in: app)
+        let option = app.menuItems["Create Tag at Commit…"]
+        XCTAssertTrue(option.waitForExistence(timeout: 10))
+        option.click()
+        let sheet = app.windows.firstMatch.sheets.firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 15))
+        return sheet
     }
 
     private func launchGit(_ fixture: WorkspaceUITestFixture, language: String? = nil) throws -> XCUIApplication {

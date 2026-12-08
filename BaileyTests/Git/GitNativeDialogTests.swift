@@ -118,25 +118,51 @@ final class GitNativeDialogTests: XCTestCase {
         XCTAssertFalse(pull.isDestructive)
     }
 
-    func testTagCreatePreservesAnnotationAndValidatesNameBeforeProceeding() {
-        let invalid = GitTagDialog(kind: .create(remotes: ["origin"]), title: "Add", detail: "HEAD",
-                                   initialRemote: "deleted")
+    func testTagCreateUsesNoHeadingAndOnlyRestoresAnAvailableRemote() {
+        for remotes in [[], ["origin"], ["origin", "backup"]] {
+            let create = GitTagDialog(kind: .create(remotes: remotes))
+            XCTAssertNil(create.title)
+            XCTAssertNil(create.detail)
+            XCTAssertFalse(create.pushOnCreate)
+            XCTAssertNil(create.creationRemote)
+            XCTAssertFalse(create.canConfirm)
+        }
+
+        let invalid = GitTagDialog(kind: .create(remotes: ["origin"]),
+                                   initialName: "\n  ", initialRemote: "deleted")
         XCTAssertFalse(invalid.canConfirm)
-        XCTAssertNil(invalid.selectedRemote)
-        let retry = GitTagDialog(kind: .create(remotes: ["origin", "backup"]), title: "Add", detail: "historical",
-                                  initialName: "修复-v2", initialMessage: "中文\n说明", initialRemote: "backup")
+        XCTAssertFalse(invalid.pushOnCreate)
+        XCTAssertNil(invalid.creationRemote)
+        let retry = GitTagDialog(kind: .create(remotes: ["origin", "backup"]),
+                                 initialName: "修复-v2", initialRemote: "backup")
         XCTAssertEqual(retry.name, "修复-v2")
-        XCTAssertEqual(retry.selectedType, .annotated)
-        XCTAssertEqual(retry.selectedRemote, "backup")
+        XCTAssertTrue(retry.pushOnCreate)
+        XCTAssertEqual(retry.creationRemote, "backup")
         XCTAssertTrue(retry.canConfirm)
-        retry.selectedType = .lightweight
-        XCTAssertEqual(retry.message, "中文\n说明")
-        retry.selectedType = .annotated
-        XCTAssertEqual(retry.message, "中文\n说明")
         retry.name = "\n  "
         XCTAssertFalse(retry.canConfirm)
         retry.name = "next"
         XCTAssertTrue(retry.canConfirm)
+    }
+
+    func testTagCreateCheckboxRequiresExplicitChoiceOnlyWithMultipleRemotes() {
+        let single = GitTagDialog(kind: .create(remotes: ["origin"]), initialName: "v1")
+        single.pushOnCreate = true
+        XCTAssertTrue(single.canConfirm)
+        XCTAssertEqual(single.creationRemote, "origin")
+
+        let multiple = GitTagDialog(kind: .create(remotes: ["origin", "backup"]), initialName: "v1")
+        multiple.pushOnCreate = true
+        XCTAssertFalse(multiple.canConfirm)
+        XCTAssertNil(multiple.creationRemote)
+        multiple.selectedRemote = "removed-remote"
+        XCTAssertFalse(multiple.canConfirm)
+        multiple.selectedRemote = "backup"
+        XCTAssertTrue(multiple.canConfirm)
+        XCTAssertEqual(multiple.creationRemote, "backup")
+        multiple.pushOnCreate = false
+        XCTAssertTrue(multiple.canConfirm)
+        XCTAssertNil(multiple.creationRemote)
     }
 
     func testTagDeleteAlwaysDestructiveAndLocalByDefault() {

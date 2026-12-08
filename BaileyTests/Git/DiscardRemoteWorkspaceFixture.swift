@@ -17,6 +17,7 @@ actor DiscardRemoteWorkspaceFixture: WorkspaceBackend {
     private var failOperationMarker = false
     private var failWorktreeList = false
     private var pauseNextGit = false
+    private var pauseGitArguments: [String]?
     private var pauseHistory = false
     private var pauseRefs = false
     private var pauseHistoryMain = false
@@ -54,6 +55,7 @@ actor DiscardRemoteWorkspaceFixture: WorkspaceBackend {
     func setOperationMarkerUnavailable(_ value: Bool) { failOperationMarker = value }
     func setWorktreeListUnavailable(_ value: Bool) { failWorktreeList = value }
     func suspendNextGitRequest() { pauseNextGit = true }
+    func suspendGitRequest(arguments: [String]) { pauseGitArguments = arguments }
     func suspendHistoryRequest() { pauseHistory = true }
     func suspendRefSnapshotRequest() { pauseRefs = true }
     func omitNextBatch() { emptyNextBatch = true }
@@ -123,7 +125,9 @@ actor DiscardRemoteWorkspaceFixture: WorkspaceBackend {
         let script = stdin.flatMap { String(data: $0, encoding: .utf8) } ?? ""
         let historyRequest = script.contains("git 'log' ")
         let refsRequest = script.contains(" LC_ALL=C git 'for-each-ref' ")
-        if pauseNextGit || (pauseHistory && historyRequest) || (pauseRefs && refsRequest) {
+        let matchesArguments = argv.first == "git" && pauseGitArguments == Array(argv.dropFirst())
+        if pauseNextGit || matchesArguments || (pauseHistory && historyRequest) || (pauseRefs && refsRequest) {
+            if matchesArguments { pauseGitArguments = nil }
             pauseNextGit = false
             pauseHistory = false
             pauseRefs = false

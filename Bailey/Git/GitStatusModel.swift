@@ -1109,8 +1109,6 @@ final class GitStatusModel {
         var upstream: Upstream? = nil
     }
 
-    nonisolated enum TagType: Sendable { case annotated, lightweight }
-
     nonisolated struct TagDetails: Sendable {
         nonisolated enum Verification: Sendable { case unsigned, valid, unverified }
         let name: String
@@ -3346,8 +3344,7 @@ final class GitStatusModel {
     }
 
     func createTag(
-        named name: String, at commitOID: String, type: TagType, message: String,
-        replacing expectedOID: String?, target: ActionTarget,
+        named name: String, at commitOID: String, replacing expectedOID: String?, target: ActionTarget,
         completion: (@MainActor (Bool) -> Void)? = nil
     ) {
         guard isCurrent(target, requiresStableHead: false),
@@ -3364,15 +3361,16 @@ final class GitStatusModel {
             return
         }
         let refName = "refs/tags/" + name
-        var args = ["tag"]
-        if expectedOID != nil { args.append("-f") }
-        if type == .annotated { args += ["-a", "-m", message] }
-        args += ["--", name, commitOID]
+        let command = if let expectedOID {
+            // Compare the raw tag object in the same ref transaction that replaces it.
+            ["update-ref", "--no-deref", refName, commitOID, expectedOID]
+        } else {
+            ["tag", "--no-sign", "--", name, commitOID]
+        }
         perform(
             label: String(localized: "Create tag \(name)", table: "Git"),
-            commands: [args], requiresStableHead: false,
+            commands: [command], requiresStableHead: false,
             preflight: [["check-ref-format", refName]],
-            expectedRef: expectedOID.map { (name: refName, oid: $0) },
             completion: completion
         )
     }
@@ -3429,24 +3427,6 @@ final class GitStatusModel {
             expectedRef: (name: refName, oid: oid),
             completion: completion
         )
-    }
-
-    /// Resolve a just-created Tag before the asynchronous status refresh finishes.
-    /// The peeled target must still be the Commit chosen in the original dialog.
-    func tagOID(named name: String, pointingAt commitOID: String, target: ActionTarget) async -> String? {
-        guard isCurrent(target, requiresStableHead: false) else { return nil }
-        let generation = contextGeneration
-        let reference = "refs/tags/" + name
-        let peeled = await GitCommandExecution.run(
-            ["rev-parse", "--verify", reference + "^{commit}"], in: repoRoot, backend: backend
-        )
-        let object = await referenceOID(named: reference, target: target)
-        guard generation == contextGeneration, isCurrent(target, requiresStableHead: false),
-              peeled.status == 0, let object,
-              peeled.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == commitOID else {
-            return nil
-        }
-        return object
     }
 
     /// Git Graph's warning is about *known local tracking refs*, not a query

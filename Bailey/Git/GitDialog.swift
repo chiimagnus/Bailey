@@ -14,16 +14,20 @@ struct GitDialog: Identifiable {
 }
 
 struct GitDialogForm<Controls: View, Actions: View>: View {
-    let title: String
-    let detail: String
+    let title: String?
+    let detail: String?
     @ViewBuilder let controls: () -> Controls
     @ViewBuilder let actions: () -> Actions
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: title).font(.headline).accessibilityAddTraits(.isHeader)
-                Text(verbatim: detail).font(.subheadline).foregroundStyle(.secondary)
+            if let title {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: title).font(.headline).accessibilityAddTraits(.isHeader)
+                    if let detail {
+                        Text(verbatim: detail).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                }
             }
             controls()
             ConfirmationActions { actions() }
