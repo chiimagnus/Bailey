@@ -301,8 +301,12 @@ final class FileTreeModel {
 
     var selectedDirectoryPath: String? {
         guard let item = selectedItem else { return nil }
-        return item.isDirectory ? (selectedCompactPath ?? item.path)
-            : (item.path as NSString).deletingLastPathComponent
+        if item.isDirectory, let selectedCompactPath { return selectedCompactPath }
+        return operationDirectory(for: item)
+    }
+
+    func operationDirectory(for item: Item) -> String {
+        item.isDirectory ? item.path : (item.path as NSString).deletingLastPathComponent
     }
 
     var selectedOperationPaths: [String] {

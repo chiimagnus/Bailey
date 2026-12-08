@@ -4538,6 +4538,14 @@ final class FileTreeTests: XCTestCase {
         let compact = try XCTUnwrap(tree.items.first { $0.path == c.path })
         XCTAssertEqual(compact.displayName, "a1 / b1 / c1")
         XCTAssertEqual(compact.compactComponents.map(\.path), [a.path, b.path, c.path])
+        for part in compact.compactComponents {
+            XCTAssertEqual(tree.operationDirectory(for: compact.item(for: part)), part.path)
+        }
+        let existing = c.appendingPathComponent("existing.swift")
+        let file = try XCTUnwrap(tree.items.first { $0.path == existing.path })
+        tree.select(file)
+        XCTAssertEqual(tree.selectedDirectoryPath, c.path)
+        XCTAssertEqual(tree.operationDirectory(for: file), c.path)
 
         tree.select(compact)
         tree.select(try XCTUnwrap(tree.items.first { $0.path == other.path }), toggling: true)

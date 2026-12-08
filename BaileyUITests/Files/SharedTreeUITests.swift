@@ -188,6 +188,96 @@ final class SharedTreeUITests: XCTestCase {
         "Completed move must remove obsolete file URLs from the clipboard")
     }
 
+    func testFileContextPasteAndMoveUseTheClickedFilesParent() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let anchor = try fixture.file("destination/anchor.txt", text: "untouched anchor\n")
+        let selected = try fixture.file("selected.txt", text: "existing keyboard target\n")
+        let copiedSource = try fixture.file("sources/copy-中文.txt", text: "exact copy bytes\n")
+        let movedSource = try fixture.file("sources/move-中文.txt", text: "exact move bytes\n")
+        let parent = anchor.deletingLastPathComponent()
+        let copied = parent.appendingPathComponent(copiedSource.lastPathComponent)
+        let moved = parent.appendingPathComponent(movedSource.lastPathComponent)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        WorkspaceUITestSupport.element("bailey.dock.files", in: app).click()
+        let window = app.windows.firstMatch
+        let folder = window.descendants(matching: .any)
+            .matching(identifier: "bailey.tree.folder")
+            .matching(NSPredicate(format: "label == %@", "destination")).firstMatch
+        XCTAssertTrue(folder.waitForExistence(timeout: 15))
+        folder.click()
+        let anchorRow = WorkspaceUITestSupport.fileRow(anchor, in: window)
+        let selectedRow = WorkspaceUITestSupport.fileRow(selected, in: window)
+        XCTAssertTrue(anchorRow.waitForExistence(timeout: 15) && selectedRow.exists)
+        selectedRow.click()
+        XCTAssertTrue(selectedRow.isSelected && !anchorRow.isSelected)
+
+        let board = NSPasteboard.general
+        func fileContextMenu() -> XCUIElement {
+            anchorRow.rightClick()
+            let menu = window.menus.matching(identifier: "bailey.tree.file").firstMatch
+            XCTAssertTrue(menu.waitForExistence(timeout: 8))
+            XCTAssertTrue(selectedRow.isSelected && !anchorRow.isSelected,
+                          "Right-click must not reroute by changing the keyboard selection")
+            return menu
+        }
+        func putFinderTypeURL(_ url: URL) {
+            board.clearContents()
+            XCTAssertTrue(board.writeObjects([url as NSURL]))
+            XCTAssertNotNil(board.availableType(from: [.fileURL]))
+            XCTAssertNil(board.availableType(from: [
+                NSPasteboard.PasteboardType("com.chiimagnus.bailey.files.transfer")
+            ]), "Explicit Move must not depend on a private cut token")
+        }
+        func waitForTransfer(_ destination: URL, from source: URL, removesSource: Bool) {
+            let done = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                FileManager.default.fileExists(atPath: destination.path)
+                    && FileManager.default.fileExists(atPath: source.path) != removesSource
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [done], timeout: 20), .completed)
+            XCTAssertFalse(FileManager.default.fileExists(
+                atPath: fixture.root.appendingPathComponent(source.lastPathComponent).path
+            ), "An open right-click menu must use the clicked file, not the keyboard target")
+        }
+
+        board.clearContents()
+        XCTAssertTrue(board.setString("Text is not a file", forType: .string))
+        let emptyMenu = fileContextMenu()
+        let disabledPaste = WorkspaceUITestSupport.menuItem("Paste", in: emptyMenu)
+        XCTAssertTrue(disabledPaste.exists, "A single file should expose Paste just like a folder")
+        XCTAssertFalse(disabledPaste.isEnabled)
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(emptyMenu.waitForNonExistence(timeout: 5))
+
+        putFinderTypeURL(copiedSource)
+        let menu = fileContextMenu()
+        let paste = WorkspaceUITestSupport.menuItem("Paste", in: menu)
+        let moveHere = WorkspaceUITestSupport.menuItem("Move Here", in: menu)
+        XCTAssertTrue(paste.isEnabled && moveHere.isEnabled)
+        try WorkspaceUITestSupport.assertOptionAlternate(paste, moveHere, leadingLabelOnly: true)
+        app.typeKey("v", modifierFlags: .command)
+        waitForTransfer(copied, from: copiedSource, removesSource: false)
+        XCTAssertEqual(try Data(contentsOf: copied), try Data(contentsOf: copiedSource))
+
+        putFinderTypeURL(movedSource)
+        XCTAssertTrue(WorkspaceUITestSupport.menuItem("Move Here", in: fileContextMenu()).isEnabled)
+        app.typeKey("v", modifierFlags: [.command, .option])
+        waitForTransfer(moved, from: movedSource, removesSource: true)
+        XCTAssertEqual(try Data(contentsOf: moved), Data("exact move bytes\n".utf8))
+        XCTAssertEqual(try Data(contentsOf: anchor), Data("untouched anchor\n".utf8))
+        XCTAssertEqual(try Data(contentsOf: selected), Data("existing keyboard target\n".utf8))
+
+        putFinderTypeURL(copiedSource)
+        XCUIElement.perform(withKeyModifiers: .command) { anchorRow.click() }
+        XCTAssertTrue(anchorRow.isSelected && selectedRow.isSelected)
+        anchorRow.rightClick()
+        let multi = window.menus.matching(identifier: "bailey.tree.file").firstMatch
+        XCTAssertTrue(multi.waitForExistence(timeout: 8))
+        XCTAssertFalse(WorkspaceUITestSupport.menuItem("Paste", in: multi).exists)
+        XCTAssertFalse(WorkspaceUITestSupport.menuItem("Move Here", in: multi).exists)
+        app.typeKey(.escape, modifierFlags: [])
+    }
+
     func testFileAndFolderContextMenusDoNotBrowseOrOpen() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let nested = try fixture.file("folder/real-file.swift", text: "original file bytes\n")
