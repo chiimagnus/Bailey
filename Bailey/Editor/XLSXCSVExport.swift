@@ -72,10 +72,9 @@ struct XLSXCSVExportRequest {
                 String(localized: "A file already exists at that location. Choose a new name.", table: "Editor")
             } else { issue.localizedDescription }
         }
-        let alert = NSAlert()
-        alert.messageText = String(localized: "Could not export this worksheet.", table: "Editor")
-        alert.informativeText = reason
-        alert.beginSheetModal(for: window) { _ in }
+        WorkspaceDialogs.owner(of: window)?.inform(
+            String(localized: "Could not export this worksheet.", table: "Editor"), reason
+        )
     }
 }
 

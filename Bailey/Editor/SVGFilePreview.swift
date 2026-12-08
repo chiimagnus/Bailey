@@ -256,6 +256,7 @@ final class SVGPreviewScrollView: PreviewScrollView {
     private var outputRequest: String?
     private var outputTask: Task<Void, Never>?
     private weak var outputSheet: NSWindow?
+    private var copyDialog: (owner: WorkspaceDialogs, id: UUID)?
 
     init(render: @escaping SVGArtwork.ViewportRender = SVGArtwork.renderViewport) {
         self.render = render
@@ -313,6 +314,8 @@ final class SVGPreviewScrollView: PreviewScrollView {
         outputTask = nil
         if let sheet = outputSheet { sheet.sheetParent?.endSheet(sheet, returnCode: .cancel) }
         outputSheet = nil
+        if let copyDialog { copyDialog.owner.cancel(copyDialog.id) }
+        copyDialog = nil
         if outputFile?.graphicViewport === self, outputFile !== file { outputFile?.graphicViewport = nil }
         outputFile = file
         file?.graphicViewport = self
@@ -333,12 +336,12 @@ final class SVGPreviewScrollView: PreviewScrollView {
     @objc private func exportPNG() { presentOutput(exporting: true) }
 
     private func presentOutput(exporting: Bool) {
-        guard outputTask == nil, outputSheet == nil, let window, let file = outputFile,
+        guard outputTask == nil, outputSheet == nil, copyDialog == nil, let window, let file = outputFile,
               let request = outputRequest, let artwork = file.svgOutputDrawing(request: request) else { return }
         let settings = SVGPNGSettings(size: artwork.image.size)
-        let accessory = NSHostingView(rootView: SVGPNGOptionsView(settings: settings))
-        accessory.frame.size = accessory.fittingSize
         if exporting {
+            let accessory = NSHostingView(rootView: SVGPNGOptionsView(settings: settings))
+            accessory.frame.size = accessory.fittingSize
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.png]
             panel.canCreateDirectories = true
@@ -353,19 +356,31 @@ final class SVGPreviewScrollView: PreviewScrollView {
                 self.runOutput(file, request: request, settings: settings, destination: destination)
             }
         } else {
-            let alert = NSAlert()
-            alert.messageText = String(localized: "Copy PNG…", table: "Editor")
-            alert.accessoryView = accessory
-            alert.addButton(withTitle: String(localized: "Copy", table: "Editor"))
-            alert.addButton(withTitle: String(localized: "Cancel", table: "Editor"))
-            alert.applyConfirmationKeys()
-            outputSheet = alert.window
-            alert.beginSheetModal(for: window) { [weak self, weak file] response in
-                guard let self, let file, self.outputRequest == request, self.outputFile === file else { return }
-                self.outputSheet = nil
-                guard response == .alertFirstButtonReturn else { return }
-                self.runOutput(file, request: request, settings: settings, destination: nil)
+            guard window.isVisible, let dialogs = WorkspaceDialogs.owner(of: window) else { return }
+            let isCurrent = { [weak self, weak file, weak window] in
+                guard let self, let file, let window else { return false }
+                return self.window === window && self.outputRequest == request && self.outputFile === file
             }
+            let clear = { [weak self, weak file] in
+                guard let self, let file, self.outputRequest == request, self.outputFile === file else { return }
+                self.copyDialog = nil
+            }
+            let id = dialogs.present(isCurrent: isCurrent, cancel: clear) { [weak self, weak file] finish in
+                WorkspaceDialogForm(title: String(localized: "Copy PNG…", table: "Editor")) {
+                    SVGPNGOptionsView(settings: settings)
+                } actions: {
+                    ConfirmationButton(String(localized: "Cancel", table: "Editor"), kind: .cancel) {
+                        finish(clear)
+                    }
+                    ConfirmationButton(String(localized: "Copy", table: "Editor"), kind: .confirm) {
+                        finish {
+                            clear()
+                            if let file { self?.runOutput(file, request: request, settings: settings, destination: nil) }
+                        }
+                    }
+                }
+            }
+            copyDialog = (dialogs, id)
         }
     }
 
@@ -388,11 +403,9 @@ final class SVGPreviewScrollView: PreviewScrollView {
     }
 
     private func showOutputError(_ message: String) {
-        guard let window else { return }
-        let alert = NSAlert()
-        alert.messageText = String(localized: "Could not output PNG.", table: "Editor")
-        alert.informativeText = message
-        alert.beginSheetModal(for: window) { _ in }
+        WorkspaceDialogs.owner(of: window)?.inform(
+            String(localized: "Could not output PNG.", table: "Editor"), message
+        )
     }
 
     func clear() {
