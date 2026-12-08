@@ -1607,6 +1607,8 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(DockDropHitTest.edge(at: CGPoint(x: 160, y: 317), in: frame), .bottom)
         XCTAssertNil(DockDropHitTest.edge(at: CGPoint(x: 160, y: 170), in: frame))
         XCTAssertNil(DockDropHitTest.edge(at: CGPoint(x: 12, y: 25), in: frame))
+        XCTAssertNil(DockDropHitTest.edge(at: CGPoint(x: 160, y: 47.5), in: frame))
+        XCTAssertEqual(DockDropHitTest.edge(at: CGPoint(x: 160, y: 48.5), in: frame), .top)
 
         let dock = DockWorkspaceModel(layout: .init())
         let groups = dock.root.groups

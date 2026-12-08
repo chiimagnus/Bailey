@@ -154,7 +154,7 @@ final class DockTabDragCoordinator {
     func insertionX(in group: DockGroup) -> CGFloat? {
         guard let position, position.destination == group.id, position.edge == nil,
               let frame = position.destinationFrame,
-              position.location.y >= frame.minY, position.location.y < frame.minY + 38,
+              position.location.y >= frame.minY, position.location.y < frame.minY + DockMetrics.headerHeight,
               let index = position.index, !group.items.isEmpty else { return nil }
         if index < group.items.count, let bounds = tabs[group.id]?[group.items[index]] {
             return bounds.minX
@@ -178,7 +178,7 @@ final class DockTabDragCoordinator {
             let frame = hit.frame
             edge = DockDropHitTest.edge(at: location, in: frame)
             if edge == nil {
-                if location.y <= frame.minY + 38 {
+                if location.y < frame.minY + DockMetrics.headerHeight {
                     let mounted = tabs[target.id] ?? [:]
                     insertIndex = target.items.firstIndex { tab in
                         mounted[tab].map { location.x < $0.midX } ?? false
@@ -405,8 +405,7 @@ private struct EmptyDockGroup: View {
                 }
                 WindowDragArea().frame(maxWidth: .infinity)
             }
-            .frame(height: 38)
-            .overlay(alignment: .bottom) { Color(nsColor: Theme.divider).frame(height: 1) }
+            .frame(height: DockMetrics.headerHeight)
             let hasProjectsPanel = group.items.contains(.projects)
             ZStack {
                 if hasProjectsPanel { ProjectsPanelView(manager: manager) }
@@ -548,14 +547,11 @@ struct DockTabGroupView: View {
         let _ = themeChanges.revision
         VStack(spacing: 0) {
             header
-                .frame(height: 38)
+                .frame(height: DockMetrics.headerHeight)
                 .onDrop(of: [UTType.fileURL.identifier], delegate: FinderWindowDrop(
                     manager: manager,
                     destination: (projectID: project.id, groupID: group.id)
                 ))
-                .overlay(alignment: .bottom) {
-                    Color(nsColor: Theme.divider).frame(height: 1)
-                }
                 .overlay {
                     GeometryReader { geometry in
                         if let x = dragging.insertionX(in: group) {
@@ -563,7 +559,7 @@ struct DockTabGroupView: View {
                                 .fill(Color(nsColor: Theme.accent))
                                 .frame(width: 2, height: 19)
                                 .shadow(color: Color(nsColor: Theme.accent).opacity(0.6), radius: 3)
-                                .position(x: x - geometry.frame(in: .global).minX, y: 19)
+                                .position(x: x - geometry.frame(in: .global).minX, y: DockMetrics.headerHeight / 2)
                                 .allowsHitTesting(false)
                         }
                     }
@@ -846,7 +842,7 @@ struct DockTabGroupView: View {
             .clipped()
             .overlay(alignment: .trailing) {
                 if tabStripContentWidth > 0 && tabStripContentWidth < maxWidth {
-                    WindowDragArea().frame(width: maxWidth - tabStripContentWidth, height: 38)
+                    WindowDragArea().frame(width: maxWidth - tabStripContentWidth, height: DockMetrics.headerHeight)
                 }
             }
             .background(TreeKeyboardHost(
@@ -1542,7 +1538,7 @@ final class DockGroupFocusView: NSView {
                 if self.bounds.contains(self.convert(event.locationInWindow, from: nil)) {
                     self.onPrimaryClick?()
                     let location = self.convert(event.locationInWindow, from: nil)
-                    guard location.y < self.bounds.maxY - 38 else { return event }
+                    guard location.y < self.bounds.maxY - DockMetrics.headerHeight else { return event }
                     self.onFocused?()
                     if self.focusesEmptySpace { self.requestFocusAfterClick() }
                 }
