@@ -751,28 +751,6 @@ private struct BaileyCommands: Commands {
     }
 }
 
-private struct ContentMenuLabel: View {
-    let title: String
-    let icon: NSImage
-    let isSelected: Bool
-
-    var body: some View {
-        var text = AttributedString(title)
-        if isSelected { text.foregroundColor = Color(nsColor: .controlAccentColor) }
-        let image = isSelected && icon.isTemplate
-            ? icon.withSymbolConfiguration(.init(paletteColors: [.controlAccentColor])) ?? icon : icon
-        return Label {
-            Text(text)
-        } icon: {
-            Image(nsImage: image)
-                .resizable()
-                .interpolation(.high)
-                .frame(width: 16, height: 16)
-        }
-        .labelStyle(.titleAndIcon)
-    }
-}
-
 private struct ToolMenuLabel: View {
     let item: DockItem
     let title: String

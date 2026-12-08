@@ -8,6 +8,32 @@ import XCTest
 @testable import Bailey
 
 final class AppIdentityTests: XCTestCase {
+    @MainActor
+    func testMoveToSpaceNativeMenuKeepsIconsAndRoutesDuplicateTitlesByID() throws {
+        let emoji = WorkspaceWindowModel.Space(id: UUID(), name: "Studio", icon: "🐶")
+        let symbol = WorkspaceWindowModel.Space(id: UUID(), name: "Studio", icon: "folder")
+        let defaultSpace = WorkspaceWindowModel.Space(id: UUID(), name: "Default")
+        var destinations: [UUID] = []
+        let menu = NSHostingMenu(rootView: MoveProjectToSpaceMenu(destinations: [emoji, symbol, defaultSpace]) {
+            destinations.append($0)
+        })
+        menu.update()
+        let submenu = try XCTUnwrap(menu.items.first?.submenu)
+        submenu.update()
+        XCTAssertEqual(submenu.items.map(\.title), ["Studio", "Studio", "Default"])
+        let icons = try submenu.items.map { try XCTUnwrap($0.image, "Visible menu icon for \($0.title)") }
+        XCTAssertFalse(icons[0].isTemplate, "Configured emoji stays multicolor")
+        XCTAssertTrue(submenu.items.allSatisfy { $0.state == .off }, "Destinations are not selected choices")
+        for index in submenu.items.indices { submenu.performActionForItem(at: index) }
+        XCTAssertEqual(destinations, [emoji.id, symbol.id, defaultSpace.id])
+
+        let empty = NSHostingMenu(rootView: MoveProjectToSpaceMenu(destinations: []) { _ in
+            XCTFail("No space is eligible")
+        })
+        empty.update()
+        XCTAssertTrue(empty.items.isEmpty)
+    }
+
     func testNeonLicenseIsIncludedInApplicationResources() throws {
         let url = try XCTUnwrap(Bundle.main.url(forResource: "LICENSE-neon", withExtension: "txt"))
         let text = try String(contentsOf: url, encoding: .utf8)

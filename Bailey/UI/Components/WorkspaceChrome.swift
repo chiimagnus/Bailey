@@ -1,6 +1,47 @@
 import AppKit
 import SwiftUI
 
+struct ContentMenuLabel: View {
+    let title: String
+    let icon: NSImage
+    let isSelected: Bool
+
+    var body: some View {
+        var text = AttributedString(title)
+        if isSelected { text.foregroundColor = Color(nsColor: .controlAccentColor) }
+        let image = isSelected && icon.isTemplate
+            ? icon.withSymbolConfiguration(.init(paletteColors: [.controlAccentColor])) ?? icon : icon
+        return Label {
+            Text(text)
+        } icon: {
+            Image(nsImage: image)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 16, height: 16)
+        }
+        .labelStyle(.titleAndIcon)
+    }
+}
+
+struct MoveProjectToSpaceMenu: View {
+    let destinations: [WorkspaceWindowModel.Space]
+    let move: (UUID) -> Void
+
+    var body: some View {
+        if !destinations.isEmpty {
+            Menu(String(localized: "Move to Space", table: "Sidebar")) {
+                ForEach(destinations) { space in
+                    Button {
+                        move(space.id)
+                    } label: {
+                        ContentMenuLabel(title: space.displayName, icon: NSImage.spaceIcon(space), isSelected: false)
+                    }
+                }
+            }
+        }
+    }
+}
+
 extension View {
     /// A surface for controls and notices that actually float over workspace content.
     func workspaceFloatingSurface(cornerRadius: CGFloat = 8) -> some View {

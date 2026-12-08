@@ -57,6 +57,86 @@ final class WorkspaceSmokeUITests: XCTestCase {
         XCTAssertFalse(help.menuItems["Bailey Dev Help"].exists)
     }
 
+    func testMoveProjectBetweenSpacesFromBothNativeContextMenus() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("alpha/README.md", text: "unchanged\n")
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "workspace.spaces-enabled = true\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
+                                                   project: file.deletingLastPathComponent(), clipboardIsReadOnly: true)
+        let workspace = app.windows.firstMatch
+        let project = workspace.buttons.matching(identifier: "bailey.project.row").firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout: 10))
+        func visibleMenuItem(_ title: String) -> XCUIElement? {
+            app.menuItems.matching(identifier: title).allElementsBoundByIndex.first(where: \.isHittable)
+        }
+        func destination(_ title: String, evidence: String) throws -> XCUIElement {
+            let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                visibleMenuItem(title) != nil
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 5), .completed)
+            let item = try XCTUnwrap(visibleMenuItem(title))
+            let screenshot = XCTAttachment(screenshot: item.screenshot())
+            screenshot.name = evidence
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+            return item
+        }
+        let original = WorkspaceUITestSupport.spaceOptions(in: workspace).firstMatch
+        let originalName = original.label
+        XCTAssertFalse(originalName.isEmpty)
+
+        project.rightClick()
+        let create = app.menuItems["New Space…"].firstMatch
+        XCTAssertTrue(create.waitForExistence(timeout: 5))
+        create.click()
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        let name = settings.textFields["bailey.projects.space.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 8))
+        name.click()
+        app.typeKey("a", modifierFlags: .command)
+        name.typeText("Dog Park")
+        app.typeKey(.return, modifierFlags: [])
+        settings.buttons["_XCUI:CloseWindow"].click()
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
+
+        project.rightClick()
+        let move = app.menuItems["Move to Space"].firstMatch
+        XCTAssertTrue(move.waitForExistence(timeout: 5))
+        move.hover()
+        let park = try destination("Dog Park", evidence: "Move to Space icon from Projects")
+        XCTAssertNil(visibleMenuItem(originalName))
+        park.click()
+        let parkTab = WorkspaceUITestSupport.spaceTab("Dog Park", in: workspace)
+        XCTAssertTrue(parkTab.waitForExistence(timeout: 5))
+        XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(parkTab))
+        XCTAssertTrue(project.exists)
+
+        app.typeKey(",", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        if !name.exists {
+            let parkRow = settings.buttons.matching(identifier: "bailey.settings.spaceRow")
+                .matching(NSPredicate(format: "label CONTAINS %@", "Dog Park")).firstMatch
+            XCTAssertTrue(parkRow.waitForExistence(timeout: 5))
+            parkRow.click()
+        }
+        let membership = settings.descendants(matching: .any)
+            .matching(identifier: "bailey.settings.spaceProject").firstMatch
+        XCTAssertTrue(membership.waitForExistence(timeout: 5))
+        membership.rightClick()
+        XCTAssertTrue(move.waitForExistence(timeout: 5))
+        move.hover()
+        let originalTarget = try destination(originalName, evidence: "Move to Space icon from Settings")
+        XCTAssertNil(visibleMenuItem("Dog Park"))
+        originalTarget.click()
+        XCTAssertTrue(membership.waitForNonExistence(timeout: 5))
+        settings.buttons["_XCUI:CloseWindow"].click()
+        XCTAssertTrue(project.waitForExistence(timeout: 5))
+        XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(
+            WorkspaceUITestSupport.spaceTab(originalName, in: workspace)))
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "unchanged\n")
+    }
+
     func testRepeatedLaunchDoesNotResetTheCurrentTestProject() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let marker = try fixture.file("marker.txt", text: "test-owned bytes\n")
