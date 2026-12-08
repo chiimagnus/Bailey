@@ -445,7 +445,7 @@ final class GitHistoryUITests: XCTestCase {
         activateHistoricalMenu(.resetFile, in: app)
         let alert = window.sheets.firstMatch
         XCTAssertTrue(alert.waitForExistence(timeout: 15))
-        let confirm = alert.buttons.matching(NSPredicate(format: "title IN %@",
+        let confirm = alert.buttons.matching(NSPredicate(format: "label IN %@",
             ["Yes, Reset File", "确认恢复文件"])).firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 10))
         try external.write(to: file, atomically: true, encoding: .utf8)
@@ -510,7 +510,7 @@ final class GitHistoryUITests: XCTestCase {
             XCTAssertTrue(alert.waitForExistence(timeout: 15),
                           "Reset requires a native, window-owned confirmation sheet")
             let names = reset ? ["Yes, Reset File", "确认恢复文件"] : ["Cancel", "取消"]
-            let button = alert.buttons.matching(NSPredicate(format: "title IN %@ OR label IN %@", names, names)).firstMatch
+            let button = alert.buttons.matching(NSPredicate(format: "label IN %@", names)).firstMatch
             XCTAssertTrue(button.waitForExistence(timeout: 8),
                           "The sheet exposes localized action names without embedded key badges")
             button.click()
@@ -538,16 +538,18 @@ final class GitHistoryUITests: XCTestCase {
     }
 
     private enum HistoricalMenuAction: String {
-        case viewRevision = "v"
-        case compareWorktree = "c"
-        case openWorkingFile = "o"
-        case resetFile = "r"
+        case viewRevision = "View File at Revision"
+        case compareWorktree = "Compare with Working File"
+        case openWorkingFile = "Open File"
+        case resetFile = "Reset File to Revision…"
     }
 
     private func activateHistoricalMenu(_ action: HistoricalMenuAction, in app: XCUIApplication) {
-        // XCTest may omit native popup items from its AX tree. macOS menu
-        // type-to-select finds a unique title regardless of the hovered row.
-        app.typeKey(action.rawValue, modifierFlags: [])
+        let item = app.menuItems[action.rawValue].firstMatch
+        if item.exists { item.click(); return }
+        // AppKit may omit transient menu items from XCTest's tree. Type a
+        // distinguishing prefix instead of cycling an ambiguous first letter.
+        app.typeText(String(action.rawValue.prefix(4)))
         app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
     }
 
