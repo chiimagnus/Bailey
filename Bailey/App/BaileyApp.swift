@@ -201,7 +201,7 @@ final class MainMenuPresentation {
     // Only menu rows refresh during tracking; rebuilding Commands would drop native Window items.
     @ObservationIgnored private(set) var tracked: (
         panels: [PanelMenuEntry], projects: [ProjectMenuEntry],
-        activePanel: DockItem?, activeProjectID: UUID?
+        activePanel: DockItem?, activeProjectID: UUID?, windowID: UUID?
     )?
     private var completedTrackings = 0
     private(set) var trackingEpoch = 0
@@ -216,10 +216,10 @@ final class MainMenuPresentation {
         return tracked?.projects ?? ProjectMenuEntry.entries(for: projects)
     }
 
-    func beginTracking(project: Project?, projects: [Project]) {
+    func beginTracking(project: Project?, projects: [Project], windowID: UUID? = nil) {
         tracked = (PanelMenuEntry.entries(for: project, captureDisplay: true),
                    ProjectMenuEntry.entries(for: projects, captureDisplay: true),
-                   project?.dock.activeGroup?.selected, project?.id)
+                   project?.dock.activeGroup?.selected, project?.id, windowID)
         trackingEpoch &+= 1
     }
 
@@ -468,11 +468,12 @@ private struct BaileyCommands: Commands {
                 if !entries.isEmpty {
                     Divider()
 
+                    let windowID = menuPresentation.tracked?.windowID ?? manager?.settingsIdentity
                     ForEach(entries) { item in
                         Button(action: {
-                            if let manager, manager.displayedProjects.contains(where: { $0.id == item.id }) {
-                                manager.selectProject(id: item.id)
-                            }
+                            guard let manager, manager.settingsIdentity == windowID,
+                                  manager.displayedProjects.contains(where: { $0.id == item.id }) else { return }
+                            manager.selectProject(id: item.id)
                         }) {
                             ProjectMenuLabel(item: item, presentation: menuPresentation, manager: manager)
                         }
@@ -510,8 +511,13 @@ private struct BaileyCommands: Commands {
                 if !entries.isEmpty {
                     Divider()
 
+                    let windowID = menuPresentation.tracked?.windowID ?? manager?.settingsIdentity
                     ForEach(entries) { item in
-                        Button(action: { manager?.selectPanel(item.id) }) {
+                        Button(action: {
+                            guard let manager, manager.settingsIdentity == windowID,
+                                  manager.selectedProjectID == item.projectID else { return }
+                            manager.selectPanel(item.id)
+                        }) {
                             PanelMenuLabel(item: item, presentation: menuPresentation, project: manager?.selectedProject)
                         }
                         .keyboardShortcut(positionMenuShortcut(.tab, at: item.index))
@@ -809,17 +815,19 @@ private struct ProjectMenuLabel: View {
 
 struct PanelMenuEntry: Identifiable {
     let id: DockItem
+    let projectID: UUID
     let index: Int
-    private let tab: PaneTab
+    private weak var liveTab: PaneTab?
     private let capturedDisplay: (title: String, icon: NSImage)?
 
-    var title: String { capturedDisplay?.title ?? tab.displayTitle }
-    var icon: NSImage { capturedDisplay?.icon ?? Self.icon(for: tab) }
+    var title: String { capturedDisplay?.title ?? liveTab?.displayTitle ?? "" }
+    var icon: NSImage { capturedDisplay?.icon ?? liveTab.map(Self.icon(for:)) ?? NSImage() }
 
-    init(tab: PaneTab, index: Int, captureDisplay: Bool = false) {
+    init(tab: PaneTab, projectID: UUID, index: Int, captureDisplay: Bool = false) {
         id = .tab(tab.id)
+        self.projectID = projectID
         self.index = index
-        self.tab = tab
+        liveTab = captureDisplay ? nil : tab
         capturedDisplay = captureDisplay ? (tab.displayTitle, Self.icon(for: tab)) : nil
     }
 
@@ -838,7 +846,7 @@ struct PanelMenuEntry: Identifiable {
         guard let project else { return [] }
         let tabsByID = Dictionary(uniqueKeysWithValues: project.tabs.map { ($0.id, $0) })
         return project.dock.tabOrder.compactMap { tabsByID[$0] }.enumerated().map {
-            Self(tab: $0.element, index: $0.offset, captureDisplay: captureDisplay)
+            Self(tab: $0.element, projectID: project.id, index: $0.offset, captureDisplay: captureDisplay)
         }
     }
 }
@@ -846,16 +854,16 @@ struct PanelMenuEntry: Identifiable {
 struct ProjectMenuEntry: Identifiable {
     let id: UUID
     let index: Int
-    private let project: Project
+    private weak var liveProject: Project?
     private let capturedDisplay: (title: String, icon: NSImage)?
 
-    var title: String { capturedDisplay?.title ?? project.name }
-    var icon: NSImage { capturedDisplay?.icon ?? Self.icon(for: project) }
+    var title: String { capturedDisplay?.title ?? liveProject?.name ?? "" }
+    var icon: NSImage { capturedDisplay?.icon ?? liveProject.map(Self.icon(for:)) ?? NSImage() }
 
     init(project: Project, index: Int, captureDisplay: Bool = false) {
         id = project.id
         self.index = index
-        self.project = project
+        liveProject = captureDisplay ? nil : project
         capturedDisplay = captureDisplay ? (project.name, Self.icon(for: project)) : nil
     }
 

@@ -2385,6 +2385,25 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: path, encoding: .utf8), original)
     }
 
+    func testSystemMenuDisplaySnapshotDoesNotRetainClosedWorkspaceResources() {
+        let presentation = MainMenuPresentation()
+        weak var releasedProject: Project?
+        weak var releasedTab: PaneTab?
+        do {
+            let project = Project(customDirectory: "/fixture/released-menu-project", layout: .init())
+            let tab = PaneTab(content: .browser(BrowserTab(initialFocus: .none)))
+            project.append(tab)
+            releasedProject = project
+            releasedTab = tab
+            presentation.beginTracking(project: project, projects: [project])
+        }
+        XCTAssertNil(releasedProject)
+        XCTAssertNil(releasedTab)
+        XCTAssertEqual(presentation.tracked?.projects.first?.title, "released-menu-project")
+        XCTAssertEqual(presentation.tracked?.panels.count, 1)
+        presentation.endTracking()
+    }
+
     func testPanelMenuPresentationPinsEntriesOnlyDuringNativeTracking() async {
         let terminal = TerminalSession(launchCommand: "exec /bin/sh -i")
         defer { terminal.terminate() }

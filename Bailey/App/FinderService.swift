@@ -69,7 +69,7 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate {
         trackedPresentationMenu = menu
         let owner = NSApp.keyWindow.flatMap { workspace.owner(of: $0) }
         menuPresentation.beginTracking(
-            project: owner?.selectedProject, projects: owner?.displayedProjects ?? []
+            project: owner?.selectedProject, projects: owner?.displayedProjects ?? [], windowID: owner?.settingsIdentity
         )
         if let windowMenu = NSApp.windowsMenu {
             windowMenuRestorations.append(decorateWindowMenu(windowMenu.items, currentWindow: NSApp.mainWindow ?? NSApp.keyWindow))
