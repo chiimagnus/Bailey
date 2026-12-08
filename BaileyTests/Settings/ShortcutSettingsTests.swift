@@ -5,56 +5,62 @@ import XCTest
 
 @MainActor
 final class ShortcutSettingsTests: XCTestCase {
-    func testSearchAndFiltersMatchOnlyActualShortcutStates() {
+    func testCategorySelectionIncludesEveryShortcutRegardlessOfBindingState() {
         let defaultFile = ShortcutSettingsEntry(command: .newFile, binding: ShortcutCommand.newFile.defaultBinding,
                                                  hasOverride: false)
         let custom = ShortcutBinding(key: "u", modifiers: [.control, .command])
         let customFolder = ShortcutSettingsEntry(command: .newFolder, binding: custom, hasOverride: true)
-        let unassignedFile = ShortcutSettingsEntry(command: .newFile, binding: nil, hasOverride: true)
-        let conflicted = ShortcutSettingsEntry(command: .newFile, binding: ShortcutCommand.newFile.defaultBinding,
+        let unassigned = ShortcutSettingsEntry(command: .copyAbsolutePath, binding: nil, hasOverride: true)
+        let conflicted = ShortcutSettingsEntry(command: .saveFile, binding: ShortcutCommand.saveFile.defaultBinding,
                                                hasOverride: true, conflict: .newFolder)
-        let entries = [defaultFile, customFolder, unassignedFile, conflicted]
-        let invalidOverride = ShortcutSettingsEntry(command: .newFolder, binding: ShortcutCommand.newFolder.defaultBinding,
-                                                    hasOverride: true)
-        XCTAssertEqual(invalidOverride.status, .defaults, "An inert override is not a live custom binding.")
+        let entries = [defaultFile, customFolder, unassigned, conflicted]
         var filter = ShortcutSettingsFilter()
-        XCTAssertEqual(entries.filter(filter.includes).map(\.status), [.defaults, .customized, .unassigned, .conflicts])
         filter.categories = [.files]
-        filter.statuses = [.defaults, .unassigned]
-        XCTAssertEqual(entries.filter(filter.includes).map(\.status), [.defaults, .unassigned])
+        XCTAssertEqual(entries.filter(filter.includes).map(\.id), [.newFile, .newFolder, .copyAbsolutePath, .saveFile])
+        XCTAssertEqual(entries.filter(filter.includes).compactMap(\.conflict), [.newFolder])
+
         filter.query = "  nEw FOLDER "
-        XCTAssertTrue(entries.filter(filter.includes).isEmpty)
-        filter.statuses = []
         XCTAssertEqual(entries.filter(filter.includes).map(\.id), [.newFolder])
         filter.query = custom.displayText
         XCTAssertEqual(entries.filter(filter.includes).map(\.id), [.newFolder])
         filter.query = "no such command"
         XCTAssertTrue(entries.filter(filter.includes).isEmpty)
-
-        let workspace = ShortcutSettingsEntry(command: .commandPalette, binding: ShortcutCommand.commandPalette.defaultBinding,
-                                              hasOverride: false)
-        XCTAssertFalse(filter.includes(workspace))
-        filter.query = ""
-        XCTAssertTrue(filter.includes(defaultFile))
-        XCTAssertFalse(filter.includes(workspace), "A category filter must now exclude other command groups.")
     }
 
-    func testAppliedFilterOptionsIgnoreSearchAndRemainActiveUntilCleared() {
-        var filter = ShortcutSettingsFilter()
-        XCTAssertFalse(filter.hasAppliedOptions)
-        filter.query = "file"
-        XCTAssertFalse(filter.hasAppliedOptions)
+    func testEveryCategoryCanBeSelectedAndCombinesWithOtherCategoriesAndSearch() {
+        let commands: [ShortcutCommand] = [.commandPalette, .newFile, .showGit, .newTerminal, .reloadPage, .newWindow]
+        let entries = commands.map { ShortcutSettingsEntry(command: $0, binding: $0.defaultBinding, hasOverride: false) }
+        let categories: [ShortcutCommand.Category] = [.workspace, .files, .git, .terminal, .browser, .window]
+        XCTAssertEqual(ShortcutCommand.Category.allCases, categories)
+        XCTAssertEqual(entries.map(\.category), categories)
 
-        filter.statuses = [.defaults]
-        XCTAssertTrue(filter.hasAppliedOptions)
-        filter.categories = [.files]
-        filter.statuses.removeAll()
-        XCTAssertTrue(filter.hasAppliedOptions)
-        filter.statuses = [.unassigned]
+        var filter = ShortcutSettingsFilter()
+        XCTAssertEqual(entries.filter(filter.includes).map(\.id), commands)
+        for (command, category) in zip(commands, categories) {
+            filter.categories = [category]
+            XCTAssertEqual(entries.filter(filter.includes).map(\.id), [command])
+        }
+        filter.categories = [.files, .terminal]
+        XCTAssertEqual(entries.filter(filter.includes).map(\.id), [.newFile, .newTerminal])
+        filter.query = "New"
+        XCTAssertEqual(entries.filter(filter.includes).map(\.id), [.newFile, .newTerminal])
+        filter.query = "new window"
+        XCTAssertTrue(entries.filter(filter.includes).isEmpty)
         filter.categories.removeAll()
-        XCTAssertTrue(filter.hasAppliedOptions)
-        filter.statuses.removeAll()
-        XCTAssertFalse(filter.hasAppliedOptions)
+        XCTAssertEqual(entries.filter(filter.includes).map(\.id), [.newWindow])
+    }
+
+    func testFilterButtonActiveStateTracksCategoriesInsteadOfSearch() {
+        var filter = ShortcutSettingsFilter()
+        XCTAssertFalse(filter.hasSelectedCategories)
+        filter.query = "file"
+        XCTAssertFalse(filter.hasSelectedCategories)
+        filter.categories = [.files, .git]
+        XCTAssertTrue(filter.hasSelectedCategories)
+        filter.categories.remove(.git)
+        XCTAssertTrue(filter.hasSelectedCategories)
+        filter.categories.remove(.files)
+        XCTAssertFalse(filter.hasSelectedCategories)
     }
 
     func testRecorderCommitsOnceAfterHeldKeysRelease() throws {

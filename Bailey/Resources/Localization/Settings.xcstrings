@@ -1,16 +1,6 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "Conflicts" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "冲突"
-          }
-        }
-      }
-    },
     "Conflicts with %@; using the default shortcut." : {
       "localizations" : {
         "zh-Hans" : {
@@ -27,26 +17,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "快捷键"
-          }
-        }
-      }
-    },
-    "Default Shortcuts" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "默认快捷键"
-          }
-        }
-      }
-    },
-    "Custom Shortcuts" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "自定义快捷键"
           }
         }
       }
@@ -81,42 +51,12 @@
         }
       }
     },
-    "Search Filters" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "搜索筛选项"
-          }
-        }
-      }
-    },
-    "Status" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "状态"
-          }
-        }
-      }
-    },
     "Categories" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "类别"
-          }
-        }
-      }
-    },
-    "No Matching Filters" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "没有匹配的筛选项"
           }
         }
       }

@@ -58,21 +58,6 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertTrue(folder.waitForExistence(timeout: 5))
         XCTAssertTrue(newFile.waitForNonExistence(timeout: 5))
 
-        filterButton.click()
-        let filterSearch = element("bailey.settings.shortcuts.filterQuery", in: app)
-        XCTAssertTrue(filterSearch.waitForExistence(timeout: 5))
-        XCTAssertGreaterThanOrEqual(filterSearch.frame.minY, filterButton.frame.maxY - 4)
-        filterSearch.click()
-        filterSearch.typeKey("a", modifierFlags: .command)
-        filterSearch.typeText("Unassigned")
-        let unassigned = element("bailey.settings.shortcuts.filter.unassigned", in: app)
-        XCTAssertTrue(unassigned.waitForExistence(timeout: 5))
-        XCTAssertFalse(element("bailey.settings.shortcuts.filter.defaults", in: app).exists)
-        unassigned.click()
-        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
-        XCTAssertTrue(folder.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(window.staticTexts["No Matching Shortcuts"].exists)
-
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(window.waitForNonExistence(timeout: 5), "After recording ends, Close Window works normally.")
     }
@@ -221,7 +206,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertEqual(shortcut("new-file", in: openShortcuts(in: app)).value as? String, "⌘N")
     }
 
-    func testManualConflictsCanBeFilteredAndResolvedByRowActions() throws {
+    func testManualConflictsStayVisibleAndCanBeResolvedByRowActions() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         _ = try fixture.file(".config/bailey-dev/config.toml", text: """
@@ -238,21 +223,8 @@ final class ShortcutSettingsUITests: XCTestCase {
         let issues = window.staticTexts.matching(identifier: "bailey.settings.shortcuts.issue")
         XCTAssertEqual(issues.count, 2)
 
-        window.buttons["bailey.settings.shortcuts.filters"].click()
-        let conflicts = element("bailey.settings.shortcuts.filter.conflicts", in: app)
-        XCTAssertTrue(conflicts.waitForExistence(timeout: 5))
-        conflicts.click()
-        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
-        XCTAssertTrue(file.exists)
-        XCTAssertTrue(folder.exists)
         contextualAction("Restore Default Shortcut", target: file, in: app)
-        XCTAssertTrue(window.staticTexts["No Matching Shortcuts"].waitForExistence(timeout: 5))
-
-        window.buttons["bailey.settings.shortcuts.filters"].click()
-        XCTAssertTrue(conflicts.waitForExistence(timeout: 5))
-        conflicts.click()
-        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
-        XCTAssertTrue(file.waitForExistence(timeout: 5))
+        XCTAssertTrue(file.exists)
         XCTAssertEqual(folder.value as? String, "⌃⌘U")
         XCTAssertEqual(issues.count, 0)
 
@@ -266,10 +238,10 @@ final class ShortcutSettingsUITests: XCTestCase {
             .contains("shortcuts.new-file"))
     }
 
-    func testToolbarFiltersRemainVisibleWhenSettingsMovesToTheTrailingDisplayEdge() throws {
+    func testAllCategoryFiltersAreVisibleAndSelectableAtTheTrailingDisplayEdge() throws {
         continueAfterFailure = false
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", clipboardIsReadOnly: true)
-        let window = openShortcuts(in: app)
+        let window = openShortcuts(in: app, revealFileCommands: false)
         let display = CGDisplayBounds(CGMainDisplayID())
         let original = window.frame
         XCTAssertTrue(display.contains(original), "The fixture must start on the primary display.")
@@ -281,11 +253,38 @@ final class ShortcutSettingsUITests: XCTestCase {
 
         let filter = window.buttons["bailey.settings.shortcuts.filters"]
         filter.click()
-        let field = element("bailey.settings.shortcuts.filterQuery", in: app)
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
-        XCTAssertGreaterThanOrEqual(field.frame.minY, filter.frame.maxY - 4)
-        XCTAssertTrue(display.contains(field.frame), "The native popup must shift into the available screen region.")
-        XCTAssertGreaterThan(field.frame.midX, moved.midX, "Filters must remain anchored at the toolbar's trailing side.")
+        let workspace = category("workspace", in: app)
+        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(workspace.frame.minY, filter.frame.maxY - 4)
+        for id in ["workspace", "files", "git", "terminal", "browser", "window"] {
+            let option = category(id, in: app)
+            XCTAssertTrue(option.isHittable, "\(id) must be visible without scrolling.")
+            XCTAssertTrue(display.contains(option.frame), "\(id) must fit in the visible display.")
+            XCTAssertGreaterThan(option.frame.midX, moved.midX, "\(id) must stay anchored to the toolbar.")
+        }
+        XCTAssertFalse(element("bailey.settings.shortcuts.filterQuery", in: app).exists)
+        for id in ["defaults", "customized", "unassigned", "conflicts"] {
+            XCTAssertFalse(category(id, in: app).exists)
+        }
+
+        let terminal = category("terminal", in: app)
+        let browser = category("browser", in: app)
+        terminal.click()
+        browser.click()
+        app.typeKey(.escape, modifierFlags: [])
+        let newTerminal = shortcut("new-terminal", in: window)
+        let reloadPage = shortcut("reload-page", in: window)
+        let newWindow = shortcut("new-window", in: window)
+        XCTAssertTrue(newTerminal.waitForExistence(timeout: 5))
+        XCTAssertTrue(reloadPage.exists)
+        XCTAssertFalse(newWindow.exists)
+
+        filter.click()
+        XCTAssertTrue(browser.waitForExistence(timeout: 5))
+        terminal.click()
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(newTerminal.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(reloadPage.exists)
     }
 
     private func contextualAction(_ title: String, target: XCUIElement, in app: XCUIApplication) {
@@ -295,7 +294,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         action.click()
     }
 
-    private func openShortcuts(in app: XCUIApplication) -> XCUIElement {
+    private func openShortcuts(in app: XCUIApplication, revealFileCommands: Bool = true) -> XCUIElement {
         app.typeKey(",", modifierFlags: .command)
         let window = WorkspaceUITestSupport.settingsWindow(in: app)
         XCTAssertTrue(window.waitForExistence(timeout: 10))
@@ -304,18 +303,14 @@ final class ShortcutSettingsUITests: XCTestCase {
         row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
         let filters = window.buttons["bailey.settings.shortcuts.filters"]
         XCTAssertTrue(filters.waitForExistence(timeout: 5), window.debugDescription)
+        guard revealFileCommands else { return window }
         let file = shortcut("new-file", in: window)
         if !file.isHittable {
             // In the full catalog the leading Workspace section can fill the viewport.
             filters.click()
-            let filterSearch = element("bailey.settings.shortcuts.filterQuery", in: app)
-            XCTAssertTrue(filterSearch.waitForExistence(timeout: 5))
-            filterSearch.click()
-            filterSearch.typeKey("a", modifierFlags: .command)
-            filterSearch.typeText("File Manager")
-            let category = element("bailey.settings.shortcuts.filter.files", in: app)
-            XCTAssertTrue(category.waitForExistence(timeout: 5))
-            category.click()
+            let files = category("files", in: app)
+            XCTAssertTrue(files.waitForExistence(timeout: 5))
+            files.click()
             app.typeKey(.escape, modifierFlags: [])
         }
         XCTAssertTrue(file.waitForExistence(timeout: 5), window.debugDescription)
@@ -328,6 +323,10 @@ final class ShortcutSettingsUITests: XCTestCase {
 
     private func shortcut(_ id: String, in window: XCUIElement) -> XCUIElement {
         window.buttons["bailey.settings.shortcuts." + id]
+    }
+
+    private func category(_ id: String, in app: XCUIApplication) -> XCUIElement {
+        element("bailey.settings.shortcuts.filter." + id, in: app)
     }
 
     private func element(_ id: String, in app: XCUIApplication) -> XCUIElement {

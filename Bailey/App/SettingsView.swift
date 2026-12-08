@@ -189,7 +189,7 @@ struct SettingsView: View {
                     .controlGroupStyle(.navigation)
                 }
                 if selectedPage == .shortcuts {
-                    ShortcutSettingsToolbar(settings: settings, filter: $shortcutFilter)
+                    ShortcutSettingsToolbar(filter: $shortcutFilter)
                 }
                 if selectedPage.category == .spaces {
                     if #available(macOS 26.0, *) {

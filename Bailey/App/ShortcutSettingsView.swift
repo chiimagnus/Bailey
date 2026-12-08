@@ -2,40 +2,13 @@ import AppKit
 import SwiftUI
 
 struct ShortcutSettingsFilter {
-    enum Status: String, CaseIterable, Identifiable {
-        case defaults, customized, unassigned, conflicts
-
-        var id: Self { self }
-
-        var title: LocalizedStringResource {
-            switch self {
-            case .defaults: LocalizedStringResource("Default Shortcuts", table: "Settings")
-            case .customized: LocalizedStringResource("Custom Shortcuts", table: "Settings")
-            case .unassigned: LocalizedStringResource("Unassigned", table: "Settings")
-            case .conflicts: LocalizedStringResource("Conflicts", table: "Settings")
-            }
-        }
-
-        var icon: String {
-            switch self {
-            case .defaults: "arrow.uturn.backward"
-            case .customized: "keyboard"
-            case .unassigned: "minus.circle"
-            case .conflicts: "exclamationmark.triangle"
-            }
-        }
-    }
-
     var query = ""
-    var statuses: Set<Status> = []
     var categories: Set<ShortcutCommand.Category> = []
 
-    var hasAppliedOptions: Bool { !statuses.isEmpty || !categories.isEmpty }
+    var hasSelectedCategories: Bool { !categories.isEmpty }
 
     func includes(_ entry: ShortcutSettingsEntry) -> Bool {
-        (statuses.isEmpty || statuses.contains(entry.status))
-            && (categories.isEmpty || categories.contains(entry.category))
-            && entry.matches(query)
+        (categories.isEmpty || categories.contains(entry.category)) && entry.matches(query)
     }
 }
 
@@ -47,11 +20,6 @@ struct ShortcutSettingsEntry: Identifiable {
 
     var id: ShortcutCommand { command }
     var category: ShortcutCommand.Category { command.category }
-    var status: ShortcutSettingsFilter.Status {
-        if conflict != nil { return .conflicts }
-        guard let binding else { return .unassigned }
-        return binding == command.defaultBinding ? .defaults : .customized
-    }
 
     func matches(_ query: String) -> Bool {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -71,7 +39,6 @@ struct ShortcutSettingsEntry: Identifiable {
 struct ShortcutSettingsToolbar: ToolbarContent {
     private enum Popup { case search, filters }
 
-    let settings: AppSettings
     @Binding var filter: ShortcutSettingsFilter
     @State private var popup: Popup?
     @FocusState private var commandSearchFocused: Bool
@@ -100,16 +67,16 @@ struct ShortcutSettingsToolbar: ToolbarContent {
         }
         ToolbarItem(placement: .primaryAction) {
             Button { popup = .filters } label: {
-                Image(systemName: filter.hasAppliedOptions
+                Image(systemName: filter.hasSelectedCategories
                       ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
                     .symbolRenderingMode(.palette)
-                    .foregroundStyle(filter.hasAppliedOptions ? Color.white : Color.primary, Color.accentColor)
-                    .scaleEffect(filter.hasAppliedOptions ? 1.85 : 1)
+                    .foregroundStyle(filter.hasSelectedCategories ? Color.white : Color.primary, Color.accentColor)
+                    .scaleEffect(filter.hasSelectedCategories ? 1.85 : 1)
             }
             .accessibilityLabel(Text("Filters", tableName: "Settings"))
             .accessibilityIdentifier("bailey.settings.shortcuts.filters")
             .popover(isPresented: presents(.filters), arrowEdge: .bottom) {
-                ShortcutFilterPopover(filter: $filter, entries: ShortcutSettingsEntry.entries(in: settings))
+                ShortcutFilterPopover(selectedCategories: $filter.categories)
             }
         }
     }
@@ -120,82 +87,37 @@ struct ShortcutSettingsToolbar: ToolbarContent {
 }
 
 private struct ShortcutFilterPopover: View {
-    @Binding var filter: ShortcutSettingsFilter
-    let entries: [ShortcutSettingsEntry]
-    @State private var query = ""
+    @Binding var selectedCategories: Set<ShortcutCommand.Category>
 
     var body: some View {
-        let statuses = ShortcutSettingsFilter.Status.allCases.filter { matches($0.title) }
-        let categories = ShortcutCommand.Category.allCases.filter { matches($0.title) }
-        VStack(alignment: .leading, spacing: 8) {
-            TextField(String(localized: "Search Filters", table: "Settings"), text: $query)
-                .textFieldStyle(.roundedBorder)
-                .accessibilityIdentifier("bailey.settings.shortcuts.filterQuery")
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 6) {
-                    if !statuses.isEmpty {
-                        Text("Status", tableName: "Settings")
-                            .font(.caption.weight(.semibold))
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Categories", tableName: "Settings")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            ForEach(ShortcutCommand.Category.allCases) { category in
+                Toggle(isOn: selection(for: category)) {
+                    HStack {
+                        Label { Text(category.title) } icon: { Image(systemName: category.symbol) }
+                        Spacer()
+                        Text(ShortcutCommand.allCases.count { $0.category == category }.formatted())
+                            .monospacedDigit()
                             .foregroundStyle(.secondary)
-                        ForEach(statuses) { status in
-                            option(status.title, icon: status.icon,
-                                   count: entries.count { $0.status == status }, warn: status == .conflicts,
-                                   selection: membership(status, in: $filter.statuses))
-                            .accessibilityIdentifier("bailey.settings.shortcuts.filter.\(status.rawValue)")
-                        }
-                    }
-                    if !statuses.isEmpty && !categories.isEmpty { Divider() }
-                    if !categories.isEmpty {
-                        Text("Categories", tableName: "Settings")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        ForEach(categories) { category in
-                            option(category.title, icon: category.symbol,
-                                   count: entries.count { $0.category == category },
-                                   selection: membership(category, in: $filter.categories))
-                            .accessibilityIdentifier("bailey.settings.shortcuts.filter.\(category.rawValue)")
-                        }
-                    }
-                    if statuses.isEmpty && categories.isEmpty {
-                        Text("No Matching Filters", tableName: "Settings")
-                            .foregroundStyle(.secondary)
-                            .padding(.vertical, 8)
                     }
                 }
+                .toggleStyle(.checkbox)
+                .accessibilityIdentifier("bailey.settings.shortcuts.filter.\(category.rawValue)")
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(idealHeight: 173)
         }
         .padding(12)
         .frame(width: 254)
     }
 
-    private func matches(_ title: LocalizedStringResource) -> Bool {
-        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return query.isEmpty || String(localized: title).localizedStandardContains(query)
-    }
-
-    private func option(_ title: LocalizedStringResource, icon: String, count: Int,
-                        warn: Bool = false, selection: Binding<Bool>) -> some View {
-        Toggle(isOn: selection) {
-            HStack {
-                Label { Text(title) } icon: { Image(systemName: icon) }
-                Spacer()
-                Text(count.formatted())
-                    .monospacedDigit()
-                    .foregroundStyle(warn && count > 0 ? Color.orange : Color.secondary)
-            }
-        }
-        .toggleStyle(.checkbox)
-    }
-
-    private func membership<Value: Hashable>(_ value: Value, in elements: Binding<Set<Value>>) -> Binding<Bool> {
-        Binding(get: { elements.wrappedValue.contains(value) }, set: { included in
-            if included {
-                elements.wrappedValue.insert(value)
+    private func selection(for category: ShortcutCommand.Category) -> Binding<Bool> {
+        Binding(get: { selectedCategories.contains(category) }, set: { isSelected in
+            if isSelected {
+                selectedCategories.insert(category)
             } else {
-                elements.wrappedValue.remove(value)
+                selectedCategories.remove(category)
             }
         })
     }
