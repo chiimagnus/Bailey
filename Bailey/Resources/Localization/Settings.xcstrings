@@ -891,16 +891,6 @@
         }
       }
     },
-    "Reset to Defaults" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "恢复默认设置"
-          }
-        }
-      }
-    },
     "Restore Default Exclusions" : {
       "localizations" : {
         "zh-Hans" : {

@@ -291,9 +291,6 @@ final class AppSettings {
 
     private static let shortcutPrefix = "shortcuts."
     private var shortcutPreferences: ShortcutPreferences
-    var hasShortcutOverrides: Bool {
-        ShortcutCommand.allCases.contains(where: hasShortcutOverride(for:))
-    }
 
     func hasShortcutOverride(for command: ShortcutCommand) -> Bool {
         shortcutPreferences.overrides[command.rawValue] != nil
@@ -435,38 +432,6 @@ final class AppSettings {
     /// this from the application delegate once NSApp is available.
     func applyAppearance() {
         NSApp?.appearance = theme.nsAppearance
-    }
-
-    func resetFont() {
-        fontFamily = ""
-        for role in FontSizeRole.allCases { setFontSize(role.defaultSize, for: role) }
-        fontThicken = false
-    }
-
-    func resetToDefaults() {
-        resetFont()
-        language = .system
-        theme = .system
-        themeDark = Theme.defaultDarkThemeName
-        themeLight = Theme.defaultLightThemeName
-        spacesEnabled = false
-        openWebLinksInDefaultBrowser = true
-        gitViewMode = .tree
-        gitHostingRules = []
-        gitAlwaysAcceptCheckout = false
-        gitAlwaysProceedPushTag = false
-        cursorShape = .block
-        cursorBlinking = true
-        macosOptionAsAlt = false
-        wrapLines = false
-        longLineDisplayWidth = .standard
-        restoreTerminalHistory = false
-        do {
-            let unrecognized = shortcutPreferences.overrides.filter { ShortcutCommand(rawValue: $0.key) == nil }
-            try applyShortcutPreferences(ShortcutPreferences(overrides: unrecognized))
-        } catch { NSLog("bailey: failed to reset shortcuts: \(error)") }
-        do { try applyFilesExclude(Self.defaultFilesExclude) }
-        catch { NSLog("bailey: failed to reset Files exclusions: \(error)") }
     }
 
     private func save() {

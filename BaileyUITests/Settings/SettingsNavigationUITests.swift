@@ -3,6 +3,57 @@ import XCTest
 
 @MainActor
 final class SettingsNavigationUITests: XCTestCase {
+    func testGeneralDoesNotResetAllSettingsButIndividualRestoresRemain() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let config = try fixture.file(".config/bailey-dev/config.toml", text: """
+            theme = "dark"
+            files.exclude = ["**/*.fixture"]
+            shortcuts.new-terminal = "option+command+j"
+            """)
+        let original = try Data(contentsOf: config)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: fixture.root, clipboardIsReadOnly: true
+        )
+        app.typeKey(",", modifierFlags: .command)
+        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        XCTAssertTrue(window.waitForExistence(timeout: 10))
+        XCTAssertEqual(window.title, "General")
+        XCTAssertFalse(window.buttons["Reset to Defaults"].exists)
+        XCTAssertEqual(try Data(contentsOf: config), original)
+
+        func choose(_ page: String) {
+            let row = window.outlines.staticTexts.matching(NSPredicate(format: "value == %@", page)).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        }
+
+        choose("File Manager")
+        let exclusions = window.buttons["Restore Default Exclusions"]
+        XCTAssertTrue(exclusions.waitForExistence(timeout: 5))
+        XCTAssertTrue(exclusions.isEnabled)
+        exclusions.click()
+        XCTAssertFalse(exclusions.isEnabled)
+        let afterFiles = try String(contentsOf: config, encoding: .utf8)
+        XCTAssertFalse(afterFiles.contains("files.exclude"))
+        XCTAssertTrue(afterFiles.contains(#"shortcuts.new-terminal = "option+command+j""#))
+        XCTAssertTrue(afterFiles.contains(#"theme = "dark""#))
+
+        choose("Shortcuts")
+        let query = window.toolbars.firstMatch.searchFields.firstMatch
+        XCTAssertTrue(query.waitForExistence(timeout: 5))
+        query.click()
+        query.typeText("new terminal")
+        let restore = window.buttons["bailey.settings.shortcuts.restore.new-terminal"]
+        XCTAssertTrue(restore.waitForExistence(timeout: 5))
+        XCTAssertTrue(restore.isEnabled)
+        restore.click()
+        XCTAssertFalse(restore.isEnabled)
+        let afterShortcut = try String(contentsOf: config, encoding: .utf8)
+        XCTAssertFalse(afterShortcut.contains("shortcuts.new-terminal"))
+        XCTAssertTrue(afterShortcut.contains(#"theme = "dark""#))
+    }
+
     func testUnifiedSettingsToolbarTracksWindowLocalHistory() throws {
         continueAfterFailure = false
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", clipboardIsReadOnly: true)
