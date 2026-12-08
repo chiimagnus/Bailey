@@ -988,28 +988,10 @@ private enum DiffGhostGeometry {
     }
 
     static func visibleBlocks(
-        textView: DiffTextView, clipView: NSClipView, decorations: DiffDecorations,
-        knownRows: [DiffVisibleRow]? = nil
+        textView: DiffTextView, clipView: NSClipView, decorations: DiffDecorations
     ) -> [VisibleBlock] {
         guard !decorations.positionedGhosts.isEmpty else { return [] }
         let viewport = clipView.bounds
-        if textView.nativeLayoutManager.delegate == nil {
-            let rows = knownRows ?? DiffRowGeometry.visibleRows(textView: textView, decorations: decorations)
-            var result: [VisibleBlock] = []
-            for row in rows where decorations.rows.indices.contains(row.index) {
-                if !row.isContinuation, let block = decorations.ghostsByAnchor[row.index] {
-                    result.append(.init(block: block, bottomY: row.frame.minY - viewport.minY,
-                                        rowHeight: row.frame.height))
-                }
-                if row.isLastSegment, row.index == decorations.rows.count - 1,
-                   let block = decorations.ghostsByAnchor[decorations.rows.count] {
-                    result.append(.init(block: block,
-                        bottomY: row.frame.maxY - viewport.minY + CGFloat(block.lines.count) * row.frame.height,
-                        rowHeight: row.frame.height))
-                }
-            }
-            return result
-        }
         let configuredHeight = textView.defaultParagraphStyle?.maximumLineHeight ?? 0
         let rowHeight = configuredHeight > 0 ? configuredHeight
             : DiffTypography.lineHeight(for: textView.font ?? TerminalFont.editor())
@@ -1150,7 +1132,7 @@ final class DiffDecorationUnderlayView: NSView {
         let textX = textView.textContainerOrigin.x + (textView.textContainer?.lineFragmentPadding ?? 0)
             - clipView.bounds.minX
         for ghost in DiffGhostGeometry.visibleBlocks(textView: textView, clipView: clipView,
-                                                     decorations: decorations, knownRows: rows) {
+                                                     decorations: decorations) {
             drawGhostBlock(ghost, textX: textX, scheme: scheme)
         }
     }
@@ -1364,8 +1346,6 @@ final class DiffGutterView: NSView {
 
         guard let textView, let clipView, !decorations.rows.isEmpty else { return }
         let rows = DiffRowGeometry.visibleRows(textView: textView, decorations: decorations)
-        let virtualGhosts = textView.nativeLayoutManager.delegate != nil
-
         let numberFont = numberFont
         let digit = digitWidth(numberFont)
 
@@ -1387,7 +1367,6 @@ final class DiffGutterView: NSView {
         }
         for row in rows {
             guard row.index < decorations.rows.count else { continue }
-            let lastVisualSegment = row.isLastSegment
             let metadata = decorations.rows[row.index]
             let y = row.frame.origin.y - clipView.bounds.origin.y
             let rowRect = CGRect(x: 0, y: y, width: bounds.width, height: row.frame.height)
@@ -1434,19 +1413,6 @@ final class DiffGutterView: NSView {
                 }
             }
 
-            // EOF ghosts are drawn after the last physical segment, including
-            // a native continuation from CR or a Unicode line separator.
-            if !virtualGhosts, lastVisualSegment, row.index == decorations.rows.count - 1,
-               let block = decorations.ghostsByAnchor[decorations.rows.count] {
-                drawGhostGutterRows(
-                    block,
-                    endingAt: rowRect.maxY + CGFloat(block.lines.count) * row.frame.height,
-                    rowHeight: row.frame.height,
-                    numberFont: numberFont,
-                    numberRight: numberRight,
-                    scheme: scheme
-                )
-            }
             // A physical continuation needs tint, not another number/ghost.
             if row.isContinuation { continue }
 
@@ -1476,28 +1442,14 @@ final class DiffGutterView: NSView {
                     y: rowRect.midY - size.height / 2
                 ))
             }
-
-            if !virtualGhosts, let block = decorations.ghostsByAnchor[row.index] {
-                drawGhostGutterRows(
-                    block,
-                    endingAt: rowRect.minY,
-                    rowHeight: rowRect.height,
-                    numberFont: numberFont,
-                    numberRight: numberRight,
-                    scheme: scheme
-                )
-            }
-
         }
-        if virtualGhosts {
-            for ghost in DiffGhostGeometry.visibleBlocks(
-                textView: textView, clipView: clipView, decorations: decorations
-            ) {
-                drawGhostGutterRows(
-                    ghost.block, endingAt: ghost.bottomY, rowHeight: ghost.rowHeight,
-                    numberFont: numberFont, numberRight: numberRight, scheme: scheme
-                )
-            }
+        for ghost in DiffGhostGeometry.visibleBlocks(
+            textView: textView, clipView: clipView, decorations: decorations
+        ) {
+            drawGhostGutterRows(
+                ghost.block, endingAt: ghost.bottomY, rowHeight: ghost.rowHeight,
+                numberFont: numberFont, numberRight: numberRight, scheme: scheme
+            )
         }
     }
 
@@ -1684,6 +1636,19 @@ final class DiffGutterView: NSView {
 /// repaints survive.
 private final class DiffClipView: NativeCodeClipView {
     var onBoundsChange: (() -> Void)?
+    var followsSplitRows = false
+
+    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+        var constrained = super.constrainBoundsRect(proposedBounds)
+        if followsSplitRows, documentView != nil {
+            // AppKit permits an endpoint margin that can differ between panes.
+            // Both columns must stop at the shared visual row extent instead.
+            let content = documentRect
+            constrained.origin.y = min(max(constrained.minY, content.minY),
+                                       max(content.minY, content.maxY - constrained.height))
+        }
+        return constrained
+    }
 
     override func setBoundsOrigin(_ newOrigin: NSPoint) {
         super.setBoundsOrigin(newOrigin)
@@ -1764,7 +1729,9 @@ final class DiffCodePaneView: NSView {
     private var isRefreshingViewport = false
     private var lastViewportBounds: NSRect?
 
-    var onScroll: ((NSPoint) -> Void)?
+    var onScroll: ((NSPoint) -> Void)? {
+        didSet { (scrollView.contentView as? DiffClipView)?.followsSplitRows = onScroll != nil }
+    }
     var onSyntaxViewportChange: (() -> Void)?
     /// Fired with the fold's metadata when the user activates a collapsed-run
     /// separator (row click, gutter click, or accessibility press).
@@ -1910,8 +1877,8 @@ final class DiffCodePaneView: NSView {
     }
 
     private var usesPlainSourceFixedLayout: Bool {
-        // A historical plain source is read-only and has no diff rows.
-        // Empty decorations during an editable buffer replacement are transient.
+        // Historical source has no decorations. A live replacement must
+        // still retire the prior document's height until its projection arrives.
         mode == .edit && !textView.isEditable && decorations.rows.isEmpty
             && textView.liveGitSourceLineCount != nil && rowHeight > 0
             && !textView.wrapsLines && !textView.hasNativeNonLFSeparators
@@ -2030,7 +1997,6 @@ final class DiffCodePaneView: NSView {
         guard appliedFoldRevision != revision else { return }
         appliedFoldRevision = revision
         if textView.setEditingFolds(folds) {
-            textView.setFixedLayoutRowHeight(nil)
             invalidateDocumentLayout()
         }
         var decorated = baseDecorations
@@ -2095,7 +2061,6 @@ final class DiffCodePaneView: NSView {
         }
         if !textView.editingFolds.isEmpty { _ = textView.setEditingFolds([]) }
         appliedGhostCounts = [:]
-        textView.setFixedLayoutRowHeight(nil)
         textView.textContainerInset = .zero
         invalidateDocumentLayout()
         textView.string = text
@@ -2425,8 +2390,7 @@ final class DiffCodePaneView: NSView {
                 geometry.add(frame, for: index)
             }
         }
-        for ghost in DiffGhostGeometry.visibleBlocks(textView: textView, clipView: clip, decorations: decorations,
-                                                     knownRows: nativeRows) {
+        for ghost in DiffGhostGeometry.visibleBlocks(textView: textView, clipView: clip, decorations: decorations) {
             let block = ghost.block
             let index = block.kind == .filler
                 ? actions.index(containing: block.anchorLine, filler: true)
@@ -2624,7 +2588,7 @@ final class DiffCodePaneView: NSView {
             needsCompleteDocumentLayout = false
             let fixedLF = rowHeight > 0 && !textView.wrapsLines
                 && !textView.hasNativeNonLFSeparators
-                && (!decorations.rows.isEmpty || usesPlainSourceFixedLayout)
+                && (mode == .edit || !decorations.rows.isEmpty)
             let fixedNative = usesNativeParagraphFixedLayout
             let sparseWrapped = usesSparseWrappedLayout
             textView.setFixedLayoutRowHeight(fixedLF || fixedNative || sparseWrapped ? rowHeight : nil)
@@ -3027,6 +2991,9 @@ final class DiffCodePaneView: NSView {
         }
         let oldRowHeight = rowHeight
         rowHeight = paragraphStyle.maximumLineHeight
+        // Keep one fragment geometry from the first source load through later
+        // projections. TextKit can retain fragments created before pane layout.
+        textView.setFixedLayoutRowHeight(rowHeight)
         if mode == .edit {
             let typographyChanged = previousFont != font || abs(oldRowHeight - rowHeight) > 0.5
             if typographyChanged || wasWrapping != textView.wrapsLines {

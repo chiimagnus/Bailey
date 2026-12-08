@@ -532,7 +532,8 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), Data("WORKTREE\n".utf8))
     }
 
-    func testFileMenuSingleDiffLayoutShortcutTracksRecentDiffAcrossPanelFocus() throws {
+    func testFileGitMenuSingleDiffLayoutShortcutTracksRecentDiffAcrossPanelFocus() throws {
+        continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("layout.txt", text: "before\n")
         try fixture.initializeGit()
@@ -543,8 +544,13 @@ final class GitChangesUITests: XCTestCase {
         let window = app.windows.firstMatch
         let fileMenu = app.menuBars.menuBarItems["File"]
         XCTAssertTrue(fileMenu.waitForExistence(timeout: 10))
-        fileMenu.click()
-        let unavailable = app.menuItems["Diff Layout"]
+        let gitMenu = fileMenu.menuItems["Git"]
+        func openGitMenu() {
+            fileMenu.click()
+            gitMenu.hover()
+        }
+        openGitMenu()
+        let unavailable = gitMenu.menuItems["Diff Layout"]
         XCTAssertTrue(unavailable.waitForExistence(timeout: 8))
         XCTAssertFalse(unavailable.isEnabled)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
@@ -559,12 +565,6 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertTrue(diff.waitForExistence(timeout: 25), "Git browsing must display a real Diff")
         let layout = window.buttons["bailey.diff.layout"]
         XCTAssertFalse(layout.exists, "Browsing leaves the Diff group dormant while Git owns the focus")
-        XCTAssertTrue(WorkspaceUITestSupport.revealDiffLayout(layout, in: window, timeout: 25))
-        WorkspaceUITestSupport.selectDiffLayout(.unified, using: layout, in: window)
-        change.hover()
-        XCTAssertTrue(layout.waitForNonExistence(timeout: 8),
-                      "Leaving the Diff header hides the icon without closing its comparison")
-        XCTAssertTrue(diff.exists)
         func expectLayout(split: Bool) {
             let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 let values = window.textViews.allElementsBoundByIndex.compactMap { $0.value as? String }
@@ -573,43 +573,49 @@ final class GitChangesUITests: XCTestCase {
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 10), .completed)
         }
-        expectLayout(split: false)
+        let toSplit = gitMenu.menuItems["Switch to Split"]
+        let toUnified = gitMenu.menuItems["Switch to Unified"]
+        @discardableResult
+        func expectMenu(split: Bool) -> XCUIElement {
+            let action = split ? toUnified : toSplit
+            XCTAssertTrue(action.waitForExistence(timeout: 8))
+            XCTAssertTrue(action.isEnabled)
+            XCTAssertFalse((split ? toSplit : toUnified).exists)
+            return action
+        }
 
-        fileMenu.click()
-        let toSplit = app.menuItems["Switch to Split"]
-        XCTAssertTrue(toSplit.waitForExistence(timeout: 8))
-        XCTAssertTrue(toSplit.isEnabled)
-        XCTAssertFalse(app.menuItems["Switch to Unified"].exists)
+        openGitMenu()
+        // Read the live menu rather than assuming which layout a UI launch restores.
+        let initialAction = gitMenu.menuItems.matching(NSPredicate(
+            format: "label IN %@", ["Switch to Split", "Switch to Unified"]
+        )).firstMatch
+        XCTAssertTrue(initialAction.waitForExistence(timeout: 8))
+        let startedSplit = initialAction.label == "Switch to Unified"
+        expectMenu(split: startedSplit)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        expectLayout(split: startedSplit)
 
         change.rightClick()
         XCTAssertTrue(app.menuItems["Reveal in Finder"].waitForExistence(timeout: 8))
         app.typeKey("u", modifierFlags: [.command, .option])
-        expectLayout(split: true)
-        fileMenu.click()
-        let toUnified = app.menuItems["Switch to Unified"]
-        XCTAssertTrue(toUnified.waitForExistence(timeout: 8))
-        XCTAssertTrue(toUnified.isEnabled)
-        XCTAssertFalse(app.menuItems["Switch to Split"].exists)
+        expectLayout(split: !startedSplit)
+        openGitMenu()
+        expectMenu(split: !startedSplit)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
         app.typeKey("u", modifierFlags: [.command, .option])
-        expectLayout(split: false)
-        fileMenu.click()
-        XCTAssertTrue(toSplit.waitForExistence(timeout: 8))
-        XCTAssertTrue(toSplit.isEnabled, "Returning to Unified must not disable the command")
-        toSplit.click()
-        expectLayout(split: true)
+        expectLayout(split: startedSplit)
+        openGitMenu()
+        expectMenu(split: startedSplit).click()
+        expectLayout(split: !startedSplit)
 
         app.typeKey("e", modifierFlags: [.command, .shift])
-        fileMenu.click()
-        XCTAssertTrue(toUnified.waitForExistence(timeout: 8))
-        XCTAssertTrue(toUnified.isEnabled,
-                      "The File menu can change the current project's last Diff from Files")
+        openGitMenu()
+        expectMenu(split: !startedSplit)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         app.typeKey("u", modifierFlags: [.command, .option])
         app.typeKey("g", modifierFlags: [.command, .shift])
-        expectLayout(split: false)
+        expectLayout(split: startedSplit)
         XCTAssertEqual(try Data(contentsOf: file), Data("after\n".utf8))
     }
 

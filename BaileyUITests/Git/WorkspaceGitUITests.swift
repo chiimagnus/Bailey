@@ -588,43 +588,6 @@ final class WorkspaceGitUITests: XCTestCase {
         XCTAssertFalse(baseline.exists)
         XCTAssertEqual(live.value as? String, current, "Deleted text is visible but never part of the editor buffer")
 
-        func renderedStarts(_ editor: XCUIElement, named name: String) throws -> [CGFloat] {
-            let shot = editor.screenshot()
-            let attachment = XCTAttachment(screenshot: shot)
-            attachment.name = name
-            attachment.lifetime = .keepAlways
-            add(attachment)
-            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: shot.pngRepresentation))
-            let scale = CGFloat(bitmap.pixelsWide) / editor.frame.width
-            let width = min(Int(120 * scale), bitmap.pixelsWide / 3)
-            let height = min(Int(110 * scale), bitmap.pixelsHigh)
-            var ranges: [(start: Int, height: Int)] = []
-            var inkStart: Int?
-            var inkRows = 0
-            for y in 0..<height {
-                let background = try XCTUnwrap(
-                    bitmap.colorAt(x: 2 * width, y: y)?.usingColorSpace(.sRGB)
-                )
-                func hasInk(_ x: Int) -> Bool {
-                    guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
-                    return max(abs(pixel.redComponent - background.redComponent),
-                               abs(pixel.greenComponent - background.greenComponent),
-                               abs(pixel.blueComponent - background.blueComponent)) > 0.30
-                }
-                if let first = (0..<width).first(where: hasInk),
-                   let last = (0..<width).reversed().first(where: hasInk),
-                   CGFloat(last - first) > 8 * scale { // The native caret is not text ink.
-                    inkStart = min(inkStart ?? first, first)
-                    inkRows += 1
-                } else if let start = inkStart {
-                    ranges.append((start, inkRows))
-                    inkStart = nil
-                    inkRows = 0
-                }
-            }
-            return ranges.filter { CGFloat($0.height) >= 4 * scale }.map { CGFloat($0.start) / scale }
-        }
-
         let unified = try renderedStarts(live, named: "Unified: native source and virtual deletion")
         XCTAssertEqual(unified.count, 3, "Visible content must include the real deleted glyphs and both live lines")
         XCTAssertEqual(unified[0], unified[1], accuracy: 1, "The deleted row must not start left of live ink")
@@ -637,6 +600,82 @@ final class WorkspaceGitUITests: XCTestCase {
         XCTAssertEqual(split[0], split[1], accuracy: 1, "Split uses the same native starting x as before")
         XCTAssertEqual(unified[0], split[0], accuracy: 1)
         XCTAssertEqual(try Data(contentsOf: file), expected)
+    }
+
+    func testShortUnifiedTOMLDiffDrawsSeparateOldAndNewRows() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let original = """
+            version = 1
+            current_task_id = "P1-T43"
+
+            [[tasks]]
+            id = "P1-T1"
+
+            """
+        let url = try fixture.file("todo.toml", text: original)
+        try fixture.initializeGit()
+        let current = original.replacingOccurrences(of: "T43", with: "T13")
+        try Data(current.utf8).write(to: url, options: .atomic)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true
+        )
+        let window = app.windows.firstMatch
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let row = WorkspaceUITestSupport.fileRow(url, in: window, relativeTo: fixture.root)
+        XCTAssertTrue(row.waitForExistence(timeout: 25))
+        row.click()
+        let layout = window.buttons["bailey.diff.layout"]
+        XCTAssertTrue(WorkspaceUITestSupport.revealDiffLayout(layout, in: window, timeout: 15))
+        WorkspaceUITestSupport.selectDiffLayout(.unified, using: layout, in: window)
+        let editor = window.textViews["bailey.diff.worktree"]
+        let baseline = window.textViews["bailey.diff.baseline"]
+        XCTAssertTrue(editor.waitForExistence(timeout: 15))
+        XCTAssertFalse(baseline.exists)
+        XCTAssertEqual(editor.value as? String, current)
+        let starts = try renderedStarts(editor, named: "Unified TOML: old and current digits on distinct rows",
+                                        visibleHeight: 160)
+        XCTAssertEqual(starts.count, 5, "Version, deleted/current assignment, heading and id must each paint distinct glyphs")
+        XCTAssertEqual(starts[1], starts[2], accuracy: 1)
+        XCTAssertEqual(try Data(contentsOf: url), Data(current.utf8))
+    }
+
+    private func renderedStarts(_ editor: XCUIElement, named name: String,
+                                visibleHeight: CGFloat = 110) throws -> [CGFloat] {
+        let shot = editor.screenshot()
+        let attachment = XCTAttachment(screenshot: shot)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: shot.pngRepresentation))
+        let scale = CGFloat(bitmap.pixelsWide) / editor.frame.width
+        let width = min(Int(120 * scale), bitmap.pixelsWide / 3)
+        let height = min(Int(visibleHeight * scale), bitmap.pixelsHigh)
+        var ranges: [(start: Int, height: Int)] = []
+        var inkStart: Int?
+        var inkRows = 0
+        for y in 0..<height {
+            let background = try XCTUnwrap(
+                bitmap.colorAt(x: 2 * width, y: y)?.usingColorSpace(.sRGB)
+            )
+            func hasInk(_ x: Int) -> Bool {
+                guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+                return max(abs(pixel.redComponent - background.redComponent),
+                           abs(pixel.greenComponent - background.greenComponent),
+                           abs(pixel.blueComponent - background.blueComponent)) > 0.30
+            }
+            if let first = (0..<width).first(where: hasInk),
+               let last = (0..<width).reversed().first(where: hasInk),
+               CGFloat(last - first) > 8 * scale { // The native caret is not text ink.
+                inkStart = min(inkStart ?? first, first)
+                inkRows += 1
+            } else if let start = inkStart {
+                ranges.append((start, inkRows))
+                inkStart = nil
+                inkRows = 0
+            }
+        }
+        return ranges.filter { CGFloat($0.height) >= 4 * scale }.map { CGFloat($0.start) / scale }
     }
 
     func testUnifiedShowAllDiffKeepsVisibleLongLineWhenWindowWidens() throws {
@@ -1066,7 +1105,7 @@ final class WorkspaceGitUITests: XCTestCase {
         let updated = "let value = 3 // 中文 👋\n"
         try original.write(to: file, atomically: true, encoding: .utf8)
         let app = try WorkspaceUITestSupport.launch(
-            in: self, project: fixture.root, clipboardIsReadOnly: true
+            in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true
         )
 
         let window = app.windows.firstMatch
