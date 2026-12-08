@@ -5306,11 +5306,16 @@ final class GitStatusModel {
         // have the verified repository root and avoid rediscovering it.
         let script: String
         if discoverRoot {
-            let toplevel = RemoteCommands.batchCommand([commands[0]], tag: tag)
+            // Reuse the captured path and status for the first response. A
+            // sentinel keeps command substitution from trimming path newlines.
+            let toplevel = commands[0]
+            let rootFrame = RemoteCommands.batchCommand([(toplevel.name, "git_top_level")], tag: tag)
+            let details = RemoteCommands.batchCommand(Array(commands.dropFirst()), tag: tag)
             script = "cd \(RemoteCommands.quote(root)) || exit 1; "
-                + "t=$(git rev-parse --show-toplevel 2>/dev/null); "
-                + "if [ -z \"$t\" ]; then \(toplevel); else cd \"$t\" || exit 1; "
-                + RemoteCommands.batchCommand(commands, tag: tag) + "; fi"
+                + "git_top_level() { t=$(\(toplevel.command); s=$?; printf .; exit \"$s\"); "
+                + "s=$?; t=${t%?}; printf '%s' \"$t\"; return \"$s\"; }; "
+                + rootFrame + "; p=${t%'\n'}; "
+                + "if [ \"$s\" -eq 0 ] && [ -n \"$p\" ]; then cd \"$p\" || exit 1; \(details); fi"
         } else {
             script = "cd \(RemoteCommands.quote(root)) || exit 1; "
                 + RemoteCommands.batchCommand(commands, tag: tag)
