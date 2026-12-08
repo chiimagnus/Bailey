@@ -954,12 +954,14 @@ final class WorkspaceWindowModel {
         requestSave()
     }
 
-    func moveSpace(_ id: UUID, to targetID: UUID) {
+    @discardableResult
+    func moveSpace(_ id: UUID, to targetID: UUID) -> Bool {
         guard !isClosed, id != targetID, let source = spaces.firstIndex(where: { $0.id == id }),
-              let target = spaces.firstIndex(where: { $0.id == targetID }) else { return }
+              let target = spaces.firstIndex(where: { $0.id == targetID }) else { return false }
         let space = spaces.remove(at: source)
         spaces.insert(space, at: target)
         requestSave()
+        return true
     }
 
     func canRemoveSpace(_ id: UUID) -> Bool {
@@ -1015,19 +1017,21 @@ final class WorkspaceWindowModel {
 
     /// Moves a dragged project across `targetID`: after it when moving down,
     /// or before it when moving up. Selection continues to follow its project ID.
-    func moveProject(_ draggedID: UUID, to targetID: UUID, inSpace space: UUID? = nil) {
+    @discardableResult
+    func moveProject(_ draggedID: UUID, to targetID: UUID, inSpace space: UUID? = nil) -> Bool {
         let space = space ?? selectedSpaceID
-        guard !isClosed, draggedID != targetID, spaces.contains(where: { $0.id == space }) else { return }
+        guard !isClosed, draggedID != targetID, spaces.contains(where: { $0.id == space }) else { return false }
         let slots = projects.indices.filter { spaceID(for: projects[$0].id) == space }
         var ordered = slots.map { projects[$0] }
         guard let source = ordered.firstIndex(where: { $0.id == draggedID }),
-              let target = ordered.firstIndex(where: { $0.id == targetID }) else { return }
+              let target = ordered.firstIndex(where: { $0.id == targetID }) else { return false }
 
         let dragged = ordered.remove(at: source)
         ordered.insert(dragged, at: target)
         var updated = projects
         for (index, item) in zip(slots, ordered) { updated[index] = item }
         projects = updated
+        return true
     }
 
     func moveDisplayedProject(_ source: UUID, to target: UUID) {
