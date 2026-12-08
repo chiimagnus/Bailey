@@ -481,7 +481,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertTrue(saved.contains("shortcuts.new-folder = \"control+command+u\""))
     }
 
-    func testAllCategoryFiltersAreVisibleAndSelectableAtTheTrailingDisplayEdge() throws {
+    func testNativeSearchControlsStayVisibleAtTheTrailingDisplayEdge() throws {
         continueAfterFailure = false
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", clipboardIsReadOnly: true)
         let window = openShortcuts(in: app, revealFileCommands: false)
@@ -494,40 +494,12 @@ final class ShortcutSettingsUITests: XCTestCase {
         let moved = window.frame
         XCTAssertEqual(moved.maxX, display.maxX - 12, accuracy: 22)
 
-        let filter = window.buttons["bailey.settings.shortcuts.filters"]
-        filter.click()
-        let workspace = category("workspace", in: app)
-        XCTAssertTrue(workspace.waitForExistence(timeout: 5))
-        XCTAssertGreaterThanOrEqual(workspace.frame.minY, filter.frame.maxY - 4)
-        for id in ["workspace", "files", "git", "terminal", "browser", "window"] {
-            let option = category(id, in: app)
-            XCTAssertTrue(option.isHittable, "\(id) must be visible without scrolling.")
-            XCTAssertTrue(display.contains(option.frame), "\(id) must fit in the visible display.")
-            XCTAssertGreaterThan(option.frame.midX, moved.midX, "\(id) must stay anchored to the toolbar.")
+        let textSearch = window.toolbars.firstMatch.searchFields.firstMatch
+        let keySearch = window.buttons["bailey.settings.shortcuts.keySearch"]
+        for control in [textSearch, keySearch] {
+            XCTAssertTrue(control.isHittable)
+            XCTAssertTrue(display.contains(control.frame))
         }
-        XCTAssertFalse(element("bailey.settings.shortcuts.filterQuery", in: app).exists)
-        for id in ["defaults", "customized", "unassigned", "conflicts"] {
-            XCTAssertFalse(category(id, in: app).exists)
-        }
-
-        let terminal = category("terminal", in: app)
-        let browser = category("browser", in: app)
-        terminal.click()
-        browser.click()
-        app.typeKey(.escape, modifierFlags: [])
-        let newTerminal = shortcut("new-terminal", in: window)
-        let reloadPage = shortcut("reload-page", in: window)
-        let newWindow = shortcut("new-window", in: window)
-        XCTAssertTrue(newTerminal.waitForExistence(timeout: 5))
-        XCTAssertTrue(reloadPage.exists)
-        XCTAssertFalse(newWindow.exists)
-
-        filter.click()
-        XCTAssertTrue(browser.waitForExistence(timeout: 5))
-        terminal.click()
-        app.typeKey(.escape, modifierFlags: [])
-        XCTAssertTrue(newTerminal.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(reloadPage.exists)
     }
 
     private func contextualAction(_ title: String, target: XCUIElement, in app: XCUIApplication) {
@@ -544,19 +516,21 @@ final class ShortcutSettingsUITests: XCTestCase {
         let row = window.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "Shortcuts")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5), window.debugDescription)
         row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
-        let filters = window.buttons["bailey.settings.shortcuts.filters"]
-        XCTAssertTrue(filters.waitForExistence(timeout: 5), window.debugDescription)
+        let keySearch = window.buttons["bailey.settings.shortcuts.keySearch"]
+        XCTAssertTrue(keySearch.waitForExistence(timeout: 5), window.debugDescription)
         guard revealFileCommands else { return window }
+
         let file = shortcut("new-file", in: window)
-        if !file.isHittable {
-            // In the full catalog the leading Workspace section can fill the viewport.
-            filters.click()
-            let files = category("files", in: app)
-            XCTAssertTrue(files.waitForExistence(timeout: 5))
-            files.click()
-            app.typeKey(.escape, modifierFlags: [])
+        let folder = shortcut("new-folder", in: window)
+        if !file.isHittable || !folder.isHittable {
+            let form = window.scrollViews.containing(.button, identifier: "bailey.settings.shortcuts.new-file").firstMatch
+            XCTAssertTrue(form.waitForExistence(timeout: 5), window.debugDescription)
+            for _ in 0..<12 where !file.isHittable || !folder.isHittable {
+                form.scroll(byDeltaX: 0, deltaY: -240)
+            }
         }
-        XCTAssertTrue(file.waitForExistence(timeout: 5), window.debugDescription)
+        XCTAssertTrue(file.isHittable, window.debugDescription)
+        XCTAssertTrue(folder.isHittable, window.debugDescription)
         return window
     }
 
@@ -570,14 +544,6 @@ final class ShortcutSettingsUITests: XCTestCase {
 
     private func restoreShortcut(_ id: String, in window: XCUIElement) -> XCUIElement {
         window.buttons["bailey.settings.shortcuts.restore." + id]
-    }
-
-    private func category(_ id: String, in app: XCUIApplication) -> XCUIElement {
-        element("bailey.settings.shortcuts.filter." + id, in: app)
-    }
-
-    private func element(_ id: String, in app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: id).firstMatch
     }
 
     private func configURL(in fixture: WorkspaceUITestFixture) -> URL {

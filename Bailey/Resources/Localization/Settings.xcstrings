@@ -61,26 +61,6 @@
         }
       }
     },
-    "Filters" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "筛选"
-          }
-        }
-      }
-    },
-    "Categories" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "类别"
-          }
-        }
-      }
-    },
     "No Matching Shortcuts" : {
       "localizations" : {
         "zh-Hans" : {

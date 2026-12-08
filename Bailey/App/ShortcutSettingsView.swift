@@ -1,20 +1,6 @@
 import AppKit
 import SwiftUI
 
-struct ShortcutSettingsFilter {
-    var query = ""
-    var keyQuery: ShortcutBinding?
-    var categories: Set<ShortcutCommand.Category> = []
-
-    var hasSelectedCategories: Bool { !categories.isEmpty }
-
-    func includes(_ entry: ShortcutSettingsEntry) -> Bool {
-        (categories.isEmpty || categories.contains(entry.category))
-            && (keyQuery == nil || entry.binding == keyQuery)
-            && (query.isEmpty || entry.matches(query))
-    }
-}
-
 struct ShortcutSettingsEntry: Identifiable {
     let command: ShortcutCommand
     let binding: ShortcutBinding?
@@ -40,75 +26,9 @@ struct ShortcutSettingsEntry: Identifiable {
     }
 }
 
-struct ShortcutSettingsToolbar: ToolbarContent {
-    @Binding var filter: ShortcutSettingsFilter
-    @Binding var keySearchCapture: ShortcutKeySearchCapture
-    @State private var showsFilters = false
-
-    var body: some ToolbarContent {
-        ToolbarItem(placement: .primaryAction) {
-            ShortcutKeySearchButton(query: $filter.keyQuery, capture: $keySearchCapture)
-        }
-        if #available(macOS 26.0, *) {
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-        }
-        ToolbarItem(placement: .primaryAction) {
-            Button { showsFilters.toggle() } label: {
-                Image(systemName: filter.hasSelectedCategories
-                      ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(filter.hasSelectedCategories ? Color.white : Color.primary, Color.accentColor)
-                    .scaleEffect(filter.hasSelectedCategories ? 1.85 : 1)
-            }
-            .accessibilityLabel(Text("Filters", tableName: "Settings"))
-            .accessibilityIdentifier("bailey.settings.shortcuts.filters")
-            .popover(isPresented: $showsFilters, arrowEdge: .bottom) {
-                ShortcutFilterPopover(selectedCategories: $filter.categories)
-            }
-        }
-    }
-}
-
-private struct ShortcutFilterPopover: View {
-    @Binding var selectedCategories: Set<ShortcutCommand.Category>
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Categories", tableName: "Settings")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            ForEach(ShortcutCommand.Category.allCases) { category in
-                Toggle(isOn: selection(for: category)) {
-                    HStack {
-                        Label { Text(category.title) } icon: { Image(systemName: category.symbol) }
-                        Spacer()
-                        Text(ShortcutCommand.allCases.count { $0.category == category }.formatted())
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .toggleStyle(.checkbox)
-                .accessibilityIdentifier("bailey.settings.shortcuts.filter.\(category.rawValue)")
-            }
-        }
-        .padding(12)
-        .frame(width: 254)
-    }
-
-    private func selection(for category: ShortcutCommand.Category) -> Binding<Bool> {
-        Binding(get: { selectedCategories.contains(category) }, set: { isSelected in
-            if isSelected {
-                selectedCategories.insert(category)
-            } else {
-                selectedCategories.remove(category)
-            }
-        })
-    }
-}
-
 struct ShortcutSettingsSections: View {
     let settings: AppSettings
-    let filter: ShortcutSettingsFilter
+    let search: ShortcutSettingsSearch
     @State private var recording: Recording?
     @State private var issue: Issue?
 
@@ -123,7 +43,7 @@ struct ShortcutSettingsSections: View {
     }
 
     var body: some View {
-        let entries = ShortcutSettingsEntry.entries(in: settings).filter(filter.includes)
+        let entries = ShortcutSettingsEntry.entries(in: settings).filter(search.includes)
         if entries.isEmpty {
             Section {
                 Text("No Matching Shortcuts", tableName: "Settings")
