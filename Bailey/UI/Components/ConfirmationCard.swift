@@ -15,6 +15,69 @@ struct ConfirmationKeycap: View {
     }
 }
 
+/// Standard confirmation actions stay together at the sheet's bottom trailing edge.
+struct ConfirmationActions<Actions: View>: View {
+    @ViewBuilder var actions: () -> Actions
+
+    var body: some View {
+        HStack {
+            Spacer(minLength: 0)
+            actions()
+        }
+    }
+}
+
+struct ConfirmationButton: View {
+    enum Kind {
+        case cancel, secondary, confirm, destructive
+    }
+
+    let title: String
+    let kind: Kind
+    let action: () -> Void
+
+    init(_ title: String, kind: Kind, action: @escaping () -> Void) {
+        self.title = title
+        self.kind = kind
+        self.action = action
+    }
+
+    var body: some View {
+        switch kind {
+        case .cancel:
+            Button(role: .cancel, action: action) { label(AlertShortcuts.cancellationKeys) }
+                .buttonStyle(.bordered)
+                .tint(Color.primary)
+                .keyboardShortcut(AlertShortcuts.cancel)
+                .accessibilityLabel(title)
+        case .secondary:
+            Button(action: action) { Text(verbatim: title) }
+                .buttonStyle(.bordered)
+                .tint(Color.primary)
+        case .confirm:
+            Button(action: action) { label(AlertShortcuts.confirmationKeys) }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .accessibilityLabel(title)
+        case .destructive:
+            Button(role: .destructive, action: action) { label(AlertShortcuts.destructiveKeys) }
+                .buttonStyle(.borderedProminent)
+                .tint(.red)
+                .keyboardShortcut(AlertShortcuts.destructive)
+                .accessibilityLabel(title)
+        }
+    }
+
+    private func label(_ keys: [String]) -> some View {
+        HStack(spacing: 8) {
+            Text(verbatim: title)
+            HStack(spacing: 2) {
+                ForEach(keys, id: \.self) { ConfirmationKeycap(text: $0) }
+            }
+        }
+    }
+}
+
 /// A fitted, window-owned SwiftUI sheet for destructive confirmation.
 /// SwiftUI's macOS alert bridge drops the keycaps and can make a Command-Return button the default.
 struct ConfirmationCard: View {
@@ -45,35 +108,14 @@ struct ConfirmationCard: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            HStack {
-                Spacer(minLength: 0)
-                Button(role: .cancel, action: cancel) {
-                    buttonLabel(String(localized: "Cancel", table: "Sidebar"), keys: AlertShortcuts.cancellationKeys)
-                }
-                .keyboardShortcut(AlertShortcuts.cancel)
-                .accessibilityLabel(String(localized: "Cancel", table: "Sidebar"))
-                Button(role: .destructive, action: confirm) {
-                    buttonLabel(confirmTitle, keys: AlertShortcuts.destructiveKeys)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
-                .keyboardShortcut(AlertShortcuts.destructive)
-                .accessibilityLabel(confirmTitle)
-                .disabled(!canConfirm)
+            ConfirmationActions {
+                ConfirmationButton(String(localized: "Cancel", table: "Sidebar"), kind: .cancel, action: cancel)
+                ConfirmationButton(confirmTitle, kind: .destructive, action: confirm)
+                    .disabled(!canConfirm)
             }
-            .buttonStyle(.bordered)
         }
         .padding(20)
         .frame(width: 380)
         .presentationSizing(.fitted)
-    }
-
-    private func buttonLabel(_ title: String, keys: [String]) -> some View {
-        HStack(spacing: 8) {
-            Text(verbatim: title)
-            HStack(spacing: 2) {
-                ForEach(keys, id: \.self) { ConfirmationKeycap(text: $0) }
-            }
-        }
     }
 }

@@ -20,6 +20,18 @@ final class AlertShortcutTests: XCTestCase {
         }
     }
 
+    func testCancelIgnoresTheWindowAccentWhileConfirmUsesIt() throws {
+        for scheme in [ColorScheme.light, .dark] {
+            let cancel = ConfirmationButton("Cancel", kind: .cancel) {}
+            let confirm = ConfirmationButton("Confirm", kind: .confirm) {}
+            XCTAssertEqual(try render(cancel, scheme: scheme, tint: .blue),
+                           try render(cancel, scheme: scheme, tint: .green))
+            XCTAssertNotEqual(try render(confirm, scheme: scheme, tint: .blue),
+                              try render(confirm, scheme: scheme, tint: .green),
+                              "The key-window rendering must exercise the accent color")
+        }
+    }
+
     func testNormalAndDestructiveRoutesDoNotShareDefaultReturn() {
         let alert = NSAlert()
         let confirm = alert.addButton(withTitle: "Confirm")
@@ -74,6 +86,14 @@ final class AlertShortcutTests: XCTestCase {
         XCTAssertNil(AlertShortcuts.destructiveButton(
             in: alert.window, for: returnEvent(window: alert.window, modifiers: .command)
         ))
+    }
+
+    private func render<V: View>(_ view: V, scheme: ColorScheme, tint: Color) throws -> Data {
+        let renderer = ImageRenderer(content: view.tint(tint)
+            .environment(\.controlActiveState, .key)
+            .environment(\.colorScheme, scheme))
+        let image = try XCTUnwrap(renderer.cgImage)
+        return try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
     }
 
     private func returnEvent(window: NSWindow, modifiers: NSEvent.ModifierFlags = []) -> NSEvent {
