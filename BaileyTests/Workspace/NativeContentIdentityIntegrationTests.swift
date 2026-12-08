@@ -705,8 +705,8 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
                 return dragAreas(in: host).contains { $0.bounds.width > 60 }
             }
             let blankAreas = dragAreas(in: host).map(\.bounds)
-            XCTAssertTrue(blankAreas.contains { $0.width > 100 && abs($0.height - 28) < 0.5 },
-                          "Every Dock group must retain its blank window drag surface at the compact 28pt height")
+            XCTAssertTrue(blankAreas.contains { $0.width > 100 && abs($0.height - 32) < 0.5 },
+                          "Every Dock group must retain its blank window drag surface at the 32pt height")
         }
     }
 
