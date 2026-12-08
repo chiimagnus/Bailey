@@ -27,11 +27,11 @@ enum ShortcutCommandSearch {
     }
 }
 
+enum ShortcutKeySearchCapture { case idle, requestingFocus, recording }
+
 struct ShortcutKeySearchButton: View {
     @Binding var query: ShortcutBinding?
-
-    private enum Capture { case idle, requestingFocus, recording }
-    @State private var capture = Capture.idle
+    @Binding var capture: ShortcutKeySearchCapture
 
     var body: some View {
         Button {
@@ -51,26 +51,5 @@ struct ShortcutKeySearchButton: View {
         .accessibilityValue(capture == .recording ? String(localized: "Press Shortcut", table: "Settings")
                                                  : query?.displayText ?? "")
         .accessibilityIdentifier("bailey.settings.shortcuts.keySearch")
-        .background {
-            if capture != .idle {
-                ShortcutKeyboardCapture(onInput: receive)
-            }
-        }
-    }
-
-    private func receive(_ input: ShortcutCaptureInput) -> Bool {
-        switch input {
-        case .focusAcquired:
-            capture = .recording
-            return false
-        case .unsupported:
-            return false
-        case .binding(let binding):
-            query = binding
-        case .cancel, .focusUnavailable:
-            break
-        }
-        capture = .idle
-        return true
     }
 }

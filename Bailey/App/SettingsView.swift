@@ -82,6 +82,22 @@ struct SettingsView: View {
         navigate(to: .space(target))
     }
 
+    private func receiveShortcutKeySearch(_ input: ShortcutCaptureInput) -> Bool {
+        switch input {
+        case .focusAcquired:
+            shortcutKeySearchCapture = .recording
+            return false
+        case .unsupported:
+            return false
+        case .binding(let binding):
+            shortcutFilter.keyQuery = binding
+        case .cancel, .focusUnavailable:
+            break
+        }
+        shortcutKeySearchCapture = .idle
+        return true
+    }
+
     private func handleSpaceSettingsRequest() {
         if let target = application.takeSpaceSettingsRequest(), settings.spacesEnabled { openSpace(target) }
     }
@@ -108,6 +124,7 @@ struct SettingsView: View {
     @State private var excludedFilesDraft = SettingsRuleDraft()
     @State private var gitHostingDraft = SettingsRuleDraft()
     @State private var shortcutFilter = ShortcutSettingsFilter()
+    @State private var shortcutKeySearchCapture = ShortcutKeySearchCapture.idle
 
     init(application: WorkspaceApplication, settings: AppSettings = .shared) {
         self.application = application
@@ -168,6 +185,13 @@ struct SettingsView: View {
                 if selectedPage == .shortcuts {
                     form.searchable(text: $shortcutFilter.query, placement: .toolbar,
                                     prompt: Text("Search Shortcuts", tableName: "Settings"))
+                        .background {
+                            // The native toolbar may rehost the changing keycap while recording.
+                            if shortcutKeySearchCapture != .idle {
+                                ShortcutKeyboardCapture(onInput: receiveShortcutKeySearch)
+                            }
+                        }
+                        .onDisappear { shortcutKeySearchCapture = .idle }
                 } else {
                     form
                 }
@@ -197,7 +221,7 @@ struct SettingsView: View {
                     .controlGroupStyle(.navigation)
                 }
                 if selectedPage == .shortcuts {
-                    ShortcutSettingsToolbar(filter: $shortcutFilter)
+                    ShortcutSettingsToolbar(filter: $shortcutFilter, keySearchCapture: $shortcutKeySearchCapture)
                 }
                 if selectedPage.category == .spaces {
                     if #available(macOS 26.0, *) {

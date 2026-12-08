@@ -39,11 +39,12 @@ struct ShortcutSettingsEntry: Identifiable {
 
 struct ShortcutSettingsToolbar: ToolbarContent {
     @Binding var filter: ShortcutSettingsFilter
+    @Binding var keySearchCapture: ShortcutKeySearchCapture
     @State private var showsFilters = false
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
-            ShortcutKeySearchButton(query: $filter.keyQuery)
+            ShortcutKeySearchButton(query: $filter.keyQuery, capture: $keySearchCapture)
         }
         if #available(macOS 26.0, *) {
             ToolbarSpacer(.fixed, placement: .primaryAction)
