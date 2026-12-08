@@ -401,10 +401,41 @@ struct ShortcutCaptureStroke {
         if event.modifierFlags.contains(.shift) { modifiers.insert(.shift) }
         if event.modifierFlags.contains(.command) { modifiers.insert(.command) }
         guard let characters = event.charactersIgnoringModifiers, characters.count == 1,
-              let key = characters.first else { return .unsupported }
-        // Arrow keys can carry AppKit's function flag without the Fn modifier.
-        if key.isASCII && event.modifierFlags.contains(.function) { return .unsupported }
+              let reportedKey = characters.first,
+              let produced = event.characters, produced.count <= 1 else { return .unsupported }
+
+        // AppKit reports backspace as DEL and Shift-Tab as Backtab.
+        var key = switch reportedKey {
+        case "\u{7f}": KeyEquivalent.delete.character
+        case "\u{19}": KeyEquivalent.tab.character
+        default: reportedKey
+        }
+        let isSpecial = ShortcutBinding.isNamedSpecialKey(key)
+        // AppKit also applies this flag to genuine navigation and F-keys; it is not a shortcut modifier.
+        if event.modifierFlags.contains(.function), !isSpecial || key.isASCII { return .unsupported }
         if key == KeyEquivalent.escape.character, modifiers.isEmpty { return .cancel }
+
+        if !isSpecial {
+            if produced.isEmpty || !key.isASCII {
+                // A real layout key can have an empty Option/dead-key translation. Do not turn
+                // an unattached composition into a shortcut: verify its direct layout character.
+                let layoutModifiers = event.modifierFlags.intersection([.shift, .capsLock])
+                guard (!produced.isEmpty || modifiers.contains(.option)),
+                      event.characters(byApplyingModifiers: layoutModifiers) == characters else {
+                    return .unsupported
+                }
+            }
+            if modifiers.contains(.shift) || modifiers.contains(.command) {
+                // AppKit's Command layer may translate differently from text (e.g. an IME's brackets).
+                // Remove Shift here; it remains explicit on the native menu equivalent.
+                let menuModifiers: NSEvent.ModifierFlags = modifiers.contains(.command) ? .command : []
+                guard let base = event.characters(byApplyingModifiers: menuModifiers), base.count == 1,
+                      let baseKey = base.first else { return .unsupported }
+                key = baseKey
+            }
+            guard key.isLetter || key.isNumber || key.isPunctuation || key.isSymbol
+                    || key == KeyEquivalent.space.character else { return .unsupported }
+        }
         return .binding(ShortcutBinding(key: key, modifiers: modifiers))
     }
 }

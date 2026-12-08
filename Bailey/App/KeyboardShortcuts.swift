@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// A command's identity describes its effect, not the menu or focus which provides its target.
@@ -336,7 +337,9 @@ struct ShortcutBinding: Hashable {
     let modifiers: EventModifiers
 
     init(key: Character, modifiers: EventModifiers) {
-        self.key = key.isASCII ? (key.lowercased().first ?? key) : key
+        let normalized = String(key).precomposedStringWithCanonicalMapping
+        let lowercase = normalized.lowercased().precomposedStringWithCanonicalMapping
+        self.key = (lowercase.unicodeScalars.count == 1 ? lowercase : normalized).first ?? key
         self.modifiers = modifiers
     }
 
@@ -344,15 +347,10 @@ struct ShortcutBinding: Hashable {
         var tokens = configValue.split(separator: "+", omittingEmptySubsequences: false)
         guard let logicalKey = tokens.popLast() else { return nil }
         let key: Character
-        switch logicalKey.lowercased() {
-        case "plus": key = "+"
-        case "space": key = KeyEquivalent.space.character
-        case "return": key = KeyEquivalent.return.character
-        case "left": key = KeyEquivalent.leftArrow.character
-        case "right": key = KeyEquivalent.rightArrow.character
-        case "up": key = KeyEquivalent.upArrow.character
-        case "down": key = KeyEquivalent.downArrow.character
-        default:
+        let name = logicalKey.lowercased()
+        if let namedKey = Self.namedKeys.first(where: { $0.config == name }) {
+            key = namedKey.key
+        } else {
             guard logicalKey.count == 1, let character = logicalKey.first else { return nil }
             key = character
         }
@@ -367,16 +365,7 @@ struct ShortcutBinding: Hashable {
     }
 
     var configValue: String {
-        let logicalKey = switch key {
-        case "+": "plus"
-        case KeyEquivalent.space.character: "space"
-        case KeyEquivalent.return.character: "return"
-        case KeyEquivalent.leftArrow.character: "left"
-        case KeyEquivalent.rightArrow.character: "right"
-        case KeyEquivalent.upArrow.character: "up"
-        case KeyEquivalent.downArrow.character: "down"
-        default: String(key)
-        }
+        let logicalKey = Self.namedKeys.first(where: { $0.key == key })?.config ?? String(key)
         return (Self.modifierNames.compactMap { modifiers.contains($0.flag) ? String($0.name) : nil }
             + [logicalKey]).joined(separator: "+")
     }
@@ -434,6 +423,43 @@ struct ShortcutBinding: Hashable {
 
     var displayText: String { keyboardShortcut.keycaps.joined() }
 
+    var isFunctionKey: Bool { Self.functionKeys.contains { $0.key == key } }
+
+    static func isNamedSpecialKey(_ key: Character) -> Bool {
+        key != "+" && key != KeyEquivalent.space.character && namedKeys.contains { $0.key == key }
+    }
+
+    fileprivate static func namedKeycap(for key: Character) -> String? {
+        namedKeys.first { $0.key == key }?.keycap
+    }
+
+    private typealias NamedKey = (key: Character, config: String, keycap: String)
+
+    private static let functionKeys: [NamedKey] = (NSF1FunctionKey...NSF20FunctionKey).compactMap { value in
+        guard let scalar = UnicodeScalar(value) else { return nil }
+        let number = value - NSF1FunctionKey + 1
+        return (Character(scalar), "f\(number)", "F\(number)")
+    }
+
+    private static let namedKeys: [NamedKey] = [
+        ("+", "plus", "+"),
+        (KeyEquivalent.space.character, "space", "␣"),
+        (KeyEquivalent.return.character, "return", "↩"),
+        ("\u{3}", "keypad-enter", "⌤"),
+        (KeyEquivalent.tab.character, "tab", "⇥"),
+        (KeyEquivalent.escape.character, "escape", "⎋"),
+        (KeyEquivalent.delete.character, "delete", "⌫"),
+        (KeyEquivalent.deleteForward.character, "delete-forward", "⌦"),
+        (KeyEquivalent.leftArrow.character, "left", "←"),
+        (KeyEquivalent.rightArrow.character, "right", "→"),
+        (KeyEquivalent.upArrow.character, "up", "↑"),
+        (KeyEquivalent.downArrow.character, "down", "↓"),
+        (KeyEquivalent.home.character, "home", "↖"),
+        (KeyEquivalent.end.character, "end", "↘"),
+        (KeyEquivalent.pageUp.character, "page-up", "⇞"),
+        (KeyEquivalent.pageDown.character, "page-down", "⇟"),
+    ] + functionKeys
+
     private static let modifierNames: [(flag: EventModifiers, name: Substring)] = [
         (.control, "control"), (.option, "option"), (.shift, "shift"), (.command, "command"),
     ]
@@ -444,19 +470,9 @@ extension KeyboardShortcut {
     var keycaps: [String] {
         let modifierOrder: [(EventModifiers, String)] = [(.control, "⌃"), (.option, "⌥"),
                                                           (.shift, "⇧"), (.command, "⌘")]
-        let keycap = switch key.character {
-        case KeyEquivalent.leftArrow.character: "←"
-        case KeyEquivalent.rightArrow.character: "→"
-        case KeyEquivalent.upArrow.character: "↑"
-        case KeyEquivalent.downArrow.character: "↓"
-        case KeyEquivalent.return.character: "↩"
-        case KeyEquivalent.escape.character: "⎋"
-        case KeyEquivalent.tab.character: "⇥"
-        case KeyEquivalent.delete.character: "⌫"
-        case KeyEquivalent.deleteForward.character: "⌦"
-        case KeyEquivalent.space.character: "␣"
-        default: String(key.character).uppercased()
-        }
+        let uppercase = String(key.character).uppercased()
+        let keycap = ShortcutBinding.namedKeycap(for: key.character)
+            ?? (uppercase.count == 1 ? uppercase : String(key.character))
         return modifierOrder.compactMap { modifiers.contains($0.0) ? $0.1 : nil } + [keycap]
     }
 }

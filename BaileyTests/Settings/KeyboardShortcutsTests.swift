@@ -791,6 +791,41 @@ final class KeyboardShortcutsTests: XCTestCase {
         }
     }
 
+    func testSpecialKeyNamesRoundTripWithVisibleKeycaps() throws {
+        let fixtures: [(String, String)] = [
+            ("up", "↑"), ("down", "↓"), ("left", "←"), ("right", "→"),
+            ("home", "↖"), ("end", "↘"), ("page-up", "⇞"), ("page-down", "⇟"),
+            ("return", "↩"), ("keypad-enter", "⌤"), ("tab", "⇥"), ("escape", "⎋"),
+            ("delete", "⌫"), ("delete-forward", "⌦"), ("space", "␣"), ("plus", "+"),
+        ] + (1...20).map { ("f\($0)", "F\($0)") }
+        for (key, keycap) in fixtures {
+            let wire = "control+option+\(key)"
+            let binding = try XCTUnwrap(ShortcutBinding(configValue: wire), wire)
+            XCTAssertEqual(binding.configValue, wire)
+            XCTAssertEqual(binding.keyboardShortcut.keycaps, ["⌃", "⌥", keycap], wire)
+        }
+        XCTAssertNotEqual(ShortcutBinding(configValue: "return"), ShortcutBinding(configValue: "keypad-enter"))
+        XCTAssertNotEqual(ShortcutBinding(configValue: "delete"), ShortcutBinding(configValue: "delete-forward"))
+        XCTAssertNil(ShortcutBinding(configValue: "f0"))
+        XCTAssertNil(ShortcutBinding(configValue: "f21"))
+        XCTAssertEqual(ShortcutBinding(configValue: "option+E\u{301}")?.configValue, "option+é")
+        XCTAssertEqual(ShortcutBinding(configValue: "option+É")?.keyboardShortcut.keycaps, ["⌥", "É"])
+        XCTAssertEqual(ShortcutBinding(configValue: "option+ß")?.keyboardShortcut.keycaps, ["⌥", "ß"])
+        XCTAssertEqual(ShortcutBinding(configValue: "option+İ")?.configValue, "option+İ")
+        XCTAssertEqual(ShortcutBinding(configValue: "option+K"), ShortcutBinding(configValue: "option+k"))
+        let f8 = try XCTUnwrap(ShortcutBinding(configValue: "option+f8"))
+        XCTAssertTrue(f8.isFunctionKey)
+        XCTAssertFalse(ShortcutBinding(key: "f", modifiers: .option).isFunctionKey)
+        let cg = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 100, keyDown: true))
+        cg.flags = .maskAlternate
+        let native = try XCTUnwrap(NSEvent(cgEvent: cg))
+        var calls = 0
+        let menu = NSHostingMenu(rootView: Button("Run") { calls += 1 }.keyboardShortcut(f8.keyboardShortcut))
+        menu.update()
+        XCTAssertTrue(menu.performKeyEquivalent(with: native))
+        XCTAssertEqual(calls, 1)
+    }
+
     func testSyntacticallyDamagedShortcutDoesNotActivateOrRewriteOnRead() throws {
         let source = """
         shortcuts.new-file = "command+j" trailing-invalid-toml
