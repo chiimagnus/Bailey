@@ -900,6 +900,26 @@
         }
       }
     },
+    "Discard %@? It will be permanently deleted on %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要丢弃 %1$@ 吗？该文件将在 %2$@ 上永久删除。"
+          }
+        }
+      }
+    },
+    "Discard %@? It will move to the Trash." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要丢弃 %@ 吗？该文件将移到废纸篓。"
+          }
+        }
+      }
+    },
     "Discard All Changes" : {
       "localizations" : {
         "zh-Hans" : {
@@ -969,13 +989,32 @@
         }
       }
     },
-    "Discard this copy? %@ will move to the Trash." : {
-      "comment" : "Copy discard confirmation. The placeholder is a file name.",
+    "Discard the selected changes?" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "要丢弃此副本吗？%@ 将移到废纸篓。"
+            "value" : "要丢弃所选更改吗？"
+          }
+        }
+      }
+    },
+    "Discard the selected changes? New files and rename destinations in this selection will be permanently deleted on %@." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要丢弃所选更改吗？选中的新文件和重命名后的文件将在 %@ 上永久删除。"
+          }
+        }
+      }
+    },
+    "Discard the selected changes? New files and rename destinations in this selection will move to the Trash." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要丢弃所选更改吗？选中的新文件和重命名后的文件将移到废纸篓。"
           }
         }
       }

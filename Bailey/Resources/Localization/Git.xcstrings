@@ -2041,32 +2041,42 @@
         }
       }
     },
-    "Move %@ to Trash" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "将 %@ 移到废纸篓"
-          }
-        }
-      }
-    },
-    "Move untracked files to Trash" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "将未跟踪文件移到废纸篓"
-          }
-        }
-      }
-    },
     "Moved to Trash before the failure:" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "失败前已移到废纸篓："
+          }
+        }
+      }
+    },
+    "Permanently deleted:" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已永久删除："
+          }
+        }
+      }
+    },
+    "Permanently deleted before the failure:" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "出错前已永久删除："
+          }
+        }
+      }
+    },
+    "%@ (%lld items were already permanently deleted.)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@（已有 %2$lld 项被永久删除。）"
           }
         }
       }

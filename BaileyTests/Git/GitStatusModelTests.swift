@@ -566,12 +566,12 @@ final class GitStatusModelTests: XCTestCase {
         let end = try XCTUnwrap(initial.selections.last)
         let startKey = try XCTUnwrap(initial.selections.first)
         XCTAssertEqual(initial.selections.ordered([end, startKey]), [startKey, end])
-        XCTAssertEqual(initial.pathFlags[.unstaged]?["src"], [.untracked, .newFile])
-        XCTAssertEqual(initial.pathFlags[.unstaged]?["src/group-0"], [.untracked, .newFile])
+        XCTAssertEqual(initial.pathFlags[.unstaged]?["src"], .untracked)
+        XCTAssertEqual(initial.pathFlags[.unstaged]?["src/group-0"], .untracked)
         XCTAssertNil(initial.pathFlags[.unstaged]?["src/group-00"])
         let filtered = model.displayChanges(filter: "file-5700.txt", mode: .tree, closed: [])
         XCTAssertEqual(filtered.changedCount, 1)
-        XCTAssertEqual(filtered.pathFlags[.unstaged]?["src/group-57"], [.untracked, .newFile])
+        XCTAssertEqual(filtered.pathFlags[.unstaged]?["src/group-57"], .untracked)
         XCTAssertNil(filtered.pathFlags[.unstaged]?["src/group-0"])
         let first = model.displayChanges(filter: "", mode: .tree, closed: [])
 
@@ -1703,6 +1703,167 @@ final class GitStatusModelTests: XCTestCase {
         try FileManager.default.removeItem(at: untracked)
         XCTAssertFalse(model.canOpen(currentUntracked, isRemote: false))
         XCTAssertTrue(model.canOpen(currentUntracked, isRemote: true))
+    }
+
+    func testReviewedNewFilesRecheckIndexAndIgnoreRulesWithoutTouchingOtherChanges() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        @discardableResult
+        func git(_ args: [String]) -> String {
+            let result = GitCommandExecution.run(args, in: root.path, timeout: 10)
+            XCTAssertEqual(result.status, 0, result.stderr)
+            return result.stdout
+        }
+        func write(_ text: String, _ path: String) throws {
+            try Data(text.utf8).write(to: root.appendingPathComponent(path))
+        }
+        func read(_ path: String) throws -> String {
+            try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
+        }
+
+        git(["init", "-q", "-b", "main"])
+        git(["config", "user.name", "Discard Test"])
+        git(["config", "user.email", "test@example.invalid"])
+        try write("before", "tracked.txt")
+        git(["add", "--", "tracked.txt"])
+        git(["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "commit", "-qm", "base"])
+        try write("after", "tracked.txt")
+        try write("staged outside Bailey", "external.txt")
+        try write("was not ignored", "ignore-later.txt")
+        try write("intent", "intent.txt")
+        git(["add", "-N", "--", "intent.txt"])
+        let backend = DiscardRemoteWorkspaceFixture()
+        let model = GitStatusModel()
+        model.sync(root: root.path, backend: backend, scope: "ssh:discard-fixture")
+        try await wait { model.hasResolvedStatus && !model.isRefreshing }
+
+        func entry(_ path: String) throws -> GitStatusModel.Entry {
+            try XCTUnwrap(model.changedEntries.first { $0.path == path })
+        }
+        let externalReview = try await model.prepareRemoteDiscard([entry("external.txt")])
+        git(["add", "--", "external.txt"])
+        var outcome: Bool?
+        _ = await model.confirmRemoteDiscard(externalReview, completion: { outcome = $0 })
+        try await wait { outcome != nil && !model.isRefreshing }
+        XCTAssertEqual(outcome, false)
+        let afterExternalStage = await backend.deleteAttempts
+        XCTAssertEqual(afterExternalStage, 0)
+        XCTAssertEqual(git(["show", ":external.txt"]), "staged outside Bailey")
+        XCTAssertEqual(try read("external.txt"), "staged outside Bailey")
+
+        let ignoredReview = try await model.prepareRemoteDiscard([entry("tracked.txt"), entry("ignore-later.txt")])
+        try write("ignore-later.txt\n", ".gitignore")
+        outcome = nil
+        _ = await model.confirmRemoteDiscard(ignoredReview, completion: { outcome = $0 })
+        try await wait { outcome != nil && !model.isRefreshing }
+        XCTAssertEqual(outcome, false)
+        XCTAssertEqual(try read("tracked.txt"), "after")
+        XCTAssertEqual(try read("ignore-later.txt"), "was not ignored")
+        let afterIgnore = await backend.deleteAttempts
+        XCTAssertEqual(afterIgnore, 0)
+
+        let intentReview = try await model.prepareRemoteDiscard([entry("intent.txt")])
+        git(["add", "--", "intent.txt"])
+        outcome = nil
+        _ = await model.confirmRemoteDiscard(intentReview, completion: { outcome = $0 })
+        try await wait { outcome != nil && !model.isRefreshing }
+        XCTAssertEqual(outcome, false)
+        XCTAssertEqual(git(["show", ":intent.txt"]), "intent")
+        XCTAssertEqual(try read("intent.txt"), "intent")
+        let afterIntentStage = await backend.deleteAttempts
+        XCTAssertEqual(afterIntentStage, 0)
+    }
+
+    func testExplicitDiscardRestoresStagedAdditionAndRemovesOnlyReviewedNewFiles() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Bailey-Discard-" + UUID().uuidString)
+        let files = root.appendingPathComponent("group")
+        try FileManager.default.createDirectory(at: files, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        @discardableResult
+        func git(_ args: [String]) -> String {
+            let result = GitCommandExecution.run(args, in: root.path, timeout: 10)
+            XCTAssertEqual(result.status, 0, result.stderr)
+            return result.stdout
+        }
+        func write(_ text: String, _ path: String) throws {
+            try Data(text.utf8).write(to: root.appendingPathComponent(path))
+        }
+        func read(_ path: String) throws -> String {
+            try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
+        }
+
+        git(["init", "-q", "-b", "main"])
+        try write("*.ignored\n", ".gitignore")
+        git(["add", "--", ".gitignore"])
+        git(["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+             "-c", "core.hooksPath=/dev/null", "commit", "-qm", "base"])
+        let staged = "group/staged.txt"
+        let intent = "group/intent-" + UUID().uuidString + ".txt"
+        let candidate = "group/:(glob)literal-" + UUID().uuidString + ".txt"
+        try write("index version", staged)
+        let stagedOnly = "group/staged-only.txt"
+        try write("staged without edits", stagedOnly)
+        git(["add", "--", staged, stagedOnly])
+        try write("later edits", staged)
+        try write("intent-to-add", intent)
+        git(["add", "-N", "--", intent])
+        try write("only this exact file", candidate)
+        try write("not selected", "group/neighbor.txt")
+        try write("ignored", "group/keep.ignored")
+        git(["init", "-q", "embedded"])
+        try write("embedded checkout contents", "embedded/README.md")
+
+        let model = GitStatusModel()
+        model.sync(root: root.path)
+        try await wait { model.hasResolvedStatus && !model.isRefreshing }
+        func entry(_ path: String) throws -> GitStatusModel.Entry {
+            try XCTUnwrap(model.changedEntries.first { $0.path == path })
+        }
+        let stagedEntry = try XCTUnwrap(model.stagedEntries.first { $0.path == stagedOnly })
+        XCTAssertTrue(model.prepareLocalDiscard([stagedEntry]).isEmpty, "The index-side row is not discardable")
+        XCTAssertTrue(model.prepareLocalDiscard([try entry("embedded/"), try entry(candidate)]).isEmpty,
+                      "A mixed target must not drop an embedded checkout or discard only part of the selection")
+
+        let review = model.prepareLocalDiscard([try entry(staged), try entry(candidate), try entry(intent)])
+        XCTAssertEqual(review.count, 3)
+        var result: Bool?
+        XCTAssertTrue(model.confirmLocalDiscard(review, completion: { result = $0 }))
+        try await wait { result != nil && !model.isRefreshing }
+        XCTAssertEqual(result, true, model.lastError ?? "")
+        XCTAssertEqual(try read(staged), "index version")
+        XCTAssertEqual(git(["show", ":\(staged)"]), "index version")
+        XCTAssertEqual(git(["show", ":\(stagedOnly)"]), "staged without edits")
+        XCTAssertEqual(try read(stagedOnly), "staged without edits")
+        XCTAssertTrue(git(["diff", "--name-only"]).isEmpty)
+        XCTAssertEqual(git(["ls-files", "--", intent]), "")
+        for path in [intent, candidate] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(path).path))
+        }
+        XCTAssertEqual(try read("group/neighbor.txt"), "not selected")
+        XCTAssertEqual(try read("group/keep.ignored"), "ignored")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("embedded/.git").path))
+
+        let original = "copy-source.txt"
+        let copy = "group/git-copy.txt"
+        let source = String(repeating: "file being copied\n", count: 32)
+        try write(source, original)
+        git(["add", "--", original])
+        git(["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false",
+             "-c", "core.hooksPath=/dev/null", "commit", "-qm", "add copy source", "--", original])
+        git(["config", "status.renames", "copies"])
+        git(["config", "diff.renames", "copies"])
+        try write(source + "later edit", original)
+        try write(source, copy)
+        git(["add", "-N", "--", copy])
+        model.refresh()
+        try await wait { !model.isRefreshing }
+        let copyEntry = try entry(copy)
+        XCTAssertTrue(copyEntry.isWorktreeCopy)
+        XCTAssertTrue(model.prepareLocalDiscard([copyEntry]).isEmpty)
+        XCTAssertEqual(try read(copy), source)
     }
 
     func testRemoteDiscardReviewRejectsDisconnectionAndInFlightScopeChange() async throws {

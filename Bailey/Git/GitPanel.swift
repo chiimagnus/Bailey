@@ -195,7 +195,7 @@ struct GitPanel: View {
             set: { if !$0 { dismissDiscardAll() } }
         )) {
             ConfirmationCard(
-                title: discardAllTitle,
+                title: reviewedDiscardTitle,
                 confirmTitle: pendingDiscardAllTrigger == .discardAll
                     ? String(localized: "Discard All Changes", table: "Sidebar")
                     : String(localized: "Discard Changes", table: "Sidebar"),
@@ -2573,7 +2573,7 @@ struct GitPanel: View {
             multipleSelection: isGroupContext(key),
             canBatchOperate: allowsBatchMutation,
             canDiscard: kind == .unstaged && (isGroupContext(key)
-                ? canDiscardChangeSelection(key) : entry.supportsChangesDiscard),
+                ? canDiscardChangeSelection(key) : entry.supportsExplicitDiscard),
             pathActions: changeFilePathActions(for: key),
             revealInFiles: { revealChangeInFiles(key) },
             finderPaths: { revealablePaths(for: key) },
@@ -2604,7 +2604,7 @@ struct GitPanel: View {
             discard: {
                 guard hasCurrentPanelTarget else { return }
                 let entries = selectedEntries(for: key, kind: kind)
-                guard canDiscardChanges(entries) else { return }
+                guard !entries.isEmpty, entries.allSatisfy(\.supportsExplicitDiscard) else { return }
                 if entries.count > 1 {
                     requestDiscard(entries, trigger: discardTrigger)
                 } else if remoteName == nil {
@@ -2852,17 +2852,17 @@ struct GitPanel: View {
     private func canDiscardChangeSelection(_ target: ChangeSelection) -> Bool {
         let keys = contextChanges(for: target)
         let flags = changesDisplay.pathFlags[.unstaged] ?? [:]
-        return !keys.isEmpty && keys.allSatisfy { flags[$0.path]?.contains(.newFile) == false }
-    }
-
-    private func canDiscardChanges(_ entries: [GitStatusModel.Entry]) -> Bool {
-        !entries.isEmpty && entries.allSatisfy(\.supportsChangesDiscard)
+        return !keys.isEmpty && keys.allSatisfy {
+            $0.section == GitEntryRow.Kind.unstaged.rawValue
+                && flags[$0.path]?.contains(.undiscardable) == false
+        }
     }
 
     private func requestDiscard(
         _ entries: [GitStatusModel.Entry], trigger: OperationTrigger
     ) {
-        guard hasCurrentPanelTarget, canDiscardChanges(entries) else { return }
+        guard hasCurrentPanelTarget, !entries.isEmpty,
+              entries.allSatisfy(\.supportsExplicitDiscard) else { return }
         if remoteName != nil {
             prepareRemoteDiscard(entries, all: true, trigger: trigger)
         } else {
@@ -2928,6 +2928,12 @@ struct GitPanel: View {
                 comment: "Rename discard confirmation. The placeholders are the new and old file names."
             )
         }
+        if entry.discardRemovesWorkingFile {
+            if let remoteName {
+                return String(localized: "Discard \(entry.path)? It will be permanently deleted on \(remoteName).", table: "Sidebar")
+            }
+            return String(localized: "Discard \(entry.path)? It will move to the Trash.", table: "Sidebar")
+        }
         return String(
             localized: "Discard changes in \(entry.fileName)?", table: "Sidebar",
             comment: "Discard confirmation. The placeholder is a file name."
@@ -2940,7 +2946,17 @@ struct GitPanel: View {
         return String(localized: "Discard Changes", table: "Sidebar")
     }
 
-    private var discardAllTitle: String {
+    private var reviewedDiscardTitle: String {
+        if pendingDiscardAllTrigger != .discardAll {
+            if pendingDiscardAll.count == 1 { return discardTitle(for: pendingDiscardAll.first?.entry) }
+            if !pendingDiscardAll.contains(where: { $0.entry.discardRemovesWorkingFile }) {
+                return String(localized: "Discard the selected changes?", table: "Sidebar")
+            }
+            if let remoteName {
+                return String(localized: "Discard the selected changes? New files and rename destinations in this selection will be permanently deleted on \(remoteName).", table: "Sidebar")
+            }
+            return String(localized: "Discard the selected changes? New files and rename destinations in this selection will move to the Trash.", table: "Sidebar")
+        }
         guard let remoteName else {
             return String(
                 localized: "Discard the \(pendingDiscardAll.count) reviewed changes? New files are kept; undoing a rename moves its new path to the Trash.", table: "Sidebar",
@@ -2961,7 +2977,7 @@ struct GitPanel: View {
         ) {
             performOperation(.stageAll, model.stageAll)
         }
-        guard model.changedEntries.contains(where: \.supportsChangesDiscard) else { return [stage] }
+        guard model.changedEntries.contains(where: \.supportsDiscardAll) else { return [stage] }
         return [
             .init(systemImage: "arrow.uturn.backward",
                   help: String(localized: "Discard All Changes", table: "Sidebar"),
@@ -2972,7 +2988,7 @@ struct GitPanel: View {
 
     private func requestDiscardAll() {
         guard hasCurrentPanelTarget else { return }
-        let entries = model.changedEntries.filter(\.supportsChangesDiscard)
+        let entries = model.changedEntries.filter(\.supportsDiscardAll)
         guard !entries.isEmpty else { return }
         if remoteName != nil {
             prepareRemoteDiscard(entries, all: true)
@@ -3204,7 +3220,7 @@ private struct GitEntryRow: View {
     let onContextClick: () -> Void
     let onMenuClosed: () -> Void
     /// Whether this repository is on another machine, where discarding an
-    /// untracked or copied file deletes it rather than moving it to the Trash.
+    /// new file deletes it rather than moving it to the Trash.
     let isRemote: Bool
     let multipleSelection: Bool
     let canBatchOperate: Bool
