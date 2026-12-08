@@ -20,6 +20,8 @@ final class GitTagActionTests: XCTestCase {
         _ = try git(["config", "user.name", "Tag Tester"])
         _ = try git(["config", "user.email", "tag@example.invalid"])
         _ = try git(["config", "commit.gpgsign", "false"])
+        _ = try git(["config", "tag.gpgsign", "false"])
+        _ = try git(["config", "tag.forceSignAnnotated", "false"])
         _ = try git(["config", "core.hooksPath", "/dev/null"])
         _ = try git(["commit", "--allow-empty", "-qm", "first"])
     }
@@ -49,6 +51,10 @@ final class GitTagActionTests: XCTestCase {
         XCTAssertEqual(initialized.status, 0, initialized.stderr)
         _ = try git(["remote", "add", name, location.path])
         return location
+    }
+
+    private func remoteRefs(in remote: URL) throws -> String {
+        try git(["--git-dir", remote.path, "for-each-ref", "--format=%(refname) %(objectname) %(objecttype)"])
     }
 
     private func settle() async throws {
@@ -94,11 +100,8 @@ final class GitTagActionTests: XCTestCase {
         let first = try git(["rev-parse", "HEAD"])
         _ = try git(["commit", "--allow-empty", "-qm", "second"])
         let second = try git(["rev-parse", "HEAD"])
+        try git(["tag", "--no-sign", "-a", "-m", "release notes\nsecond line", "v1.0", first])
         try await refresh()
-        model.createTag(named: "v1.0", at: first, type: .annotated, message: "release notes\nsecond line",
-                        replacing: nil, target: model.actionTarget())
-        try await settle()
-        XCTAssertNil(model.lastError)
         XCTAssertEqual(try git(["cat-file", "-t", "refs/tags/v1.0"]), "tag")
         XCTAssertEqual(try git(["rev-parse", "refs/tags/v1.0^{commit}"]), first)
         XCTAssertEqual(try git(["rev-parse", "HEAD"]), second)
@@ -111,14 +114,34 @@ final class GitTagActionTests: XCTestCase {
         XCTAssertTrue(details.tagger.contains("Tag Tester"))
         XCTAssertEqual(details.verification, .unsigned)
 
-        model.createTag(named: "v1,patch", at: second, type: .lightweight, message: "ignored",
-                        replacing: nil, target: model.actionTarget())
+        model.createTag(named: "v1,patch", at: second, replacing: nil, target: model.actionTarget())
         try await settle()
         XCTAssertNil(model.lastError)
         XCTAssertEqual(try git(["cat-file", "-t", "refs/tags/v1,patch"]), "commit")
         XCTAssertFalse(model.isAnnotatedTag(named: "v1,patch"))
         let lightweightDetails = await model.tagDetails(named: "v1,patch", target: model.actionTarget())
         XCTAssertNil(lightweightDetails)
+    }
+
+    func testLightweightTagUsesSelectedCommitWithRepositoryTagSigningEnabled() async throws {
+        let selected = try git(["rev-parse", "HEAD"])
+        try git(["commit", "--allow-empty", "-qm", "current"])
+        let head = try git(["rev-parse", "HEAD"])
+        try git(["config", "tag.gpgSign", "true"])
+        try git(["config", "tag.forceSignAnnotated", "true"])
+        try git(["config", "gpg.program", "/usr/bin/false"])
+        try git(["config", "core.editor", "/usr/bin/false"])
+        try await refresh()
+
+        model.createTag(named: "  历史/v2  ", at: selected, replacing: nil, target: model.actionTarget())
+        try await settle()
+
+        XCTAssertNil(model.lastError)
+        XCTAssertEqual(try git(["cat-file", "-t", "refs/tags/历史/v2"]), "commit")
+        XCTAssertEqual(try git(["rev-parse", "refs/tags/历史/v2"]), selected)
+        XCTAssertEqual(try git(["rev-parse", "HEAD"]), head)
+        XCTAssertEqual(try git(["config", "tag.gpgSign"]), "true")
+        XCTAssertTrue(try git(["status", "--porcelain=v1"]).isEmpty)
     }
 
     func testSignedTagWithoutTrustedSignerIsNeverReportedAsVerified() async throws {
@@ -146,28 +169,53 @@ final class GitTagActionTests: XCTestCase {
     func testTagCollisionNeverReplacesWithoutExplicitChoiceAndKeepsOtherTags() async throws {
         let first = try git(["rev-parse", "HEAD"])
         _ = try git(["tag", "coexisting", first])
-        try await refresh()
-        model.createTag(named: "v1", at: first, type: .annotated, message: "",
-                        replacing: nil, target: model.actionTarget())
-        try await settle()
-        XCTAssertNil(model.lastError)
+        try git(["tag", "--no-sign", "-a", "-m", "existing annotation", "v1", first])
         let oldTag = try git(["rev-parse", "refs/tags/v1"])
         _ = try git(["commit", "--allow-empty", "-qm", "new"])
         let second = try git(["rev-parse", "HEAD"])
         try await refresh()
-        model.createTag(named: "v1", at: second, type: .lightweight, message: "",
-                        replacing: nil, target: model.actionTarget())
+        model.createTag(named: "v1", at: second, replacing: nil, target: model.actionTarget())
         try await settle()
         XCTAssertNotNil(model.lastError)
         XCTAssertEqual(try git(["rev-parse", "refs/tags/v1"]), oldTag)
 
-        model.createTag(named: "v1", at: second, type: .lightweight, message: "",
-                        replacing: oldTag, target: model.actionTarget())
+        model.createTag(named: "v1", at: second, replacing: oldTag, target: model.actionTarget())
         try await settle()
         XCTAssertNil(model.lastError)
         XCTAssertEqual(try git(["rev-parse", "refs/tags/v1"]), second)
         XCTAssertEqual(try git(["rev-parse", "refs/tags/coexisting"]), first)
         XCTAssertEqual(try git(["rev-parse", "HEAD"]), second)
+    }
+
+    func testTagReplacementCannotOverwriteARefMovedAfterValidation() async throws {
+        let selected = try git(["rev-parse", "HEAD"])
+        try git(["-c", "tag.gpgSign=false", "tag", "-a", "-m", "reviewed", "race-tag"])
+        let ref = "refs/tags/race-tag"
+        let reviewed = try git(["rev-parse", ref])
+        try git(["commit", "--allow-empty", "-qm", "later"])
+        let moved = try git(["rev-parse", "HEAD"])
+
+        let backend = DiscardRemoteWorkspaceFixture()
+        model.sync(root: directory.path, backend: backend, scope: "ssh:tag-replacement")
+        try await settle()
+        XCTAssertEqual(model.refsByName[ref]?.oid, reviewed)
+        await backend.suspendGitRequest(arguments: ["check-ref-format", ref])
+        model.createTag(named: "race-tag", at: selected, replacing: reviewed, target: model.actionTarget())
+        for _ in 0..<200 {
+            if await backend.awaitingGit { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let suspended = await backend.awaitingGit
+        XCTAssertTrue(suspended, "Pause the command after the old implementation's show-ref check")
+        if !suspended { return }
+        let external = GitCommandExecution.run(["update-ref", ref, moved, reviewed], in: directory.path)
+        await backend.releaseGitRequest()
+        XCTAssertEqual(external.status, 0, external.stderr)
+        try await settle()
+
+        XCTAssertNotNil(model.lastError)
+        XCTAssertEqual(try git(["rev-parse", ref]), moved)
+        XCTAssertEqual(try git(["rev-parse", "HEAD"]), moved)
     }
 
     func testTagDeleteRemoteFirstAndPreservesLocalWhenRemoteRejects() async throws {
@@ -225,20 +273,22 @@ final class GitTagActionTests: XCTestCase {
 
     func testCreateThenPushUsesActualNewTagOIDWithoutWaitingForStatusSnapshot() async throws {
         let remotePath = try remote("origin")
+        let first = try git(["rev-parse", "HEAD"])
+        try git(["tag", "-a", "-m", "unrelated release notes", "legacy", first])
+        try git(["commit", "--allow-empty", "-qm", "latest"])
         let head = try git(["rev-parse", "HEAD"])
+        try git(["config", "push.followTags", "true"])
+        XCTAssertTrue(try remoteRefs(in: remotePath).isEmpty)
         try await refresh()
         let target = model.actionTarget()
-        let pushed = expectation(description: "push the newly created annotated tag")
-        model.createTag(named: "immediate", at: head, type: .annotated, message: "notes",
-                        replacing: nil, target: target) { success in
+        let pushed = expectation(description: "push the newly created lightweight tag")
+        model.createTag(named: "immediate", at: head, replacing: nil, target: target) { success in
             XCTAssertTrue(success)
             Task { @MainActor in
-                let selected = await self.model.tagOID(
-                    named: "immediate", pointingAt: head, target: target)
-                XCTAssertNotNil(selected)
-                if let selected {
-                    self.model.pushTag("immediate", to: ["origin"], target: target,
-                                       selectedOID: selected)
+                let selected = await self.model.referenceOID(named: "refs/tags/immediate", target: target)
+                XCTAssertEqual(selected, head)
+                if selected == head {
+                    self.model.pushTag("immediate", to: ["origin"], target: target, selectedOID: head)
                 }
                 pushed.fulfill()
             }
@@ -246,14 +296,33 @@ final class GitTagActionTests: XCTestCase {
         await fulfillment(of: [pushed], timeout: 15)
         try await settle()
         XCTAssertNil(model.lastError, model.lastError ?? "")
-        let onRemote = GitCommandExecution.run(
-            ["--git-dir", remotePath.path, "rev-parse", "refs/tags/immediate"],
-            in: directory.path
-        )
-        XCTAssertEqual(onRemote.status, 0, onRemote.stderr)
-        XCTAssertEqual(onRemote.stdout.trimmingCharacters(in: .whitespacesAndNewlines),
-                       try git(["rev-parse", "refs/tags/immediate"]))
+        XCTAssertEqual(try remoteRefs(in: remotePath), "refs/tags/immediate \(head) commit")
+        XCTAssertEqual(try git(["rev-parse", "refs/tags/immediate"]), head)
         XCTAssertEqual(try git(["rev-parse", "HEAD"]), head)
+        XCTAssertEqual(try git(["config", "push.followTags"]), "true")
+    }
+
+    func testPushExistingAnnotatedTagOnlyToSelectedRemotesDespiteFollowTags() async throws {
+        let origin = try remote("origin")
+        let backup = try remote("backup")
+        let unselected = try remote("unselected")
+        let first = try git(["rev-parse", "HEAD"])
+        try git(["tag", "-a", "-m", "unrelated release notes", "legacy", first])
+        try git(["commit", "--allow-empty", "-qm", "latest"])
+        try git(["tag", "-a", "-m", "selected release notes", "release/v2"])
+        let selectedOID = try git(["rev-parse", "refs/tags/release/v2"])
+        try git(["config", "push.followTags", "true"])
+        try await refresh()
+
+        model.pushTag("release/v2", to: ["origin", "backup"], target: model.actionTarget())
+        try await settle()
+
+        XCTAssertNil(model.lastError, model.lastError ?? "")
+        let selected = "refs/tags/release/v2 \(selectedOID) tag"
+        XCTAssertEqual(try remoteRefs(in: origin), selected)
+        XCTAssertEqual(try remoteRefs(in: backup), selected)
+        XCTAssertTrue(try remoteRefs(in: unselected).isEmpty)
+        XCTAssertEqual(try git(["config", "push.followTags"]), "true")
     }
 
     func testAnnotatedTagArchiveUsesSelectedCommitInsteadOfCurrentHead() async throws {
@@ -378,8 +447,7 @@ final class GitTagActionTests: XCTestCase {
         _ = try git(["commit", "--allow-empty", "-qm", "new"])
         let second = try git(["rev-parse", "HEAD"])
         try await refresh()
-        model.createTag(named: "v1", at: second, type: .annotated, message: "new",
-                        replacing: nil, target: model.actionTarget())
+        model.createTag(named: "v1", at: second, replacing: nil, target: model.actionTarget())
         try await settle()
         XCTAssertNil(model.lastError)
         let unknown = await model.tagRemotesWithoutCommit(second, selected: ["rejecting", "unattempted"],

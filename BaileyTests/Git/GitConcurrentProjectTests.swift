@@ -441,7 +441,7 @@ final class GitConcurrentProjectTests: XCTestCase {
         model.sync(root: root.path, backend: backend, scope: "ssh:tag-error")
         try await wait { model.canUseCurrentReferences && !model.isRefreshing }
         model.createTag(named: "invalid tag", at: try fixture.git(["rev-parse", "HEAD"], in: root),
-                        type: .lightweight, message: "", replacing: nil, target: model.actionTarget())
+                        replacing: nil, target: model.actionTarget())
         try await wait { !model.isBusy && !model.isRefreshing }
         let receipt = try XCTUnwrap(model.operation)
         let error = model.lastError
@@ -475,7 +475,7 @@ final class GitConcurrentProjectTests: XCTestCase {
         model.sync(root: second.path)
         try await wait { model.canUseCurrentReferences && !model.isRefreshing }
         model.createTag(named: "invalid tag", at: try fixture.git(["rev-parse", "HEAD"], in: second),
-                        type: .lightweight, message: "", replacing: nil, target: model.actionTarget())
+                        replacing: nil, target: model.actionTarget())
         try await wait { !model.isBusy && !model.isRefreshing }
         let receipt = try XCTUnwrap(model.operation)
         let error = model.lastError

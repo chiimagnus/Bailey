@@ -3152,46 +3152,6 @@
         }
       }
     },
-    "Tag Type" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "标签类型"
-          }
-        }
-      }
-    },
-    "Annotated" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "带注释标签"
-          }
-        }
-      }
-    },
-    "Lightweight" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "轻量标签"
-          }
-        }
-      }
-    },
-    "Tag Message" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "标签注释"
-          }
-        }
-      }
-    },
     "Push to Remote" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3208,16 +3168,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "同时删除远端标签"
-          }
-        }
-      }
-    },
-    "Don't Push to Any Remote" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "不推送到任何远端"
           }
         }
       }
