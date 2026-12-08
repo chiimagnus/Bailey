@@ -413,40 +413,6 @@ struct SettingsView: View {
         Section(String(localized: "Tabs", table: "Settings")) {
             fontSizeRow(String(localized: "Font Size", table: "Settings"), role: .panel)
         }
-
-        Section {
-            HStack {
-                Spacer()
-                Button(String(localized: "Reset to Defaults", table: "Settings")) {
-                    settings.resetToDefaults()
-                }
-                .disabled(!hasCustomizedPreferences)
-            }
-        }
-    }
-
-    var hasCustomizedPreferences: Bool {
-        !settings.fontFamily.isEmpty
-            || FontSizeRole.allCases.contains { settings.fontSize(for: $0) != $0.defaultSize }
-            || settings.fontThicken
-            || settings.cursorShape != .block
-            || !settings.cursorBlinking
-            || settings.macosOptionAsAlt
-            || settings.language != .system
-            || settings.theme != .system
-            || settings.themeDark != Theme.defaultDarkThemeName
-            || settings.themeLight != Theme.defaultLightThemeName
-            || !settings.openWebLinksInDefaultBrowser
-            || settings.spacesEnabled
-            || settings.gitViewMode != .tree
-            || !settings.gitHostingRules.isEmpty
-            || settings.gitAlwaysAcceptCheckout
-            || settings.gitAlwaysProceedPushTag
-            || settings.filesExclude != AppSettings.defaultFilesExclude
-            || settings.wrapLines
-            || settings.longLineDisplayWidth != .standard
-            || settings.restoreTerminalHistory
-            || settings.hasShortcutOverrides
     }
 
     private var browserSettings: some View {

@@ -30,7 +30,6 @@ final class KeyboardShortcutsTests: XCTestCase {
 
     func testMissingOverridesUseNativeDefaultsWithoutWritingShortcutEntries() throws {
         let settings = load()
-        XCTAssertFalse(settings.hasShortcutOverrides)
         XCTAssertEqual(settings.shortcut(for: .newFile)?.keycaps, ["⌘", "N"])
         XCTAssertEqual(settings.shortcut(for: .newFolder)?.keycaps, ["⌥", "⌘", "N"])
         XCTAssertTrue(try XCTUnwrap(TOML.parse(at: configURL)).keys.allSatisfy {
@@ -187,10 +186,6 @@ final class KeyboardShortcutsTests: XCTestCase {
         XCTAssertEqual(load().shortcut(for: .newWindow)?.keycaps, ["⇧", "⌘", "N"])
         XCTAssertNil(TOML.parse(at: configURL)?["shortcuts.new-window"])
         XCTAssertEqual(load().shortcutBinding(for: .showFiles), replacement)
-
-        settings.resetToDefaults()
-        XCTAssertFalse(load().hasShortcutOverrides)
-        XCTAssertEqual(load().shortcut(for: .showFiles)?.keycaps, ["⇧", "⌘", "E"])
     }
 
     func testLiveConflictAndUnavailableChordsDoNotWriteOrChangeWorkingBindings() throws {
@@ -400,10 +395,7 @@ final class KeyboardShortcutsTests: XCTestCase {
         XCTAssertTrue(fixed.allSatisfy { saved["shortcuts.\($0.rawValue)"] == nil })
         XCTAssertEqual(saved["shortcuts.new-terminal"]?.string, "control+command+k")
 
-        let newFile = "shortcuts.new-file = false\n"
-        try newFile.write(to: configURL, atomically: true, encoding: .utf8)
-        XCTAssertFalse(load().hasShortcutOverrides, "The reset button cannot be enabled by a retired override.")
-        let conflicting = newFile + "shortcuts.new-terminal = \"command+n\"\n"
+        let conflicting = "shortcuts.new-file = false\nshortcuts.new-terminal = \"command+n\"\n"
         try conflicting.write(to: configURL, atomically: true, encoding: .utf8)
         let conflict = load()
         XCTAssertEqual(conflict.shortcutBinding(for: .newFile), ShortcutCommand.newFile.defaultBinding)

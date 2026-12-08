@@ -33,7 +33,7 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertNil(target.sourceID(from: [.init(window: UUID(), id: source.id)]))
     }
 
-    func testDefaultBrowserPreferencePersistsAndResetsWithoutRelaunch() throws {
+    func testDefaultBrowserPreferencePersistsWithoutRelaunch() throws {
         let suite = "bailey.external-browser.\(UUID().uuidString)"
         let languageDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { languageDefaults.removePersistentDomain(forName: suite) }
@@ -41,20 +41,15 @@ final class AppSettingsTests: XCTestCase {
             AppSettings(configURL: configURL, languageDefaults: languageDefaults, languageDomain: suite)
         }
         let settings = load()
-        let view = SettingsView(application: WorkspaceApplication(), settings: settings)
         XCTAssertTrue(settings.openWebLinksInDefaultBrowser)
-        XCTAssertFalse(view.hasCustomizedPreferences)
         XCTAssertNil(TOML.parse(at: configURL)?["browser.open-web-links-in-default-browser"])
 
         settings.openWebLinksInDefaultBrowser = false
-        XCTAssertTrue(view.hasCustomizedPreferences)
         XCTAssertEqual(TOML.parse(at: configURL)?["browser.open-web-links-in-default-browser"]?.bool, false)
         XCTAssertFalse(load().openWebLinksInDefaultBrowser)
 
-        settings.resetToDefaults()
-        XCTAssertTrue(settings.openWebLinksInDefaultBrowser)
+        settings.openWebLinksInDefaultBrowser = true
         XCTAssertTrue(load().openWebLinksInDefaultBrowser)
-        XCTAssertFalse(view.hasCustomizedPreferences)
         XCTAssertNil(TOML.parse(at: configURL)?["browser.open-web-links-in-default-browser"])
 
         for invalid in ["42", "\"false\"", "[]"] {
@@ -138,18 +133,11 @@ final class AppSettingsTests: XCTestCase {
             XCTAssertEqual(settings.fontSize(for: role), role.range.lowerBound)
             settings.adjustFontSize(role, action: .reset)
             XCTAssertEqual(settings.fontSize(for: role), role.defaultSize)
+            XCTAssertEqual(AppSettings(configURL: configURL).fontSize(for: role), role.defaultSize)
         }
         settings.setFontSize(21, for: .terminal)
         XCTAssertEqual(AppSettings(configURL: configURL).editorFontSize, 17,
                        "An explicit default editor size must not inherit a later terminal size")
-        for role in FontSizeRole.allCases {
-            settings.setFontSize(role.range.upperBound, for: role)
-        }
-        settings.resetToDefaults()
-        for role in FontSizeRole.allCases {
-            XCTAssertEqual(settings.fontSize(for: role), role.defaultSize)
-            XCTAssertEqual(AppSettings(configURL: configURL).fontSize(for: role), role.defaultSize)
-        }
         try "font-size = 22\neditor.font-size = -1\ntable.font-size = 100\nreader.font-size = true\npanel.font-size = 0\n".write(to: configURL, atomically: true, encoding: .utf8)
         let invalid = AppSettings(configURL: configURL)
         XCTAssertEqual(invalid.fontSize, 22)
@@ -162,23 +150,19 @@ final class AppSettingsTests: XCTestCase {
         let settings = AppSettings(configURL: configURL)
         XCTAssertEqual(settings.longLineDisplayWidth, .standard)
         XCTAssertNil(TOML.parse(at: configURL)?["editor.long-line-width"])
-        let view = SettingsView(application: WorkspaceApplication(), settings: settings)
-        XCTAssertFalse(view.hasCustomizedPreferences)
-
         for width in LongLineDisplayWidth.allCases where width != .standard {
             settings.longLineDisplayWidth = width
             XCTAssertEqual(TOML.parse(at: configURL)?["editor.long-line-width"]?.double,
                            Double(width.rawValue))
             XCTAssertEqual(AppSettings(configURL: configURL).longLineDisplayWidth, width)
-            XCTAssertTrue(view.hasCustomizedPreferences)
         }
         settings.wrapLines = true
         XCTAssertEqual(AppSettings(configURL: configURL).longLineDisplayWidth, .showAll,
                        "Wrapping and the long-line rendering preference are independent")
-        settings.resetToDefaults()
-        XCTAssertEqual(settings.longLineDisplayWidth, .standard)
+        settings.longLineDisplayWidth = .standard
+        XCTAssertEqual(AppSettings(configURL: configURL).longLineDisplayWidth, .standard)
+        XCTAssertTrue(AppSettings(configURL: configURL).wrapLines)
         XCTAssertNil(TOML.parse(at: configURL)?["editor.long-line-width"])
-        XCTAssertFalse(view.hasCustomizedPreferences)
 
         for invalid in ["0", "-2", "12000", "65536", "12288.5", "1e300", "true", "\"unlimited\""] {
             try "editor.long-line-width = \(invalid)\n".write(
@@ -205,7 +189,7 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertThrowsError(try restored.applyGitHostingRules(["invalid/host=github"]))
         XCTAssertEqual(try Data(contentsOf: configURL), before)
 
-        restored.resetToDefaults()
+        try restored.applyGitHostingRules([])
         XCTAssertTrue(AppSettings(configURL: configURL).gitHostingRules.isEmpty)
         let keys = try XCTUnwrap(TOML.parse(at: configURL))
         for obsolete in ["git.graph.show-stashes", "git.graph.show-tags",
@@ -288,12 +272,6 @@ final class AppSettingsTests: XCTestCase {
         restored.spacesEnabled = false
         XCTAssertNil(TOML.parse(at: url)?["workspace.spaces-enabled"])
         XCTAssertFalse(AppSettings(configURL: url).spacesEnabled)
-
-        restored.spacesEnabled = true
-        restored.resetToDefaults()
-        XCTAssertFalse(restored.spacesEnabled)
-        XCTAssertFalse(AppSettings(configURL: url).spacesEnabled)
-        XCTAssertNil(TOML.parse(at: url)?["workspace.spaces-enabled"])
     }
 
     func testSpacesPreferenceReadsExplicitFalseAndRejectsNonBooleanValues() throws {
@@ -326,7 +304,9 @@ final class AppSettingsTests: XCTestCase {
             XCTAssertEqual(settings.filesExclude, ["**/.git", "**/node_modules", "**/*.log"])
             XCTAssertEqual(try Data(contentsOf: configURL), before)
         }
-        settings.resetToDefaults()
+        settings.fontSize = 21
+        try settings.applyFilesExclude(AppSettings.defaultFilesExclude)
+        XCTAssertEqual(AppSettings(configURL: configURL).fontSize, 21)
         XCTAssertEqual(settings.filesExclude, defaultPatterns)
         XCTAssertEqual(AppSettings(configURL: configURL).filesExclude, defaultPatterns)
         XCTAssertNil(TOML.parse(at: configURL)?["files.exclude"])
@@ -349,7 +329,7 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: blocked), Data("unmodified".utf8))
     }
 
-    func testCheckoutConsentIsPersistedAndResetWithTemporaryConfig() throws {
+    func testGitConsentCanBeChangedIndependentlyWithTemporaryConfig() throws {
         let domain = "bailey-checkout-consent-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -363,38 +343,11 @@ final class AppSettingsTests: XCTestCase {
         let saved = AppSettings(configURL: configURL)
         XCTAssertTrue(saved.gitAlwaysAcceptCheckout)
         XCTAssertTrue(saved.gitAlwaysProceedPushTag)
-        settings.resetToDefaults()
-        XCTAssertFalse(settings.gitAlwaysAcceptCheckout)
-        XCTAssertFalse(settings.gitAlwaysProceedPushTag)
-        let reset = AppSettings(configURL: configURL)
-        XCTAssertFalse(reset.gitAlwaysAcceptCheckout)
-        XCTAssertFalse(reset.gitAlwaysProceedPushTag)
-    }
-
-    func testNativeSettingsResetAvailabilityTracksGitConsentFlags() throws {
-        let domain = "bailey-native-settings-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
-        defer { defaults.removePersistentDomain(forName: domain) }
-        let settings = AppSettings(configURL: configURL,
-                                   languageDefaults: defaults, languageDomain: domain)
-        let view = SettingsView(application: WorkspaceApplication(), settings: settings)
-        XCTAssertFalse(view.hasCustomizedPreferences)
-        settings.gitAlwaysAcceptCheckout = true
-        XCTAssertTrue(view.hasCustomizedPreferences)
         settings.gitAlwaysAcceptCheckout = false
-        XCTAssertFalse(view.hasCustomizedPreferences)
-        settings.gitAlwaysProceedPushTag = true
-        XCTAssertTrue(view.hasCustomizedPreferences)
-        settings.resetToDefaults()
-        XCTAssertFalse(view.hasCustomizedPreferences)
+        XCTAssertFalse(AppSettings(configURL: configURL).gitAlwaysAcceptCheckout)
+        XCTAssertTrue(AppSettings(configURL: configURL).gitAlwaysProceedPushTag)
+        settings.gitAlwaysProceedPushTag = false
         XCTAssertFalse(AppSettings(configURL: configURL).gitAlwaysProceedPushTag)
-        try settings.applyFilesExclude([])
-        XCTAssertTrue(view.hasCustomizedPreferences,
-                      "Explicitly showing excluded Files must enable Reset to Defaults")
-        settings.resetToDefaults()
-        XCTAssertFalse(view.hasCustomizedPreferences)
-        XCTAssertEqual(AppSettings(configURL: configURL).filesExclude,
-                       AppSettings.defaultFilesExclude)
     }
 
     func testObservationTracksAllNativeTerminalSettingsWithTemporaryConfig() {
@@ -525,7 +478,6 @@ final class AppSettingsTests: XCTestCase {
         settings.theme = .dark
         settings.themeDark = "Ayu"
         settings.themeLight = "Apple System Colors Light"
-        settings.resetToDefaults()
         XCTAssertEqual(Theme.changes.revision, oldRevision)
         XCTAssertEqual(Theme.terminal(dark: false).name, oldLight)
         XCTAssertEqual(Theme.terminal(dark: true).name, oldDark)
