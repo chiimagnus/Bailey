@@ -10,11 +10,14 @@ struct ShortcutSettingsSearch {
 }
 
 enum ShortcutCommandSearch {
-    static func matches(_ query: String, title: String, identifier: String, shortcut: String?) -> Bool {
+    static func matches(
+        _ query: String, title: String, identifier: String, shortcut: String?, sectionTitle: String? = nil
+    ) -> Bool {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         if query.isEmpty { return true }
         if title.localizedStandardContains(query) || identifier.localizedStandardContains(query)
-            || shortcut?.localizedStandardContains(query) == true { return true }
+            || shortcut?.localizedStandardContains(query) == true
+            || sectionTitle?.localizedStandardContains(query) == true { return true }
 
         guard !query.contains(where: { "⌃⌥⇧⌘".contains($0) }) else { return false }
         let letters = searchableCharacters(in: query)

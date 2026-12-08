@@ -42,6 +42,57 @@ final class ShortcutSearchTests: XCTestCase {
         XCTAssertTrue(search.includes(unassigned))
     }
 
+    func testTextSearchIncludesEachDisplayedSectionAndIntersectsRecordedKey() {
+        let commands: [ShortcutCommand] = [.commandPalette, .togglePreview, .commit, .clearTerminal, .reloadPage, .zoomIn]
+        let entries = commands.map { entry($0) }
+        for entry in entries {
+            let sectionTitle = String(localized: entry.category.title)
+            var search = ShortcutSettingsSearch(query: "  \(sectionTitle.uppercased())  ")
+            XCTAssertEqual(entries.filter(search.includes).map(\.id), [entry.id], sectionTitle)
+            search.keyQuery = entry.binding
+            XCTAssertEqual(entries.filter(search.includes).map(\.id), [entry.id], sectionTitle)
+            search.keyQuery = ShortcutBinding(key: "8", modifiers: [.command, .shift])
+            XCTAssertTrue(entries.filter(search.includes).isEmpty, sectionTitle)
+        }
+
+        // Git matches both commands whose name contains it and commands under its section.
+        let search = ShortcutSettingsSearch(query: "git")
+        XCTAssertEqual((entries + [entry(.showGit)]).filter(search.includes).map(\.id), [.commit, .showGit])
+        XCTAssertFalse(entry(.commit).matches("G-T"), "Category titles do not use command abbreviations.")
+    }
+
+    func testSearchUsesBothCatalogLanguagesWithoutRequiringTheCommandTitle() {
+        let examples: [(ShortcutCommand, String, String)] = [
+            (.commandPalette, "Workspace", "工作区"),
+            (.togglePreview, "File Manager", "文件管理器"),
+            (.commit, "Git", "Git"),
+            (.clearTerminal, "Terminal", "终端"),
+            (.reloadPage, "Browser", "浏览器"),
+            (.zoomIn, "Window", "窗口"),
+        ]
+        for (command, english, chinese) in examples {
+            for (language, expected) in [("en", english), ("zh-Hans", chinese)] {
+                let locale = Locale(identifier: language)
+                var category = command.category.title
+                var title = command.title
+                category.locale = locale
+                title.locale = locale
+                let categoryTitle = String(localized: category)
+                let commandTitle = String(localized: title)
+                XCTAssertEqual(categoryTitle, expected)
+                XCTAssertTrue(ShortcutCommandSearch.matches(
+                    expected, title: commandTitle, identifier: command.rawValue, shortcut: nil, sectionTitle: categoryTitle
+                ))
+                // English terminal commands both include "Terminal"; Chinese "清屏" does not.
+                if language != "en" || command != .clearTerminal {
+                    XCTAssertFalse(ShortcutCommandSearch.matches(
+                        expected, title: commandTitle, identifier: command.rawValue, shortcut: nil
+                    ), "\(language): \(command)")
+                }
+            }
+        }
+    }
+
     func testCommandTextNormalizesWidthCaseDiacriticsAndRetainsOrderedCJK() {
         XCTAssertTrue(ShortcutCommandSearch.matches("ｏＰｅｎ", title: "Öpen…", identifier: "open-file", shortcut: nil))
         XCTAssertTrue(ShortcutCommandSearch.matches("访显", title: "在访达中显示", identifier: "reveal-in-finder", shortcut: nil))
