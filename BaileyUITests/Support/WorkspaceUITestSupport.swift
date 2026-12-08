@@ -439,7 +439,7 @@ enum WorkspaceUITestSupport {
     }
 
     static func assertOptionAlternate(
-        _ normal: XCUIElement, _ alternate: XCUIElement, leadingLabelOnly: Bool = false
+        _ normal: XCUIElement, _ alternate: XCUIElement, leadingLabelOnly: Bool = false, includeShift: Bool = false
     ) throws {
         XCTAssertTrue(normal.waitForExistence(timeout: 8))
         XCTAssertTrue(alternate.exists)
@@ -467,7 +467,7 @@ enum WorkspaceUITestSupport {
             return count
         }
         var alternatePixels: NSBitmapImageRep?
-        XCUIElement.perform(withKeyModifiers: .option) {
+        XCUIElement.perform(withKeyModifiers: includeShift ? [.option, .shift] : .option) {
             XCTAssertEqual(alternate.frame.midY, slot.midY, accuracy: 2)
             alternatePixels = NSBitmapImageRep(data: normal.screenshot().pngRepresentation)
         }
@@ -492,19 +492,6 @@ enum WorkspaceUITestSupport {
             format: "title == %@ OR title BEGINSWITH %@ OR title BEGINSWITH %@",
             title, title + ",", title + "，"
         )).firstMatch
-    }
-
-    static func visibleSubmenuItem(_ title: String, below parent: XCUIElement) throws -> XCUIElement {
-        XCTAssertTrue(parent.waitForExistence(timeout: 8))
-        parent.hover()
-        let item = menuItem(title, in: parent)
-        let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            guard item.exists else { return false }
-            let frame = item.frame
-            return frame.width > 0 && frame.height > 0 && frame.midX.isFinite && frame.midY.isFinite
-        }, object: nil)
-        return try XCTUnwrap(XCTWaiter.wait(for: [visible], timeout: 8) == .completed ? item : nil,
-                             "The active submenu must expose a visible \(title) item")
     }
 
     static func fileRow(

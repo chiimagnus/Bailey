@@ -53,6 +53,9 @@ final class SharedTreeUITests: XCTestCase {
         edit.click()
         let deselect = WorkspaceUITestSupport.menuItem("Deselect", in: edit)
         XCTAssertTrue(deselect.isEnabled)
+        try WorkspaceUITestSupport.assertOptionAlternate(
+            WorkspaceUITestSupport.menuItem("Select All", in: edit), deselect, leadingLabelOnly: true
+        )
         app.typeKey(.escape, modifierFlags: [])
         let editDismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             guard deselect.exists else { return true }
@@ -170,8 +173,7 @@ final class SharedTreeUITests: XCTestCase {
         let command = WorkspaceUITestSupport.menuItem("Move Here", in: menu)
         let paste = WorkspaceUITestSupport.menuItem("Paste", in: menu)
         XCTAssertTrue(paste.exists && command.exists)
-        XCTAssertNotEqual(paste.frame.midY, command.frame.midY,
-                          "Move Here and Paste are distinct native commands without holding Option")
+        try WorkspaceUITestSupport.assertOptionAlternate(paste, command, leadingLabelOnly: true)
         XCTAssertTrue(command.isEnabled, "Public Finder file URLs are eligible for explicit move")
         app.typeKey("v", modifierFlags: [.command, .option])
         let moved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in

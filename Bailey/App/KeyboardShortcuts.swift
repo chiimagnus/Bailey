@@ -96,6 +96,15 @@ enum ShortcutCommand: String, CaseIterable {
         }
     }
 
+    var isCustomizable: Bool {
+        switch self {
+        case .copyAbsolutePath, .copyRelativePath, .moveFilesHere, .deselect: false
+        default: true
+        }
+    }
+
+    var defaultShortcut: KeyboardShortcut { defaultBinding.keyboardShortcut }
+
     var category: Category {
         switch self {
         case .settings, .commandPalette, .restoreClosedItem, .nextSpace, .previousSpace, .addProjects, .nextProject, .previousProject, .nextTab, .previousTab: .workspace
@@ -275,13 +284,13 @@ struct ShortcutPreferences {
     let conflicts: [ShortcutCommand: ShortcutCommand]
 
     init(overrides: [String: TOML.Value]) {
-        self.overrides = overrides
+        self.overrides = overrides.filter { ShortcutCommand(rawValue: $0.key)?.isCustomizable != false }
         var effective: [ShortcutCommand: ShortcutBinding] = [:]
         var requested = Set<ShortcutCommand>()
         var rejected: [ShortcutCommand: ShortcutCommand] = [:]
 
         for command in ShortcutCommand.allCases {
-            let raw = overrides[command.rawValue]
+            let raw = self.overrides[command.rawValue]
             if raw?.bool == false { continue }
             effective[command] = command.defaultBinding
             if let text = raw?.string, let binding = ShortcutBinding(configValue: text),
@@ -321,6 +330,7 @@ struct ShortcutPreferences {
     }
 
     func setting(_ binding: ShortcutBinding?, for command: ShortcutCommand) throws -> Self {
+        guard command.isCustomizable else { throw ShortcutBindingError.reserved }
         if let binding {
             if let owner = ShortcutCommand.allCases.first(where: { $0 != command && bindings[$0] == binding }),
                !command.hasUnsupportedModifiers(binding) {

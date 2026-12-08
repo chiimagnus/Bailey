@@ -18,7 +18,7 @@ struct ShortcutSettingsEntry: Identifiable {
     }
 
     static func entries(in settings: AppSettings) -> [Self] {
-        ShortcutCommand.allCases.map {
+        ShortcutCommand.allCases.filter(\.isCustomizable).map {
             Self(command: $0, binding: settings.shortcutBinding(for: $0),
                  hasOverride: settings.hasShortcutOverride(for: $0), conflict: settings.shortcutConflict(for: $0),
                  overrideHasUnsupportedModifiers: settings.shortcutOverrideHasUnsupportedModifiers(for: $0))

@@ -300,54 +300,41 @@ final class KeyboardShortcutsTests: XCTestCase {
         XCTAssertNil(newFolder.badge)
     }
 
-    func testCopyPathSubmenuUsesRebindingAndLeavesUnboundActionClickable() throws {
-        let settings = load()
-        try settings.setShortcut(.init(key: "j", modifiers: [.command, .control]), for: .copyAbsolutePath)
-        try settings.setShortcut(nil, for: .copyRelativePath)
-        let reloaded = load()
+    func testCopyPathCommandsShareOneNativeRowAndKeepDistinctActions() throws {
         var copied: [Bool] = []
         let menu = NSHostingMenu(rootView: FocusedPathActions.copyPathMenu(
-            settings: reloaded, canCopyAbsolute: true, canCopyRelative: true
+            canCopyRelative: true
         ) { copied.append($0) })
         menu.update()
-        let parent = try XCTUnwrap(menu.items.first {
+        let absolute = try XCTUnwrap(menu.items.first {
             $0.title == String(localized: "Copy Path", table: "Sidebar")
         })
-        let submenu = try XCTUnwrap(parent.submenu)
-        submenu.update()
-        let absolute = try XCTUnwrap(submenu.items.first {
-            $0.title == String(localized: "Absolute Path", table: "Sidebar")
+        let relative = try XCTUnwrap(menu.items.first {
+            $0.title == String(localized: "Copy Relative Path", table: "Sidebar")
         })
-        let relative = try XCTUnwrap(submenu.items.first {
-            $0.title == String(localized: "Relative Path", table: "Sidebar")
-        })
-        XCTAssertEqual(absolute.keyEquivalent, "j")
-        XCTAssertEqual(absolute.keyEquivalentModifierMask, [.command, .control])
-        XCTAssertTrue(relative.keyEquivalent.isEmpty)
-        XCTAssertFalse(relative.isAlternate)
-        XCTAssertTrue(relative.isEnabled)
-        let reassigned = try keyDown("j", modifiers: [.command, .control], keyCode: 38)
-        XCTAssertTrue(menu.performKeyEquivalent(with: reassigned), "Parent menu must dispatch into the submenu")
-        let oldAbsolute = try keyDown("c", modifiers: [.command, .option], keyCode: 8)
-        let oldRelative = try keyDown("C", modifiers: [.command, .option, .shift], keyCode: 8)
-        XCTAssertFalse(menu.performKeyEquivalent(with: oldAbsolute))
-        XCTAssertFalse(menu.performKeyEquivalent(with: oldRelative))
-        XCTAssertEqual(copied, [true])
-        submenu.performActionForItem(at: submenu.index(of: relative))
+        XCTAssertNil(absolute.submenu)
+        XCTAssertNil(relative.submenu)
+        XCTAssertFalse(absolute.isAlternate)
+        XCTAssertTrue(relative.isAlternate)
+        XCTAssertEqual(menu.index(of: relative), menu.index(of: absolute) + 1)
+        XCTAssertEqual(absolute.keyEquivalent, "c")
+        XCTAssertEqual(absolute.keyEquivalentModifierMask, [.command, .option])
+        XCTAssertEqual(relative.keyEquivalent, "c")
+        XCTAssertEqual(relative.keyEquivalentModifierMask, [.command, .option, .shift])
+        XCTAssertTrue(menu.performKeyEquivalent(with: try keyDown("c", modifiers: [.command, .option], keyCode: 8)))
+        menu.performActionForItem(at: menu.index(of: relative))
         XCTAssertEqual(copied, [true, false])
     }
 
-    func testCopyPathSubmenuKeepsAvailablePathTypesIndependent() throws {
+    func testCopyPathAlternatesKeepAvailablePathTypesIndependent() throws {
         let menu = NSHostingMenu(rootView: FocusedPathActions.copyPathMenu(
-            settings: load(), canCopyAbsolute: true, canCopyRelative: false
+            canCopyRelative: false
         ) { _ in XCTFail("An availability check must not copy anything") })
         menu.update()
-        let parent = try XCTUnwrap(menu.items.first { $0.submenu != nil })
-        let submenu = try XCTUnwrap(parent.submenu)
-        submenu.update()
-        XCTAssertTrue(parent.isEnabled)
-        XCTAssertEqual(submenu.items.filter(\.isEnabled).map(\.title),
-                       [String(localized: "Absolute Path", table: "Sidebar")])
+        let relative = try XCTUnwrap(menu.items.first { $0.isAlternate })
+        XCTAssertFalse(relative.isEnabled)
+        XCTAssertEqual(menu.items.filter(\.isEnabled).map(\.title),
+                       [String(localized: "Copy Path", table: "Sidebar")])
     }
 
     func testHistoricalFinderMenuUsesItsOwnBindingAndKeepsUnboundActionAvailable() throws {
@@ -402,9 +389,7 @@ final class KeyboardShortcutsTests: XCTestCase {
 
     func testEditMenuDefaultsCanBeReassignedOnlyAfterTheirOwnersReleaseThem() throws {
         let settings = load()
-        let commands: [ShortcutCommand] = [
-            .copyAbsolutePath, .copyRelativePath, .revealInFinder, .moveFilesHere, .deselect,
-        ]
+        let commands: [ShortcutCommand] = [.revealInFinder]
         for command in commands {
             let binding = command.defaultBinding
             XCTAssertThrowsError(try settings.setShortcut(binding, for: .newFile)) {
@@ -417,6 +402,33 @@ final class KeyboardShortcutsTests: XCTestCase {
             try settings.resetShortcut(for: .newFile)
             try settings.resetShortcut(for: command)
         }
+    }
+
+    func testFixedNativeAlternatesIgnoreOldOverridesAndKeepOwnership() throws {
+        let fixed: [ShortcutCommand] = [.copyAbsolutePath, .copyRelativePath, .moveFilesHere, .deselect]
+        let overrides = fixed.enumerated().map {
+            "shortcuts.\($0.element.rawValue) = \($0.offset.isMultiple(of: 2) ? "false" : "\"control+command+j\"")"
+        }.joined(separator: "\n")
+        let original = Data((overrides + "\nshortcuts.new-terminal = \"control+command+k\"\n").utf8)
+        try original.write(to: configURL)
+        let settings = load()
+        XCTAssertEqual(try Data(contentsOf: configURL), original)
+        let entries = ShortcutSettingsEntry.entries(in: settings)
+        for command in fixed {
+            XCTAssertEqual(settings.shortcutBinding(for: command), command.defaultBinding)
+            XCTAssertFalse(settings.hasShortcutOverride(for: command))
+            XCTAssertFalse(entries.contains { $0.command == command })
+            XCTAssertThrowsError(try settings.setShortcut(nil, for: command))
+            XCTAssertThrowsError(try settings.setShortcut(command.defaultBinding, for: .newTerminal)) {
+                XCTAssertEqual($0 as? ShortcutBindingError, .conflict(command))
+            }
+        }
+        let unrelated = try XCTUnwrap(ShortcutBinding(configValue: "control+command+k"))
+        XCTAssertEqual(settings.shortcutBinding(for: .newTerminal), unrelated)
+        try settings.setShortcut(.init(key: "g", modifiers: [.control, .command]), for: .stageAll)
+        let saved = try XCTUnwrap(TOML.parse(at: configURL))
+        XCTAssertTrue(fixed.allSatisfy { saved["shortcuts.\($0.rawValue)"] == nil })
+        XCTAssertEqual(saved["shortcuts.new-terminal"]?.string, "control+command+k")
     }
 
     func testEveryCurrentlyAvailableLetterRoundTripsAsALogicalKey() throws {
@@ -634,7 +646,6 @@ final class KeyboardShortcutsTests: XCTestCase {
         let customized: [ShortcutCommand: Character] = [
             .addProjects: "j", .stageAll: "g", .restoreClosedItem: "t", .diffLayout: "o",
             .openFile: "i", .clearTerminal: "k", .reloadPage: "r", .newWindow: "n",
-            .moveFilesHere: "v", .deselect: "a",
         ]
         for (command, key) in customized {
             try settings.setShortcut(.init(key: key, modifiers: [.control, .command]), for: command)

@@ -759,26 +759,6 @@
         }
       }
     },
-    "Absolute Path" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "绝对路径"
-          }
-        }
-      }
-    },
-    "Relative Path" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "相对路径"
-          }
-        }
-      }
-    },
     "Copy Path" : {
       "localizations" : {
         "zh-Hans" : {

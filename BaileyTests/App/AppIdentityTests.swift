@@ -377,19 +377,21 @@ final class AppIdentityTests: XCTestCase {
             XCTAssertFalse(item.isAlternate)
         }
 
-        let copy = try XCTUnwrap(edit.items.first {
-            $0.title == String(localized: "Copy Path", table: "Sidebar")
-        })
-        XCTAssertTrue(copy.keyEquivalent.isEmpty)
-        XCTAssertFalse(copy.isAlternate)
-        let paths = try XCTUnwrap(copy.submenu)
-        paths.update()
+        let copy = try XCTUnwrap(edit.items.first { $0.action == #selector(TreeKeyboardView.copy(_:)) })
+        let absolute = try XCTUnwrap(edit.items.first { $0.title == String(localized: "Copy Path", table: "Sidebar") })
+        let relative = try XCTUnwrap(edit.items.first { $0.title == String(localized: "Copy Relative Path", table: "Sidebar") })
+        XCTAssertNil(absolute.submenu)
+        XCTAssertNil(relative.submenu)
+        XCTAssertTrue(absolute.isAlternate)
+        XCTAssertTrue(relative.isAlternate)
+        XCTAssertEqual(edit.index(of: absolute), edit.index(of: copy) + 1)
+        XCTAssertEqual(edit.index(of: relative), edit.index(of: absolute) + 1)
         let file = try XCTUnwrap(main.items.first {
             $0.title == String(localized: "File", table: "Interface")
         }?.submenu)
         let defaults: [(NSMenu, String, String, NSEvent.ModifierFlags)] = [
-            (paths, "Absolute Path", "c", [.command, .option]),
-            (paths, "Relative Path", "c", [.command, .option, .shift]),
+            (edit, "Copy Path", "c", [.command, .option]),
+            (edit, "Copy Relative Path", "c", [.command, .option, .shift]),
             (edit, "Move Here", "v", [.command, .option]),
             (edit, "Deselect", "a", [.command, .option]),
             (file, "Reveal in Finder", "r", [.command, .option])
@@ -401,10 +403,15 @@ final class AppIdentityTests: XCTestCase {
             })
             XCTAssertEqual(item.keyEquivalent, key)
             XCTAssertEqual(item.keyEquivalentModifierMask, modifiers)
-            XCTAssertFalse(item.isAlternate, "A user binding is not synthesized from a primary item")
+            XCTAssertEqual(item.isAlternate, key != "r")
+            if key == "a" || key == "v" {
+                let selector = key == "a" ? #selector(TreeKeyboardView.selectAll(_:)) : #selector(TreeKeyboardView.paste(_:))
+                let primary = try XCTUnwrap(edit.items.first { $0.action == selector })
+                XCTAssertEqual(edit.index(of: item), edit.index(of: primary) + 1)
+            }
             XCTAssertEqual(items.filter {
                 $0.keyEquivalent == key && $0.keyEquivalentModifierMask == modifiers
-            }.count, 1, "Each rebindable action has exactly one native system menu entry")
+            }.count, 1, "Each action has exactly one native system menu entry")
         }
     }
 

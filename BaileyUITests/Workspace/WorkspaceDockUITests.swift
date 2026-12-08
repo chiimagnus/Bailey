@@ -1527,14 +1527,14 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertNotEqual(try contextOutlinePixels(of: a), before,
                           "The inactive tab must visibly become the native context target")
         XCTAssertTrue(app.menuItems["Copy Path"].firstMatch.waitForExistence(timeout: 8))
-        app.typeKey("u", modifierFlags: [.command, .control])
+        app.typeKey("c", modifierFlags: [.command, .option, .shift])
         let copiedContextPath = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             NSPasteboard.general.string(forType: .string) == "left.txt"
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [copiedContextPath], timeout: 5), .completed,
                        "The right-click menu must use the inactive target, not the active tab")
         XCTAssertTrue(a.exists && b.isSelected)
-        app.typeKey("u", modifierFlags: [.command, .control])
+        app.typeKey("c", modifierFlags: [.command, .option, .shift])
         let copiedActivePath = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             NSPasteboard.general.string(forType: .string) == "right.txt"
         }, object: nil)
