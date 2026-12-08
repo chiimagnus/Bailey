@@ -94,6 +94,12 @@ nonisolated enum WorkspaceError: Error {
     }
 }
 
+/// Opaque no-follow directory-entry identity recorded by the reviewing backend.
+nonisolated enum WorkspaceDiscardFingerprint: Sendable, Equatable {
+    case missing
+    case entry(String)
+}
+
 /// A completed exchange whose displaced entry could not be verified or removed.
 nonisolated struct DisplacedSaveError: LocalizedError, Equatable, Sendable {
     let recoveryPath: String
@@ -133,6 +139,10 @@ nonisolated protocol WorkspaceBackend: Sendable {
     func rename(from: String, to: String) async throws
     /// Locally this moves to the Trash.
     func delete(paths: [String]) async throws
+    /// Git discard only: identify the leaf itself and its resolved parent.
+    func discardFingerprint(path: String) async throws -> WorkspaceDiscardFingerprint
+    /// Delete only a previously reviewed non-directory entry. Never fall back to a name-only delete.
+    func deleteReviewed(path: String, matching fingerprint: WorkspaceDiscardFingerprint) async throws
 
     // MARK: Commands
     func run(
@@ -148,6 +158,14 @@ nonisolated protocol WorkspaceBackend: Sendable {
 }
 
 extension WorkspaceBackend {
+    func discardFingerprint(path: String) async throws -> WorkspaceDiscardFingerprint {
+        throw CocoaError(.featureUnsupported)
+    }
+
+    func deleteReviewed(path: String, matching fingerprint: WorkspaceDiscardFingerprint) async throws {
+        throw CocoaError(.featureUnsupported)
+    }
+
     func readPrefix(path: String, maxBytes: Int) async throws -> Data {
         // In-memory fixtures can implement their existing bounded command path.
         let result = try await runLimited(argv: ["/usr/bin/head", "-c", String(maxBytes), "--", path],

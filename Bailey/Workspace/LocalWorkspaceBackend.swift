@@ -1147,6 +1147,45 @@ nonisolated final class LocalWorkspaceBackend: WorkspaceBackend {
         }
     }
 
+    @concurrent func discardFingerprint(path: String) async throws -> WorkspaceDiscardFingerprint {
+        try Self.discardFingerprintSync(path)
+    }
+
+    nonisolated static func discardFingerprintSync(_ path: String, allowingDirectory: Bool = true) throws
+        -> WorkspaceDiscardFingerprint
+    {
+        var info = Darwin.stat()
+        guard lstat(path, &info) == 0 else {
+            let code = errno
+            if code == ENOENT || code == ENOTDIR { return .missing }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+        }
+        guard allowingDirectory || (info.st_mode & mode_t(S_IFMT)) != mode_t(S_IFDIR) else {
+            throw WorkspaceError.changedExternally
+        }
+        let parent = URL(fileURLWithPath: path).deletingLastPathComponent().resolvingSymlinksInPath().path
+        var directory = Darwin.stat()
+        guard lstat(parent, &directory) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        let modification = info.st_mtimespec
+        let change = info.st_ctimespec
+        return .entry("\(parent)\n\(directory.st_dev):\(directory.st_ino)\n"
+            + "\(info.st_dev):\(info.st_ino):\(info.st_mode):\(info.st_size):"
+            + "\(modification.tv_sec).\(modification.tv_nsec):\(change.tv_sec).\(change.tv_nsec)")
+    }
+
+    @concurrent func deleteReviewed(path: String, matching fingerprint: WorkspaceDiscardFingerprint) async throws {
+        try Task.checkCancellation()
+        guard fingerprint != .missing,
+              try Self.discardFingerprintSync(path, allowingDirectory: false) == fingerprint else {
+            throw WorkspaceError.changedExternally
+        }
+        // FileManager Trash has no conditional-inode primitive. Keep the
+        // last check and move in the same backend call, without suspension.
+        try FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
+    }
+
     /// The synchronous file metadata path used by local workspace operations.
     static func statSync(_ path: String) -> WorkspaceStat? {
         let fm = FileManager.default

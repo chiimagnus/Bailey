@@ -2301,17 +2301,9 @@ final class GitStatusModel {
         let backendID: ObjectIdentifier
     }
 
-    struct FileFingerprint: Equatable {
-        let exists: Bool
-        let size: UInt64
-        let modificationDate: Date?
-        let fileNumber: UInt64?
-        let symbolicLinkDestination: String?
-    }
-
     struct PendingDiscard {
         let entry: Entry
-        let fingerprints: [String: FileFingerprint]
+        let fingerprints: [String: WorkspaceDiscardFingerprint]
         let context: DiscardContext
     }
 
@@ -2340,44 +2332,6 @@ final class GitStatusModel {
         return (root as NSString).appendingPathComponent(path)
     }
 
-    /// Keep the original local metadata, including inode and symlink target:
-    /// WorkspaceStat cannot represent the inode used by this confirmation.
-    private func localFingerprint(at path: String) -> FileFingerprint {
-        let fm = FileManager.default
-        let linkDestination = try? fm.destinationOfSymbolicLink(atPath: path)
-        guard linkDestination != nil || fm.fileExists(atPath: path) else {
-            return FileFingerprint(
-                exists: false, size: 0, modificationDate: nil,
-                fileNumber: nil, symbolicLinkDestination: nil
-            )
-        }
-        let attributes = try? fm.attributesOfItem(atPath: path)
-        return FileFingerprint(
-            exists: true,
-            size: (attributes?[.size] as? NSNumber)?.uint64Value ?? 0,
-            modificationDate: attributes?[.modificationDate] as? Date,
-            fileNumber: (attributes?[.systemFileNumber] as? NSNumber)?.uint64Value,
-            symbolicLinkDestination: linkDestination
-        )
-    }
-
-    private func remoteFingerprint(
-        at path: String, backend: WorkspaceBackend
-    ) async throws -> FileFingerprint {
-        guard let stat = try await backend.stat(path: path) else {
-            return FileFingerprint(
-                exists: false, size: 0, modificationDate: nil,
-                fileNumber: nil, symbolicLinkDestination: nil
-            )
-        }
-        let target = stat.isSymlink
-            ? try await backend.readSymlinkDestination(path: path) : nil
-        return FileFingerprint(
-            exists: true, size: UInt64(max(0, stat.size)), modificationDate: stat.mtime,
-            fileNumber: nil, symbolicLinkDestination: target
-        )
-    }
-
     /// Native local confirmation opens immediately, with no new loading state.
     func prepareLocalDiscard(_ entries: [Entry]) -> [PendingDiscard] {
         guard backend is LocalWorkspaceBackend, isRepo, canUseCurrentStatus else { return [] }
@@ -2386,11 +2340,15 @@ final class GitStatusModel {
         guard entries.allSatisfy({ $0.supportsExplicitDiscard && isCurrent($0) && current.contains($0) }) else {
             return []
         }
-        return entries.map { entry in
-            let fingerprints = Dictionary(uniqueKeysWithValues: discardPaths(for: entry).map {
-                ($0, localFingerprint(at: absoluteDiscardPath($0, for: entry)))
-            })
-            return PendingDiscard(entry: entry, fingerprints: fingerprints, context: context)
+        do {
+            return try entries.map { entry in
+                let fingerprints = try Dictionary(uniqueKeysWithValues: discardPaths(for: entry).map {
+                    ($0, try LocalWorkspaceBackend.discardFingerprintSync(absoluteDiscardPath($0, for: entry)))
+                })
+                return PendingDiscard(entry: entry, fingerprints: fingerprints, context: context)
+            }
+        } catch {
+            return []
         }
     }
 
@@ -2408,10 +2366,10 @@ final class GitStatusModel {
         }
         var reviews: [PendingDiscard] = []
         for entry in entries {
-            var fingerprints: [String: FileFingerprint] = [:]
+            var fingerprints: [String: WorkspaceDiscardFingerprint] = [:]
             for path in discardPaths(for: entry) {
-                fingerprints[path] = try await remoteFingerprint(
-                    at: absoluteDiscardPath(path, for: entry), backend: selectedBackend
+                fingerprints[path] = try await selectedBackend.discardFingerprint(
+                    path: absoluteDiscardPath(path, for: entry)
                 )
             }
             reviews.append(PendingDiscard(entry: entry, fingerprints: fingerprints, context: context))
@@ -2433,9 +2391,9 @@ final class GitStatusModel {
         completion: (@MainActor (Bool) -> Void)?
     ) {
         if reviews.count == 1 {
-            discard(reviews[0].entry, isCurrentTarget: isCurrentTarget, completion: completion)
+            discard(reviews[0], isCurrentTarget: isCurrentTarget, completion: completion)
         } else {
-            discardChanges(reviews.map(\.entry), isCurrentTarget: isCurrentTarget, completion: completion)
+            discardChanges(reviews, isCurrentTarget: isCurrentTarget, completion: completion)
         }
     }
 
@@ -2450,7 +2408,8 @@ final class GitStatusModel {
               reviews.allSatisfy(isReviewedDiscardCurrent),
               reviews.allSatisfy({ review in
                   review.fingerprints.allSatisfy { path, fingerprint in
-                      localFingerprint(at: absoluteDiscardPath(path, for: review.entry)) == fingerprint
+                      (try? LocalWorkspaceBackend.discardFingerprintSync(absoluteDiscardPath(path, for: review.entry)))
+                          == fingerprint
                   }
               }) else {
             cancelStaleDiscard()
@@ -2478,8 +2437,8 @@ final class GitStatusModel {
         }
         for review in reviews {
             for (path, fingerprint) in review.fingerprints {
-                guard let current = try? await remoteFingerprint(
-                    at: absoluteDiscardPath(path, for: review.entry), backend: selectedBackend
+                guard let current = try? await selectedBackend.discardFingerprint(
+                    path: absoluteDiscardPath(path, for: review.entry)
                 ), current == fingerprint, isReviewedDiscardCurrent(review),
                       (isCurrentTarget?() ?? true) else {
                     cancelStaleDiscard()
@@ -2587,12 +2546,13 @@ final class GitStatusModel {
     }
 
     /// Restores a tracked file from the index, or moves an untracked file to
-    /// the Trash. The UI confirms before calling this.
-    func discard(
-        _ entry: Entry,
+    /// the Trash locally. Only the confirmed snapshot can reach this entry.
+    private func discard(
+        _ review: PendingDiscard,
         isCurrentTarget: (@MainActor () -> Bool)? = nil,
         completion: (@MainActor (Bool) -> Void)? = nil
     ) {
+        let entry = review.entry
         guard entry.supportsExplicitDiscard, entryMembership[.unstaged]?.contains(entry) == true,
               validate(entry), (isCurrentTarget?() ?? true) else {
             completion?(false)
@@ -2607,7 +2567,7 @@ final class GitStatusModel {
                 isCurrentTarget: isCurrentTarget, completion: { [weak self] success in
                 guard success else { completion?(false); return }
                 self?.trash(
-                    paths: [entry.path],
+                    paths: [entry.path], fingerprints: review.fingerprints,
                     expectedUntrackedPaths: [entry.path],
                     label: String(localized: "Discard changes in \(entry.fileName)", table: "Git"),
                     completedBefore: String(localized: "Removed the intent-to-add index entry.", table: "Git"),
@@ -2616,7 +2576,7 @@ final class GitStatusModel {
             })
         } else if entry.isUntracked {
             trash(
-                paths: [entry.path],
+                paths: [entry.path], fingerprints: review.fingerprints,
                 expectedUntrackedPaths: [entry.path],
                 label: String(localized: "Discard changes in \(entry.fileName)", table: "Git"),
                 isCurrentTarget: isCurrentTarget, completion: completion
@@ -2629,7 +2589,7 @@ final class GitStatusModel {
                 completion: { [weak self] success in
                     guard success else { completion?(false); return }
                     self?.trash(
-                        paths: [entry.path],
+                        paths: [entry.path], fingerprints: review.fingerprints,
                         label: String(localized: "Discard changes in \(entry.fileName)", table: "Git"),
                         completedBefore: String(localized: "Restored \((original as NSString).lastPathComponent).", table: "Git"),
                         isCurrentTarget: isCurrentTarget, completion: completion
@@ -2647,12 +2607,14 @@ final class GitStatusModel {
 
     /// Discards only the confirmed snapshot. This prevents new files written
     /// by an agent while the dialog is open from joining a bulk destructive action.
-    func discardChanges(
-        _ entries: [Entry],
+    private func discardChanges(
+        _ reviews: [PendingDiscard],
         isCurrentTarget: (@MainActor () -> Bool)? = nil,
         completion: (@MainActor (Bool) -> Void)? = nil
     ) {
-        guard !entries.isEmpty else { completion?(false); return }
+        let entries = reviews.map(\.entry)
+        let fingerprints = Dictionary(reviews.flatMap { $0.fingerprints.map { ($0.key, $0.value) } },
+                                      uniquingKeysWith: { first, _ in first })
         let current = entryMembership[.unstaged] ?? []
         guard entries.allSatisfy({ $0.supportsExplicitDiscard && isCurrent($0) && current.contains($0) }),
               (isCurrentTarget?() ?? true) else {
@@ -2676,10 +2638,9 @@ final class GitStatusModel {
                     + intentToAdd.map(\.path)
             )
         }
-        guard !commands.isEmpty || !removals.isEmpty else { completion?(false); return }
 
         if commands.isEmpty {
-            trash(paths: removals, expectedUntrackedPaths: newPaths,
+            trash(paths: removals, fingerprints: fingerprints, expectedUntrackedPaths: newPaths,
                   label: String(localized: "Discard Changes", table: "Sidebar"),
                   isCurrentTarget: isCurrentTarget, completion: completion)
         } else {
@@ -2700,7 +2661,7 @@ final class GitStatusModel {
                     completion: { [weak self] success in
                 guard success, !removals.isEmpty else { completion?(success); return }
                 self?.trash(
-                    paths: removals,
+                    paths: removals, fingerprints: fingerprints,
                     expectedUntrackedPaths: newPaths,
                     label: String(localized: "Finish discarding all changes", table: "Git"),
                     completedBefore: completedSteps.joined(separator: "\n"),
@@ -2738,7 +2699,19 @@ final class GitStatusModel {
     }
 
     private nonisolated static func discardStatusArguments(for paths: [String]) -> [String] {
-        ["--literal-pathspecs", "status", "--porcelain=v2", "-z", "--untracked-files=all", "--"] + paths
+        ["--literal-pathspecs", "status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--"] + paths
+    }
+
+    private nonisolated static func canRemoveReviewedUntracked(
+        _ paths: [String], in repository: String, backend: WorkspaceBackend, branch: String?, headOID: String?
+    ) async -> Bool {
+        let status = await GitCommandExecution.run(discardStatusArguments(for: paths),
+                                                   in: repository, backend: backend)
+        guard status.status == 0 else { return false }
+        let live = parseStatus(status.stdout)
+        guard live.branch == branch, live.headOID == headOID else { return false }
+        let untracked = Set(live.entries.filter { $0.staged == "?" }.map(\.path))
+        return Set(paths).isSubset(of: untracked)
     }
 
     func cancelStaleDiscard() {
@@ -4205,7 +4178,7 @@ final class GitStatusModel {
     }
 
     private func trash(
-        paths: [String], expectedUntrackedPaths: [String] = [],
+        paths: [String], fingerprints: [String: WorkspaceDiscardFingerprint], expectedUntrackedPaths: [String] = [],
         label: String, completedBefore: String? = nil,
         isCurrentTarget: (@MainActor () -> Bool)? = nil,
         completion: (@MainActor (Bool) -> Void)? = nil
@@ -4258,32 +4231,38 @@ final class GitStatusModel {
                         failure: String(localized: "Branch or HEAD changed before the file action could run. Review the current changes and try again.", table: "Git")
                     )
                 }
-                if !expectedUntrackedPaths.isEmpty {
-                    let status = await GitCommandExecution.run(
-                        Self.discardStatusArguments(for: expectedUntrackedPaths),
-                        in: expectedRepositoryRoot, backend: backend
-                    )
-                    let untracked = Set(Self.parseStatus(status.stdout).entries.filter { $0.staged == "?" }.map(\.path))
-                    guard status.status == 0, Set(expectedUntrackedPaths).isSubset(of: untracked) else {
-                        return TrashResult(moved: [], failure: String(localized:
-                            "Files changed while the confirmation was open. Review them and try again.", table: "Git"))
-                    }
+                let untracked = Set(expectedUntrackedPaths)
+                let staleReview = String(localized: "Files changed while the confirmation was open. Review them and try again.", table: "Git")
+                if !untracked.isEmpty,
+                   !(await Self.canRemoveReviewedUntracked(
+                    expectedUntrackedPaths, in: expectedRepositoryRoot, backend: backend,
+                    branch: expectedBranch, headOID: expectedHeadOID
+                   )) {
+                    return TrashResult(moved: [], failure: staleReview)
                 }
                 var moved: [String] = []
                 var failure: String?
                 for path in paths {
+                    // An earlier removal or concurrent Git writer can change
+                    // the index or ignore rules without changing this inode.
+                    if !moved.isEmpty, untracked.contains(path),
+                       !(await Self.canRemoveReviewedUntracked([path], in: expectedRepositoryRoot, backend: backend,
+                                                             branch: expectedBranch, headOID: expectedHeadOID)) {
+                        failure = staleReview
+                        break
+                    }
                     guard await (isCurrentTarget?() ?? true) else {
                         failure = String(localized: "The selected Git target changed. Nothing further was deleted.", table: "Git")
                         break
                     }
                     do {
-                        // One path per call: the local backend moves it to the
-                        // Trash exactly as before, and stopping at the first
-                        // failure still reports which files were moved.
-                        try await backend.delete(
-                            paths: [base.appendingPathComponent(path).path]
-                        )
+                        guard let fingerprint = fingerprints[path] else { throw WorkspaceError.changedExternally }
+                        try await backend.deleteReviewed(path: base.appendingPathComponent(path).path,
+                                                         matching: fingerprint)
                         moved.append(path)
+                    } catch WorkspaceError.changedExternally, WorkspaceError.notFound {
+                        failure = staleReview
+                        break
                     } catch {
                         failure = error.localizedDescription
                         break
