@@ -1,9 +1,25 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import Bailey
 
 @MainActor
 final class AlertShortcutTests: XCTestCase {
+    func testConfirmationContentLeavesTheSurfaceToItsSheet() throws {
+        for scheme in [ColorScheme.light, .dark] {
+            let renderer = ImageRenderer(content:
+                ConfirmationCard(title: "Discard changes?", message: "This action cannot be undone.",
+                                 confirmTitle: "Discard", cancel: {}, confirm: {})
+                    .environment(\.colorScheme, scheme)
+            )
+            let image = try XCTUnwrap(renderer.cgImage)
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            // Sample inside the padding, not the rounded corner or any control.
+            let margin = try XCTUnwrap(bitmap.colorAt(x: 5, y: bitmap.pixelsHigh / 2))
+            XCTAssertLessThan(margin.alphaComponent, 0.01, "The \(scheme) window must supply its own sheet material")
+        }
+    }
+
     func testNormalAndDestructiveRoutesDoNotShareDefaultReturn() {
         let alert = NSAlert()
         let confirm = alert.addButton(withTitle: "Confirm")
