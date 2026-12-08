@@ -96,6 +96,30 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(owner.selectedProject?.name, "background-1")
     }
 
+    func testSettingsReorderRejectsStaleProjectAndSpaceTargets() throws {
+        let owner = workspaceApplication.makeWindow()
+        let foreground = owner.selectedSpaceID
+        let projects = ["one", "two", "three"].map {
+            Project(customDirectory: "/fixture/" + $0, layout: owner.dockLayout)
+        }
+        owner.projects = projects
+        owner.selectProject(id: projects[0].id)
+        let other = try XCTUnwrap(owner.addSpace(named: "Other"))
+        XCTAssertTrue(owner.moveSpace(other, to: foreground))
+        XCTAssertFalse(owner.moveSpace(other, to: other))
+        XCTAssertFalse(owner.moveSpace(other, to: UUID()))
+        XCTAssertTrue(owner.moveProject(projects[2].id, to: projects[1].id, inSpace: foreground))
+        XCTAssertEqual(owner.projects.map(\.id), [projects[0].id, projects[2].id, projects[1].id])
+        owner.moveProject(projects[1].id, toSpace: other)
+        XCTAssertFalse(owner.moveProject(projects[2].id, to: projects[1].id, inSpace: foreground))
+        owner.close(projects[2])
+        XCTAssertFalse(owner.moveProject(projects[2].id, to: projects[0].id, inSpace: foreground))
+        XCTAssertEqual(owner.selectedProjectID, projects[0].id)
+        owner.windowClosed()
+        XCTAssertFalse(owner.moveSpace(other, to: foreground))
+        XCTAssertFalse(owner.moveProject(projects[0].id, to: projects[1].id, inSpace: foreground))
+    }
+
     func testExplicitBackgroundReorderingPreservesOtherSpaceSlotsAndSelection() throws {
         let owner = workspaceApplication.makeWindow()
         let foreground = owner.selectedSpaceID

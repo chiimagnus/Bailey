@@ -855,7 +855,9 @@ struct DockTabGroupView: View {
                     tabKeyboardFocused = focused
                     if focused, tabCursor.map({ !group.items.contains($0) }) ?? true { tabCursor = active }
                 }, onAttachedToWindow: { tabKeyboard.view?.setAccessibilityIdentifier("bailey.dock.tabstrip") }
-            ).focusedValue(\.baileyPathActions, focusedTabPathActions))
+            )
+            .focusedValue(\.baileyPathActions, focusedTabPathActions)
+            .focusedValue(\.baileyShortcutKeyboardOwner, tabKeyboardFocused && isFocused ? tabKeyboard : nil))
             .onChange(of: group.selected, initial: true) { _, selected in
                 if let selected { scrollProxy.scrollTo(selected) }
             }

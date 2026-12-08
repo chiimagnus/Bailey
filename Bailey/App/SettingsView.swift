@@ -1243,7 +1243,7 @@ private struct SpaceReorderRow<Content: View>: View {
     let item: SpaceReorderItem
     let name: String
     let canReorder: Bool
-    let moveFrom: (UUID) -> Void
+    let moveFrom: (UUID) -> Bool
     let moveBy: (Int) -> Void
     @ViewBuilder let content: () -> Content
     @State private var isDropTarget = false
@@ -1278,8 +1278,7 @@ private struct SpaceReorderRow<Content: View>: View {
         .contentShape(Rectangle())
         .dropDestination(for: SpaceReorderItem.self) { items, _ in
             guard canReorder, let source = item.sourceID(from: items) else { return false }
-            moveFrom(source)
-            return true
+            return moveFrom(source)
         } isTargeted: { isDropTarget = $0 }
     }
 

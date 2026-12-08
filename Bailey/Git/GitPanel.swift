@@ -2094,6 +2094,7 @@ struct GitPanel: View {
                                      }
                                  })
                     .focusedValue(\.baileyPathActions, focusedChangePathActions)
+                    .focusedValue(\.baileyShortcutKeyboardOwner, keyboardFocused && isGitActive ? keyboardOwner : nil)
             }
             .onAppear {
                 focusGitChanges()
