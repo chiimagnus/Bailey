@@ -225,6 +225,32 @@ final class MarkdownMathUITests: XCTestCase {
         add(screenshot)
     }
 
+
+    func testNumberedDisplayEquationRendersItsNumberInNativePreview() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let latex = #"\begin{cases}x^2,&x\geq0\\0,&x<0\end{cases}\tag{4}"#
+        let source = "# Equation\n\nNative $x^2$ before.\n\n$$\n\(latex)\n$$\n\nAfter."
+        let file = try fixture.file("Equation Label.md", text: source)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", project: fixture.root, clipboardIsReadOnly: true
+        )
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        XCTAssertTrue(window.textViews.firstMatch.waitForExistence(timeout: 10))
+        app.typeKey("v", modifierFlags: [.command, .shift])
+
+        let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
+        XCTAssertTrue(preview.waitForExistence(timeout: 15))
+        let equation = preview.descendants(matching: .any).matching(
+            NSPredicate(format: "label == %@ AND value == %@", "Math: " + latex, "(4)")
+        ).firstMatch
+        XCTAssertTrue(equation.waitForExistence(timeout: 12), preview.debugDescription)
+        XCTAssertGreaterThan(equation.frame.height, 20, "Numbered cases must retain the native two-row formula")
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), source)
+    }
+
     func testNativeInlineAndDisplayMathRenderWithoutWebViews() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("Equations.md", text: [

@@ -360,6 +360,66 @@ final class SwiftMarkdownLayoutTests: XCTestCase {
         }
     }
 
+
+    func testTrailingEquationLabelsKeepNativeMathAndOriginalFallback() async throws {
+        // Exact TeX from the reported Eq. 2–4 (no surrounding research text).
+        let formulas = [
+            #"D_{FT}=\frac{1}{S_w}\cdot\eta\cdot\left(\frac{\sum w_k A^\prime_k}{\sum w_k A_k}-1\right)"#,
+            #"F_d=\frac{E\varepsilon(\sigma_1-\alpha\sigma_3)}{\sigma_1-2\mu\sigma_3}-\beta-a\ln\left(\frac{\dot{\varepsilon}}{\dot{\varepsilon}_0}\right)-\frac{b\left(\frac{\dot{\varepsilon}}{\dot{\varepsilon}_s}\right)^n}{\left(\frac{\dot{\varepsilon}}{\dot{\varepsilon}_s}\right)^n+1}"#,
+            #"D_i=\begin{cases}1-\exp\left[-\left(\frac{F_d}{F_0}\right)^m\right],&F_d\geq0\\0,&F_d<0\end{cases}"#,
+        ]
+        let window = try visibleRenderingWindow(width: 400, height: 300)
+        window.isReleasedWhenClosed = false
+        var reports: [MarkdownFindFallback] = []
+        func view(_ latex: String, source: NSRange, display: Bool) -> some View {
+            MarkdownFormulaView(latex: latex, display: display, source: source)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .environment(\.markdownFindRevision, latex)
+                .onPreferenceChange(MarkdownFindFallbackPreference.self) { reports = $0 }
+        }
+        let host = NSHostingView(rootView: view("x", source: .init(location: 0, length: 1), display: true))
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.contentView = nil; window.close() }
+
+        func verify(_ latex: String, display: Bool = true, renders: Bool) async throws {
+            let delimiters = display ? "$$\n\(latex)\n$$" : "$\(latex)$"
+            let text = display ? "🧪 intro\n\n\(delimiters)\n\nneighbor prose" : delimiters
+            let source = (text as NSString).range(of: delimiters)
+            if display {
+                let document = try await MarkdownDocument.parse(text)
+                XCTAssertTrue(document.blocks.contains { block in
+                    if case .mathBlock(let actual, let originalRange) = block.content {
+                        return actual == latex && originalRange == source
+                    }
+                    return false
+                }, "Markdown must identify the original full formula before the renderer: \(latex)")
+            }
+            host.rootView = view(latex, source: source, display: display)
+            let deadline = ContinuousClock.now + .seconds(3)
+            while reports.first?.revision != latex || reports.first?.source != source {
+                host.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                guard ContinuousClock.now < deadline else {
+                    XCTFail("Formula size decision did not publish for \(latex)")
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(reports.first?.text, renders ? nil : delimiters, "LaTeX: \(latex)")
+        }
+
+        for (index, formula) in formulas.enumerated() {
+            try await verify(formula, renders: true)
+            try await verify(formula + #"\tag{"# + String(index + 2) + "}", renders: true)
+        }
+        try await verify(#"\alpha=(1+\sin\varphi)/(1-\sin\varphi)"#, display: false, renders: true)
+        try await verify(#"x^2\tag{2}"#, display: false, renders: false)
+        try await verify(#"\unknowncommand\tag{2}"#, renders: false)
+        try await verify(#"x^2\tag{}"#, renders: false)
+        try await verify(#"x^2\tag{1}\tag{2}"#, renders: false)
+    }
+
     func testFindTracksRenderedNestedDiagramsAndFormulaAcrossLiveSourceChanges() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("Markdown-Find-Render-\(UUID())", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

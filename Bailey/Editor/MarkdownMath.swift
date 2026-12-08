@@ -95,6 +95,64 @@ nonisolated enum MarkdownMath {
         return nil
     }
 
+
+    /// A display equation label belongs to the reader rather than to the Canvas
+    /// engine. Keep the original expression unless its single trailing tag is
+    /// a short literal label at the top level.
+    static func displayLabel(in latex: String) -> (body: String, label: String)? {
+        guard let tag = latex.range(of: #"\tag"#, options: .backwards) else { return nil }
+        let argument = latex[tag.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard argument.first == "{", argument.last == "}", argument.count > 2 else { return nil }
+        let value = argument.dropFirst().dropLast()
+        // ponytail: 仅支持短字面编号；需要任意 TeX 标签时再扩展，不替换或执行标签里的宏。
+        guard value.utf8.count <= 24,
+              let first = value.first, first.isASCII && (first.isLetter || first.isNumber),
+              value.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }) else {
+            return nil
+        }
+
+        let prefix = latex[..<tag.lowerBound]
+        var index = prefix.startIndex
+        var groups = 0
+        var environments = 0
+        while index < prefix.endIndex {
+            let character = prefix[index]
+            prefix.formIndex(after: &index)
+            switch character {
+            case "%":
+                let comment = prefix[index...].prefix(while: { !$0.isNewline })
+                index = comment.endIndex
+                // An apparent tag inside a final comment is not a command.
+                guard index < prefix.endIndex else { return nil }
+            case "\\":
+                guard index < prefix.endIndex else { return nil }
+                let command = prefix[index...].prefix(while: { $0.isASCII && $0.isLetter })
+                if command.isEmpty {
+                    prefix.formIndex(after: &index)
+                    continue
+                }
+                index = command.endIndex
+                guard groups == 0 else { continue }
+                switch command {
+                case "begin": environments += 1
+                case "end":
+                    guard environments > 0 else { return nil }
+                    environments -= 1
+                case "tag" where environments == 0: return nil
+                default: break
+                }
+            case "{": groups += 1
+            case "}":
+                guard groups > 0 else { return nil }
+                groups -= 1
+            default: break
+            }
+        }
+        let body = prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty, groups == 0, environments == 0 else { return nil }
+        return (body, "(\(value))")
+    }
+
     static func display(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix("$$"), trimmed.hasSuffix("$$"),
