@@ -45,21 +45,80 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertTrue(try String(contentsOf: config, encoding: .utf8)
             .contains("shortcuts.new-file = \"control+command+4\""))
 
-        let searchButton = window.buttons["bailey.settings.shortcuts.search"]
-        let filterButton = window.buttons["bailey.settings.shortcuts.filters"]
-        XCTAssertLessThan(searchButton.frame.midX, filterButton.frame.midX)
-        XCTAssertLessThan(searchButton.frame.midY - window.frame.minY, 36)
-        searchButton.click()
-        let search = element("bailey.settings.shortcuts.query", in: app)
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
-        XCTAssertGreaterThanOrEqual(search.frame.minY, searchButton.frame.maxY - 4)
-        app.typeText("Folder")
-        app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
+        let search = window.toolbars.firstMatch.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5), window.debugDescription)
+        search.click()
+        search.typeText("nwfldr")
         XCTAssertTrue(folder.waitForExistence(timeout: 5))
         XCTAssertTrue(newFile.waitForNonExistence(timeout: 5))
 
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(window.waitForNonExistence(timeout: 5), "After recording ends, Close Window works normally.")
+    }
+
+    func testToolbarKeySearchIsExactAndReadOnlyAndPreservesCommandText() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    configurationHome: fixture.root, clipboardIsReadOnly: true)
+        let window = openShortcuts(in: app)
+        let file = shortcut("new-file", in: window)
+        let folder = shortcut("new-folder", in: window)
+        let query = window.toolbars.firstMatch.searchFields.firstMatch
+        let keySearch = window.buttons["bailey.settings.shortcuts.keySearch"]
+        let config = configURL(in: fixture)
+        let initial = try Data(contentsOf: config)
+
+        keySearch.click()
+        assertValue("Press Shortcut", of: keySearch)
+        app.typeKey("n", modifierFlags: [.option, .command])
+        assertValue("⌥⌘N", of: keySearch)
+        XCTAssertTrue(folder.waitForExistence(timeout: 5))
+        XCTAssertTrue(file.waitForNonExistence(timeout: 5), "An extra modifier must not match ⌘N.")
+
+        query.click()
+        query.typeText("file")
+        XCTAssertTrue(window.staticTexts["No Matching Shortcuts"].waitForExistence(timeout: 5))
+        keySearch.click()
+        XCTAssertTrue(file.waitForExistence(timeout: 5))
+        XCTAssertTrue(folder.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(query.value as? String, "file")
+
+        keySearch.click()
+        assertValue("Press Shortcut", of: keySearch)
+        app.typeKey(.escape, modifierFlags: [])
+        assertValue("", of: keySearch)
+        XCTAssertTrue(file.exists)
+        XCTAssertEqual(query.value as? String, "file")
+
+        keySearch.click()
+        assertValue("Press Shortcut", of: keySearch)
+        app.typeKey("w", modifierFlags: .command)
+        assertValue("⌘W", of: keySearch)
+        XCTAssertTrue(window.exists, "Searching for Close Window must not close Settings.")
+        XCTAssertTrue(file.waitForNonExistence(timeout: 5))
+        keySearch.click()
+        XCTAssertTrue(file.waitForExistence(timeout: 5))
+        XCTAssertEqual(query.value as? String, "file")
+        XCTAssertEqual(try Data(contentsOf: config), initial)
+
+        keySearch.click()
+        assertValue("Press Shortcut", of: keySearch)
+        let general = window.outlines.staticTexts.matching(NSPredicate(format: "value == %@", "General")).firstMatch
+        general.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
+        XCTAssertTrue(keySearch.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(query.waitForNonExistence(timeout: 5))
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(window.waitForNonExistence(timeout: 5), "Leaving Shortcuts must release the recorder.")
+        XCTAssertEqual(try Data(contentsOf: config), initial)
+    }
+
+    private func assertValue(_ value: String, of view: XCUIElement) {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { object, _ in
+            guard let element = object as? XCUIElement, element.exists else { return false }
+            return (element.value as? String ?? "") == value
+        }, object: view)
+        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 5), .completed, view.debugDescription)
     }
 
     func testLiveBindingAndKeycapSurviveSettingsAndApplicationReopening() throws {

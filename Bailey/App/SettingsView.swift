@@ -135,7 +135,7 @@ struct SettingsView: View {
             .toolbar(removing: .sidebarToggle)
             .navigationSplitViewColumnWidth(min: 180, ideal: 195, max: 215)
         } detail: {
-            Form {
+            let form = Form {
                 switch selectedPage {
                 case .general: generalSettings
                 case .textEditor: textEditorSettings
@@ -164,6 +164,14 @@ struct SettingsView: View {
                 }
             }
             .formStyle(.grouped)
+            Group {
+                if selectedPage == .shortcuts {
+                    form.searchable(text: $shortcutFilter.query, placement: .toolbar,
+                                    prompt: Text("Search Shortcuts", tableName: "Settings"))
+                } else {
+                    form
+                }
+            }
             .navigationTitle(selectedPage.title)
             .toolbar {
                 ToolbarItem(placement: .navigation) {

@@ -3,12 +3,15 @@ import SwiftUI
 
 struct ShortcutSettingsFilter {
     var query = ""
+    var keyQuery: ShortcutBinding?
     var categories: Set<ShortcutCommand.Category> = []
 
     var hasSelectedCategories: Bool { !categories.isEmpty }
 
     func includes(_ entry: ShortcutSettingsEntry) -> Bool {
-        (categories.isEmpty || categories.contains(entry.category)) && entry.matches(query)
+        (categories.isEmpty || categories.contains(entry.category))
+            && (keyQuery == nil || entry.binding == keyQuery)
+            && (query.isEmpty || entry.matches(query))
     }
 }
 
@@ -22,10 +25,8 @@ struct ShortcutSettingsEntry: Identifiable {
     var category: ShortcutCommand.Category { command.category }
 
     func matches(_ query: String) -> Bool {
-        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return query.isEmpty || String(localized: command.title).localizedStandardContains(query)
-            || command.rawValue.replacingOccurrences(of: "-", with: " ").localizedStandardContains(query)
-            || binding?.displayText.localizedStandardContains(query) == true
+        ShortcutCommandSearch.matches(query, title: String(localized: command.title),
+                                      identifier: command.rawValue, shortcut: binding?.displayText)
     }
 
     static func entries(in settings: AppSettings) -> [Self] {
@@ -37,36 +38,18 @@ struct ShortcutSettingsEntry: Identifiable {
 }
 
 struct ShortcutSettingsToolbar: ToolbarContent {
-    private enum Popup { case search, filters }
-
     @Binding var filter: ShortcutSettingsFilter
-    @State private var popup: Popup?
-    @FocusState private var commandSearchFocused: Bool
+    @State private var showsFilters = false
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
-            Button { popup = .search } label: {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(filter.query.isEmpty ? Color.primary : Color.accentColor)
-            }
-            .accessibilityLabel(Text("Search Shortcuts", tableName: "Settings"))
-            .accessibilityIdentifier("bailey.settings.shortcuts.search")
-            .popover(isPresented: presents(.search), arrowEdge: .bottom) {
-                TextField(String(localized: "Search Shortcuts", table: "Settings"), text: $filter.query)
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityIdentifier("bailey.settings.shortcuts.query")
-                    .focused($commandSearchFocused)
-                    .onAppear { commandSearchFocused = true }
-                    .onSubmit { popup = nil }
-                    .padding(12)
-                    .frame(width: 245)
-            }
+            ShortcutKeySearchButton(query: $filter.keyQuery)
         }
         if #available(macOS 26.0, *) {
             ToolbarSpacer(.fixed, placement: .primaryAction)
         }
         ToolbarItem(placement: .primaryAction) {
-            Button { popup = .filters } label: {
+            Button { showsFilters.toggle() } label: {
                 Image(systemName: filter.hasSelectedCategories
                       ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
                     .symbolRenderingMode(.palette)
@@ -75,14 +58,10 @@ struct ShortcutSettingsToolbar: ToolbarContent {
             }
             .accessibilityLabel(Text("Filters", tableName: "Settings"))
             .accessibilityIdentifier("bailey.settings.shortcuts.filters")
-            .popover(isPresented: presents(.filters), arrowEdge: .bottom) {
+            .popover(isPresented: $showsFilters, arrowEdge: .bottom) {
                 ShortcutFilterPopover(selectedCategories: $filter.categories)
             }
         }
-    }
-
-    private func presents(_ value: Popup) -> Binding<Bool> {
-        Binding(get: { popup == value }, set: { if !$0 && popup == value { popup = nil } })
     }
 }
 
@@ -367,7 +346,7 @@ struct ShortcutCaptureStroke {
 
 /// A recorder must intercept menu equivalents before normal focus dispatch. The
 /// app-local monitor only exists while this one Settings responder owns focus.
-private struct ShortcutKeyboardCapture: NSViewRepresentable {
+struct ShortcutKeyboardCapture: NSViewRepresentable {
     var onInput: (ShortcutCaptureInput) -> Bool
 
     func makeNSView(context: Context) -> CaptureView { CaptureView(onInput: onInput) }

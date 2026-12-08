@@ -31,6 +31,26 @@
         }
       }
     },
+    "Search by Shortcut" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按快捷键搜索"
+          }
+        }
+      }
+    },
+    "Clear Shortcut Search" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除按键搜索"
+          }
+        }
+      }
+    },
     "Search Shortcuts" : {
       "localizations" : {
         "zh-Hans" : {
