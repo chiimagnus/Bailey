@@ -233,6 +233,7 @@ private struct FileTreeScrollView: View {
                             },
                             renameFile: renameFile, onCommand: onCommand,
                             refreshGitStatus: refreshGitStatus, isCurrentTarget: isCurrentTarget,
+                            canPasteFiles: canPasteFiles,
                             beginDrag: beginDrag, endDrag: endDrag,
                             canImportFromFinder: canImportFromFinder,
                             importFromFinder: importFromFinder,
@@ -338,7 +339,6 @@ private struct FileTreeScrollView: View {
         case .cut, .copy, .delete: return !model.selectedOperationPaths.isEmpty
         case .paste: return canPasteFiles()
         case .moveTo: return sshHost == nil && canPasteFiles()
-            && FileTreeClipboard.canReadFiles()
         case .selectAll: return model.items.contains { !$0.isDraft }
         case .deselectAll: return !model.selectedPaths.isEmpty
         }
@@ -349,8 +349,8 @@ private struct FileTreeScrollView: View {
         switch action {
         case .cut: onCommand(.copy(model.selectedOperationPaths, cut: true))
         case .copy: onCommand(.copy(model.selectedOperationPaths, cut: false))
-        case .paste: onCommand(.paste(into: model.selectedDirectoryPath ?? model.rootPath))
-        case .moveTo: onCommand(.paste(into: model.selectedDirectoryPath ?? model.rootPath, move: true))
+        case .paste, .moveTo:
+            onCommand(.paste(into: model.selectedDirectoryPath ?? model.rootPath, move: action == .moveTo))
         case .delete: onCommand(.delete(model.selectedOperationPaths))
         case .selectAll: model.selectAllVisible()
         case .deselectAll: model.clearExplicitSelection()
@@ -422,6 +422,7 @@ private struct FileTreeRow: View {
     let onCommand: (FileTreeCommand) -> Void
     let refreshGitStatus: () -> Void
     let isCurrentTarget: () -> Bool
+    let canPasteFiles: () -> Bool
     let beginDrag: (FileTreeModel.Item) -> FileTreeDrag.Record?
     let endDrag: (UUID) -> Void
     let canImportFromFinder: Bool
@@ -566,20 +567,20 @@ private struct FileTreeRow: View {
         let selection = target.path == item.path
             ? model.contextSelection(for: item) : [target.path]
         let multiple = selection.count > 1
-        let canCreate = selection.count == 1
-        if !isRemote && canCreate {
+        let single = selection.count == 1
+        let directory = model.operationDirectory(for: target)
+        if !isRemote && single {
             Button(String(localized: "Open in Default App", table: "Sidebar")) {
                 NSWorkspace.shared.open(URL(fileURLWithPath: target.path))
             }
         }
-        if canCreate && !target.isDirectory {
+        if single && !target.isDirectory {
             Button(String(localized: "Show File History", table: "Git")) {
                 guard isCurrentTarget() else { return }
                 onCommand(.history(target.path))
             }
         }
-        if canCreate {
-            let directory = target.isDirectory ? target.path : (target.path as NSString).deletingLastPathComponent
+        if single {
             let newFileTitle = String(localized: "New File…", table: "Sidebar")
             Button(newFileTitle) {
                 Task {
@@ -606,7 +607,7 @@ private struct FileTreeRow: View {
             }
             .keyboardShortcut(settings.shortcut(for: .revealInFinder, allowingScopedOverrides: true))
         }
-        if !isRemote || canCreate {
+        if !isRemote || single {
             Divider()
         }
         let cutTitle = String(localized: "Cut", table: "Sidebar")
@@ -636,25 +637,26 @@ private struct FileTreeRow: View {
             )
         }
 
-        if !multiple && target.isDirectory {
-            let pasteTitle = String(localized: "Paste", table: "Sidebar")
-            let hasFiles = isRemote
-                ? NSPasteboard.general.availableType(from: [FileTreeClipboard.type]) != nil
-                : FileTreeClipboard.canReadFiles()
-            let paste = Button(pasteTitle) {
-                if isCurrentTarget() { onCommand(.paste(into: target.path)) }
+        if single {
+            let allowed = canPasteFiles()
+            let performPaste: (Bool) -> Void = { move in
+                guard canPasteFiles() else { return }
+                onCommand(.paste(into: directory, move: move))
+            }
+            let paste = Button(String(localized: "Paste", table: "Sidebar")) {
+                performPaste(false)
             }
             .keyboardShortcut("v", modifiers: .command)
-            .disabled(!hasFiles)
+            .disabled(!allowed)
             if isRemote {
                 paste
             } else {
                 paste.modifierKeyAlternate(.option) {
                     Button(String(localized: "Move Here", table: "Sidebar")) {
-                        if isCurrentTarget() { onCommand(.paste(into: target.path, move: true)) }
+                        performPaste(true)
                     }
                     .keyboardShortcut(ShortcutCommand.moveFilesHere.defaultShortcut)
-                    .disabled(!hasFiles)
+                    .disabled(!allowed)
                 }
             }
         }

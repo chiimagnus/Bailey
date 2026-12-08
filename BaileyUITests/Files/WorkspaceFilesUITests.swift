@@ -1232,22 +1232,18 @@ final class WorkspaceFilesUITests: XCTestCase {
                        "After the context menu closes, focus returns to the original Files row")
 
         let editMenu = app.menuBars.menuBarItems["Edit"]
-        let fileMenu = app.menuBars.menuBarItems["File"]
+        let finder = WorkspaceUITestSupport.menuItem("Reveal in Finder", in: editMenu)
         editMenu.click()
         XCTAssertTrue(WorkspaceUITestSupport.menuItem("Copy Path", in: editMenu).isEnabled)
         XCTAssertTrue(pathVariant("Relative Path", in: editMenu).isEnabled)
         XCTAssertTrue(pathVariant("Absolute Path", in: editMenu).isEnabled)
-        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
-        fileMenu.click()
-        XCTAssertTrue(app.menuItems["Reveal in Finder"].isEnabled)
+        XCTAssertTrue(finder.exists && finder.isEnabled)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
         app.typeKey("t", modifierFlags: .command)
         editMenu.click()
         XCTAssertFalse(WorkspaceUITestSupport.menuItem("Copy Path", in: editMenu).isEnabled)
-        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
-        fileMenu.click()
-        XCTAssertFalse(app.menuItems["Reveal in Finder"].isEnabled)
+        XCTAssertTrue(finder.exists && !finder.isEnabled)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
 
         WorkspaceUITestSupport.element("bailey.dock.files", in: app).click()

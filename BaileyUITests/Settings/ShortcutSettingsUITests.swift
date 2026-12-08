@@ -140,6 +140,36 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: config), initial)
     }
 
+    func testToolbarSearchFindsSectionTitlesAndIntersectsRecordedShortcut() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let config = try fixture.file(".config/bailey-dev/config.toml", text: """
+            shortcuts.commit = "option+command+j"
+            """)
+        let initial = try Data(contentsOf: config)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    configurationHome: fixture.root, clipboardIsReadOnly: true)
+        let window = openShortcuts(in: app)
+        let keySearch = window.buttons["bailey.settings.shortcuts.keySearch"]
+        keySearch.click()
+        assertValue("Press Shortcut", of: keySearch)
+        app.typeKey("j", modifierFlags: [.option, .command])
+        assertValue("⌥⌘J", of: keySearch)
+        let commit = shortcut("commit", in: window)
+        XCTAssertTrue(commit.waitForExistence(timeout: 5))
+        XCTAssertFalse(shortcut("diff-layout", in: window).exists)
+
+        // Narrow toolbars can overflow the key-search button while text entry is expanded.
+        searchShortcuts("File Manager", in: window)
+        XCTAssertTrue(window.staticTexts["No Matching Shortcuts"].waitForExistence(timeout: 5))
+        XCTAssertFalse(commit.exists)
+
+        searchShortcuts("git", in: window)
+        XCTAssertTrue(commit.waitForExistence(timeout: 5))
+        XCTAssertFalse(shortcut("diff-layout", in: window).exists)
+        XCTAssertEqual(try Data(contentsOf: config), initial)
+    }
+
     func testFixedCommandsHaveNoRowsButEditableCommandsRemainAvailable() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

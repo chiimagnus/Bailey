@@ -5,7 +5,7 @@ import Carbon
 /// Provides Bailey's Finder service. The advertised menu item lives in
 /// Info.plist; AppKit forwards matching service requests to this object.
 @MainActor
-final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate {
+final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     let workspace = WorkspaceApplication(persistence: .restore)
     let menuPresentation = MainMenuPresentation()
     private weak var trackedPresentationMenu: NSMenu?
@@ -55,11 +55,13 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate {
         )
         removeUnusedViewMenu()
         configureEditingMenu()
+        configureFileCloseMenu()
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
         removeUnusedViewMenu()
         configureEditingMenu()
+        configureFileCloseMenu()
         workspace.applicationBecameActive()
     }
 
@@ -174,15 +176,83 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate {
         if menu === NSApp.mainMenu {
             removeUnusedViewMenu()
             configureEditingMenu()
+            configureFileCloseMenu()
         } else if menu.supermenu === NSApp.mainMenu,
                   let index = notification.userInfo?["NSMenuItemIndex"] as? Int,
-                  let item = menu.item(at: index), !item.isAlternate,
-                  item.action == #selector(TreeKeyboardView.delete(_:))
-                    || Self.editAlternates.contains(where: { group in
-                        item.action == group.primary || group.commands.contains { Self.matches(item, $0) }
-                    }) {
-            configureEditingMenu()
+                  let item = menu.item(at: index) {
+            if item.target == nil, item.action == #selector(NSWindow.performClose(_:))
+                || item.action == Self.nativeCloseAllAction {
+                configureFileCloseMenu()
+            }
+            if !item.isAlternate,
+               item.action == #selector(TreeKeyboardView.delete(_:))
+                || Self.matches(item, .revealInFinder)
+                || Self.editAlternates.contains(where: { group in
+                    item.action == group.primary || group.commands.contains { Self.matches(item, $0) }
+                }) {
+                configureEditingMenu()
+            }
         }
+    }
+
+    // File keeps the system Close item. AppKit may redraw its stock Alternate
+    // as “Close All”, even with a different title and action, so replace only that row.
+    private static let nativeCloseAllAction = NSSelectorFromString("closeAll:")
+
+    private func configureFileCloseMenu() {
+        let nativeClose = #selector(NSWindow.performClose(_:))
+        let close = #selector(closeFromFileMenu(_:))
+        guard let file = NSApp.mainMenu?.items.compactMap(\.submenu).first(where: { menu in
+            menu.items.contains { ($0.target == nil && $0.action == nativeClose)
+                || ($0.target === self && $0.action == close) }
+        }) else { return }
+
+        for item in file.items where item.target == nil {
+            if item.action == nativeClose {
+                item.target = self
+                item.action = close
+            } else if item.isAlternate, item.action == Self.nativeCloseAllAction {
+                let index = file.index(of: item)
+                let action = #selector(closeOtherTabsFromFileMenu(_:))
+                file.removeItem(at: index)
+                guard !file.items.contains(where: { $0.target === self && $0.action == action }) else { continue }
+                let alternate = NSMenuItem(title: String(localized: "Close Other Tabs", table: "Interface"),
+                                           action: action, keyEquivalent: item.keyEquivalent)
+                alternate.keyEquivalentModifierMask = item.keyEquivalentModifierMask
+                alternate.isAlternate = true
+                alternate.target = self
+                file.insertItem(alternate, at: index)
+            }
+        }
+    }
+
+    private var fileMenuCloseWindow: NSWindow? {
+        guard NSApp.modalWindow == nil, let window = NSApp.keyWindow,
+              window.sheetParent == nil, window.attachedSheet == nil,
+              window.styleMask.contains(.closable) else { return nil }
+        return window
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        guard let window = fileMenuCloseWindow else { return false }
+        if menuItem.action == #selector(closeOtherTabsFromFileMenu(_:)) {
+            return workspace.owner(of: window)?.canCloseOtherPanels == true
+        }
+        return true
+    }
+
+    @objc private func closeFromFileMenu(_ sender: NSMenuItem) {
+        guard let window = fileMenuCloseWindow else { return }
+        if let owner = workspace.owner(of: window) {
+            owner.closeActivePanelOrWindow()
+        } else {
+            window.performClose(sender)
+        }
+    }
+
+    @objc private func closeOtherTabsFromFileMenu(_ sender: NSMenuItem) {
+        guard let window = fileMenuCloseWindow else { return }
+        workspace.owner(of: window)?.closeOtherPanels()
     }
 
     private static let editAlternates: [(primary: Selector, commands: [ShortcutCommand])] = [
@@ -214,6 +284,12 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate {
             if !delete.keyEquivalentModifierMask.isEmpty { delete.keyEquivalentModifierMask = [] }
         }
 
+        func place(_ item: NSMenuItem, after preceding: NSMenuItem) {
+            guard edit.index(of: item) != edit.index(of: preceding) + 1 else { return }
+            edit.removeItem(item)
+            edit.insertItem(item, at: edit.index(of: preceding) + 1)
+        }
+
         // Edit's primary rows belong to AppKit. Attach the original SwiftUI
         // actions as adjacent native alternatives, preserving targets and validation.
         for group in Self.editAlternates {
@@ -221,12 +297,14 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate {
             for command in group.commands {
                 guard let alternate = edit.items.first(where: { Self.matches($0, command) }) else { continue }
                 if !alternate.isAlternate { alternate.isAlternate = true }
-                if edit.index(of: alternate) != edit.index(of: preceding) + 1 {
-                    edit.removeItem(alternate)
-                    edit.insertItem(alternate, at: edit.index(of: preceding) + 1)
-                }
+                place(alternate, after: preceding)
                 preceding = alternate
             }
+        }
+
+        if let relative = edit.items.first(where: { Self.matches($0, .copyRelativePath) }),
+           let reveal = edit.items.first(where: { Self.matches($0, .revealInFinder) }) {
+            place(reveal, after: relative)
         }
     }
 

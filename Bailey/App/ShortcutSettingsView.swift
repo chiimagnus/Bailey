@@ -14,7 +14,8 @@ struct ShortcutSettingsEntry: Identifiable {
 
     func matches(_ query: String) -> Bool {
         ShortcutCommandSearch.matches(query, title: String(localized: command.title),
-                                      identifier: command.rawValue, shortcut: binding?.displayText)
+                                      identifier: command.rawValue, shortcut: binding?.displayText,
+                                      sectionTitle: String(localized: category.title))
     }
 
     static func entries(in settings: AppSettings) -> [Self] {
