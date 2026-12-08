@@ -884,7 +884,7 @@ struct DockTabGroupView: View {
                     tab: paneTab, isDisplayed: active == item, isBrowsing: group.browsingTabID == paneTab.id,
                     isSelected: isSelected,
                     isKeyboardFocused: tabKeyboardFocused && tabCursor == item, isPaneFocused: isFocused,
-                    isContextTarget: project.dock.contextTarget == item,
+                    isContextTarget: project.dock.contextTarget == item, mountsTooltip: isMounted,
                     select: {
                         let modifiers = NSEvent.modifierFlags
                         if group.browsingTabID == paneTab.id,

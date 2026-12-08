@@ -1037,8 +1037,11 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
             layout()
             return mountedCount() > 3
         }
-        print("TAB_STRIP_SCALE tabs=120 mounted=\(mountedCount())")
+        let tooltipAnchors = descendants(host).filter { String(describing: type(of: $0)) == "TooltipTrackingView" }.count
+        print("TAB_STRIP_SCALE tabs=120 mounted=\(mountedCount()) tooltip_anchors=\(tooltipAnchors)")
         XCTAssertLessThan(mountedCount(), 45, "Offscreen tabs must not mount native menu/drag surfaces")
+        XCTAssertGreaterThan(tooltipAnchors, 0, "Visible tabs must not lose their hover help")
+        XCTAssertLessThan(tooltipAnchors, 45, "Offscreen tabs must not install AppKit tooltip tracking")
 
         let pid = ProcessInfo.processInfo.processIdentifier
         let access = await Task.detached {

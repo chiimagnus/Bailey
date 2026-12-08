@@ -7,15 +7,16 @@ enum TooltipEdge {
 }
 
 extension View {
-    /// Hover-only help. The noninteractive bubble lives outside scroll and split-view clips.
+    /// Hover-only help outside scroll/split clips. Disabling the anchor keeps the accessibility hint.
     func tooltip(
         _ text: String,
         edge: TooltipEdge = .above,
         alignment: HorizontalAlignment = .leading,
-        shortcut: KeyboardShortcut? = nil
+        shortcut: KeyboardShortcut? = nil,
+        showsHover: Bool = true
     ) -> some View {
         background {
-            if !text.isEmpty {
+            if showsHover, !text.isEmpty {
                 TooltipAnchor(text: text, edge: edge, alignment: alignment, shortcut: shortcut)
                     .accessibilityHidden(true)
             }
