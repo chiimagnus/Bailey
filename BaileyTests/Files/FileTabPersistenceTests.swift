@@ -1036,6 +1036,25 @@ final class FileTabPersistenceTests: XCTestCase {
         XCTAssertFalse(file.isDirty)
     }
 
+    func testUTF8SavePreservesExactScalarsAndTheSelectedBOM() async throws {
+        for encoding in [TextFileEncoding.utf8, .utf8BOM] {
+            let signature = encoding == .utf8BOM ? Data([0xef, 0xbb, 0xbf]) : Data()
+            for text in ["", "e\u{301}\r\n页岩👩🏽‍💻\u{feff}\r\n", "é\n"] {
+                let expected = signature + Data(text.utf8)
+                let result = await TextFileEncoding.prepareSave(
+                    text, as: encoding, path: "fixture.txt", checkDeclaration: false
+                )
+                guard case .success(let saved) = result else { return XCTFail("UTF-8 cannot lose valid scalars") }
+                XCTAssertEqual(saved.bytes, expected)
+                XCTAssertEqual(saved.version, WorkspaceFileVersion(data: expected))
+                XCTAssertEqual(encoding.decoded(saved.bytes).map { Array($0.utf16) }, Array(text.utf16))
+            }
+            // Foundation consumes a UTF-8 BOM at the start of the body, even
+            // when the selected disk encoding already writes its own BOM.
+            XCTAssertNil(encoding.encoded("\u{feff}literal"))
+        }
+    }
+
     func testExactDirtyComparisonRejectsCanonicallyEquivalentReorderingAndChunkBoundaryChange() async throws {
         let cases: [(String, String)] = [
             ("a\u{0301}\u{0323}", "a\u{0323}\u{0301}"),

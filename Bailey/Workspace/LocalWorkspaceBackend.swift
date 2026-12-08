@@ -198,16 +198,10 @@ nonisolated final class LocalWorkspaceBackend: WorkspaceBackend {
         var digest = SHA256()
         try output.write(contentsOf: prefix)
         digest.update(data: prefix)
-        var copied = prefix.count
-        while copied < before.size {
-            try Task.checkCancellation()
-            let wanted = min(65_536, Int(before.size) - copied)
-            guard let bytes = try input.read(upToCount: wanted), !bytes.isEmpty else {
-                throw WorkspaceError.changedExternally
-            }
-            try output.write(contentsOf: bytes)
-            digest.update(data: bytes)
-            copied += bytes.count
+        let byteCount = Int(before.size)
+        try Self.readBlocks(from: input, count: byteCount - prefix.count, earlyEOF: WorkspaceError.changedExternally) {
+            try output.write(contentsOf: $0)
+            digest.update(data: $0)
         }
         try output.close()
         try Task.checkCancellation()
@@ -218,7 +212,7 @@ nonisolated final class LocalWorkspaceBackend: WorkspaceBackend {
 
         // Unlink the private file before returning; the mapping owns the accepted bytes.
         let bytes = try Data(contentsOf: snapshot, options: .alwaysMapped)
-        return (bytes, WorkspaceFileVersion(byteCount: copied, digest: digest.finalize()))
+        return (bytes, WorkspaceFileVersion(byteCount: byteCount, digest: digest.finalize()))
     }
 
     @concurrent func revalidatePreviewFile(
@@ -391,16 +385,12 @@ nonisolated final class LocalWorkspaceBackend: WorkspaceBackend {
     private static func readBytes(from handle: FileHandle, fileLength: UInt64, maxBytes: Int,
                                   prefixOnly: Bool) throws -> Data {
         guard prefixOnly || fileLength <= UInt64(maxBytes) else { throw WorkspaceError.tooLarge }
-        let length = min(fileLength, UInt64(maxBytes))
-
+        let length = Int(min(fileLength, UInt64(maxBytes)))
         var data = Data()
-        while UInt64(data.count) < length {
-            try Task.checkCancellation()
-            let remaining = Int(min(65_536, length - UInt64(data.count)))
-            guard let chunk = try handle.read(upToCount: remaining), !chunk.isEmpty else {
-                throw NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))
-            }
-            data.append(chunk)
+        data.reserveCapacity(length)
+        try readBlocks(from: handle, count: length,
+                       earlyEOF: NSError(domain: NSPOSIXErrorDomain, code: Int(EIO))) {
+            data.append($0)
         }
         // A changed length invalidates the read; never return a partial or
         // mixed-length file as if it were the accepted full document.
@@ -410,6 +400,25 @@ nonisolated final class LocalWorkspaceBackend: WorkspaceBackend {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(EBUSY))
         }
         return data
+    }
+
+    /// Only callers' final bytes, checksums or files survive a block. Foundation
+    /// bridges each FileHandle read through NSData; keep that lifetime bounded.
+    private static func readBlocks(from handle: FileHandle, count: Int,
+                                   earlyEOF: @autoclosure () -> any Error,
+                                   consume: (Data) throws -> Void) throws {
+        var remaining = count
+        while remaining > 0 {
+            try Task.checkCancellation()
+            let read = try autoreleasepool {
+                guard let block = try handle.read(upToCount: min(65_536, remaining)), !block.isEmpty else {
+                    throw earlyEOF()
+                }
+                try consume(block)
+                return block.count
+            }
+            remaining -= read
+        }
     }
 
     @concurrent func write(path: String, data: Data) async throws {
@@ -715,15 +724,8 @@ nonisolated final class LocalWorkspaceBackend: WorkspaceBackend {
         }
         let opened = info
         var digest = SHA256()
-        var count = 0
-        while count < expected.byteCount {
-            try Task.checkCancellation()
-            let wanted = min(65_536, expected.byteCount - count)
-            guard let chunk = try handle.read(upToCount: wanted), !chunk.isEmpty else {
-                throw WorkspaceError.changedExternally
-            }
-            digest.update(data: chunk)
-            count += chunk.count
+        try readBlocks(from: handle, count: expected.byteCount, earlyEOF: WorkspaceError.changedExternally) {
+            digest.update(data: $0)
         }
         guard fstat(fd, &info) == 0, info.st_size >= 0,
               UInt64(info.st_size) == UInt64(expected.byteCount),
