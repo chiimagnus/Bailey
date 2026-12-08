@@ -319,6 +319,47 @@ nonisolated final class SSHWorkspaceBackend: WorkspaceBackend {
         try await shell("rm -r -- \(quoted)")
     }
 
+    func discardFingerprint(path: String) async throws -> WorkspaceDiscardFingerprint {
+        do {
+            let bytes = try await shell(Self.reviewedDiscardCommand(path: path))
+            return .entry(text(bytes))
+        } catch WorkspaceError.notFound {
+            return .missing
+        }
+    }
+
+    func deleteReviewed(path: String, matching fingerprint: WorkspaceDiscardFingerprint) async throws {
+        guard case .entry(let expected) = fingerprint else { throw WorkspaceError.changedExternally }
+        try Task.checkCancellation()
+        try await shell(Self.reviewedDiscardCommand(path: path, expected: expected))
+    }
+
+    /// Keep the comparison and unlink in one command and resolve relative to
+    /// the same open working directory. POSIX does not offer compare-and-unlink.
+    private static func reviewedDiscardCommand(path: String, expected: String? = nil) -> String {
+        let parent = RemoteCommands.quote((path as NSString).deletingLastPathComponent)
+        let leaf = RemoteCommands.quote("./" + (path as NSString).lastPathComponent)
+        let check = """
+            cd \(parent) || exit \(ExitCode.missing)
+            entry() {
+                [ -e \(leaf) ] || [ -L \(leaf) ] || return \(ExitCode.missing)
+                pwd -P || return 1
+                (LC_ALL=C stat -c '%d:%i' -- . 2>/dev/null ||
+                    LC_ALL=C stat -f '%d:%i' -- . 2>/dev/null) || return 1
+                LC_ALL=C stat -c '%d:%i:%f:%s:%y:%z' -- \(leaf) 2>/dev/null ||
+                    LC_ALL=C stat -f '%d:%i:%p:%z:%Fm:%Fc' -- \(leaf) 2>/dev/null
+            }
+            current=$(entry) || exit "$?"
+            """
+        guard let expected else { return check + "\nprintf '%s' \"$current\"" }
+        return check + """
+
+            [ "$current" = \(RemoteCommands.quote(expected)) ] || exit \(ExitCode.changedExternally)
+            [ ! -d \(leaf) ] || [ -L \(leaf) ] || exit \(ExitCode.changedExternally)
+            rm -- \(leaf)
+            """
+    }
+
     // MARK: - Commands
 
     func run(

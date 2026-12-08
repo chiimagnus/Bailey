@@ -145,6 +145,88 @@ private actor ReadLimitProbe: RemoteCommandRunner {
 }
 
 final class RemoteCommandsTests: XCTestCase {
+    func testReviewedDeleteKeepsHardLinkAfterReplacingItsParentDirectory() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: root) }
+        let backends: [WorkspaceBackend] = [
+            SSHWorkspaceBackend(runner: LocalShellRunnerFixture()),
+            LocalWorkspaceBackend.shared,
+        ]
+        for (index, backend) in backends.enumerated() {
+            let original = root.appendingPathComponent("\(index)/original")
+            let neighbor = root.appendingPathComponent("\(index)/neighbor")
+            let retired = root.appendingPathComponent("\(index)/retired")
+            for directory in [original, neighbor] {
+                try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            }
+            let fileName = "review-hardlink-\(UUID().uuidString)"
+            let path = original.appendingPathComponent(fileName)
+            let bytes = Data("identical inode".utf8)
+            try bytes.write(to: path)
+            try fm.linkItem(at: path, to: neighbor.appendingPathComponent(fileName))
+            let reviewed = try await backend.discardFingerprint(path: path.path)
+            try fm.moveItem(at: original, to: retired)
+            try fm.moveItem(at: neighbor, to: original)
+            do {
+                try await backend.deleteReviewed(path: path.path, matching: reviewed)
+                XCTFail("A sibling hard link is not the directory entry reviewed for deletion")
+            } catch WorkspaceError.changedExternally {}
+            XCTAssertEqual(try Data(contentsOf: path), bytes)
+            XCTAssertEqual(try Data(contentsOf: retired.appendingPathComponent(fileName)), bytes)
+        }
+    }
+
+    func testReviewedDeleteKeepsReplacedDirectoryAndRedirectedParent() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let original = directory.appendingPathComponent("original directory")
+        let moved = directory.appendingPathComponent("moved directory")
+        let file = original.appendingPathComponent("quote'd [entry].txt")
+        let fm = FileManager.default
+        try fm.createDirectory(at: original, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: directory) }
+        let data = Data("reviewed bytes".utf8)
+        try data.write(to: file)
+        let backends: [WorkspaceBackend] = [
+            LocalWorkspaceBackend.shared,
+            SSHWorkspaceBackend(runner: LocalShellRunnerFixture())
+        ]
+
+        for backend in backends {
+            let fingerprint = try await backend.discardFingerprint(path: file.path)
+            try fm.moveItem(at: original, to: moved)
+            try fm.createSymbolicLink(at: original, withDestinationURL: moved)
+            do {
+                try await backend.deleteReviewed(path: file.path, matching: fingerprint)
+                XCTFail("The same inode through a redirected parent is a different removal target")
+            } catch WorkspaceError.changedExternally {}
+            XCTAssertEqual(try Data(contentsOf: moved.appendingPathComponent(file.lastPathComponent)), data)
+            try fm.removeItem(at: original)
+            try fm.moveItem(at: moved, to: original)
+            try fm.moveItem(at: file, to: original.appendingPathComponent("kept"))
+            try fm.createDirectory(at: file, withIntermediateDirectories: false)
+            let nested = file.appendingPathComponent("must not recurse")
+            try data.write(to: nested)
+            do {
+                try await backend.deleteReviewed(path: file.path, matching: fingerprint)
+                XCTFail("Never recursively remove a directory replacing a reviewed file")
+            } catch WorkspaceError.changedExternally {}
+            XCTAssertEqual(try Data(contentsOf: nested), data)
+            try fm.removeItem(at: file)
+            try fm.moveItem(at: original.appendingPathComponent("kept"), to: file)
+        }
+
+        let remote = backends[1]
+        let link = original.appendingPathComponent("dangling alias")
+        try fm.createSymbolicLink(at: link, withDestinationURL: original.appendingPathComponent("no such file"))
+        let dangling = try await remote.discardFingerprint(path: link.path)
+        XCTAssertNotEqual(dangling, .missing)
+        try await remote.deleteReviewed(path: link.path, matching: dangling)
+        let removed = try await remote.discardFingerprint(path: link.path)
+        XCTAssertEqual(removed, .missing)
+        XCTAssertEqual(try Data(contentsOf: file), data)
+    }
+
     func testLocalCommandCompletionAndTimeoutIgnoreInheritedOutputPipe() async throws {
         for descriptor in [1, 2] {
             for parentExitsImmediately in [false, true] {

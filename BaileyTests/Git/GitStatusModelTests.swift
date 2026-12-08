@@ -1454,7 +1454,8 @@ final class GitStatusModelTests: XCTestCase {
         XCTAssertTrue(try git(["diff", "--cached", "--name-only"]).isEmpty)
         XCTAssertTrue(model.canCommit)
 
-        model.discard(try XCTUnwrap(model.changedEntries.first))
+        let discard = model.prepareLocalDiscard([try XCTUnwrap(model.changedEntries.first)])
+        XCTAssertTrue(model.confirmLocalDiscard(discard))
         try await wait { !model.isBusy && !model.isRefreshing }
         XCTAssertEqual(try String(contentsOf: directory.appendingPathComponent("tracked.txt"), encoding: .utf8), "original\n")
 
@@ -1864,6 +1865,66 @@ final class GitStatusModelTests: XCTestCase {
         XCTAssertTrue(copyEntry.isWorktreeCopy)
         XCTAssertTrue(model.prepareLocalDiscard([copyEntry]).isEmpty)
         XCTAssertEqual(try read(copy), source)
+    }
+
+    func testRemoteDiscardStopsWhenALaterSelectedFileBecomesStaged() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let initResult = GitCommandExecution.run(["init", "-q"], in: root.path, timeout: 10)
+        XCTAssertEqual(initResult.status, 0, initResult.stderr)
+        let names = ["first.txt", "second.txt", "third.txt"]
+        let urls = names.map { root.appendingPathComponent($0) }
+        for file in urls { try Data(file.lastPathComponent.utf8).write(to: file) }
+        let backend = DiscardRemoteWorkspaceFixture()
+        let model = GitStatusModel()
+        model.sync(root: root.path, backend: backend, scope: "ssh:fixture")
+        try await wait { model.hasResolvedStatus && !model.isRefreshing }
+        let entries = try names.map { name in try XCTUnwrap(model.changedEntries.first { $0.path == name }) }
+        let review = try await model.prepareRemoteDiscard(entries)
+        let liveRoot = URL(fileURLWithPath: model.repoRoot, isDirectory: true)
+        await backend.stageDuringDiscard(directory: liveRoot,
+                                         allowed: Set(names.map { liveRoot.appendingPathComponent($0).path }), name: names[1])
+        var completed: Bool?
+        let accepted = await model.confirmRemoteDiscard(review, completion: { completed = $0 })
+        XCTAssertTrue(accepted)
+        try await wait { completed != nil && !model.isRefreshing }
+        XCTAssertEqual(completed, false)
+        XCTAssertFalse(fm.fileExists(atPath: urls[0].path))
+        for file in urls.dropFirst() { XCTAssertEqual(try Data(contentsOf: file), Data(file.lastPathComponent.utf8)) }
+        let staged = GitCommandExecution.run(["ls-files", "--", names[1]], in: root.path, timeout: 10)
+        XCTAssertEqual(staged.stdout.trimmingCharacters(in: .newlines), names[1])
+        let attempts = await backend.deleteAttempts
+        XCTAssertEqual(attempts, 1)
+        XCTAssertTrue(model.operation?.output.contains(names[0]) == true)
+    }
+
+    func testRemoteDiscardDoesNotDeleteAReplacementPublishedAfterStatus() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let initResult = GitCommandExecution.run(["init", "-q"], in: root.path, timeout: 10)
+        XCTAssertEqual(initResult.status, 0, initResult.stderr)
+        let file = root.appendingPathComponent("reviewed.txt")
+        let old = Data("reviewed".utf8)
+        let replacement = Data("new file".utf8)
+        try old.write(to: file)
+        let backend = DiscardRemoteWorkspaceFixture()
+        let model = GitStatusModel()
+        model.sync(root: root.path, backend: backend, scope: "ssh:fixture")
+        try await wait { model.hasResolvedStatus && !model.isRefreshing }
+        let entry = try XCTUnwrap(model.changedEntries.first { $0.path == "reviewed.txt" })
+        let review = try await model.prepareRemoteDiscard([entry])
+        await backend.replaceBeforeDiscardDelete(file, with: replacement)
+        var completed: Bool?
+        let accepted = await model.confirmRemoteDiscard(review, completion: { completed = $0 })
+        XCTAssertTrue(accepted)
+        try await wait { completed != nil && !model.isRefreshing }
+        XCTAssertEqual(completed, false)
+        let attempts = await backend.deleteAttempts
+        XCTAssertEqual(attempts, 0, "Never call permanent deletion by name for a replacement inode")
+        XCTAssertEqual(try Data(contentsOf: file), replacement)
     }
 
     func testRemoteDiscardReviewRejectsDisconnectionAndInFlightScopeChange() async throws {

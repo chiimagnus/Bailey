@@ -2797,7 +2797,7 @@ struct GitPanel: View {
         if trigger == .discardAll {
             action = String(localized: "Discard All Changes", table: "Sidebar")
         } else if reviews.count == 1 {
-            action = discardActionTitle(for: reviews.first?.entry)
+            action = discardActionTitle(for: reviews[0].entry)
         } else {
             action = String(localized: "Discard Changes", table: "Sidebar")
         }
@@ -2939,8 +2939,7 @@ struct GitPanel: View {
     /// The project determines the machine, never the selected terminal.
     private var remoteName: String? { sshHost }
 
-    private func discardTitle(for entry: GitStatusModel.Entry?) -> String {
-        guard let entry else { return "" }
+    private func discardTitle(for entry: GitStatusModel.Entry) -> String {
         // There is no Trash on the remote: these files are deleted outright,
         // so the confirmation says so and names the full path.
         if let remoteName {
@@ -2969,8 +2968,7 @@ struct GitPanel: View {
         )
     }
 
-    private func discardActionTitle(for entry: GitStatusModel.Entry?) -> String {
-        guard let entry else { return String(localized: "Discard Changes", table: "Sidebar") }
+    private func discardActionTitle(for entry: GitStatusModel.Entry) -> String {
         if entry.isWorktreeRename { return String(localized: "Undo Rename", table: "Sidebar") }
         return String(localized: "Discard Changes", table: "Sidebar")
     }
@@ -2979,7 +2977,7 @@ struct GitPanel: View {
         _ reviews: [GitStatusModel.PendingDiscard], trigger: OperationTrigger
     ) -> String {
         if trigger != .discardAll {
-            if reviews.count == 1 { return discardTitle(for: reviews.first?.entry) }
+            if reviews.count == 1 { return discardTitle(for: reviews[0].entry) }
             if !reviews.contains(where: { $0.entry.discardRemovesWorkingFile }) {
                 return String(localized: "Discard the selected changes?", table: "Sidebar")
             }

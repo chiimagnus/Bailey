@@ -32,6 +32,14 @@ actor DiscardRemoteWorkspaceFixture: WorkspaceBackend {
     private var pauseMetadata = false
     private(set) var metadataReads = 0
     private(set) var deleteAttempts = 0
+    private var replacement: (URL, Data)?
+    private var stageAfterFirstDelete: (directory: URL, allowed: Set<String>, name: String)?
+
+    func stageDuringDiscard(directory: URL, allowed: Set<String>, name: String) {
+        stageAfterFirstDelete = (directory, allowed, name)
+    }
+
+    func replaceBeforeDiscardDelete(_ file: URL, with data: Data) { replacement = (file, data) }
 
     func setOnline(_ value: Bool) { online = value }
     func setGitUnavailable(_ value: Bool) { failGit = value }
@@ -68,6 +76,32 @@ actor DiscardRemoteWorkspaceFixture: WorkspaceBackend {
         if pauseMetadata { try await Task.sleep(for: .milliseconds(300)) }
         guard online else { throw WorkspaceError.timedOut }
         return try await LocalWorkspaceBackend.shared.stat(path: path)
+    }
+
+    func discardFingerprint(path: String) async throws -> WorkspaceDiscardFingerprint {
+        metadataReads += 1
+        if pauseMetadata { try await Task.sleep(for: .milliseconds(300)) }
+        guard online else { throw WorkspaceError.timedOut }
+        return try LocalWorkspaceBackend.discardFingerprintSync(path)
+    }
+
+    func deleteReviewed(path: String, matching fingerprint: WorkspaceDiscardFingerprint) async throws {
+        guard online else { throw WorkspaceError.timedOut }
+        guard try LocalWorkspaceBackend.discardFingerprintSync(path) == fingerprint else {
+            throw WorkspaceError.changedExternally
+        }
+        if let plan = stageAfterFirstDelete, plan.allowed.contains(path) {
+            deleteAttempts += 1
+            try FileManager.default.removeItem(atPath: path)
+            if deleteAttempts == 1 {
+                let result = try await LocalWorkspaceBackend.shared.run(
+                    argv: ["/usr/bin/git", "add", "--", plan.name], cwd: plan.directory.path,
+                    env: nil, stdin: nil, timeout: 10)
+                guard result.status == 0 else { throw CocoaError(.fileWriteUnknown) }
+            }
+            return
+        }
+        try await delete(paths: [path])
     }
 
     func readSymlinkDestination(path: String) async throws -> String? {
@@ -157,6 +191,18 @@ actor DiscardRemoteWorkspaceFixture: WorkspaceBackend {
             pauseHistoryResponse = false
             historyWaiting = true
             await withCheckedContinuation { pausedHistory = $0 }
+        }
+        if let (file, bytes) = replacement,
+           argv.starts(with: ["git", "--literal-pathspecs", "status", "--porcelain=v2"]),
+           argv.contains("--untracked-files=all") {
+            // Replace the inode *after* the final Git status returned. Same
+            // bytes and mtime so an SSH timestamp/size fingerprint is insufficient.
+            replacement = nil
+            let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+            try bytes.write(to: file, options: .atomic)
+            if let modified = attributes[.modificationDate] {
+                try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
+            }
         }
         return result
     }
