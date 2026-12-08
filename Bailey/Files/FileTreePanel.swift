@@ -492,17 +492,16 @@ private struct FileTreeRow: View {
             .overlay {
                 ContextMenuClickTarget(onContextClick: { selectForContextMenu(item) },
                                        onMenuClosed: { model.dismissContextMenu(target: item.path) },
-                                       isExpectedMenu: isMenuForCurrentRow)
-                    .contextMenu { rowMenu(for: item) }
+                                       menuContent: { rowMenu(for: item) })
             }
         } else if item.isDirectory && !item.compactPrefix.isEmpty {
             semanticRow
                 .background {
                     ContextMenuClickTarget(onContextClick: { selectForContextMenu(item) },
                                            onMenuClosed: { model.dismissContextMenu(target: item.path) },
-                                           isExpectedMenu: isMenuForCurrentRow)
+                                           accessibilityID: TreeRowStyle.folderAccessibilityID,
+                                           menuContent: { rowMenu(for: item) })
                 }
-                .contextMenu { rowMenu(for: item) }
         } else {
             // Local drags retain public fileURL for Finder; SSH drags publish only
             // the process-private Files type, never a Mac path for a remote file.
@@ -510,13 +509,14 @@ private struct FileTreeRow: View {
                 .overlay {
                     ContextMenuClickTarget(onContextClick: { selectForContextMenu(item) },
                                            onMenuClosed: { model.dismissContextMenu(target: item.path) },
-                                           isExpectedMenu: isMenuForCurrentRow,
                                            onMiddleClick: item.isDirectory ? nil : {
                                                guard isCurrentTarget() else { return }
                                                model.select(item)
                                                openFile(item.path, .keep)
-                                           })
-                        .contextMenu { rowMenu(for: item) }
+                                           },
+                                           accessibilityID: item.isDirectory
+                                            ? TreeRowStyle.folderAccessibilityID : TreeRowStyle.fileAccessibilityID,
+                                           menuContent: { rowMenu(for: item) })
                         .modifier(FileHistoryAnchor(anchor: item.isDirectory ? nil : .fileRow(item.path)))
                 }
                 .overlay {
@@ -559,17 +559,9 @@ private struct FileTreeRow: View {
         model.selectForContextMenu(item, componentPath: target.path == item.path ? nil : target.path)
     }
 
-    private func isMenuForCurrentRow(_ menu: NSMenu) -> Bool {
-        guard isCurrentTarget(), !item.isDraft,
-              model.visibleItem(at: item.path) != nil,
-              let target = model.contextMenuTargetPath,
-              target == item.path || item.compactComponents.contains(where: { $0.path == target })
-        else { return false }
-        return PathMenuShortcut.hasPathActions(menu)
-    }
-
     @ViewBuilder
     private func rowMenu(for target: FileTreeModel.Item) -> some View {
+        let settings = AppSettings.shared
         let selection = target.path == item.path
             ? model.contextSelection(for: item) : [target.path]
         let multiple = selection.count > 1
@@ -594,7 +586,7 @@ private struct FileTreeRow: View {
                     await model.beginNewFile(in: directory)
                 }
             }
-            .keyboardShortcut("n", modifiers: .command)
+            .keyboardShortcut(settings.shortcut(for: .newFile, allowingScopedOverrides: true))
 
             let newFolderTitle = String(localized: "New Folder…", table: "Sidebar")
             Button(newFolderTitle) {
@@ -603,7 +595,7 @@ private struct FileTreeRow: View {
                     await model.beginNewFolder(in: directory)
                 }
             }
-            .keyboardShortcut("n", modifiers: [.command, .option])
+            .keyboardShortcut(settings.shortcut(for: .newFolder, allowingScopedOverrides: true))
         }
         if !isRemote {
             Button(String(localized: "Reveal in Finder", table: "Sidebar")) {
@@ -611,7 +603,7 @@ private struct FileTreeRow: View {
                     selection.map { URL(fileURLWithPath: $0) }
                 )
             }
-            .keyboardShortcut(PathMenuShortcut.reveal)
+            .keyboardShortcut(settings.shortcut(for: .revealInFinder, allowingScopedOverrides: true))
         }
         if !isRemote || canCreate {
             Divider()
@@ -627,26 +619,17 @@ private struct FileTreeRow: View {
             if isCurrentTarget() { onCommand(.copy(selection, cut: false)) }
         }
         .keyboardShortcut("c", modifiers: .command)
-        .modifierKeyAlternate(.option) {
-            Button(multiple ? String(localized: "Copy Paths", table: "Sidebar")
-                   : String(localized: "Copy Path", table: "Sidebar")) {
-                guard isCurrentTarget() else { return }
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(selection.joined(separator: "\n"), forType: .string)
-            }
-            .keyboardShortcut(PathMenuShortcut.copyAbsolute)
-        }
-        .modifierKeyAlternate([.option, .shift]) {
-            Button(multiple ? String(localized: "Copy Relative Paths", table: "Sidebar")
-                   : String(localized: "Copy Relative Path", table: "Sidebar")) {
-                guard isCurrentTarget() else { return }
-                let root = model.rootPath == "/" ? "/" : model.rootPath + "/"
-                let paths = selection.filter { $0.hasPrefix(root) }
-                    .map { String($0.dropFirst(root.count)) }
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string)
-            }
-            .keyboardShortcut(PathMenuShortcut.copyRelative)
+
+        FocusedPathActions.copyPathMenu(
+            settings: settings, multiple: multiple,
+            canCopyRelative: !FocusedPathActions.relativePaths(selection, in: model.rootPath).isEmpty,
+            allowingScopedOverrides: true
+        ) { absolute in
+            guard isCurrentTarget() else { return }
+            let paths = absolute ? selection : FocusedPathActions.relativePaths(selection, in: model.rootPath)
+            guard !paths.isEmpty else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(paths.joined(separator: "\n"), forType: .string)
         }
 
         if !multiple && target.isDirectory {
@@ -654,21 +637,17 @@ private struct FileTreeRow: View {
             let hasFiles = isRemote
                 ? NSPasteboard.general.availableType(from: [FileTreeClipboard.type]) != nil
                 : FileTreeClipboard.canReadFiles()
-            let paste = Button(pasteTitle) {
+            Button(pasteTitle) {
                 if isCurrentTarget() { onCommand(.paste(into: target.path)) }
             }
             .keyboardShortcut("v", modifiers: .command)
             .disabled(!hasFiles)
-            if isRemote {
-                paste
-            } else {
-                paste.modifierKeyAlternate(.option) {
-                    Button(String(localized: "Move Here", table: "Sidebar")) {
-                        if isCurrentTarget() { onCommand(.paste(into: target.path, move: true)) }
-                    }
-                    .keyboardShortcut("v", modifiers: [.command, .option])
-                    .disabled(!hasFiles)
+            if !isRemote {
+                Button(String(localized: "Move Here", table: "Sidebar")) {
+                    if isCurrentTarget() { onCommand(.paste(into: target.path, move: true)) }
                 }
+                .keyboardShortcut(settings.shortcut(for: .moveFilesHere, allowingScopedOverrides: true))
+                .disabled(!hasFiles)
             }
         }
         Divider()
@@ -730,7 +709,6 @@ private struct FileTreeRow: View {
                 },
                 onContextClick: { selectForContextMenu(target) },
                 onMenuClosed: { model.dismissContextMenu(target: target.path) },
-                isExpectedMenu: isMenuForCurrentRow,
                 menuContent: { rowMenu(for: target) })
                 .overlay {
                     nativeDragSurface(for: target, into: component.path) { _ in

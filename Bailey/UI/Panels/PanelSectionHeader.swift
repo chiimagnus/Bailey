@@ -155,7 +155,7 @@ struct PanelInlineActions: View {
                     .pointerStyle(isEnabled && !disabled && !action.isLoading ? .link : .default)
                     .focused($focusedAction, equals: action.id)
                     .opacity(disabled && !action.isLoading ? 0.3 : 1)
-                    .tooltip(action.help)
+                    .tooltip(action.help, shortcut: disabled || action.isLoading ? nil : action.shortcut)
                     .accessibilityLabel(action.isLoading
                         ? String(localized: "\(action.help), in progress", table: "Sidebar") : action.help)
                 }

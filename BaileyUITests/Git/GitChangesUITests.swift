@@ -613,6 +613,130 @@ final class GitChangesUITests: XCTestCase {
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
     }
 
+    func testCustomStageAllStagesEntireIndexFromHeaderAndSystemMenuWithoutCommitting() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let home = try WorkspaceUITestFixture(in: self)
+        let edited = try fixture.file("edited.txt", text: "original\n")
+        let deleted = try fixture.file("deleted.txt", text: "to delete\n")
+        try fixture.initializeGit()
+        let head = try fixture.git(["rev-parse", "HEAD"])
+        try "modified\n".write(to: edited, atomically: true, encoding: .utf8)
+        try FileManager.default.removeItem(at: deleted)
+        _ = try fixture.file("untracked.txt", text: "new\n")
+        _ = try home.file(".config/bailey-dev/config.toml",
+                          text: #"shortcuts.stage-all = "control+command+g""# + "\n")
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: home.root, project: fixture.root
+        )
+        let window = app.windows.firstMatch
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let header = window.buttons["CHANGES"]
+        XCTAssertTrue(header.waitForExistence(timeout: 25))
+        let row = WorkspaceUITestSupport.fileRow(edited, in: window, relativeTo: fixture.root)
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.click()
+        app.typeKey("y", modifierFlags: [.command, .shift])
+        XCTAssertTrue((try fixture.git(["diff", "--cached", "--name-only"])).isEmpty)
+
+        func assertWholeIndex() throws {
+            let staged = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                (try? fixture.git(["diff", "--cached", "--name-status"])) ==
+                    Data("D\tdeleted.txt\nM\tedited.txt\nA\tuntracked.txt\n".utf8)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [staged], timeout: 25), .completed)
+            XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), head)
+        }
+
+        header.rightClick()
+        XCTAssertTrue(app.menuItems["Stage All Changes"].waitForExistence(timeout: 8))
+        app.typeKey("g", modifierFlags: [.control, .command])
+        try assertWholeIndex()
+        XCTAssertTrue(header.waitForNonExistence(timeout: 15))
+        try fixture.git(["reset", "--mixed", "HEAD"])
+        XCTAssertTrue(header.waitForExistence(timeout: 20))
+        app.typeKey("e", modifierFlags: [.command, .shift])
+        app.typeKey("g", modifierFlags: [.control, .command])
+        try assertWholeIndex()
+        XCTAssertEqual(try Data(contentsOf: edited), Data("modified\n".utf8))
+    }
+
+    func testStockCommitChordReachesFocusedTerminalWithEligibleGitDraft() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let home = try WorkspaceUITestFixture(in: self)
+        let marker = home.root.appendingPathComponent("ghostty-command-return-marker")
+        let file = try fixture.file("staged.txt", text: "before\n")
+        try fixture.initializeGit()
+        let head = try fixture.git(["rev-parse", "HEAD"])
+        try "new index content\n".write(to: file, atomically: true, encoding: .utf8)
+        try fixture.git(["add", "--", "staged.txt"])
+
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            configurationHome: home.root, project: fixture.root, clipboardIsReadOnly: true)
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let draft = WorkspaceUITestSupport.element("bailey.git.commit.message", in: app)
+        XCTAssertTrue(draft.waitForExistence(timeout: 25))
+        draft.click()
+        draft.typeText("this draft must not commit from the shell")
+        let commit = app.windows.firstMatch.buttons["Commit 1 Staged File"]
+        XCTAssertTrue(commit.waitForExistence(timeout: 10))
+        XCTAssertTrue(commit.isEnabled)
+        let terminalTabs = app.windows.firstMatch.buttons.matching(identifier: "bailey.tab.terminal")
+        let previousCount = terminalTabs.count
+        app.typeKey("t", modifierFlags: .command)
+        let created = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "count == %d", previousCount + 1), object: terminalTabs
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [created], timeout: 12), .completed)
+        app.typeText("printf from-ghostty > '\(marker.path)'")
+        app.typeKey(.return, modifierFlags: .command)
+        let shellReceivedInput = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (try? String(contentsOf: marker, encoding: .utf8)) == "from-ghostty"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [shellReceivedInput], timeout: 15), .completed,
+                       "Ghostty must receive Command-Return rather than submit a background Git draft")
+        XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), head)
+        XCTAssertEqual(try fixture.git(["show", ":staged.txt"]), Data("new index content\n".utf8))
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        XCTAssertEqual(draft.value as? String, "this draft must not commit from the shell")
+        XCTAssertTrue(commit.isEnabled)
+    }
+
+    func testReboundCommitUsesMessageFocusAndLeavesDefaultReturnInactive() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let home = try WorkspaceUITestFixture(in: self)
+        let staged = try fixture.file("staged.txt", text: "before\n")
+        let unstaged = try fixture.file("unstaged.txt", text: "unchanged in HEAD\n")
+        try fixture.initializeGit()
+        let original = try fixture.git(["rev-parse", "HEAD"])
+        try "staged change\n".write(to: staged, atomically: true, encoding: .utf8)
+        try fixture.git(["add", "--", "staged.txt"])
+        try "working tree only\n".write(to: unstaged, atomically: true, encoding: .utf8)
+        _ = try home.file(".config/bailey-dev/config.toml",
+                          text: #"shortcuts.commit = "control+command+j""# + "\n")
+
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            configurationHome: home.root, project: fixture.root)
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let input = WorkspaceUITestSupport.element("bailey.git.commit.message", in: app)
+        XCTAssertTrue(input.waitForExistence(timeout: 25))
+        input.click()
+        input.typeText("custom shortcut")
+        input.typeKey(XCUIKeyboardKey.return, modifierFlags: .command)
+        XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), original)
+
+        input.typeKey("j", modifierFlags: [.control, .command])
+        let submitted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (try? fixture.git(["log", "-1", "--format=%s"])) == Data("custom shortcut\n".utf8)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [submitted], timeout: 20), .completed)
+        XCTAssertEqual(try fixture.git(["show", "HEAD:staged.txt"]), Data("staged change\n".utf8))
+        XCTAssertEqual(try fixture.git(["show", "HEAD:unstaged.txt"]), Data("unchanged in HEAD\n".utf8))
+        XCTAssertEqual(try Data(contentsOf: unstaged), Data("working tree only\n".utf8))
+    }
+
     func testFileMenuCommitStagedUsesLatestDraftAndWritesOnlyStagedChanges() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let staged = try fixture.file("staged.txt", text: "before\n")
@@ -2032,8 +2156,10 @@ final class GitChangesUITests: XCTestCase {
         let edit = app.menuBars.menuBarItems["Edit"]
         edit.click()
         XCTAssertFalse(WorkspaceUITestSupport.menuItem("Copy", in: edit).isEnabled)
-        XCTAssertTrue(WorkspaceUITestSupport.menuItem("Copy Path", in: edit).isEnabled)
-        XCTAssertTrue(WorkspaceUITestSupport.menuItem("Copy Relative Path", in: edit).isEnabled)
+        let editCopyPath = WorkspaceUITestSupport.menuItem("Copy Path", in: edit)
+        XCTAssertTrue(editCopyPath.isEnabled)
+        XCTAssertTrue(try WorkspaceUITestSupport.visibleSubmenuItem("Relative Path", below: editCopyPath).isEnabled)
+        XCTAssertTrue(try WorkspaceUITestSupport.visibleSubmenuItem("Absolute Path", below: editCopyPath).isEnabled)
         app.typeKey(.escape, modifierFlags: [])
 
         b.rightClick()
@@ -2042,12 +2168,11 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertTrue(menu.menuItems["Open File"].exists)
         XCTAssertFalse(menu.menuItems["Open Changes"].exists)
         XCTAssertFalse(menu.menuItems["Copy"].exists)
-        let absolute = menu.menuItems["Copy Path"]
-        let relative = menu.menuItems["Copy Relative Path"]
-        XCTAssertTrue(absolute.exists && relative.exists)
-        XCTAssertLessThan(menu.menuItems["Open File"].frame.midY, absolute.frame.midY)
-        XCTAssertEqual(absolute.frame.midY, relative.frame.midY, accuracy: 2,
-                       "Path variants must occupy the same native menu row")
+        let copyPath = menu.menuItems["Copy Path"]
+        XCTAssertTrue(copyPath.exists)
+        XCTAssertLessThan(menu.menuItems["Open File"].frame.midY, copyPath.frame.midY)
+        XCTAssertFalse(menu.menuItems["Copy Paths"].exists,
+                       "A single changed file must use a single path submenu")
         XCTAssertFalse(menu.menuItems["Select All"].exists)
         XCTAssertFalse(menu.menuItems["Deselect"].exists)
         app.typeKey("c", modifierFlags: [.command, .option])
@@ -2134,7 +2259,7 @@ final class GitChangesUITests: XCTestCase {
             XCTAssertFalse(menu.menuItems[forbidden].exists, "Batch menu unexpectedly includes \(forbidden)")
         }
         XCTAssertTrue(menu.menuItems["Reveal in Finder"].exists)
-        XCTAssertTrue(menu.menuItems["Copy Relative Paths"].exists)
+        XCTAssertTrue(menu.menuItems["Copy Paths"].exists)
         app.typeKey("c", modifierFlags: [.command, .option, .shift])
         let copiedBoth = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             let text = NSPasteboard.general.string(forType: .string) ?? ""
@@ -2171,7 +2296,7 @@ final class GitChangesUITests: XCTestCase {
         deletedRow.rightClick()
         let changesMenu = app.menus.matching(identifier: "bailey.tree.file").firstMatch
         XCTAssertTrue(changesMenu.waitForExistence(timeout: 8))
-        for title in ["Open File", "Copy Path", "Copy Relative Path", "Reveal in Finder"] {
+        for title in ["Open File", "Copy Path", "Copy Paths", "Reveal in Finder"] {
             XCTAssertFalse(changesMenu.menuItems[title].exists)
         }
         app.typeKey(.escape, modifierFlags: [])
@@ -2183,7 +2308,7 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertTrue(existingDiff.waitForExistence(timeout: 15))
 
         existingDiff.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).rightClick()
-        XCTAssertTrue(app.menuItems["Copy Relative Path"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.menuItems["Copy Path"].waitForExistence(timeout: 8))
         app.typeKey("c", modifierFlags: [.command, .option, .shift])
         WorkspaceUITestSupport.assertClipboard("menu-existing.txt", "The Staged Diff tab supplies the path")
         XCTAssertTrue(existingDiff.isSelected, "Copy must keep the Staged Diff in view")
@@ -2317,15 +2442,27 @@ final class GitChangesUITests: XCTestCase {
 
     func testGitMultiSelectedDiscardCancelAndConfirmPreservesUnselectedWorkingFile() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
+        let home = try WorkspaceUITestFixture(in: self)
         let names = ["discard-a", "discard-b", "discard-c"]
+        let staged = try fixture.file("draft-index.txt", text: "original index content\n")
         let files = try names.map { try fixture.file("\($0).txt", text: "\($0) before\n") }
         try fixture.initializeGit()
         let head = try fixture.git(["rev-parse", "HEAD"])
         for (name, file) in zip(names, files) {
             try "\(name) after\n".write(to: file, atomically: true, encoding: .utf8)
         }
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        try "pending commit content\n".write(to: staged, atomically: true, encoding: .utf8)
+        try fixture.git(["add", "--", "draft-index.txt"])
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            configurationHome: home.root, project: fixture.root, clipboardIsReadOnly: true)
         app.typeKey("g", modifierFlags: [.command, .shift])
+        let draft = WorkspaceUITestSupport.element("bailey.git.commit.message", in: app)
+        XCTAssertTrue(draft.waitForExistence(timeout: 25))
+        draft.click()
+        draft.typeText("do not submit while confirming")
+        let commit = app.windows.firstMatch.buttons["Commit 1 Staged File"]
+        XCTAssertTrue(commit.waitForExistence(timeout: 10))
+        XCTAssertTrue(commit.isEnabled)
         let rows = files.map {
             WorkspaceUITestSupport.fileRow($0, in: app.windows.firstMatch, relativeTo: fixture.root)
         }
@@ -2370,7 +2507,12 @@ final class GitChangesUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 25), .completed)
         XCTAssertEqual(try Data(contentsOf: files[1]), Data("discard-b after\n".utf8))
-        XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), head)
+        XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), head,
+                       "The confirmation chord must not submit the live Git draft")
+        XCTAssertEqual(try fixture.git(["show", ":draft-index.txt"]), Data("pending commit content\n".utf8))
+        XCTAssertEqual(try Data(contentsOf: staged), Data("pending commit content\n".utf8))
+        XCTAssertEqual(draft.value as? String, "do not submit while confirming")
+        XCTAssertTrue(commit.isEnabled)
         for name in names {
             XCTAssertEqual(try fixture.git(["show", ":\(name).txt"]),
                            Data("\(name) before\n".utf8))

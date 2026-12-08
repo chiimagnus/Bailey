@@ -640,7 +640,7 @@ struct DockTabGroupView: View {
             tooltip: style.switchTitle,
             font: .system(size: 10, weight: .semibold),
             iconSize: 14,
-            shortcut: DiffLayoutStyle.switchShortcut
+            shortcut: AppSettings.shared.shortcut(for: .diffLayout)
         ) {
             guard let window = manager.attachedWindow, window.isVisible, window.attachedSheet == nil,
                   manager.selectedProject === project, !manager.isCommandPaletteVisible,
@@ -676,7 +676,9 @@ struct DockTabGroupView: View {
                     HStack {
                         Label(String(localized: "New Terminal", table: "Interface"), systemImage: "terminal")
                         Spacer(minLength: 0)
-                        Text(verbatim: "⌘T").foregroundStyle(.secondary)
+                        if let binding = AppSettings.shared.shortcutBinding(for: .newTerminal) {
+                            Text(verbatim: binding.displayText).foregroundStyle(.secondary)
+                        }
                     }
                     .padding(7)
                     .contentShape(Rectangle())
@@ -722,7 +724,9 @@ struct DockTabGroupView: View {
             HStack {
                 Label(String(localized: "Open File…", table: "Interface"), systemImage: "doc")
                 Spacer(minLength: 0)
-                Text(verbatim: "⌘O").foregroundStyle(.secondary)
+                if let binding = AppSettings.shared.shortcutBinding(for: .openFile) {
+                    Text(verbatim: binding.displayText).foregroundStyle(.secondary)
+                }
             }
             .padding(7)
             .contentShape(Rectangle())
@@ -747,8 +751,9 @@ struct DockTabGroupView: View {
                     systemImage: isDirectory ? "folder.badge.plus" : "doc.badge.plus"
                 )
                 Spacer(minLength: 0)
-                Text(verbatim: isDirectory ? "⌥⌘N" : "⌘N")
-                    .foregroundStyle(.secondary)
+                if let binding = AppSettings.shared.shortcutBinding(for: isDirectory ? .newFolder : .newFile) {
+                    Text(verbatim: binding.displayText).foregroundStyle(.secondary)
+                }
             }
             .padding(7)
             .contentShape(Rectangle())
@@ -1254,6 +1259,7 @@ struct DockTabGroupView: View {
 
     @ViewBuilder
     private func projectTabMenu(_ tab: PaneTab, closesSelection: Bool, hasOtherWorkTabs: Bool) -> some View {
+        let settings = AppSettings.shared
         let tabID = tab.id
         let previewToggle = project.filePreviewToggle(for: tab)
         let hasActiveDocument = previewToggle != nil && isProjectActive && project.focusedTab?.id == tabID
@@ -1313,16 +1319,20 @@ struct DockTabGroupView: View {
                 guard isProjectActive, let current = currentMenuTab(tabID), project.focusedTab === current else { return }
                 project.toggleFilePreview(for: current)
             }
-            .keyboardShortcut(FilePreviewMode.toggleShortcut)
+            .keyboardShortcut(settings.shortcut(for: .togglePreview, allowingScopedOverrides: true))
             .disabled(!hasActiveDocument || !previewToggle.canToggle)
             if case .file = tab.content {
-                toggle.modifierKeyAlternate(.option) {
-                    Button(FilePreviewMode.sideBySide.title) {
-                        guard let current = focusedFileMenuTab(tabID) else { return }
-                        project.showFilePreviewSideBySide(for: current)
-                    }
-                    .keyboardShortcut(FilePreviewMode.sideBySideShortcut)
-                    .disabled(!hasActiveDocument || !previewToggle.canShowSideBySide)
+                let sideBySide = Button(FilePreviewMode.sideBySide.title) {
+                    guard let current = focusedFileMenuTab(tabID) else { return }
+                    project.showFilePreviewSideBySide(for: current)
+                }
+                .keyboardShortcut(settings.shortcut(for: .sideBySidePreview, allowingScopedOverrides: true))
+                .disabled(!hasActiveDocument || !previewToggle.canShowSideBySide)
+                if settings.usesDefaultPreviewAlternate {
+                    toggle.modifierKeyAlternate(.option) { sideBySide }
+                } else {
+                    toggle
+                    sideBySide
                 }
             } else {
                 toggle
@@ -1350,7 +1360,7 @@ struct DockTabGroupView: View {
                           current.workspaceIdentity == nil else { return }
                     NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: current.path)])
                 }
-                .keyboardShortcut(PathMenuShortcut.reveal)
+                .keyboardShortcut(AppSettings.shared.shortcut(for: .revealInFinder))
             }
             let actions = FocusedPathActions.file(file, in: project) { currentMenuTab(tabID) != nil }
             actions.copyPathMenu()
@@ -1372,7 +1382,7 @@ struct DockTabGroupView: View {
                     Button(String(localized: "Reveal in Finder", table: "Interface")) {
                         actions.revealInFinder()
                     }
-                    .keyboardShortcut(PathMenuShortcut.reveal)
+                    .keyboardShortcut(AppSettings.shared.shortcut(for: .revealInFinder))
                 }
                 actions.copyPathMenu()
                 Divider()

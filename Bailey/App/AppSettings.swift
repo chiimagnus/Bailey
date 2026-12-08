@@ -1,6 +1,7 @@
 import AppKit
 import Observation
 import Foundation
+import SwiftUI
 
 /// The app-specific language macOS should use when Bailey next launches.
 ///
@@ -288,6 +289,51 @@ final class AppSettings {
         didSet { save() }
     }
 
+    private static let shortcutPrefix = "shortcuts."
+    private var shortcutPreferences: ShortcutPreferences
+    var hasShortcutOverrides: Bool {
+        ShortcutCommand.allCases.contains(where: hasShortcutOverride(for:))
+    }
+
+    func hasShortcutOverride(for command: ShortcutCommand) -> Bool {
+        shortcutPreferences.overrides[command.rawValue] != nil
+    }
+
+    func shortcutBinding(for command: ShortcutCommand) -> ShortcutBinding? {
+        shortcutPreferences.bindings[command]
+    }
+
+    func shortcut(for command: ShortcutCommand, allowingScopedOverrides: Bool = false) -> KeyboardShortcut? {
+        guard let binding = shortcutBinding(for: command),
+              allowingScopedOverrides || !command.usesScopedShortcut(binding) else { return nil }
+        if binding == command.defaultBinding {
+            return KeyboardShortcut(KeyEquivalent(binding.key), modifiers: binding.modifiers)
+        }
+        return binding.keyboardShortcut
+    }
+
+    func shortcutConflict(for command: ShortcutCommand) -> ShortcutCommand? {
+        shortcutPreferences.conflicts[command]
+    }
+
+    func shortcutOverrideHasUnsupportedModifiers(for command: ShortcutCommand) -> Bool {
+        shortcutPreferences.overrideHasUnsupportedModifiers(for: command)
+    }
+
+    func setShortcut(_ binding: ShortcutBinding?, for command: ShortcutCommand) throws {
+        try applyShortcutPreferences(shortcutPreferences.setting(binding, for: command))
+    }
+
+    func resetShortcut(for command: ShortcutCommand) throws {
+        try setShortcut(command.defaultBinding, for: command)
+    }
+
+    private func applyShortcutPreferences(_ candidate: ShortcutPreferences) throws {
+        guard shortcutPreferences.overrides != candidate.overrides else { return }
+        try persist(exclude: filesExclude, shortcutOverrides: candidate.overrides)
+        shortcutPreferences = candidate
+    }
+
     private(set) var fileExclusions: FilesExcludeGlob
     var filesExclude: [String] { fileExclusions.patterns }
 
@@ -311,6 +357,11 @@ final class AppSettings {
 
         let existing = TOML.parse(at: settingsURL)
         let toml = existing ?? [:]
+        let shortcuts: [String: TOML.Value] = Dictionary(uniqueKeysWithValues: toml.compactMap { key, value in
+            guard key.hasPrefix(Self.shortcutPrefix) else { return nil }
+            return (String(key.dropFirst(Self.shortcutPrefix.count)), value)
+        })
+        shortcutPreferences = ShortcutPreferences(overrides: shortcuts)
         theme = toml["theme"]?.string.flatMap(AppTheme.init(rawValue:)) ?? .system
         themeDark = Self.knownTheme(
             toml["theme-dark"]?.string,
@@ -410,6 +461,10 @@ final class AppSettings {
         wrapLines = false
         longLineDisplayWidth = .standard
         restoreTerminalHistory = false
+        do {
+            let unrecognized = shortcutPreferences.overrides.filter { ShortcutCommand(rawValue: $0.key) == nil }
+            try applyShortcutPreferences(ShortcutPreferences(overrides: unrecognized))
+        } catch { NSLog("bailey: failed to reset shortcuts: \(error)") }
         do { try applyFilesExclude(Self.defaultFilesExclude) }
         catch { NSLog("bailey: failed to reset Files exclusions: \(error)") }
     }
@@ -419,7 +474,10 @@ final class AppSettings {
         catch { NSLog("bailey: failed to write \(settingsURL.path): \(error)") }
     }
 
-    private func persist(exclude: [String], hostingRules: [String]? = nil) throws {
+    private func persist(
+        exclude: [String], hostingRules: [String]? = nil,
+        shortcutOverrides: [String: TOML.Value]? = nil
+    ) throws {
         var lines: [String] = []
         if theme != .system {
             lines.append("theme = \(TOML.quote(theme.rawValue))")
@@ -479,6 +537,12 @@ final class AppSettings {
         if exclude != Self.defaultFilesExclude {
             lines.append("files.exclude = \(TOML.list(exclude))")
         }
+        let shortcuts = shortcutOverrides ?? shortcutPreferences.overrides
+        for key in shortcuts.keys.sorted() {
+            if let value = shortcuts[key] {
+                lines.append("\(Self.shortcutPrefix)\(key) = \(value.encoded)")
+            }
+        }
         let dir = settingsURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(
             at: dir, withIntermediateDirectories: true)
@@ -491,11 +555,20 @@ final class AppSettings {
 /// TOML subset used by Bailey: dotted keys, tables, primitive values,
 /// one-line arrays and comments.
 enum TOML {
-    enum Value {
+    enum Value: Equatable {
         case string(String)
         case number(Double)
         case bool(Bool)
         case array([Value])
+
+        var encoded: String {
+            switch self {
+            case .string(let value): TOML.quote(value)
+            case .number(let value): TOML.number(value)
+            case .bool(let value): String(value)
+            case .array(let values): "[" + values.map(\.encoded).joined(separator: ", ") + "]"
+            }
+        }
 
         var string: String? {
             if case .string(let s) = self { return s }
@@ -593,7 +666,8 @@ enum TOML {
         if raw.hasPrefix("\"") {
             var out = ""
             var escaped = false
-            for ch in raw.dropFirst() {
+            for index in raw.indices.dropFirst() {
+                let ch = raw[index]
                 if escaped {
                     switch ch {
                     case "n": out.append("\n")
@@ -604,6 +678,8 @@ enum TOML {
                 } else if ch == "\\" {
                     escaped = true
                 } else if ch == "\"" {
+                    let remainder = raw[raw.index(after: index)...].trimmingCharacters(in: .whitespaces)
+                    guard remainder.isEmpty || remainder.hasPrefix("#") else { return nil }
                     return .string(out)
                 } else {
                     out.append(ch)

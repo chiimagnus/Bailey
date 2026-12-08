@@ -2455,6 +2455,53 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
                        ["First", "Second"])
     }
 
+    func testPositionIndexUsesReorderedDockGroupsAndDoesNotTruncateMenu() throws {
+        let project = Project(customDirectory: "/fixture/current", layout: .init())
+        let other = Project(customDirectory: "/fixture/other-window", layout: .init())
+        let tabs = (0..<10).map { _ in PaneTab(content: .browser(BrowserTab(initialFocus: .none))) }
+        tabs.forEach { project.append($0) }
+        let otherTab = PaneTab(content: .browser(BrowserTab(initialFocus: .none)))
+        other.append(otherTab)
+
+        let presentation = MainMenuPresentation()
+        let original = presentation.panelEntries(for: project)
+        let last = try XCTUnwrap(original.last)
+        XCTAssertEqual(original.map(\.id), project.dock.tabOrder.map(DockItem.tab))
+        XCTAssertEqual(last.index, 9)
+        XCTAssertNil(ShortcutCommand.PositionFamily.tab.command(at: last.index))
+        let target = try XCTUnwrap(project.dock.group(containing: last.id))
+        presentation.beginTracking(project: project, projects: [project])
+        XCTAssertTrue(project.dock.move(last.id, into: target.id, edge: .left))
+        XCTAssertEqual(presentation.panelEntries(for: project).map(\.id), original.map(\.id))
+
+        presentation.endTracking()
+        let after = presentation.panelEntries(for: project)
+        let first = try XCTUnwrap(after.first)
+        XCTAssertEqual(first.id, last.id)
+        XCTAssertEqual(ShortcutCommand.PositionFamily.tab.command(at: first.index)?.rawValue, "tab-position-1")
+        XCTAssertEqual(after.map(\.id), project.dock.tabOrder.map(DockItem.tab))
+        XCTAssertEqual(after.count, 10)
+        XCTAssertEqual(presentation.panelEntries(for: other).map(\.id), [.tab(otherTab.id)])
+        XCTAssertEqual(presentation.panelEntries(for: other).map(\.index), [0])
+    }
+
+    func testProjectPositionFollowsVisibleOrderWithoutChangingOtherWindow() {
+        let first = Project(customDirectory: "/fixture/first", layout: .init())
+        let second = Project(customDirectory: "/fixture/second", layout: .init())
+        let other = Project(customDirectory: "/fixture/other-window", layout: .init())
+        let presentation = MainMenuPresentation()
+
+        let initial = presentation.projectEntries(for: [first, second])
+        let reordered = presentation.projectEntries(for: [second, first])
+        XCTAssertEqual(initial.first?.id, first.id)
+        XCTAssertEqual(reordered.first?.id, second.id)
+        XCTAssertEqual(reordered.last?.id, first.id)
+        XCTAssertEqual(reordered.first.flatMap {
+            ShortcutCommand.PositionFamily.project.command(at: $0.index)
+        }?.rawValue, "project-position-1")
+        XCTAssertEqual(presentation.projectEntries(for: [other]).map(\.id), [other.id])
+    }
+
     func testPanelRefreshKeyOnlyChangesForProjectOrCommandCompletion() {
         let project = Project(customDirectory: "/fixture/repo", layout: .init())
         let other = Project(customDirectory: "/fixture/repo", layout: .init())

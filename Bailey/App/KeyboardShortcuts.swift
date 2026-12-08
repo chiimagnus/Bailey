@@ -1,0 +1,508 @@
+import AppKit
+import SwiftUI
+
+/// A command's identity describes its effect, not the menu or focus which provides its target.
+enum ShortcutCommand: String, CaseIterable {
+    case newFile = "new-file"
+    case newFolder = "new-folder"
+    case openFile = "open-file"
+    case copyAbsolutePath = "copy-absolute-path"
+    case copyRelativePath = "copy-relative-path"
+    case revealInFinder = "reveal-in-finder"
+    case moveFilesHere = "move-files-here"
+    case deselect = "deselect"
+    case saveFile = "save-file"
+    case find = "find"
+    case showFiles = "show-files"
+    case settings = "settings"
+    case commandPalette = "command-palette"
+    case restoreClosedItem = "restore-closed-item"
+    case nextSpace = "next-space"
+    case previousSpace = "previous-space"
+    case addProjects = "add-projects"
+    case nextProject = "next-project"
+    case previousProject = "previous-project"
+    case nextTab = "next-tab"
+    case previousTab = "previous-tab"
+    case togglePreview = "toggle-preview"
+    case sideBySidePreview = "side-by-side-preview"
+    case showGit = "show-git"
+    case commit = "commit"
+    case stageAll = "stage-all"
+    case diffLayout = "diff-layout"
+    case newTerminal = "new-terminal"
+    case clearTerminal = "clear-terminal"
+    case focusAddressBar = "focus-address-bar"
+    case reloadPage = "reload-page"
+    case newWindow = "new-window"
+    case zoomIn = "zoom-in"
+    case zoomOut = "zoom-out"
+    case resetZoom = "reset-zoom"
+
+    case spacePosition1 = "space-position-1"
+    case spacePosition2 = "space-position-2"
+    case spacePosition3 = "space-position-3"
+    case spacePosition4 = "space-position-4"
+    case spacePosition5 = "space-position-5"
+    case spacePosition6 = "space-position-6"
+    case spacePosition7 = "space-position-7"
+    case spacePosition8 = "space-position-8"
+    case spacePosition9 = "space-position-9"
+    case projectPosition1 = "project-position-1"
+    case projectPosition2 = "project-position-2"
+    case projectPosition3 = "project-position-3"
+    case projectPosition4 = "project-position-4"
+    case projectPosition5 = "project-position-5"
+    case projectPosition6 = "project-position-6"
+    case projectPosition7 = "project-position-7"
+    case projectPosition8 = "project-position-8"
+    case projectPosition9 = "project-position-9"
+    case tabPosition1 = "tab-position-1"
+    case tabPosition2 = "tab-position-2"
+    case tabPosition3 = "tab-position-3"
+    case tabPosition4 = "tab-position-4"
+    case tabPosition5 = "tab-position-5"
+    case tabPosition6 = "tab-position-6"
+    case tabPosition7 = "tab-position-7"
+    case tabPosition8 = "tab-position-8"
+    case tabPosition9 = "tab-position-9"
+
+    enum PositionFamily: String {
+        case space, project, tab
+
+        /// Menu indexes are zero-based. Position commands never capture item identity.
+        func command(at index: Int) -> ShortcutCommand? {
+            guard (0..<9).contains(index) else { return nil }
+            return ShortcutCommand(rawValue: "\(rawValue)-position-\(index + 1)")
+        }
+    }
+
+    private var positionLabel: String { String(rawValue.suffix(1)) }
+
+    enum Category: String, CaseIterable, Identifiable {
+        case workspace, files, git, terminal, browser, window
+
+        var id: Self { self }
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .workspace: LocalizedStringResource("Workspace", table: "Settings")
+            case .files: LocalizedStringResource("File Manager", table: "Sidebar")
+            case .git: LocalizedStringResource("Git", table: "Settings")
+            case .terminal: LocalizedStringResource("Terminal", table: "Terminal")
+            case .browser: LocalizedStringResource("Browser", table: "Browser")
+            case .window: LocalizedStringResource("Window", table: "Interface")
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .workspace: "square.stack"
+            case .files: "folder"
+            case .git: "arrow.triangle.branch"
+            case .terminal: "terminal"
+            case .browser: "globe"
+            case .window: "macwindow"
+            }
+        }
+    }
+
+    var category: Category {
+        switch self {
+        case .settings, .commandPalette, .restoreClosedItem, .nextSpace, .previousSpace, .addProjects, .nextProject, .previousProject, .nextTab, .previousTab: .workspace
+        case .spacePosition1, .spacePosition2, .spacePosition3,
+             .spacePosition4, .spacePosition5, .spacePosition6,
+             .spacePosition7, .spacePosition8, .spacePosition9: .workspace
+        case .projectPosition1, .projectPosition2, .projectPosition3,
+             .projectPosition4, .projectPosition5, .projectPosition6,
+             .projectPosition7, .projectPosition8, .projectPosition9: .workspace
+        case .tabPosition1, .tabPosition2, .tabPosition3,
+             .tabPosition4, .tabPosition5, .tabPosition6,
+             .tabPosition7, .tabPosition8, .tabPosition9: .workspace
+        case .newFile, .newFolder, .openFile, .saveFile, .find, .showFiles,
+             .copyAbsolutePath, .copyRelativePath, .revealInFinder, .moveFilesHere, .deselect,
+             .togglePreview, .sideBySidePreview: .files
+        case .showGit, .stageAll, .diffLayout, .commit: .git
+        case .newTerminal, .clearTerminal: .terminal
+        case .focusAddressBar, .reloadPage: .browser
+        case .newWindow, .zoomIn, .zoomOut, .resetZoom: .window
+        }
+    }
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .spacePosition1, .spacePosition2, .spacePosition3,
+             .spacePosition4, .spacePosition5, .spacePosition6,
+             .spacePosition7, .spacePosition8, .spacePosition9:
+            LocalizedStringResource("Switch to Space \(positionLabel)", table: "Interface")
+        case .projectPosition1, .projectPosition2, .projectPosition3,
+             .projectPosition4, .projectPosition5, .projectPosition6,
+             .projectPosition7, .projectPosition8, .projectPosition9:
+            LocalizedStringResource("Switch to Project \(positionLabel)", table: "Interface")
+        case .tabPosition1, .tabPosition2, .tabPosition3,
+             .tabPosition4, .tabPosition5, .tabPosition6,
+             .tabPosition7, .tabPosition8, .tabPosition9:
+            LocalizedStringResource("Switch to Tab \(positionLabel)", table: "Interface")
+        case .newFile: LocalizedStringResource("New File…", table: "Sidebar")
+        case .newFolder: LocalizedStringResource("New Folder…", table: "Sidebar")
+        case .openFile: LocalizedStringResource("Open File…", table: "Interface")
+        case .copyAbsolutePath: LocalizedStringResource("Copy Path", table: "Sidebar")
+        case .copyRelativePath: LocalizedStringResource("Copy Relative Path", table: "Sidebar")
+        case .revealInFinder: LocalizedStringResource("Reveal in Finder", table: "Sidebar")
+        case .moveFilesHere: LocalizedStringResource("Move Here", table: "Sidebar")
+        case .deselect: LocalizedStringResource("Deselect", table: "Sidebar")
+        case .saveFile: LocalizedStringResource("Save", table: "Interface")
+        case .find: LocalizedStringResource("Find…", table: "Interface")
+        case .showFiles: LocalizedStringResource("File Manager", table: "Sidebar")
+        case .settings: LocalizedStringResource("Settings…", table: "Interface")
+        case .commandPalette: LocalizedStringResource("Command Palette…", table: "Interface")
+        case .restoreClosedItem: LocalizedStringResource("Reopen Closed Item", table: "Interface")
+        case .nextSpace: LocalizedStringResource("Next Space", table: "Interface")
+        case .previousSpace: LocalizedStringResource("Previous Space", table: "Interface")
+        case .addProjects: LocalizedStringResource("Add Projects…", table: "Interface")
+        case .nextProject: LocalizedStringResource("Next Project", table: "Interface")
+        case .previousProject: LocalizedStringResource("Previous Project", table: "Interface")
+        case .nextTab: LocalizedStringResource("Next Tab", table: "Interface")
+        case .previousTab: LocalizedStringResource("Previous Tab", table: "Interface")
+        case .togglePreview: LocalizedStringResource("Toggle Preview", table: "Editor")
+        case .sideBySidePreview: LocalizedStringResource("Show Side by Side", table: "Editor")
+        case .commit: LocalizedStringResource("Commit", table: "Sidebar")
+        case .showGit: LocalizedStringResource("Git Manager", table: "Sidebar")
+        case .stageAll: LocalizedStringResource("Stage All Changes", table: "Sidebar")
+        case .diffLayout: LocalizedStringResource("Diff Layout", table: "Git")
+        case .newTerminal: LocalizedStringResource("New Terminal", table: "Interface")
+        case .clearTerminal: LocalizedStringResource("Clear Terminal", table: "Interface")
+        case .focusAddressBar: LocalizedStringResource("Focus Address Bar", table: "Interface")
+        case .reloadPage: LocalizedStringResource("Reload Page", table: "Interface")
+        case .newWindow: LocalizedStringResource("New Window", table: "Interface")
+        case .zoomIn: LocalizedStringResource("Zoom In", table: "Interface")
+        case .zoomOut: LocalizedStringResource("Zoom Out", table: "Interface")
+        case .resetZoom: LocalizedStringResource("Reset Zoom", table: "Interface")
+        }
+    }
+
+    var defaultBinding: ShortcutBinding {
+        switch self {
+        case .spacePosition1, .spacePosition2, .spacePosition3,
+             .spacePosition4, .spacePosition5, .spacePosition6,
+             .spacePosition7, .spacePosition8, .spacePosition9:
+            ShortcutBinding(key: Character(positionLabel), modifiers: [.option, .command])
+        case .projectPosition1, .projectPosition2, .projectPosition3,
+             .projectPosition4, .projectPosition5, .projectPosition6,
+             .projectPosition7, .projectPosition8, .projectPosition9:
+            ShortcutBinding(key: Character(positionLabel), modifiers: .command)
+        case .tabPosition1, .tabPosition2, .tabPosition3,
+             .tabPosition4, .tabPosition5, .tabPosition6,
+             .tabPosition7, .tabPosition8, .tabPosition9:
+            ShortcutBinding(key: Character(positionLabel), modifiers: .control)
+        case .newFile: ShortcutBinding(key: "n", modifiers: .command)
+        case .newFolder: ShortcutBinding(key: "n", modifiers: [.command, .option])
+        case .openFile: ShortcutBinding(key: "o", modifiers: .command)
+        case .copyAbsolutePath: ShortcutBinding(key: "c", modifiers: [.command, .option])
+        case .copyRelativePath: ShortcutBinding(key: "c", modifiers: [.command, .option, .shift])
+        case .revealInFinder: ShortcutBinding(key: "r", modifiers: [.command, .option])
+        case .moveFilesHere: ShortcutBinding(key: "v", modifiers: [.command, .option])
+        case .deselect: ShortcutBinding(key: "a", modifiers: [.command, .option])
+        case .saveFile: ShortcutBinding(key: "s", modifiers: .command)
+        case .find: ShortcutBinding(key: "f", modifiers: .command)
+        case .showFiles: ShortcutBinding(key: "e", modifiers: [.command, .shift])
+        case .settings: ShortcutBinding(key: ",", modifiers: .command)
+        case .commandPalette: ShortcutBinding(key: "p", modifiers: .command)
+        case .restoreClosedItem: ShortcutBinding(key: "t", modifiers: [.command, .shift])
+        case .nextSpace: ShortcutBinding(key: KeyEquivalent.rightArrow.character, modifiers: [.command, .option])
+        case .previousSpace: ShortcutBinding(key: KeyEquivalent.leftArrow.character, modifiers: [.command, .option])
+        case .addProjects: ShortcutBinding(key: "a", modifiers: [.command, .shift])
+        case .nextProject: ShortcutBinding(key: "]", modifiers: [.command, .option])
+        case .previousProject: ShortcutBinding(key: "[", modifiers: [.command, .option])
+        case .nextTab: ShortcutBinding(key: "]", modifiers: [.command, .shift])
+        case .previousTab: ShortcutBinding(key: "[", modifiers: [.command, .shift])
+        case .togglePreview: ShortcutBinding(key: "v", modifiers: [.command, .shift])
+        case .sideBySidePreview: ShortcutBinding(key: "v", modifiers: [.command, .shift, .option])
+        case .commit: ShortcutBinding(key: KeyEquivalent.return.character, modifiers: .command)
+        case .showGit: ShortcutBinding(key: "g", modifiers: [.command, .shift])
+        case .stageAll: ShortcutBinding(key: "y", modifiers: [.command, .shift])
+        case .diffLayout: ShortcutBinding(key: "u", modifiers: [.command, .option])
+        case .newTerminal: ShortcutBinding(key: "t", modifiers: .command)
+        case .clearTerminal: ShortcutBinding(key: "k", modifiers: .command)
+        case .focusAddressBar: ShortcutBinding(key: "l", modifiers: .command)
+        case .reloadPage: ShortcutBinding(key: "r", modifiers: .command)
+        case .newWindow: ShortcutBinding(key: "n", modifiers: [.command, .shift])
+        case .zoomIn: ShortcutBinding(key: "+", modifiers: .command)
+        case .zoomOut: ShortcutBinding(key: "-", modifiers: .command)
+        case .resetZoom: ShortcutBinding(key: "0", modifiers: .command)
+        }
+    }
+
+    // These operations need a focused document, terminal or web view, not a tree menu.
+    var allowsNonCommandShortcut: Bool {
+        switch self {
+        case .saveFile, .find, .clearTerminal, .focusAddressBar, .reloadPage: false
+        default: true
+        }
+    }
+
+    func usesScopedShortcut(_ binding: ShortcutBinding) -> Bool {
+        binding != defaultBinding && !binding.modifiers.contains(.command)
+    }
+
+    func hasUnsupportedModifiers(_ binding: ShortcutBinding) -> Bool {
+        binding != defaultBinding && (binding.modifiers.isEmpty
+            || (!allowsNonCommandShortcut && !binding.modifiers.contains(.command)))
+    }
+
+    func validate(_ binding: ShortcutBinding) throws {
+        if binding == defaultBinding { return }
+        if hasUnsupportedModifiers(binding) { throw ShortcutBindingError.unsupportedModifiers }
+        if binding.isReserved { throw ShortcutBindingError.reserved }
+        guard binding.isSupportedCustomKey else { throw ShortcutBindingError.unsupported }
+    }
+}
+
+extension AppSettings {
+    func positionShortcut(_ family: ShortcutCommand.PositionFamily, at index: Int,
+                          allowingScopedOverrides: Bool = false) -> KeyboardShortcut? {
+        family.command(at: index).flatMap { shortcut(for: $0, allowingScopedOverrides: allowingScopedOverrides) }
+    }
+
+    /// A nil alternate shortcut still inherits the primary key from SwiftUI.
+    /// Keep the original single menu row only while both bindings are stock.
+    var usesDefaultPreviewAlternate: Bool {
+        shortcutBinding(for: .togglePreview) == ShortcutCommand.togglePreview.defaultBinding
+            && shortcutBinding(for: .sideBySidePreview) == ShortcutCommand.sideBySidePreview.defaultBinding
+    }
+}
+
+enum ShortcutBindingError: Error, Equatable {
+    case unsupportedModifiers
+    case unsupported
+    case reserved
+    case conflict(ShortcutCommand)
+}
+
+/// Resolved together so falling back to an original binding cannot leave two active owners.
+struct ShortcutPreferences {
+    let overrides: [String: TOML.Value]
+    let bindings: [ShortcutCommand: ShortcutBinding]
+    let conflicts: [ShortcutCommand: ShortcutCommand]
+
+    init(overrides: [String: TOML.Value]) {
+        self.overrides = overrides
+        var effective: [ShortcutCommand: ShortcutBinding] = [:]
+        var requested = Set<ShortcutCommand>()
+        var rejected: [ShortcutCommand: ShortcutCommand] = [:]
+
+        for command in ShortcutCommand.allCases {
+            let raw = overrides[command.rawValue]
+            if raw?.bool == false { continue }
+            effective[command] = command.defaultBinding
+            if let text = raw?.string, let binding = ShortcutBinding(configValue: text),
+               binding != command.defaultBinding, (try? command.validate(binding)) != nil {
+                effective[command] = binding
+                requested.insert(command)
+            }
+        }
+
+        while !requested.isEmpty {
+            let active = ShortcutCommand.allCases.compactMap { command in
+                effective[command].map { (command: command, binding: $0) }
+            }
+            let groups = Dictionary(grouping: active, by: \.binding)
+            var fellBack = false
+            for group in groups.values where group.count > 1 {
+                let defaultsOwner = group.first { !requested.contains($0.command) }?.command
+                for member in group where requested.contains(member.command) {
+                    let other = defaultsOwner ?? group.first { $0.command != member.command }?.command
+                    rejected[member.command] = other
+                    effective[member.command] = member.command.defaultBinding
+                    requested.remove(member.command)
+                    fellBack = true
+                }
+            }
+            if !fellBack { break }
+        }
+
+        bindings = effective
+        conflicts = rejected
+    }
+
+    func overrideHasUnsupportedModifiers(for command: ShortcutCommand) -> Bool {
+        guard let raw = overrides[command.rawValue]?.string,
+              let binding = ShortcutBinding(configValue: raw) else { return false }
+        return command.hasUnsupportedModifiers(binding)
+    }
+
+    func setting(_ binding: ShortcutBinding?, for command: ShortcutCommand) throws -> Self {
+        if let binding {
+            if let owner = ShortcutCommand.allCases.first(where: { $0 != command && bindings[$0] == binding }),
+               !command.hasUnsupportedModifiers(binding) {
+                throw ShortcutBindingError.conflict(owner)
+            }
+            try command.validate(binding)
+        }
+        var modified = overrides
+        if binding == command.defaultBinding {
+            modified.removeValue(forKey: command.rawValue)
+        } else {
+            modified[command.rawValue] = binding.map { .string($0.configValue) } ?? .bool(false)
+        }
+        let candidate = Self(overrides: modified)
+        if let conflict = candidate.conflicts[command] {
+            throw ShortcutBindingError.conflict(conflict)
+        }
+        if let displaced = ShortcutCommand.allCases.first(where: {
+            $0 != command && conflicts[$0] == nil && candidate.conflicts[$0] != nil
+        }) {
+            throw ShortcutBindingError.conflict(displaced)
+        }
+        return candidate
+    }
+}
+
+/// Stores a logical key and semantic modifiers, not a physical key code or a translated key name.
+struct ShortcutBinding: Hashable {
+    let key: Character
+    let modifiers: EventModifiers
+
+    init(key: Character, modifiers: EventModifiers) {
+        let normalized = String(key).precomposedStringWithCanonicalMapping
+        let lowercase = normalized.lowercased().precomposedStringWithCanonicalMapping
+        self.key = (lowercase.unicodeScalars.count == 1 ? lowercase : normalized).first ?? key
+        self.modifiers = modifiers
+    }
+
+    init?(configValue: String) {
+        var tokens = configValue.split(separator: "+", omittingEmptySubsequences: false)
+        guard let logicalKey = tokens.popLast() else { return nil }
+        let key: Character
+        let name = logicalKey.lowercased()
+        if let namedKey = Self.namedKeys.first(where: { $0.config == name }) {
+            key = namedKey.key
+        } else {
+            guard logicalKey.count == 1, let character = logicalKey.first else { return nil }
+            key = character
+        }
+        var modifiers: EventModifiers = []
+        for token in tokens {
+            let name = token.lowercased()
+            guard let flag = Self.modifierNames.first(where: { $0.name == name })?.flag,
+                  !modifiers.contains(flag) else { return nil }
+            modifiers.insert(flag)
+        }
+        self.init(key: key, modifiers: modifiers)
+    }
+
+    var configValue: String {
+        let logicalKey = Self.namedKeys.first(where: { $0.key == key })?.config ?? String(key)
+        return (Self.modifierNames.compactMap { modifiers.contains($0.flag) ? String($0.name) : nil }
+            + [logicalKey]).joined(separator: "+")
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(key)
+        hasher.combine(modifiers.rawValue)
+    }
+
+    fileprivate var isSupportedCustomKey: Bool {
+        let recognized: EventModifiers = [.control, .option, .shift, .command]
+        guard modifiers.subtracting(recognized).isEmpty else { return false }
+        if isFunctionKey || isSpaceSwitchArrow { return true }
+        if !key.isASCII {
+            return key.unicodeScalars.count == 1 && (key.isLetter || key.isNumber || key.isPunctuation || key.isSymbol)
+        }
+        if ("a"..."z").contains(key) { return true }
+        // The key before Shift is canonical. A produced symbol can be a
+        // second spelling for the same equivalent (for example ⌘+).
+        if modifiers == [.shift, .command] && key == "=" { return false }
+        return "0123456789,.-=[]/;\\'".contains(key)
+    }
+
+    fileprivate var isReserved: Bool {
+        let arrowOrInputKey = [
+            KeyEquivalent.upArrow, .downArrow, .home, .end, .pageUp, .pageDown,
+            .space, .tab, .return, .escape, .delete, .deleteForward,
+        ]
+        if arrowOrInputKey.contains(where: { $0.character == key }) { return true }
+        if isSpaceSwitchArrow { return modifiers != [.command, .option] }
+
+        switch modifiers {
+        case .command:
+            // Native editing (including image layer duplication), app/window lifetime, Settings history and Help.
+            return "abcdeghimquvwxz.;[]`?".contains(key)
+        case [.option, .command]:
+            // Native app/window variants, including the Close Other Tabs alternate.
+            return "hmqw".contains(key)
+        case [.shift, .command]:
+            // Confirmation-sensitive lifecycle, system capture, Help and File preview.
+            return "3456#$%^/gqvwz`?".contains(key)
+        case [.shift, .option, .command]:
+            return "qv".contains(key)
+        case [.control, .command]:
+            return "dfq".contains(key)
+        default:
+            return false
+        }
+    }
+
+    private var isSpaceSwitchArrow: Bool {
+        key == KeyEquivalent.leftArrow.character || key == KeyEquivalent.rightArrow.character
+    }
+
+    var keyboardShortcut: KeyboardShortcut {
+        KeyboardShortcut(KeyEquivalent(key), modifiers: modifiers, localization: .custom)
+    }
+
+    var displayText: String { keyboardShortcut.keycaps.joined() }
+
+    var isFunctionKey: Bool { Self.functionKeys.contains { $0.key == key } }
+
+    static func isNamedSpecialKey(_ key: Character) -> Bool {
+        key != "+" && key != KeyEquivalent.space.character && namedKeys.contains { $0.key == key }
+    }
+
+    fileprivate static func namedKeycap(for key: Character) -> String? {
+        namedKeys.first { $0.key == key }?.keycap
+    }
+
+    private typealias NamedKey = (key: Character, config: String, keycap: String)
+
+    private static let functionKeys: [NamedKey] = (NSF1FunctionKey...NSF20FunctionKey).compactMap { value in
+        guard let scalar = UnicodeScalar(value) else { return nil }
+        let number = value - NSF1FunctionKey + 1
+        return (Character(scalar), "f\(number)", "F\(number)")
+    }
+
+    private static let namedKeys: [NamedKey] = [
+        ("+", "plus", "+"),
+        (KeyEquivalent.space.character, "space", "␣"),
+        (KeyEquivalent.return.character, "return", "↩"),
+        ("\u{3}", "keypad-enter", "⌤"),
+        (KeyEquivalent.tab.character, "tab", "⇥"),
+        (KeyEquivalent.escape.character, "escape", "⎋"),
+        (KeyEquivalent.delete.character, "delete", "⌫"),
+        (KeyEquivalent.deleteForward.character, "delete-forward", "⌦"),
+        (KeyEquivalent.leftArrow.character, "left", "←"),
+        (KeyEquivalent.rightArrow.character, "right", "→"),
+        (KeyEquivalent.upArrow.character, "up", "↑"),
+        (KeyEquivalent.downArrow.character, "down", "↓"),
+        (KeyEquivalent.home.character, "home", "↖"),
+        (KeyEquivalent.end.character, "end", "↘"),
+        (KeyEquivalent.pageUp.character, "page-up", "⇞"),
+        (KeyEquivalent.pageDown.character, "page-down", "⇟"),
+    ] + functionKeys
+
+    private static let modifierNames: [(flag: EventModifiers, name: Substring)] = [
+        (.control, "control"), (.option, "option"), (.shift, "shift"), (.command, "command"),
+    ]
+}
+
+extension KeyboardShortcut {
+    /// Each component may be displayed as its own keycap or joined as plain hint text.
+    var keycaps: [String] {
+        let modifierOrder: [(EventModifiers, String)] = [(.control, "⌃"), (.option, "⌥"),
+                                                          (.shift, "⇧"), (.command, "⌘")]
+        let uppercase = String(key.character).uppercased()
+        let keycap = ShortcutBinding.namedKeycap(for: key.character)
+            ?? (uppercase.count == 1 ? uppercase : String(key.character))
+        return modifierOrder.compactMap { modifiers.contains($0.0) ? $0.1 : nil } + [keycap]
+    }
+}

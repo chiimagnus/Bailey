@@ -228,7 +228,7 @@ private struct TooltipBubble: View {
                 .accessibilityIdentifier("bailey.tooltip")
             if let shortcut {
                 HStack(spacing: 2) {
-                    ForEach(Array(Self.keycaps(for: shortcut).enumerated()), id: \.offset) { _, key in
+                    ForEach(Array(shortcut.keycaps.enumerated()), id: \.offset) { _, key in
                         Text(verbatim: key)
                             .foregroundStyle(.white.opacity(0.72))
                             .frame(minWidth: 20, minHeight: 20)
@@ -248,24 +248,5 @@ private struct TooltipBubble: View {
         .background(.black.opacity(0.45), in: .rect(cornerRadius: 8))
         .workspaceFloatingSurface(cornerRadius: 8)
         .environment(\.colorScheme, .dark)
-    }
-
-    private static func keycaps(for shortcut: KeyboardShortcut) -> [String] {
-        let modifiers: [(EventModifiers, String)] = [(.control, "⌃"), (.option, "⌥"),
-                                                     (.shift, "⇧"), (.command, "⌘")]
-        let key = switch shortcut.key.character {
-        case KeyEquivalent.leftArrow.character: "←"
-        case KeyEquivalent.rightArrow.character: "→"
-        case KeyEquivalent.upArrow.character: "↑"
-        case KeyEquivalent.downArrow.character: "↓"
-        case KeyEquivalent.return.character: "↩"
-        case KeyEquivalent.escape.character: "⎋"
-        case KeyEquivalent.tab.character: "⇥"
-        case KeyEquivalent.delete.character: "⌫"
-        case KeyEquivalent.deleteForward.character: "⌦"
-        case KeyEquivalent.space.character: "␣"
-        default: String(shortcut.key.character).uppercased()
-        }
-        return modifiers.compactMap { shortcut.modifiers.contains($0.0) ? $0.1 : nil } + [key]
     }
 }

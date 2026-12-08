@@ -3,6 +3,79 @@ import XCTest
 
 @MainActor
 final class WorkspaceWindowsUITests: XCTestCase {
+    func testCustomOrdinaryWindowAndFilePickerShortcutsPreserveSheetOwnership() throws {
+        continueAfterFailure = false
+        let project = try WorkspaceUITestFixture(in: self)
+        let home = try WorkspaceUITestFixture(in: self)
+        let file = try project.file("configured-open-file.txt", text: "open in owning window\n")
+        _ = try home.file(".config/bailey-dev/config.toml", text: """
+            shortcuts.new-window = "control+command+n"
+            shortcuts.open-file = "control+command+i"
+            shortcuts.add-projects = "control+command+j"
+            shortcuts.new-terminal = "control+command+t"
+            """)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: home.root, project: project.root
+        )
+        let first = app.windows.firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 15))
+        let firstIdentifier = first.identifier
+        app.typeKey("n", modifierFlags: [.shift, .command])
+        XCTAssertEqual(app.windows.count, 1)
+        app.typeKey("n", modifierFlags: [.control, .command])
+        let created = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "count == 2"), object: app.windows
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [created], timeout: 12), .completed)
+        let second = app.windows.firstMatch
+        XCTAssertTrue(second.buttons["bailey.emptyState.addFolder"].waitForExistence(timeout: 12))
+
+        app.typeKey("j", modifierFlags: [.control, .command])
+        XCTAssertTrue(second.sheets.firstMatch.waitForExistence(timeout: 12))
+        XCTAssertFalse(app.windows.element(boundBy: 1).sheets.firstMatch.exists)
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        XCTAssertTrue(second.sheets.firstMatch.waitForNonExistence(timeout: 10))
+
+        // The fresh window cannot use an established project's open-file shortcut.
+        app.typeKey("i", modifierFlags: [.control, .command])
+        XCTAssertFalse(second.sheets.firstMatch.waitForExistence(timeout: 1))
+        let owner = app.windows.matching(identifier: firstIdentifier).allElementsBoundByIndex
+            .first { !$0.buttons["bailey.emptyState.addFolder"].exists }
+        let projectWindow = try XCTUnwrap(owner ?? app.windows.allElementsBoundByIndex
+            .first { !$0.buttons["bailey.emptyState.addFolder"].exists })
+        projectWindow.click()
+        let row = projectWindow.buttons.matching(identifier: "bailey.project.row").firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 12))
+        row.rightClick()
+        XCTAssertTrue(app.menuItems["Add Projects…"].firstMatch.waitForExistence(timeout: 8))
+        app.typeKey("j", modifierFlags: [.control, .command])
+        XCTAssertTrue(projectWindow.sheets.firstMatch.waitForExistence(timeout: 12))
+        XCTAssertEqual(app.windows.allElementsBoundByIndex.filter { $0.sheets.firstMatch.exists }.count, 1)
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        XCTAssertTrue(projectWindow.sheets.firstMatch.waitForNonExistence(timeout: 10))
+        app.typeKey("i", modifierFlags: [.control, .command])
+        try WorkspaceUITestSupport.choose(file, in: app, window: projectWindow)
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: projectWindow).waitForExistence(timeout: 15))
+        XCTAssertFalse(app.windows.allElementsBoundByIndex.contains { $0.sheets.firstMatch.exists })
+
+        let terminals = projectWindow.buttons.matching(identifier: "bailey.tab.terminal")
+        let previousCount = terminals.count
+        app.typeKey("t", modifierFlags: .command)
+        XCTAssertEqual(terminals.count, previousCount)
+        app.typeKey("t", modifierFlags: [.control, .command])
+        let openedTerminal = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "count == %d", previousCount + 1), object: terminals
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [openedTerminal], timeout: 12), .completed)
+        let marker = project.root.appendingPathComponent("custom-terminal-marker")
+        app.typeText("printf bailey > '\(marker.path)'")
+        app.typeKey(XCUIKeyboardKey.return, modifierFlags: [])
+        let shellReceivedInput = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            (try? String(contentsOf: marker, encoding: .utf8)) == "bailey"
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [shellReceivedInput], timeout: 15), .completed)
+    }
+
     func testTwoEmptyWindowsHaveIndependentNativeLifecycle() throws {
         let app = try WorkspaceUITestSupport.launch(in: self)
 

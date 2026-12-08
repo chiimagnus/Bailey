@@ -35,8 +35,6 @@ enum DiffLayoutStyle: String {
     case unified
     case split
 
-    static let switchShortcut = KeyboardShortcut("u", modifiers: [.command, .option])
-
     var otherLayout: Self { self == .unified ? .split : .unified }
 
     var title: String {

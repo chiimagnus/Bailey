@@ -1,0 +1,55 @@
+import SwiftUI
+
+enum ShortcutCommandSearch {
+    static func matches(_ query: String, title: String, identifier: String, shortcut: String?) -> Bool {
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if query.isEmpty { return true }
+        if title.localizedStandardContains(query) || identifier.localizedStandardContains(query)
+            || shortcut?.localizedStandardContains(query) == true { return true }
+
+        guard !query.contains(where: { "⌃⌥⇧⌘".contains($0) }) else { return false }
+        let letters = searchableCharacters(in: query)
+        guard !letters.isEmpty else { return false }
+        return [title, identifier].contains { candidate in
+            var remaining = letters.makeIterator()
+            var next = remaining.next()
+            for character in searchableCharacters(in: candidate) where character == next {
+                next = remaining.next()
+                if next == nil { return true }
+            }
+            return false
+        }
+    }
+
+    private static func searchableCharacters(in text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: .current)
+            .filter { $0.isLetter || $0.isNumber }
+    }
+}
+
+enum ShortcutKeySearchCapture { case idle, requestingFocus, recording }
+
+struct ShortcutKeySearchButton: View {
+    @Binding var query: ShortcutBinding?
+    @Binding var capture: ShortcutKeySearchCapture
+
+    var body: some View {
+        Button {
+            if query != nil { query = nil }
+            else { capture = .requestingFocus }
+        } label: {
+            if let query {
+                Text(verbatim: query.displayText)
+            } else if capture == .recording {
+                Text("Press Shortcut", tableName: "Settings")
+            } else {
+                Image(systemName: "keyboard")
+            }
+        }
+        .accessibilityLabel(query == nil ? Text("Search by Shortcut", tableName: "Settings")
+                                         : Text("Clear Shortcut Search", tableName: "Settings"))
+        .accessibilityValue(capture == .recording ? String(localized: "Press Shortcut", table: "Settings")
+                                                 : query?.displayText ?? "")
+        .accessibilityIdentifier("bailey.settings.shortcuts.keySearch")
+    }
+}

@@ -1,6 +1,26 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Window" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "窗口"
+          }
+        }
+      }
+    },
+    "Reopen Closed Item" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复已关闭的内容"
+          }
+        }
+      }
+    },
     "Restore Deleted Space" : {
       "localizations" : {
         "zh-Hans" : {
@@ -567,6 +587,36 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "反向切换最近使用的标签页"
+          }
+        }
+      }
+    },
+    "Switch to Space %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换到第 %@ 个空间"
+          }
+        }
+      }
+    },
+    "Switch to Project %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换到第 %@ 个项目"
+          }
+        }
+      }
+    },
+    "Switch to Tab %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换到第 %@ 个标签页"
           }
         }
       }

@@ -73,6 +73,9 @@ final class GitGraphUITests: XCTestCase {
         pasteboard.clearContents()
         XCTAssertTrue(pasteboard.setString("No working path", forType: .string))
         deleted.rightClick()
+        let deletedMenu = app.menus.matching(identifier: "bailey.git.history.file").firstMatch
+        XCTAssertFalse(deletedMenu.menuItems["Copy Path"].exists)
+        XCTAssertFalse(deletedMenu.menuItems["Reveal in Finder"].exists)
         app.typeKey("c", modifierFlags: [.command, .option])
         app.typeKey("c", modifierFlags: [.command, .option, .shift])
         XCTAssertEqual(pasteboard.string(forType: .string), "No working path",
@@ -103,6 +106,55 @@ final class GitGraphUITests: XCTestCase {
         XCTAssertTrue(try fixture.git(["status", "--porcelain=v1"]).isEmpty)
         XCTAssertEqual(pasteboard.string(forType: .string), "No working path",
                        "Native menu actions must not copy a deleted history path later")
+    }
+
+    func testHistoricalCopyPathShortcutRebindAndUnbindingKeepTheWorkingFileTarget() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("working.txt", text: "tracked working bytes\n")
+        try fixture.initializeGit()
+        let config = try WorkspaceUITestFixture(in: self)
+        _ = try config.file(".config/bailey-dev/config.toml", text: """
+        shortcuts.copy-absolute-path = "control+command+j"
+        shortcuts.copy-relative-path = false
+        """)
+        let app = try launchGraph(fixture, configurationHome: config.root, language: "en")
+        let commit = app.buttons["E2E fixture history"]
+        XCTAssertTrue(commit.waitForExistence(timeout: 25))
+        commit.click()
+        let row = historicalFile("working.txt", in: app)
+        XCTAssertTrue(row.waitForExistence(timeout: 12))
+        let popup = app.menus.matching(identifier: "bailey.git.history.file").firstMatch
+        let paths = WorkspaceUITestSupport.menuItem("Copy Path", in: popup)
+
+        row.rightClick()
+        XCTAssertTrue(paths.waitForExistence(timeout: 8))
+        app.typeKey("j", modifierFlags: [.control, .command])
+        WorkspaceUITestSupport.assertClipboard(file.path, "The new shortcut must resolve the current working file")
+
+        row.rightClick()
+        XCTAssertTrue(paths.waitForExistence(timeout: 8))
+        let pasteboard = NSPasteboard.general
+        let version = pasteboard.changeCount
+        let oldBindingFired = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            pasteboard.changeCount != version
+        }, object: nil)
+        oldBindingFired.isInverted = true
+        app.typeKey("c", modifierFlags: [.option, .command])
+        app.typeKey("c", modifierFlags: [.option, .shift, .command])
+        XCTAssertEqual(XCTWaiter.wait(for: [oldBindingFired], timeout: 1), .completed,
+                       "Neither the replaced absolute shortcut nor the unbound relative shortcut may copy")
+
+        if !paths.exists {
+            row.rightClick()
+            XCTAssertTrue(paths.waitForExistence(timeout: 8))
+        }
+        let relative = try WorkspaceUITestSupport.visibleSubmenuItem("Relative Path", below: paths)
+        XCTAssertTrue(relative.isEnabled)
+        relative.click()
+        WorkspaceUITestSupport.assertClipboard("working.txt", "Unbinding must not remove the native menu action")
+        XCTAssertTrue(try fixture.git(["status", "--porcelain=v1"]).isEmpty)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "tracked working bytes\n")
     }
 
     func testGraphHistoryContextActionOpensRevisionAndPreservesSelection() throws {

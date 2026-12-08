@@ -494,6 +494,19 @@ enum WorkspaceUITestSupport {
         )).firstMatch
     }
 
+    static func visibleSubmenuItem(_ title: String, below parent: XCUIElement) throws -> XCUIElement {
+        XCTAssertTrue(parent.waitForExistence(timeout: 8))
+        parent.hover()
+        let item = menuItem(title, in: parent)
+        let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard item.exists else { return false }
+            let frame = item.frame
+            return frame.width > 0 && frame.height > 0 && frame.midX.isFinite && frame.midY.isFinite
+        }, object: nil)
+        return try XCTUnwrap(XCTWaiter.wait(for: [visible], timeout: 8) == .completed ? item : nil,
+                             "The active submenu must expose a visible \(title) item")
+    }
+
     static func fileRow(
         _ url: URL, in scope: XCUIElement, relativeTo repository: URL? = nil
     ) -> XCUIElement {

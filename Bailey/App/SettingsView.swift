@@ -11,6 +11,7 @@ private enum SettingsPage: Hashable, Identifiable {
     case browser
     case fileManager
     case gitManager
+    case shortcuts
     case spaces
     case space(WorkspaceApplication.SpaceSettingsTarget)
     case notifications
@@ -30,6 +31,7 @@ private enum SettingsPage: Hashable, Identifiable {
         case .browser: String(localized: "Browser", table: "Settings")
         case .fileManager: String(localized: "File Manager", table: "Settings")
         case .gitManager: String(localized: "Git Manager", table: "Settings")
+        case .shortcuts: String(localized: "Shortcuts", table: "Settings")
         case .spaces, .space: String(localized: "Spaces", table: "Settings")
         case .notifications: String(localized: "Phone Notifications", table: "Settings")
         case .portForwarding: String(localized: "Port Forwarding", table: "Settings")
@@ -44,6 +46,7 @@ private enum SettingsPage: Hashable, Identifiable {
         case .browser: "globe"
         case .fileManager: "folder"
         case .gitManager: DockItem.git.symbol
+        case .shortcuts: "command"
         case .spaces, .space: WorkspaceWindowModel.Space.defaultIcon
         case .notifications: "bell"
         case .portForwarding: "network"
@@ -79,6 +82,22 @@ struct SettingsView: View {
         navigate(to: .space(target))
     }
 
+    private func receiveShortcutKeySearch(_ input: ShortcutCaptureInput) -> Bool {
+        switch input {
+        case .focusAcquired:
+            shortcutKeySearchCapture = .recording
+            return false
+        case .unsupported:
+            return false
+        case .binding(let binding):
+            shortcutFilter.keyQuery = binding
+        case .cancel, .focusUnavailable:
+            break
+        }
+        shortcutKeySearchCapture = .idle
+        return true
+    }
+
     private func handleSpaceSettingsRequest() {
         if let target = application.takeSpaceSettingsRequest(), settings.spacesEnabled { openSpace(target) }
     }
@@ -104,6 +123,8 @@ struct SettingsView: View {
     @State private var barkStatus: String?
     @State private var excludedFilesDraft = SettingsRuleDraft()
     @State private var gitHostingDraft = SettingsRuleDraft()
+    @State private var shortcutFilter = ShortcutSettingsFilter()
+    @State private var shortcutKeySearchCapture = ShortcutKeySearchCapture.idle
 
     init(application: WorkspaceApplication, settings: AppSettings = .shared) {
         self.application = application
@@ -115,7 +136,7 @@ struct SettingsView: View {
             List(selection: sidebarSelection) {
                 Section(String(localized: "Preferences", table: "Settings")) {
                     ForEach([SettingsPage.general, .textEditor, .terminal, .browser,
-                             .fileManager, .gitManager, .spaces]) { page in
+                             .fileManager, .gitManager, .shortcuts, .spaces]) { page in
                         sidebarRow(page)
                     }
                 }
@@ -131,7 +152,7 @@ struct SettingsView: View {
             .toolbar(removing: .sidebarToggle)
             .navigationSplitViewColumnWidth(min: 180, ideal: 195, max: 215)
         } detail: {
-            Form {
+            let form = Form {
                 switch selectedPage {
                 case .general: generalSettings
                 case .textEditor: textEditorSettings
@@ -139,10 +160,12 @@ struct SettingsView: View {
                 case .browser: browserSettings
                 case .fileManager: fileManagerSettings
                 case .gitManager: gitManagerSettings
+                case .shortcuts: ShortcutSettingsSections(settings: settings, filter: shortcutFilter)
                 case .spaces, .space:
                     if settings.spacesEnabled {
                         SettingsSpaceSections(application: application, detail: selectedPage.spaceTarget,
                                               openSpace: openSpace, isDeletingSpace: isDeletingSpace,
+                                              restoreShortcut: settings.shortcutBinding(for: .restoreClosedItem),
                                               deleteSpace: { spaceToDelete = $0 },
                                               openSSHProject: { target in
                                                   DispatchQueue.main.async { sshProjectRequest = SSHProjectRequest(target: target) }
@@ -158,6 +181,21 @@ struct SettingsView: View {
                 }
             }
             .formStyle(.grouped)
+            Group {
+                if selectedPage == .shortcuts {
+                    form.searchable(text: $shortcutFilter.query, placement: .toolbar,
+                                    prompt: Text("Search Shortcuts", tableName: "Settings"))
+                        .background {
+                            // The native toolbar may rehost the changing keycap while recording.
+                            if shortcutKeySearchCapture != .idle {
+                                ShortcutKeyboardCapture(onInput: receiveShortcutKeySearch)
+                            }
+                        }
+                        .onDisappear { shortcutKeySearchCapture = .idle }
+                } else {
+                    form
+                }
+            }
             .navigationTitle(selectedPage.title)
             .toolbar {
                 ToolbarItem(placement: .navigation) {
@@ -181,6 +219,9 @@ struct SettingsView: View {
                         .accessibilityIdentifier("bailey.settings.forward")
                     }
                     .controlGroupStyle(.navigation)
+                }
+                if selectedPage == .shortcuts {
+                    ShortcutSettingsToolbar(filter: $shortcutFilter, keySearchCapture: $shortcutKeySearchCapture)
                 }
                 if selectedPage.category == .spaces {
                     if #available(macOS 26.0, *) {
@@ -403,6 +444,7 @@ struct SettingsView: View {
             || settings.wrapLines
             || settings.longLineDisplayWidth != .standard
             || settings.restoreTerminalHistory
+            || settings.hasShortcutOverrides
     }
 
     private var browserSettings: some View {
@@ -784,6 +826,7 @@ private struct SettingsSpaceSections: View {
     let detail: WorkspaceApplication.SpaceSettingsTarget?
     let openSpace: (WorkspaceApplication.SpaceSettingsTarget) -> Void
     let isDeletingSpace: Bool
+    let restoreShortcut: ShortcutBinding?
     let deleteSpace: (WorkspaceApplication.SpaceSettingsTarget) -> Void
     let openSSHProject: (WorkspaceApplication.SpaceSettingsTarget) -> Void
     @State private var windows: [WorkspaceWindowModel] = []
@@ -950,24 +993,37 @@ private struct SettingsSpaceSections: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(String(localized: "Delete Space", table: "Settings"))
-                        ViewThatFits(in: .horizontal) {
-                            HStack(spacing: 3) {
-                                Text(String(localized: "Closes its projects.", table: "Settings"))
-                                ConfirmationKeycap(text: "⇧")
-                                ConfirmationKeycap(text: "⌘")
-                                ConfirmationKeycap(text: "T")
-                                Text(String(localized: "brings it back.", table: "Settings"))
-                            }
-                            Text(String(localized: "Closes its projects. Press ⇧⌘T to restore the space.", table: "Settings"))
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(String(localized: "Closes its projects. Press ⇧⌘T to restore the space.", table: "Settings"))
+                        spaceRestorationNote
                     }
                 }
             }
         }
+    }
+
+    private var spaceRestorationNote: some View {
+        let consequence = String(localized: "Closes its projects.", table: "Settings")
+        let description = if let restoreShortcut {
+            String(localized: "Closes its projects. Press \(restoreShortcut.displayText) to restore the space.", table: "Settings")
+        } else { consequence }
+
+        return ViewThatFits(in: .horizontal) {
+            if let restoreShortcut {
+                HStack(spacing: 3) {
+                    Text(verbatim: consequence)
+                    let keys = restoreShortcut.keyboardShortcut.keycaps
+                    ForEach(keys.indices, id: \.self) { index in
+                        ConfirmationKeycap(text: keys[index])
+                    }
+                    Text("brings it back.", tableName: "Settings")
+                }
+            }
+            Text(verbatim: description)
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(description)
+        .accessibilityIdentifier("bailey.settings.spaceRestorationNote")
     }
 
     private func addLocalProject(to target: WorkspaceApplication.SpaceSettingsTarget) {

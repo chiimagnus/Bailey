@@ -113,6 +113,52 @@ final class FilePreviewWorkspaceUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), Data(source.utf8))
     }
 
+    func testReboundToggleAndUnboundSideBySideKeepNativeFileMenuActions() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let home = try WorkspaceUITestFixture(in: self)
+        let source = "# Read me\n\nPreview can stay read-only.\n"
+        let file = try fixture.file("Shortcut.md", text: source)
+        _ = try home.file(".config/bailey-dev/config.toml", text: """
+            shortcuts.toggle-preview = "control+command+j"
+            shortcuts.side-by-side-preview = false
+
+            """)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            configurationHome: home.root, project: fixture.root)
+        let window = app.windows.firstMatch
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 12))
+        row.doubleClick()
+        let tab = WorkspaceUITestSupport.fileTab(file, in: window)
+        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        let editor = window.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        editor.click()
+        let preview = WorkspaceUITestSupport.element("bailey.markdown.preview", in: app)
+        let companion = WorkspaceUITestSupport.element("bailey.dock.markdown-preview", in: app)
+        let fileMenu = app.menuBars.menuBarItems["File"]
+        fileMenu.click()
+        XCTAssertTrue(WorkspaceUITestSupport.menuItem("Show Preview", in: fileMenu).isEnabled)
+        XCTAssertTrue(WorkspaceUITestSupport.menuItem("Show Side by Side", in: fileMenu).isEnabled)
+        app.typeKey(.escape, modifierFlags: [])
+        app.typeKey("v", modifierFlags: [.shift, .command])
+        app.typeKey("v", modifierFlags: [.option, .shift, .command])
+        XCTAssertFalse(preview.exists)
+        XCTAssertFalse(companion.exists)
+        app.typeKey("j", modifierFlags: [.control, .command])
+        XCTAssertTrue(preview.staticTexts["Preview can stay read-only."].waitForExistence(timeout: 12))
+
+        tab.rightClick()
+        let menu = window.descendants(matching: .menu).matching(identifier: "bailey.tab.file").firstMatch
+        let split = WorkspaceUITestSupport.menuItem("Show Side by Side", in: menu)
+        XCTAssertTrue(split.waitForExistence(timeout: 8))
+        XCTAssertTrue(split.isEnabled)
+        split.click()
+        XCTAssertTrue(companion.waitForExistence(timeout: 10))
+        XCTAssertEqual(try Data(contentsOf: file), Data(source.utf8))
+    }
+
     func testChineseTabMenusSwitchOnlyToTheOtherPresentation() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

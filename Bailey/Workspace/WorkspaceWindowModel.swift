@@ -27,11 +27,6 @@ final class WorkspaceWindowModel {
 
         static let defaultIcon = "square.stack"
 
-        static func directShortcut(at index: Int) -> KeyboardShortcut? {
-            guard (0..<9).contains(index) else { return nil }
-            return KeyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: [.command, .option])
-        }
-
         static func validatedIcon(_ value: String) -> String? {
             let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
             if Symbol(rawValue: value) != nil { return value }
