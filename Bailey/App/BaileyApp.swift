@@ -644,15 +644,15 @@ private struct BaileyCommands: Commands {
                 }
                 .keyboardShortcut(menuShortcut(.commit))
                 .disabled(gitForMenu?.canCommit != true)
-            }
 
-            Divider()
+                Divider()
 
-            Button(diffLayoutMenuTitle) {
-                manager?.toggleDiffLayout()
+                Button(diffLayoutMenuTitle) {
+                    manager?.toggleDiffLayout()
+                }
+                .keyboardShortcut(menuShortcut(.diffLayout))
+                .disabled(manager?.diffLayoutTarget == nil)
             }
-            .keyboardShortcut(menuShortcut(.diffLayout))
-            .disabled(manager?.diffLayoutTarget == nil)
         }
 
         CommandMenu(String(localized: "Terminal", table: "Terminal")) {

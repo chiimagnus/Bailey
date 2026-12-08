@@ -491,7 +491,7 @@ final class AppIdentityTests: XCTestCase {
     }
 
     @MainActor
-    func testGitWritesHaveUniqueShortcutsInFileGitMenu() throws {
+    func testGitCommandsHaveUniqueShortcutsInFileGitMenu() throws {
         let main = try XCTUnwrap(NSApp.mainMenu)
         let file = try XCTUnwrap(main.items.first {
             $0.title == String(localized: "File", table: "Interface")
@@ -505,19 +505,27 @@ final class AppIdentityTests: XCTestCase {
         let commit = try XCTUnwrap(git.items.first {
             $0.keyEquivalent == "\r" && $0.keyEquivalentModifierMask == .command
         })
+        let layout = try XCTUnwrap(git.items.first {
+            $0.title == String(localized: "Diff Layout", table: "Git")
+        })
+        XCTAssertEqual(layout.keyEquivalent, "u")
+        XCTAssertEqual(layout.keyEquivalentModifierMask, [.command, .option])
+        XCTAssertFalse(layout.isEnabled, "Without a valid Diff the layout command must be disabled")
+
         let items = systemMenuItems(in: main)
-        for action in [stageAll, commit] {
+        for action in [stageAll, commit, layout] {
             XCTAssertEqual(items.filter {
                 $0.keyEquivalent == action.keyEquivalent
                     && $0.keyEquivalentModifierMask == action.keyEquivalentModifierMask
             }.count, 1)
         }
-        XCTAssertEqual(git.items.filter { !$0.isSeparatorItem }.count, 2)
+        XCTAssertEqual(git.items.filter { !$0.isSeparatorItem }.count, 3)
         XCTAssertFalse(main.items.contains { $0.title == "Git" })
-        XCTAssertFalse(file.items.contains { $0.title == stageAll.title || $0.title == commit.title })
-        XCTAssertTrue(file.items.contains { $0.keyEquivalent == "u"
-            && $0.keyEquivalentModifierMask == [.command, .option] },
-            "Diff Layout remains directly under File")
+        XCTAssertFalse(file.items.contains { [stageAll.title, commit.title, layout.title].contains($0.title) })
+        XCTAssertFalse(items.contains {
+            ["1", "2"].contains($0.keyEquivalent)
+                && $0.keyEquivalentModifierMask == [.command, .option]
+        }, "Remove both obsolete layout shortcuts")
     }
 
     @MainActor
@@ -637,21 +645,6 @@ final class AppIdentityTests: XCTestCase {
                 $0.keyEquivalent == key && $0.keyEquivalentModifierMask == modifiers
             }.count, 1, "Each command must have one native shortcut")
         }
-
-        let toggle = try XCTUnwrap(file.items.first {
-            $0.title == String(localized: "Diff Layout", table: "Git")
-        })
-        XCTAssertEqual(toggle.keyEquivalent, "u")
-        XCTAssertEqual(toggle.keyEquivalentModifierMask, [.command, .option])
-        XCTAssertFalse(toggle.isEnabled, "Without a focused Diff the command must be disabled")
-        let all = main.items.compactMap(\.submenu).flatMap(\.items)
-        XCTAssertEqual(all.filter {
-            $0.keyEquivalent == "u" && $0.keyEquivalentModifierMask == [.command, .option]
-        }.count, 1, "Only File registers the layout toggle")
-        XCTAssertFalse(all.contains {
-            ["1", "2"].contains($0.keyEquivalent)
-                && $0.keyEquivalentModifierMask == [.command, .option]
-        }, "Remove both obsolete layout shortcuts")
         XCTAssertFalse(edit.items.contains {
             [String(localized: "Unified", table: "Git"),
              String(localized: "Split", table: "Git")].contains($0.title)
