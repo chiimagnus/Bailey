@@ -876,13 +876,17 @@ final class WorkspaceWindowModel {
     private func removeProjects(_ targets: [Project]) {
         guard !targets.isEmpty else { return }
         let removed = Set(targets.map(\.id))
-        let previousIndex = activeSpaceProjects.firstIndex { $0.id == selectedProjectID }
+        let visible = displayedProjects
+        let previousIndex = visible.firstIndex { $0.id == selectedProjectID }
         projects.removeAll { removed.contains($0.id) }
         for project in targets { project.terminateAll() }
         if let selectedProjectID, removed.contains(selectedProjectID) {
-            let remaining = activeSpaceProjects
-            self.selectedProjectID = remaining.isEmpty ? nil
-                : remaining[min(previousIndex ?? 0, remaining.count - 1)].id
+            if let previousIndex {
+                self.selectedProjectID = visible.dropFirst(previousIndex + 1).first { !removed.contains($0.id) }?.id
+                    ?? visible.prefix(previousIndex).last { !removed.contains($0.id) }?.id
+            } else {
+                self.selectedProjectID = visible.first { !removed.contains($0.id) }?.id
+            }
         }
         for index in spaces.indices {
             if let selection = spaces[index].selectedProjectID, removed.contains(selection) {

@@ -94,6 +94,32 @@ final class ReopenClosedWorkspaceTests: XCTestCase {
         XCTAssertFalse(window.reopenLastClosed())
     }
 
+    func testClosingUngroupedProjectsUsesVisibleOrderBetweenSpaces() throws {
+        try XCTSkipUnless(!AppSettings.shared.spacesEnabled, "Run with the isolated default: Spaces disabled")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folders = ["first", "middle", "last"].map { root.appendingPathComponent($0) }
+        for folder in folders { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        for (closedIndex, nextIndex) in [(0, 1), (1, 2), (2, 1)] {
+            let app = WorkspaceApplication()
+            let owner = app.makeWindow()
+            defer { owner.windowClosed() }
+            owner.addLocalFolders(folders)
+            let initial = owner.displayedProjects
+            XCTAssertEqual(initial.map(\.customDirectory), folders.map(\.path))
+            let defaultSpace = owner.selectedSpaceID
+            let secondSpace = try XCTUnwrap(owner.addSpace(named: "Second", icon: "🐶"))
+            owner.moveProject(initial[1].id, toSpace: secondSpace)
+            owner.selectSpace(defaultSpace)
+            owner.selectProject(id: initial[closedIndex].id)
+            owner.close(initial[closedIndex])
+            XCTAssertEqual(owner.selectedProjectID, initial[nextIndex].id)
+            XCTAssertTrue(owner.reopenLastClosed())
+            XCTAssertEqual(owner.displayedProjects.map(\.customDirectory), folders.map(\.path))
+        }
+    }
+
     func testDeletedSpaceRestoresProjectsAndEarlierClosedProjectWithoutReusingOldIdentity() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let activeRoot = root.appendingPathComponent("active")
