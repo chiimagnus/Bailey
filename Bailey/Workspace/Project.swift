@@ -168,6 +168,16 @@ final class Project: nonisolated Identifiable {
         return ordered
     }
 
+    /// Commands may prefer the displayed tab, then use this project's existing recency.
+    func recentTabTarget<T>(preferring preferred: PaneTab? = nil,
+                            matching match: (PaneTab) -> T?) -> T? {
+        if let preferred, let target = match(preferred) { return target }
+        for tab in tabsByRecency where tab !== preferred {
+            if let target = match(tab) { return target }
+        }
+        return nil
+    }
+
     var focusedTab: PaneTab? {
         guard let id = dock.activeGroup?.selected?.contentTabID else { return nil }
         return tabs.first { $0.id == id }
@@ -184,7 +194,9 @@ final class Project: nonisolated Identifiable {
     func filePreviewToggle(for tab: PaneTab) -> (
         mode: FilePreviewMode, title: String, canToggle: Bool, canShowSideBySide: Bool
     )? {
-        if case .diff(let diff) = tab.content, diff.supportsVersionPreview {
+        if case .diff(let diff) = tab.content {
+            guard !diff.isRetired, diff.workspaceIdentity == workspaceIdentity,
+                  diff.supportsVersionPreview else { return nil }
             let mode: FilePreviewMode = diff.showsVersionPreview ? .source : .preview
             return (mode, mode.title, true, false)
         }
