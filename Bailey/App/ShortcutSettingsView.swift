@@ -30,6 +30,8 @@ struct ShortcutSettingsFilter {
     var statuses: Set<Status> = []
     var categories: Set<ShortcutCommand.Category> = []
 
+    var hasAppliedOptions: Bool { !statuses.isEmpty || !categories.isEmpty }
+
     func includes(_ entry: ShortcutSettingsEntry) -> Bool {
         (statuses.isEmpty || statuses.contains(entry.status))
             && (categories.isEmpty || categories.contains(entry.category))
@@ -98,13 +100,8 @@ struct ShortcutSettingsToolbar: ToolbarContent {
         }
         ToolbarItem(placement: .primaryAction) {
             Button { popup = .filters } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "line.3.horizontal.decrease")
-                    Text("Filters", tableName: "Settings")
-                    Image(systemName: "chevron.down")
-                        .font(.caption2)
-                }
-                .foregroundStyle(filter.statuses.isEmpty && filter.categories.isEmpty ? Color.primary : Color.accentColor)
+                Image(systemName: "line.3.horizontal.decrease")
+                    .foregroundStyle(filter.hasAppliedOptions ? Color.accentColor : Color.primary)
             }
             .accessibilityLabel(Text("Filters", tableName: "Settings"))
             .accessibilityIdentifier("bailey.settings.shortcuts.filters")

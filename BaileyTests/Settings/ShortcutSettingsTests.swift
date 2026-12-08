@@ -39,6 +39,24 @@ final class ShortcutSettingsTests: XCTestCase {
         XCTAssertFalse(filter.includes(workspace), "A category filter must now exclude other command groups.")
     }
 
+    func testAppliedFilterOptionsIgnoreSearchAndRemainActiveUntilCleared() {
+        var filter = ShortcutSettingsFilter()
+        XCTAssertFalse(filter.hasAppliedOptions)
+        filter.query = "file"
+        XCTAssertFalse(filter.hasAppliedOptions)
+
+        filter.statuses = [.defaults]
+        XCTAssertTrue(filter.hasAppliedOptions)
+        filter.categories = [.files]
+        filter.statuses.removeAll()
+        XCTAssertTrue(filter.hasAppliedOptions)
+        filter.statuses = [.unassigned]
+        filter.categories.removeAll()
+        XCTAssertTrue(filter.hasAppliedOptions)
+        filter.statuses.removeAll()
+        XCTAssertFalse(filter.hasAppliedOptions)
+    }
+
     func testRecorderCommitsOnceAfterHeldKeysRelease() throws {
         var stroke = ShortcutCaptureStroke()
         let command: NSEvent.ModifierFlags = [.command, .control]
