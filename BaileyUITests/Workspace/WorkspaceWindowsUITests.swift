@@ -96,6 +96,84 @@ final class WorkspaceWindowsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["bailey.emptyState.addFolder"].exists)
     }
 
+    func testNativeFileCloseUsesKeyWindowAndKeepsTabUndo() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("owner/keep-in-owner.txt", text: "original bytes\n")
+        let folder = file.deletingLastPathComponent()
+        let original = try Data(contentsOf: file)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: folder)
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 15))
+        let owner = app.windows.matching(identifier: window.identifier).firstMatch
+        owner.descendants(matching: .any).matching(identifier: "bailey.dock.files").firstMatch.click()
+        let row = WorkspaceUITestSupport.fileRow(file, in: owner)
+        XCTAssertTrue(row.waitForExistence(timeout: 15))
+        row.doubleClick()
+        let tab = WorkspaceUITestSupport.fileTab(file, in: owner)
+        XCTAssertTrue(tab.waitForExistence(timeout: 15))
+        tab.click()
+
+        // Neither an open panel nor Settings can send Close to the background editor.
+        app.typeKey("o", modifierFlags: .command)
+        let sheet = owner.sheets.firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 12))
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(tab.exists && owner.exists)
+        if sheet.exists { app.typeKey(XCUIKeyboardKey.escape, modifierFlags: []) }
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 10))
+
+        app.typeKey(",", modifierFlags: .command)
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        XCTAssertTrue(settings.waitForExistence(timeout: 12))
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(tab.exists && owner.exists)
+
+        app.typeKey("n", modifierFlags: [.command, .shift])
+        let empty = app.windows.containing(.button, identifier: "bailey.emptyState.addFolder").firstMatch
+        XCTAssertTrue(empty.waitForExistence(timeout: 12))
+        app.menuBarItems["File"].click()
+        let fileMenu = app.menuBarItems["File"]
+        XCTAssertTrue(WorkspaceUITestSupport.menuItem("Open File…", in: fileMenu).exists,
+                      "After Settings closes, Bailey's other commands must remain in the native File menu")
+        fileMenu.menuItems["Close"].click()
+        XCTAssertTrue(empty.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(tab.exists && owner.exists)
+
+        tab.click()
+        let editor = owner.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        let directoryMode = try XCTUnwrap(FileManager.default.attributesOfItem(
+            atPath: folder.path)[.posixPermissions])
+        defer { try? FileManager.default.setAttributes([.posixPermissions: directoryMode], ofItemAtPath: folder.path) }
+        // Protect only this isolated fixture, forcing the existing atomic save to fail.
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        editor.click()
+        editor.typeText("DIRTY_CLOSE")
+        app.typeKey("w", modifierFlags: .command)
+        let decision = owner.sheets.firstMatch
+        XCTAssertTrue(decision.buttons["Cancel"].waitForExistence(timeout: 12))
+        decision.buttons["Cancel"].click()
+        XCTAssertTrue(decision.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(tab.exists && ((editor.value as? String)?.contains("DIRTY_CLOSE") == true))
+        XCTAssertEqual(try Data(contentsOf: file), original)
+
+        try FileManager.default.setAttributes([.posixPermissions: directoryMode], ofItemAtPath: folder.path)
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(tab.waitForNonExistence(timeout: 12))
+        XCTAssertTrue(owner.exists, "The same native item closes a Dock tab before the window")
+        let saved = try Data(contentsOf: file)
+        XCTAssertTrue(String(decoding: saved, as: UTF8.self).contains("DIRTY_CLOSE"))
+        app.typeKey("t", modifierFlags: [.command, .shift])
+        XCTAssertTrue(tab.waitForExistence(timeout: 12))
+        XCTAssertEqual(try Data(contentsOf: file), saved)
+
+        owner.buttons["_XCUI:CloseWindow"].click()
+        XCTAssertTrue(owner.waitForNonExistence(timeout: 12),
+                      "The standard red button still closes the whole window")
+    }
+
     func testNativeWindowMenuRetainsArrangementAcrossWindowChanges() throws {
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", clipboardIsReadOnly: true)
 

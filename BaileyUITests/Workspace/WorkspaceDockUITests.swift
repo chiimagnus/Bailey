@@ -748,7 +748,7 @@ final class WorkspaceDockUITests: XCTestCase {
         }
     }
 
-    func testSystemPanelMenuReplacesCloseWhileOptionIsHeld() throws {
+    func testNativeFileMenuAlternateShortcutClosesOnlyOtherWorkTabs() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let first = try fixture.file("keep.txt", text: "keep\n")
@@ -771,45 +771,93 @@ final class WorkspaceDockUITests: XCTestCase {
         let git = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
 
         files.click()
-        app.menuBarItems["Workspace"].click()
-        let workspace = app.menuBarItems["Workspace"]
-        let close = WorkspaceUITestSupport.menuItem("Close Tab", in: workspace)
-        let others = WorkspaceUITestSupport.menuItem("Close Other Tabs", in: workspace)
-        XCTAssertTrue(close.waitForExistence(timeout: 5))
-        XCTAssertTrue(others.exists, "The native alternate must be registered")
-        guard others.exists else { return }
-        XCUIElement.perform(withKeyModifiers: .option) {
-            XCTAssertFalse(others.isEnabled, "Tools must not borrow the most recent work tab")
-        }
-        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        app.typeKey("w", modifierFlags: [.option, .command])
+        XCTAssertTrue(keep.exists && other.exists && files.exists && window.exists,
+                      "An active tool must not borrow a previous document or close a window")
 
-        keep.click()
-        app.menuBarItems["Workspace"].click()
-        XCTAssertGreaterThan(close.frame.height, 0)
-        try WorkspaceUITestSupport.assertOptionAlternate(close, others, leadingLabelOnly: true)
-        XCTAssertTrue(keep.isSelected)
-        XCUIElement.perform(withKeyModifiers: .option) {
-            XCTAssertTrue(others.isEnabled)
-            others.click()
-        }
-        XCTAssertTrue(other.waitForNonExistence(timeout: 15))
-        XCTAssertTrue(keep.exists && keep.isSelected && files.exists && git.exists && window.exists)
-
-        app.menuBarItems["Workspace"].click()
-        XCUIElement.perform(withKeyModifiers: .option) {
-            XCTAssertFalse(others.isEnabled, "There are no other work tabs in this group")
-        }
-        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
-        files.click()
-        WorkspaceUITestSupport.fileRow(second, in: window).doubleClick()
-        XCTAssertTrue(other.waitForExistence(timeout: 15))
         keep.click()
         app.typeKey("w", modifierFlags: [.option, .command])
         XCTAssertTrue(other.waitForNonExistence(timeout: 15),
-                      "The fixed native shortcut must still close other tabs")
-        XCTAssertTrue(keep.exists && keep.isSelected && window.exists)
+                      "The native alternate shortcut must close only other work tabs")
+        XCTAssertTrue(keep.exists && keep.isSelected && files.exists && git.exists && window.exists)
+
+        app.typeKey("w", modifierFlags: [.option, .command])
+        XCTAssertTrue(keep.exists && window.exists, "No other work tab means no close action")
         XCTAssertEqual(try Data(contentsOf: first), Data("keep\n".utf8))
         XCTAssertEqual(try Data(contentsOf: second), Data("close\n".utf8))
+    }
+
+    func testNativeFileCloseAlternateRendersEnglishTitle() throws {
+        try assertNativeFileCloseAlternate(language: "en", expected: "Close Other Tabs")
+    }
+
+    func testNativeFileCloseAlternateRendersChineseTitle() throws {
+        try assertNativeFileCloseAlternate(language: "zh-Hans", expected: "关闭其他标签页")
+    }
+
+    private func assertNativeFileCloseAlternate(language: String, expected: String) throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let first = try fixture.file("kept.txt", text: "keep\n")
+        let second = try fixture.file("other.txt", text: "other\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: language, project: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
+            withBundleIdentifier: "chiimagnus.bailey.dev").compactMap(\.bundleURL).first)
+        let opened = expectation(description: "Open two isolated work tabs")
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        NSWorkspace.shared.open([first, second], withApplicationAt: bundle,
+                                configuration: configuration) { _, error in
+            XCTAssertNil(error)
+            opened.fulfill()
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: 15), .completed)
+
+        let window = app.windows.firstMatch
+        let keep = WorkspaceUITestSupport.fileTab(first, in: window)
+        let other = WorkspaceUITestSupport.fileTab(second, in: window)
+        XCTAssertTrue(keep.waitForExistence(timeout: 15))
+        XCTAssertTrue(other.waitForExistence(timeout: 15))
+        keep.click()
+
+        let fileMenu = app.menuBarItems.matching(NSPredicate(format: "title IN %@", ["File", "文件"])).firstMatch
+        func trackCloseSlot(click: Bool) {
+            XCUIElement.perform(withKeyModifiers: .option) {
+                // A real Option-modified click opens the system's alternate.
+                fileMenu.click()
+                let alternate = WorkspaceUITestSupport.menuItem(expected, in: fileMenu)
+                XCTAssertTrue(alternate.waitForExistence(timeout: 6), fileMenu.debugDescription)
+                let proof = XCTAttachment(screenshot: alternate.screenshot())
+                proof.name = "Visible File Close row: \(language), \(click ? "after Settings" : "initial")"
+                proof.lifetime = .keepAlways
+                add(proof)
+                if click { alternate.click() }
+            }
+            if !click { app.typeKey(XCUIKeyboardKey.escape, modifierFlags: []) }
+        }
+
+        trackCloseSlot(click: false)
+        app.typeKey(",", modifierFlags: .command)
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        XCTAssertTrue(settings.waitForExistence(timeout: 12))
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 12))
+        XCTAssertTrue(keep.exists && other.exists && window.exists)
+
+        trackCloseSlot(click: true)
+        XCTAssertTrue(other.waitForNonExistence(timeout: 12))
+        XCTAssertTrue(keep.exists && window.exists, "The visible alternate must never close the window or active file")
+        if language == "en" {
+            app.typeKey("t", modifierFlags: [.shift, .command])
+            XCTAssertTrue(other.waitForExistence(timeout: 12))
+            keep.click()
+            app.typeKey("w", modifierFlags: [.option, .command])
+            XCTAssertTrue(other.waitForNonExistence(timeout: 12))
+            XCTAssertTrue(keep.exists && window.exists, "The alternate shortcut must target the same other-tab action")
+        }
+        XCTAssertEqual(try Data(contentsOf: first), Data("keep\n".utf8))
+        XCTAssertEqual(try Data(contentsOf: second), Data("other\n".utf8))
     }
 
     private func menuRowPixels(_ row: XCUIElement, named name: String) -> Data? {
@@ -1439,7 +1487,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(window.exists)
     }
 
-    func testControlClickAndMainPanelMenuRespectTheCurrentCloseTarget() throws {
+    func testControlClickAndFileMenuRespectTheCurrentCloseTarget() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let first = try fixture.file("background.txt", text: "background bytes\n")
         let second = try fixture.file("active.txt", text: "active bytes\n")
@@ -1481,8 +1529,8 @@ final class WorkspaceDockUITests: XCTestCase {
         b.click()
         a.rightClick()
         XCTAssertTrue(contextClose.waitForExistence(timeout: 8))
-        app.menuBarItems["Workspace"].click()
-        let close = app.menuBarItems["Workspace"].menuItems["Close Tab"]
+        app.menuBarItems["File"].click()
+        let close = app.menuBarItems["File"].menuItems["Close"]
         XCTAssertTrue(close.waitForExistence(timeout: 8))
         close.click()
         XCTAssertTrue(b.waitForNonExistence(timeout: 12),

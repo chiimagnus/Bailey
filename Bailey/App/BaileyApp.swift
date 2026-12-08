@@ -327,8 +327,27 @@ private struct BaileyCommands: Commands {
             }
             .keyboardShortcut(menuShortcut(.settings))
         }
-        CommandGroup(replacing: .newItem) {}
-        CommandGroup(replacing: .saveItem) {}
+        CommandGroup(replacing: .newItem) {
+            Button(String(localized: "New File…", table: "Sidebar")) {
+                let action = manager?.newItemAction(isDirectory: false)
+                Task { await action?() }
+            }
+            .keyboardShortcut(newFileShortcut)
+            .disabled(manager?.selectedProject == nil)
+
+            Button(String(localized: "New Folder…", table: "Sidebar")) {
+                let action = manager?.newItemAction(isDirectory: true)
+                Task { await action?() }
+            }
+            .keyboardShortcut(newFolderShortcut)
+            .disabled(manager?.selectedProject == nil)
+
+            Button(String(localized: "Open File…", table: "Interface")) {
+                manager?.chooseFiles()
+            }
+            .keyboardShortcut(menuShortcut(.openFile))
+            .disabled(manager?.selectedProject == nil)
+        }
         CommandGroup(replacing: .help) {
             Button(String(localized: "Bailey Help", table: "Interface")) {
                 NSWorkspace.shared.open(URL(string: "https://github.com/chiimagnus/Bailey/issues/new")!)
@@ -386,19 +405,6 @@ private struct BaileyCommands: Commands {
             .disabled(manager == nil)
 
             Divider()
-
-            Button(String(localized: "Close Tab", table: "Interface")) {
-                let owner = manager ?? NSApp.keyWindow.flatMap { application.owner(of: $0) }
-                if let owner { owner.closeActivePanelOrWindow() }
-                else { NSApp.keyWindow?.performClose(nil) }
-            }
-            .keyboardShortcut("w", modifiers: .command)
-            .modifierKeyAlternate(.option) {
-                Button(String(localized: "Close Other Tabs", table: "Interface")) {
-                    manager?.closeOtherPanels()
-                }
-                .disabled(manager?.canCloseOtherPanels != true)
-            }
 
             Button(reopenOwner?.reopenMenuTitle ?? String(localized: "Reopen Closed Tab", table: "Interface")) {
                 reopenOwner?.reopenLastClosed()
@@ -558,29 +564,7 @@ private struct BaileyCommands: Commands {
             .disabled(manager?.selectedProject == nil)
         }
 
-        CommandMenu(String(localized: "File", table: "Interface")) {
-            Button(String(localized: "New File…", table: "Sidebar")) {
-                let action = manager?.newItemAction(isDirectory: false)
-                Task { await action?() }
-            }
-            .keyboardShortcut(newFileShortcut)
-            .disabled(manager?.selectedProject == nil)
-
-            Button(String(localized: "New Folder…", table: "Sidebar")) {
-                let action = manager?.newItemAction(isDirectory: true)
-                Task { await action?() }
-            }
-            .keyboardShortcut(newFolderShortcut)
-            .disabled(manager?.selectedProject == nil)
-
-            Button(String(localized: "Open File…", table: "Interface")) {
-                manager?.chooseFiles()
-            }
-            .keyboardShortcut(menuShortcut(.openFile))
-            .disabled(manager?.selectedProject == nil)
-
-            Divider()
-
+        CommandGroup(after: .saveItem) {
             let previewTitle = manager?.filePreviewMenuTitle
             let togglePreview = Button(previewTitle ?? FilePreviewMode.preview.title) {
                 manager?.toggleFilePreview()

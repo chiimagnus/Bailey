@@ -433,26 +433,49 @@ final class AppIdentityTests: XCTestCase {
     }
 
     @MainActor
-    func testPanelCloseShortcutIsNativeInBothMenus() throws {
+    func testFileMenuUsesNativeCloseSlotWithoutDuplicatingShortcuts() throws {
         let main = try XCTUnwrap(NSApp.mainMenu)
-        let panel = try XCTUnwrap(main.items.first {
-            $0.title == WorkspaceMenuTitles.workspace
-        }?.submenu)
-        let close = try XCTUnwrap(panel.items.first {
-            $0.title == String(localized: "Close Tab", table: "Interface")
-        })
+        let fileMenus = main.items.filter {
+            $0.title == String(localized: "File", table: "Interface")
+        }
+        XCTAssertEqual(fileMenus.count, 1, "File commands must extend the system File menu")
+        let file = try XCTUnwrap(fileMenus.first?.submenu)
+        let workspace = try XCTUnwrap(main.items.first { $0.title == WorkspaceMenuTitles.workspace }?.submenu)
+        let close = try XCTUnwrap(file.items.first { $0.action == NSSelectorFromString("closeFromFileMenu:") })
+        let alternate = try XCTUnwrap(file.items.first { $0.action == NSSelectorFromString("closeOtherTabsFromFileMenu:") })
+        let items = systemMenuItems(in: main)
         XCTAssertEqual(close.keyEquivalent, "w")
         XCTAssertEqual(close.keyEquivalentModifierMask, .command)
-        XCTAssertEqual(systemMenuItems(in: main).filter {
-            $0.keyEquivalent == "w" && $0.keyEquivalentModifierMask == .command
-        }.count, 1)
-        let alternate = try XCTUnwrap(panel.items.first {
-            $0.title == String(localized: "Close Other Tabs", table: "Interface")
-        })
+        XCTAssertFalse(close.isAlternate)
+        XCTAssertEqual(alternate.keyEquivalent, "w")
+        XCTAssertEqual(alternate.keyEquivalentModifierMask, [.command, .option])
         XCTAssertTrue(alternate.isAlternate)
-        XCTAssertTrue(alternate.keyEquivalentModifierMask.contains(.option))
-        XCTAssertEqual(panel.index(of: alternate), panel.index(of: close) + 1)
-
+        XCTAssertTrue(close.target === alternate.target)
+        XCTAssertNotEqual(close.title, String(localized: "Close Tab", table: "Interface"))
+        XCTAssertEqual(alternate.title, String(localized: "Close Other Tabs", table: "Interface"))
+        XCTAssertEqual(file.index(of: alternate), file.index(of: close) + 1)
+        XCTAssertFalse(workspace.items.contains { $0.keyEquivalent == "w" })
+        for modifiers: NSEvent.ModifierFlags in [.command, [.command, .option]] {
+            XCTAssertEqual(items.filter {
+                $0.keyEquivalent == "w" && $0.keyEquivalentModifierMask == modifiers
+            }.count, 1)
+        }
+        XCTAssertFalse(items.contains { $0.action == NSSelectorFromString("closeAll:") },
+                       "The default alternate must not escape Bailey's tab close scope")
+        XCTAssertEqual(items.filter {
+            $0.keyEquivalent == "s" && $0.keyEquivalentModifierMask == .command
+        }.count, 1, "Restoring File Close must not add a duplicate Save command")
+        // SwiftUI can reinsert its own Close All during scene menu regeneration.
+        let regenerated = NSMenuItem(title: "Close All", action: NSSelectorFromString("closeAll:"),
+                                     keyEquivalent: "w")
+        regenerated.keyEquivalentModifierMask = [.command, .option]
+        regenerated.isAlternate = true
+        file.insertItem(regenerated, at: file.index(of: alternate) + 1)
+        defer { if regenerated.menu === file { file.removeItem(regenerated) } }
+        XCTAssertFalse(file.items.contains { $0 === regenerated },
+                       "Do not leave a system-owned alternate that can redraw Close All")
+        XCTAssertEqual(file.items.filter { $0.keyEquivalent == "w" && $0.isAlternate }.count, 1)
+        XCTAssertEqual(file.index(of: alternate), file.index(of: close) + 1)
         let context = NSHostingMenu(rootView:
             Button("Close Tab", action: {}).keyboardShortcut("w", modifiers: .command)
         )
