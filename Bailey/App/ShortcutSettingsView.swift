@@ -104,6 +104,7 @@ struct ShortcutSettingsToolbar: ToolbarContent {
                       ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
                     .symbolRenderingMode(.palette)
                     .foregroundStyle(filter.hasAppliedOptions ? Color.white : Color.primary, Color.accentColor)
+                    .scaleEffect(filter.hasAppliedOptions ? 1.85 : 1)
             }
             .accessibilityLabel(Text("Filters", tableName: "Settings"))
             .accessibilityIdentifier("bailey.settings.shortcuts.filters")
