@@ -53,6 +53,10 @@ final class GitTagActionTests: XCTestCase {
         return location
     }
 
+    private func remoteRefs(in remote: URL) throws -> String {
+        try git(["--git-dir", remote.path, "for-each-ref", "--format=%(refname) %(objectname) %(objecttype)"])
+    }
+
     private func settle() async throws {
         let deadline = Date().addingTimeInterval(15)
         while !model.hasResolvedStatus || model.isBusy || model.isRefreshing {
@@ -269,7 +273,12 @@ final class GitTagActionTests: XCTestCase {
 
     func testCreateThenPushUsesActualNewTagOIDWithoutWaitingForStatusSnapshot() async throws {
         let remotePath = try remote("origin")
+        let first = try git(["rev-parse", "HEAD"])
+        try git(["tag", "-a", "-m", "unrelated release notes", "legacy", first])
+        try git(["commit", "--allow-empty", "-qm", "latest"])
         let head = try git(["rev-parse", "HEAD"])
+        try git(["config", "push.followTags", "true"])
+        XCTAssertTrue(try remoteRefs(in: remotePath).isEmpty)
         try await refresh()
         let target = model.actionTarget()
         let pushed = expectation(description: "push the newly created lightweight tag")
@@ -287,14 +296,33 @@ final class GitTagActionTests: XCTestCase {
         await fulfillment(of: [pushed], timeout: 15)
         try await settle()
         XCTAssertNil(model.lastError, model.lastError ?? "")
-        let onRemote = GitCommandExecution.run(
-            ["--git-dir", remotePath.path, "rev-parse", "refs/tags/immediate"],
-            in: directory.path
-        )
-        XCTAssertEqual(onRemote.status, 0, onRemote.stderr)
-        XCTAssertEqual(onRemote.stdout.trimmingCharacters(in: .whitespacesAndNewlines), head)
+        XCTAssertEqual(try remoteRefs(in: remotePath), "refs/tags/immediate \(head) commit")
         XCTAssertEqual(try git(["rev-parse", "refs/tags/immediate"]), head)
         XCTAssertEqual(try git(["rev-parse", "HEAD"]), head)
+        XCTAssertEqual(try git(["config", "push.followTags"]), "true")
+    }
+
+    func testPushExistingAnnotatedTagOnlyToSelectedRemotesDespiteFollowTags() async throws {
+        let origin = try remote("origin")
+        let backup = try remote("backup")
+        let unselected = try remote("unselected")
+        let first = try git(["rev-parse", "HEAD"])
+        try git(["tag", "-a", "-m", "unrelated release notes", "legacy", first])
+        try git(["commit", "--allow-empty", "-qm", "latest"])
+        try git(["tag", "-a", "-m", "selected release notes", "release/v2"])
+        let selectedOID = try git(["rev-parse", "refs/tags/release/v2"])
+        try git(["config", "push.followTags", "true"])
+        try await refresh()
+
+        model.pushTag("release/v2", to: ["origin", "backup"], target: model.actionTarget())
+        try await settle()
+
+        XCTAssertNil(model.lastError, model.lastError ?? "")
+        let selected = "refs/tags/release/v2 \(selectedOID) tag"
+        XCTAssertEqual(try remoteRefs(in: origin), selected)
+        XCTAssertEqual(try remoteRefs(in: backup), selected)
+        XCTAssertTrue(try remoteRefs(in: unselected).isEmpty)
+        XCTAssertEqual(try git(["config", "push.followTags"]), "true")
     }
 
     func testAnnotatedTagArchiveUsesSelectedCommitInsteadOfCurrentHead() async throws {

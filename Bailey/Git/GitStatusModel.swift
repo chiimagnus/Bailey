@@ -3418,7 +3418,7 @@ final class GitStatusModel {
             return
         }
         let commands = selectedRemotes.map {
-            ["push", $0, refName + ":" + refName]
+            ["push", "--no-follow-tags", $0, refName + ":" + refName]
         }
         perform(
             label: String(localized: "Push tag \(name)", table: "Git"),
