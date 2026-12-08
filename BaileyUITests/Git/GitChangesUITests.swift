@@ -3,6 +3,71 @@ import XCTest
 
 @MainActor
 final class GitChangesUITests: XCTestCase {
+    func testExpandedChangesRemainsVisibleWhileBrowsingHistoryAndRefreshing() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let working = try fixture.file("working-anchor.txt", text: "working base\n")
+        let historic = try fixture.file("review.txt", text: "old history bytes\n")
+        try fixture.initializeGit()
+        try Data("new history bytes\n".utf8).write(to: historic)
+        try fixture.git(["add", "--", "review.txt"])
+        try fixture.git(["commit", "-qm", "Viewport history"])
+        let head = try fixture.git(["rev-parse", "HEAD"])
+        try Data("working current\n".utf8).write(to: working)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        app.typeKey("g", modifierFlags: [.command, .shift])
+
+        func waitForAction(_ item: XCUIElement, _ message: String) {
+            let match = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                item.exists && item.isHittable
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [match], timeout: 15), .completed, message)
+        }
+        let disclosure = window.buttons["CHANGES"]
+        waitForAction(disclosure, "The native Changes disclosure is the test entry.")
+        let gitScroll = window.scrollViews.containing(.button, identifier: "CHANGES").firstMatch
+        XCTAssertTrue(gitScroll.exists, "Changes and Graph belong to the same Git scroll view.")
+        let existing = WorkspaceUITestSupport.fileRow(working, in: gitScroll, relativeTo: fixture.root)
+        waitForAction(existing, "Initially, Changes must contain the one modified file.")
+        disclosure.click()
+        XCTAssertTrue(existing.waitForNonExistence(timeout: 8))
+        disclosure.click()
+        waitForAction(existing, "Keep Changes expanded before opening history.")
+        let commit = gitScroll.buttons["Viewport history"]
+        waitForAction(commit, "The real history row must be reachable before the refresh.")
+        if commit.value as? String != "Expanded" { commit.click() }
+        let historical = window.descendants(matching: .any).matching(identifier: "bailey.git.history.file")
+            .matching(NSPredicate(format: "label ENDSWITH %@", ", review.txt")).firstMatch
+        waitForAction(historical, "Open a committed file rather than any working-tree file.")
+        historical.click()
+        let displayedHistory = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            window.textViews.allElementsBoundByIndex.contains {
+                ($0.value as? String)?.contains("new history bytes") == true
+            }
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [displayedHistory], timeout: 15), .completed)
+
+        let added = try (0..<18).map { index in
+            try fixture.file("incoming/\(index).txt", text: "untracked \(index)\n")
+        }
+        window.buttons["Refresh Git Status"].click()
+        let header = window.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@", "CHANGES, 19 items")).firstMatch
+        XCTAssertTrue(header.waitForExistence(timeout: 25), "The real status snapshot must report 19 files.")
+        let first = WorkspaceUITestSupport.fileRow(try XCTUnwrap(added.first), in: gitScroll,
+                                                  relativeTo: fixture.root)
+        waitForAction(first, "An expanded Changes header must have visible rows after the external refresh.")
+        first.click()
+        let changedBody = window.textViews.matching(NSPredicate(format: "value == %@", "untracked 0\n")).firstMatch
+        XCTAssertTrue(changedBody.waitForExistence(timeout: 15),
+                      "The visible row must open the newly published file, not old content.")
+        XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), head)
+        XCTAssertTrue(try fixture.git(["diff", "--cached"]).isEmpty)
+        XCTAssertEqual(try Data(contentsOf: added[0]), Data("untracked 0\n".utf8))
+    }
+
     func testCoreTimeoutKeepsFileDiffAndKeyboardBrowsingWhileGitWritesStayDisabled() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let home = try WorkspaceUITestFixture(in: self)

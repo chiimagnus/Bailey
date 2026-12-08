@@ -8126,12 +8126,12 @@ final class NativeDiffTabTests: XCTestCase {
             pane.appearance = NSAppearance(named: appearance)
             let id = UUID()
             pane.applyTypography(font: font, paragraphStyle: style, textColor: .black)
-            pane.presentReview(document, id: id, font: font, style: style, color: .black)
+            pane.presentReview(document, id: id, font: font, color: .black)
             let storage = try XCTUnwrap(pane.textView.textStorage)
             let paint = [SyntaxForegroundRun(range: keyword, color: .systemPink)]
             pane.setReviewSyntax(paint)
             pane.applyTypography(font: font, paragraphStyle: style, textColor: .systemBlue)
-            pane.presentReview(document, id: id, font: font, style: style, color: .systemBlue)
+            pane.presentReview(document, id: id, font: font, color: .systemBlue)
             // Reapply viewport foreground if AppKit invalidated its rendering attributes.
             pane.setReviewSyntax(paint)
             XCTAssertEqual(SyntaxForegroundRun.installed(
