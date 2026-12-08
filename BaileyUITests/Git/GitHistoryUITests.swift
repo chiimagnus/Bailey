@@ -510,9 +510,9 @@ final class GitHistoryUITests: XCTestCase {
             XCTAssertTrue(alert.waitForExistence(timeout: 15),
                           "Reset requires a native, window-owned confirmation sheet")
             let names = reset ? ["Yes, Reset File", "确认恢复文件"] : ["Cancel", "取消"]
-            let button = alert.buttons.matching(NSPredicate(format: "title IN %@", names)).firstMatch
+            let button = alert.buttons.matching(NSPredicate(format: "title IN %@ OR label IN %@", names, names)).firstMatch
             XCTAssertTrue(button.waitForExistence(timeout: 8),
-                          "Native NSAlert exposes localized action names as titles")
+                          "The sheet exposes localized action names without embedded key badges")
             button.click()
         }
 

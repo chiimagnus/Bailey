@@ -108,7 +108,7 @@ UI Job 必须检出完整 Git 历史：`GitChangesUITests.testRealBaileySourceHi
 ## 测试层次
 
 **尽可能由宿主测试证明行为，完整 App UI E2E 只补不可替代的用户路径。** `BaileyTests`
-可以直接测试生产 Model、真实隔离 Git／文件、`NSAlert`、最小 `NSHostingView`／`NSWindow`、
+可以直接测试生产 Model、真实隔离 Git／文件、最小 `NSHostingView`／`NSWindow`、
 TextKit／IME 和原生组件像素；并非涉及界面、真实 IO 就必须启动 App。
 只有系统菜单与选择器、实际前台键鼠、跨窗口路由、系统拖放或重启等无法通过宿主证明的行为，
 才进入 `BaileyUITests`。Unit／Integration 只是测试性质，不另设目录或比例。
