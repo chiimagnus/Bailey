@@ -35,7 +35,7 @@ nonisolated enum DockSide: String, Sendable {
 }
 
 nonisolated enum DockMetrics {
-    static let headerHeight: CGFloat = 32
+    static let headerHeight: CGFloat = 38
 }
 
 /// Hit-test directly against the pane's visible content, not a five-zone

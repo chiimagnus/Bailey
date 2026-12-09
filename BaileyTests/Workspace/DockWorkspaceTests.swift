@@ -1759,8 +1759,9 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertEqual(DockDropHitTest.edge(at: CGPoint(x: 160, y: 317), in: frame), .bottom)
         XCTAssertNil(DockDropHitTest.edge(at: CGPoint(x: 160, y: 170), in: frame))
         XCTAssertNil(DockDropHitTest.edge(at: CGPoint(x: 12, y: 25), in: frame))
-        XCTAssertNil(DockDropHitTest.edge(at: CGPoint(x: 160, y: 51.5), in: frame))
-        XCTAssertEqual(DockDropHitTest.edge(at: CGPoint(x: 160, y: 52.5), in: frame), .top)
+        let contentTop = frame.minY + DockMetrics.headerHeight
+        XCTAssertNil(DockDropHitTest.edge(at: CGPoint(x: 160, y: contentTop - 0.5), in: frame))
+        XCTAssertEqual(DockDropHitTest.edge(at: CGPoint(x: 160, y: contentTop + 0.5), in: frame), .top)
 
         let dock = DockWorkspaceModel(layout: .init())
         let groups = dock.root.groups

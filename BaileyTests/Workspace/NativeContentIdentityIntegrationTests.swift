@@ -705,8 +705,8 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
                 return dragAreas(in: host).contains { $0.bounds.width > 60 }
             }
             let blankAreas = dragAreas(in: host).map(\.bounds)
-            XCTAssertTrue(blankAreas.contains { $0.width > 100 && abs($0.height - 32) < 0.5 },
-                          "Every Dock group must retain its blank window drag surface at the 32pt height")
+            XCTAssertTrue(blankAreas.contains { $0.width > 100 && abs($0.height - DockMetrics.headerHeight) < 0.5 },
+                          "Every Dock group must retain its full-height blank window drag surface")
         }
     }
 
@@ -915,6 +915,64 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         }
         XCTAssertEqual(try XCTUnwrap(dockTabViewport(in: host)).horizontalScrollElasticity, .none,
                        "Tabs must stop bouncing when the panel widens again")
+    }
+
+    func testMarkdownPreviewRespectsDockHeaderBoundary() async throws {
+        let (root, _) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("reader.md")
+        let source = (0..<80).map { "# Heading \($0)\n\nA paragraph of readable text with a long enough line.\n" }.joined(separator: "\n")
+        try source.write(to: url, atomically: true, encoding: .utf8)
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([root])
+        manager.openFile(url.path)
+        let project = try XCTUnwrap(manager.selectedProject)
+        let tab = try XCTUnwrap(project.selectedTab)
+        guard case .file(let file) = tab.content else { return XCTFail("Expected Markdown file") }
+        XCTAssertTrue(file.setFilePreview(false))
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 1100, height: 650),
+                              styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isReleasedWhenClosed = false
+        let host = NSHostingView(rootView: ContentView(manager: manager))
+        host.sizingOptions = []
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        func layout() { host.layoutSubtreeIfNeeded(); window.displayIfNeeded() }
+        func scrolls(_ view: NSView) -> [NSScrollView] {
+            let own = (view as? NSScrollView).map { [$0] } ?? []
+            return own + view.subviews.flatMap(scrolls)
+        }
+        func frame(_ view: NSView) -> NSRect { view.convert(view.bounds, to: host) }
+        try await wait { layout(); return file.editorView?.window === window }
+        let editor = try XCTUnwrap(file.editorView as? NSScrollView)
+        let editorFrame = frame(editor)
+        let editorClip = frame(editor.contentView)
+        XCTAssertEqual(editorFrame.minY, DockMetrics.headerHeight, accuracy: 1)
+        XCTAssertTrue(file.setFilePreview(true))
+        try await wait { layout(); return file.markdownFind?.window === window }
+        let reader = try XCTUnwrap(scrolls(host).first {
+            let rect = frame($0)
+            return rect.height > 200 && rect.midX > editorFrame.minX && rect.midX < editorFrame.maxX
+                && ($0.documentView?.frame.height ?? 0) > rect.height
+        })
+        let readerFrame = frame(reader)
+        let readerClip = frame(reader.contentView)
+
+        reader.contentView.scroll(to: NSPoint(x: 0, y: 170))
+        reader.reflectScrolledClipView(reader.contentView)
+        layout()
+
+        XCTAssertEqual(readerFrame.minY, editorFrame.minY, accuracy: 1)
+        XCTAssertEqual(readerClip.minY, editorClip.minY, accuracy: 1)
+        XCTAssertEqual(reader.contentInsets.top, 0, accuracy: 1)
+        XCTAssertEqual(readerFrame.maxY, editorFrame.maxY, accuracy: 1)
+        XCTAssertEqual(readerClip.maxY, editorClip.maxY, accuracy: 1)
+        XCTAssertGreaterThan(reader.contentView.bounds.minY, 0)
     }
 
     func testFoldingPreservesNativeStripsAndEditorWhileParkingTools() async throws {
