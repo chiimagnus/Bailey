@@ -33,6 +33,32 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertNil(target.sourceID(from: [.init(window: UUID(), id: source.id)]))
     }
 
+    func testLanguageSelectionIsPendingUntilNextLaunchAndCanBeReverted() throws {
+        let suite = "bailey-language-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func load() -> AppSettings {
+            AppSettings(configURL: configURL, languageDefaults: defaults, languageDomain: suite)
+        }
+        for initial in AppLanguage.allCases {
+            initial.persist(in: defaults)
+            let settings = load()
+            XCTAssertEqual(settings.activeLanguage, initial)
+            XCTAssertFalse(settings.languageChangePending)
+            for selection in AppLanguage.allCases {
+                settings.language = selection
+                XCTAssertEqual(settings.activeLanguage, initial)
+                XCTAssertEqual(settings.languageChangePending, selection != initial)
+                let reopened = load()
+                XCTAssertEqual(reopened.activeLanguage, selection)
+                XCTAssertEqual(reopened.language, selection)
+                XCTAssertFalse(reopened.languageChangePending)
+            }
+            settings.language = initial
+            XCTAssertFalse(settings.languageChangePending)
+        }
+    }
+
     func testDefaultBrowserPreferencePersistsWithoutRelaunch() throws {
         let suite = "bailey.external-browser.\(UUID().uuidString)"
         let languageDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))

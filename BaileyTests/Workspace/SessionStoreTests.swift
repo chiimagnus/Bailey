@@ -510,7 +510,7 @@ final class SessionStoreTests: XCTestCase {
             TerminalHistoryStore.save(previousHistories)
         }
         for count in [1, 2, 3] {
-            for action in ["relaunch", "terminate", "close", "debounce"] {
+            for action in ["flush", "terminate", "close", "debounce"] {
                 let snapshots = (0..<count).map { index in
                     SessionSnapshot(projects: [.init(
                         customDirectory: "/fixture/\(index)",
@@ -533,7 +533,7 @@ final class SessionStoreTests: XCTestCase {
                 let window = application.makeWindow()
                 window.selectedProject?.customDirectory = "/fixture/updated"
                 switch action {
-                case "relaunch": await application.saveForRelaunch()
+                case "flush": await application.flushSessionSnapshot()
                 case "terminate": _ = await application.saveBeforeTermination()
                 case "close":
                     window.windowClosed()
@@ -626,7 +626,7 @@ final class SessionStoreTests: XCTestCase {
             var priorLayout = defaults.data(forKey: "workspaceSnapshot")
             for sample in 0..<32 {
                 let begin = ProcessInfo.processInfo.systemUptime
-                await application.saveForRelaunch()
+                await application.flushSessionSnapshot()
                 let elapsed = (ProcessInfo.processInfo.systemUptime - begin) * 1_000
                 let current = try historyDiskEntry()
                 let currentLayout = defaults.data(forKey: "workspaceSnapshot")
@@ -889,14 +889,14 @@ final class SessionStoreTests: XCTestCase {
             }
             XCTAssertEqual(project.tabs.count, samples.count)
         }
-        await application.saveForRelaunch()
+        await application.flushSessionSnapshot()
         let snapshots = SessionStore.load()
         XCTAssertEqual(snapshots.count, 2)
         oldWindows.forEach { $0.windowClosed() }
         await application.finishPendingSnapshotWrite()
         oldWindows.removeAll()
         // Closing the first live window updates the store; restore the exact
-        // two-window snapshot captured by the relaunch action above.
+        // two-window snapshot captured by the explicit flush above.
         SessionStore.save(snapshots)
         let restoredApplication = WorkspaceApplication(persistence: .restore)
         await restoredApplication.finishLoadingRestoration()

@@ -148,14 +148,14 @@ final class AppSettings {
     static let defaultFilesExclude = FilesExcludeGlob.defaults.patterns
 
     /// The language this process launched with, kept separate from the pending
-    /// selection so Settings can explain when a relaunch is required.
+    /// selection so Settings can explain when a language change is pending.
     let activeLanguage: AppLanguage
 
     var language: AppLanguage {
         didSet { language.persist(in: languageDefaults) }
     }
 
-    var languageRequiresRelaunch: Bool {
+    var languageChangePending: Bool {
         language != activeLanguage
     }
 

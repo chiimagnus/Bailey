@@ -175,8 +175,7 @@ actor SessionStore {
         else { return false }
         let previous = defaults.data(forKey: key)
         defaults.set(data, forKey: key)
-        // A relaunch can open another process immediately; the old layout
-        // must no longer be on disk before we prune its history keys.
+        // Persist the new layout before pruning history keys it no longer references.
         guard defaults.synchronize() else {
             defaults.set(previous, forKey: key)
             return false
