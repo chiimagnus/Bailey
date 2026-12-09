@@ -45,7 +45,7 @@ final class KeyboardShortcutsTests: XCTestCase {
             XCTAssertNil(settings.shortcut(for: command))
             XCTAssertFalse(settings.hasShortcutOverride(for: command))
             XCTAssertTrue(command.isCustomizable)
-            XCTAssertEqual(command.category, .workspace)
+            XCTAssertEqual(command.category, .layout)
         }
         let left = try XCTUnwrap(ShortcutBinding(configValue: "control+command+["))
         let right = try XCTUnwrap(ShortcutBinding(configValue: "control+command+]"))
@@ -75,8 +75,8 @@ final class KeyboardShortcutsTests: XCTestCase {
     func testAdditionalUnboundCommandsUseExistingSettingsAndConflictResolution() throws {
         let settings = load()
         let commands: [(ShortcutCommand, ShortcutCommand.Category)] = [
-            (.toggleExcludedFiles, .files), (.showProjects, .workspace), (.addSSHItems, .workspace),
-            (.closeProject, .workspace), (.newBrowserTab, .browser), (.stopLoading, .browser),
+            (.toggleExcludedFiles, .files), (.showProjects, .project), (.addSSHItems, .project),
+            (.closeProject, .project), (.newBrowserTab, .browser), (.stopLoading, .browser),
             (.openInDefaultBrowser, .browser)
         ]
         let binding = try XCTUnwrap(ShortcutBinding(configValue: "control+command+j"))

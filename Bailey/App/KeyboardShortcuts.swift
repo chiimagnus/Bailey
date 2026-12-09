@@ -89,14 +89,19 @@ enum ShortcutCommand: String, CaseIterable {
     private var positionLabel: String { String(rawValue.suffix(1)) }
 
     enum Category: String, CaseIterable, Identifiable {
-        case workspace, files, git, terminal, browser, window
+        case workspace, space, project, tabs, layout, files, editor, git, terminal, browser, window
 
         var id: Self { self }
 
         var title: LocalizedStringResource {
             switch self {
             case .workspace: LocalizedStringResource("Workspace", table: "Settings")
+            case .space: LocalizedStringResource("Space", table: "Interface")
+            case .project: LocalizedStringResource("Project", table: "Interface")
+            case .tabs: LocalizedStringResource("Tabs", table: "Settings")
+            case .layout: LocalizedStringResource("Layout", table: "Settings")
             case .files: LocalizedStringResource("File Manager", table: "Sidebar")
+            case .editor: LocalizedStringResource("Editor", table: "Settings")
             case .git: LocalizedStringResource("Git", table: "Settings")
             case .terminal: LocalizedStringResource("Terminal", table: "Terminal")
             case .browser: LocalizedStringResource("Browser", table: "Browser")
@@ -117,20 +122,22 @@ enum ShortcutCommand: String, CaseIterable {
 
     var category: Category {
         switch self {
-        case .settings, .commandPalette, .restoreClosedItem, .nextSpace, .previousSpace, .addProjects, .nextProject, .previousProject, .nextTab, .previousTab,
-             .toggleLeftPanels, .toggleRightPanels, .showProjects, .addSSHItems, .closeProject: .workspace
-        case .spacePosition1, .spacePosition2, .spacePosition3,
+        case .settings, .commandPalette, .find: .workspace
+        case .nextSpace, .previousSpace, .spacePosition1, .spacePosition2, .spacePosition3,
              .spacePosition4, .spacePosition5, .spacePosition6,
-             .spacePosition7, .spacePosition8, .spacePosition9: .workspace
-        case .projectPosition1, .projectPosition2, .projectPosition3,
+             .spacePosition7, .spacePosition8, .spacePosition9: .space
+        case .showProjects, .addProjects, .addSSHItems, .closeProject, .nextProject, .previousProject,
+             .projectPosition1, .projectPosition2, .projectPosition3,
              .projectPosition4, .projectPosition5, .projectPosition6,
-             .projectPosition7, .projectPosition8, .projectPosition9: .workspace
-        case .tabPosition1, .tabPosition2, .tabPosition3,
+             .projectPosition7, .projectPosition8, .projectPosition9: .project
+        case .restoreClosedItem, .nextTab, .previousTab, .tabPosition1, .tabPosition2, .tabPosition3,
              .tabPosition4, .tabPosition5, .tabPosition6,
-             .tabPosition7, .tabPosition8, .tabPosition9: .workspace
-        case .newFile, .newFolder, .openFile, .saveFile, .find, .showFiles,
+             .tabPosition7, .tabPosition8, .tabPosition9: .tabs
+        case .toggleLeftPanels, .toggleRightPanels: .layout
+        case .newFile, .newFolder, .openFile, .showFiles,
              .copyAbsolutePath, .copyRelativePath, .revealInFinder, .moveFilesHere, .deselect,
-             .togglePreview, .sideBySidePreview, .toggleExcludedFiles: .files
+             .toggleExcludedFiles: .files
+        case .saveFile, .togglePreview, .sideBySidePreview: .editor
         case .showGit, .stageAll, .diffLayout, .commit: .git
         case .newTerminal, .clearTerminal: .terminal
         case .newBrowserTab, .focusAddressBar, .reloadPage, .stopLoading, .openInDefaultBrowser: .browser

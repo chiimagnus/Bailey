@@ -27,16 +27,34 @@ final class ShortcutSettingsTests: XCTestCase {
     }
 
     func testShortcutRowsKeepTheirDisplayGroupsWithoutRestrictingSearch() {
-        let commands: [ShortcutCommand] = [.commandPalette, .showFiles, .showGit, .newTerminal, .reloadPage, .newWindow]
-        let entries = commands.map { ShortcutSettingsEntry(command: $0, binding: $0.defaultBinding, hasOverride: false) }
-        let categories: [ShortcutCommand.Category] = [.workspace, .files, .git, .terminal, .browser, .window]
-        XCTAssertEqual(ShortcutCommand.Category.allCases, categories)
-        XCTAssertEqual(entries.map(\.category), categories)
+        let groups: [(String, [ShortcutCommand])] = [
+            ("workspace", [.commandPalette]),
+            ("space", [.nextSpace, .previousSpace] + (0..<9).compactMap { ShortcutCommand.PositionFamily.space.command(at: $0) }),
+            ("project", [.showProjects, .addProjects, .addSSHItems, .closeProject, .nextProject, .previousProject]
+                + (0..<9).compactMap { ShortcutCommand.PositionFamily.project.command(at: $0) }),
+            ("tabs", [.restoreClosedItem, .nextTab, .previousTab]
+                + (0..<9).compactMap { ShortcutCommand.PositionFamily.tab.command(at: $0) }),
+            ("layout", [.toggleLeftPanels, .toggleRightPanels]),
+            ("files", [.showFiles, .toggleExcludedFiles]),
+            ("editor", [.togglePreview, .sideBySidePreview]),
+            ("git", [.showGit, .commit, .stageAll, .diffLayout]),
+            ("terminal", [.newTerminal, .clearTerminal]),
+            ("browser", [.newBrowserTab, .focusAddressBar, .reloadPage, .stopLoading, .openInDefaultBrowser]),
+            ("window", [.newWindow, .zoomIn, .zoomOut, .resetZoom])
+        ]
+        XCTAssertEqual(ShortcutCommand.Category.allCases.map(\.rawValue), groups.map(\.0))
+        let editable = ShortcutCommand.allCases.filter(\.isCustomizable)
+        XCTAssertEqual(Set(groups.flatMap(\.1)), Set(editable))
+        XCTAssertEqual(groups.flatMap(\.1).count, editable.count)
+        for (category, commands) in groups {
+            XCTAssertEqual(editable.filter { $0.category.rawValue == category }, commands, category)
+        }
 
+        let entries = editable.map { ShortcutSettingsEntry(command: $0, binding: $0.defaultBinding, hasOverride: false) }
         var search = ShortcutSettingsSearch()
-        XCTAssertEqual(entries.filter(search.includes).map(\.id), commands)
-        search.query = "new"
-        XCTAssertEqual(entries.filter(search.includes).map(\.id), [.newTerminal, .newWindow])
+        XCTAssertEqual(entries.filter(search.includes).map(\.id), editable)
+        search.query = "new terminal"
+        XCTAssertEqual(entries.filter(search.includes).map(\.id), [.newTerminal])
     }
 
     func testScopeHintDescribesTheEffectiveBindingRatherThanTheStoredOverride() {
