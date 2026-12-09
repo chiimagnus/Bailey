@@ -3,6 +3,42 @@ import XCTest
 
 @MainActor
 final class WorkspaceDockUITests: XCTestCase {
+    func testFullScreenReclaimsTrafficLightSpaceAndRestoresItOnExit() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        let window = app.windows.firstMatch
+        let left = window.buttons["bailey.dock.sidebar.left"]
+        let right = window.buttons["bailey.dock.sidebar.right"]
+        let projects = window.buttons["bailey.dock.projects"]
+        XCTAssertTrue(left.waitForExistence(timeout: 10))
+        XCTAssertTrue(right.exists && projects.exists)
+        let windowedInset = left.frame.minX - window.frame.minX
+        XCTAssertEqual(windowedInset, 80, accuracy: 3)
+        let windowedGap = projects.frame.minX - left.frame.maxX
+        func expect(_ label: String, _ predicate: @escaping () -> Bool) {
+            let state = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in predicate() }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [state], timeout: 15), .completed, label)
+        }
+        app.typeKey("f", modifierFlags: [.control, .command])
+        expect("Native fullscreen removes the traffic-light reservation") {
+            left.exists && abs(left.frame.minX - window.frame.minX - 4) < 3
+                && projects.exists && abs(projects.frame.minX - left.frame.maxX - windowedGap) < 3
+        }
+        XCTAssertEqual(left.frame.midY, projects.frame.midY, accuracy: 2)
+        left.click()
+        expect("Fullscreen left side folds without moving its button") {
+            !projects.exists && left.label == "Show Left Panels" && abs(left.frame.minX - window.frame.minX - 4) < 3
+        }
+        left.click()
+        expect("Fullscreen left side restores") { projects.exists && left.label == "Hide Left Panels" }
+        app.typeKey("f", modifierFlags: [.control, .command])
+        expect("Windowed traffic-light reservation restored") {
+            left.exists && projects.exists && abs(left.frame.minX - window.frame.minX - windowedInset) < 3
+        }
+        XCTAssertEqual(projects.frame.minX - left.frame.maxX, windowedGap, accuracy: 3)
+    }
+
     func testSideButtonsFoldAndRestoreExistingDockWithoutClosingTabs() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

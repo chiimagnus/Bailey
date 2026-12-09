@@ -7,6 +7,7 @@ import SwiftUI
 struct WindowChromeAccessor: NSViewRepresentable {
     static let buttonLeading: CGFloat = 16
     static let buttonSpacing: CGFloat = 20
+    static let leadingReserve: CGFloat = 76
 
     private let onAttach: (NSWindow) -> Void
     private let needsPreparation: () -> Bool

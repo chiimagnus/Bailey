@@ -331,6 +331,8 @@ final class WorkspaceWindowModel {
 
     @ObservationIgnored private var isInitialized = false
     @ObservationIgnored private var windowCloseObservation: AnyCancellable?
+    @ObservationIgnored private var fullScreenObservation: AnyCancellable?
+    private(set) var isFullScreen = false
     @ObservationIgnored private var didCloseWindow = false
     /// The stable terminal/editor responder displaced by the command palette's
     /// search field. AppKit field editors are deliberately excluded because a
@@ -744,8 +746,16 @@ final class WorkspaceWindowModel {
             windowCloseObservation = NotificationCenter.default
                 .publisher(for: NSWindow.willCloseNotification, object: window)
                 .sink { [weak self] _ in self?.windowClosed() }
+            fullScreenObservation = Publishers.Merge(
+                NotificationCenter.default.publisher(for: NSWindow.didEnterFullScreenNotification, object: window),
+                NotificationCenter.default.publisher(for: NSWindow.didExitFullScreenNotification, object: window)
+            ).sink { [weak self, weak window] _ in
+                guard let window else { return }
+                self?.isFullScreen = window.styleMask.contains(.fullScreen)
+            }
         }
         self.window = window
+        isFullScreen = window.styleMask.contains(.fullScreen)
         dialogs.attach(to: window)
         application.didAttach(self)
     }
@@ -2275,7 +2285,9 @@ final class WorkspaceWindowModel {
         browserRestoration = nil
         tabSwitcher.cancel()
         windowCloseObservation = nil
+        fullScreenObservation = nil
         window = nil
+        isFullScreen = false
         application.windowClosed(self)
         guard !application.isQuitting else { return }
         let closingProjects = projects

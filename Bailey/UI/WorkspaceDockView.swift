@@ -396,7 +396,7 @@ private struct DockTreeView: View {
             .overlay(alignment: .topLeading) {
                 if hasLeftSide, let project {
                     sideButton(.left, project: project)
-                        .padding(.leading, 80)
+                        .padding(.leading, (manager.isFullScreen ? 0 : WindowChromeAccessor.leadingReserve) + 4)
                         .padding(.top, (DockMetrics.headerHeight - 22) / 2)
                 }
             }
@@ -474,7 +474,9 @@ private struct EmptyDockGroup: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {
-                if isTopLeft { WindowDragArea().frame(width: 76) }
+                if isTopLeft && !manager.isFullScreen {
+                    WindowDragArea().frame(width: WindowChromeAccessor.leadingReserve)
+                }
                 ForEach(group.items, id: \.self) { item in
                     Label(item.label(project: nil), systemImage: item.symbol)
                         .font(.system(size: 11.5))
@@ -680,11 +682,14 @@ struct DockTabGroupView: View {
             let comparison = displayedComparison
             let layoutButtonWidth: CGFloat = comparison == nil ? 0 : 26
             let sideButtonWidth: CGFloat = (showsLeftSideButton ? 26 : 0) + (showsRightSideButton ? 26 : 0)
-            let dragWidth = isTopLeft ? (showsLeftSideButton ? 76 : min(76, max(0, geometry.size.width - 124 - layoutButtonWidth))) : 0
+            let reserve = WindowChromeAccessor.leadingReserve
+            let dragWidth = isTopLeft && !manager.isFullScreen
+                ? (showsLeftSideButton ? reserve : min(reserve, max(0, geometry.size.width - 124 - layoutButtonWidth))) : 0
+            let leadingPadding: CGFloat = showsLeftSideButton && manager.isFullScreen ? 4 : 0
             HStack(spacing: 4) {
                 if dragWidth > 0 { WindowDragArea().frame(width: dragWidth) }
                 if showsLeftSideButton { Color.clear.frame(width: 22, height: 22).allowsHitTesting(false) }
-                tabStrip(maxWidth: max(0, geometry.size.width - dragWidth - 44 - layoutButtonWidth - sideButtonWidth))
+                tabStrip(maxWidth: max(0, geometry.size.width - dragWidth - leadingPadding - 44 - layoutButtonWidth - sideButtonWidth))
                 if let (tabID, diff) = comparison {
                     headerAction(.diffLayout) { diffLayoutButton(diff, tabID: tabID) }
                 }
@@ -692,6 +697,7 @@ struct DockTabGroupView: View {
                 WindowDragArea().frame(minWidth: 0, maxWidth: .infinity)
                 if showsRightSideButton { Color.clear.frame(width: 22, height: 22).allowsHitTesting(false) }
             }
+            .padding(.leading, leadingPadding)
             .padding(.trailing, 8)
             .frame(height: geometry.size.height)
         }
