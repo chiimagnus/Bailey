@@ -777,7 +777,8 @@ final class WorkspaceWindowModel {
     /// A changed active editor selects its matching Files row without changing input focus.
     func autoRevealActiveFile(in project: Project, previous: DockItem? = nil) {
         guard !isClosed, selectedProject === project,
-              let files = project.dock.group(containing: .files), files.selected == .files else { return }
+              let files = project.dock.group(containing: .files), files.selected == .files,
+              !project.dock.hiddenGroupIDs.contains(files.id) else { return }
         let context = project.panelContext
         guard project.fileTree.syncedTarget(for: context) != nil,
               project.fileTree.renamingPath == nil, project.fileTree.draft == nil
@@ -801,7 +802,9 @@ final class WorkspaceWindowModel {
             _ = await project.fileTree.revealFile(
                 path, automatically: true, displayed: (project.displayedFilePaths, context)
             ) {
-                guard !self.isClosed, self.selectedProject === project, file.path == path else { return false }
+                guard !self.isClosed, self.selectedProject === project, file.path == path,
+                      let files = project.dock.group(containing: .files), files.selected == .files,
+                      !project.dock.hiddenGroupIDs.contains(files.id) else { return false }
                 let current = project.panelContext
                 guard current.identity == context.identity,
                       current.connectionRevision == revision,

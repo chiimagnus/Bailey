@@ -21,8 +21,9 @@ struct DockLayout {
     private(set) var panes: [Pane] = []
     private(set) var dividers: [Divider] = []
 
-    init(_ node: DockNode, in bounds: CGRect, resizing: (id: UUID, fraction: Double)? = nil) {
-        append(node, in: bounds, resizing: resizing)
+    init(_ node: DockNode, in bounds: CGRect, resizing: (id: UUID, fraction: Double)? = nil,
+         hiddenGroupIDs: Set<UUID> = []) {
+        append(node, in: bounds, original: bounds, resizing: resizing, hidden: hiddenGroupIDs)
     }
 
     var emptyProjectPaneID: UUID? {
@@ -31,32 +32,52 @@ struct DockLayout {
             ?? panes.first)?.id
     }
 
-    private mutating func append(_ node: DockNode, in bounds: CGRect,
-                                 resizing: (id: UUID, fraction: Double)?) {
+    private static func partition(_ bounds: CGRect, horizontal: Bool, firstLength: CGFloat)
+        -> (first: CGRect, divider: CGRect, second: CGRect) {
+        if horizontal {
+            let first = CGRect(x: bounds.minX, y: bounds.minY, width: firstLength, height: bounds.height)
+            let divider = CGRect(x: first.maxX, y: bounds.minY, width: 1, height: bounds.height)
+            let second = CGRect(x: divider.maxX, y: bounds.minY, width: max(0, bounds.maxX - divider.maxX), height: bounds.height)
+            return (first, divider, second)
+        }
+        let first = CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: firstLength)
+        let divider = CGRect(x: bounds.minX, y: first.maxY, width: bounds.width, height: 1)
+        let second = CGRect(x: bounds.minX, y: divider.maxY, width: bounds.width, height: max(0, bounds.maxY - divider.maxY))
+        return (first, divider, second)
+    }
+
+    private mutating func append(_ node: DockNode, in bounds: CGRect, original: CGRect,
+                                 resizing: (id: UUID, fraction: Double)?, hidden: Set<UUID>) {
         switch node {
         case .group(let group):
-            panes.append(Pane(group: group, frame: bounds))
+            if !hidden.contains(group.id) { panes.append(Pane(group: group, frame: bounds)) }
         case .split(let split):
             let horizontal = split.axis == .horizontal
             let available = max(0, (horizontal ? bounds.width : bounds.height) - 1)
+            let originalAvailable = max(0, (horizontal ? original.width : original.height) - 1)
             let fraction = resizing.flatMap { $0.id == split.id ? $0.fraction : nil } ?? split.fraction
-            let firstLength = available * fraction
-            let secondLength = max(0, available - firstLength)
-            let first: CGRect
-            let divider: CGRect
-            let second: CGRect
-            if horizontal {
-                first = CGRect(x: bounds.minX, y: bounds.minY, width: firstLength, height: bounds.height)
-                divider = CGRect(x: first.maxX, y: bounds.minY, width: 1, height: bounds.height)
-                second = CGRect(x: divider.maxX, y: bounds.minY, width: secondLength, height: bounds.height)
-            } else {
-                first = CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: firstLength)
-                divider = CGRect(x: bounds.minX, y: first.maxY, width: bounds.width, height: 1)
-                second = CGRect(x: bounds.minX, y: divider.maxY, width: bounds.width, height: secondLength)
+            let originalLength = originalAvailable * fraction
+            let full = Self.partition(original, horizontal: horizontal, firstLength: originalLength)
+            if !hidden.isEmpty {
+                let firstHidden = split.first.groups.allSatisfy { hidden.contains($0.id) }
+                let secondHidden = split.second.groups.allSatisfy { hidden.contains($0.id) }
+                if firstHidden || secondHidden {
+                    if !firstHidden { append(split.first, in: bounds, original: full.first, resizing: resizing, hidden: hidden) }
+                    if !secondHidden { append(split.second, in: bounds, original: full.second, resizing: resizing, hidden: hidden) }
+                    return
+                }
             }
-            append(split.first, in: first, resizing: resizing)
-            dividers.append(Divider(split: split, frame: divider, available: available))
-            append(split.second, in: second, resizing: resizing)
+            // Give reclaimed width to work content, not the opposite tool side.
+            // A preserved tool width is still driven by its original split ratio.
+            let preservesFirst = horizontal && !hidden.isEmpty && split.first.isToolRegion && !split.second.isToolRegion
+            let preservesSecond = horizontal && !hidden.isEmpty && split.second.isToolRegion && !split.first.isToolRegion
+            let length = preservesFirst ? min(available, originalLength)
+                : preservesSecond ? max(0, available - (originalAvailable - originalLength)) : available * fraction
+            let visible = hidden.isEmpty ? full : Self.partition(bounds, horizontal: horizontal, firstLength: length)
+            append(split.first, in: visible.first, original: full.first, resizing: resizing, hidden: hidden)
+            dividers.append(Divider(split: split, frame: visible.divider,
+                                    available: preservesFirst || preservesSecond ? originalAvailable : available))
+            append(split.second, in: visible.second, original: full.second, resizing: resizing, hidden: hidden)
         }
     }
 }
@@ -136,7 +157,7 @@ final class DockTabDragCoordinator {
     func begin(_ item: DockItem, dock: DockWorkspaceModel) {
         cancel()
         let current = dock.root
-        guard let group = current.group(containing: item) else { return }
+        guard let group = current.group(containing: item), !dock.hiddenGroupIDs.contains(group.id) else { return }
         sourceDock = dock
         source = Source(item: item, items: dock.commandTargets(for: item),
                         sourceGroupID: group.id, sourceLayout: current.mappingGroups { $0.selected = nil })
@@ -170,7 +191,9 @@ final class DockTabDragCoordinator {
         guard let source, sourceDock === dock, source.item == item else { cancel(); return }
         let current = dock.root
         guard source.sourceLayout == current.mappingGroups({ $0.selected = nil }) else { cancel(); return }
-        let hit = DockLayout(current, in: rootFrame).panes.first { $0.frame.contains(location) }
+        let hidden = dock.hiddenGroupIDs
+        guard !hidden.contains(source.sourceGroupID) else { cancel(); return }
+        let hit = DockLayout(current, in: rootFrame, hiddenGroupIDs: hidden).panes.first { $0.frame.contains(location) }
         var edge: DockEdge?
         var insertIndex: Int?
         if let hit {
@@ -198,7 +221,9 @@ final class DockTabDragCoordinator {
     func finish(project: Project) {
         defer { cancel() }
         guard let position, sourceDock === project.dock, project.dock.root.mappingGroups({ $0.selected = nil }) == position.source.sourceLayout,
-              let destination = position.destination else { return }
+              let destination = position.destination,
+              !project.dock.hiddenGroupIDs.contains(destination),
+              !project.dock.hiddenGroupIDs.contains(position.source.sourceGroupID) else { return }
         project.movePanels(
             position.item, into: destination,
             edge: position.edge, index: position.index, items: position.items,
@@ -260,6 +285,7 @@ struct WorkspaceDockView: View {
             dragging.cancel()
             dragging.useTabFrames(for: manager.selectedProject?.dock)
         }
+        .onChange(of: manager.selectedProject?.dock.hiddenGroupIDs) { dragging.cancel() }
         .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) {
             dragging.setRootFrame($0)
         }
@@ -312,15 +338,29 @@ private struct DockTreeView: View {
     var body: some View {
         let _ = themeChanges.revision
         GeometryReader { geometry in
-            let layout = DockLayout(node, in: CGRect(origin: .zero, size: geometry.size), resizing: resizing)
+            let bounds = CGRect(origin: .zero, size: geometry.size)
+            let hidden = project?.dock.hiddenGroupIDs ?? []
+            let fullLayout = DockLayout(node, in: bounds, resizing: resizing)
+            let layout = hidden.isEmpty ? fullLayout : DockLayout(node, in: bounds, resizing: resizing, hiddenGroupIDs: hidden)
+            let frames = Dictionary(uniqueKeysWithValues: layout.panes.map { ($0.id, $0.frame) })
+            let topRight = layout.panes.filter { $0.frame.minY == bounds.minY }.max { $0.frame.maxX < $1.frame.maxX }?.id
+            let hasLeftSide = project != nil && !node.sideGroups(.left).isEmpty
+            let hasRightSide = project != nil && !node.sideGroups(.right).isEmpty
             ZStack(alignment: .topLeading) {
                 let emptyBodyID = project == nil ? layout.emptyProjectPaneID : nil
-                ForEach(layout.panes) { pane in
+                // Keep folded tool views mounted, outside the visible partition,
+                // so their native tree, scroll and local editing state survive.
+                ForEach(fullLayout.panes) { pane in
+                    let visible = frames[pane.id] != nil
+                    let frame = frames[pane.id] ?? CGRect(x: -pane.frame.width - 1, y: pane.frame.minY,
+                                                          width: pane.frame.width, height: pane.frame.height)
                     Group {
                         if let project {
                             DockTabGroupView(
                                 group: pane.group, project: project, manager: manager,
-                                git: git, dragging: dragging, isTopLeft: pane.id == layout.panes.first?.id
+                                git: git, dragging: dragging, isTopLeft: pane.id == layout.panes.first?.id,
+                                showsLeftSideButton: hasLeftSide && pane.id == layout.panes.first?.id,
+                                showsRightSideButton: hasRightSide && pane.id == topRight
                             )
                         } else {
                             EmptyDockGroup(
@@ -330,8 +370,12 @@ private struct DockTreeView: View {
                             )
                         }
                     }
-                    .frame(width: pane.frame.width, height: pane.frame.height)
-                    .position(x: pane.frame.midX, y: pane.frame.midY)
+                    .frame(width: frame.width, height: frame.height)
+                    .position(x: frame.midX, y: frame.midY)
+                    .opacity(visible ? 1 : 0)
+                    .allowsHitTesting(visible)
+                    .disabled(!visible)
+                    .accessibilityHidden(!visible)
                 }
                 ForEach(layout.dividers) { entry in
                     divider(entry)
@@ -347,7 +391,45 @@ private struct DockTreeView: View {
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
+            // The controls belong to the window edge, not a pane that may
+            // move away. Their slots are reserved within the existing headers.
+            .overlay(alignment: .topLeading) {
+                if hasLeftSide, let project {
+                    sideButton(.left, project: project)
+                        .padding(.leading, 80)
+                        .padding(.top, (DockMetrics.headerHeight - 22) / 2)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if hasRightSide, let project {
+                    sideButton(.right, project: project)
+                        .padding(.trailing, 8)
+                        .padding(.top, (DockMetrics.headerHeight - 22) / 2)
+                }
+            }
         }
+    }
+
+    private func sideButton(_ side: DockSide, project: Project) -> some View {
+        let groups = project.dock.root.sideGroups(side)
+        let collapsed = !groups.isDisjoint(with: project.dock.hiddenGroupIDs)
+        let title = switch (side, collapsed) {
+        case (.left, true): String(localized: "Show Left Panels", table: "Interface")
+        case (.left, false): String(localized: "Hide Left Panels", table: "Interface")
+        case (.right, true): String(localized: "Show Right Panels", table: "Interface")
+        case (.right, false): String(localized: "Hide Right Panels", table: "Interface")
+        }
+        return ChromeIconButton(systemImage: "sidebar.\(side.rawValue)", tooltip: title, iconSize: 14) {
+            guard manager.selectedProject === project else { return }
+            if !collapsed, let active = project.dock.activeGroupID, groups.contains(active),
+               let window = manager.attachedWindow, !window.makeFirstResponder(nil) { return }
+            dragging.cancel()
+            project.dock.toggleSide(side)
+        }
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("bailey.dock.sidebar.\(side.rawValue)")
+        .onHover { manager.attachedWindow?.isMovable = !$0 }
+        .onDisappear { manager.attachedWindow?.isMovable = true }
     }
 
     private func divider(_ entry: DockLayout.Divider) -> some View {
@@ -478,6 +560,8 @@ struct DockTabGroupView: View {
     let git: GitStatusModel
     let dragging: DockTabDragCoordinator
     var isTopLeft = false
+    var showsLeftSideButton = false
+    var showsRightSideButton = false
     @State private var showingPanelPicker = false
     @FocusState private var panelPickerFocus: Bool
     @State private var isGroupHovered = false
@@ -535,7 +619,8 @@ struct DockTabGroupView: View {
 
     private func focusGroup() {
         guard manager.selectedProject === project, !manager.isCommandPaletteVisible,
-              !manager.isSSHFolderPickerVisible, manager.attachedWindow?.attachedSheet == nil else { return }
+              !manager.isSSHFolderPickerVisible, manager.attachedWindow?.attachedSheet == nil,
+              !project.dock.hiddenGroupIDs.contains(group.id) else { return }
         project.dock.activate(group.id)
         if case .tab(let id)? = project.dock.root.group(id: group.id)?.selected,
            project.selectedTabID != id {
@@ -594,15 +679,18 @@ struct DockTabGroupView: View {
         GeometryReader { geometry in
             let comparison = displayedComparison
             let layoutButtonWidth: CGFloat = comparison == nil ? 0 : 26
-            let dragWidth = isTopLeft ? min(76, max(0, geometry.size.width - 124 - layoutButtonWidth)) : 0
+            let sideButtonWidth: CGFloat = (showsLeftSideButton ? 26 : 0) + (showsRightSideButton ? 26 : 0)
+            let dragWidth = isTopLeft ? (showsLeftSideButton ? 76 : min(76, max(0, geometry.size.width - 124 - layoutButtonWidth))) : 0
             HStack(spacing: 4) {
                 if dragWidth > 0 { WindowDragArea().frame(width: dragWidth) }
-                tabStrip(maxWidth: max(0, geometry.size.width - dragWidth - 44 - layoutButtonWidth))
+                if showsLeftSideButton { Color.clear.frame(width: 22, height: 22).allowsHitTesting(false) }
+                tabStrip(maxWidth: max(0, geometry.size.width - dragWidth - 44 - layoutButtonWidth - sideButtonWidth))
                 if let (tabID, diff) = comparison {
                     headerAction(.diffLayout) { diffLayoutButton(diff, tabID: tabID) }
                 }
                 headerAction(.addPanel) { panelAddButton }
                 WindowDragArea().frame(minWidth: 0, maxWidth: .infinity)
+                if showsRightSideButton { Color.clear.frame(width: 22, height: 22).allowsHitTesting(false) }
             }
             .padding(.trailing, 8)
             .frame(height: geometry.size.height)

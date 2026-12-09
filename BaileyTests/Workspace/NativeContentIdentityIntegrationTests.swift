@@ -917,6 +917,60 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
                        "Tabs must stop bouncing when the panel widens again")
     }
 
+    func testFoldingPreservesNativeStripsAndEditorWhileParkingTools() async throws {
+        let (root, _) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fileURL = root.appendingPathComponent("fold.txt")
+        try "Retained document\n".write(to: fileURL, atomically: true, encoding: .utf8)
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([root])
+        manager.openFile(fileURL.path)
+        let project = try XCTUnwrap(manager.selectedProject)
+        let tab = try XCTUnwrap(project.selectedTab)
+        guard case .file(let file) = tab.content else { return XCTFail("Expected file") }
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 1200, height: 700),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        let host = NSHostingView(rootView: WorkspaceDockView(manager: manager, git: GitStatusModel()))
+        host.sizingOptions = []
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderBack(nil)
+        func strips(_ view: NSView) -> [TreeKeyboardView] {
+            if let keyboard = view as? TreeKeyboardView,
+               keyboard.accessibilityIdentifier() == "bailey.dock.tabstrip" { return [keyboard] }
+            return view.subviews.flatMap(strips)
+        }
+        func readers(_ view: NSView) -> [DockGroupFocusView] {
+            (view as? DockGroupFocusView).map { [$0] } ?? view.subviews.flatMap(readers)
+        }
+        func layout() { host.layoutSubtreeIfNeeded(); window.displayIfNeeded() }
+        try await wait { layout(); return strips(host).count == 3 && readers(host).count == 3 && file.editorView?.window === window }
+        let originalStrips = strips(host)
+        let originalEditor = try XCTUnwrap(file.editorView)
+        let originalRoot = project.dock.root
+        for side in [DockSide.right, .left, .right, .left] {
+            project.dock.toggleSide(side)
+            let hidden = project.dock.hiddenGroupIDs
+            try await wait {
+                layout()
+                let visible = readers(host).filter { reader in
+                    reader.convert(reader.bounds, to: host).intersects(host.bounds)
+                }
+                return Set(visible.map(\.groupID)) == Set(originalRoot.groups.map(\.id)).subtracting(hidden)
+                    && strips(host).count == originalStrips.count
+            }
+            XCTAssertTrue(originalStrips.allSatisfy { original in strips(host).contains { $0 === original } })
+            XCTAssertTrue(file.editorView === originalEditor)
+            XCTAssertTrue(originalEditor.window === window)
+            XCTAssertEqual(file.nativeTextStorage.string, "Retained document\n")
+            XCTAssertEqual(project.dock.root, originalRoot)
+        }
+        XCTAssertTrue(project.dock.hiddenGroupIDs.isEmpty)
+    }
+
     func testSplitAndMergePreserveUnchangedGroupsNativeTabStrips() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
