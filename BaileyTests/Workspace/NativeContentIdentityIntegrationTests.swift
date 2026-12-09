@@ -973,6 +973,28 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         XCTAssertEqual(readerFrame.maxY, editorFrame.maxY, accuracy: 1)
         XCTAssertEqual(readerClip.maxY, editorClip.maxY, accuracy: 1)
         XCTAssertGreaterThan(reader.contentView.bounds.minY, 0)
+
+        // The native window layout, not a fixed titlebar height, determines the
+        // inset. Changing the native titlebar must not move the Dock boundary.
+        for fullSize in [false, true] {
+            if fullSize { window.styleMask.insert(.fullSizeContentView) }
+            else { window.styleMask.remove(.fullSizeContentView) }
+            window.setContentSize(NSSize(width: fullSize ? 1100 : 850, height: fullSize ? 650 : 530))
+            try await wait {
+                layout()
+                return reader.window === window && abs(frame(reader).minY - DockMetrics.headerHeight) < 1
+                    && abs(frame(reader).maxY - host.bounds.maxY) < 1
+                    && abs(host.safeAreaInsets.top) < 1
+            }
+            XCTAssertEqual(frame(reader.contentView).minY, DockMetrics.headerHeight, accuracy: 1)
+            XCTAssertEqual(frame(reader.contentView).maxY, host.bounds.maxY, accuracy: 1)
+            XCTAssertEqual(reader.contentInsets.top, 0, accuracy: 1)
+            if !fullSize { XCTAssertEqual(host.additionalSafeAreaInsets.top, 0, accuracy: 1) }
+        }
+        XCTAssertTrue(file.setFilePreview(false))
+        try await wait { layout(); return file.editorView?.window === window }
+        XCTAssertTrue(file.editorView === editor)
+        XCTAssertEqual(frame(editor).minY, DockMetrics.headerHeight, accuracy: 1)
     }
 
     func testFoldingPreservesNativeStripsAndEditorWhileParkingTools() async throws {
