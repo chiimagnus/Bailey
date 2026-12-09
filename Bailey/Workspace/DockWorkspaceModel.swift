@@ -30,13 +30,21 @@ nonisolated enum DockEdge: Equatable, Sendable {
     case left, right, top, bottom
 }
 
+nonisolated enum DockSide: String, Sendable {
+    case left, right
+}
+
+nonisolated enum DockMetrics {
+    static let headerHeight: CGFloat = 32
+}
+
 /// Hit-test directly against the pane's visible content, not a five-zone
 /// overlay. The tab strip always accepts a merge/reorder drop.
 enum DockDropHitTest {
     static func edge(at pointer: CGPoint, in frame: CGRect) -> DockEdge? {
-        guard frame.contains(pointer), pointer.y >= frame.minY + 38 else { return nil }
+        guard frame.contains(pointer), pointer.y >= frame.minY + DockMetrics.headerHeight else { return nil }
         let x = (pointer.x - frame.minX) / max(frame.width, 1)
-        let y = (pointer.y - frame.minY - 38) / max(frame.height - 38, 1)
+        let y = (pointer.y - frame.minY - DockMetrics.headerHeight) / max(frame.height - DockMetrics.headerHeight, 1)
         let nearest = min(x, 1 - x, y, 1 - y)
         guard nearest < 0.22 else { return nil }
         if nearest == x { return .left }
@@ -84,6 +92,39 @@ nonisolated indirect enum DockNode: Codable, Equatable, Sendable {
         case .group(let group): return [group]
         case .split(let split): return split.first.groups + split.second.groups
         }
+    }
+
+    var isToolRegion: Bool {
+        switch self {
+        case .group(let group):
+            return !group.items.isEmpty && group.items.allSatisfy { $0.contentTabID == nil }
+        case .split(let split):
+            return split.first.isToolRegion && split.second.isToolRegion
+        }
+    }
+
+    /// Only a continuous, full-height edge containing tools can be folded.
+    /// The empty work slot and any group with document/session tabs are not tools.
+    func sideGroups(_ side: DockSide) -> Set<UUID> {
+        guard !isToolRegion else { return [] }
+        return edgeGroups(side)
+    }
+
+    private func edgeGroups(_ side: DockSide) -> Set<UUID> {
+        if isToolRegion { return Set(groups.map(\.id)) }
+        guard case .split(let split) = self else { return [] }
+        if split.axis == .horizontal {
+            let near = side == .left ? split.first : split.second
+            let far = side == .left ? split.second : split.first
+            let edge = near.edgeGroups(side)
+            return near.isToolRegion ? edge.union(far.edgeGroups(side)) : edge
+        }
+        // A tool row spanning the entire width is not a side column. Both
+        // work rows must have an independently foldable edge on this side.
+        guard !split.first.isToolRegion, !split.second.isToolRegion else { return [] }
+        let first = split.first.edgeGroups(side)
+        let second = split.second.edgeGroups(side)
+        return first.isEmpty || second.isEmpty ? [] : first.union(second)
     }
 
     private func firstGroup(where matches: (DockGroup) -> Bool) -> DockGroup? {
@@ -286,6 +327,42 @@ final class DockWorkspaceModel {
     // Only groups differing from the window defaults belong to the project.
     private var contents: [DockGroup] = []
     private var preferredGroupID: UUID?
+    // Visibility is a temporary project preference, not a second layout tree.
+    private var collapsedSides: [DockSide: Set<UUID>] = [:]
+
+    var hiddenGroupIDs: Set<UUID> { collapsedSides.isEmpty ? [] : hiddenGroupIDs(in: root) }
+
+    func hiddenGroupIDs(in node: DockNode) -> Set<UUID> {
+        collapsedSides.reduce(into: Set<UUID>()) { result, entry in
+            if node.sideGroups(entry.key) == entry.value { result.formUnion(entry.value) }
+        }
+    }
+
+    private func revealGroup(_ id: UUID) {
+        for (side, groups) in collapsedSides where groups.contains(id) {
+            collapsedSides[side] = nil
+        }
+    }
+
+    func toggleSide(_ side: DockSide) {
+        let current = root
+        let ids = current.sideGroups(side)
+        guard !ids.isEmpty else { return }
+        if collapsedSides[side] == ids {
+            collapsedSides[side] = nil
+            return
+        }
+        if let activeGroupID, ids.contains(activeGroupID) {
+            if let target = current.groups.first(where: { $0.items.contains { $0.contentTabID != nil } })
+                ?? current.groups.first(where: { $0.items.isEmpty }) {
+                activate(target.id)
+            }
+        }
+        if let contextTarget, let group = current.group(containing: contextTarget), ids.contains(group.id) {
+            clearContextTarget()
+        }
+        collapsedSides[side] = ids
+    }
 
     var root: DockNode {
         let structure = layout.root
@@ -318,9 +395,12 @@ final class DockWorkspaceModel {
     }
 
     var activeGroupID: UUID? {
-        if let preferredGroupID, layout.root.group(id: preferredGroupID) != nil { return preferredGroupID }
+        let hidden = hiddenGroupIDs
+        if let preferredGroupID, layout.root.group(id: preferredGroupID) != nil,
+           !hidden.contains(preferredGroupID) { return preferredGroupID }
         let selected = contents.first { $0.id == preferredGroupID }?.selected
-        return selected.flatMap { root.group(containing: $0)?.id } ?? layout.root.groups.first?.id
+        if let id = selected.flatMap({ root.group(containing: $0)?.id }), !hidden.contains(id) { return id }
+        return layout.root.groups.first { !hidden.contains($0.id) }?.id
     }
     private(set) var contextTarget: DockItem?
     @ObservationIgnored var onSnapshotChange: (() -> Void)?
@@ -354,8 +434,8 @@ final class DockWorkspaceModel {
         }
     }
 
-    private func reconcileSelection(with updated: DockNode, activating groupID: UUID?) {
-        if let groupID, groupID != activeGroupID, let old = activeGroupID {
+    private func reconcileSelection(with updated: DockNode, activating groupID: UUID?, previousGroupID: UUID?) {
+        if let groupID, groupID != previousGroupID, let old = previousGroupID {
             extendedSelections[old] = nil
         }
         for (identity, var state) in extendedSelections {
@@ -379,13 +459,15 @@ final class DockWorkspaceModel {
 
     private func update(_ updated: DockNode, from old: DockNode, activating groupID: UUID? = nil,
                         changesLayout: Bool = false) {
-        let previous = activeGroupID.flatMap { old.group(id: $0)?.selected }
-        reconcileSelection(with: updated, activating: groupID)
+        let previousGroupID = activeGroupID
+        let previous = previousGroupID.flatMap { old.group(id: $0)?.selected }
+        if let groupID { revealGroup(groupID) }
+        reconcileSelection(with: updated, activating: groupID, previousGroupID: previousGroupID)
         if contextTarget.map({ updated.group(containing: $0) == nil }) == true {
             contextTarget = nil
         }
         if groupID != nil { contextTarget = nil }
-        preferredGroupID = (groupID ?? activeGroupID).flatMap { updated.group(id: $0)?.id }
+        preferredGroupID = (groupID ?? previousGroupID).flatMap { updated.group(id: $0)?.id }
             ?? updated.groups.first?.id
         if changesLayout {
             let structure = updated.mappingGroups { group in
@@ -398,6 +480,12 @@ final class DockWorkspaceModel {
         }
         let groups = updated.groups.filter { layout.root.group(id: $0.id) != $0 }
         if contents != groups { contents = groups }
+        let valid = collapsedSides.filter { updated.sideGroups($0.key) == $0.value }
+        if valid != collapsedSides { collapsedSides = valid }
+        let hidden = Set(valid.values.joined())
+        if let preferredGroupID, hidden.contains(preferredGroupID) {
+            self.preferredGroupID = updated.groups.first { !hidden.contains($0.id) }?.id
+        }
         if old != updated { onSnapshotChange?() }
         let current = preferredGroupID.flatMap { updated.group(id: $0)?.selected }
         if previous != current {
@@ -409,12 +497,16 @@ final class DockWorkspaceModel {
     }
 
     func activate(_ groupID: UUID) {
-        guard root.group(id: groupID) != nil, activeGroupID != groupID else { return }
+        let node = root
+        guard let group = node.group(id: groupID) else { return }
+        let old = activeGroupID
+        revealGroup(groupID)
+        guard old != groupID else { return }
         contextTarget = nil
-        let previous = activeGroup?.selected
-        if let old = activeGroupID { extendedSelections[old] = nil }
+        let previous = old.flatMap { node.group(id: $0)?.selected }
+        if let old { extendedSelections[old] = nil }
         preferredGroupID = groupID
-        let current = activeGroup?.selected
+        let current = group.selected
         if let previous, previous.contentTabID == nil || previous.contentTabID != current?.contentTabID {
             onDeactivate?(previous)
         }
@@ -623,6 +715,7 @@ final class DockWorkspaceModel {
 
     func restore(_ saved: [DockSavedGroup], tabIDs: [UUID]) {
         extendedSelections.removeAll()
+        collapsedSides.removeAll()
         contents = saved.map { $0.restore(tabIDs: tabIDs) }
         preferredGroupID = layout.root.groups.first?.id
         syncTabs(tabIDs, near: nil)

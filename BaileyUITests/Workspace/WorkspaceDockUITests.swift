@@ -3,6 +3,197 @@ import XCTest
 
 @MainActor
 final class WorkspaceDockUITests: XCTestCase {
+    func testFullScreenReclaimsTrafficLightSpaceAndRestoresItOnExit() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        let window = app.windows.firstMatch
+        let left = window.buttons["bailey.dock.sidebar.left"]
+        let right = window.buttons["bailey.dock.sidebar.right"]
+        let projects = window.buttons["bailey.dock.projects"]
+        let strip = window.scrollViews.containing(.button, identifier: "bailey.dock.projects").firstMatch
+        XCTAssertTrue(left.waitForExistence(timeout: 10))
+        XCTAssertTrue(right.exists && projects.exists && strip.exists)
+        let windowedInset = left.frame.minX - window.frame.minX
+        XCTAssertEqual(windowedInset, 80, accuracy: 3)
+        // A narrow strip may scroll its leading content inset out of view.
+        // The gap to the viewport, not the scrolling tab, must stay fixed.
+        let windowedGap = strip.frame.minX - left.frame.maxX
+        XCTAssertEqual(windowedGap, 4, accuracy: 2)
+        func expect(_ label: String, _ predicate: @escaping () -> Bool) {
+            let state = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in predicate() }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [state], timeout: 15), .completed, label)
+        }
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).hover()
+        app.typeKey("f", modifierFlags: [.control, .command])
+        expect("Native fullscreen removes the traffic-light reservation") {
+            left.exists && abs(left.frame.minX - window.frame.minX - 4) < 3
+                && projects.exists && strip.exists
+                && abs(strip.frame.minX - left.frame.maxX - windowedGap) < 3
+        }
+        XCTAssertEqual(left.frame.midY, projects.frame.midY, accuracy: 2)
+        XCTAssertTrue(strip.frame.contains(projects.frame))
+        left.click()
+        expect("Fullscreen left side folds without moving its button") {
+            !projects.exists && left.label == "Show Left Panels" && abs(left.frame.minX - window.frame.minX - 4) < 3
+        }
+        left.click()
+        expect("Fullscreen left side restores") { projects.exists && left.label == "Hide Left Panels" }
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).hover()
+        app.typeKey("f", modifierFlags: [.control, .command])
+        expect("Windowed traffic-light reservation restored") {
+            left.exists && projects.exists && abs(left.frame.minX - window.frame.minX - windowedInset) < 3
+        }
+        XCTAssertEqual(strip.frame.minX - left.frame.maxX, windowedGap, accuracy: 3)
+        XCTAssertTrue(strip.frame.intersects(projects.frame))
+    }
+
+    func testSideButtonsFoldAndRestoreExistingDockWithoutClosingTabs() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let source = "let restoredAfterFolding = true\n"
+        let file = try fixture.file("fold.swift", text: source)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        let window = app.windows.firstMatch
+        XCTAssertTrue(window.waitForExistence(timeout: 15))
+        let left = window.buttons["bailey.dock.sidebar.left"]
+        let right = window.buttons["bailey.dock.sidebar.right"]
+        let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        let projects = WorkspaceUITestSupport.element("bailey.dock.projects", in: app)
+        XCTAssertTrue(left.waitForExistence(timeout: 10))
+        XCTAssertTrue(right.waitForExistence(timeout: 10))
+        files.click()
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.doubleClick()
+        let editor = window.textViews.firstMatch
+        let tab = WorkspaceUITestSupport.fileTab(file, in: window)
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        let dividers = window.otherElements.matching(identifier: "bailey.dock.divider")
+        let originalWindow = window.frame
+        let originalEditor = editor.frame
+        let originalDividers = dividers.allElementsBoundByIndex.map(\.frame.midX).sorted()
+        XCTAssertEqual(originalDividers.count, 2)
+        XCTAssertEqual(left.frame.midY, tab.frame.midY, accuracy: 2)
+        XCTAssertEqual(right.frame.midY, tab.frame.midY, accuracy: 2)
+        let leftX = left.frame.midX, rightX = right.frame.midX
+
+        func expect(_ label: String, _ predicate: @escaping () -> Bool) {
+            let state = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in predicate() }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [state], timeout: 10), .completed, label)
+        }
+        right.click()
+        expect("Right tools hidden, work expands, left unchanged") {
+            !files.exists && projects.exists && dividers.count == 1
+                && editor.frame.width > originalEditor.width + 20 && right.label == "Show Right Panels"
+        }
+        XCTAssertEqual(dividers.firstMatch.frame.midX, originalDividers[0], accuracy: 2)
+        XCTAssertEqual(right.frame.midX, rightX, accuracy: 3)
+        left.click()
+        expect("Both sides hidden, one full-width work area") {
+            !projects.exists && !files.exists && dividers.count == 0
+                && left.label == "Show Left Panels" && editor.frame.width > originalEditor.width + 50
+        }
+        XCTAssertEqual(left.frame.midX, leftX, accuracy: 3)
+        XCTAssertEqual(right.frame.midX, rightX, accuracy: 3)
+        XCTAssertEqual(editor.value as? String, source)
+        XCTAssertTrue(tab.exists)
+        right.click()
+        expect("Original right side and file row restored") {
+            files.exists && row.exists && dividers.count == 1 && right.label == "Hide Right Panels"
+        }
+        XCTAssertEqual(dividers.firstMatch.frame.midX, originalDividers[1], accuracy: 2)
+        left.click()
+        expect("Original left side restored") { projects.exists && dividers.count == 2 && left.label == "Hide Left Panels" }
+        let restored = dividers.allElementsBoundByIndex.map(\.frame.midX).sorted()
+        XCTAssertEqual(restored[0], originalDividers[0], accuracy: 2)
+        XCTAssertEqual(restored[1], originalDividers[1], accuracy: 2)
+        XCTAssertEqual(editor.frame.width, originalEditor.width, accuracy: 2)
+        XCTAssertEqual(editor.value as? String, source)
+        XCTAssertEqual(window.frame.origin.x, originalWindow.origin.x, accuracy: 2)
+        XCTAssertEqual(window.frame.origin.y, originalWindow.origin.y, accuracy: 2)
+
+        // A tab's AX frame can extend past the scroll viewport. Exercise its
+        // actually visible portion (the same clipped range used for dragging).
+        func clickVisibleTool(_ id: String) {
+            let tab = window.buttons[id]
+            let strip = window.scrollViews.containing(.button, identifier: id).firstMatch
+            XCTAssertTrue(tab.exists && strip.exists)
+            let viewport = strip.frame.insetBy(dx: 4, dy: 0)
+            let visible = tab.frame.intersection(viewport)
+            XCTAssertGreaterThan(visible.width, 8)
+            window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+                dx: visible.midX - window.frame.minX, dy: visible.midY - window.frame.minY
+            )).click()
+        }
+        clickVisibleTool("bailey.dock.git")
+        expect("Restored Git tab accepts a click") { !row.exists }
+        clickVisibleTool("bailey.dock.files")
+        expect("Restored Files tab accepts a click") { row.exists }
+        right.click()
+        expect("Active right panel hidden") { !files.exists && right.label == "Show Right Panels" }
+        app.typeKey("a", modifierFlags: .command)
+        app.typeText(source + "// retained\n")
+        expect("Keyboard focus handed to the work pane") { (editor.value as? String)?.contains("// retained") == true }
+        right.click()
+        expect("Same tools reopen without a duplicate tab") { files.exists && row.exists }
+        XCTAssertEqual(window.buttons.matching(identifier: "bailey.tab.file").count, 1)
+    }
+
+    func testSideButtonsFollowMixedGroupsAndNewIndependentEdges() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("mixed.swift", text: "let mixed = true\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        let window = app.windows.firstMatch
+        let left = window.buttons["bailey.dock.sidebar.left"]
+        let right = window.buttons["bailey.dock.sidebar.right"]
+        let files = window.buttons["bailey.dock.files"]
+        XCTAssertTrue(files.waitForExistence(timeout: 10))
+        files.click()
+        let row = WorkspaceUITestSupport.fileRow(file, in: window)
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.doubleClick()
+        let work = WorkspaceUITestSupport.fileTab(file, in: window)
+        XCTAssertTrue(work.waitForExistence(timeout: 10))
+        let dividers = window.otherElements.matching(identifier: "bailey.dock.divider")
+        func expect(_ label: String, _ predicate: @escaping () -> Bool) {
+            let state = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in predicate() }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [state], timeout: 10), .completed, label)
+        }
+        func dragTool(_ id: String, to destination: CGVector) {
+            let tab = window.buttons[id]
+            let strip = window.scrollViews.containing(.button, identifier: id).firstMatch
+            XCTAssertTrue(tab.exists && strip.exists)
+            let visible = tab.frame.intersection(strip.frame.insetBy(dx: 4, dy: 0))
+            XCTAssertGreaterThan(visible.width, 8)
+            let origin = window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+                dx: visible.midX - window.frame.minX, dy: visible.midY - window.frame.minY
+            ))
+            origin.click(forDuration: 0.25, thenDragTo: window.coordinate(withNormalizedOffset: destination))
+        }
+        dragTool("bailey.dock.projects", to: CGVector(dx: 0.5, dy: 0.5))
+        expect("Merging Projects into work removes only the left toggle") { !left.exists && right.exists && dividers.count == 1 }
+        dragTool("bailey.dock.files", to: CGVector(dx: 0.5, dy: 0.5))
+        expect("The independent Git side remains foldable") { right.exists && dividers.count == 1 }
+        dragTool("bailey.dock.git", to: CGVector(dx: 0.5, dy: 0.5))
+        expect("All tools are now ordinary tabs, no side buttons") {
+            !left.exists && !right.exists && dividers.count == 0 && work.exists && files.exists
+        }
+        files.click()
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertFalse(left.exists || right.exists, "Selecting a tool inside a mixed group must not add a side toggle")
+        dragTool("bailey.dock.files", to: CGVector(dx: 0.98, dy: 0.5))
+        expect("Splitting Files to a real right side creates the toggle") { right.exists && !left.exists && dividers.count == 1 }
+        right.click()
+        expect("The new independent side folds, the mixed work group remains") {
+            !files.exists && work.exists && dividers.count == 0 && right.label == "Show Right Panels"
+        }
+        right.click()
+        expect("Files restores to its original group") { files.exists && dividers.count == 1 && right.label == "Hide Right Panels" }
+    }
+
     func testDockTabIconsStayVisibleAndSelectWithoutClosingWhenHovered() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

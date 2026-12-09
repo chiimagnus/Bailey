@@ -1,13 +1,13 @@
 import AppKit
 import SwiftUI
 
-/// Keeps the traffic-light buttons aligned with the app's 38pt header bar:
+/// Keeps the traffic-light buttons aligned with the Dock header:
 /// 20pt leading, vertically centered on the header's center line. AppKit
 /// re-lays the buttons out on various events, so we re-apply after each.
 struct WindowChromeAccessor: NSViewRepresentable {
-    static let buttonCenterY: CGFloat = 21
     static let buttonLeading: CGFloat = 16
     static let buttonSpacing: CGFloat = 20
+    static let leadingReserve: CGFloat = 76
 
     private let onAttach: (NSWindow) -> Void
     private let needsPreparation: () -> Bool
@@ -157,7 +157,7 @@ struct WindowChromeAccessor: NSViewRepresentable {
                 else { continue }
                 let centerInWindow = NSPoint(
                     x: WindowChromeAccessor.buttonLeading + CGFloat(index) * WindowChromeAccessor.buttonSpacing + button.frame.width / 2,
-                    y: window.frame.height - WindowChromeAccessor.buttonCenterY
+                    y: window.frame.height - DockMetrics.headerHeight / 2
                 )
                 let center = superview.convert(centerInWindow, from: nil)
                 let origin = NSPoint(

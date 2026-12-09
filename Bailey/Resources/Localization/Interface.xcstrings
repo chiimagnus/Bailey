@@ -127,6 +127,46 @@
         }
       }
     },
+    "Show Left Panels" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示左侧面板"
+          }
+        }
+      }
+    },
+    "Hide Left Panels" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏左侧面板"
+          }
+        }
+      }
+    },
+    "Show Right Panels" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示右侧面板"
+          }
+        }
+      }
+    },
+    "Hide Right Panels" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "隐藏右侧面板"
+          }
+        }
+      }
+    },
     "Add Tab" : {
       "localizations" : {
         "zh-Hans" : {
