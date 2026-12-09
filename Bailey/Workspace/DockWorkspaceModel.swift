@@ -30,7 +30,7 @@ nonisolated enum DockEdge: Equatable, Sendable {
     case left, right, top, bottom
 }
 
-nonisolated enum DockSide: String, CaseIterable, Sendable {
+nonisolated enum DockSide: String, Sendable {
     case left, right
 }
 
@@ -332,19 +332,14 @@ final class DockWorkspaceModel {
 
     var hiddenGroupIDs: Set<UUID> { collapsedSides.isEmpty ? [] : hiddenGroupIDs(in: root) }
 
-    private func hiddenGroupIDs(in node: DockNode) -> Set<UUID> {
+    func hiddenGroupIDs(in node: DockNode) -> Set<UUID> {
         collapsedSides.reduce(into: Set<UUID>()) { result, entry in
             if node.sideGroups(entry.key) == entry.value { result.formUnion(entry.value) }
         }
     }
 
-    private func reconcileCollapsedSides(in node: DockNode) {
-        let valid = collapsedSides.filter { node.sideGroups($0.key) == $0.value }
-        if valid != collapsedSides { collapsedSides = valid }
-    }
-
     private func revealGroup(_ id: UUID) {
-        for side in DockSide.allCases where collapsedSides[side]?.contains(id) == true {
+        for (side, groups) in collapsedSides where groups.contains(id) {
             collapsedSides[side] = nil
         }
     }
@@ -358,8 +353,8 @@ final class DockWorkspaceModel {
             return
         }
         if let activeGroupID, ids.contains(activeGroupID) {
-            let work = current.groups.filter { $0.items.contains { $0.contentTabID != nil } }
-            if let target = work.first ?? current.groups.first(where: { $0.items.isEmpty }) {
+            if let target = current.groups.first(where: { $0.items.contains { $0.contentTabID != nil } })
+                ?? current.groups.first(where: { $0.items.isEmpty }) {
                 activate(target.id)
             }
         }
@@ -439,8 +434,8 @@ final class DockWorkspaceModel {
         }
     }
 
-    private func reconcileSelection(with updated: DockNode, activating groupID: UUID?) {
-        if let groupID, groupID != activeGroupID, let old = activeGroupID {
+    private func reconcileSelection(with updated: DockNode, activating groupID: UUID?, previousGroupID: UUID?) {
+        if let groupID, groupID != previousGroupID, let old = previousGroupID {
             extendedSelections[old] = nil
         }
         for (identity, var state) in extendedSelections {
@@ -464,14 +459,15 @@ final class DockWorkspaceModel {
 
     private func update(_ updated: DockNode, from old: DockNode, activating groupID: UUID? = nil,
                         changesLayout: Bool = false) {
-        let previous = activeGroupID.flatMap { old.group(id: $0)?.selected }
+        let previousGroupID = activeGroupID
+        let previous = previousGroupID.flatMap { old.group(id: $0)?.selected }
         if let groupID { revealGroup(groupID) }
-        reconcileSelection(with: updated, activating: groupID)
+        reconcileSelection(with: updated, activating: groupID, previousGroupID: previousGroupID)
         if contextTarget.map({ updated.group(containing: $0) == nil }) == true {
             contextTarget = nil
         }
         if groupID != nil { contextTarget = nil }
-        preferredGroupID = (groupID ?? activeGroupID).flatMap { updated.group(id: $0)?.id }
+        preferredGroupID = (groupID ?? previousGroupID).flatMap { updated.group(id: $0)?.id }
             ?? updated.groups.first?.id
         if changesLayout {
             let structure = updated.mappingGroups { group in
@@ -484,8 +480,9 @@ final class DockWorkspaceModel {
         }
         let groups = updated.groups.filter { layout.root.group(id: $0.id) != $0 }
         if contents != groups { contents = groups }
-        reconcileCollapsedSides(in: updated)
-        let hidden = hiddenGroupIDs(in: updated)
+        let valid = collapsedSides.filter { updated.sideGroups($0.key) == $0.value }
+        if valid != collapsedSides { collapsedSides = valid }
+        let hidden = Set(valid.values.joined())
         if let preferredGroupID, hidden.contains(preferredGroupID) {
             self.preferredGroupID = updated.groups.first { !hidden.contains($0.id) }?.id
         }
@@ -500,14 +497,16 @@ final class DockWorkspaceModel {
     }
 
     func activate(_ groupID: UUID) {
-        guard root.group(id: groupID) != nil else { return }
+        let node = root
+        guard let group = node.group(id: groupID) else { return }
+        let old = activeGroupID
         revealGroup(groupID)
-        guard activeGroupID != groupID else { return }
+        guard old != groupID else { return }
         contextTarget = nil
-        let previous = activeGroup?.selected
-        if let old = activeGroupID { extendedSelections[old] = nil }
+        let previous = old.flatMap { node.group(id: $0)?.selected }
+        if let old { extendedSelections[old] = nil }
         preferredGroupID = groupID
-        let current = activeGroup?.selected
+        let current = group.selected
         if let previous, previous.contentTabID == nil || previous.contentTabID != current?.contentTabID {
             onDeactivate?(previous)
         }

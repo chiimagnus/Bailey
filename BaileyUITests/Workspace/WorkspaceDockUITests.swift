@@ -11,32 +11,41 @@ final class WorkspaceDockUITests: XCTestCase {
         let left = window.buttons["bailey.dock.sidebar.left"]
         let right = window.buttons["bailey.dock.sidebar.right"]
         let projects = window.buttons["bailey.dock.projects"]
+        let strip = window.scrollViews.containing(.button, identifier: "bailey.dock.projects").firstMatch
         XCTAssertTrue(left.waitForExistence(timeout: 10))
-        XCTAssertTrue(right.exists && projects.exists)
+        XCTAssertTrue(right.exists && projects.exists && strip.exists)
         let windowedInset = left.frame.minX - window.frame.minX
         XCTAssertEqual(windowedInset, 80, accuracy: 3)
-        let windowedGap = projects.frame.minX - left.frame.maxX
+        // A narrow strip may scroll its leading content inset out of view.
+        // The gap to the viewport, not the scrolling tab, must stay fixed.
+        let windowedGap = strip.frame.minX - left.frame.maxX
+        XCTAssertEqual(windowedGap, 4, accuracy: 2)
         func expect(_ label: String, _ predicate: @escaping () -> Bool) {
             let state = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in predicate() }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [state], timeout: 15), .completed, label)
         }
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).hover()
         app.typeKey("f", modifierFlags: [.control, .command])
         expect("Native fullscreen removes the traffic-light reservation") {
             left.exists && abs(left.frame.minX - window.frame.minX - 4) < 3
-                && projects.exists && abs(projects.frame.minX - left.frame.maxX - windowedGap) < 3
+                && projects.exists && strip.exists
+                && abs(strip.frame.minX - left.frame.maxX - windowedGap) < 3
         }
         XCTAssertEqual(left.frame.midY, projects.frame.midY, accuracy: 2)
+        XCTAssertTrue(strip.frame.contains(projects.frame))
         left.click()
         expect("Fullscreen left side folds without moving its button") {
             !projects.exists && left.label == "Show Left Panels" && abs(left.frame.minX - window.frame.minX - 4) < 3
         }
         left.click()
         expect("Fullscreen left side restores") { projects.exists && left.label == "Hide Left Panels" }
+        window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).hover()
         app.typeKey("f", modifierFlags: [.control, .command])
         expect("Windowed traffic-light reservation restored") {
             left.exists && projects.exists && abs(left.frame.minX - window.frame.minX - windowedInset) < 3
         }
-        XCTAssertEqual(projects.frame.minX - left.frame.maxX, windowedGap, accuracy: 3)
+        XCTAssertEqual(strip.frame.minX - left.frame.maxX, windowedGap, accuracy: 3)
+        XCTAssertTrue(strip.frame.intersects(projects.frame))
     }
 
     func testSideButtonsFoldAndRestoreExistingDockWithoutClosingTabs() throws {

@@ -1665,6 +1665,8 @@ final class DockWorkspaceTests: XCTestCase {
         visible = DockLayout(dock.root, in: bounds, hiddenGroupIDs: dock.hiddenGroupIDs)
         XCTAssertEqual(visible.panes.map(\.id), [work.id])
         XCTAssertEqual(visible.panes.first?.frame, bounds)
+        XCTAssertEqual(visible.allPanes.map(\.id), full.panes.map(\.id))
+        XCTAssertEqual(visible.allPanes.filter { !$0.isVisible }.map(\.frame), [originalLeft.frame, originalRight.frame])
         XCTAssertTrue(visible.dividers.isEmpty)
         XCTAssertEqual(dock.root, before)
         XCTAssertEqual(layout.root, originalStructure)
@@ -1697,8 +1699,15 @@ final class DockWorkspaceTests: XCTestCase {
         XCTAssertTrue(first.hiddenGroupIDs.isEmpty)
         XCTAssertEqual(first.activeGroupID, right.id)
         first.toggleSide(.right)
+        let previous = first.activeGroup?.selected
+        var changes: [(DockItem?, DockItem?)] = []
+        first.onActiveItemChange = { changes.append(($0, $1)) }
         first.select(.git)
         XCTAssertTrue(first.hiddenGroupIDs.isEmpty, "An already displayed tool must reopen its folded region")
+        XCTAssertEqual(changes.count, 1)
+        XCTAssertEqual(changes.first?.0, previous)
+        XCTAssertEqual(changes.first?.1, .git)
+        first.onActiveItemChange = nil
         first.toggleSide(.right)
         first.toggleSide(.left)
         let id = UUID()
