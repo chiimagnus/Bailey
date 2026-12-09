@@ -262,8 +262,8 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuIt
     ]
 
     private static func matches(_ item: NSMenuItem, _ command: ShortcutCommand) -> Bool {
-        let binding = command.defaultBinding
-        guard item.keyEquivalent == String(binding.key) else { return false }
+        guard let binding = command.defaultBinding,
+              item.keyEquivalent == String(binding.key) else { return false }
         var flags: NSEvent.ModifierFlags = []
         if binding.modifiers.contains(.command) { flags.insert(.command) }
         if binding.modifiers.contains(.option) { flags.insert(.option) }

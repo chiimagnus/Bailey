@@ -15,10 +15,21 @@ final class ShortcutSearchTests: XCTestCase {
         XCTAssertTrue(entry(.focusAddressBar).matches("focus.address_bar"))
     }
 
-    func testSearchRetainsDisplayedKeycapAndWhitespaceBehavior() {
+    func testCommitShortcutUsesAnExplicitLocalizedActionName() throws {
+        var title = ShortcutCommand.commit.title
+        title.locale = Locale(identifier: "en")
+        XCTAssertEqual(String(localized: title), "Commit Changes")
+        title.locale = Locale(identifier: "zh-Hans")
+        XCTAssertEqual(String(localized: title), "提交更改")
+        XCTAssertEqual(ShortcutCommand.commit.rawValue, "commit")
+        XCTAssertEqual(ShortcutCommand.commit.defaultBinding, ShortcutBinding(key: KeyEquivalent.return.character, modifiers: .command))
+        XCTAssertTrue(entry(.commit).matches("commit"))
+    }
+
+    func testSearchRetainsDisplayedKeycapAndWhitespaceBehavior() throws {
         let folder = entry(.newFolder)
         XCTAssertTrue(folder.matches(" \t\n "))
-        XCTAssertTrue(folder.matches(ShortcutCommand.newFolder.defaultBinding.displayText))
+        XCTAssertTrue(folder.matches(try XCTUnwrap(ShortcutCommand.newFolder.defaultBinding).displayText))
         XCTAssertFalse(folder.matches("⌃N"), "Pasted keycaps must not fall back to the base letter.")
     }
 
@@ -43,14 +54,19 @@ final class ShortcutSearchTests: XCTestCase {
     }
 
     func testTextSearchIncludesEachDisplayedSectionAndIntersectsRecordedKey() {
-        let commands: [ShortcutCommand] = [.commandPalette, .togglePreview, .commit, .clearTerminal, .reloadPage, .zoomIn]
+        let commands: [ShortcutCommand] = [
+            .commandPalette, .nextSpace, .nextProject, .restoreClosedItem, .toggleLeftPanels,
+            .toggleExcludedFiles, .togglePreview, .commit, .clearTerminal, .reloadPage, .zoomIn
+        ]
         let entries = commands.map { entry($0) }
         for entry in entries {
             let sectionTitle = String(localized: entry.category.title)
             var search = ShortcutSettingsSearch(query: "  \(sectionTitle.uppercased())  ")
-            XCTAssertEqual(entries.filter(search.includes).map(\.id), [entry.id], sectionTitle)
-            search.keyQuery = entry.binding
-            XCTAssertEqual(entries.filter(search.includes).map(\.id), [entry.id], sectionTitle)
+            XCTAssertTrue(search.includes(entry), sectionTitle)
+            if let binding = entry.binding {
+                search.keyQuery = binding
+                XCTAssertEqual(entries.filter(search.includes).map(\.id), [entry.id], sectionTitle)
+            }
             search.keyQuery = ShortcutBinding(key: "8", modifiers: [.command, .shift])
             XCTAssertTrue(entries.filter(search.includes).isEmpty, sectionTitle)
         }
@@ -64,7 +80,12 @@ final class ShortcutSearchTests: XCTestCase {
     func testSearchUsesBothCatalogLanguagesWithoutRequiringTheCommandTitle() {
         let examples: [(ShortcutCommand, String, String)] = [
             (.commandPalette, "Workspace", "工作区"),
-            (.togglePreview, "File Manager", "文件管理器"),
+            (.nextSpace, "Space", "空间"),
+            (.nextProject, "Project", "项目"),
+            (.restoreClosedItem, "Tabs", "标签页"),
+            (.toggleLeftPanels, "Layout", "布局"),
+            (.toggleExcludedFiles, "File Manager", "文件管理器"),
+            (.togglePreview, "Editor", "编辑器"),
             (.commit, "Git", "Git"),
             (.clearTerminal, "Terminal", "终端"),
             (.reloadPage, "Browser", "浏览器"),
@@ -83,8 +104,9 @@ final class ShortcutSearchTests: XCTestCase {
                 XCTAssertTrue(ShortcutCommandSearch.matches(
                     expected, title: commandTitle, identifier: command.rawValue, shortcut: nil, sectionTitle: categoryTitle
                 ))
-                // English terminal commands both include "Terminal"; Chinese "清屏" does not.
-                if language != "en" || command != .clearTerminal {
+                // Space and Project are also command names. Terminal's English
+                // command includes the category; its Chinese name is "清屏".
+                if command != .nextSpace && command != .nextProject && (language != "en" || command != .clearTerminal) {
                     XCTAssertFalse(ShortcutCommandSearch.matches(
                         expected, title: commandTitle, identifier: command.rawValue, shortcut: nil
                     ), "\(language): \(command)")

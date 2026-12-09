@@ -393,14 +393,14 @@ private struct DockTreeView: View {
             // move away. Their slots are reserved within the existing headers.
             .overlay(alignment: .topLeading) {
                 if !leftGroups.isEmpty, let project {
-                    sideButton(.left, project: project, groups: leftGroups, collapsed: !leftGroups.isDisjoint(with: hidden))
+                    sideButton(.left, project: project, collapsed: !leftGroups.isDisjoint(with: hidden))
                         .padding(.leading, (manager.isFullScreen ? 0 : WindowChromeAccessor.leadingReserve) + 4)
                         .padding(.top, (DockMetrics.headerHeight - 22) / 2)
                 }
             }
             .overlay(alignment: .topTrailing) {
                 if !rightGroups.isEmpty, let project {
-                    sideButton(.right, project: project, groups: rightGroups, collapsed: !rightGroups.isDisjoint(with: hidden))
+                    sideButton(.right, project: project, collapsed: !rightGroups.isDisjoint(with: hidden))
                         .padding(.trailing, 8)
                         .padding(.top, (DockMetrics.headerHeight - 22) / 2)
                 }
@@ -408,18 +408,12 @@ private struct DockTreeView: View {
         }
     }
 
-    private func sideButton(_ side: DockSide, project: Project, groups: Set<UUID>, collapsed: Bool) -> some View {
-        let title = switch (side, collapsed) {
-        case (.left, true): String(localized: "Show Left Panels", table: "Interface")
-        case (.left, false): String(localized: "Hide Left Panels", table: "Interface")
-        case (.right, true): String(localized: "Show Right Panels", table: "Interface")
-        case (.right, false): String(localized: "Hide Right Panels", table: "Interface")
-        }
-        return ChromeIconButton(systemImage: "sidebar.\(side.rawValue)", tooltip: title, iconSize: 14) {
+    private func sideButton(_ side: DockSide, project: Project, collapsed: Bool) -> some View {
+        let title = side.toggleTitle(collapsed: collapsed)
+        return ChromeIconButton(systemImage: "sidebar.\(side.rawValue)", tooltip: title, iconSize: 14,
+                                shortcut: AppSettings.shared.shortcut(for: side.shortcutCommand)) {
             guard manager.selectedProject === project else { return }
-            if !collapsed, let active = project.dock.activeGroupID, groups.contains(active),
-               let window = manager.attachedWindow, !window.makeFirstResponder(nil) { return }
-            project.dock.toggleSide(side)
+            manager.toggleDockSide(side)
         }
         .accessibilityLabel(title)
         .accessibilityIdentifier("bailey.dock.sidebar.\(side.rawValue)")

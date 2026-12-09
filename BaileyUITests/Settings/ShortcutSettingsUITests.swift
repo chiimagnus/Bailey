@@ -170,6 +170,26 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: config), initial)
     }
 
+    func testFunctionalShortcutSectionsAreSearchableAndReadOnly() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    configurationHome: fixture.root, clipboardIsReadOnly: true)
+        let window = openShortcuts(in: app)
+        let config = configURL(in: fixture)
+        let initial = try Data(contentsOf: config)
+        for (category, command) in [
+            ("Space", "space-position-1"), ("Project", "project-position-1"),
+            ("Tabs", "restore-closed-item"), ("Layout", "toggle-left-panels"),
+            ("Editor", "toggle-preview")
+        ] {
+            searchShortcuts(category, in: window)
+            XCTAssertTrue(shortcut(command, in: window).waitForExistence(timeout: 5), category)
+            XCTAssertTrue(window.staticTexts[category].exists, category)
+        }
+        XCTAssertEqual(try Data(contentsOf: config), initial)
+    }
+
     func testFixedCommandsHaveNoRowsButEditableCommandsRemainAvailable() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

@@ -83,14 +83,20 @@ final class WorkspaceDockUITests: XCTestCase {
             let state = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in predicate() }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [state], timeout: 10), .completed, label)
         }
-        right.click()
+        let workspace = app.menuBarItems["Workspace"]
+        workspace.click()
+        XCTAssertTrue(workspace.menuItems["Hide Left Panels"].exists)
+        workspace.menuItems["Hide Right Panels"].click()
         expect("Right tools hidden, work expands, left unchanged") {
             !files.exists && projects.exists && dividers.count == 1
                 && editor.frame.width > originalEditor.width + 20 && right.label == "Show Right Panels"
         }
         XCTAssertEqual(dividers.firstMatch.frame.midX, originalDividers[0], accuracy: 2)
         XCTAssertEqual(right.frame.midX, rightX, accuracy: 3)
-        left.click()
+        workspace.click()
+        XCTAssertTrue(workspace.menuItems["Show Right Panels"].exists)
+        XCTAssertFalse(workspace.menuItems["Hide Right Panels"].exists)
+        workspace.menuItems["Hide Left Panels"].click()
         expect("Both sides hidden, one full-width work area") {
             !projects.exists && !files.exists && dividers.count == 0
                 && left.label == "Show Left Panels" && editor.frame.width > originalEditor.width + 50
@@ -145,7 +151,12 @@ final class WorkspaceDockUITests: XCTestCase {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("mixed.swift", text: "let mixed = true\n")
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        let home = try WorkspaceUITestFixture(in: self)
+        _ = try home.file(".config/bailey-dev/config.toml", text: """
+            shortcuts.toggle-left-panels = "control+command+j"
+            shortcuts.toggle-right-panels = "control+command+u"
+            """)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: home.root, project: fixture.root)
         let window = app.windows.firstMatch
         let left = window.buttons["bailey.dock.sidebar.left"]
         let right = window.buttons["bailey.dock.sidebar.right"]
@@ -171,10 +182,28 @@ final class WorkspaceDockUITests: XCTestCase {
             let origin = window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
                 dx: visible.midX - window.frame.minX, dy: visible.midY - window.frame.minY
             ))
+            // Let the existing tab hover rule distinguish a tab drag from
+            // dragging the native window after leaving a system menu.
+            origin.hover()
+            let frame = window.frame
             origin.click(forDuration: 0.25, thenDragTo: window.coordinate(withNormalizedOffset: destination))
+            XCTAssertEqual(window.frame.origin.x, frame.origin.x, accuracy: 2)
+            XCTAssertEqual(window.frame.origin.y, frame.origin.y, accuracy: 2)
         }
+        let workspace = app.menuBarItems["Workspace"]
+        app.typeKey("j", modifierFlags: [.control, .command])
+        expect("Customized left shortcut folds the existing side") { left.label == "Show Left Panels" && dividers.count == 1 }
+        app.typeKey("j", modifierFlags: [.control, .command])
+        expect("Customized left shortcut restores the existing side") { left.label == "Hide Left Panels" && dividers.count == 2 }
         dragTool("bailey.dock.projects", to: CGVector(dx: 0.5, dy: 0.5))
         expect("Merging Projects into work removes only the left toggle") { !left.exists && right.exists && dividers.count == 1 }
+        workspace.click()
+        XCTAssertFalse(workspace.menuItems["Hide Left Panels"].exists || workspace.menuItems["Show Left Panels"].exists)
+        XCTAssertTrue(workspace.menuItems["Hide Right Panels"].exists)
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        app.typeKey("j", modifierFlags: [.control, .command])
+        XCTAssertFalse(left.exists)
+        XCTAssertEqual(dividers.count, 1)
         dragTool("bailey.dock.files", to: CGVector(dx: 0.5, dy: 0.5))
         expect("The independent Git side remains foldable") { right.exists && dividers.count == 1 }
         dragTool("bailey.dock.git", to: CGVector(dx: 0.5, dy: 0.5))
@@ -184,13 +213,24 @@ final class WorkspaceDockUITests: XCTestCase {
         files.click()
         XCTAssertTrue(row.waitForExistence(timeout: 10))
         XCTAssertFalse(left.exists || right.exists, "Selecting a tool inside a mixed group must not add a side toggle")
+        workspace.click()
+        for title in ["Hide Left Panels", "Show Left Panels", "Hide Right Panels", "Show Right Panels"] {
+            XCTAssertFalse(workspace.menuItems[title].exists, title)
+        }
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        app.typeKey("u", modifierFlags: [.control, .command])
+        XCTAssertTrue(files.exists)
+        XCTAssertEqual(dividers.count, 0)
         dragTool("bailey.dock.files", to: CGVector(dx: 0.98, dy: 0.5))
         expect("Splitting Files to a real right side creates the toggle") { right.exists && !left.exists && dividers.count == 1 }
-        right.click()
+        workspace.click()
+        XCTAssertTrue(workspace.menuItems["Hide Right Panels"].exists)
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        app.typeKey("u", modifierFlags: [.control, .command])
         expect("The new independent side folds, the mixed work group remains") {
             !files.exists && work.exists && dividers.count == 0 && right.label == "Show Right Panels"
         }
-        right.click()
+        app.typeKey("u", modifierFlags: [.control, .command])
         expect("Files restores to its original group") { files.exists && dividers.count == 1 && right.label == "Hide Right Panels" }
     }
 

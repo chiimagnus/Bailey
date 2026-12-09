@@ -589,6 +589,16 @@
         }
       }
     },
+    "Commit Changes" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "提交更改"
+          }
+        }
+      }
+    },
     "Couldn’t Relaunch Bailey" : {
       "localizations" : {
         "zh-Hans" : {
@@ -616,6 +626,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "深色主题"
+          }
+        }
+      }
+    },
+    "Editor" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑器"
           }
         }
       }
@@ -726,6 +746,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "语言"
+          }
+        }
+      }
+    },
+    "Layout" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "布局"
           }
         }
       }
