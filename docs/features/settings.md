@@ -133,8 +133,9 @@ Tag 推送前的“以后总是继续”写入 `git.always-proceed-push-tag`，�
 字体加粗使用 `terminal.font-thicken`；Git 文件树／列表使用 `git.view-mode`，默认 `tree`。
 语言和 Diff 布局偏好另存 UserDefaults，不写入 TOML。
 
-应用语言改变需要重启；重启前由同一个 `WorkspaceApplication` 保存所有窗口快照，
-仍不能承诺保存未成功写盘的内容。界面中英文、系统语言跟随和回退规则见 [ui.md](../ui.md#本地化)。
+语言更改将在下次打开 Bailey 时生效。选择语言后，正常退出（⌘Q）再打开应用即可；
+设置不主动重启 App。会话恢复与保存边界见[窗口恢复](session-restore.md)，
+语言跟随和回退规则见 [ui.md](../ui.md#本地化)。
 
 ## 隔离与关联数据
 

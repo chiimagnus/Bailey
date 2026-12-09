@@ -114,8 +114,6 @@ struct SettingsView: View {
     @State private var projectError: String?
 
     @State private var terminalFontFamilies: [String]?
-    @State private var relaunchError = ""
-    @State private var isShowingRelaunchError = false
     @State private var barkURLInput = ""
     @State private var barkDestinations: [BarkDestination] = []
     @State private var barkBusy = true
@@ -292,14 +290,6 @@ struct SettingsView: View {
         } message: {
             Text(projectError ?? "")
         }
-        .alert(
-            String(localized: "Couldn’t Relaunch Bailey", table: "Settings"),
-            isPresented: $isShowingRelaunchError
-        ) {
-            Button(String(localized: "OK", table: "Settings"), role: .cancel) {}
-        } message: {
-            Text(verbatim: relaunchError)
-        }
     }
 
     private var spaceSwitchToolbarItem: some ToolbarContent {
@@ -386,14 +376,10 @@ struct SettingsView: View {
                 }
             }
 
-            if settings.languageRequiresRelaunch {
-                HStack {
-                    Text(String(localized: "Relaunch Bailey to apply the language change.", table: "Settings"))
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button(String(localized: "Relaunch Bailey", table: "Settings")) { relaunch() }
-                }
+            if settings.languageChangePending {
+                Text("Language changes take effect the next time Bailey opens.", tableName: "Settings")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             }
         }
 
@@ -682,17 +668,6 @@ struct SettingsView: View {
                 barkStatus = String(localized: "Could not send the test notification", table: "Settings")
             }
             barkBusy = false
-        }
-    }
-
-    private func relaunch() {
-        Task {
-            do {
-                try await application.relaunch()
-            } catch {
-                relaunchError = error.localizedDescription
-                isShowingRelaunchError = true
-            }
         }
     }
 

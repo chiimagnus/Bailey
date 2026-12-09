@@ -599,16 +599,6 @@
         }
       }
     },
-    "Couldn’t Relaunch Bailey" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法重新启动 Bailey"
-          }
-        }
-      }
-    },
     "Dark" : {
       "comment" : "Dark app appearance.",
       "localizations" : {
@@ -750,6 +740,16 @@
         }
       }
     },
+    "Language changes take effect the next time Bailey opens." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "语言更改将在下次打开 Bailey 时生效。"
+          }
+        }
+      }
+    },
     "Layout" : {
       "localizations" : {
         "zh-Hans" : {
@@ -857,26 +857,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "偏好设置"
-          }
-        }
-      }
-    },
-    "Relaunch Bailey" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "重新启动 Bailey"
-          }
-        }
-      }
-    },
-    "Relaunch Bailey to apply the language change." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "重新启动 Bailey 以应用语言更改。"
           }
         }
       }

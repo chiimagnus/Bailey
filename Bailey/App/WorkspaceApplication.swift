@@ -226,29 +226,13 @@ final class WorkspaceApplication {
         }
         guard !hasUnsavedEditors else { return false }
         isQuitting = true
-        if await saveForRelaunch() { return true }
-        cancelPreparedTermination()
+        if await flushSessionSnapshot() { return true }
+        isQuitting = false
         return false
     }
 
-    func relaunch() async throws {
-        guard await saveBeforeTermination() else { return }
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.createsNewApplicationInstance = true
-        configuration.activates = true
-        do {
-            _ = try await NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration)
-            NSApp.terminate(nil)
-        } catch {
-            cancelPreparedTermination()
-            throw error
-        }
-    }
-
-    func cancelPreparedTermination() { isQuitting = false }
-
     @discardableResult
-    func saveForRelaunch() async -> Bool {
+    func flushSessionSnapshot() async -> Bool {
         pendingSave?.cancel()
         pendingSave = nil
         await TerminalSession.capturePersistedHistory(of: windows.flatMap(\.projects).flatMap(\.sessions))
