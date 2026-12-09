@@ -93,9 +93,10 @@ final class ShortcutSettingsTests: XCTestCase {
     func testAppKitArrowCanMatchARegisteredDefaultDespiteItsFunctionFlag() throws {
         var stroke = ShortcutCaptureStroke()
         let command = ShortcutCommand.previousSpace
-        let arrow = String(command.defaultBinding.key)
+        let binding = try XCTUnwrap(command.defaultBinding)
+        let arrow = String(binding.key)
         XCTAssertNil(stroke.receive(try event(.keyDown, key: arrow, code: 123, flags: [.option, .command, .function])))
-        XCTAssertEqual(stroke.receive(try event(.keyUp, key: arrow, code: 123)), .binding(command.defaultBinding))
+        XCTAssertEqual(stroke.receive(try event(.keyUp, key: arrow, code: 123)), .binding(binding))
         XCTAssertNil(stroke.receive(try event(.keyDown, key: "u", code: 32, flags: [.control, .command, .function])))
         XCTAssertEqual(stroke.receive(try event(.keyUp, key: "u", code: 32)), .unsupported,
                        "A real Fn modifier cannot silently become a different binding.")

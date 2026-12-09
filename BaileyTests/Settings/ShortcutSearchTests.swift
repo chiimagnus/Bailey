@@ -15,10 +15,10 @@ final class ShortcutSearchTests: XCTestCase {
         XCTAssertTrue(entry(.focusAddressBar).matches("focus.address_bar"))
     }
 
-    func testSearchRetainsDisplayedKeycapAndWhitespaceBehavior() {
+    func testSearchRetainsDisplayedKeycapAndWhitespaceBehavior() throws {
         let folder = entry(.newFolder)
         XCTAssertTrue(folder.matches(" \t\n "))
-        XCTAssertTrue(folder.matches(ShortcutCommand.newFolder.defaultBinding.displayText))
+        XCTAssertTrue(folder.matches(try XCTUnwrap(ShortcutCommand.newFolder.defaultBinding).displayText))
         XCTAssertFalse(folder.matches("⌃N"), "Pasted keycaps must not fall back to the base letter.")
     }
 

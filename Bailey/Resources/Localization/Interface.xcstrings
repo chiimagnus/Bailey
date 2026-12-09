@@ -127,6 +127,26 @@
         }
       }
     },
+    "Toggle Left Panels" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换左侧面板"
+          }
+        }
+      }
+    },
+    "Toggle Right Panels" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换右侧面板"
+          }
+        }
+      }
+    },
     "Show Left Panels" : {
       "localizations" : {
         "zh-Hans" : {

@@ -14,6 +14,8 @@ enum ShortcutCommand: String, CaseIterable {
     case saveFile = "save-file"
     case find = "find"
     case showFiles = "show-files"
+    case toggleLeftPanels = "toggle-left-panels"
+    case toggleRightPanels = "toggle-right-panels"
     case settings = "settings"
     case commandPalette = "command-palette"
     case restoreClosedItem = "restore-closed-item"
@@ -104,11 +106,12 @@ enum ShortcutCommand: String, CaseIterable {
         }
     }
 
-    var defaultShortcut: KeyboardShortcut { defaultBinding.keyboardShortcut }
+    var defaultShortcut: KeyboardShortcut? { defaultBinding?.keyboardShortcut }
 
     var category: Category {
         switch self {
-        case .settings, .commandPalette, .restoreClosedItem, .nextSpace, .previousSpace, .addProjects, .nextProject, .previousProject, .nextTab, .previousTab: .workspace
+        case .settings, .commandPalette, .restoreClosedItem, .nextSpace, .previousSpace, .addProjects, .nextProject, .previousProject, .nextTab, .previousTab,
+             .toggleLeftPanels, .toggleRightPanels: .workspace
         case .spacePosition1, .spacePosition2, .spacePosition3,
              .spacePosition4, .spacePosition5, .spacePosition6,
              .spacePosition7, .spacePosition8, .spacePosition9: .workspace
@@ -153,6 +156,8 @@ enum ShortcutCommand: String, CaseIterable {
         case .saveFile: LocalizedStringResource("Save", table: "Interface")
         case .find: LocalizedStringResource("Find…", table: "Interface")
         case .showFiles: LocalizedStringResource("File Manager", table: "Sidebar")
+        case .toggleLeftPanels: LocalizedStringResource("Toggle Left Panels", table: "Interface")
+        case .toggleRightPanels: LocalizedStringResource("Toggle Right Panels", table: "Interface")
         case .settings: LocalizedStringResource("Settings…", table: "Interface")
         case .commandPalette: LocalizedStringResource("Command Palette…", table: "Interface")
         case .restoreClosedItem: LocalizedStringResource("Reopen Closed Item", table: "Interface")
@@ -180,7 +185,7 @@ enum ShortcutCommand: String, CaseIterable {
         }
     }
 
-    var defaultBinding: ShortcutBinding {
+    var defaultBinding: ShortcutBinding? {
         switch self {
         case .spacePosition1, .spacePosition2, .spacePosition3,
              .spacePosition4, .spacePosition5, .spacePosition6,
@@ -205,6 +210,7 @@ enum ShortcutCommand: String, CaseIterable {
         case .saveFile: ShortcutBinding(key: "s", modifiers: .command)
         case .find: ShortcutBinding(key: "f", modifiers: .command)
         case .showFiles: ShortcutBinding(key: "e", modifiers: [.command, .shift])
+        case .toggleLeftPanels, .toggleRightPanels: nil
         case .settings: ShortcutBinding(key: ",", modifiers: .command)
         case .commandPalette: ShortcutBinding(key: "p", modifiers: .command)
         case .restoreClosedItem: ShortcutBinding(key: "t", modifiers: [.command, .shift])
@@ -254,6 +260,21 @@ enum ShortcutCommand: String, CaseIterable {
         if hasUnsupportedModifiers(binding) { throw ShortcutBindingError.unsupportedModifiers }
         if binding.isReserved { throw ShortcutBindingError.reserved }
         guard binding.isSupportedCustomKey else { throw ShortcutBindingError.unsupported }
+    }
+}
+
+extension DockSide {
+    var shortcutCommand: ShortcutCommand {
+        self == .left ? .toggleLeftPanels : .toggleRightPanels
+    }
+
+    func toggleTitle(collapsed: Bool) -> String {
+        switch (self, collapsed) {
+        case (.left, true): String(localized: "Show Left Panels", table: "Interface")
+        case (.left, false): String(localized: "Hide Left Panels", table: "Interface")
+        case (.right, true): String(localized: "Show Right Panels", table: "Interface")
+        case (.right, false): String(localized: "Hide Right Panels", table: "Interface")
+        }
     }
 }
 

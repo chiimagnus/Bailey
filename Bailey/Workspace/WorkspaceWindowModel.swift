@@ -2180,6 +2180,14 @@ final class WorkspaceWindowModel {
         return view === root || view.isDescendant(of: root)
     }
 
+    func toggleDockSide(_ side: DockSide) {
+        guard let dock = selectedProject?.dock else { return }
+        let groups = dock.root.sideGroups(side)
+        if let active = dock.activeGroupID, groups.contains(active),
+           let window = attachedWindow, !window.makeFirstResponder(nil) { return }
+        dock.toggleSide(side)
+    }
+
     /// Reuse an existing panel or reopen it in a tool group; never create
     /// another copy just because the user relocated the original.
     func showPanel(_ item: DockItem) {

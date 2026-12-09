@@ -568,6 +568,20 @@ private struct BaileyCommands: Commands {
             }
             .keyboardShortcut(menuShortcut(.showGit))
             .disabled(manager?.selectedProject == nil)
+
+            if let dock = manager?.selectedProject?.dock {
+                let node = dock.root
+                let hidden = dock.hiddenGroupIDs(in: node)
+                ForEach([DockSide.left, .right], id: \.self) { side in
+                    let groups = node.sideGroups(side)
+                    if !groups.isEmpty {
+                        Button(side.toggleTitle(collapsed: !groups.isDisjoint(with: hidden))) {
+                            manager?.toggleDockSide(side)
+                        }
+                        .keyboardShortcut(menuShortcut(side.shortcutCommand))
+                    }
+                }
+            }
         }
 
         CommandGroup(after: .saveItem) {

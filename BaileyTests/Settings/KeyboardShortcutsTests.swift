@@ -37,6 +37,41 @@ final class KeyboardShortcutsTests: XCTestCase {
         })
     }
 
+    func testSideTogglesHaveNoDefaultAndUseExistingCustomizationAndReset() throws {
+        let settings = load()
+        let commands: [ShortcutCommand] = [.toggleLeftPanels, .toggleRightPanels]
+        for command in commands {
+            XCTAssertNil(command.defaultBinding)
+            XCTAssertNil(settings.shortcut(for: command))
+            XCTAssertFalse(settings.hasShortcutOverride(for: command))
+            XCTAssertTrue(command.isCustomizable)
+            XCTAssertEqual(command.category, .workspace)
+        }
+        let left = try XCTUnwrap(ShortcutBinding(configValue: "control+command+["))
+        let right = try XCTUnwrap(ShortcutBinding(configValue: "control+command+]"))
+        try settings.setShortcut(left, for: .toggleLeftPanels)
+        XCTAssertThrowsError(try settings.setShortcut(left, for: .toggleRightPanels)) {
+            XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.toggleLeftPanels))
+        }
+        try settings.setShortcut(right, for: .toggleRightPanels)
+        XCTAssertEqual(load().shortcutBinding(for: .toggleLeftPanels), left)
+        XCTAssertEqual(load().shortcutBinding(for: .toggleRightPanels), right)
+        try settings.setShortcut(nil, for: .toggleLeftPanels)
+        try settings.resetShortcut(for: .toggleRightPanels)
+        for command in commands {
+            XCTAssertNil(load().shortcutBinding(for: command))
+            XCTAssertFalse(settings.hasShortcutOverride(for: command))
+        }
+        try """
+        shortcuts.toggle-left-panels = "command+t"
+        shortcuts.toggle-right-panels = "control+command+]"
+        """.write(to: configURL, atomically: true, encoding: .utf8)
+        let conflict = load()
+        XCTAssertNil(conflict.shortcutBinding(for: .toggleLeftPanels))
+        XCTAssertEqual(conflict.shortcutConflict(for: .toggleLeftPanels), .newTerminal)
+        XCTAssertEqual(conflict.shortcutBinding(for: .toggleRightPanels), right)
+    }
+
     func testEveryModifierCombinationCanBeAssignedAndUsesTheProperMenuScope() throws {
         let settings = load()
         for wire in [
@@ -453,16 +488,16 @@ final class KeyboardShortcutsTests: XCTestCase {
             XCTAssertNil(family.command(at: -1))
             XCTAssertNil(family.command(at: 9))
         }
-        XCTAssertEqual(Set(nativeDefaults.map(\.0)), Set(ShortcutCommand.allCases))
+        XCTAssertEqual(Set(nativeDefaults.map(\.0)), Set(ShortcutCommand.allCases.filter { $0.defaultBinding != nil }))
         XCTAssertEqual(Set(ShortcutCommand.allCases.map(\.category)), Set(ShortcutCommand.Category.allCases))
-        XCTAssertEqual(Set(ShortcutCommand.allCases.map(\.defaultBinding.configValue)).count,
-                       ShortcutCommand.allCases.count)
+        XCTAssertEqual(Set(ShortcutCommand.allCases.compactMap { $0.defaultBinding?.configValue }).count,
+                       nativeDefaults.count)
 
         for (command, key, modifiers) in nativeDefaults {
             let shortcut = try XCTUnwrap(settings.shortcut(for: command))
             XCTAssertEqual(shortcut.key.character, key, command.rawValue)
             XCTAssertEqual(shortcut.modifiers, modifiers, command.rawValue)
-            XCTAssertEqual(ShortcutBinding(configValue: command.defaultBinding.configValue), command.defaultBinding,
+            XCTAssertEqual(ShortcutBinding(configValue: try XCTUnwrap(command.defaultBinding).configValue), command.defaultBinding,
                            "Default punctuation and arrow keys must preserve their semantic key: \(command.rawValue)")
         }
     }
@@ -603,7 +638,7 @@ final class KeyboardShortcutsTests: XCTestCase {
 
     func testCommitReturnIsPersistedWithoutReassigningNativeConfirmation() throws {
         let settings = load()
-        let original = ShortcutCommand.commit.defaultBinding
+        let original = try XCTUnwrap(ShortcutCommand.commit.defaultBinding)
         XCTAssertEqual(original.configValue, "command+return")
         XCTAssertEqual(ShortcutBinding(configValue: original.configValue), original)
         XCTAssertEqual(settings.shortcut(for: .commit)?.keycaps, ["⌘", "↩"])
