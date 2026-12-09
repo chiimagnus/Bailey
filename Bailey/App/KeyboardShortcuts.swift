@@ -188,7 +188,7 @@ enum ShortcutCommand: String, CaseIterable {
         case .previousTab: LocalizedStringResource("Previous Tab", table: "Interface")
         case .togglePreview: LocalizedStringResource("Toggle Preview", table: "Editor")
         case .sideBySidePreview: LocalizedStringResource("Show Side by Side", table: "Editor")
-        case .commit: LocalizedStringResource("Commit", table: "Sidebar")
+        case .commit: LocalizedStringResource("Commit Changes", table: "Settings")
         case .showGit: LocalizedStringResource("Git Manager", table: "Sidebar")
         case .stageAll: LocalizedStringResource("Stage All Changes", table: "Sidebar")
         case .diffLayout: LocalizedStringResource("Diff Layout", table: "Git")

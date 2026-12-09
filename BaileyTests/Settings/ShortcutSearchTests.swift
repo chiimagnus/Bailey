@@ -15,6 +15,17 @@ final class ShortcutSearchTests: XCTestCase {
         XCTAssertTrue(entry(.focusAddressBar).matches("focus.address_bar"))
     }
 
+    func testCommitShortcutUsesAnExplicitLocalizedActionName() throws {
+        var title = ShortcutCommand.commit.title
+        title.locale = Locale(identifier: "en")
+        XCTAssertEqual(String(localized: title), "Commit Changes")
+        title.locale = Locale(identifier: "zh-Hans")
+        XCTAssertEqual(String(localized: title), "提交更改")
+        XCTAssertEqual(ShortcutCommand.commit.rawValue, "commit")
+        XCTAssertEqual(ShortcutCommand.commit.defaultBinding, ShortcutBinding(key: KeyEquivalent.return.character, modifiers: .command))
+        XCTAssertTrue(entry(.commit).matches("commit"))
+    }
+
     func testSearchRetainsDisplayedKeycapAndWhitespaceBehavior() throws {
         let folder = entry(.newFolder)
         XCTAssertTrue(folder.matches(" \t\n "))
