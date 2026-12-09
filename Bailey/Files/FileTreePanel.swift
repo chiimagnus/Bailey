@@ -132,6 +132,7 @@ struct FileTreePanel: View {
                             await model.setShowExcluded(!model.showExcluded)
                         }
                     }
+                    .keyboardShortcut(AppSettings.shared.shortcut(for: .toggleExcludedFiles, allowingScopedOverrides: true))
                 } label: {
                     Image(systemName: "ellipsis")
                         .panelFont(size: 11)

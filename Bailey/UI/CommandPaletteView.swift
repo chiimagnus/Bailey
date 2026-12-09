@@ -319,7 +319,7 @@ struct CommandPaletteView: View {
             PaletteCommand(id: "new-session", title: LocalizedStringResource("New Terminal", table: "Interface"), systemImage: "terminal", shortcut: settings.shortcutBinding(for: .newTerminal)?.displayText) {
                 manager.newSession()
             },
-            PaletteCommand(id: "new-browser-tab", title: LocalizedStringResource("New Browser Tab", table: "Interface"), systemImage: "globe") {
+            PaletteCommand(id: "new-browser-tab", title: LocalizedStringResource("New Browser Tab", table: "Interface"), systemImage: "globe", shortcut: settings.shortcutBinding(for: .newBrowserTab)?.displayText) {
                 manager.newBrowserTab()
             },
             PaletteCommand(id: "clear-terminal", title: LocalizedStringResource("Clear Terminal", table: "Interface"), systemImage: "eraser", shortcut: settings.shortcutBinding(for: .clearTerminal)?.displayText) {
@@ -328,7 +328,7 @@ struct CommandPaletteView: View {
             PaletteCommand(id: "add-folder", title: LocalizedStringResource("Add Projects", table: "Interface"), systemImage: "folder.badge.plus", shortcut: settings.shortcutBinding(for: .addProjects)?.displayText) {
                 manager.chooseFolders()
             },
-            PaletteCommand(id: "add-ssh-items", title: LocalizedStringResource("Add SSH Files or Projects", table: "Interface"), systemImage: "network", shortcut: nil) {
+            PaletteCommand(id: "add-ssh-items", title: LocalizedStringResource("Add SSH Files or Projects", table: "Interface"), systemImage: "network", shortcut: settings.shortcutBinding(for: .addSSHItems)?.displayText) {
                 manager.chooseSSHItems()
             },
             PaletteCommand(id: "close-panel", title: LocalizedStringResource("Close Tab", table: "Interface"), systemImage: "xmark.square", shortcut: "⌘W") {
@@ -357,14 +357,14 @@ struct CommandPaletteView: View {
             },
         ]
 
-        items.append(PaletteCommand(id: "show-projects", title: LocalizedStringResource("Projects Tab", table: "Interface"), systemImage: DockItem.projects.symbol) {
+        items.append(PaletteCommand(id: "show-projects", title: LocalizedStringResource("Projects Tab", table: "Interface"), systemImage: DockItem.projects.symbol, shortcut: settings.shortcutBinding(for: .showProjects)?.displayText) {
             manager.showPanel(.projects)
         })
         if !manager.canSaveSelectedFile { items.removeAll { $0.id == "save-file" } }
 
         if let project = manager.selectedProject {
             items.append(
-                PaletteCommand(id: "close-project", title: LocalizedStringResource("Close Project: \(project.name)", table: "Interface"), systemImage: "folder.badge.minus") {
+                PaletteCommand(id: "close-project", title: LocalizedStringResource("Close Project: \(project.name)", table: "Interface"), systemImage: "folder.badge.minus", shortcut: settings.shortcutBinding(for: .closeProject)?.displayText) {
                     manager.close(project)
                 }
             )

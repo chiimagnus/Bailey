@@ -7,6 +7,7 @@ final class WorkspaceFilesUITests: XCTestCase {
         let fixture = try WorkspaceUITestFixture(in: self)
         let visible = try fixture.file("visible.swift", text: "visible bytes\n")
         try fixture.initializeGit()
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "shortcuts.toggle-excluded-files = \"control+command+j\"\n")
         let app = try WorkspaceUITestSupport.launch(
             in: self, language: "en", configurationHome: fixture.root, project: fixture.root
         )
@@ -20,6 +21,10 @@ final class WorkspaceFilesUITests: XCTestCase {
             .matching(identifier: "bailey.tree.folder")
             .matching(NSPredicate(format: "label == %@", ".git")).firstMatch
         XCTAssertFalse(excluded.exists)
+        app.typeKey("j", modifierFlags: [.control, .command])
+        XCTAssertTrue(excluded.waitForExistence(timeout: 12), "Customized shortcut reveals excluded files")
+        app.typeKey("j", modifierFlags: [.control, .command])
+        XCTAssertTrue(excluded.waitForNonExistence(timeout: 12), "The same shortcut hides excluded files")
 
         app.menuBarItems["File"].click()
         let show = app.menuItems["Show Excluded Files"]

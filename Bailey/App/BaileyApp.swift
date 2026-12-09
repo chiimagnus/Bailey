@@ -463,6 +463,7 @@ private struct BaileyCommands: Commands {
                 Button(String(localized: "Add SSH Files or Projects…", table: "Interface")) {
                     manager?.chooseSSHItems()
                 }
+                .keyboardShortcut(menuShortcut(.addSSHItems))
                 .disabled(manager == nil)
 
                 Divider()
@@ -482,6 +483,7 @@ private struct BaileyCommands: Commands {
                 Button(String(localized: "Close Project", table: "Sidebar")) {
                     if let project = manager?.selectedProject { manager?.close(project) }
                 }
+                .keyboardShortcut(menuShortcut(.closeProject))
                 .disabled(manager?.selectedProject == nil)
 
                 let entries = menuPresentation.projectEntries(for: manager?.displayedProjects ?? [])
@@ -553,6 +555,7 @@ private struct BaileyCommands: Commands {
                 ToolMenuLabel(item: .projects, title: String(localized: "Projects Tab", table: "Interface"),
                               project: manager?.selectedProject, presentation: menuPresentation)
             }
+            .keyboardShortcut(menuShortcut(.showProjects))
             .disabled(manager == nil)
 
             Button(action: { manager?.showPanel(.files) }) {
@@ -640,6 +643,7 @@ private struct BaileyCommands: Commands {
                 : String(localized: "Show Excluded Files", table: "Sidebar")) {
                 manager?.toggleExcludedFiles()
             }
+            .keyboardShortcut(menuShortcut(.toggleExcludedFiles))
             .disabled(fileProjectForMenu == nil)
 
             Divider()
@@ -689,6 +693,7 @@ private struct BaileyCommands: Commands {
             Button(String(localized: "New Browser Tab", table: "Interface")) {
                 manager?.newBrowserTab()
             }
+            .keyboardShortcut(menuShortcut(.newBrowserTab))
             .disabled(manager?.selectedProject == nil)
 
             Divider()
@@ -708,6 +713,7 @@ private struct BaileyCommands: Commands {
             Button(String(localized: "Stop Loading", table: "Interface")) {
                 manager?.stopSelectedBrowser()
             }
+            .keyboardShortcut(menuShortcut(.stopLoading))
             .disabled(manager?.hasSelectedBrowser != true)
 
             Divider()
@@ -715,6 +721,7 @@ private struct BaileyCommands: Commands {
             Button(String(localized: "Open in Default Browser", table: "Interface")) {
                 manager?.openSelectedPageInDefaultBrowser()
             }
+            .keyboardShortcut(menuShortcut(.openInDefaultBrowser))
             .disabled(manager?.hasSelectedBrowser != true)
         }
 

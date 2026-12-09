@@ -15,10 +15,21 @@ final class WorkspaceSmokeUITests: XCTestCase {
 
     func testSpacePanelContextMenusOpenLocalAndSSHPickers() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
-        _ = try fixture.file(".config/bailey-dev/config.toml", text: "workspace.spaces-enabled = true\n")
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: """
+            workspace.spaces-enabled = true
+            shortcuts.add-ssh-items = "control+command+j"
+            shortcuts.show-projects = "control+command+u"
+            """)
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root, project: fixture.root)
         let panel = WorkspaceUITestSupport.element("bailey.space.panel.list", in: app)
         XCTAssertTrue(panel.waitForExistence(timeout: 15))
+        app.typeKey("j", modifierFlags: [.control, .command])
+        let shortcutPicker = WorkspaceUITestSupport.element("bailey.sshFolderPicker.dismiss", in: app)
+        XCTAssertTrue(shortcutPicker.waitForExistence(timeout: 15))
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        XCTAssertTrue(shortcutPicker.waitForNonExistence(timeout: 10))
+        app.typeKey("u", modifierFlags: [.control, .command])
+        XCTAssertTrue(panel.waitForExistence(timeout: 10))
         XCTAssertFalse(WorkspaceUITestSupport.element("bailey.projects.addPicker", in: app).exists)
         XCTAssertFalse(app.windows.firstMatch.buttons["Settings"].exists)
         panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).rightClick()

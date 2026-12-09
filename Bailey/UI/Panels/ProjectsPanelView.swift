@@ -250,6 +250,7 @@ private struct ProjectsPanelMenu: View {
         } label: {
             Label(String(localized: "Add SSH Files or Projects…", table: "Sidebar"), systemImage: "network")
         }
+        .keyboardShortcut(AppSettings.shared.shortcut(for: .addSSHItems, allowingScopedOverrides: true))
     }
 
     private func showSpaceSettings(_ target: WorkspaceApplication.SpaceSettingsTarget) {
@@ -317,6 +318,7 @@ private struct SidebarProjectRow<PanelActions: View>: View {
             Button(String(localized: "Close Project", table: "Sidebar")) {
                 close()
             }
+            .keyboardShortcut(AppSettings.shared.shortcut(for: .closeProject, allowingScopedOverrides: true))
         }
     }
 

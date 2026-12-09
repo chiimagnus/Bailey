@@ -420,7 +420,7 @@ final class AppIdentityTests: XCTestCase {
     }
 
     @MainActor
-    func testExcludedFilesCommandBelongsToFileMenuWithoutShortcut() throws {
+    func testExcludedFilesCommandBelongsToFileMenuAndDefaultsUnbound() throws {
         let main = try XCTUnwrap(NSApp.mainMenu)
         let file = try XCTUnwrap(main.items.first {
             $0.title == String(localized: "File", table: "Interface")
@@ -431,9 +431,26 @@ final class AppIdentityTests: XCTestCase {
         let title = String(localized: "Show Excluded Files", table: "Sidebar")
         let show = try XCTUnwrap(file.items.first { $0.title == title })
         XCTAssertTrue(show.keyEquivalent.isEmpty,
-                      "Excluded-file visibility must not have a keyboard shortcut")
+                      "Excluded-file visibility must not have a default keyboard shortcut")
         XCTAssertFalse(panel.items.contains { $0.title == title },
                        "Excluded-file visibility belongs in File, not Panel")
+    }
+
+    @MainActor
+    func testAdditionalWorkspaceAndBrowserMenuCommandsDefaultUnbound() throws {
+        let main = try XCTUnwrap(NSApp.mainMenu)
+        let workspace = try XCTUnwrap(main.items.first { $0.title == WorkspaceMenuTitles.workspace }?.submenu)
+        let project = try XCTUnwrap(workspace.items.first { $0.title == WorkspaceMenuTitles.project }?.submenu)
+        let browser = try XCTUnwrap(main.items.first { $0.title == String(localized: "Browser", table: "Browser") }?.submenu)
+        let commands: [(NSMenu, ShortcutCommand)] = [
+            (workspace, .showProjects), (project, .addSSHItems), (project, .closeProject),
+            (browser, .newBrowserTab), (browser, .stopLoading), (browser, .openInDefaultBrowser)
+        ]
+        for (menu, command) in commands {
+            let title = String(localized: command.title)
+            let item = try XCTUnwrap(menu.items.first { $0.title == title }, command.rawValue)
+            XCTAssertTrue(item.keyEquivalent.isEmpty, command.rawValue)
+        }
     }
 
     @MainActor

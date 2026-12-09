@@ -72,6 +72,38 @@ final class KeyboardShortcutsTests: XCTestCase {
         XCTAssertEqual(conflict.shortcutBinding(for: .toggleRightPanels), right)
     }
 
+    func testAdditionalUnboundCommandsUseExistingSettingsAndConflictResolution() throws {
+        let settings = load()
+        let commands: [(ShortcutCommand, ShortcutCommand.Category)] = [
+            (.toggleExcludedFiles, .files), (.showProjects, .workspace), (.addSSHItems, .workspace),
+            (.closeProject, .workspace), (.newBrowserTab, .browser), (.stopLoading, .browser),
+            (.openInDefaultBrowser, .browser)
+        ]
+        let binding = try XCTUnwrap(ShortcutBinding(configValue: "control+command+j"))
+        let occupied = try XCTUnwrap(ShortcutCommand.newTerminal.defaultBinding)
+        for (command, category) in commands {
+            let entry = try XCTUnwrap(ShortcutSettingsEntry.entries(in: settings).first { $0.command == command })
+            XCTAssertEqual(entry.category, category)
+            XCTAssertNil(command.defaultBinding)
+            XCTAssertNil(entry.binding)
+            XCTAssertFalse(entry.hasOverride)
+            XCTAssertThrowsError(try settings.setShortcut(occupied, for: command)) {
+                XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.newTerminal))
+            }
+            try settings.setShortcut(binding, for: command)
+            XCTAssertEqual(load().shortcutBinding(for: command), binding)
+            XCTAssertEqual(load().shortcut(for: command)?.keycaps, ["⌃", "⌘", "J"])
+            try settings.resetShortcut(for: command)
+            XCTAssertNil(load().shortcutBinding(for: command))
+            XCTAssertFalse(load().hasShortcutOverride(for: command))
+        }
+        for command in [ShortcutCommand.stopLoading, .openInDefaultBrowser] {
+            XCTAssertThrowsError(try settings.setShortcut(.init(key: "j", modifiers: .control), for: command)) {
+                XCTAssertEqual($0 as? ShortcutBindingError, .unsupportedModifiers)
+            }
+        }
+    }
+
     func testEveryModifierCombinationCanBeAssignedAndUsesTheProperMenuScope() throws {
         let settings = load()
         for wire in [

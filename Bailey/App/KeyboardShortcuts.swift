@@ -14,6 +14,8 @@ enum ShortcutCommand: String, CaseIterable {
     case saveFile = "save-file"
     case find = "find"
     case showFiles = "show-files"
+    case toggleExcludedFiles = "toggle-excluded-files"
+    case showProjects = "show-projects"
     case toggleLeftPanels = "toggle-left-panels"
     case toggleRightPanels = "toggle-right-panels"
     case settings = "settings"
@@ -22,6 +24,8 @@ enum ShortcutCommand: String, CaseIterable {
     case nextSpace = "next-space"
     case previousSpace = "previous-space"
     case addProjects = "add-projects"
+    case addSSHItems = "add-ssh-items"
+    case closeProject = "close-project"
     case nextProject = "next-project"
     case previousProject = "previous-project"
     case nextTab = "next-tab"
@@ -34,8 +38,11 @@ enum ShortcutCommand: String, CaseIterable {
     case diffLayout = "diff-layout"
     case newTerminal = "new-terminal"
     case clearTerminal = "clear-terminal"
+    case newBrowserTab = "new-browser-tab"
     case focusAddressBar = "focus-address-bar"
     case reloadPage = "reload-page"
+    case stopLoading = "stop-loading"
+    case openInDefaultBrowser = "open-in-default-browser"
     case newWindow = "new-window"
     case zoomIn = "zoom-in"
     case zoomOut = "zoom-out"
@@ -111,7 +118,7 @@ enum ShortcutCommand: String, CaseIterable {
     var category: Category {
         switch self {
         case .settings, .commandPalette, .restoreClosedItem, .nextSpace, .previousSpace, .addProjects, .nextProject, .previousProject, .nextTab, .previousTab,
-             .toggleLeftPanels, .toggleRightPanels: .workspace
+             .toggleLeftPanels, .toggleRightPanels, .showProjects, .addSSHItems, .closeProject: .workspace
         case .spacePosition1, .spacePosition2, .spacePosition3,
              .spacePosition4, .spacePosition5, .spacePosition6,
              .spacePosition7, .spacePosition8, .spacePosition9: .workspace
@@ -123,10 +130,10 @@ enum ShortcutCommand: String, CaseIterable {
              .tabPosition7, .tabPosition8, .tabPosition9: .workspace
         case .newFile, .newFolder, .openFile, .saveFile, .find, .showFiles,
              .copyAbsolutePath, .copyRelativePath, .revealInFinder, .moveFilesHere, .deselect,
-             .togglePreview, .sideBySidePreview: .files
+             .togglePreview, .sideBySidePreview, .toggleExcludedFiles: .files
         case .showGit, .stageAll, .diffLayout, .commit: .git
         case .newTerminal, .clearTerminal: .terminal
-        case .focusAddressBar, .reloadPage: .browser
+        case .newBrowserTab, .focusAddressBar, .reloadPage, .stopLoading, .openInDefaultBrowser: .browser
         case .newWindow, .zoomIn, .zoomOut, .resetZoom: .window
         }
     }
@@ -156,6 +163,8 @@ enum ShortcutCommand: String, CaseIterable {
         case .saveFile: LocalizedStringResource("Save", table: "Interface")
         case .find: LocalizedStringResource("Find…", table: "Interface")
         case .showFiles: LocalizedStringResource("File Manager", table: "Sidebar")
+        case .toggleExcludedFiles: LocalizedStringResource("Show Excluded Files", table: "Sidebar")
+        case .showProjects: LocalizedStringResource("Projects Tab", table: "Interface")
         case .toggleLeftPanels: LocalizedStringResource("Toggle Left Panels", table: "Interface")
         case .toggleRightPanels: LocalizedStringResource("Toggle Right Panels", table: "Interface")
         case .settings: LocalizedStringResource("Settings…", table: "Interface")
@@ -164,6 +173,8 @@ enum ShortcutCommand: String, CaseIterable {
         case .nextSpace: LocalizedStringResource("Next Space", table: "Interface")
         case .previousSpace: LocalizedStringResource("Previous Space", table: "Interface")
         case .addProjects: LocalizedStringResource("Add Projects…", table: "Interface")
+        case .addSSHItems: LocalizedStringResource("Add SSH Files or Projects…", table: "Interface")
+        case .closeProject: LocalizedStringResource("Close Project", table: "Sidebar")
         case .nextProject: LocalizedStringResource("Next Project", table: "Interface")
         case .previousProject: LocalizedStringResource("Previous Project", table: "Interface")
         case .nextTab: LocalizedStringResource("Next Tab", table: "Interface")
@@ -176,6 +187,9 @@ enum ShortcutCommand: String, CaseIterable {
         case .diffLayout: LocalizedStringResource("Diff Layout", table: "Git")
         case .newTerminal: LocalizedStringResource("New Terminal", table: "Interface")
         case .clearTerminal: LocalizedStringResource("Clear Terminal", table: "Interface")
+        case .newBrowserTab: LocalizedStringResource("New Browser Tab", table: "Interface")
+        case .stopLoading: LocalizedStringResource("Stop Loading", table: "Interface")
+        case .openInDefaultBrowser: LocalizedStringResource("Open in Default Browser", table: "Interface")
         case .focusAddressBar: LocalizedStringResource("Focus Address Bar", table: "Interface")
         case .reloadPage: LocalizedStringResource("Reload Page", table: "Interface")
         case .newWindow: LocalizedStringResource("New Window", table: "Interface")
@@ -210,7 +224,8 @@ enum ShortcutCommand: String, CaseIterable {
         case .saveFile: ShortcutBinding(key: "s", modifiers: .command)
         case .find: ShortcutBinding(key: "f", modifiers: .command)
         case .showFiles: ShortcutBinding(key: "e", modifiers: [.command, .shift])
-        case .toggleLeftPanels, .toggleRightPanels: nil
+        case .toggleLeftPanels, .toggleRightPanels, .toggleExcludedFiles, .showProjects,
+             .addSSHItems, .closeProject, .newBrowserTab, .stopLoading, .openInDefaultBrowser: nil
         case .settings: ShortcutBinding(key: ",", modifiers: .command)
         case .commandPalette: ShortcutBinding(key: "p", modifiers: .command)
         case .restoreClosedItem: ShortcutBinding(key: "t", modifiers: [.command, .shift])
@@ -241,7 +256,7 @@ enum ShortcutCommand: String, CaseIterable {
     // These operations need a focused document, terminal or web view, not a tree menu.
     var allowsNonCommandShortcut: Bool {
         switch self {
-        case .saveFile, .find, .clearTerminal, .focusAddressBar, .reloadPage: false
+        case .saveFile, .find, .clearTerminal, .focusAddressBar, .reloadPage, .stopLoading, .openInDefaultBrowser: false
         default: true
         }
     }
