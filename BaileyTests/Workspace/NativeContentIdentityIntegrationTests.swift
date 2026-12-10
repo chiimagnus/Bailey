@@ -360,6 +360,42 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         XCTAssertFalse(manager.isCommandPaletteVisible)
     }
 
+    func testCommandPaletteViewportFitsLiveInterfaceFontAndWindowSize() async throws {
+        let settings = AppSettings.shared
+        let original = settings.panelFontSize
+        defer { settings.panelFontSize = original }
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        manager.toggleCommandPalette()
+        let host = NSHostingView(rootView: CommandPaletteView(manager: manager))
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 900, height: 650),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        func scrolls(_ view: NSView) -> [NSScrollView] {
+            (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrolls)
+        }
+        try await wait { host.layoutSubtreeIfNeeded(); return !scrolls(host).isEmpty }
+        let scroll = try XCTUnwrap(scrolls(host).first)
+        for font in [8.0, 17, 32] {
+            settings.panelFontSize = font
+            for size in [CGSize(width: 340, height: 220), CGSize(width: 900, height: 650), CGSize(width: 1600, height: 1000)] {
+                window.setContentSize(size)
+                for _ in 0..<4 {
+                    host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
+                    try await Task.sleep(for: .milliseconds(25))
+                }
+                XCTAssertTrue(scrolls(host).contains { $0 === scroll })
+                let frame = scroll.convert(scroll.bounds, to: host)
+                XCTAssertTrue(host.bounds.insetBy(dx: -1, dy: -1).contains(frame), "font=\(font) size=\(size) viewport=\(frame)")
+                XCTAssertGreaterThan(frame.height, 0)
+            }
+        }
+    }
+
     func testSSHFolderPickerBackdropExposesNativeCancelPress() async throws {
         var canceled = 0
         let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 900, height: 650),
@@ -882,7 +918,11 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
 
         host.rootView = groupView(populated, state: .key)
         try await wait { layout(); return containsAddButton(host) }
+        let filesGroup = try XCTUnwrap(project.dock.group(containing: .files))
+        XCTAssertNotEqual(filesGroup.id, populated.id)
         project.dock.select(.files)
+        XCTAssertEqual(project.dock.activeGroupID, filesGroup.id)
+        XCTAssertFalse(window.frame.contains(NSEvent.mouseLocation), "This offscreen fixture must not be hovered")
         try await wait { layout(); return !containsAddButton(host) }
         XCTAssertEqual(try XCTUnwrap(dockTabViewport(in: host)).bounds.width, activeWidth, accuracy: 0.1)
         project.selectTab(tab.id)
@@ -1069,6 +1109,10 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
     }
 
     func testFoldingPreservesNativeStripsAndEditorWhileParkingTools() async throws {
+        let settings = AppSettings.shared
+        let previousSize = settings.panelFontSize
+        defer { settings.panelFontSize = previousSize }
+        settings.panelFontSize = 17
         let (root, _) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
         let fileURL = root.appendingPathComponent("fold.txt")
@@ -1081,10 +1125,12 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         let tab = try XCTUnwrap(project.selectedTab)
         guard case .file(let file) = tab.content else { return XCTFail("Expected file") }
         let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 1200, height: 700),
-                              styleMask: [.titled], backing: .buffered, defer: false)
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false
         defer { window.contentView = nil; window.close() }
-        let host = NSHostingView(rootView: WorkspaceDockView(manager: manager, git: GitStatusModel()))
+        let host = NSHostingView(rootView: ContentView(manager: manager))
         host.sizingOptions = []
         window.contentView = host
         manager.attach(to: window)
@@ -1103,24 +1149,26 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         let originalEditor = try XCTUnwrap(file.editorView)
         let originalRoot = project.dock.root
         func verifyHeaderGeometry() throws {
+            let metrics = DockMetrics(scale: settings.interfaceChromeScale)
+            XCTAssertTrue(readers(host).allSatisfy { abs($0.headerHeight - metrics.headerHeight) < 1 })
             let bounds = window.convertToScreen(host.convert(host.bounds, to: nil))
             let left = try XCTUnwrap(dockAccessibilityElement(in: host, identifier: "bailey.dock.sidebar.left"))
             let right = try XCTUnwrap(dockAccessibilityElement(in: host, identifier: "bailey.dock.sidebar.right"))
             let leftFrame = try XCTUnwrap(left.value(forKey: "accessibilityFrame") as? NSRect)
             let rightFrame = try XCTUnwrap(right.value(forKey: "accessibilityFrame") as? NSRect)
-            XCTAssertEqual(leftFrame.minX - bounds.minX, WindowChromeAccessor.leadingReserve + 4, accuracy: 0.5)
-            XCTAssertEqual(bounds.maxX - rightFrame.maxX, 4, accuracy: 0.5)
+            XCTAssertEqual(leftFrame.minX - bounds.minX, WindowChromeAccessor.leadingReserve + metrics.itemSpacing, accuracy: 1)
+            XCTAssertEqual(bounds.maxX - rightFrame.maxX, metrics.itemSpacing, accuracy: 1)
             for button in [leftFrame, rightFrame] {
-                XCTAssertEqual(button.width, 24, accuracy: 0.5)
-                XCTAssertEqual(button.height, 24, accuracy: 0.5)
-                XCTAssertEqual(bounds.maxY - button.maxY, 4, accuracy: 0.5)
+                XCTAssertEqual(button.width, metrics.itemHeight, accuracy: 1)
+                XCTAssertEqual(button.height, metrics.itemHeight, accuracy: 1)
+                XCTAssertEqual(bounds.maxY - button.maxY, metrics.itemSpacing, accuracy: 1)
             }
             let visibleStrips = strips(host).map { window.convertToScreen($0.convert($0.bounds, to: nil)) }
                 .filter { $0.width > 0.5 && $0.intersects(bounds) }
             XCTAssertFalse(visibleStrips.isEmpty)
             for strip in visibleStrips where abs(strip.midY - leftFrame.midY) < 1 {
-                XCTAssertGreaterThanOrEqual(strip.minX - leftFrame.maxX, 3.5, "Window-edge control must not overlap any tab strip")
-                XCTAssertGreaterThanOrEqual(rightFrame.minX - strip.maxX, 3.5, "Window-edge control must not overlap any tab strip")
+                XCTAssertGreaterThanOrEqual(strip.minX - leftFrame.maxX, metrics.itemSpacing - 1, "Window-edge control must not overlap any tab strip")
+                XCTAssertGreaterThanOrEqual(rightFrame.minX - strip.maxX, metrics.itemSpacing - 1, "Window-edge control must not overlap any tab strip")
             }
         }
         try await wait {
@@ -1148,13 +1196,33 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
             try verifyHeaderGeometry()
         }
         XCTAssertTrue(project.dock.hiddenGroupIDs.isEmpty)
-        for width: CGFloat in [340, 700, 1200] {
-            window.setContentSize(NSSize(width: width, height: 700))
-            try await wait {
-                layout()
-                return abs(host.bounds.width - width) < 1
+        for font in [8.0, 13, 17, 23, 32, 17] {
+            settings.panelFontSize = font
+            let metrics = DockMetrics(scale: settings.interfaceChromeScale)
+            let widths: [CGFloat] = [340, 700, 1200]
+            for width in widths {
+                window.setContentSize(NSSize(width: width, height: 700))
+                try await wait {
+                    layout()
+                    return abs(host.bounds.width - width) < 1 && readers(host).count == 3
+                        && readers(host).allSatisfy { abs($0.headerHeight - metrics.headerHeight) < 1 }
+                }
+                try verifyHeaderGeometry()
+                for side in [DockSide.left, .right, .left, .right] {
+                    project.dock.toggleSide(side)
+                    let hidden = project.dock.hiddenGroupIDs
+                    try await wait {
+                        layout()
+                        let visible = readers(host).filter { $0.convert($0.bounds, to: host).intersects(host.bounds) }
+                        return Set(visible.map(\.groupID)) == Set(originalRoot.groups.map(\.id)).subtracting(hidden)
+                    }
+                    try verifyHeaderGeometry()
+                    XCTAssertTrue(originalStrips.allSatisfy { original in strips(host).contains { $0 === original } })
+                    XCTAssertTrue(file.editorView === originalEditor)
+                    XCTAssertTrue(originalEditor.window === window)
+                    XCTAssertEqual(project.dock.root, originalRoot)
+                }
             }
-            try verifyHeaderGeometry()
         }
     }
 
