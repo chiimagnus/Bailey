@@ -40,8 +40,12 @@ struct ContentView: View {
             if tabSwitcher.isPresented, let project = manager.selectedProject,
                tabSwitcher.isPreviewing(project) {
                 TabSwitcherOverlay(project: project, controller: tabSwitcher)
+                    .id(tabSwitcher.presentationID)
                     .zIndex(10)
             }
+        }
+        .onChange(of: tabSwitcher.isPresented && !tabSwitcher.isPreviewing(manager.selectedProject)) { _, invalid in
+            if invalid { tabSwitcher.reconcile() }
         }
         .background {
             TabSwitcherEventMonitor(controller: tabSwitcher)

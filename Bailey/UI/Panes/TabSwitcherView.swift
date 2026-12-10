@@ -2,51 +2,86 @@ import AppKit
 import Observation
 import SwiftUI
 
-/// Owns the press-and-hold Ctrl-Tab preview for one window. Panel menu
-/// commands move only the highlighted card; the project's real selection stays
-/// untouched until Control is released. Escape cancels the provisional choice.
+/// One provisional Control-Tab gesture belongs to one window, project and
+/// originating Dock selection. The system menu owns the shortcut binding.
 @MainActor
 @Observable
 final class TabSwitcherController {
-    private(set) var isPresented = false
-    private(set) var highlightedTabID: UUID?
-    private(set) var terminalPreviews: [UUID: String] = [:]
-    /// Recency order captured when the switcher opened, frozen for the whole
-    /// gesture so cards never reshuffle under the highlight.
-    private(set) var orderedTabIDs: [UUID] = []
+    @Observable
+    fileprivate final class Gesture {
+        let id = UUID()
+        @ObservationIgnored weak var manager: WorkspaceWindowModel?
+        @ObservationIgnored weak var project: Project?
+        let originalTabID: UUID
+        let originalGroupID: UUID?
+        let originalItem: DockItem?
+        let originalTabIDs: [UUID]
+        let order: [UUID]
+        var highlighted: UUID
+        /// Only a keyboard step requests scrolling. Hover never moves its own card.
+        var keyboardStep = 0
 
-    @ObservationIgnored private weak var activeProject: Project?
-    @ObservationIgnored private weak var activeManager: WorkspaceWindowModel?
-    @ObservationIgnored private var originalTabID: UUID?
+        init(manager: WorkspaceWindowModel, project: Project, originalTabID: UUID, order: [UUID], highlighted: UUID) {
+            self.manager = manager
+            self.project = project
+            self.originalTabID = originalTabID
+            originalGroupID = project.dock.activeGroupID
+            originalItem = project.dock.activeGroup?.selected
+            originalTabIDs = project.tabs.map(\.id)
+            self.order = order
+            self.highlighted = highlighted
+        }
+    }
+
+    private var gesture: Gesture?
+    var isPresented: Bool { gesture != nil }
+    var presentationID: UUID? { gesture?.id }
+    var highlightedTabID: UUID? { gesture?.highlighted }
+    var keyboardStep: Int { gesture?.keyboardStep ?? 0 }
+    var orderedTabIDs: [UUID] { gesture?.order ?? [] }
+    private(set) var terminalPreviews: [UUID: String] = [:]
+
     @ObservationIgnored private var previewTask: Task<Void, Never>?
     @ObservationIgnored private var previewDemand: [UUID] = []
     @ObservationIgnored private var attemptedPreviews: Set<UUID> = []
     @ObservationIgnored private var isConsumingTabKey = false
     @ObservationIgnored private var isConsumingEscapeKey = false
-    @ObservationIgnored private var acceptsPointerHighlight = false
 
-    func isPreviewing(_ project: Project) -> Bool {
-        isPresented && activeProject === project && activeManager?.selectedProject === project
+    private func isCurrent(_ gesture: Gesture) -> Bool {
+        guard let manager = gesture.manager, let project = gesture.project,
+              manager.canSwitchRecentTabs, manager.selectedProject === project else { return false }
+        return project.selectedTabID == gesture.originalTabID
+            && project.dock.activeGroupID == gesture.originalGroupID
+            && project.dock.activeGroup?.selected == gesture.originalItem
+            && project.tabs.map(\.id) == gesture.originalTabIDs
     }
 
-    /// Returns nil for an event consumed by the switcher.
+    func isPreviewing(_ project: Project?) -> Bool {
+        guard let gesture, let project, gesture.project === project else { return false }
+        return isCurrent(gesture)
+    }
+
+    func reconcile() {
+        if let gesture, !isCurrent(gesture) { cancel() }
+    }
+
+    /// Only the active gesture handles release/cancellation. Other commands
+    /// retain their native routing, including Control-Tab itself.
     func handle(_ event: NSEvent) -> NSEvent? {
+        reconcile()
+        let control = event.modifierFlags.contains(.control)
+        let conflictingModifier = !event.modifierFlags.isDisjoint(with: [.command, .option])
         switch event.type {
-        case .mouseMoved:
-            // AppKit sends mouseEntered when a tracking area is created under
-            // a stationary pointer. Wait for actual pointer movement before
-            // allowing hover to replace the keyboard-selected card.
-            acceptsPointerHighlight = isPresented
+        case .flagsChanged:
+            if isPresented {
+                if conflictingModifier { cancel() }
+                else if !control { finish() }
+            }
+            // The original responder must still receive modifier releases.
             return event
 
-        case .flagsChanged:
-            guard isPresented, !event.modifierFlags.contains(.control) else {
-                return event
-            }
-            finish()
-            return nil
-
         case .keyUp:
+            if isPresented, !control { finish() }
             if event.keyCode == 48, isConsumingTabKey {
                 isConsumingTabKey = false
                 return nil
@@ -58,11 +93,30 @@ final class TabSwitcherController {
             return event
 
         case .keyDown:
-            if isPresented, event.keyCode == 53 {
-                isConsumingEscapeKey = true
-                cancel()
-                return nil
+            if event.keyCode == 48 {
+                if event.isARepeat, isConsumingTabKey {
+                    if isPresented, conflictingModifier { cancel() }
+                    else if isPresented, !control { finish() }
+                    if !isPresented { return nil }
+                }
+                if !event.isARepeat { isConsumingTabKey = false }
+                if control, !conflictingModifier { return event }
+                isConsumingTabKey = false
             }
+            if event.keyCode == 53 {
+                if event.isARepeat, isConsumingEscapeKey { return nil }
+                isConsumingEscapeKey = false
+                if isPresented {
+                    isConsumingEscapeKey = true
+                    cancel()
+                    return nil
+                }
+            }
+            if isPresented { cancel() }
+            return event
+
+        case .mouseMoved:
+            if isPresented, !control { finish() }
             return event
 
         default:
@@ -70,98 +124,79 @@ final class TabSwitcherController {
         }
     }
 
-    /// Commit the highlighted tab on Control release and close the overlay.
+    /// End the gesture before changing the real selection. Dock callbacks
+    /// then see no active preview, even if they run synchronously.
     func finish() {
-        dismiss(commitSelection: true)
-    }
-
-    /// Close the overlay without changing the selected tab.
-    func cancel() {
-        dismiss(commitSelection: false)
-    }
-
-    private func dismiss(commitSelection: Bool) {
-        if commitSelection,
-           let project = activeProject, let manager = activeManager,
-           !manager.isClosed, manager.selectedProject === project,
-           project.selectedTabID == originalTabID,
-           let highlightedTabID,
-           project.tabs.contains(where: { $0.id == highlightedTabID }) {
-            project.selectTab(highlightedTabID)
-        }
-        resetTerminalPreviews()
-        withAnimation(.easeOut(duration: 0.12)) {
-            isPresented = false
-        }
-        highlightedTabID = nil
-        originalTabID = nil
-        activeProject = nil
-        activeManager = nil
-        acceptsPointerHighlight = false
-    }
-
-    func select(_ tabID: UUID, in project: Project) {
-        guard isPresented, activeProject === project,
-              let manager = activeManager, !manager.isClosed,
-              manager.selectedProject === project,
-              project.tabs.contains(where: { $0.id == tabID }) else { return }
-        project.selectTab(tabID)
-        dismiss(commitSelection: false)
-    }
-
-    func highlight(_ tabID: UUID, in project: Project) {
-        guard acceptsPointerHighlight,
-              isPresented,
-              activeManager?.selectedProject === project,
-              activeProject === project,
-              highlightedTabID != tabID,
-              project.tabs.contains(where: { $0.id == tabID })
-        else { return }
-        highlightedTabID = tabID
-    }
-
-    /// The tabs the overlay draws, in the order this gesture walks them.
-    func orderedTabs(in project: Project) -> [PaneTab] {
-        let ordered = orderedTabIDs.compactMap { id in
-            project.tabs.first { $0.id == id }
-        }
-        return ordered.isEmpty ? project.tabs : ordered
-    }
-
-    @discardableResult
-    func cycle(in manager: WorkspaceWindowModel, reverse: Bool) -> Bool {
-        guard !manager.isClosed,
-              let project = manager.selectedProject,
-              project.tabs.count > 1,
-              let selectedID = project.selectedTabID
-        else { return false }
-        isConsumingTabKey = true
-
-        if !isPresented || activeProject !== project {
-            resetTerminalPreviews()
-            activeManager = manager
-            activeProject = project
-            originalTabID = selectedID
-            orderedTabIDs = project.tabsByRecency.map(\.id)
-            // Open already pointing at the previously used tab, so one
-            // Ctrl-Tab toggles between the last two tabs like Cmd-Tab does.
-            highlightedTabID = orderedTabIDs[reverse ? orderedTabIDs.count - 1 : 1]
-            acceptsPointerHighlight = false
-            withAnimation(.easeOut(duration: 0.12)) {
-                isPresented = true
-            }
-            return true
-        }
-
-        let order = orderedTabs(in: project).map(\.id)
-        guard let currentHighlightedTabID = highlightedTabID,
-              let currentIndex = order.firstIndex(of: currentHighlightedTabID)
-        else {
+        guard let gesture, isCurrent(gesture), let project = gesture.project else {
             cancel()
-            return false
+            return
         }
-        let offset = reverse ? -1 : 1
-        highlightedTabID = order[(currentIndex + offset + order.count) % order.count]
+        cancel()
+        project.selectTab(gesture.highlighted)
+    }
+
+    func cancel() {
+        guard gesture != nil else { return }
+        gesture = nil
+        resetTerminalPreviews()
+    }
+
+    func resetInput() {
+        cancel()
+        isConsumingTabKey = false
+        isConsumingEscapeKey = false
+    }
+
+    func select(_ tabID: UUID, in project: Project, presentationID: UUID?) {
+        guard let gesture, gesture.id == presentationID, gesture.project === project else { return }
+        guard isCurrent(gesture), gesture.order.contains(tabID) else { reconcile(); return }
+        cancel()
+        project.selectTab(tabID)
+    }
+
+    func highlight(_ tabID: UUID, in project: Project, presentationID: UUID?) {
+        guard let gesture, gesture.id == presentationID, gesture.project === project,
+              isCurrent(gesture), gesture.highlighted != tabID, gesture.order.contains(tabID) else { return }
+        gesture.highlighted = tabID
+    }
+
+    func orderedTabs(in project: Project) -> [PaneTab] {
+        guard isPreviewing(project) else { return [] }
+        let tabs = Dictionary(uniqueKeysWithValues: project.tabs.map { ($0.id, $0) })
+        return orderedTabIDs.compactMap { tabs[$0] }
+    }
+
+    /// A keyboard command can reach the menu after Control has already been
+    /// released. Without a held modifier, commit the command immediately.
+    @discardableResult
+    func cycle(in manager: WorkspaceWindowModel, reverse: Bool, holdingControl: Bool) -> Bool {
+        reconcile()
+        guard manager.tabSwitcher === self, manager.canSwitchRecentTabs,
+              let project = manager.selectedProject,
+              let selectedID = project.selectedTabID else { return false }
+        if holdingControl { isConsumingTabKey = true }
+
+        if let gesture, gesture.manager === manager {
+            guard let index = gesture.order.firstIndex(of: gesture.highlighted) else { cancel(); return false }
+            let offset = reverse ? -1 : 1
+            let target = gesture.order[(index + offset + gesture.order.count) % gesture.order.count]
+            if holdingControl {
+                gesture.highlighted = target
+                gesture.keyboardStep &+= 1
+            } else {
+                cancel()
+                project.selectTab(target)
+            }
+        } else {
+            let order = project.tabsByRecency.map(\.id)
+            let target = order[reverse ? order.count - 1 : 1]
+            if holdingControl {
+                gesture = Gesture(manager: manager, project: project, originalTabID: selectedID,
+                                  order: order, highlighted: target)
+            } else {
+                project.selectTab(target)
+            }
+        }
         return true
     }
 
@@ -173,25 +208,24 @@ final class TabSwitcherController {
         terminalPreviews.removeAll()
     }
 
-    /// Scroll visibility, not lazy-grid construction, owns preview demand.
-    /// Only one capture is in flight, and the next capture uses the latest
-    /// viewport. Keep the text for visited cards only until this gesture ends.
-    func updateTerminalPreviewDemand(_ visibleTabs: [UUID], in project: Project) {
-        guard isPreviewing(project) else { return }
+    /// Only the current viewport requests a capture. Completion belongs to
+    /// the exact gesture, not merely to the same project after reopening.
+    func updateTerminalPreviewDemand(_ visibleTabs: [UUID], in project: Project, presentationID: UUID?) {
+        guard let id = presentationID, gesture?.id == id, isPreviewing(project) else { return }
         previewDemand = visibleTabs
         guard previewTask == nil, !visibleTabs.isEmpty else { return }
         previewTask = Task { @MainActor [weak self, weak project] in
             await Task.yield()
             while !Task.isCancelled,
-                  let self, let project, self.isPreviewing(project),
+                  let self, let project, self.presentationID == id, self.isPreviewing(project),
                   let session = self.nextTerminalPreview(in: project) {
                 let preview = await TerminalHistorySerializer.previewText(
                     from: session.surface, maxLines: 28, maxColumns: 140
                 )
-                guard !Task.isCancelled, self.isPreviewing(project) else { return }
+                guard !Task.isCancelled, self.presentationID == id, self.isPreviewing(project) else { return }
                 if let preview { self.terminalPreviews[session.id] = preview }
             }
-            if !Task.isCancelled { self?.previewTask = nil }
+            if self?.presentationID == id { self?.previewTask = nil }
         }
     }
 
@@ -205,8 +239,7 @@ final class TabSwitcherController {
     }
 }
 
-/// Only observes modifier release and dismissal for the window's menu-driven
-/// Control-Tab switcher. Native menus own the shortcut's key-down event.
+/// Observes the menu-driven gesture without registering a second shortcut.
 struct TabSwitcherEventMonitor: NSViewRepresentable {
     let controller: TabSwitcherController
 
@@ -251,7 +284,8 @@ final class TabSwitcherMonitorView: NSView {
                       let window,
                       window.isKeyWindow,
                       let controller = self.controller,
-                      let event = input.value
+                      let event = input.value,
+                      event.window == nil || event.window === window
                 else { return input }
                 return MainThreadEvent(
                     controller.handle(event)
@@ -276,12 +310,13 @@ final class TabSwitcherMonitorView: NSView {
 
     nonisolated private func cancelFromMainThreadNotification() {
         assumeMainActor {
-            controller?.cancel()
+            controller?.resetInput()
         }
     }
 
     func detach() {
         if let eventMonitor {
+            controller?.resetInput()
             NSEvent.removeMonitor(eventMonitor)
             self.eventMonitor = nil
         }
@@ -355,6 +390,7 @@ struct TabSwitcherOverlay: View {
     var body: some View {
         let _ = themeChanges.revision
         GeometryReader { geometry in
+            let presentationID = controller.presentationID
             let tabs = controller.orderedTabs(in: project)
             let layout = TabSwitcherLayout(scale: AppSettings.shared.interfaceChromeScale, available: geometry.size)
             let columnCount = layout.columns(count: tabs.count)
@@ -362,7 +398,11 @@ struct TabSwitcherOverlay: View {
             ZStack {
                 Color.clear
                     .ignoresSafeArea()
-                    .allowsHitTesting(false)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if controller.presentationID == presentationID { controller.cancel() }
+                    }
+                    .accessibilityHidden(true)
 
                 ScrollViewReader { proxy in
                     ScrollView(.vertical, showsIndicators: false) {
@@ -378,10 +418,10 @@ struct TabSwitcherOverlay: View {
                                     isHighlighted: tab.id == controller.highlightedTabID,
                                     terminalPreview: controller.terminalPreviews[tab.content.id],
                                     highlight: {
-                                        controller.highlight(tab.id, in: project)
+                                        controller.highlight(tab.id, in: project, presentationID: presentationID)
                                     },
                                     select: {
-                                        controller.select(tab.id, in: project)
+                                        controller.select(tab.id, in: project, presentationID: presentationID)
                                     }
                                 )
                                 .id(tab.id)
@@ -391,26 +431,28 @@ struct TabSwitcherOverlay: View {
                         .padding(layout.gridInset)
                     }
                     .onScrollTargetVisibilityChange(idType: UUID.self, threshold: 0.2) { visibleTabs in
-                        controller.updateTerminalPreviewDemand(visibleTabs, in: project)
+                        controller.updateTerminalPreviewDemand(visibleTabs, in: project, presentationID: presentationID)
                     }
                     .frame(
                         width: layout.width(columns: columnCount),
                         height: layout.height(count: tabs.count, columns: columnCount)
                     )
                     .onAppear {
-                        guard let id = controller.highlightedTabID else { return }
                         DispatchQueue.main.async {
-                            proxy.scrollTo(id, anchor: .center)
+                            guard controller.presentationID == presentationID,
+                                  let id = controller.highlightedTabID else { return }
+                            proxy.scrollTo(id)
                         }
                     }
                     .onChange(of: layout) {
-                        if let id = controller.highlightedTabID { proxy.scrollTo(id, anchor: .center) }
+                        guard controller.presentationID == presentationID,
+                              let id = controller.highlightedTabID else { return }
+                        proxy.scrollTo(id)
                     }
-                    .onChange(of: controller.highlightedTabID) { _, id in
-                        guard let id else { return }
-                        withAnimation(.easeInOut(duration: 0.12)) {
-                            proxy.scrollTo(id, anchor: .center)
-                        }
+                    .onChange(of: controller.keyboardStep) {
+                        guard controller.presentationID == presentationID,
+                              let id = controller.highlightedTabID else { return }
+                        proxy.scrollTo(id)
                     }
                 }
                 .background {
@@ -434,12 +476,12 @@ struct TabSwitcherOverlay: View {
                         containerBorderColor,
                         lineWidth: colorScheme == .light ? 0.5 : 1.5
                     )
+                    .allowsHitTesting(false)
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel(String(localized: "Tab switcher", table: "Interface"))
             }
         }
-        .transition(.opacity.combined(with: .scale(scale: 0.97)))
     }
 
     @ViewBuilder
@@ -524,10 +566,9 @@ private struct TabSwitcherCard: View {
         .modifier(RowHighlightStyle(
             focusRing: isHighlighted, cornerRadius: layout.cardCornerRadius
         ))
-        .animation(.easeInOut(duration: 0.12), value: isHighlighted)
         .overlay {
             TabSwitcherInteractionView(
-                onEnter: highlight,
+                onHighlight: highlight,
                 onClick: select
             )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -559,12 +600,12 @@ private struct TabSwitcherCard: View {
 }
 
 private struct TabSwitcherInteractionView: NSViewRepresentable {
-    let onEnter: () -> Void
+    let onHighlight: () -> Void
     let onClick: () -> Void
 
     func makeNSView(context: Context) -> TabSwitcherInteractionNSView {
         let view = TabSwitcherInteractionNSView()
-        view.onEnter = onEnter
+        view.onHighlight = onHighlight
         view.onClick = onClick
         return view
     }
@@ -573,46 +614,60 @@ private struct TabSwitcherInteractionView: NSViewRepresentable {
         _ view: TabSwitcherInteractionNSView,
         context: Context
     ) {
-        view.onEnter = onEnter
+        view.onHighlight = onHighlight
         view.onClick = onClick
     }
 }
 
 @MainActor
 private final class TabSwitcherInteractionNSView: NSView {
-    var onEnter: (() -> Void)?
+    var onHighlight: (() -> Void)?
     var onClick: (() -> Void)?
+    private var pressedButton: Int?
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
+        guard trackingAreas.isEmpty else { return }
         addTrackingArea(NSTrackingArea(
             rect: .zero,
             options: [
-                .mouseEnteredAndExited,
                 .mouseMoved,
                 .activeInKeyWindow,
                 .inVisibleRect,
-                .enabledDuringMouseDrag,
             ],
             owner: self
         ))
     }
 
-    override func mouseEntered(with event: NSEvent) {
-        onEnter?()
+    private func contains(_ event: NSEvent) -> Bool {
+        event.window === window && visibleRect.contains(convert(event.locationInWindow, from: nil))
     }
 
     override func mouseMoved(with event: NSEvent) {
-        onEnter?()
+        if contains(event) { onHighlight?() }
     }
 
-    override func mouseUp(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        if bounds.contains(point) {
-            onClick?()
-        }
+    private func beginPress(_ event: NSEvent) {
+        pressedButton = contains(event) ? event.buttonNumber : nil
+        if pressedButton != nil { onHighlight?() }
     }
+
+    private func endPress(_ event: NSEvent) {
+        let matched = pressedButton == event.buttonNumber
+        pressedButton = nil
+        if matched, contains(event) { onClick?() }
+    }
+
+    override func mouseDown(with event: NSEvent) { beginPress(event) }
+    override func mouseUp(with event: NSEvent) { endPress(event) }
+
+    // macOS may deliver Control-click as a secondary mouse event.
+    override func rightMouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) { beginPress(event) }
+        else { pressedButton = nil }
+    }
+
+    override func rightMouseUp(with event: NSEvent) { endPress(event) }
 }
 
 private struct TabContentThumbnail: View {

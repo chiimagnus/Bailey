@@ -1744,35 +1744,49 @@ final class WorkspaceRetentionUITests: XCTestCase {
             NSPredicate(format: "label BEGINSWITH %@ AND value == %@", "Tab ", "Selected on release")
         ).firstMatch
 
-        func presentSwitcher() {
-            app.menuBarItems["Workspace"].click()
-            app.menuBarItems["Workspace"].menuItems["Tabs"].hover()
-            let action = app.menuItems["Switch Recent Tab"]
-            XCTAssertTrue(action.waitForExistence(timeout: 5))
-            action.click()
-            XCTAssertTrue(card.waitForExistence(timeout: 5), "The real Tabs submenu presents the switcher")
+        func expectSwitcherWhileHoldingControl(_ action: () -> Void) {
+            XCUIElement.perform(withKeyModifiers: .control) {
+                app.typeKey(XCUIKeyboardKey.tab, modifierFlags: [])
+                XCTAssertTrue(card.waitForExistence(timeout: 5), "Physical Control-Tab presents the held preview")
+                action()
+            }
+            XCTAssertTrue(card.waitForNonExistence(timeout: 5))
         }
 
-        presentSwitcher()
-        XCTAssertTrue(tab.isSelected, "Highlighting a card must not select it yet")
-        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
-        XCTAssertTrue(card.waitForNonExistence(timeout: 5))
+        expectSwitcherWhileHoldingControl {
+            XCTAssertTrue(tab.isSelected, "Highlighting a card must not select it yet")
+            app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+            XCTAssertTrue(card.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(tab.isSelected)
+        }
         XCTAssertTrue(tab.isSelected)
 
-        presentSwitcher()
-        let attachment = XCTAttachment(screenshot: window.screenshot())
-        attachment.name = "native-switcher-terminal-preview"
-        attachment.lifetime = .keepAlways
-        add(attachment)
-        card.click()
-        XCTAssertTrue(card.waitForNonExistence(timeout: 5))
+        expectSwitcherWhileHoldingControl {
+            let attachment = XCTAttachment(screenshot: window.screenshot())
+            attachment.name = "native-switcher-terminal-preview"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            card.click()
+            XCTAssertTrue(card.waitForNonExistence(timeout: 5))
+        }
         XCTAssertFalse(tab.isSelected, "The real preview card must select its terminal, not the previous file")
         XCTAssertEqual(try marker("switcher-shell-restored"), original,
                        "After Escape and a card click, the same Ghostty process owns actual input")
-        app.typeKey(XCUIKeyboardKey.tab, modifierFlags: .control)
-        let switched = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in tab.isSelected }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [switched], timeout: 8), .completed,
-                       "The physical Control-Tab shortcut commits the next recent panel on release")
+
+        for expected in [true, false, true, false, true] {
+            app.typeKey(XCUIKeyboardKey.tab, modifierFlags: .control)
+            let switched = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in tab.isSelected == expected }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [switched], timeout: 5), .completed)
+            XCTAssertTrue(card.waitForNonExistence(timeout: 5), "Fast Control-Tab must not leave a switcher above its result")
+        }
+        app.menuBarItems["Workspace"].click()
+        app.menuBarItems["Workspace"].menuItems["Tabs"].hover()
+        let action = app.menuItems["Switch Recent Tab"]
+        XCTAssertTrue(action.waitForExistence(timeout: 5))
+        action.click()
+        let menuSwitched = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !tab.isSelected }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [menuSwitched], timeout: 5), .completed)
+        XCTAssertTrue(card.waitForNonExistence(timeout: 5), "A menu click without Control switches directly")
         XCTAssertEqual(try Data(contentsOf: file), Data("original switcher bytes\n".utf8))
     }
 

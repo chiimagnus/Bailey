@@ -323,13 +323,13 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
             XCTAssertFalse(switcher.terminalPreviews[terminal.id]?.contains("\u{1b}") ?? true)
         }
 
-        XCTAssertTrue(switcher.cycle(in: manager, reverse: false))
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true))
         try await load("PREVIEW_11", in: newer)
         try await Task.sleep(for: .milliseconds(220))
         XCTAssertNil(switcher.terminalPreviews[older.id], "An out-of-viewport card must not export its terminal")
         XCTAssertEqual(project.selectedTabID, browser.id)
         for _ in 0..<tabs.count where switcher.highlightedTabID != tabs[0].id {
-            XCTAssertTrue(switcher.cycle(in: manager, reverse: false))
+            XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true))
         }
         XCTAssertEqual(switcher.highlightedTabID, tabs[0].id)
         try await load("PREVIEW_ALT", in: older)
@@ -341,7 +341,7 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         newer.sendCommand("printf '%s' $$ > '\(marker.path)'; printf '\\033[34mPREVIEW_FRESH\\033[0m\\n'\r")
         try await settle { FileManager.default.fileExists(atPath: marker.path) }
         XCTAssertEqual(try String(contentsOf: marker, encoding: .utf8), String(newerPID))
-        XCTAssertTrue(switcher.cycle(in: manager, reverse: false))
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true))
         try await load("PREVIEW_FRESH", in: newer)
         XCTAssertNil(switcher.terminalPreviews[older.id])
         XCTAssertEqual(older.shellPid, olderPID)
@@ -383,29 +383,26 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         }
         let controlTab = try key(.keyDown, 48, [.control])
         XCTAssertNotNil(switcher.handle(controlTab), "The Workspace menu owns the Control-Tab binding")
-        XCTAssertTrue(switcher.cycle(in: manager, reverse: false))
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true))
         await fulfillment(of: [previewStarted], timeout: 1)
         XCTAssertTrue(switcher.isPresented)
         XCTAssertEqual(switcher.orderedTabIDs, [tabs[2].id, tabs[1].id, tabs[0].id])
         XCTAssertEqual(switcher.highlightedTabID, tabs[1].id)
         XCTAssertEqual(project.selectedTabID, tabs[2].id)
 
-        // A stationary pointer must not replace the keyboard highlight.
-        switcher.highlight(tabs[0].id, in: project)
-        XCTAssertEqual(switcher.highlightedTabID, tabs[1].id)
-        XCTAssertTrue(switcher.cycle(in: manager, reverse: false))
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true))
         XCTAssertEqual(switcher.highlightedTabID, tabs[0].id)
         XCTAssertEqual(project.selectedTabID, tabs[2].id)
 
         let release = try key(.flagsChanged, 59, [])
-        XCTAssertNil(switcher.handle(release))
+        XCTAssertTrue(switcher.handle(release) === release)
         XCTAssertFalse(switcher.isPresented)
         XCTAssertEqual(project.selectedTabID, tabs[0].id)
         XCTAssertEqual(switcher.highlightedTabID, nil)
 
         // A reverse cycle can be canceled by Escape without committing.
         let original = project.selectedTabID
-        XCTAssertTrue(switcher.cycle(in: manager, reverse: true))
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: true, holdingControl: true))
         XCTAssertTrue(switcher.isPresented)
         XCTAssertEqual(project.selectedTabID, original)
         XCTAssertNil(switcher.handle(try key(.keyDown, 53, [.control])))
@@ -414,13 +411,239 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         XCTAssertNotNil(switcher.handle(release))
 
         // Closing a candidate during preview cannot select a removed tab.
-        XCTAssertTrue(switcher.cycle(in: manager, reverse: false))
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true))
         let candidate = try XCTUnwrap(switcher.highlightedTabID)
         let closing = try XCTUnwrap(project.tabs.first { $0.id == candidate })
         project.close(closing)
-        XCTAssertNil(switcher.handle(release))
+        XCTAssertFalse(switcher.isPresented)
+        XCTAssertTrue(switcher.handle(release) === release)
         XCTAssertNotEqual(project.selectedTabID, candidate)
         XCTAssertTrue(project.tabs.contains { $0.id == project.selectedTabID })
+    }
+
+    func testTabSwitcherClosesWhenItsOwnerOrSelectionChanges() throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: "/fixture/Switcher lifetime", layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectedProjectID = project.id
+        let tabs = (0..<4).map { _ in PaneTab(content: .browser(BrowserTab(initialFocus: .none))) }
+        tabs.forEach(project.append)
+        let switcher = manager.tabSwitcher
+
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true))
+        project.selectTab(tabs[0].id)
+        XCTAssertFalse(switcher.isPresented, "External selection ends the old gesture synchronously")
+        switcher.finish()
+        XCTAssertEqual(project.selectedTabID, tabs[0].id)
+
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true))
+        project.selectPanel(.files)
+        XCTAssertFalse(switcher.isPresented, "Activating a tool invalidates the gesture even if MRU is unchanged")
+        switcher.finish()
+        XCTAssertEqual(project.dock.activeGroup?.selected, .files)
+
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true))
+        manager.toggleCommandPalette()
+        XCTAssertFalse(switcher.isPresented, "The command palette cannot coexist with the switcher")
+        XCTAssertFalse(switcher.cycle(in: manager, reverse: false, holdingControl: true), "A modal overlay owns input")
+        switcher.cancel()
+        manager.dismissCommandPalette(restoringFocus: false)
+
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true))
+        let candidate = try XCTUnwrap(project.tabs.first { $0.id == switcher.highlightedTabID })
+        project.close(candidate)
+        XCTAssertFalse(switcher.isPresented, "Removing a candidate ends the frozen gesture")
+        XCTAssertTrue(switcher.orderedTabIDs.isEmpty)
+        switcher.finish()
+        XCTAssertNotEqual(project.selectedTabID, candidate.id)
+    }
+
+    func testTabSwitcherRecoversFromMissingReleaseAndDoesNotConsumeLaterInput() throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: "/fixture/Switcher keys", layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectedProjectID = project.id
+        let tabs = (0..<3).map { _ in PaneTab(content: .browser(BrowserTab(initialFocus: .none))) }
+        tabs.forEach(project.append)
+        let switcher = manager.tabSwitcher
+        func key(_ type: NSEvent.EventType, _ code: UInt16, _ flags: NSEvent.ModifierFlags = [], repeatKey: Bool = false) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags,
+                                          timestamp: 0, windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "",
+                                          isARepeat: repeatKey, keyCode: code))
+        }
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true))
+        XCTAssertNil(switcher.handle(try key(.keyUp, 48)))
+        XCTAssertFalse(switcher.isPresented, "A Tab release without Control must finish a gesture whose flagsChanged was missed")
+        XCTAssertEqual(project.selectedTabID, tabs[1].id)
+        switcher.cancel()
+        project.selectTab(tabs[2].id)
+
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true))
+        let unrelated = try key(.keyDown, 13, [.command])
+        XCTAssertTrue(switcher.handle(unrelated) === unrelated)
+        XCTAssertFalse(switcher.isPresented, "A different shortcut must not leave a preview above its result")
+        XCTAssertEqual(project.selectedTabID, tabs[2].id)
+        switcher.cancel()
+
+        let plainTab = try key(.keyDown, 48)
+        let plainTabUp = try key(.keyUp, 48)
+        XCTAssertTrue(switcher.handle(plainTab) === plainTab)
+        XCTAssertTrue(switcher.handle(plainTabUp) === plainTabUp, "An interrupted gesture must not consume a subsequent ordinary Tab release")
+
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true))
+        XCTAssertNil(switcher.handle(try key(.keyDown, 53, [.control])))
+        XCTAssertFalse(switcher.isPresented)
+        XCTAssertNil(switcher.handle(try key(.keyDown, 48, [.control], repeatKey: true)), "Tab repeat must not reopen a cancelled gesture")
+        XCTAssertNil(switcher.handle(try key(.keyDown, 53, [.control], repeatKey: true)), "Escape repeat belongs to the same cancelled gesture")
+        XCTAssertNil(switcher.handle(try key(.keyUp, 53, [.control])))
+        let freshEscape = try key(.keyDown, 53)
+        XCTAssertTrue(switcher.handle(freshEscape) === freshEscape)
+    }
+
+    func testTabSwitcherFastCommandsRapidCyclesAndStaleCallbacksStayIndependent() throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: "/fixture/Switcher cycles", layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectedProjectID = project.id
+        let switcher = manager.tabSwitcher
+        XCTAssertFalse(switcher.cycle(in: manager, reverse: false, holdingControl: false))
+        let tabs = (0..<5).map { _ in PaneTab(content: .browser(BrowserTab(initialFocus: .none))) }
+        project.append(tabs[0])
+        XCTAssertFalse(switcher.cycle(in: manager, reverse: false, holdingControl: true))
+        tabs.dropFirst().forEach(project.append)
+        for _ in 0..<30 {
+            let target = project.tabsByRecency[1].id
+            XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: false))
+            XCTAssertFalse(switcher.isPresented, "A late menu command or direct menu selection never leaves a held gesture")
+            XCTAssertEqual(project.selectedTabID, target)
+            XCTAssertTrue(switcher.orderedTabIDs.isEmpty)
+        }
+        let original = project.selectedTabID
+        let order = project.tabsByRecency.map(\.id)
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: true, holdingControl: true))
+        let staleID = try XCTUnwrap(switcher.presentationID)
+        XCTAssertEqual(switcher.highlightedTabID, order.last)
+        switcher.cancel()
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true))
+        let currentID = try XCTUnwrap(switcher.presentationID)
+        XCTAssertNotEqual(currentID, staleID)
+        switcher.highlight(order[3], in: project, presentationID: staleID)
+        switcher.select(order[3], in: project, presentationID: staleID)
+        switcher.updateTerminalPreviewDemand([order[3]], in: project, presentationID: staleID)
+        XCTAssertEqual(switcher.highlightedTabID, order[1])
+        XCTAssertEqual(project.selectedTabID, original)
+        XCTAssertEqual(switcher.presentationID, currentID)
+        var index = 1
+        for step in 0..<200 {
+            let reverse = step % 3 == 0
+            XCTAssertTrue(switcher.cycle(in: manager, reverse: reverse, holdingControl: true))
+            index = (index + (reverse ? -1 : 1) + order.count) % order.count
+            XCTAssertEqual(switcher.highlightedTabID, order[index])
+            XCTAssertEqual(switcher.orderedTabIDs, order)
+            XCTAssertEqual(project.selectedTabID, original)
+        }
+        let step = switcher.keyboardStep
+        switcher.highlight(order[0], in: project, presentationID: currentID)
+        XCTAssertEqual(switcher.keyboardStep, step, "Hover must not issue a scroll command")
+        XCTAssertEqual(switcher.highlightedTabID, order[0])
+        switcher.finish()
+        XCTAssertFalse(switcher.isPresented)
+        XCTAssertEqual(project.selectedTabID, original)
+        XCTAssertTrue(switcher.orderedTabIDs.isEmpty)
+        XCTAssertNil(switcher.highlightedTabID)
+    }
+
+    func testTabSwitcherMonitorCancelsOnFocusLossAndDetachment() throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: "/fixture/Switcher window", layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectedProjectID = project.id
+        for _ in 0..<2 { project.append(PaneTab(content: .browser(BrowserTab(initialFocus: .none)))) }
+        let original = project.selectedTabID
+        let switcher = manager.tabSwitcher
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 300, height: 200),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let monitor = TabSwitcherMonitorView(frame: .zero)
+        monitor.controller = switcher
+        window.contentView = monitor
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true))
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        XCTAssertFalse(switcher.isPresented)
+        switcher.finish()
+        XCTAssertEqual(project.selectedTabID, original)
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true))
+        window.contentView = NSView()
+        XCTAssertFalse(switcher.isPresented)
+        XCTAssertEqual(project.selectedTabID, original)
+    }
+
+    func testTabSwitcherNativePointerRequiresRealMovementAndMatchedPress() async throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: "/fixture/Switcher pointer", layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectedProjectID = project.id
+        let tabs = (0..<2).map { _ in PaneTab(content: .browser(BrowserTab(initialFocus: .none))) }
+        tabs.forEach(project.append)
+        let switcher = manager.tabSwitcher
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true))
+        let host = NSHostingView(rootView: NativeSwitcherFixture(project: project, controller: switcher))
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 1000, height: 650),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        func cards(in view: NSView) -> [NSView] {
+            (String(describing: type(of: view)) == "TabSwitcherInteractionNSView" ? [view] : [])
+                + view.subviews.flatMap { cards(in: $0) }
+        }
+        try await settle { host.layoutSubtreeIfNeeded(); return cards(in: host).count == 2 }
+        let native = cards(in: host).sorted { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }
+        let first = try XCTUnwrap(native.first)
+        let last = try XCTUnwrap(native.last)
+        func event(_ type: NSEvent.EventType, at view: NSView, outside: Bool = false) throws -> NSEvent {
+            let point = outside ? CGPoint(x: -100, y: -100) : CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+            return try XCTUnwrap(NSEvent.mouseEvent(with: type, location: view.convert(point, to: nil),
+                modifierFlags: [.control], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        let enter = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered,
+            location: first.convert(first.bounds.origin, to: nil), modifierFlags: [.control], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+        first.mouseEntered(with: enter)
+        XCTAssertEqual(switcher.highlightedTabID, tabs[0].id)
+        first.mouseMoved(with: try event(.mouseMoved, at: first))
+        XCTAssertEqual(switcher.highlightedTabID, tabs[1].id)
+        first.mouseUp(with: try event(.leftMouseUp, at: first))
+        XCTAssertTrue(switcher.isPresented, "An orphaned release is not a card click")
+        first.mouseDown(with: try event(.leftMouseDown, at: first))
+        first.mouseUp(with: try event(.leftMouseUp, at: first, outside: true))
+        XCTAssertTrue(switcher.isPresented)
+        XCTAssertEqual(project.selectedTabID, tabs[1].id)
+        last.mouseDown(with: try event(.leftMouseDown, at: last))
+        XCTAssertEqual(switcher.highlightedTabID, tabs[0].id)
+        last.mouseUp(with: try event(.leftMouseUp, at: last))
+        XCTAssertFalse(switcher.isPresented)
+        XCTAssertEqual(project.selectedTabID, tabs[0].id)
+        try await settle { host.layoutSubtreeIfNeeded(); return cards(in: host).isEmpty }
+
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true))
+        try await settle { host.layoutSubtreeIfNeeded(); return cards(in: host).count == 2 }
+        let newCards = cards(in: host).sorted { $0.convert($0.bounds, to: nil).minX < $1.convert($1.bounds, to: nil).minX }
+        let target = try XCTUnwrap(newCards.last)
+        target.rightMouseUp(with: try event(.rightMouseUp, at: target))
+        XCTAssertTrue(switcher.isPresented)
+        target.rightMouseDown(with: try event(.rightMouseDown, at: target))
+        target.rightMouseUp(with: try event(.rightMouseUp, at: target))
+        XCTAssertFalse(switcher.isPresented)
+        XCTAssertEqual(project.selectedTabID, tabs[1].id, "Control-click also works when AppKit routes it as a secondary click")
     }
 
     func testTabSwitcherCannotCommitOrSelectAfterChangingProjects() throws {
@@ -439,8 +662,9 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
         let original = first.selectedTabID
 
         let switcher = manager.tabSwitcher
-        XCTAssertTrue(switcher.cycle(in: manager, reverse: false))
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true))
         let staleCandidate = try XCTUnwrap(switcher.highlightedTabID)
+        let stalePresentation = try XCTUnwrap(switcher.presentationID)
         XCTAssertTrue(switcher.isPresented)
         manager.selectedProjectID = second.id
         XCTAssertFalse(switcher.isPresented,
@@ -450,9 +674,9 @@ final class NativePaneRetentionIntegrationTests: XCTestCase {
                        "A stale Control release cannot write the old project's MRU")
         XCTAssertEqual(second.selectedTabID, secondTab.id)
 
-        XCTAssertTrue(switcher.cycle(in: manager, reverse: false) == false,
+        XCTAssertTrue(switcher.cycle(in: manager, reverse: false, holdingControl: true) == false,
                       "One-tab projects cannot open a Control-Tab overlay")
-        switcher.select(staleCandidate, in: first)
+        switcher.select(staleCandidate, in: first, presentationID: stalePresentation)
         XCTAssertEqual(first.selectedTabID, original,
                        "A stale overlay card cannot select another project's tab")
         XCTAssertEqual(manager.selectedProjectID, second.id)
