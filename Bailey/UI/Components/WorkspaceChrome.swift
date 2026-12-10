@@ -176,7 +176,8 @@ struct TabItemChrome: View {
                         .frame(width: 5, height: 5)
                 }
             }
-            .padding(Self.contentPadding)
+            .padding(.horizontal, Self.contentPadding)
+            .frame(height: DockMetrics.itemHeight)
             .contentShape(RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
@@ -218,7 +219,6 @@ struct ChromeIconButton: View {
     let systemImage: String
     let tooltip: String
     var font: Font = .system(size: 12, weight: .medium)
-    var iconSize: CGFloat = 16
     var tooltipEdge: TooltipEdge = .below
     var tooltipAlignment: HorizontalAlignment = .trailing
     var shortcut: KeyboardShortcut? = nil
@@ -232,8 +232,7 @@ struct ChromeIconButton: View {
             Image(systemName: systemImage)
                 .font(font)
                 .foregroundStyle(isHovering ? .primary : .secondary)
-                .frame(width: iconSize, height: iconSize)
-                .padding(4)
+                .frame(width: DockMetrics.itemHeight, height: DockMetrics.itemHeight)
                 .background {
                     RoundedRectangle(cornerRadius: 6)
                         .fill(isHovering ? Color.primary.opacity(0.08) : .clear)

@@ -2,12 +2,12 @@ import AppKit
 import SwiftUI
 
 /// Keeps the traffic-light buttons aligned with the Dock header:
-/// 20pt leading, vertically centered on the header's center line. AppKit
+/// Vertically centered on the header's center line. AppKit
 /// re-lays the buttons out on various events, so we re-apply after each.
 struct WindowChromeAccessor: NSViewRepresentable {
     static let buttonLeading: CGFloat = 16
     static let buttonSpacing: CGFloat = 20
-    static let leadingReserve: CGFloat = 76
+    static let leadingReserve = buttonLeading + 3 * buttonSpacing
 
     private let onAttach: (NSWindow) -> Void
     private let needsPreparation: () -> Bool
@@ -54,6 +54,7 @@ struct WindowChromeAccessor: NSViewRepresentable {
         // delegate and calls it on the main thread, like our attach method.
         nonisolated(unsafe) private weak var originalDelegate: (any NSWindowDelegate)?
         private var observers: [NSObjectProtocol] = []
+        private var contentLayoutObservation: NSKeyValueObservation?
         private var savingBeforeClose = false
         private var approvedClose = false
         private let onAttach: (NSWindow) -> Void
@@ -122,6 +123,9 @@ struct WindowChromeAccessor: NSViewRepresentable {
             }
             window.delegate = self
             onAttach(window)
+            contentLayoutObservation = window.observe(\.contentLayoutRect) { [weak self] _, _ in
+                MainActor.assumeIsolated { self?.reposition() }
+            }
             reposition()
             // The initial system layout can land after us; catch up.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { self.reposition() }
@@ -134,6 +138,7 @@ struct WindowChromeAccessor: NSViewRepresentable {
                 NSWindow.didResignKeyNotification,
                 NSWindow.didBecomeMainNotification,
                 NSWindow.didResignMainNotification,
+                NSWindow.didEnterFullScreenNotification,
                 NSWindow.didExitFullScreenNotification,
             ]
             for name in names {
@@ -149,6 +154,12 @@ struct WindowChromeAccessor: NSViewRepresentable {
 
         private func reposition() {
             guard let window else { return }
+            // Dock headers own the top layout space. Do not let SwiftUI scroll
+            // views inherit the native titlebar's overlapping safe area.
+            if let content = window.contentView {
+                let inset = min(0, window.contentLayoutRect.maxY - content.convert(content.bounds, to: nil).maxY)
+                if content.additionalSafeAreaInsets.top != inset { content.additionalSafeAreaInsets.top = inset }
+            }
             guard !window.styleMask.contains(.fullScreen) else { return }
             let types: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
             for (index, type) in types.enumerated() {

@@ -141,9 +141,20 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
                 } ?? view.subviews.flatMap(pointers)
             }
             try await wait { host.layoutSubtreeIfNeeded(); return pointers(host).count == 2 }
-            let target = try XCTUnwrap(pointers(host).sorted {
+            let tabs = pointers(host).sorted {
                 $0.convert($0.bounds, to: host).minX < $1.convert($1.bounds, to: host).minX
-            }.last)
+            }
+            let firstFrame = tabs[0].convert(tabs[0].bounds, to: host)
+            let secondFrame = tabs[1].convert(tabs[1].bounds, to: host)
+            XCTAssertEqual(firstFrame.minX - host.bounds.minX, 4, accuracy: 0.5)
+            XCTAssertEqual(secondFrame.minX - firstFrame.maxX, 4, accuracy: 0.5)
+            for frame in [firstFrame, secondFrame] {
+                XCTAssertEqual(frame.height, 24, accuracy: 0.5)
+                let top = host.isFlipped ? frame.minY - host.bounds.minY : host.bounds.maxY - frame.maxY
+                XCTAssertEqual(top, 4, accuracy: 0.5)
+                XCTAssertEqual(DockMetrics.headerHeight - top - frame.height, 4, accuracy: 0.5)
+            }
+            let target = try XCTUnwrap(tabs.last)
             XCTAssertGreaterThan(target.bounds.width, 24,
                                  "A Dock tab must mount a nonempty native middle-click hit target")
             XCTAssertGreaterThan(target.bounds.height, 12)
@@ -695,7 +706,8 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
             window.isReleasedWhenClosed = false
             let host = NSHostingView(rootView: DockTabGroupView(
                 group: group, project: project, manager: manager, git: GitStatusModel(),
-                dragging: DockTabDragCoordinator(), isTopLeft: index == 0
+                dragging: DockTabDragCoordinator(),
+                leadingInset: DockMetrics.itemSpacing + (index == 0 ? WindowChromeAccessor.leadingReserve : 0)
             ))
             window.contentView = host
             window.orderFront(nil)
@@ -728,8 +740,9 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         let group = try XCTUnwrap(project.dock.group(containing: .tab(tab.id)))
         let host = NSHostingView(rootView: DockTabGroupView(
             group: group, project: project, manager: manager, git: GitStatusModel(),
-            dragging: DockTabDragCoordinator()
+            dragging: DockTabDragCoordinator(), leadingInset: 80
         ).environment(\.controlActiveState, .key))
+        host.sizingOptions = []
         let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 480, height: 280),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -745,15 +758,28 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         }.value
         XCTAssertEqual(access, AXError.success.rawValue)
         XCTAssertFalse(window.isKeyWindow)
-        func layoutButton(_ node: NSObject) -> NSObject? {
-            if node.responds(to: NSSelectorFromString("accessibilityIdentifier")),
-               node.value(forKey: "accessibilityIdentifier") as? String == "bailey.diff.layout" { return node }
-            guard node.responds(to: NSSelectorFromString("accessibilityChildren")) else { return nil }
-            return (node.value(forKey: "accessibilityChildren") as? [NSObject] ?? [])
-                .lazy.compactMap(layoutButton).first
+        try await wait {
+            host.layoutSubtreeIfNeeded()
+            return dockAccessibilityElement(in: host, identifier: "bailey.diff.layout") != nil
+                && dockAccessibilityElement(in: host, identifier: "bailey.dock.addPanel") != nil
+                && dockTabViewport(in: host) != nil
         }
-        try await wait { host.layoutSubtreeIfNeeded(); return layoutButton(host) != nil }
-        let button = try XCTUnwrap(layoutButton(host))
+        let button = try XCTUnwrap(dockAccessibilityElement(in: host, identifier: "bailey.diff.layout"))
+        let add = try XCTUnwrap(dockAccessibilityElement(in: host, identifier: "bailey.dock.addPanel"))
+        let diffFrame = try XCTUnwrap(button.value(forKey: "accessibilityFrame") as? NSRect)
+        let addFrame = try XCTUnwrap(add.value(forKey: "accessibilityFrame") as? NSRect)
+        let strip = try XCTUnwrap(dockTabViewport(in: host))
+        let viewport = window.convertToScreen(strip.convert(strip.bounds, to: nil))
+        let header = window.convertToScreen(host.convert(host.bounds, to: nil))
+        for frame in [diffFrame, addFrame] {
+            XCTAssertEqual(frame.width, 24, accuracy: 0.5)
+            XCTAssertEqual(frame.height, 24, accuracy: 0.5)
+            XCTAssertEqual(frame.maxY, header.maxY - 4, accuracy: 0.5)
+            XCTAssertEqual(frame.midY, viewport.midY, accuracy: 0.5)
+        }
+        XCTAssertEqual(diffFrame.minX - viewport.maxX, 4, accuracy: 0.5)
+        XCTAssertEqual(addFrame.minX - diffFrame.maxX, 4, accuracy: 0.5)
+        XCTAssertEqual(header.maxX - addFrame.maxX, 4, accuracy: 0.5)
         let press = NSSelectorFromString("accessibilityPerformPress")
         XCTAssertTrue(button.responds(to: press))
         typealias Press = @convention(c) (AnyObject, Selector) -> Bool
@@ -762,7 +788,31 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         XCTAssertEqual(diff.preferences.diffStyle, previous.otherLayout,
                        "An explicit action on the displayed Diff is not a keyboard-focus request")
         XCTAssertFalse(window.isKeyWindow, "Changing layout must not take native input focus")
+        // Cross both action-fit boundaries in each direction without replacing the native strip.
+        let widths: [(CGFloat, CGFloat, Bool, Bool)] = [
+            (162, 22, true, true), (161, 49, false, true), (134, 22, false, true),
+            (133, 49, false, false), (110, 26, false, false), (134, 22, false, true),
+            (162, 22, true, true), (480, 340, true, true)
+        ]
+        for (width, tabWidth, hasDiff, hasAdd) in widths {
+            window.setContentSize(NSSize(width: width, height: 280))
+            try await wait {
+                host.layoutSubtreeIfNeeded()
+                return abs(host.bounds.width - width) < 0.5 && abs(strip.bounds.width - tabWidth) < 0.5
+            }
+            XCTAssertTrue(dockTabViewport(in: host) === strip)
+            XCTAssertEqual(dockAccessibilityElement(in: host, identifier: "bailey.diff.layout") != nil, hasDiff)
+            XCTAssertEqual(dockAccessibilityElement(in: host, identifier: "bailey.dock.addPanel") != nil, hasAdd)
+        }
         XCTAssertEqual(try Data(contentsOf: file), Data("changed\n".utf8))
+    }
+
+    private func dockAccessibilityElement(in node: NSObject, identifier: String) -> NSObject? {
+        if node.responds(to: NSSelectorFromString("accessibilityIdentifier")),
+           node.value(forKey: "accessibilityIdentifier") as? String == identifier { return node }
+        guard node.responds(to: NSSelectorFromString("accessibilityChildren")) else { return nil }
+        return (node.value(forKey: "accessibilityChildren") as? [NSObject] ?? [])
+            .lazy.compactMap { self.dockAccessibilityElement(in: $0, identifier: identifier) }.first
     }
 
     private func dockTabViewport(in root: NSView) -> NSScrollView? {
@@ -876,7 +926,8 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         // tree or a separate test implementation of scroll behavior.
         let host = NSHostingView(rootView: DockTabGroupView(
             group: tabGroup, project: project, manager: manager,
-            git: GitStatusModel(), dragging: DockTabDragCoordinator(), isTopLeft: true
+            git: GitStatusModel(), dragging: DockTabDragCoordinator(),
+            leadingInset: WindowChromeAccessor.leadingReserve + DockMetrics.itemSpacing
         ))
         window.contentView = host
         window.orderFront(nil)
@@ -973,6 +1024,28 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         XCTAssertEqual(readerFrame.maxY, editorFrame.maxY, accuracy: 1)
         XCTAssertEqual(readerClip.maxY, editorClip.maxY, accuracy: 1)
         XCTAssertGreaterThan(reader.contentView.bounds.minY, 0)
+
+        // The native window layout, not a fixed titlebar height, determines the
+        // inset. Changing the native titlebar must not move the Dock boundary.
+        for fullSize in [false, true] {
+            if fullSize { window.styleMask.insert(.fullSizeContentView) }
+            else { window.styleMask.remove(.fullSizeContentView) }
+            window.setContentSize(NSSize(width: fullSize ? 1100 : 850, height: fullSize ? 650 : 530))
+            try await wait {
+                layout()
+                return reader.window === window && abs(frame(reader).minY - DockMetrics.headerHeight) < 1
+                    && abs(frame(reader).maxY - host.bounds.maxY) < 1
+                    && abs(host.safeAreaInsets.top) < 1
+            }
+            XCTAssertEqual(frame(reader.contentView).minY, DockMetrics.headerHeight, accuracy: 1)
+            XCTAssertEqual(frame(reader.contentView).maxY, host.bounds.maxY, accuracy: 1)
+            XCTAssertEqual(reader.contentInsets.top, 0, accuracy: 1)
+            if !fullSize { XCTAssertEqual(host.additionalSafeAreaInsets.top, 0, accuracy: 1) }
+        }
+        XCTAssertTrue(file.setFilePreview(false))
+        try await wait { layout(); return file.editorView?.window === window }
+        XCTAssertTrue(file.editorView === editor)
+        XCTAssertEqual(frame(editor).minY, DockMetrics.headerHeight, accuracy: 1)
     }
 
     func testFoldingPreservesNativeStripsAndEditorWhileParkingTools() async throws {
@@ -1009,6 +1082,33 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         let originalStrips = strips(host)
         let originalEditor = try XCTUnwrap(file.editorView)
         let originalRoot = project.dock.root
+        func verifyHeaderGeometry() throws {
+            let bounds = window.convertToScreen(host.convert(host.bounds, to: nil))
+            let left = try XCTUnwrap(dockAccessibilityElement(in: host, identifier: "bailey.dock.sidebar.left"))
+            let right = try XCTUnwrap(dockAccessibilityElement(in: host, identifier: "bailey.dock.sidebar.right"))
+            let leftFrame = try XCTUnwrap(left.value(forKey: "accessibilityFrame") as? NSRect)
+            let rightFrame = try XCTUnwrap(right.value(forKey: "accessibilityFrame") as? NSRect)
+            XCTAssertEqual(leftFrame.minX - bounds.minX, WindowChromeAccessor.leadingReserve + 4, accuracy: 0.5)
+            XCTAssertEqual(bounds.maxX - rightFrame.maxX, 4, accuracy: 0.5)
+            for button in [leftFrame, rightFrame] {
+                XCTAssertEqual(button.width, 24, accuracy: 0.5)
+                XCTAssertEqual(button.height, 24, accuracy: 0.5)
+                XCTAssertEqual(bounds.maxY - button.maxY, 4, accuracy: 0.5)
+            }
+            let visibleStrips = strips(host).map { window.convertToScreen($0.convert($0.bounds, to: nil)) }
+                .filter { $0.width > 0.5 && $0.intersects(bounds) }
+            XCTAssertFalse(visibleStrips.isEmpty)
+            for strip in visibleStrips where abs(strip.midY - leftFrame.midY) < 1 {
+                XCTAssertGreaterThanOrEqual(strip.minX - leftFrame.maxX, 3.5, "Window-edge control must not overlap any tab strip")
+                XCTAssertGreaterThanOrEqual(rightFrame.minX - strip.maxX, 3.5, "Window-edge control must not overlap any tab strip")
+            }
+        }
+        try await wait {
+            layout()
+            return dockAccessibilityElement(in: host, identifier: "bailey.dock.sidebar.left") != nil
+                && dockAccessibilityElement(in: host, identifier: "bailey.dock.sidebar.right") != nil
+        }
+        try verifyHeaderGeometry()
         for side in [DockSide.right, .left, .right, .left] {
             project.dock.toggleSide(side)
             let hidden = project.dock.hiddenGroupIDs
@@ -1025,8 +1125,17 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
             XCTAssertTrue(originalEditor.window === window)
             XCTAssertEqual(file.nativeTextStorage.string, "Retained document\n")
             XCTAssertEqual(project.dock.root, originalRoot)
+            try verifyHeaderGeometry()
         }
         XCTAssertTrue(project.dock.hiddenGroupIDs.isEmpty)
+        for width: CGFloat in [340, 700, 1200] {
+            window.setContentSize(NSSize(width: width, height: 700))
+            try await wait {
+                layout()
+                return abs(host.bounds.width - width) < 1
+            }
+            try verifyHeaderGeometry()
+        }
     }
 
     func testSplitAndMergePreserveUnchangedGroupsNativeTabStrips() async throws {
