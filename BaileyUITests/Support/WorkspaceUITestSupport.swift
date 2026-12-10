@@ -20,6 +20,11 @@ enum WorkspaceUITestSupport {
     private static let observer = UITestSessionObserver()
     private static var observing = false
 
+    /// Tests of saved overrides must distinguish assignments from the commented reference.
+    static func hasConfigAssignment(_ key: String, in text: String) -> Bool {
+        text.split(whereSeparator: \.isNewline).contains { $0.hasPrefix(key + " =") }
+    }
+
     static func settingsWindow(in app: XCUIApplication) -> XCUIElement {
         app.windows["settings"]
     }

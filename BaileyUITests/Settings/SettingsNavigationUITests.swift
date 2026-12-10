@@ -189,7 +189,7 @@ final class SettingsNavigationUITests: XCTestCase {
         exclusions.click()
         XCTAssertFalse(exclusions.isEnabled)
         let afterFiles = try String(contentsOf: config, encoding: .utf8)
-        XCTAssertFalse(afterFiles.contains("files.exclude"))
+        XCTAssertFalse(WorkspaceUITestSupport.hasConfigAssignment("files.exclude", in: afterFiles))
         XCTAssertTrue(afterFiles.contains(#"shortcuts.new-terminal = "option+command+j""#))
         XCTAssertTrue(afterFiles.contains(#"theme = "dark""#))
 
@@ -204,7 +204,7 @@ final class SettingsNavigationUITests: XCTestCase {
         restore.click()
         XCTAssertFalse(restore.isEnabled)
         let afterShortcut = try String(contentsOf: config, encoding: .utf8)
-        XCTAssertFalse(afterShortcut.contains("shortcuts.new-terminal"))
+        XCTAssertFalse(WorkspaceUITestSupport.hasConfigAssignment("shortcuts.new-terminal", in: afterShortcut))
         XCTAssertTrue(afterShortcut.contains(#"theme = "dark""#))
     }
 

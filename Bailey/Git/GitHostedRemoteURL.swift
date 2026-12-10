@@ -2,7 +2,7 @@ import Foundation
 
 /// Builds browser links from Git transport addresses without contacting the remote.
 nonisolated struct GitHostedRemoteURL: Sendable {
-    enum Provider: String, Sendable {
+    enum Provider: String, CaseIterable, Sendable {
         case github, gitlab, bitbucket, gitea, forgejo, gitee, gitcode, codeup, azure, sourcehut, gogs, generic
 
         var title: String {

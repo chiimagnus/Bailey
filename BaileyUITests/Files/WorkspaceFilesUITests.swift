@@ -344,7 +344,7 @@ final class WorkspaceFilesUITests: XCTestCase {
         let restored = XCTNSPredicateExpectation(
             predicate: NSPredicate { _, _ in
                 guard let text = try? String(contentsOf: config, encoding: .utf8) else { return false }
-                return !text.contains("files.exclude")
+                return !WorkspaceUITestSupport.hasConfigAssignment("files.exclude", in: text)
             }, object: nil
         )
         XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 12), .completed,
