@@ -551,6 +551,14 @@ final class DiffTextView: NativeCodeTextView, NSTextLayoutManagerDelegate {
     // source range. Replay only the most recent active selection after layout.
     private var deferredReveal: (range: NSRange, selection: NSRange)?
     override func scrollRangeToVisible(_ range: NSRange) {
+        // A retained editor can still accept input after its pane detaches.
+        // With no visible viewport, AppKit's reveal would lay out preceding
+        // paragraphs only to scroll an offscreen view. Keep the actual edit
+        // and selection, and let the presentation owner restore its viewport.
+        guard window != nil, !isHiddenOrHasHiddenAncestor else {
+            deferredReveal = nil
+            return
+        }
         if glyphWork.isPending(at: range.location) {
             deferredReveal = (range, selectedRange())
             return

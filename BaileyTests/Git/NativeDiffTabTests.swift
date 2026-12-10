@@ -6970,7 +6970,11 @@ final class NativeDiffTabTests: XCTestCase {
         let newText = String(repeating: row, count: (5 << 20) / (row.utf16.count * 2) + 1)
         XCTAssertLessThan(newText.utf8.count, 5 << 20)
         XCTAssertGreaterThan(try XCTUnwrap(TextFileEncoding.utf16LEBOM.encoded(newText)).count, 5 << 20)
+        let editStart = CFAbsoluteTimeGetCurrent()
         try replaceNativeDiffText(diff, with: newText)
+        let editSeconds = CFAbsoluteTimeGetCurrent() - editStart
+        print("AUDIT_DIFF_DETACHED_BULK_EDIT bytes=\(newText.utf8.count) seconds=\(editSeconds)")
+        XCTAssertLessThan(editSeconds, 10, "A detached editor must not realize the entire document to reveal an invisible caret")
         await diff.save(as: .utf16LEBOM)
         XCTAssertNotNil(diff.saveError, "Oversized encoded output must not publish an unreadable Diff")
         XCTAssertTrue(diff.isDirty)
