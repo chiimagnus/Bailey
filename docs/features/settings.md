@@ -29,7 +29,7 @@ Terminal 设置终端字号、等宽字体家族、光标、Option 和历史。
 
 | 设置 | 作用范围 | 配置键 | 默认 |
 | --- | --- | --- | ---: |
-| 界面 → 字号 | Dock、项目、文件与 Git 面板、命令面板、空间切换器及自有悬停提示 | `panel.font-size` | 17 pt |
+| 界面 → 字号 | Dock、项目、文件与 Git 面板、命令面板、标签与空间切换器、SSH 状态标题、自有悬停提示及工作区错误／只读提示 | `panel.font-size` | 17 pt |
 | 终端字号 | Terminal | `font-size` | 17 pt |
 | 编辑器字号 | 所有源码与 Git Diff | `editor.font-size` | 17 pt |
 | 表格字号 | CSV／TSV 和 XLSX／XLTX 工作表 | `table.font-size` | 17 pt |

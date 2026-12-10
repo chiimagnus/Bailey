@@ -254,23 +254,34 @@ struct ChromeIconButton: View {
     }
 }
 
-/// File and Diff errors can contain a recovery location; never truncate it.
+/// File and Diff notices share typography; recovery locations must never be truncated.
 struct WorkspaceErrorBanner: View {
     let message: String
     var compare: (() -> Void)? = nil
+    var isReadOnly = false
+    /// A review sheet uses its own standard typography rather than workspace zoom.
+    var scale: CGFloat? = nil
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 10))
+        let scale = scale ?? AppSettings.shared.interfaceChromeScale
+        HStack(alignment: .firstTextBaseline, spacing: 6 * scale) {
+            Image(systemName: isReadOnly ? "lock.fill" : "exclamationmark.triangle.fill")
+                .font(.system(size: 10 * scale))
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(message)
-                    .font(.system(size: 11))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
+            VStack(alignment: .leading, spacing: 4 * scale) {
+                if isReadOnly {
+                    Text(message)
+                        .font(.system(size: 11 * scale))
+                        .lineLimit(1)
+                } else {
+                    Text(message)
+                        .font(.system(size: 11 * scale))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
                 if let compare {
                     Button(String(localized: "Compare with Disk…", table: "Workspace"), action: compare)
+                        .font(.system(size: 11 * scale))
                         .controlSize(.small)
                         .foregroundStyle(.primary)
                         .accessibilityIdentifier("bailey.saveConflict.compare")
@@ -279,8 +290,9 @@ struct WorkspaceErrorBanner: View {
             Spacer(minLength: 0)
         }
         .foregroundStyle(Color(red: 0.82, green: 0.60, blue: 0.13))
-        .padding(.horizontal, 12)
-        .padding(.vertical, 5)
+        .padding(.horizontal, 12 * scale)
+        .padding(.vertical, 5 * scale)
         .background(Color.primary.opacity(0.04))
+        .tooltip(isReadOnly ? message : "", showsHover: isReadOnly)
     }
 }

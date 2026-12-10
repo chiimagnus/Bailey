@@ -2321,8 +2321,7 @@ struct DiffViewerView: View {
         let _ = diff.editableBaseline
         VStack(spacing: 0) {
             if let reason = diff.readOnlyReason {
-                RemoteReadOnlyBanner(message: reason)
-                    .frame(height: 22)
+                WorkspaceErrorBanner(message: reason, isReadOnly: true)
             }
             if diff.isUnmerged {
                 conflictBanner
@@ -2404,7 +2403,8 @@ struct DiffViewerView: View {
     }
 
     private var conflictBanner: some View {
-        HStack(spacing: 6) {
+        let scale = AppSettings.shared.interfaceChromeScale
+        return HStack(spacing: 6 * scale) {
             Image(systemName: "arrow.triangle.merge")
             Text(String(localized: "Unresolved merge conflict", table: "Git"))
                 .fontWeight(.medium)
@@ -2412,10 +2412,10 @@ struct DiffViewerView: View {
             Text(String(localized: "Resolve before committing", table: "Git"))
                 .foregroundStyle(.secondary)
         }
-        .font(.system(size: 11))
+        .font(.system(size: 11 * scale))
         .foregroundStyle(Color.orange)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 10 * scale)
+        .padding(.vertical, 6 * scale)
         .background(Color.orange.opacity(0.1))
         .overlay(alignment: .bottom) {
             Rectangle()

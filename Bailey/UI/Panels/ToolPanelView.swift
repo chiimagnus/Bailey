@@ -58,33 +58,27 @@ final class PanelSyncQueue {
 }
 
 
-/// Hosts the pane's AppKit remote heading across SwiftUI updates.
-private struct RemotePaneHeaderHost: NSViewRepresentable {
-    let view: RemotePaneHeaderView
+/// The native heading owns its intrinsic height; SwiftUI proposes its width.
+struct RemotePaneHeaderHost: NSViewRepresentable {
+    let state: RemotePaneHeaderState
+    let directory: String?
     let fontScale: CGFloat
 
-    func makeNSView(context: Context) -> NSView {
-        let container = NSView()
-        attach(to: container)
-        return container
+    func makeNSView(context: Context) -> RemotePaneHeaderView {
+        let view = RemotePaneHeaderView(frame: .zero)
+        updateNSView(view, context: context)
+        return view
     }
 
-    func updateNSView(_ container: NSView, context: Context) {
-        if view.superview !== container {
-            attach(to: container)
-        }
+    func updateNSView(_ view: RemotePaneHeaderView, context: Context) {
         view.fontScale = fontScale
+        if view.state != state { view.apply(state: state) }
+        view.workingDirectory = directory
     }
 
-    private func attach(to container: NSView) {
-        view.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(view)
-        NSLayoutConstraint.activate([
-            view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            view.topAnchor.constraint(equalTo: container.topAnchor),
-            view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-        ])
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: RemotePaneHeaderView, context: Context) -> CGSize? {
+        let size = nsView.fittingSize
+        return CGSize(width: proposal.width ?? size.width, height: size.height)
     }
 }
 
@@ -119,11 +113,6 @@ struct ToolPanelView: View {
             fileTarget: manager.selectedProject?.panelContext.identity
         )
     }
-    /// The remote heading. Held here rather than rebuilt, so its state and
-    /// its lamp survive every panel switch and poll.
-    @State private var remoteHeader = RemotePaneHeaderView(frame: .zero)
-    /// Mirrors the heading's own state, because the layout above has to give
-    /// back the row's height when the session is local.
     @State private var remoteHeaderState = RemotePaneHeaderState.local
 
     private var panelFontScale: CGFloat {
@@ -141,10 +130,10 @@ struct ToolPanelView: View {
         VStack(spacing: 0) {
             if remoteHeaderState != .local {
                 RemotePaneHeaderHost(
-                    view: remoteHeader,
+                    state: remoteHeaderState,
+                    directory: manager.selectedProject?.customDirectory,
                     fontScale: panelFontScale
                 )
-                .frame(height: remoteHeader.fittingSize.height)
                 // Same inset as the panel headings below, so the
                 // destination and the shell row share a left edge.
                 // The view supplies its own top inset.
@@ -399,7 +388,7 @@ struct ToolPanelView: View {
     /// workspace, so it stays correct while the panels are stalled.
     private func applyRemoteHeading() {
         guard let project = manager.selectedProject else {
-            updateRemoteHeading(.local, directory: nil)
+            updateRemoteHeading(.local)
             return
         }
         if let host = project.sshHost {
@@ -409,18 +398,14 @@ struct ToolPanelView: View {
             case .some(false): state = .disconnected(destination: host)
             case .none: state = .connecting(destination: host)
             }
-            updateRemoteHeading(state, directory: project.customDirectory)
+            updateRemoteHeading(state)
             return
         }
-        updateRemoteHeading(.local, directory: nil)
+        updateRemoteHeading(.local)
     }
 
-    private func updateRemoteHeading(_ state: RemotePaneHeaderState, directory: String?) {
-        if remoteHeaderState != state {
-            remoteHeader.apply(state: state)
-            remoteHeaderState = state
-        }
-        remoteHeader.workingDirectory = directory
+    private func updateRemoteHeading(_ state: RemotePaneHeaderState) {
+        if remoteHeaderState != state { remoteHeaderState = state }
     }
 
     private func performSync() async {

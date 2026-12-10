@@ -13,6 +13,7 @@ struct WorkspaceSaveErrorBanner: View {
         WorkspaceErrorBanner(message: message, compare: canCompare ? { showingComparison = true } : nil)
             .sheet(isPresented: $showingComparison) {
                 WorkspaceSaveConflictSheet(compare: compare, overwrite: overwrite)
+                    .systemPresentationTypography()
             }
     }
 }
@@ -66,7 +67,7 @@ private struct WorkspaceSaveConflictSheet: View {
                 Spacer()
             }
             if let error {
-                WorkspaceErrorBanner(message: error)
+                WorkspaceErrorBanner(message: error, scale: 1)
             }
             HStack {
                 if error != nil {
