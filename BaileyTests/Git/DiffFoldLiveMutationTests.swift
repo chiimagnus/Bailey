@@ -4,6 +4,47 @@ import XCTest
 
 @MainActor
 final class DiffFoldLiveMutationTests: XCTestCase {
+    func testSparseDecorationIndexesMatchEveryLiveRowMutation() {
+        let fold = DiffCollapsedRun(baselineRange: 4..<28, direction: .both)
+        let kinds: [DiffRowKind] = [.added, .added, .context, .removed, .collapsed,
+                                    .filler, .context, .added, .removed, .removed]
+        func verify(_ projection: DiffDecorations, file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertEqual(projection.addedRows, IndexSet(projection.rows.indices.filter {
+                projection.rows[$0].kind == .added
+            }), file: file, line: line)
+            XCTAssertEqual(projection.removedRows, IndexSet(projection.rows.indices.filter {
+                projection.rows[$0].kind == .removed
+            }), file: file, line: line)
+            XCTAssertEqual(projection.collapsedRows, IndexSet(projection.rows.indices.filter {
+                projection.rows[$0].collapsed != nil
+            }), file: file, line: line)
+            XCTAssertEqual(projection.maxNewLine, projection.rows.count, file: file, line: line)
+        }
+        for lower in 0...kinds.count {
+            for upper in lower...kinds.count {
+                for inserted in [0, 1, 3, 12] {
+                    let rows = kinds.enumerated().map { index, kind in
+                        DiffDecorations.Row(kind: kind, oldLine: nil, newLine: index + 1,
+                                            emphasis: [], missingNewline: false,
+                                            collapsed: kind == .collapsed ? fold : nil)
+                    }
+                    var projection = DiffDecorations(rows: rows, lineStartOffsets: [],
+                                                     maxOldLine: 0, maxNewLine: rows.count)
+                    verify(projection)
+                    projection.replaceEditRows(lower..<upper, with: inserted)
+                    verify(projection)
+                    if !projection.rows.isEmpty {
+                        let target = min(lower, projection.rows.count - 1)
+                        projection.setCollapsed(fold, at: target)
+                        verify(projection)
+                        projection.setCollapsed(nil, at: target)
+                        verify(projection)
+                    }
+                }
+            }
+        }
+    }
+
     func testReplacingHiddenSourceKeepsUnrelatedContextCollapsedDuringDebounce() throws {
         let text = (0..<32).map { "line \($0)\n" }.joined()
         for replacement in ["edited 14", "edited\n14"] {

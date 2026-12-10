@@ -3785,6 +3785,10 @@ final class NativeDiffTabTests: XCTestCase {
                                                 ("comparison", comparisonSamples)] {
                         let sorted = durations.sorted()
                         print("AUDIT_DIFF_INPUT rows=\(lineCount) syntax=\(suffix) position=\(position) phase=\(phase) samples=30 median=\(sorted[15]) p95=\(sorted[28]) worst=\(sorted[29])")
+                        if lineCount == 100_000, phase == "insert" {
+                            XCTAssertLessThanOrEqual(sorted[28], 32,
+                                "100,000-row \(suffix) input at \(position) must meet the P95 budget")
+                        }
                     }
                 }
                 editor.insertText("尾", replacementRange: NSRange(location: original.utf16.count, length: 0))

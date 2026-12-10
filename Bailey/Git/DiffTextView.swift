@@ -186,7 +186,12 @@ struct DiffDecorations {
         }
     }
 
-    var rows: [Row]
+    private(set) var rows: [Row]
+    // Sparse row-kind indexes belong to the same projection as the rows.
+    // A local edit shifts their ranges without walking every unchanged row.
+    private(set) var addedRows = IndexSet()
+    private(set) var removedRows = IndexSet()
+    private(set) var collapsedRows = IndexSet()
     /// UTF-16 offset of each row's start; empty in edit mode, where the live
     /// buffer's offsets drift between recomputes and rows are addressed by
     /// paragraph counting instead.
@@ -201,7 +206,54 @@ struct DiffDecorations {
     }
     var positionedGhosts: [PositionedGhost] = []
     let maxOldLine: Int
-    let maxNewLine: Int
+    private(set) var maxNewLine: Int
+
+    init(rows: [Row], lineStartOffsets: [Int], maxOldLine: Int, maxNewLine: Int) {
+        self.rows = rows
+        self.lineStartOffsets = lineStartOffsets
+        self.maxOldLine = maxOldLine
+        self.maxNewLine = maxNewLine
+        // Index contiguous runs once when accepting a new comparison.
+        var start = 0
+        while start < rows.count {
+            let kind = rows[start].kind
+            var end = start + 1
+            while end < rows.count && rows[end].kind == kind { end += 1 }
+            switch kind {
+            case .added: addedRows.insert(integersIn: start..<end)
+            case .removed: removedRows.insert(integersIn: start..<end)
+            case .collapsed: collapsedRows.insert(integersIn: start..<end)
+            default: break
+            }
+            start = end
+        }
+    }
+
+    /// Until the next accepted comparison, newly edited Git rows are neutral.
+    /// All rows beyond the replacement retain their existing decoration.
+    mutating func replaceEditRows(_ range: Range<Int>, with count: Int) {
+        let delta = count - range.count
+        func shift(_ indices: inout IndexSet) {
+            indices.remove(integersIn: range)
+            if delta != 0 { indices.shift(startingAt: range.upperBound, by: delta) }
+        }
+        shift(&addedRows)
+        shift(&removedRows)
+        shift(&collapsedRows)
+        rows.replaceSubrange(range, with: (range.lowerBound..<(range.lowerBound + count)).map {
+            Row(kind: .context, oldLine: nil, newLine: $0 + 1, emphasis: [], missingNewline: false)
+        })
+        maxNewLine = rows.count
+    }
+
+    mutating func setCollapsed(_ fold: DiffCollapsedRun?, at row: Int) {
+        addedRows.remove(row)
+        removedRows.remove(row)
+        if fold != nil { collapsedRows.insert(row) }
+        else { collapsedRows.remove(row) }
+        rows[row].kind = fold == nil ? .context : .collapsed
+        rows[row].collapsed = fold
+    }
 
     static let empty = DiffDecorations(
         rows: [], lineStartOffsets: [], maxOldLine: 0, maxNewLine: 0
@@ -1747,21 +1799,16 @@ private final class DiffFoldOverlayView: NSView {
     weak var textView: DiffTextView?
     weak var clipView: NSClipView?
     var decorations: DiffDecorations = .empty {
-        didSet {
-            hasCollapsedRows = decorations.rows.contains { $0.collapsed != nil }
-            needsDisplay = true
-        }
+        didSet { needsDisplay = true }
     }
     var labelFont: NSFont = .monospacedSystemFont(ofSize: 10, weight: .regular) {
         didSet { needsDisplay = true }
     }
-    private var hasCollapsedRows = false
-
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard hasCollapsedRows, let textView, let clipView else { return }
+        guard !decorations.collapsedRows.isEmpty, let textView, let clipView else { return }
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let colors = DiffColorScheme.current(dark: dark)
         for row in DiffRowGeometry.visibleRows(textView: textView, decorations: decorations) {
@@ -2239,8 +2286,7 @@ final class DiffCodePaneView: NSView {
         var decorated = baseDecorations
         decorated.positionGhosts(for: folds)
         for fold in folds where fold.range.lowerBound < decorated.rows.count {
-            decorated.rows[fold.range.lowerBound].kind = .collapsed
-            decorated.rows[fold.range.lowerBound].collapsed = fold.separator
+            decorated.setCollapsed(fold.separator, at: fold.range.lowerBound)
         }
         decorations = decorated
         if !folds.isEmpty { setFixedRowCount(nil) }
@@ -2339,25 +2385,18 @@ final class DiffCodePaneView: NSView {
             : min(max(firstChanged, firstUnaffected), previous.rows.count)
         let nextUnaffected = liveCount == 0 ? count
             : min(max(firstChanged, newFirstUnaffected), count)
-        var rows = previous.rows
-        let newRows = (firstChanged..<nextUnaffected).map { line in
-            DiffDecorations.Row(kind: .context, oldLine: nil, newLine: line + 1,
-                                emphasis: [], missingNewline: false)
-        }
-        rows.replaceSubrange(firstChanged..<lastReplaced, with: newRows)
+        var updated = previous
+        updated.replaceEditRows(firstChanged..<lastReplaced, with: nextUnaffected - firstChanged)
         if live.foldsChanged {
             for fold in previousFolds {
                 let index = fold.range.lowerBound < firstChanged ? fold.range.lowerBound
                     : fold.range.lowerBound >= firstUnaffected
                         ? fold.range.lowerBound + live.lineDelta : -1
-                guard rows.indices.contains(index) else { continue }
-                rows[index].kind = .context
-                rows[index].collapsed = nil
+                guard updated.rows.indices.contains(index) else { continue }
+                updated.setCollapsed(nil, at: index)
             }
         }
-        var updated = DiffDecorations(
-            rows: rows, lineStartOffsets: [],
-            maxOldLine: previous.maxOldLine, maxNewLine: count)
+        updated.ghostsByAnchor.removeAll(keepingCapacity: true)
         for (anchor, block) in previous.ghostsByAnchor {
             guard anchor < live.firstLine || anchor >= firstUnaffected else { continue }
             let nextAnchor = anchor >= firstUnaffected ? anchor + live.lineDelta : anchor
@@ -2368,8 +2407,7 @@ final class DiffCodePaneView: NSView {
         updated.positionGhosts(for: textView.editingFolds)
         if live.foldsChanged {
             for fold in textView.editingFolds where fold.range.lowerBound < updated.rows.count {
-                updated.rows[fold.range.lowerBound].kind = .collapsed
-                updated.rows[fold.range.lowerBound].collapsed = fold.separator
+                updated.setCollapsed(fold.separator, at: fold.range.lowerBound)
             }
         }
         invalidateDocumentLayout()
@@ -2944,19 +2982,9 @@ final class DiffCodePaneView: NSView {
     var scrollOffset: NSPoint { scrollView.contentView.bounds.origin }
 
     private func refreshOverviewChanges() {
-        var changes: [(row: Range<Int>, kind: EditorOverviewMark.Kind)] = []
-        for (index, row) in decorations.rows.enumerated() {
-            let kind: EditorOverviewMark.Kind
-            switch row.kind {
-            case .added: kind = .added
-            case .removed: kind = .removed
-            default: continue
-            }
-            if let last = changes.last, last.kind == kind, last.row.upperBound == index {
-                changes[changes.count - 1].row = last.row.lowerBound..<(index + 1)
-            } else { changes.append((index..<(index + 1), kind)) }
-        }
-        overviewChanges = changes
+        let added = decorations.addedRows.rangeView.map { (row: $0, kind: EditorOverviewMark.Kind.added) }
+        let removed = decorations.removedRows.rangeView.map { (row: $0, kind: EditorOverviewMark.Kind.removed) }
+        overviewChanges = (added + removed).sorted { $0.row.lowerBound < $1.row.lowerBound }
         overview.needsDisplay = true
     }
 
