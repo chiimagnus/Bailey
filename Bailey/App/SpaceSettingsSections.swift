@@ -202,7 +202,7 @@ struct SettingsSpaceSections: View {
             if let restoreShortcut {
                 HStack(spacing: 3) {
                     Text(verbatim: consequence)
-                    let keys = restoreShortcut.keyboardShortcut.keycaps
+                    let keys = restoreShortcut.keycaps
                     ForEach(keys.indices, id: \.self) { index in
                         ConfirmationKeycap(text: keys[index])
                     }

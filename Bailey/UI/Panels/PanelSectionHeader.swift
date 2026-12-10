@@ -94,7 +94,7 @@ struct PanelSectionHeader: View {
         .contextMenu {
             ForEach(actions) { action in
                 Button(action.help, action: action.perform)
-                    .keyboardShortcut(action.shortcut)
+                    .keyboardShortcut(action.shortcut?.nativeShortcut)
                     .disabled(actionsDisabled)
             }
             if !actions.isEmpty, !menuActions.isEmpty { Divider() }
@@ -117,7 +117,7 @@ struct PanelInlineActions: View {
         var id: String { systemImage }
         let systemImage: String
         let help: String
-        var shortcut: KeyboardShortcut? = nil
+        var shortcut: ShortcutBinding? = nil
         let isLoading: Bool
         let perform: () -> Void
     }

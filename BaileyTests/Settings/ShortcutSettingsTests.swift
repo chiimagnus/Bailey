@@ -12,11 +12,11 @@ final class ShortcutSettingsTests: XCTestCase {
         let customFolder = ShortcutSettingsEntry(command: .newWindow, binding: custom, hasOverride: true)
         let unassigned = ShortcutSettingsEntry(command: .commandPalette, binding: nil, hasOverride: true)
         let conflicted = ShortcutSettingsEntry(command: .focusAddressBar, binding: ShortcutCommand.focusAddressBar.defaultBinding,
-                                               hasOverride: true, conflict: .newWindow)
+                                               hasOverride: true, issue: .conflict(.newWindow))
         let entries = [defaultFile, customFolder, unassigned, conflicted]
         var search = ShortcutSettingsSearch()
         XCTAssertEqual(entries.filter(search.includes).map(\.id), [.showFiles, .newWindow, .commandPalette, .focusAddressBar])
-        XCTAssertEqual(entries.filter(search.includes).compactMap(\.conflict), [.newWindow])
+        XCTAssertEqual(entries.filter(search.includes).compactMap(\.issue), [.conflict(.newWindow)])
 
         search.query = "  nEw WINDOW "
         XCTAssertEqual(entries.filter(search.includes).map(\.id), [.newWindow])
@@ -60,7 +60,7 @@ final class ShortcutSettingsTests: XCTestCase {
     func testScopeHintDescribesTheEffectiveBindingRatherThanTheStoredOverride() {
         let position = ShortcutCommand.tabPosition1
         let fallback = ShortcutSettingsEntry(command: position, binding: position.defaultBinding,
-                                             hasOverride: true, conflict: .showFiles)
+                                             hasOverride: true, issue: .conflict(.showFiles))
         let scoped: [EventModifiers] = [.control, .option, .shift, [.control, .option, .shift]]
         for flags in scoped {
             let custom = ShortcutSettingsEntry(command: .showFiles, binding: .init(key: "j", modifiers: flags),
@@ -73,6 +73,36 @@ final class ShortcutSettingsTests: XCTestCase {
         XCTAssertFalse(fallback.hasScopedShortcut)
         XCTAssertFalse(command.hasScopedShortcut)
         XCTAssertFalse(unbound.hasScopedShortcut)
+    }
+
+    func testRecordingPreviewsEachModifierAndChordBeforeKeyUp() throws {
+        var stroke = ShortcutCaptureStroke()
+        func flags(_ bits: UInt, _ code: UInt16) throws -> NSEvent {
+            let cg = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true))
+            cg.flags = CGEventFlags(rawValue: UInt64(bits))
+            return try XCTUnwrap(NSEvent(cgEvent: cg))
+        }
+        let command = NSEvent.ModifierFlags.command.rawValue
+        let option = NSEvent.ModifierFlags.option.rawValue
+        XCTAssertNil(stroke.receive(try flags(command | 8, 55)))
+        XCTAssertEqual(stroke.previewKeycaps, ["L⌘"])
+        XCTAssertNil(stroke.receive(try flags(command | 24, 54)))
+        XCTAssertEqual(stroke.previewKeycaps, ["⌘"])
+        XCTAssertNil(stroke.receive(try flags(command | 16, 55)))
+        XCTAssertEqual(stroke.previewKeycaps, ["R⌘"])
+        XCTAssertNil(stroke.receive(try flags(command | option | 16 | 32, 58)))
+        XCTAssertEqual(stroke.previewKeycaps, ["L⌥", "R⌘"])
+        let chordFlags = NSEvent.ModifierFlags(rawValue: command | option | 16 | 32)
+        XCTAssertNil(stroke.receive(try event(.keyDown, key: "b", code: 11, flags: chordFlags)))
+        XCTAssertEqual(stroke.previewKeycaps, ["L⌥", "R⌘", "B"])
+        XCTAssertNil(stroke.receive(try flags(command | 16, 58)))
+        XCTAssertEqual(stroke.previewKeycaps, ["L⌥", "R⌘", "B"], "Keep the recognized chord until release")
+        XCTAssertEqual(stroke.receive(try event(.keyUp, key: "b", code: 11,
+            flags: NSEvent.ModifierFlags(rawValue: command | 16))),
+            .binding(.init(key: "b", modifiers: [.option, .command], left: .option, right: .command)))
+        XCTAssertEqual(stroke.previewKeycaps, ["R⌘"])
+        XCTAssertNil(stroke.receive(try flags(0, 54)))
+        XCTAssertTrue(stroke.previewKeycaps.isEmpty)
     }
 
     func testRecorderCommitsOnceAfterHeldKeysRelease() throws {

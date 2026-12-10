@@ -297,15 +297,18 @@ final class AppSettings {
     func shortcut(for command: ShortcutCommand, allowingScopedOverrides: Bool = false) -> KeyboardShortcut? {
         guard let binding = shortcutBinding(for: command),
               allowingScopedOverrides || !command.usesScopedShortcut(binding) else { return nil }
-        return binding.keyboardShortcut
+        return binding.nativeShortcut
     }
 
-    func shortcutConflict(for command: ShortcutCommand) -> ShortcutCommand? {
-        shortcutPreferences.conflicts[command]
+    func sidedShortcut(matching event: NSEvent) -> (ShortcutCommand, ShortcutBinding)? {
+        guard !shortcutPreferences.sidedBindings.isEmpty, event.type == .keyDown,
+              case .binding(let stroke) = ShortcutCaptureStroke.input(for: event) else { return nil }
+        return shortcutPreferences.sidedBindings.first { $0.value.matches(stroke) }
+            .map { ($0.key, $0.value) }
     }
 
-    func shortcutOverrideHasUnsupportedModifiers(for command: ShortcutCommand) -> Bool {
-        shortcutPreferences.overrideHasUnsupportedModifiers(for: command)
+    func shortcutIssue(for command: ShortcutCommand) -> ShortcutBindingError? {
+        shortcutPreferences.issues[command]
     }
 
     func setShortcut(_ binding: ShortcutBinding?, for command: ShortcutCommand) throws {
@@ -545,6 +548,8 @@ final class AppSettings {
 
         section("Keyboard shortcuts")
         guide.append("# Use a key with command, control, option and/or shift; false unbinds.")
+        guide.append("# Prefix a modifier with left- or right- for one side; unqualified accepts either side.")
+        guide.append("# Example: left-command+b; holding both Command keys during recording stores command+b.")
         guide.append("# Non-command overrides apply only in supported tree/tab scopes; some commands require command.")
         guide.append("# Reserved or conflicting bindings fall back to defaults. Fixed shortcuts are not configurable.")
         let shortcuts = shortcutOverrides ?? shortcutPreferences.overrides

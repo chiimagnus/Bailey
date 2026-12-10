@@ -161,6 +161,51 @@ enum WorkspaceUITestSupport {
         return app
     }
 
+    /// Request access before launching the isolated app so the system permission
+    /// prompt cannot interrupt a recorded chord or redirect keyboard input.
+    static func requirePhysicalKeyboardAccess() throws {
+        guard !CGPreflightPostEventAccess() else { return }
+        if ProcessInfo.processInfo.environment["BAILEY_REQUEST_KEYBOARD_EVENT_ACCESS"] == "1" {
+            if CGRequestPostEventAccess() { return }
+            throw NSError(domain: "BaileyUITestKeyboard", code: 4, userInfo: [
+                NSLocalizedDescriptionKey: "Approve event posting for BaileyUITests-Runner in System Settings > Privacy & Security > Accessibility, then rerun."
+            ])
+        }
+        throw XCTSkip("The UI runner lacks permission to post physical keyboard events")
+    }
+
+    /// Send the real virtual key and device flags to the isolated app. XCTest
+    /// typeKey cannot express modifier sides or reliably type Option punctuation.
+    static func pressPhysicalShortcut(in app: XCUIApplication, key: UInt16,
+                                      flags: NSEvent.ModifierFlags) throws {
+        try postPhysicalKey(in: app, key: key, flags: flags, down: true)
+        try postPhysicalKey(in: app, key: key, flags: flags, down: false)
+    }
+
+    static func postPhysicalKey(in app: XCUIApplication, key: UInt16,
+                                flags: NSEvent.ModifierFlags, down: Bool) throws {
+        guard session?.app === app, app.state == .runningForeground else {
+            throw NSError(domain: "BaileyUITestKeyboard", code: 2)
+        }
+        let running = NSRunningApplication.runningApplications(withBundleIdentifier: "chiimagnus.bailey.dev")
+        XCTAssertEqual(running.count, 1)
+        let pid = try XCTUnwrap(running.first?.processIdentifier)
+        guard CGPreflightPostEventAccess() else {
+            throw XCTSkip("The UI runner lacks permission to post physical keyboard events")
+        }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
+            throw NSError(domain: "BaileyUITestKeyboard", code: 3, userInfo: [
+                NSLocalizedDescriptionKey: "Physical keyboard input requires the isolated app to own the foreground"
+            ])
+        }
+        let event = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down))
+        if [54, 55, 56, 58, 59, 60, 61, 62].contains(key) {
+            event.type = .flagsChanged
+        }
+        event.flags = CGEventFlags(rawValue: UInt64(flags.rawValue))
+        event.post(tap: .cghidEventTap)
+    }
+
     static func finishSession() {
         guard let current = session else { return }
         session = nil

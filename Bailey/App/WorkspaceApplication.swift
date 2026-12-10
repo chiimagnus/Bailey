@@ -751,6 +751,8 @@ final class WorkspaceApplication {
         requestInitialWindowIfNeeded()
     }
 
+    var registeredWindowOpener: (() -> Void)? { windowOpener }
+
     func registerWindowOpener(_ open: @escaping () -> Void) {
         windowOpener = open
         deliverPendingExternalFiles()

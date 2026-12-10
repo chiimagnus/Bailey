@@ -37,7 +37,7 @@ final class ShortcutSearchTests: XCTestCase {
         let file = entry(.newFile)
         let fallbackFolder = ShortcutSettingsEntry(command: .newFolder,
                                                    binding: ShortcutCommand.newFolder.defaultBinding,
-                                                   hasOverride: true, conflict: .newFile)
+                                                   hasOverride: true, issue: .conflict(.newFile))
         let unassigned = ShortcutSettingsEntry(command: .newFolder, binding: nil, hasOverride: true)
         var search = ShortcutSettingsSearch()
         search.keyQuery = ShortcutCommand.newFile.defaultBinding

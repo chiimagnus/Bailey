@@ -430,7 +430,7 @@ private struct DockTreeView: View {
     private func sideButton(_ side: DockSide, project: Project, collapsed: Bool) -> some View {
         let title = side.toggleTitle(collapsed: collapsed)
         return ChromeIconButton(systemImage: "sidebar.\(side.rawValue)", tooltip: title,
-                                shortcut: AppSettings.shared.shortcut(for: side.shortcutCommand)) {
+                                shortcut: AppSettings.shared.shortcutBinding(for: side.shortcutCommand)) {
             guard manager.selectedProject === project else { return }
             manager.toggleDockSide(side)
         }
@@ -738,7 +738,7 @@ struct DockTabGroupView: View {
             systemImage: style.otherLayout.icon,
             tooltip: style.switchTitle,
             fontSize: 10, fontWeight: .semibold,
-            shortcut: AppSettings.shared.shortcut(for: .diffLayout)
+            shortcut: AppSettings.shared.shortcutBinding(for: .diffLayout)
         ) {
             guard let window = manager.attachedWindow, window.isVisible, window.attachedSheet == nil,
                   manager.selectedProject === project, !manager.isCommandPaletteVisible,

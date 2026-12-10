@@ -11,6 +11,7 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuIt
     private weak var trackedPresentationMenu: NSMenu?
     private var windowMenuRestorations: [() -> Void] = []
     private var preparingToQuit = false
+    private var sidedShortcutMonitor: Any?
 
     /// Let AppKit finish quitting after edited files and the workspace snapshot settle.
     /// A failed SSH or local save cancels termination and retains the editor.
@@ -41,6 +42,13 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuIt
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.servicesProvider = self
+        sidedShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, NSApp.isActive, NSApp.modalWindow == nil,
+                  NSApp.keyWindow?.attachedSheet == nil,
+                  !(NSApp.keyWindow?.firstResponder is ShortcutKeyboardCapture.CaptureView) else { return event }
+            return self.menuPresentation.performSidedShortcut(event, settings: AppSettings.shared,
+                                                              application: self.workspace, in: NSApp.keyWindow) ? nil : event
+        }
         NotificationCenter.default.addObserver(
             self, selector: #selector(mainMenuItemAdded(_:)),
             name: NSMenu.didAddItemNotification, object: nil
@@ -56,6 +64,11 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuIt
         removeUnusedViewMenu()
         configureEditingMenu()
         configureFileCloseMenu()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let sidedShortcutMonitor { NSEvent.removeMonitor(sidedShortcutMonitor) }
+        sidedShortcutMonitor = nil
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {

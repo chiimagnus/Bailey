@@ -61,7 +61,7 @@ enum SettingsPage: Hashable, Identifiable {
 
 struct SettingsView: View {
     static let windowID = "settings"
-    static let windowWidth: CGFloat = 640
+    static let windowWidth: CGFloat = 820
 
     let application: WorkspaceApplication
     @Bindable private var settings: AppSettings
@@ -90,7 +90,10 @@ struct SettingsView: View {
     private func receiveShortcutKeySearch(_ input: ShortcutCaptureInput) -> Bool {
         switch input {
         case .focusAcquired:
-            shortcutKeySearchCapture = .recording
+            shortcutKeySearchCapture = .recording([])
+            return false
+        case .preview(let keys):
+            shortcutKeySearchCapture = .recording(keys)
             return false
         case .unsupported:
             return false

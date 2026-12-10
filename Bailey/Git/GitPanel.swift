@@ -1548,7 +1548,7 @@ struct GitPanel: View {
                         enabled: model.canCommit,
                         isLoading: operationIsLoading(.primaryAction),
                         help: commitButtonHelp,
-                        shortcut: model.canCommit ? commitShortcut : nil,
+                        shortcut: model.canCommit ? settings.shortcutBinding(for: .commit) : nil,
                         action: performPrimaryAction
                     )
                     commitMenu
@@ -1619,7 +1619,7 @@ struct GitPanel: View {
 
     private func actionButton(
         icon: String, title: String, enabled: Bool, isLoading: Bool, help: String,
-        shortcut: KeyboardShortcut? = nil,
+        shortcut: ShortcutBinding? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -1652,7 +1652,7 @@ struct GitPanel: View {
     }
 
     private var commitFieldPlaceholder: String {
-        guard let keys = commitShortcut?.keycaps.joined(),
+        guard let keys = settings.shortcutBinding(for: .commit)?.displayText,
               !model.stagedEntries.isEmpty || model.willStageForCommit else {
             return String(localized: "Commit message", table: "Sidebar")
         }
@@ -3025,7 +3025,7 @@ struct GitPanel: View {
     private var changeHeaderActions: [PanelInlineActions.Action] {
         let stage = PanelInlineActions.Action(
             systemImage: "plus", help: String(localized: "Stage All Changes", table: "Sidebar"),
-            shortcut: AppSettings.shared.shortcut(for: .stageAll),
+            shortcut: AppSettings.shared.shortcutBinding(for: .stageAll),
             isLoading: operationIsLoading(.stageAll)
         ) {
             performOperation(.stageAll, model.stageAll)

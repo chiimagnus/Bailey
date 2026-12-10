@@ -229,7 +229,7 @@ struct ChromeIconButton: View {
     @Environment(\.dockMetrics) private var metrics
     var tooltipEdge: TooltipEdge = .below
     var tooltipAlignment: HorizontalAlignment = .trailing
-    var shortcut: KeyboardShortcut? = nil
+    var shortcut: ShortcutBinding? = nil
     let action: () -> Void
 
     @State private var isHovering = false

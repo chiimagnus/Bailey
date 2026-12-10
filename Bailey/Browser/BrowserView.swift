@@ -969,7 +969,7 @@ struct BrowserView: View {
                     help: browser.isLoading
                         ? String(localized: "Stop", table: "Browser")
                         : String(localized: "Reload Page", table: "Interface"),
-                    shortcut: AppSettings.shared.shortcut(for: browser.isLoading ? .stopLoading : .reloadPage),
+                    shortcut: AppSettings.shared.shortcutBinding(for: browser.isLoading ? .stopLoading : .reloadPage),
                     disabled: browser.isBlank && !browser.isLoading,
                     action: browser.reloadOrStop
                 )
@@ -1000,7 +1000,7 @@ struct BrowserView: View {
                 toolbarButton(
                     "arrow.up.right.square",
                     help: String(localized: "Open in Default Browser", table: "Browser"),
-                    shortcut: AppSettings.shared.shortcut(for: .openInDefaultBrowser),
+                    shortcut: AppSettings.shared.shortcutBinding(for: .openInDefaultBrowser),
                     disabled: browser.shareURL == nil,
                     action: browser.openInDefaultBrowser
                 )
@@ -1093,7 +1093,7 @@ struct BrowserView: View {
     private func toolbarButton(
         _ systemImage: String,
         help: String,
-        shortcut: KeyboardShortcut? = nil,
+        shortcut: ShortcutBinding? = nil,
         disabled: Bool = false,
         action: @escaping () -> Void
     ) -> some View {

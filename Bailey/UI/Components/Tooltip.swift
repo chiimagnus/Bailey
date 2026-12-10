@@ -12,7 +12,7 @@ extension View {
         _ text: String,
         edge: TooltipEdge = .above,
         alignment: HorizontalAlignment = .leading,
-        shortcut: KeyboardShortcut? = nil,
+        shortcut: ShortcutBinding? = nil,
         showsHover: Bool = true
     ) -> some View {
         background {
@@ -29,7 +29,7 @@ private struct TooltipAnchor: NSViewRepresentable {
     let text: String
     let edge: TooltipEdge
     let alignment: HorizontalAlignment
-    let shortcut: KeyboardShortcut?
+    let shortcut: ShortcutBinding?
 
     func makeNSView(context: Context) -> TooltipTrackingView { TooltipTrackingView() }
 
@@ -60,15 +60,14 @@ private final class TooltipTrackingView: NSView {
     var text = ""
     var edge: TooltipEdge = .above
     var hintAlignment: HorizontalAlignment = .leading
-    var shortcut: KeyboardShortcut?
+    var shortcut: ShortcutBinding?
     private var tracking: NSTrackingArea?
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func isAccessibilityElement() -> Bool { false }
 
-    func update(_ text: String, edge: TooltipEdge, alignment: HorizontalAlignment, shortcut: KeyboardShortcut?) {
-        let changed = self.text != text || self.shortcut?.key.character != shortcut?.key.character
-            || self.shortcut?.modifiers != shortcut?.modifiers || self.edge != edge || hintAlignment != alignment
+    func update(_ text: String, edge: TooltipEdge, alignment: HorizontalAlignment, shortcut: ShortcutBinding?) {
+        let changed = self.text != text || self.shortcut != shortcut || self.edge != edge || hintAlignment != alignment
         self.text = text
         self.edge = edge
         hintAlignment = alignment
@@ -224,7 +223,7 @@ enum TooltipGeometry {
 
 struct TooltipBubble: View {
     let text: String
-    let shortcut: KeyboardShortcut?
+    let shortcut: ShortcutBinding?
     let maxWidth: CGFloat
     var onScaleChange: () -> Void = {}
 

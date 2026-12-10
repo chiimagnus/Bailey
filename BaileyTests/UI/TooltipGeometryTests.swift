@@ -25,7 +25,7 @@ final class TooltipGeometryTests: XCTestCase {
         let previous = settings.panelFontSize
         let editor = settings.editorFontSize
         defer { settings.panelFontSize = previous; settings.editorFontSize = editor }
-        let shortcuts: [KeyboardShortcut?] = [nil, KeyboardShortcut("k", modifiers: [.command, .shift])]
+        let shortcuts: [ShortcutBinding?] = [nil, ShortcutBinding(key: "k", modifiers: [.command, .shift])]
         for shortcut in shortcuts {
             func size(_ font: Double) -> CGSize {
                 settings.panelFontSize = font
@@ -51,7 +51,7 @@ final class TooltipGeometryTests: XCTestCase {
         settings.panelFontSize = 17
         let changed = expectation(description: "Mounted tooltip requests reposition after interface font change")
         var updates = 0
-        let host = NSHostingView(rootView: TooltipBubble(text: "Open project", shortcut: .init("k", modifiers: [.command, .shift]), maxWidth: 600, onScaleChange: {
+        let host = NSHostingView(rootView: TooltipBubble(text: "Open project", shortcut: .init(key: "k", modifiers: [.command, .shift]), maxWidth: 600, onScaleChange: {
             updates += 1
             changed.fulfill()
         }))
@@ -78,7 +78,7 @@ final class TooltipGeometryTests: XCTestCase {
         let settings = AppSettings.shared
         let original = settings.panelFontSize
         defer { settings.panelFontSize = original }
-        let shortcuts: [KeyboardShortcut?] = [nil, .init("k", modifiers: [.control, .option, .shift, .command])]
+        let shortcuts: [ShortcutBinding?] = [nil, .init(key: "k", modifiers: [.control, .option, .shift, .command])]
         let widths: [CGFloat] = [300, 600]
         for font in [8.0, 13, 17, 23, 32] {
             settings.panelFontSize = font

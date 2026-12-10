@@ -38,7 +38,7 @@ struct ProjectsPanelView: View {
                         ForEach(Array(displayedProjects.enumerated()), id: \.element.id) { index, project in
                             SidebarProjectRow(
                                 project: project,
-                                shortcutHint: settings.positionShortcut(.project, at: index)?.keycaps.joined(),
+                                shortcutHint: ShortcutCommand.PositionFamily.project.command(at: index).flatMap { settings.shortcutBinding(for: $0) }?.displayText,
                                 isSelected: project.id == manager.selectedProjectID,
                                 listActive: listActive,
                                 focusRing: keyboardFocused && listActive
@@ -206,7 +206,7 @@ struct SpaceSwitcher: View {
                 }
                 .buttonStyle(.plain)
                 .tooltip(space.displayName, alignment: .center,
-                         shortcut: AppSettings.shared.positionShortcut(.space, at: index))
+                         shortcut: ShortcutCommand.PositionFamily.space.command(at: index).flatMap { AppSettings.shared.shortcutBinding(for: $0) })
                 .accessibilityLabel(space.displayName)
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier("bailey.projects.space")
