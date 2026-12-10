@@ -56,7 +56,7 @@
 
 ## Pull Request
 
-按 [PR 模板](.github/PULL_REQUEST_TEMPLATE.md) 简明说明改动和实际验证。
+按 [PR 模板](.github/PULL_REQUEST_TEMPLATE.md) 先用常用语言说明原问题、实际变化与用户收益，再补必要的技术原因和实际验证。
 只有存在相关 Issue 时才关联；全部验收后用 `Closes #编号`，部分交付或尚需补验用 `Refs #编号`。
 PR 不再触发远端自动测试，提交者须按 [CI 测试](docs/testing.md#ci-测试) 自行核对证据。
 
