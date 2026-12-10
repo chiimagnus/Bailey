@@ -20,6 +20,15 @@ final class AppSettingsTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
+    func testSettingsPagesSeparateCoreAndBuiltInExtensions() {
+        XCTAssertEqual(SettingsPage.applicationPages, [.general, .spaces, .shortcuts])
+        XCTAssertEqual(SettingsPage.corePages, [.terminal, .textEditor, .fileManager, .git])
+        let extensions = SettingsPage.builtInExtensionPages
+        XCTAssertEqual(extensions, [.markdownPreview, .tables, .portForwarding, .notifications])
+        let pages = SettingsPage.applicationPages + SettingsPage.corePages + extensions
+        XCTAssertEqual(Set(pages).count, pages.count)
+    }
+
     func testSpaceOverviewDropAcceptsExactlyOneDifferentItemFromTheSameWindow() throws {
         let window = UUID()
         let target = SpaceReorderItem(window: window, id: UUID())
@@ -255,7 +264,7 @@ final class AppSettingsTests: XCTestCase {
         let settings = AppSettings(configURL: url)
         var draft = SettingsRuleDraft()
         draft.text = "**/.git\r\n**/node_modules\r\n"
-        let rules = SettingsView.excludedFileRules(try XCTUnwrap(draft.text))
+        let rules = FileManagerSettingsSections.excludedFileRules(try XCTUnwrap(draft.text))
         XCTAssertEqual(rules, ["**/.git", "**/node_modules"])
         draft.commit(rules: rules, current: settings.filesExclude, apply: settings.applyFilesExclude)
         XCTAssertNil(draft.text)
@@ -263,7 +272,7 @@ final class AppSettingsTests: XCTestCase {
         let bytes = try Data(contentsOf: url)
 
         draft.text = "../invalid"
-        draft.commit(rules: SettingsView.excludedFileRules(try XCTUnwrap(draft.text)),
+        draft.commit(rules: FileManagerSettingsSections.excludedFileRules(try XCTUnwrap(draft.text)),
                      current: settings.filesExclude, apply: settings.applyFilesExclude)
         XCTAssertNotNil(draft.error)
         XCTAssertEqual(draft.text, "../invalid")
@@ -274,8 +283,107 @@ final class AppSettingsTests: XCTestCase {
             XCTFail("An unchanged rule set must not write")
         }
         XCTAssertNil(draft.error)
-        XCTAssertEqual(SettingsView.excludedFileRules(""), [])
-        XCTAssertEqual(SettingsView.excludedFileRules("a\n\nb"), ["a", "", "b"])
+        XCTAssertEqual(FileManagerSettingsSections.excludedFileRules(""), [])
+        XCTAssertEqual(FileManagerSettingsSections.excludedFileRules("a\n\nb"), ["a", "", "b"])
+    }
+
+    func testRuleAutosaveRetainsEditingTextAndLastValidConfiguration() throws {
+        let settings = AppSettings(configURL: configURL)
+        var draft = SettingsRuleDraft()
+        let source = "**/cache\n"
+        draft.text = source
+        let rules = FileManagerSettingsSections.excludedFileRules(source)
+        draft.commit(rules: rules, current: settings.filesExclude, retainingText: true,
+                     apply: settings.applyFilesExclude)
+        XCTAssertEqual(draft.text, source)
+        XCTAssertNil(draft.error)
+        XCTAssertEqual(AppSettings(configURL: configURL).filesExclude, rules)
+        let bytes = try Data(contentsOf: configURL)
+        draft.text = "../invalid"
+        draft.commit(rules: ["../invalid"], current: settings.filesExclude, retainingText: true,
+                     apply: settings.applyFilesExclude)
+        XCTAssertNotNil(draft.error)
+        XCTAssertEqual(draft.text, "../invalid")
+        XCTAssertEqual(try Data(contentsOf: configURL), bytes)
+        draft.text = source
+        draft.commit(rules: rules, current: settings.filesExclude, retainingText: true) { _ in
+            XCTFail("Unchanged autosave must not write")
+        }
+        XCTAssertNil(draft.error)
+        XCTAssertEqual(draft.text, source)
+        draft.commit(rules: rules, current: settings.filesExclude) { _ in
+            XCTFail("Finishing an already saved edit must not write")
+        }
+        XCTAssertNil(draft.text)
+        XCTAssertEqual(try Data(contentsOf: configURL), bytes)
+    }
+
+    @Observable
+    final class RuleDraftOwner {
+        var draft = SettingsRuleDraft()
+    }
+
+    func testMountedRuleEditorsAutosaveWithoutChangingPages() throws {
+        let settings = AppSettings(configURL: configURL)
+        for isGit in [false, true] {
+            let owner = RuleDraftOwner()
+            @Bindable var bindable = owner
+            let host = NSHostingView(rootView: Form {
+                if isGit {
+                    GitSettingsSections(settings: settings, draft: $bindable.draft)
+                } else {
+                    FileManagerSettingsSections(settings: settings, draft: $bindable.draft)
+                }
+            }.formStyle(.grouped))
+            let window = NSWindow(
+                contentRect: NSRect(x: -2000, y: -2000, width: 445, height: 560),
+                styleMask: [.borderless], backing: .buffered, defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.orderFront(nil)
+            defer { window.close() }
+            host.layoutSubtreeIfNeeded()
+            func editor(in view: NSView) -> NSTextView? {
+                if let editor = view as? NSTextView, editor.isEditable { return editor }
+                return view.subviews.lazy.compactMap { editor(in: $0) }.first
+            }
+            let mounted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                MainActor.assumeIsolated {
+                    host.layoutSubtreeIfNeeded()
+                    return editor(in: host) != nil
+                }
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [mounted], timeout: 3), .completed)
+            let field = try XCTUnwrap(editor(in: host))
+            let valid = isGit ? "git.example.com=gitlab" : "**/cache"
+            let invalid = isGit ? "git.example.com=invalid" : "../invalid"
+            func replace(_ text: String) {
+                field.insertText(text, replacementRange: NSRange(location: 0, length: field.string.utf16.count))
+            }
+            replace(valid)
+            let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                MainActor.assumeIsolated {
+                    isGit ? settings.gitHostingRules == [valid] : settings.filesExclude == [valid]
+                }
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 4), .completed)
+            XCTAssertEqual(field.string, valid)
+            let previous = try Data(contentsOf: configURL)
+            replace(invalid)
+            let rejected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                MainActor.assumeIsolated { owner.draft.error != nil }
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [rejected], timeout: 4), .completed)
+            XCTAssertEqual(field.string, invalid)
+            XCTAssertEqual(try Data(contentsOf: configURL), previous)
+            replace(valid)
+            let recovered = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                MainActor.assumeIsolated { owner.draft.error == nil }
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [recovered], timeout: 4), .completed)
+            XCTAssertEqual(try Data(contentsOf: configURL), previous)
+        }
     }
 
     func testSpacesPreferenceDefaultsOffAndPersistsOnlyWhenEnabled() throws {

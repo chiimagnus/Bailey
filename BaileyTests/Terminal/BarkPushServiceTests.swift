@@ -3,6 +3,21 @@ import XCTest
 @testable import Bailey
 
 final class BarkPushServiceTests: XCTestCase {
+    func testIsolatedInstanceCannotAccessRealDestinationsOrSend() async throws {
+        XCTAssertTrue(BaileyInstanceMode.isIsolated)
+        XCTAssertTrue(try BarkPushService.destinations().isEmpty)
+        XCTAssertThrowsError(try BarkPushService.add("https://example.invalid/FixtureKey")) {
+            guard case BarkPushService.Failure.isolatedInstance = $0 else {
+                return XCTFail("Expected isolated instance error: \($0)")
+            }
+        }
+        let destination = try XCTUnwrap(BarkDestination("https://example.invalid/FixtureKey"))
+        XCTAssertTrue(try BarkPushService.remove(destination).isEmpty)
+        let result = try await BarkPushService.sendConfigured(title: "Fixture", message: "No delivery")
+        XCTAssertEqual(result.total, 0)
+        XCTAssertEqual(result.accepted, 0)
+    }
+
     func testParsesAndNormalizesMultipleBarkURLs() throws {
         let official = try XCTUnwrap(BarkDestination("  https://api.day.app/Example_123  "))
         XCTAssertEqual(official.url.absoluteString, "https://api.day.app/Example_123")

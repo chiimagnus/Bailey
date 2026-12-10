@@ -9,7 +9,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         let fixture = try WorkspaceUITestFixture(in: self)
         let source = "# Browser preference\n\n[Open in Bailey](http://127.0.0.1:9/browser-preference)\n"
         let file = try fixture.file("workspace/README.md", text: source)
-        let app = try WorkspaceUITestSupport.launch(
+        var app = try WorkspaceUITestSupport.launch(
             in: self, language: "en", configurationHome: fixture.root,
             project: file.deletingLastPathComponent(), clipboardIsReadOnly: true
         )
@@ -19,9 +19,12 @@ final class WorkspaceRetentionUITests: XCTestCase {
             app.typeKey(",", modifierFlags: .command)
             let window = WorkspaceUITestSupport.settingsWindow(in: app)
             XCTAssertTrue(window.waitForExistence(timeout: 12))
-            let page = window.staticTexts["Browser"].firstMatch
+            let page = window.outlines.staticTexts["General"].firstMatch
             XCTAssertTrue(page.waitForExistence(timeout: 8))
             page.click()
+            let form = window.scrollViews.containing(.any, identifier: "bailey.settings.externalBrowser").firstMatch
+            XCTAssertTrue(form.waitForExistence(timeout: 5))
+            form.scroll(byDeltaX: 0, deltaY: -600)
             return window
         }
         let settings = openSettings()
@@ -55,10 +58,12 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(main.buttons["Try Again"].waitForExistence(timeout: 12),
                       "The loopback navigation must reach Bailey's embedded browser")
 
-        app.terminate()
-        app.launch()
-        app.activate()
-        XCTAssertTrue(app.windows.firstMatch.waitForExistence(timeout: 12))
+        // The preference belongs to TOML, not a restored window snapshot.
+        // Start a fresh isolated instance with the same configuration home.
+        WorkspaceUITestSupport.finishSession()
+        app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: fixture.root, clipboardIsReadOnly: true
+        )
         let restoredSettings = openSettings()
         let restored = restoredSettings.descendants(matching: .any).matching(identifier: "bailey.settings.externalBrowser").firstMatch
         XCTAssertTrue(restored.waitForExistence(timeout: 8))
@@ -163,7 +168,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         app.typeKey(",", modifierFlags: .command)
         let window = WorkspaceUITestSupport.settingsWindow(in: app)
         XCTAssertTrue(window.waitForExistence(timeout: 15))
-        let gitPage = window.staticTexts["Git Manager"].firstMatch
+        let gitPage = window.outlines.staticTexts["Git"].firstMatch
         XCTAssertTrue(gitPage.waitForExistence(timeout: 10))
         gitPage.click()
 
@@ -180,23 +185,21 @@ final class WorkspaceRetentionUITests: XCTestCase {
         hostRules.click()
         hostRules.typeText("git.example.com=gitlab")
         XCTAssertFalse(window.buttons["Apply"].exists)
+        XCTAssertFalse(window.buttons["Done"].exists)
+        XCTAssertFalse(window.staticTexts["Changes are saved automatically."].exists)
         let config = fixture.root.appendingPathComponent(".config/bailey-dev/config.toml")
-        let general = window.outlines.staticTexts["General"].firstMatch
-        general.click()
         let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             guard let data = try? Data(contentsOf: config) else { return false }
             let text = String(decoding: data, as: UTF8.self)
             return text.contains("git.host-providers = [\"git.example.com=gitlab\"]")
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 10), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 10), .completed,
+                       "Rules must save while the editor remains open")
+        XCTAssertEqual(window.title, "Git")
         let original = try Data(contentsOf: config)
-        gitPage.click()
-        XCTAssertTrue(hostRules.waitForExistence(timeout: 5))
         hostRules.click()
         hostRules.typeKey("a", modifierFlags: .command)
         hostRules.typeText("git.example.com=invalid")
-        general.click()
-        gitPage.click()
         let error = window.descendants(matching: .any).matching(identifier: "bailey.settings.rulesError").firstMatch
         XCTAssertTrue(error.waitForExistence(timeout: 5))
         XCTAssertEqual(try Data(contentsOf: config), original)

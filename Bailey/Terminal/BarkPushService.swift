@@ -48,6 +48,7 @@ nonisolated struct BarkDestination: Hashable, Identifiable, Sendable {
 nonisolated enum BarkPushService {
     enum Failure: Error {
         case invalidDestination
+        case isolatedInstance
         case keychain(OSStatus)
         case corruptStorage
         case invalidResponse
@@ -71,6 +72,7 @@ nonisolated enum BarkPushService {
     }
 
     static func destinations() throws -> [BarkDestination] {
+        guard !BaileyInstanceMode.isIsolated else { return [] }
         var query = keychainQuery
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -106,6 +108,7 @@ nonisolated enum BarkPushService {
     }
 
     private static func store(_ destinations: [BarkDestination]) throws {
+        guard !BaileyInstanceMode.isIsolated else { throw Failure.isolatedInstance }
         if destinations.isEmpty {
             let status = SecItemDelete(keychainQuery as CFDictionary)
             guard status == errSecSuccess || status == errSecItemNotFound else {

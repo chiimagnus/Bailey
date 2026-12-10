@@ -3,6 +3,133 @@ import XCTest
 
 @MainActor
 final class SettingsNavigationUITests: XCTestCase {
+    func testCoreAndBuiltInExtensionSettingsKeepIndependentPreferences() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let config = try fixture.file(".config/bailey-dev/config.toml", text: """
+            editor.font-size = 19
+            table.font-size = 22
+            reader.font-size = 25
+            git.always-accept-checkout = true
+            git.always-proceed-push-tag = true
+            """)
+        let original = try Data(contentsOf: config)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: fixture.root, clipboardIsReadOnly: true
+        )
+        app.typeKey(",", modifierFlags: .command)
+        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        XCTAssertTrue(window.waitForExistence(timeout: 10))
+        let sidebar = window.outlines.firstMatch
+        func choose(_ page: String) {
+            let row = sidebar.staticTexts.matching(NSPredicate(format: "value == %@", page)).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 5), window.debugDescription)
+            row.click()
+            XCTAssertTrue(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "title == %@", page), object: window
+            )], timeout: 5) == .completed)
+        }
+
+        XCTAssertEqual(window.title, "General")
+        XCTAssertTrue(window.descendants(matching: .any)["bailey.settings.externalBrowser"].firstMatch.exists)
+        XCTAssertTrue(window.popUpButtons["bailey.settings.monospaceFont"].exists)
+        XCTAssertFalse(sidebar.staticTexts["Browser"].exists)
+        XCTAssertTrue(sidebar.staticTexts.matching(NSPredicate(format: "value == %@", "Phone Notifications")).firstMatch.exists)
+
+        choose("Text Editor")
+        XCTAssertTrue(window.sliders["Editor font size"].exists)
+        XCTAssertFalse(window.sliders["Table font size"].exists)
+        XCTAssertFalse(window.sliders["Reading font size"].exists)
+
+        choose("Tables")
+        XCTAssertTrue(window.sliders["Table font size"].exists)
+        XCTAssertFalse(window.sliders["Editor font size"].exists)
+        XCTAssertFalse(window.sliders["Reading font size"].exists)
+
+        choose("Markdown Preview")
+        XCTAssertTrue(window.sliders["Reading font size"].exists)
+        XCTAssertFalse(window.sliders["Table font size"].exists)
+        XCTAssertFalse(window.sliders["Editor font size"].exists)
+        XCTAssertEqual(try Data(contentsOf: config), original, "Navigation must not rewrite saved preferences")
+        let reader = window.sliders["Reading font size"]
+        reader.adjust(toNormalizedSliderPosition: 1)
+        let readerSize = try XCTUnwrap(Int(String(describing: reader.value ?? "")))
+        XCTAssertGreaterThan(readerSize, 25)
+        XCTAssertLessThanOrEqual(readerSize, 32)
+        choose("Tables")
+        let table = window.sliders["Table font size"]
+        table.adjust(toNormalizedSliderPosition: 0)
+        let tableSize = try XCTUnwrap(Int(String(describing: table.value ?? "")))
+        XCTAssertLessThan(tableSize, 22)
+        XCTAssertGreaterThanOrEqual(tableSize, 8)
+        let sizes = try String(contentsOf: config, encoding: .utf8)
+        XCTAssertTrue(sizes.contains("editor.font-size = 19"))
+        XCTAssertTrue(sizes.contains("table.font-size = \(tableSize)"), sizes)
+        XCTAssertTrue(sizes.contains("reader.font-size = \(readerSize)"), sizes)
+
+        choose("Port Forwarding")
+        choose("Phone Notifications")
+        let barkField = window.secureTextFields["bailey.settings.bark.destination"]
+        XCTAssertTrue(barkField.waitForExistence(timeout: 5))
+        XCTAssertFalse(barkField.isEnabled, "Only the real credential operations are isolated")
+        XCTAssertFalse(window.buttons["Send Test Notification"].isEnabled)
+        choose("Terminal")
+        XCTAssertFalse(window.popUpButtons["bailey.settings.monospaceFont"].exists)
+        XCTAssertFalse(window.descendants(matching: .any)["bailey.settings.externalBrowser"].firstMatch.exists)
+
+        choose("Git")
+        let checkout = window.descendants(matching: .any)["bailey.settings.git.warnCheckout"].firstMatch
+        let pushTag = window.descendants(matching: .any)["bailey.settings.git.warnTagPush"].firstMatch
+        XCTAssertTrue(checkout.waitForExistence(timeout: 5))
+        XCTAssertTrue(pushTag.exists)
+        XCTAssertEqual(String(describing: checkout.value ?? ""), "0")
+        XCTAssertEqual(String(describing: pushTag.value ?? ""), "0")
+        checkout.click()
+        pushTag.click()
+        XCTAssertEqual(String(describing: checkout.value ?? ""), "1")
+        XCTAssertEqual(String(describing: pushTag.value ?? ""), "1")
+        let saved = try String(contentsOf: config, encoding: .utf8)
+        XCTAssertFalse(saved.contains("git.always-accept-checkout"))
+        XCTAssertFalse(saved.contains("git.always-proceed-push-tag"))
+        XCTAssertTrue(saved.contains("editor.font-size = 19"))
+        XCTAssertTrue(saved.contains("table.font-size = \(tableSize)"))
+        XCTAssertTrue(saved.contains("reader.font-size = \(readerSize)"))
+    }
+
+    func testChineseBuiltInExtensionSettingsUseLocalizedPages() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "zh-Hans", configurationHome: fixture.root, clipboardIsReadOnly: true
+        )
+        app.typeKey(",", modifierFlags: .command)
+        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        XCTAssertTrue(window.waitForExistence(timeout: 10))
+        XCTAssertEqual(window.title, "通用")
+        let sidebar = window.outlines.firstMatch
+        // Native outline section headers appear in the AX hierarchy as
+        // nested static text, but XCTest's typed outline query omits them.
+        let hierarchy = window.debugDescription
+        for title in ["应用", "核心功能", "内置扩展"] {
+            XCTAssertTrue(hierarchy.contains("label: '\(title)'"), hierarchy)
+        }
+        func row(_ title: String) -> XCUIElement {
+            sidebar.staticTexts.matching(NSPredicate(format: "value == %@", title)).firstMatch
+        }
+        for title in ["Markdown 预览", "表格", "端口转发", "手机通知"] {
+            XCTAssertTrue(row(title).waitForExistence(timeout: 5), title)
+        }
+        row("Markdown 预览").click()
+        XCTAssertTrue(window.sliders["阅读字号"].waitForExistence(timeout: 5))
+        row("表格").click()
+        XCTAssertTrue(window.sliders["表格字号"].waitForExistence(timeout: 5))
+        XCTAssertFalse(window.sliders["阅读字号"].exists)
+        let shot = XCTAttachment(screenshot: window.screenshot())
+        shot.name = "Chinese built-in extension settings"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
     func testGeneralDoesNotResetAllSettingsButIndividualRestoresRemain() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
@@ -94,7 +221,7 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertGreaterThan(enlarged.height, initialFrame.height + 15)
         XCTAssertEqual(back.frame.midY - enlarged.minY, 26, accuracy: 6)
 
-        let browserControl = window.descendants(matching: .any)["bailey.settings.externalBrowser"].firstMatch
+        let readerControl = window.sliders["Reading font size"].firstMatch
         let filesControl = window.textViews["Excluded file patterns"].firstMatch
         func choose(_ page: String) {
             let row = window.outlines.staticTexts.matching(NSPredicate(format: "value == %@", page)).firstMatch
@@ -106,35 +233,45 @@ final class SettingsNavigationUITests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [titleChanged], timeout: 5), .completed)
         }
 
-        choose("Browser")
-        XCTAssertTrue(browserControl.waitForExistence(timeout: 5))
-        XCTAssertEqual(window.title, "Browser")
+        choose("Markdown Preview")
+        XCTAssertTrue(readerControl.waitForExistence(timeout: 5))
+        XCTAssertEqual(window.title, "Markdown Preview")
         XCTAssertTrue(back.isEnabled)
         XCTAssertFalse(forward.isEnabled)
         choose("File Manager")
         XCTAssertTrue(filesControl.waitForExistence(timeout: 5))
+        try WorkspaceUITestSupport.selectASCIIInputSource()
+        XCTAssertEqual(app.state, .runningForeground)
         app.typeKey("[", modifierFlags: .command)
-        XCTAssertTrue(browserControl.waitForExistence(timeout: 5))
+        XCTAssertTrue(readerControl.waitForExistence(timeout: 5), window.debugDescription)
         XCTAssertTrue(forward.isEnabled)
         app.typeKey("]", modifierFlags: .command)
         XCTAssertTrue(filesControl.waitForExistence(timeout: 5))
         back.click()
-        XCTAssertTrue(browserControl.waitForExistence(timeout: 5))
-        choose("Git Manager")
+        XCTAssertTrue(readerControl.waitForExistence(timeout: 5))
+        choose("Git")
         XCTAssertFalse(forward.isEnabled)
 
         app.typeKey(",", modifierFlags: .command)
         XCTAssertEqual(app.windows.count, 2)
+        XCTAssertEqual(window.title, "Git", "Opening the visible settings window must not change selection")
         app.typeKey("w", modifierFlags: .command)
         XCTAssertTrue(window.waitForNonExistence(timeout: 5))
         XCTAssertTrue(main.exists)
+        try WorkspaceUITestSupport.selectASCIIInputSource()
+        XCTAssertEqual(app.state, .runningForeground)
+        app.typeKey(",", modifierFlags: .command)
+        XCTAssertTrue(window.waitForExistence(timeout: 5))
+        XCTAssertEqual(window.title, "Git", "Closing and reopening must preserve selection")
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(window.waitForNonExistence(timeout: 5))
         app.typeKey("[", modifierFlags: .command)
 
         // The same native Settings command can be invoked by its key equivalent
         // without relying on XCTest's AppKit menu-bar hit testing.
         app.typeKey(",", modifierFlags: .command)
         XCTAssertTrue(window.waitForExistence(timeout: 5))
-        XCTAssertEqual(window.title, "Git Manager", "The workspace shortcut does not navigate Settings")
+        XCTAssertEqual(window.title, "Git", "The workspace shortcut does not navigate Settings")
         XCTAssertTrue(back.isEnabled, "Reopening the same settings window preserves its history")
         choose("General")
         let dark = if #available(macOS 27.0, *) {
@@ -144,8 +281,8 @@ final class SettingsNavigationUITests: XCTestCase {
         }
         XCTAssertTrue(dark.waitForExistence(timeout: 5))
         dark.click()
-        choose("Browser")
-        XCTAssertTrue(browserControl.waitForExistence(timeout: 5))
+        choose("Markdown Preview")
+        XCTAssertTrue(readerControl.waitForExistence(timeout: 5))
         let darkShot = XCTAttachment(screenshot: window.screenshot())
         darkShot.name = "Settings native toolbar in dark mode"
         darkShot.lifetime = .keepAlways
@@ -588,13 +725,28 @@ final class SettingsNavigationUITests: XCTestCase {
         field.typeText("**/scratch")
         XCTAssertEqual(field.value as? String, "**/scratch")
         XCTAssertFalse(window.buttons["Apply"].exists)
-        window.buttons["_XCUI:CloseWindow"].click()
-        XCTAssertTrue(window.waitForNonExistence(timeout: 5))
         let config = fixture.root.appendingPathComponent(".config/bailey-dev/config.toml")
         let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             (try? String(contentsOf: config, encoding: .utf8))?.contains("**/scratch") == true
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 6), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 6), .completed,
+                       "Editing must save without leaving the input")
+        XCTAssertEqual(window.title, "File Manager")
+        XCTAssertFalse(window.staticTexts["Changes are saved automatically."].exists)
+        XCTAssertFalse(window.buttons["Done"].exists)
+        field.typeKey("a", modifierFlags: .command)
+        field.typeText("**/cache")
+        app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
+        app.typeKey("x", modifierFlags: [])
+        XCTAssertEqual(field.value as? String, "**/cache", "Escape must release the editor's keyboard focus")
+        XCTAssertEqual(window.title, "File Manager")
+        XCTAssertTrue(try String(contentsOf: config, encoding: .utf8).contains("**/cache"))
+        field.click()
+        field.typeKey("a", modifierFlags: .command)
+        field.typeText("**/final")
+        window.buttons["_XCUI:CloseWindow"].click()
+        XCTAssertTrue(window.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(try String(contentsOf: config, encoding: .utf8).contains("**/final"))
     }
 
     func testPortForwardingSwiftUIEditorValidatesAndSavesADisabledRule() throws {

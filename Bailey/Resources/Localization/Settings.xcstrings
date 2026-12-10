@@ -301,7 +301,7 @@
     "Add Local Folder\u2026": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "添加本机文件夹…" } } } },
     "Add Project": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "添加项目" } } } },
     "Reorder %@": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "调整 %@ 的顺序" } } } },
-    "Changes apply when you leave this field.": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "离开输入框后生效。" } } } },
+    "Device configuration and delivery are disabled in isolated test sessions.": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "隔离测试期间不能配置设备或发送通知。" } } } },
     "Drag spaces to reorder them.": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "拖动空间可重新排序。" } } } },
     "This space is no longer available.": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "此空间已不可用。" } } } },
     "Add Space": { "localizations": { "zh-Hans": { "stringUnit": { "state": "translated", "value": "添加空间" } } } },
@@ -499,16 +499,6 @@
         }
       }
     },
-    "Browser" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "浏览器"
-          }
-        }
-      }
-    },
     "Codex and other terminal notifications are sent to every Bark destination. Messages may contain sensitive output." : {
       "localizations" : {
         "zh-Hans" : {
@@ -529,22 +519,92 @@
         }
       }
     },
-    "General" : {
+    "Application" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "通用"
+            "value" : "应用"
           }
         }
       }
     },
-    "Connections" : {
+    "Built-in Extensions" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "连接"
+            "value" : "内置扩展"
+          }
+        }
+      }
+    },
+    "Core Features" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "核心功能"
+          }
+        }
+      }
+    },
+    "Markdown Preview" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Markdown 预览"
+          }
+        }
+      }
+    },
+    "Tables" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "表格"
+          }
+        }
+      }
+    },
+    "Links" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "链接"
+          }
+        }
+      }
+    },
+    "Confirmations" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "操作确认"
+          }
+        }
+      }
+    },
+    "Warn before checking out a commit" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "检出提交前提示"
+          }
+        }
+      }
+    },
+    "Warn if a tag’s commit may be missing on the remote" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "标签的提交可能不在远端时提示"
           }
         }
       }
@@ -650,12 +710,22 @@
         }
       }
     },
-    "Family" : {
+    "Monospace font" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "字体"
+            "value" : "等宽字体"
+          }
+        }
+      }
+    },
+    "Shared by the terminal, text editor, and Git diff." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "终端、文本编辑器和 Git 差异共用。"
           }
         }
       }
@@ -706,16 +776,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Git"
-          }
-        }
-      }
-    },
-    "Git Manager" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Git 管理器"
           }
         }
       }
@@ -857,16 +917,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "端口转发"
-          }
-        }
-      }
-    },
-    "Preferences" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "偏好设置"
           }
         }
       }

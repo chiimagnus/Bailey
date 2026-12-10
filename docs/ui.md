@@ -185,8 +185,6 @@ Files 和 Git Changes 的临时右键目标随同一个原生菜单结束清除�
 System／Light／Dark 在 macOS 27 起使用 `.tabs`，旧系统使用 `.segmented`。
 明暗配色各有 30 个选项，各自的 GitHub 默认款放在第一项，不另列重复的别名。
 
-偏好和 Git 布局使用 SwiftUI；端口转发面板与终端加粗预览沿用现有后端，不另建控件体系。
-
 SwiftUI 是主要界面，AppKit、TextKit、Ghostty 与 WebKit 分别承担已有能力。
 确认、错误和文件选择沿用所属窗口的原生呈现路径，不另建一套弹窗或反馈实现。
 
