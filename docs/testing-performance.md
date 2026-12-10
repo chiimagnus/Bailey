@@ -91,6 +91,7 @@ BAILEY_SESSION_PERSISTENCE_BENCHMARK=1 TEST_RUNNER_BAILEY_SESSION_PERSISTENCE_BE
 不得拿前者的输入延迟代替后者；同步核对正文原字节及解析后的语法树。
 长行分别记录原生通知范围、实际字符范围、输入返回与树就绪；树就绪不是正确颜色的显示帧。
 Diff 比较真实视口和源范围，分别计两侧、折叠展开、删除占位及离屏释放；保留原字节和颜色正确性。
+`DiffFoldLiveMutationTests` 核对增量行类型索引、装饰投影及混合换行符变化后的 Git-LF 坐标一致性；`NativeDiffTabTests` 对十万行 TXT／Swift 首、中、末各 30 次真实输入，以及包含折叠与删除行的结构编辑，分别断言 P95 不超过 32 ms。
 原始 5 MiB 读取边界与解码后 5 MiB 解析树保留预算分别测，不以整篇投影查询替代滚动。
 密集短行把索引更新与原生编辑计时分开，进程累计峰值不能冒充单次编辑的分配量。
 用 Instruments Time Profiler 查 CPU，卡顿但 CPU 不高时查等待；

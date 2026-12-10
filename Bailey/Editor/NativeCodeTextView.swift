@@ -1210,14 +1210,12 @@ class NativeCodeTextView: NSTextView {
     }
 
     /// Git-LF rows coincide with native paragraphs when no bare CR or Unicode
-    /// paragraph separator is present. A value snapshot shares the existing
-    /// Fenwick index until an edit, instead of scanning the entire source again.
+    /// paragraph separator is present. Share the current index arrays while
+    /// preserving Git-LF break semantics for subsequent independent edits.
     func nativeLineIndexForGitLF() -> NativeTextLineIndex? {
         guard let index = lineIndex, let storage = textStorage,
-              index.length == storage.length, !index.hasNativeOnlySeparators else {
-            return nil
-        }
-        return index
+              index.length == storage.length else { return nil }
+        return index.sharingGitLF()
     }
 
     func updateGutter() {

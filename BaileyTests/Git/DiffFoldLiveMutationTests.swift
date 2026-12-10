@@ -4,6 +4,90 @@ import XCTest
 
 @MainActor
 final class DiffFoldLiveMutationTests: XCTestCase {
+    func testLiveGitRowsKeepLFIdentityAcrossNativeSeparatorTransitions() throws {
+        for initial in ["zero\none\ntwo\n", "zero\r\none\r\ntwo"] {
+            let view = DiffTextView()
+            view.string = initial
+            view.resetLiveGitLineIndex()
+            let storage = try XCTUnwrap(view.textStorage)
+            func verify() {
+                let expected = NativeTextLineIndex(gitLF: storage.string)
+                let count = storage.length == 0 ? 0
+                    : expected.lineCount - (storage.mutableString.character(at: storage.length - 1) == 10 ? 1 : 0)
+                XCTAssertEqual(view.liveGitSourceLineCount, count)
+                for row in 0..<expected.lineCount {
+                    XCTAssertEqual(view.liveGitOffset(forLine: row), expected.offset(atLine: row))
+                }
+                XCTAssertNil(view.liveGitOffset(forLine: expected.lineCount))
+                for offset in 0...storage.length {
+                    XCTAssertEqual(view.liveGitLine(atUTF16: offset), expected.row(at: offset))
+                }
+            }
+            func edit(_ range: NSRange, _ text: String) throws {
+                storage.replaceCharacters(in: range, with: text)
+                XCTAssertNotNil(view.adjustLiveFoldSource(in: range, replacement: text))
+                verify()
+            }
+            verify()
+            for separator in ["\r", "\u{0085}", "\u{2028}", "\u{2029}"] {
+                let offset = 2
+                try edit(NSRange(location: offset, length: 0), separator)
+                try edit(NSRange(location: offset + 1, length: 0), "\n")
+                try edit(NSRange(location: offset + 1, length: 1), "")
+                try edit(NSRange(location: offset, length: separator.utf16.count), "")
+                XCTAssertEqual(storage.string, initial)
+            }
+            if initial.contains("\r\n") {
+                let lf = (initial as NSString).range(of: "\r\n").location + 1
+                try edit(NSRange(location: lf, length: 1), "")
+                try edit(NSRange(location: lf, length: 0), "\n")
+                XCTAssertEqual(storage.string, initial)
+            }
+            view.retireNativeDocument()
+        }
+    }
+
+    func testSparseDecorationIndexesMatchEveryLiveRowMutation() {
+        let fold = DiffCollapsedRun(baselineRange: 4..<28, direction: .both)
+        let kinds: [DiffRowKind] = [.added, .added, .context, .removed, .collapsed,
+                                    .filler, .context, .added, .removed, .removed]
+        func verify(_ projection: DiffDecorations, file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertEqual(projection.addedRows, IndexSet(projection.rows.indices.filter {
+                projection.rows[$0].kind == .added
+            }), file: file, line: line)
+            XCTAssertEqual(projection.removedRows, IndexSet(projection.rows.indices.filter {
+                projection.rows[$0].kind == .removed
+            }), file: file, line: line)
+            XCTAssertEqual(projection.collapsedRows, IndexSet(projection.rows.indices.filter {
+                projection.rows[$0].collapsed != nil
+            }), file: file, line: line)
+            XCTAssertEqual(projection.maxNewLine, projection.rows.count, file: file, line: line)
+        }
+        for lower in 0...kinds.count {
+            for upper in lower...kinds.count {
+                for inserted in [0, 1, 3, 12] {
+                    let rows = kinds.enumerated().map { index, kind in
+                        DiffDecorations.Row(kind: kind, oldLine: nil, newLine: index + 1,
+                                            emphasis: [], missingNewline: false,
+                                            collapsed: kind == .collapsed ? fold : nil)
+                    }
+                    var projection = DiffDecorations(rows: rows, lineStartOffsets: [],
+                                                     maxOldLine: 0, maxNewLine: rows.count)
+                    verify(projection)
+                    projection.replaceEditRows(lower..<upper, with: inserted)
+                    verify(projection)
+                    if !projection.rows.isEmpty {
+                        let target = min(lower, projection.rows.count - 1)
+                        projection.setCollapsed(fold, at: target)
+                        verify(projection)
+                        projection.setCollapsed(nil, at: target)
+                        verify(projection)
+                    }
+                }
+            }
+        }
+    }
+
     func testReplacingHiddenSourceKeepsUnrelatedContextCollapsedDuringDebounce() throws {
         let text = (0..<32).map { "line \($0)\n" }.joined()
         for replacement in ["edited 14", "edited\n14"] {

@@ -66,6 +66,12 @@ nonisolated struct NativeTextLineIndex {
         lengths = prefix
     }
 
+    /// Share equivalent coordinates without inheriting native break semantics.
+    func sharingGitLF() -> Self? {
+        guard !hasNativeOnlySeparators else { return nil }
+        return Self(gitLFLengths: lineLengths, length: length, prefix: lengths)
+    }
+
     func offset(atLine row: Int) -> Int { lengths.sum(before: row) }
 
     /// Walk one contiguous range from a single prefix lookup. A caller that
