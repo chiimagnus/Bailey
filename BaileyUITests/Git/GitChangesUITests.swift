@@ -19,41 +19,67 @@ final class GitChangesUITests: XCTestCase {
         let window = app.windows.firstMatch
         app.typeKey("g", modifierFlags: [.command, .shift])
 
-        func waitForAction(_ item: XCUIElement, _ message: String) {
+        func waitForAction(_ item: XCUIElement, _ message: String, in viewport: XCUIElement? = nil) {
             let match = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                item.exists && item.isHittable
+                guard item.exists else { return false }
+                if let viewport {
+                    let visible = item.frame.intersection(viewport.frame)
+                    return !visible.isNull && visible.width > 0 && visible.height > 0
+                }
+                return item.isHittable
             }, object: nil)
-            XCTAssertEqual(XCTWaiter.wait(for: [match], timeout: 15), .completed, message)
+            guard XCTWaiter.wait(for: [match], timeout: 15) == .completed else {
+                XCTFail(message + "\n" + window.debugDescription)
+                return
+            }
         }
         let disclosure = window.buttons["CHANGES"]
         waitForAction(disclosure, "The native Changes disclosure is the test entry.")
-        let gitScroll = window.scrollViews.containing(.button, identifier: "CHANGES").firstMatch
+        let gitScroll = window.scrollViews["bailey.git.changes.scroll"]
         XCTAssertTrue(gitScroll.exists, "Changes must own its native scroll view.")
-        let existing = WorkspaceUITestSupport.fileRow(working, in: gitScroll, relativeTo: fixture.root)
-        waitForAction(existing, "Initially, Changes must contain the one modified file.")
+        let existing = WorkspaceUITestSupport.fileRow(working, in: window, relativeTo: fixture.root)
+        waitForAction(existing, "Initially, Changes must contain the one modified file.", in: gitScroll)
         disclosure.click()
         XCTAssertTrue(existing.waitForNonExistence(timeout: 8))
         disclosure.click()
-        waitForAction(existing, "Keep Changes expanded before opening history.")
-        let graphScroll = window.scrollViews.containing(.button, identifier: "Viewport history").firstMatch
+        waitForAction(existing, "Keep Changes expanded before opening history.", in: gitScroll)
+        let graphScroll = window.scrollViews["bailey.git.graph.scroll"]
         XCTAssertTrue(graphScroll.waitForExistence(timeout: 15), "Graph must own a separate native scroll view.")
         XCTAssertFalse(gitScroll.frame.intersects(graphScroll.frame), "The native viewports must not overlap.")
-        let commit = graphScroll.buttons["Viewport history"]
-        waitForAction(commit, "The real history row must be reachable before the refresh.")
+        let handle = window.descendants(matching: .any).matching(identifier: "bailey.git.graph.resize").firstMatch
+        waitForAction(handle, "The Graph boundary must expose a real resize handle.", in: window)
+        let initialChangesHeight = gitScroll.frame.height
+        let initialGraphHeight = graphScroll.frame.height
+        let downward = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        downward.click(forDuration: 0.1, thenDragTo: downward.withOffset(CGVector(dx: 0, dy: 100)))
+        let largerChanges = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            gitScroll.frame.height > initialChangesHeight + 60
+                && graphScroll.frame.height < initialGraphHeight - 60
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [largerChanges], timeout: 8), .completed)
+        let upward = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        upward.click(forDuration: 0.1, thenDragTo: upward.withOffset(CGVector(dx: 0, dy: -60)))
+        let restoredHistory = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            graphScroll.frame.height > initialGraphHeight - 80
+                && gitScroll.frame.height < initialChangesHeight + 80
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [restoredHistory], timeout: 8), .completed)
+        let commit = window.buttons["Viewport history"]
+        waitForAction(commit, "The real history row must be reachable before the refresh.", in: graphScroll)
         if commit.value as? String != "Expanded" { commit.click() }
         let historical = window.descendants(matching: .any).matching(identifier: "bailey.git.history.file")
             .matching(NSPredicate(format: "label ENDSWITH %@", ", review.txt")).firstMatch
-        waitForAction(historical, "Open a committed file rather than any working-tree file.")
+        waitForAction(historical, "Open a committed file rather than any working-tree file.", in: graphScroll)
         window.buttons["Filter Changed Files"].click()
         let filter = window.textFields["Filter changed files"]
         XCTAssertTrue(filter.waitForExistence(timeout: 5))
         filter.click()
         filter.typeText("no-such-working-file")
         XCTAssertTrue(existing.waitForNonExistence(timeout: 8))
-        waitForAction(commit, "Filtering Changes must not hide Graph.")
-        waitForAction(historical, "Filtering Changes must preserve expanded history.")
+        waitForAction(commit, "Filtering Changes must not hide Graph.", in: graphScroll)
+        waitForAction(historical, "Filtering Changes must preserve expanded history.", in: graphScroll)
         window.buttons["Filter Changed Files"].click()
-        waitForAction(existing, "Clearing the filter must restore the Changes rows.")
+        waitForAction(existing, "Clearing the filter must restore the Changes rows.", in: gitScroll)
         historical.click()
         let displayedHistory = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             window.textViews.allElementsBoundByIndex.contains {
@@ -69,10 +95,27 @@ final class GitChangesUITests: XCTestCase {
         let header = window.descendants(matching: .any)
             .matching(NSPredicate(format: "label == %@", "CHANGES, 19 items")).firstMatch
         XCTAssertTrue(header.waitForExistence(timeout: 25), "The real status snapshot must report 19 files.")
-        let first = WorkspaceUITestSupport.fileRow(try XCTUnwrap(added.first), in: gitScroll,
+        let first = WorkspaceUITestSupport.fileRow(try XCTUnwrap(added.first), in: window,
                                                   relativeTo: fixture.root)
-        waitForAction(first, "An expanded Changes header must have visible rows after the external refresh.")
-        first.click()
+        waitForAction(first, "An expanded Changes header must have visible rows after the external refresh.",
+                      in: gitScroll)
+        // A manually shortened viewport can leave the first file partially clipped.
+        // Resize it through the actual user control before clicking the full row.
+        let beforeRefreshResize = gitScroll.frame.height
+        let grip = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        grip.click(forDuration: 0.1, thenDragTo: grip.withOffset(CGVector(dx: 0, dy: 80)))
+        let rowVisible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            first.exists && gitScroll.frame.height > beforeRefreshResize + 40
+                && gitScroll.frame.contains(first.frame)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [rowVisible], timeout: 8), .completed,
+                       "Resizing after refresh must reveal the complete file row.")
+        let rowFrame = first.frame
+        let windowFrame = window.frame
+        window.coordinate(withNormalizedOffset: .zero).withOffset(
+            CGVector(dx: rowFrame.minX - windowFrame.minX + rowFrame.width * 0.3,
+                     dy: rowFrame.midY - windowFrame.minY)
+        ).click()
         let changedBody = window.textViews.matching(NSPredicate(format: "value == %@", "untracked 0\n")).firstMatch
         XCTAssertTrue(changedBody.waitForExistence(timeout: 15),
                       "The visible row must open the newly published file, not old content.")

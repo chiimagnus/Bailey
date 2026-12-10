@@ -62,6 +62,8 @@ struct GitPanel: View {
     @State private var changesCollapsed = false
     @State private var historyCollapsed = false
     @State private var changesContentHeight: CGFloat?
+    @State private var changesViewportFraction: CGFloat?
+    @GestureState private var graphResizeTranslation: CGFloat?
     @State private var remoteURLs: [String: String] = [:]
     private var remoteLookupID: String {
         [model.currentScope, model.repoRoot, model.remotes.joined(separator: ","),
@@ -1763,10 +1765,8 @@ struct GitPanel: View {
 
     // MARK: Change list
 
-    // Changes and Graph own independent native vertical viewports. Changes
-    // uses only the space its rows need, up to half the available height while
-    // Graph is expanded; when collapsed, Changes fills the remaining space
-    // so the Graph heading stays at the bottom.
+    // The default allocation favors Changes without wasting space on short lists.
+    // An explicit resize overrides it until the panel is remounted.
     private var changeList: some View {
         let changes = changesDisplay
         let selected = model.selectedChanges
@@ -1778,12 +1778,22 @@ struct GitPanel: View {
         let showsGraph = model.hasHead || !graphCommits.isEmpty
         let graphExpanded = showsGraph && !historyCollapsed
         return GeometryReader { geometry in
+            let available = max(0, geometry.size.height - PanelSectionHeader.viewportHeight(panelFontScale))
+            let minimumChanges = min(available / 4, TreeRowStyle.rowHeight(panelFontScale) * 2)
+            let minimumGraph = min(available - minimumChanges,
+                                   RecentCommitsView.commitRowHeight(panelFontScale) * 2)
+            let maximumChanges = available - minimumGraph
+            let clamped: (CGFloat) -> CGFloat = {
+                min(max($0, minimumChanges), maximumChanges)
+            }
+            let baseline = changesViewportFraction.map { clamped($0 * available) }
+                ?? min(changesContentHeight ?? .infinity, available * 0.75, maximumChanges)
+            let height = graphResizeTranslation.map { clamped(baseline + $0) } ?? baseline
             VStack(spacing: 0) {
                 changesScroll(changes, allowsBatchMutation: allowsBatchMutation,
                               width: geometry.size.width, followedByGraph: showsGraph)
-                    .frame(maxHeight: graphExpanded
-                           ? min(changesContentHeight ?? .infinity, geometry.size.height / 2)
-                           : .infinity)
+                    .frame(height: graphExpanded ? height : nil)
+                    .frame(maxHeight: graphExpanded ? nil : .infinity)
                 if showsGraph {
                     PanelSectionHeader(
                         title: String(localized: "GIT GRAPH", table: "Git"),
@@ -1794,6 +1804,13 @@ struct GitPanel: View {
                         isViewportHeader: true
                     )
                     .padding(.horizontal, 6)
+                    .overlay(alignment: .top) {
+                        if graphExpanded, available > 0 {
+                            graphResizeHandle { translation in
+                                changesViewportFraction = clamped(baseline + translation) / available
+                            }
+                        }
+                    }
                     if graphExpanded {
                         graphScroll(graphCommits, width: geometry.size.width)
                     }
@@ -1810,6 +1827,32 @@ struct GitPanel: View {
                 if isGitActive && changes.navigation.isEmpty { focusGitChanges() }
             }
         }
+    }
+
+    private func graphResizeHandle(resize: @escaping (CGFloat) -> Void) -> some View {
+        Rectangle()
+            .fill(Color(nsColor: Theme.divider))
+            .frame(height: 1)
+            .frame(height: 7)
+            .contentShape(Rectangle())
+            .pointerStyle(.rowResize)
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .updating($graphResizeTranslation) { value, state, _ in
+                    state = value.translation.height
+                }
+                .onEnded { resize($0.translation.height) })
+            .accessibilityElement(children: .ignore)
+            .accessibilityIdentifier("bailey.git.graph.resize")
+            .accessibilityLabel(String(localized: "Resize Git Graph", table: "Git"))
+            .accessibilityAdjustableAction { direction in
+                let step = TreeRowStyle.rowHeight(panelFontScale) * 2
+                switch direction {
+                case .increment: resize(-step)
+                case .decrement: resize(step)
+                @unknown default: break
+                }
+            }
+            .offset(y: -3)
     }
 
     // Only text scrolls horizontally. Section controls and row actions remain

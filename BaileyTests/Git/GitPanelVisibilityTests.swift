@@ -162,6 +162,30 @@ final class GitPanelVisibilityTests: XCTestCase {
                            "The fixed Graph heading must use a 16-point row and 3-point vertical padding")
         }
         try assertCenteredGraphHeader()
+        let available = changes.frame.height + graph.frame.height
+        XCTAssertEqual(changes.frame.height / available, 0.75, accuracy: 0.02,
+                       "The default allocation must favor Changes")
+        func adjustGraph(_ action: String) async throws {
+            let nodes = (host.accessibilityChildren() as? [NSObject] ?? []).flatMap(descendants)
+            let handle = try XCTUnwrap(nodes.first {
+                attribute($0, "accessibilityIdentifier") as? String == "bailey.git.graph.resize"
+            })
+            let selector = NSSelectorFromString(action)
+            guard handle.responds(to: selector) else {
+                return XCTFail("The resize handle must expose the native adjustable action")
+            }
+            typealias Action = @convention(c) (AnyObject, Selector) -> Bool
+            let perform = unsafeBitCast(handle.method(for: selector), to: Action.self)
+            XCTAssertTrue(perform(handle, selector))
+            for _ in 0..<5 { try await settle() }
+        }
+        let defaultChangesHeight = changes.frame.height
+        try await adjustGraph("accessibilityPerformIncrement")
+        XCTAssertLessThan(changes.frame.height, defaultChangesHeight - 20)
+        try await adjustGraph("accessibilityPerformDecrement")
+        XCTAssertEqual(changes.frame.height, defaultChangesHeight, accuracy: 1)
+        XCTAssertTrue(views(host).contains { $0 === graph })
+        XCTAssertTrue(views(host).contains { $0 === changes })
         let originalHistoryCount = model.recentCommits.count
         let graphOffset = graph.contentView.bounds.minY
         func scroll(_ viewport: NSScrollView, to offset: CGFloat) async throws {
@@ -196,6 +220,9 @@ final class GitPanelVisibilityTests: XCTestCase {
 
         // A collapsed Graph is a bottom drawer even when Changes is short.
         try await scroll(changes, to: 0)
+        try await adjustGraph("accessibilityPerformIncrement")
+        try await adjustGraph("accessibilityPerformIncrement")
+        let chosenFraction = changes.frame.height / (changes.frame.height + graph.frame.height)
         let changesLabel = String(localized: "CHANGES", table: "Sidebar")
         let graphLabel = String(localized: "GIT GRAPH", table: "Git")
         try await pressDisclosure(changesLabel, collapsed: true)
@@ -217,6 +244,8 @@ final class GitPanelVisibilityTests: XCTestCase {
         while graphViewport(in: host) == nil && .now < reopenedDeadline { try await settle() }
         let reopenedGraph = try XCTUnwrap(graphViewport(in: host))
         XCTAssertGreaterThan(reopenedGraph.contentSize.height, 100)
+        XCTAssertEqual(changes.frame.height / (changes.frame.height + reopenedGraph.frame.height),
+                       chosenFraction, accuracy: 0.02, "Reopening must restore the chosen proportion")
         XCTAssertEqual(reopenedGraph.convert(reopenedGraph.bounds, to: nil).minY,
                        host.convert(host.bounds, to: nil).minY, accuracy: 1)
         XCTAssertTrue(views(host).contains { $0 === changes })

@@ -1262,7 +1262,7 @@ struct RecentCommitsView: View {
         return lines.joined(separator: "\n")
     }
 
-    private nonisolated static func commitRowHeight(_ scale: CGFloat) -> CGFloat {
+    nonisolated static func commitRowHeight(_ scale: CGFloat) -> CGFloat {
         max(36, ceil(38 * scale))
     }
 
