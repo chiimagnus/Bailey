@@ -311,19 +311,37 @@ private struct MainThreadEvent: @unchecked Sendable {
     }
 }
 
-private enum TabSwitcherLayout {
-    static let cardWidth: CGFloat = 194
-    static let cardHeight: CGFloat = 169
-    static let cardInset: CGFloat = 9
-    static let cardBottomInset: CGFloat = 14
-    static let previewWidth: CGFloat = 176
-    static let previewHeight: CGFloat = 119
-    static let previewTitleSpacing: CGFloat = 9
-    static let gridInset: CGFloat = 8
-    static let gridSpacing: CGFloat = 0
-    static let previewCornerRadius: CGFloat = 12
-    static let cardCornerRadius: CGFloat = 16
-    static let containerCornerRadius: CGFloat = 26
+private struct TabSwitcherLayout: Equatable {
+    let scale: CGFloat
+    let available: CGSize
+    var gridInset: CGFloat { min(8 * scale, max(0, (available.width - 1) / 2)) }
+    var cardWidth: CGFloat { min(194 * scale, max(1, available.width - 44 - 2 * gridInset)) }
+    var cardInset: CGFloat { min(9 * scale, cardWidth / 4) }
+    var cardBottomInset: CGFloat { 14 * scale }
+    var previewWidth: CGFloat { cardWidth - 2 * cardInset }
+    var viewportHeight: CGFloat { max(0, available.height - 44) }
+    var previewHeight: CGFloat {
+        min(previewWidth * 119 / 176, max(0, viewportHeight - 2 * gridInset - titleAreaHeight))
+    }
+    var previewTitleSpacing: CGFloat { 9 * scale }
+    var titleHeight: CGFloat { 18 * scale }
+    var titleAreaHeight: CGFloat { cardInset + previewTitleSpacing + titleHeight + cardBottomInset }
+    var cardHeight: CGFloat { previewHeight + titleAreaHeight }
+    var previewCornerRadius: CGFloat { 12 * scale }
+    var cardCornerRadius: CGFloat { 16 * scale }
+    var containerCornerRadius: CGFloat { 26 * scale }
+
+    func columns(count: Int) -> Int {
+        let usable = max(cardWidth, available.width - 44 - 2 * gridInset)
+        return min(5, max(1, min(count, Int(usable / cardWidth))))
+    }
+
+    func width(columns: Int) -> CGFloat { CGFloat(columns) * cardWidth + 2 * gridInset }
+
+    func height(count: Int, columns: Int) -> CGFloat {
+        let rows = (count + columns - 1) / columns
+        return min(CGFloat(rows) * cardHeight + 2 * gridInset, viewportHeight)
+    }
 }
 
 /// Centered switcher chrome: a vertically scrolling thumbnail grid with at
@@ -338,7 +356,8 @@ struct TabSwitcherOverlay: View {
         let _ = themeChanges.revision
         GeometryReader { geometry in
             let tabs = controller.orderedTabs(in: project)
-            let columnCount = columnsPerRow(count: tabs.count, available: geometry.size.width)
+            let layout = TabSwitcherLayout(scale: AppSettings.shared.interfaceChromeScale, available: geometry.size)
+            let columnCount = layout.columns(count: tabs.count)
 
             ZStack {
                 Color.clear
@@ -348,13 +367,13 @@ struct TabSwitcherOverlay: View {
                 ScrollViewReader { proxy in
                     ScrollView(.vertical, showsIndicators: false) {
                         LazyVGrid(
-                            columns: gridColumns(count: columnCount),
+                            columns: Array(repeating: GridItem(.fixed(layout.cardWidth), spacing: 0), count: columnCount),
                             alignment: .leading,
-                            spacing: TabSwitcherLayout.gridSpacing
+                            spacing: 0
                         ) {
                             ForEach(tabs, id: \.id) { tab in
                                 TabSwitcherCard(
-                                    tab: tab,
+                                    tab: tab, layout: layout,
                                     index: project.tabs.firstIndex { $0.id == tab.id } ?? 0,
                                     isHighlighted: tab.id == controller.highlightedTabID,
                                     terminalPreview: controller.terminalPreviews[tab.content.id],
@@ -369,24 +388,23 @@ struct TabSwitcherOverlay: View {
                             }
                         }
                         .scrollTargetLayout()
-                        .padding(TabSwitcherLayout.gridInset)
+                        .padding(layout.gridInset)
                     }
                     .onScrollTargetVisibilityChange(idType: UUID.self, threshold: 0.2) { visibleTabs in
                         controller.updateTerminalPreviewDemand(visibleTabs, in: project)
                     }
                     .frame(
-                        width: overlayWidth(columns: columnCount),
-                        height: gridHeight(
-                            count: tabs.count,
-                            columns: columnCount,
-                            available: geometry.size.height
-                        )
+                        width: layout.width(columns: columnCount),
+                        height: layout.height(count: tabs.count, columns: columnCount)
                     )
                     .onAppear {
                         guard let id = controller.highlightedTabID else { return }
                         DispatchQueue.main.async {
                             proxy.scrollTo(id, anchor: .center)
                         }
+                    }
+                    .onChange(of: layout) {
+                        if let id = controller.highlightedTabID { proxy.scrollTo(id, anchor: .center) }
                     }
                     .onChange(of: controller.highlightedTabID) { _, id in
                         guard let id else { return }
@@ -398,7 +416,7 @@ struct TabSwitcherOverlay: View {
                 .background {
                     containerBackground
                         .clipShape(RoundedRectangle(
-                            cornerRadius: TabSwitcherLayout.containerCornerRadius,
+                            cornerRadius: layout.containerCornerRadius,
                             style: .continuous
                         ))
                         .shadow(
@@ -409,7 +427,7 @@ struct TabSwitcherOverlay: View {
                 }
                 .overlay {
                     RoundedRectangle(
-                        cornerRadius: TabSwitcherLayout.containerCornerRadius,
+                        cornerRadius: layout.containerCornerRadius,
                         style: .continuous
                     )
                     .strokeBorder(
@@ -441,47 +459,11 @@ struct TabSwitcherOverlay: View {
             : .primary.opacity(0.18)
     }
 
-    private func columnsPerRow(count: Int, available: CGFloat) -> Int {
-        let horizontalInsets = 44 + TabSwitcherLayout.gridInset * 2
-        let usable = max(
-            TabSwitcherLayout.cardWidth,
-            available - horizontalInsets
-        )
-        let fitting = Int(usable / TabSwitcherLayout.cardWidth)
-        return min(5, max(1, min(count, fitting)))
-    }
-
-    private func gridColumns(count: Int) -> [GridItem] {
-        Array(
-            repeating: GridItem(
-                .fixed(TabSwitcherLayout.cardWidth),
-                spacing: TabSwitcherLayout.gridSpacing
-            ),
-            count: count
-        )
-    }
-
-    private func overlayWidth(columns: Int) -> CGFloat {
-        CGFloat(columns) * TabSwitcherLayout.cardWidth
-            + TabSwitcherLayout.gridInset * 2
-    }
-
-    private func gridHeight(count: Int, columns: Int, available: CGFloat) -> CGFloat {
-        let rows = (count + columns - 1) / columns
-        let contentHeight = CGFloat(rows) * TabSwitcherLayout.cardHeight
-            + TabSwitcherLayout.gridInset * 2
-        return min(
-            contentHeight,
-            max(
-                TabSwitcherLayout.cardHeight + TabSwitcherLayout.gridInset * 2,
-                available - 44
-            )
-        )
-    }
 }
 
 private struct TabSwitcherCard: View {
     let tab: PaneTab
+    let layout: TabSwitcherLayout
     let index: Int
     let isHighlighted: Bool
     let terminalPreview: String?
@@ -490,34 +472,34 @@ private struct TabSwitcherCard: View {
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        VStack(alignment: .leading, spacing: TabSwitcherLayout.previewTitleSpacing) {
+        VStack(alignment: .leading, spacing: layout.previewTitleSpacing) {
             TabContentThumbnail(
                 content: tab.content,
                 terminalPreview: terminalPreview
             )
                 .frame(
-                    width: TabSwitcherLayout.previewWidth,
-                    height: TabSwitcherLayout.previewHeight
+                    width: layout.previewWidth,
+                    height: layout.previewHeight
                 )
                 .clipShape(RoundedRectangle(
-                    cornerRadius: TabSwitcherLayout.previewCornerRadius,
+                    cornerRadius: layout.previewCornerRadius,
                     style: .continuous
                 ))
                 .overlay {
                     RoundedRectangle(
-                        cornerRadius: TabSwitcherLayout.previewCornerRadius,
+                        cornerRadius: layout.previewCornerRadius,
                         style: .continuous
                     )
                     .strokeBorder(Color.primary.opacity(0.16), lineWidth: 1)
                 }
 
-            HStack {
+            HStack(spacing: 8 * layout.scale) {
                 titleIcon
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 16 * layout.scale, weight: .semibold))
                     .foregroundStyle(.primary.opacity(isHighlighted ? 1 : 0.82))
                 Text(verbatim: tab.displayTitle)
                     .font(.system(
-                        size: 14,
+                        size: 14 * layout.scale,
                         weight: .medium
                     ))
                     .foregroundStyle(.primary.opacity(isHighlighted ? 1 : 0.82))
@@ -526,21 +508,21 @@ private struct TabSwitcherCard: View {
                 if tab.content.isDirty {
                     Circle()
                         .fill(.secondary)
-                        .frame(width: 6, height: 6)
+                        .frame(width: 6 * layout.scale, height: 6 * layout.scale)
                 }
             }
-            .frame(height: 18)
+            .frame(height: layout.titleHeight)
         }
-        .padding(.horizontal, TabSwitcherLayout.cardInset)
-        .padding(.top, TabSwitcherLayout.cardInset)
-        .padding(.bottom, TabSwitcherLayout.cardBottomInset)
+        .padding(.horizontal, layout.cardInset)
+        .padding(.top, layout.cardInset)
+        .padding(.bottom, layout.cardBottomInset)
         .frame(
-            width: TabSwitcherLayout.cardWidth,
-            height: TabSwitcherLayout.cardHeight,
+            width: layout.cardWidth,
+            height: layout.cardHeight,
             alignment: .topLeading
         )
         .modifier(RowHighlightStyle(
-            focusRing: isHighlighted, cornerRadius: TabSwitcherLayout.cardCornerRadius
+            focusRing: isHighlighted, cornerRadius: layout.cardCornerRadius
         ))
         .animation(.easeInOut(duration: 0.12), value: isHighlighted)
         .overlay {
@@ -566,9 +548,9 @@ private struct TabSwitcherCard: View {
     @ViewBuilder
     private var titleIcon: some View {
         if case .browser(let browser) = tab.content {
-            BrowserFaviconView(browser: browser, size: 16)
+            BrowserFaviconView(browser: browser, size: 16 * layout.scale)
         } else if let path = tab.content.fileIconPath {
-            MaterialFileIconView(path: path, size: 16)
+            MaterialFileIconView(path: path, size: 16 * layout.scale)
         } else {
             Image(systemName: tab.content.systemImage)
         }

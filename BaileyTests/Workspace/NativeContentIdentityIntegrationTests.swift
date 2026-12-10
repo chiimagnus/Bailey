@@ -466,6 +466,63 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
                        "A terminal without scrollback must not expose an inert scrollbar")
     }
 
+    func testTabSwitcherCardsAndViewportFollowInterfaceFont() async throws {
+        let settings = AppSettings.shared
+        let previous = settings.panelFontSize
+        defer { settings.panelFontSize = previous }
+        settings.panelFontSize = 17
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let project = Project(customDirectory: "/fixture/Switcher Scale", layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectedProjectID = project.id
+        let tabs = (0..<8).map { _ in PaneTab(content: .browser(BrowserTab(initialFocus: .none))) }
+        for tab in tabs { project.append(tab) }
+        let selected = project.selectedTabID
+        XCTAssertTrue(manager.tabSwitcher.cycle(in: manager, reverse: false))
+        let highlighted = manager.tabSwitcher.highlightedTabID
+        let host = NSHostingView(rootView: TabSwitcherOverlay(project: project, controller: manager.tabSwitcher))
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 1200, height: 800),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.contentView = nil; window.close() }
+        func views(_ root: NSView) -> [NSView] { [root] + root.subviews.flatMap(views) }
+        try await wait { host.layoutSubtreeIfNeeded(); return views(host).contains { $0 is NSScrollView } }
+        let scroll = try XCTUnwrap(views(host).compactMap { $0 as? NSScrollView }.first)
+        func cardSize() throws -> CGSize {
+            try XCTUnwrap(views(host).first { String(describing: type(of: $0)) == "TabSwitcherInteractionNSView" }).bounds.size
+        }
+        try await wait { host.layoutSubtreeIfNeeded(); return (try? cardSize()) != nil }
+        let normal = try cardSize()
+        for font in [8.0, 13, 17, 23, 32, 17] {
+            settings.panelFontSize = font
+            for size in [CGSize(width: 1200, height: 800), CGSize(width: 260, height: 190)] {
+                window.setContentSize(size)
+                for _ in 0..<5 {
+                    host.layoutSubtreeIfNeeded(); window.displayIfNeeded()
+                    try await Task.sleep(for: .milliseconds(30))
+                }
+                XCTAssertTrue(views(host).contains { $0 === scroll })
+                let frame = scroll.convert(scroll.bounds, to: host)
+                XCTAssertTrue(host.bounds.insetBy(dx: -1, dy: -1).contains(frame), "font=\(font) size=\(size) viewport=\(frame)")
+                let card = try cardSize()
+                XCTAssertGreaterThan(card.height, 0)
+                XCTAssertLessThanOrEqual(card.width, scroll.bounds.width + 1)
+                XCTAssertLessThanOrEqual(card.height, scroll.bounds.height + 1,
+                                         "The title and thumbnail should fit together in this viewport")
+                if size.width == 1200 {
+                    XCTAssertEqual(card.width, normal.width * settings.interfaceChromeScale, accuracy: 1)
+                    XCTAssertEqual(card.height, normal.height * settings.interfaceChromeScale, accuracy: 1)
+                }
+                XCTAssertEqual(project.selectedTabID, selected)
+                XCTAssertEqual(manager.tabSwitcher.highlightedTabID, highlighted)
+            }
+        }
+    }
+
     func testTabSwitcherCardsExposeNativePressToSelectTheirRealTabs() async throws {
         let manager = workspaceApplication.makeWindow()
         defer { manager.windowClosed() }
@@ -877,13 +934,19 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
                 .environment(\.controlActiveState, state)
         }
         let host = NSHostingView(rootView: groupView(empty, state: .inactive))
-        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 480, height: 280),
-                              styleMask: [.titled], backing: .buffered, defer: false)
+        // Keep this non-key host outside every connected display. A fixed negative
+        // origin can be a real display and activate the group's hover behavior.
+        let leftEdge = NSScreen.screens.map { $0.frame.minX }.min() ?? 0
+        let bottomEdge = NSScreen.screens.map { $0.frame.minY }.min() ?? 0
+        let origin = CGPoint(x: leftEdge - 580, y: bottomEdge - 380)
+        let window = NSWindow(contentRect: CGRect(origin: origin, size: CGSize(width: 480, height: 280)),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
         window.contentView = host
         manager.attach(to: window)
         window.orderBack(nil)
+        window.setFrameOrigin(origin)
         let pid = ProcessInfo.processInfo.processIdentifier
         let access = await Task.detached {
             var windows: CFTypeRef?
@@ -892,6 +955,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         }.value
         XCTAssertEqual(access, AXError.success.rawValue)
         XCTAssertFalse(window.isKeyWindow)
+        XCTAssertTrue(NSScreen.screens.allSatisfy { !$0.frame.intersects(window.frame) })
 
         func containsAddButton(_ element: NSObject) -> Bool {
             let identifier = NSSelectorFromString("accessibilityIdentifier")
