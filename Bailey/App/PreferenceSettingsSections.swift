@@ -180,16 +180,6 @@ struct GitSettingsSections: View {
         } footer: {
             Text(String(localized: "Use host=provider, for example git.company.com=gitlab.", table: "Settings"))
         }
-        Section(String(localized: "Confirmations", table: "Settings")) {
-            Toggle(String(localized: "Warn before checking out a commit", table: "Settings"),
-                   isOn: Binding(get: { !settings.gitAlwaysAcceptCheckout },
-                                 set: { settings.gitAlwaysAcceptCheckout = !$0 }))
-                .accessibilityIdentifier("bailey.settings.git.warnCheckout")
-            Toggle(String(localized: "Warn if a tag’s commit may be missing on the remote", table: "Settings"),
-                   isOn: Binding(get: { !settings.gitAlwaysProceedPushTag },
-                                 set: { settings.gitAlwaysProceedPushTag = !$0 }))
-                .accessibilityIdentifier("bailey.settings.git.warnTagPush")
-        }
     }
 }
 

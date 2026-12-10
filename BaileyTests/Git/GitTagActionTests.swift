@@ -284,14 +284,10 @@ final class GitTagActionTests: XCTestCase {
         let pushed = expectation(description: "push the newly created lightweight tag")
         model.createTag(named: "immediate", at: head, replacing: nil, target: target) { success in
             XCTAssertTrue(success)
-            Task { @MainActor in
-                let selected = await self.model.referenceOID(named: "refs/tags/immediate", target: target)
-                XCTAssertEqual(selected, head)
-                if selected == head {
-                    self.model.pushTag("immediate", to: ["origin"], target: target, selectedOID: head)
-                }
-                pushed.fulfill()
+            if success {
+                self.model.pushTag("immediate", to: ["origin"], target: target, selectedOID: head)
             }
+            pushed.fulfill()
         }
         await fulfillment(of: [pushed], timeout: 15)
         try await settle()
@@ -361,15 +357,12 @@ final class GitTagActionTests: XCTestCase {
         XCTAssertNotEqual(try git(["rev-parse", "HEAD"]), first)
     }
 
-    func testFailedTagContainmentQueryStopsBeforeAnyRemotePush() async throws {
-        // Exercise the command failure itself, not the independent filesystem
-        // refresh that may invalidate the action before the command completes.
+    func testPushTagRefusesMissingRepositoryAndRecoversAfterRestoration() async throws {
         model.setLocalFileEventsForeground(false)
         let bare = try remote("origin")
         let head = try git(["rev-parse", "HEAD"])
         try git(["tag", "blocked", head])
         try await refresh()
-        XCTAssertTrue(model.remotes.contains("origin"))
         let target = model.actionTarget()
         let gitDirectory = directory.appendingPathComponent(".git")
         let paused = remotesDirectory.appendingPathComponent("paused-local-git")
@@ -379,65 +372,39 @@ final class GitTagActionTests: XCTestCase {
                 try? FileManager.default.moveItem(at: paused, to: gitDirectory)
             }
         }
-        let failed = GitCommandExecution.run([
-            "for-each-ref", "--contains=" + head, "--format=%(refname)", "refs/remotes"
-        ], in: directory.path)
-        XCTAssertNotEqual(failed.status, 0, "The fixture must cause a real Git containment failure")
-        let result = await model.tagRemotesWithoutCommit(head, selected: ["origin"], target: target)
-        XCTAssertNil(result)
-        let message = String(localized:
-            "Unable to check whether the tag commit is on the selected remotes.", table: "Git")
-        XCTAssertTrue(model.lastError?.contains(message) == true,
-                      "The actual Git failure must be surfaced, not interpreted as permission to push")
+        model.pushTag("blocked", to: ["origin"], target: target, selectedOID: head)
+        try await settle()
+        XCTAssertNotNil(model.lastError)
+        XCTAssertTrue(try remoteRefs(in: bare).isEmpty)
+
         try FileManager.default.moveItem(at: paused, to: gitDirectory)
-        XCTAssertNotEqual(GitCommandExecution.run([
-            "--git-dir", bare.path, "show-ref", "--verify", "refs/tags/blocked"
-        ], in: directory.path).status, 0)
         XCTAssertEqual(try git(["rev-parse", "HEAD"]), head)
         XCTAssertEqual(try git(["rev-parse", "refs/tags/blocked"]), head)
         try await refresh()
-        let selection = await model.tagRemotesWithoutCommit(head, selected: ["origin"],
-                                                            target: model.actionTarget())
-        XCTAssertEqual(selection, ["origin"], "Restoring the repository must restore the valid query")
+        model.pushTag("blocked", to: ["origin"], target: model.actionTarget(), selectedOID: head)
+        try await settle()
+        XCTAssertNil(model.lastError, model.lastError ?? "")
+        XCTAssertEqual(try remoteRefs(in: bare), "refs/tags/blocked \(head) commit")
     }
 
-    func testTagContainmentRefusesActionAfterRepositoryDisappears() async throws {
-        model.setLocalFileEventsForeground(false)
+    func testPushTagRefusesReplacedObjectEvenWhenCommitIsUnchanged() async throws {
         let bare = try remote("origin")
         let head = try git(["rev-parse", "HEAD"])
-        try git(["tag", "blocked", head])
+        try git(["tag", "selected", head])
         try await refresh()
         let target = model.actionTarget()
-        let gitDirectory = directory.appendingPathComponent(".git")
-        let paused = remotesDirectory.appendingPathComponent("paused-local-git")
-        try FileManager.default.moveItem(at: gitDirectory, to: paused)
-        defer {
-            if FileManager.default.fileExists(atPath: paused.path) {
-                try? FileManager.default.moveItem(at: paused, to: gitDirectory)
-            }
-        }
-        model.refresh()
+        try git(["tag", "-f", "-a", "-m", "replacement", "selected", head])
+        let actual = try git(["rev-parse", "refs/tags/selected"])
+        XCTAssertNotEqual(actual, head)
+        model.pushTag("selected", to: ["origin"], target: target, selectedOID: head)
         try await settle()
-        XCTAssertTrue(model.hasResolvedStatus)
-        XCTAssertFalse(model.isRepo, "A vanished .git directory is a resolved non-repository, not a transient status error")
-        XCTAssertFalse(model.canBrowse(target))
-        XCTAssertFalse(model.isCurrent(target, requiresStableHead: false))
-        let result = await model.tagRemotesWithoutCommit(head, selected: ["origin"], target: target)
-        XCTAssertNil(result)
-        XCTAssertFalse(model.isRepo)
-        XCTAssertFalse(model.isBusy)
-        try FileManager.default.moveItem(at: paused, to: gitDirectory)
-        XCTAssertNotEqual(GitCommandExecution.run([
-            "--git-dir", bare.path, "show-ref", "--verify", "refs/tags/blocked"
-        ], in: directory.path).status, 0)
-        XCTAssertEqual(try git(["rev-parse", "refs/tags/blocked"]), head)
-        try await refresh()
-        let recovered = await model.tagRemotesWithoutCommit(head, selected: ["origin"],
-                                                            target: model.actionTarget())
-        XCTAssertEqual(recovered, ["origin"])
+        XCTAssertNotNil(model.lastError)
+        XCTAssertTrue(try remoteRefs(in: bare).isEmpty)
+        XCTAssertEqual(try git(["rev-parse", "refs/tags/selected"]), actual)
+        XCTAssertEqual(try git(["rev-parse", "HEAD"]), head)
     }
 
-    func testPushTagStopsAfterFirstRemoteRefusalAndWarnsForUnknownReachability() async throws {
+    func testPushTagStopsAfterFirstRemoteRefusalAndCanPushToEmptyRemote() async throws {
         let first = try git(["rev-parse", "HEAD"])
         let rejecting = try remote("rejecting")
         let secondRemote = try remote("unattempted")
@@ -450,10 +417,6 @@ final class GitTagActionTests: XCTestCase {
         model.createTag(named: "v1", at: second, replacing: nil, target: model.actionTarget())
         try await settle()
         XCTAssertNil(model.lastError)
-        let unknown = await model.tagRemotesWithoutCommit(second, selected: ["rejecting", "unattempted"],
-                                                           target: model.actionTarget())
-        XCTAssertEqual(Set(unknown ?? []), Set(["rejecting", "unattempted"]))
-
         model.pushTag("v1", to: ["rejecting", "unattempted"], target: model.actionTarget())
         try await settle()
         XCTAssertNotNil(model.lastError)

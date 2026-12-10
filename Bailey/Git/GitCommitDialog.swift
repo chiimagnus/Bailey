@@ -51,7 +51,6 @@ final class GitCommitDialog {
     var noCommit = false
     var noFastForward: Bool
     var squash = false
-    var alwaysAccept = false
     var interactive = false
     var ignoreDate = true
     var resetMode: GitStatusModel.ResetMode = .mixed
@@ -72,12 +71,11 @@ final class GitCommitDialog {
         } ?? "") + String(localized: "Commit \(commit.shortHash): \(commit.subject)", table: "Git")
         let note: String
         switch action {
-        case .checkout: note = String(localized: "Checkout leaves you in detached HEAD. Create a branch to keep new commits.", table: "Git")
         case .merge: note = String(localized: "No Commit does not prevent a fast-forward when that is allowed.", table: "Git")
         case .rebase: note = String(localized: "Ignore Date applies only to non-interactive rebase.", table: "Git")
         case .reset: note = gitHardResetWarning
         case .drop: note = gitHistoryRewriteWarning
-        case .cherryPick, .revert: return context
+        case .checkout, .cherryPick, .revert: return context
         }
         return context + "\n" + note
     }
@@ -100,8 +98,6 @@ final class GitCommitDialog {
             VStack(alignment: .leading, spacing: 8) {
                 self.worktree.view
                 switch self.action {
-                case .checkout:
-                    Toggle(isOn: $form.alwaysAccept) { Text("Always Accept", tableName: "Git") }
                 case .cherryPick, .revert:
                     if self.commit.parentHashes.count > 1 {
                         Picker(selection: $form.parent) {
@@ -124,7 +120,7 @@ final class GitCommitDialog {
                     Toggle(isOn: $form.ignoreDate) { Text("Ignore Date", tableName: "Git") }
                 case .reset:
                     GitResetPicker(mode: $form.resetMode, modes: GitStatusModel.ResetMode.allCases)
-                case .drop: EmptyView()
+                case .checkout, .drop: EmptyView()
                 }
             }
         } actions: {

@@ -579,36 +579,6 @@
         }
       }
     },
-    "Confirmations" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "操作确认"
-          }
-        }
-      }
-    },
-    "Warn before checking out a commit" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "检出提交前提示"
-          }
-        }
-      }
-    },
-    "Warn if a tag’s commit may be missing on the remote" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "标签的提交可能不在远端时提示"
-          }
-        }
-      }
-    },
     "Could not access Bark URLs in Keychain" : {
       "localizations" : {
         "zh-Hans" : {

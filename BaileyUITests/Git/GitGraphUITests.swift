@@ -700,7 +700,7 @@ final class GitGraphUITests: XCTestCase {
         newest.rightClick()
         let copy = app.menuItems["Copy Hashes"]
         XCTAssertTrue(copy.waitForExistence(timeout: 8))
-        XCTAssertFalse(app.menuItems["Checkout Commit…"].exists)
+        XCTAssertFalse(app.menuItems["Checkout (Detached)"].exists)
         XCTAssertFalse(app.menuItems["Create Branch at Commit…"].exists)
         XCTAssertTrue(app.menuItems["Cherry Pick…"].exists)
         XCTAssertTrue(app.menuItems["Revert…"].exists)
@@ -722,7 +722,7 @@ final class GitGraphUITests: XCTestCase {
                        expected[0] + " batch third\n" + expected[1] + " batch second")
 
         outside.rightClick()
-        XCTAssertTrue(app.menuItems["Checkout Commit…"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.menuItems["Checkout (Detached)"].waitForExistence(timeout: 8))
         XCTAssertFalse(app.menuItems["Copy Hashes"].exists)
         XCTAssertTrue(app.menuItems["Copy Commit Subject"].exists)
         let copyCommitHash = app.menuItems["Copy Commit Hash"]
@@ -1179,7 +1179,7 @@ final class GitGraphUITests: XCTestCase {
         let copyOID = app.menuItems.matching(NSPredicate(
             format: "title IN %@", ["Copy Stash Hash", "复制储藏哈希"])).firstMatch
         let unsafe = app.menuItems.matching(NSPredicate(
-            format: "title IN %@", ["Checkout Commit…", "检出提交…"])).firstMatch
+            format: "title IN %@", ["Checkout (Detached)", "检出（游离 HEAD）"])).firstMatch
         XCTAssertTrue(pop.waitForExistence(timeout: 8))
         XCTAssertTrue(copyOID.waitForExistence(timeout: 8))
         XCTAssertFalse(unsafe.exists,
@@ -1271,7 +1271,7 @@ final class GitGraphUITests: XCTestCase {
         XCTAssertTrue(pasteboard.setString("No worktree path", forType: .string))
         node.rightClick()
         let unsafe = app.menuItems.matching(NSPredicate(
-            format: "title IN %@", ["Checkout Commit…", "检出提交…"])).firstMatch
+            format: "title IN %@", ["Checkout (Detached)", "检出（游离 HEAD）"])).firstMatch
         app.typeKey("c", modifierFlags: [.command, .option])
         XCTAssertEqual(pasteboard.string(forType: .string), "No worktree path",
                        "The worktree graph node must not copy a filesystem path")
@@ -1441,7 +1441,7 @@ final class GitGraphUITests: XCTestCase {
         let delete = app.menuItems.matching(NSPredicate(
             format: "title IN %@", ["Delete Tag…", "删除标签…"])).firstMatch
         let unsafe = app.menuItems.matching(NSPredicate(
-            format: "title IN %@", ["Checkout Commit…", "检出提交…"])).firstMatch
+            format: "title IN %@", ["Checkout (Detached)", "检出（游离 HEAD）"])).firstMatch
         XCTAssertTrue(copy.waitForExistence(timeout: 8))
         XCTAssertTrue(delete.waitForExistence(timeout: 8))
         XCTAssertFalse(unsafe.exists, "Tag badge context menu must not expose commit actions")

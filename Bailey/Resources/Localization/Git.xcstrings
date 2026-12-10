@@ -1067,22 +1067,12 @@
         }
       }
     },
-    "Always Accept" : {
+    "Checkout (Detached)" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "总是接受"
-          }
-        }
-      }
-    },
-    "Checkout Commit…" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "检出提交…"
+            "value" : "检出（游离 HEAD）"
           }
         }
       }
@@ -1323,16 +1313,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "是，合并"
-          }
-        }
-      }
-    },
-    "Checkout leaves you in detached HEAD. Create a branch to keep new commits." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "检出后进入游离 HEAD 状态。请创建分支以保留新提交。"
           }
         }
       }
@@ -3012,16 +2992,6 @@
         }
       }
     },
-    "Unable to check whether the tag commit is on the selected remotes." : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法检查选定远端是否包含此标签对应的提交。"
-          }
-        }
-      }
-    },
     "Yes, Fetch" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3292,26 +3262,6 @@
         }
       }
     },
-    "Proceed to Push" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仍然推送"
-          }
-        }
-      }
-    },
-    "Always Proceed" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "以后总是继续"
-          }
-        }
-      }
-    },
     "Tag already exists" : {
       "localizations" : {
         "zh-Hans" : {
@@ -3328,26 +3278,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "替换已有标签"
-          }
-        }
-      }
-    },
-    "Tag Commit May Not Be on the Remote" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "远端可能不包含该标签的提交"
-          }
-        }
-      }
-    },
-    "The selected commit was not found in locally tracked branches of: %@. Push the tag anyway?" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "本地跟踪分支中未发现以下远端包含该提交：%@。仍然推送该标签吗？"
           }
         }
       }

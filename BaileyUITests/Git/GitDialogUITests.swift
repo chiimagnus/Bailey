@@ -876,6 +876,9 @@ final class GitDialogUITests: XCTestCase {
         try fixture.git(["-c", "user.name=BaileyUITest", "-c", "user.email=tests@example.invalid",
                          "commit", "-qam", "new window revision"])
         let head = try fixture.git(["rev-parse", "HEAD"])
+        let linked = try WorkspaceUITestFixture(in: self)
+        try fixture.git(["worktree", "add", "--detach", linked.root.path, "HEAD"])
+        addTeardownBlock { _ = try? fixture.git(["worktree", "remove", "--force", linked.root.path]) }
         let app = try launchGit(fixture)
         let originalID = try XCTUnwrap(app.windows.allElementsBoundByIndex.first {
             $0.buttons.matching(NSPredicate(format: "label == %@", "E2E fixture history"))
@@ -896,19 +899,22 @@ final class GitDialogUITests: XCTestCase {
             gitDock.click()
             openCommitMenu("E2E fixture history", in: app)
             let option = app.menuItems.matching(NSPredicate(format: "title IN %@",
-                ["Checkout Commit…", "检出提交…"])).firstMatch
+                ["Checkout (Detached)", "检出（游离 HEAD）"])).firstMatch
             XCTAssertTrue(option.waitForExistence(timeout: 8))
             option.click()
             let sheet = original.sheets.firstMatch
             XCTAssertTrue(sheet.waitForExistence(timeout: 15),
                           "The native checkout sheet must attach to the initiating project window")
             XCTAssertFalse(other.sheets.firstMatch.exists)
+            XCTAssertTrue(sheet.popUpButtons["bailey.git.target-worktree"].exists)
+            XCTAssertFalse(sheet.checkBoxes.matching(NSPredicate(format: "label IN %@",
+                ["Always Accept", "总是接受"])).firstMatch.exists)
             return sheet
         }
         let first = present()
         XCTAssertFalse(other.sheets.firstMatch.exists,
                        "A checkout dialog must not appear in the other workspace window")
-        let cancel = first.buttons.matching(NSPredicate(format: "title IN %@",
+        let cancel = first.buttons.matching(NSPredicate(format: "label IN %@",
             ["Cancel", "取消"])).firstMatch
         XCTAssertTrue(cancel.waitForExistence(timeout: 8))
         cancel.click()
@@ -919,7 +925,7 @@ final class GitDialogUITests: XCTestCase {
         let second = present()
         XCTAssertTrue(second.exists)
         XCTAssertFalse(other.sheets.firstMatch.exists)
-        let confirm = second.buttons.matching(NSPredicate(format: "title IN %@",
+        let confirm = second.buttons.matching(NSPredicate(format: "label IN %@",
             ["Yes, Checkout", "是，检出"])).firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 8))
         confirm.click()
@@ -931,6 +937,7 @@ final class GitDialogUITests: XCTestCase {
         XCTAssertEqual(try fixture.git(["branch", "--show-current"]), Data())
         XCTAssertEqual(try Data(contentsOf: file), Data("earlier\n".utf8))
         XCTAssertEqual(try fixture.git(["status", "--porcelain=v1"]), Data())
+        XCTAssertEqual(try fixture.git(["-C", linked.root.path, "rev-parse", "HEAD"]), head)
         XCTAssertTrue(other.buttons["bailey.emptyState.addFolder"].exists,
                       "The second workspace must remain empty and unaffected")
     }
@@ -955,7 +962,7 @@ final class GitDialogUITests: XCTestCase {
         try fixture.git(["add", "after.txt"])
         try fixture.git(["commit", "-qm", "after merge"])
         let head = try fixture.git(["rev-parse", "HEAD"])
-        let app = try launchGit(fixture)
+        let app = try launchGit(fixture, language: "en")
 
         func present(_ names: [String], confirm: [String]) -> XCUIElement {
             openCommitMenu("merge target", in: app)
@@ -963,22 +970,18 @@ final class GitDialogUITests: XCTestCase {
             XCTAssertTrue(item.waitForExistence(timeout: 8))
             item.click()
             let sheet = app.windows.firstMatch.sheets.firstMatch
-            let action = sheet.buttons.matching(NSPredicate(format: "title IN %@", confirm)).firstMatch
+            let action = sheet.buttons.matching(NSPredicate(format: "label IN %@", confirm)).firstMatch
             XCTAssertTrue(action.waitForExistence(timeout: 15),
                           "Each Git menu action must open its own native confirmation")
             return sheet
         }
         func cancel(_ sheet: XCUIElement) {
             let button = sheet.buttons.matching(NSPredicate(
-                format: "title IN %@", ["Cancel", "取消"])).firstMatch
+                format: "label IN %@", ["Cancel", "取消"])).firstMatch
             XCTAssertTrue(button.waitForExistence(timeout: 8))
             button.click()
             XCTAssertTrue(sheet.waitForNonExistence(timeout: 10))
         }
-
-        let checkout = present(["Checkout Commit…", "检出提交…"],
-                               confirm: ["Yes, Checkout", "是，检出"])
-        cancel(checkout)
 
         let cherry = present(["Cherry Pick Commit…", "拣选提交…"],
                              confirm: ["Yes, Cherry Pick", "是，拣选"])
@@ -1025,10 +1028,13 @@ final class GitDialogUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: fixture.root.appendingPathComponent("after.txt")),
                        Data("after\n".utf8))
 
-        let confirmCheckout = present(["Checkout Commit…", "检出提交…"],
-                                      confirm: ["Yes, Checkout", "是，检出"])
-        confirmCheckout.buttons.matching(NSPredicate(
-            format: "title IN %@", ["Yes, Checkout", "是，检出"])).firstMatch.click()
+        openCommitMenu("merge target", in: app)
+        let directCheckout = app.menuItems.matching(NSPredicate(
+            format: "title IN %@", ["Checkout (Detached)", "检出（游离 HEAD）"])).firstMatch
+        XCTAssertTrue(directCheckout.waitForExistence(timeout: 8))
+        directCheckout.click()
+        XCTAssertFalse(app.windows.firstMatch.sheets.firstMatch.exists,
+                       "A single-worktree checkout must not open a confirmation sheet")
         let detached = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             (try? fixture.git(["rev-parse", "HEAD"])) == merge
         }, object: nil)
@@ -1355,8 +1361,6 @@ final class GitDialogUITests: XCTestCase {
         for (name, remote) in [("origin", origin), ("backup", backup)] {
             try fixture.git(["init", "--bare", "-q", remote.root.path])
             try fixture.git(["remote", "add", name, remote.root.path])
-            try fixture.git(["push", name, "main"])
-            try fixture.git(["fetch", name])
         }
         try fixture.git(["config", "remote.pushDefault", "backup"])
         try fixture.git(["config", "branch.main.pushRemote", "origin"])
@@ -1370,10 +1374,10 @@ final class GitDialogUITests: XCTestCase {
         push.click()
         let sheet = app.windows.firstMatch.sheets.firstMatch
         XCTAssertTrue(sheet.waitForExistence(timeout: 15))
-        let originButton = sheet.checkBoxes.matching(NSPredicate(format: "title == %@", "origin")).firstMatch
-        let backupButton = sheet.checkBoxes.matching(NSPredicate(format: "title == %@", "backup")).firstMatch
+        let originButton = sheet.checkBoxes.matching(NSPredicate(format: "label == %@", "origin")).firstMatch
+        let backupButton = sheet.checkBoxes.matching(NSPredicate(format: "label == %@", "backup")).firstMatch
         let confirm = sheet.buttons.matching(NSPredicate(
-            format: "title IN %@", ["Yes, Push", "确认推送"])).firstMatch
+            format: "label IN %@", ["Yes, Push", "确认推送"])).firstMatch
         XCTAssertTrue(originButton.waitForExistence(timeout: 8))
         XCTAssertTrue(backupButton.waitForExistence(timeout: 8))
         XCTAssertTrue(confirm.waitForExistence(timeout: 8))
@@ -1393,8 +1397,11 @@ final class GitDialogUITests: XCTestCase {
         let pushed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             (try? fixture.git(["ls-remote", "backup", "refs/tags/ui-push"])) == expected
         }, object: nil)
-        XCTAssertEqual(XCTWaiter.wait(for: [pushed], timeout: 25), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [pushed], timeout: 25), .completed,
+                       "An empty remote must accept the selected tag without a second warning")
+        XCTAssertFalse(app.windows.firstMatch.sheets.firstMatch.exists)
         XCTAssertEqual(try fixture.git(["ls-remote", "origin", "refs/tags/ui-push"]), Data())
+        XCTAssertEqual(try fixture.git(["ls-remote", "backup", "refs/heads/main"]), Data())
         XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), head)
         XCTAssertEqual(try fixture.git(["status", "--porcelain=v1"]), Data())
         XCTAssertEqual(try Data(contentsOf: file), Data("newer\n".utf8))
@@ -1538,7 +1545,7 @@ final class GitDialogUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: file), Data("new\n".utf8))
     }
 
-    func testTagCreationPushesOnlySelectedRemoteAndCancellationKeepsLocalTag() throws {
+    func testTagCreationPushesOnlySelectedRemoteAndSupportsLocalOnly() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let remoteFixture = try WorkspaceUITestFixture(in: self)
@@ -1573,28 +1580,28 @@ final class GitDialogUITests: XCTestCase {
             XCTAssertFalse(add.isEnabled, "Do not pick a remote implicitly")
             backup.click()
             XCTAssertTrue(add.isEnabled)
+            if !shouldPush {
+                push.click()
+                XCTAssertTrue(add.isEnabled)
+            }
             add.click()
-
-            let warning = app.windows.firstMatch.sheets.firstMatch
-            let proceed = warning.buttons["Proceed to Push"]
-            XCTAssertTrue(proceed.waitForExistence(timeout: 12))
-            XCTAssertEqual(try fixture.git(["rev-parse", ref]), head)
+            let created = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                (try? fixture.git(["rev-parse", ref])) == head
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [created], timeout: 15), .completed)
             XCTAssertEqual(try fixture.git(["cat-file", "-t", ref]), Data("commit\n".utf8))
-            XCTAssertTrue(try fixture.git(["ls-remote", "origin", ref]).isEmpty)
-            XCTAssertTrue(try fixture.git(["ls-remote", "backup", ref]).isEmpty)
             if shouldPush {
-                proceed.click()
                 let expected = String(decoding: head, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                     + "\t" + ref + "\n"
                 let pushed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                     (try? fixture.git(["ls-remote", "backup", ref])) == Data(expected.utf8)
                 }, object: nil)
-                XCTAssertEqual(XCTWaiter.wait(for: [pushed], timeout: 15), .completed)
+                XCTAssertEqual(XCTWaiter.wait(for: [pushed], timeout: 15), .completed,
+                               "Creating and pushing a tag must not present a second warning")
             } else {
-                warning.buttons["Cancel"].click()
-                XCTAssertTrue(warning.waitForNonExistence(timeout: 8))
                 XCTAssertTrue(try fixture.git(["ls-remote", "backup", ref]).isEmpty)
             }
+            XCTAssertFalse(app.windows.firstMatch.sheets.firstMatch.exists)
             XCTAssertTrue(try fixture.git(["ls-remote", "origin", ref]).isEmpty)
             XCTAssertEqual(try fixture.git(["rev-parse", ref]), head)
         }

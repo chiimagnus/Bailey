@@ -262,7 +262,7 @@ final class GitGraphGeometryUITests: XCTestCase {
         let copy = app.menuItems.matching(NSPredicate(
             format: "title IN %@", ["Copy Commit Hash", "复制提交哈希"])).firstMatch
         let checkout = app.menuItems.matching(NSPredicate(
-            format: "title IN %@", ["Checkout Commit…", "检出提交…"])).firstMatch
+            format: "title IN %@", ["Checkout (Detached)", "检出（游离 HEAD）"])).firstMatch
         XCTAssertTrue(copy.waitForExistence(timeout: 8))
         XCTAssertFalse(checkout.exists)
         copy.click()

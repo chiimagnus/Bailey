@@ -294,7 +294,7 @@ final class GitStatusModel {
 
         var title: String {
             switch self {
-            case .checkout: String(localized: "Checkout Commit…", table: "Git")
+            case .checkout: String(localized: "Checkout (Detached)", table: "Git")
             case .cherryPick: String(localized: "Cherry Pick Commit…", table: "Git")
             case .revert: String(localized: "Revert Commit…", table: "Git")
             case .merge: String(localized: "Merge Commit into Worktree…", table: "Git")
@@ -3427,35 +3427,6 @@ final class GitStatusModel {
             expectedRef: (name: refName, oid: oid),
             completion: completion
         )
-    }
-
-    /// Git Graph's warning is about *known local tracking refs*, not a query
-    /// of server-side history. Nil means Git could not evaluate that heuristic.
-    func tagRemotesWithoutCommit(
-        _ commitOID: String, selected: [String], target: ActionTarget
-    ) async -> [String]? {
-        guard isCurrent(target, requiresStableHead: false),
-              selected.allSatisfy(remotes.contains) else { return nil }
-        let currentScope = contextGeneration
-        let result = await GitCommandExecution.run([
-            "for-each-ref", "--contains=" + commitOID, "--format=%(refname)", "refs/remotes"
-        ], in: repoRoot, backend: backend)
-        guard currentScope == contextGeneration,
-              isCurrent(target, requiresStableHead: false) else { return nil }
-        guard result.status == 0 else {
-            let message = String(localized: "Unable to check whether the tag commit is on the selected remotes.", table: "Git")
-            failImmediately(message + (result.stderr.isEmpty ? "" : "\n" + result.stderr))
-            return nil
-        }
-        let containing = Set(result.stdout.split(separator: "\n").compactMap { raw -> String? in
-            let name = String(raw)
-            guard refsByName[name]?.symbolic == nil,
-                  name.hasPrefix("refs/remotes/") else { return nil }
-            return name
-        })
-        return selected.filter { remote in
-            !containing.contains(where: { $0.hasPrefix("refs/remotes/" + remote + "/") })
-        }
     }
 
     /// Reads details only when selected, not on every status or remote SSH poll.
