@@ -22,6 +22,10 @@ struct PanelSectionHeader: View {
     @State private var isShowingHelp = false
     @Environment(\.panelFontScale) private var fontScale
 
+    private static let bottomPadding: CGFloat = 3
+    private static func rowHeight(_ scale: CGFloat) -> CGFloat { 16 * max(1, scale) }
+    static func viewportHeight(_ scale: CGFloat) -> CGFloat { rowHeight(scale) + 2 * bottomPadding }
+
     var body: some View {
         HStack(spacing: 4) {
             Button {
@@ -81,10 +85,10 @@ struct PanelSectionHeader: View {
             }
         }
         // Fixed height so the taller hover buttons don't grow the header.
-        .frame(height: 16 * max(1, fontScale))
+        .frame(height: Self.rowHeight(fontScale))
         .padding(.horizontal, 8)
-        .padding(.top, isViewportHeader ? 3 : 8)
-        .padding(.bottom, 3)
+        .padding(.top, isViewportHeader ? Self.bottomPadding : 8)
+        .padding(.bottom, Self.bottomPadding)
         .contentShape(Rectangle())
         .onHover { isHovering = $0 }
         .contextMenu {

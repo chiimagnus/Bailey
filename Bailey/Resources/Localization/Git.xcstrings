@@ -637,6 +637,9 @@
         }
       }
     },
+    "Resize Git Graph" : {
+      "localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "调整 Git 图谱高度"}}}
+    },
     "GIT GRAPH" : {
       "localizations" : {
         "zh-Hans" : {
