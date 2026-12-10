@@ -21,19 +21,33 @@ final class SettingsNavigationUITests: XCTestCase {
         app.typeKey(",", modifierFlags: .command)
         let settings = WorkspaceUITestSupport.settingsWindow(in: app)
         XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        let sidebar = settings.outlines.firstMatch
+        let git = sidebar.staticTexts.matching(NSPredicate(format: "value == %@", "Git")).firstMatch
+        XCTAssertTrue(git.waitForExistence(timeout: 5))
+        git.click()
+        XCTAssertTrue(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "title == %@", "Git"), object: settings
+        )], timeout: 5) == .completed)
         let open = settings.buttons["bailey.settings.openFile"]
-        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        XCTAssertTrue(open.waitForExistence(timeout: 5), "The sidebar action must remain available outside General")
+        XCTAssertLessThan(open.frame.midX, settings.frame.minX + 220)
         open.click()
 
-        let textEdit = XCUIApplication(bundleIdentifier: "com.apple.TextEdit")
-        let target = textEdit.windows.containing(NSPredicate(format: "value CONTAINS %@", marker)).firstMatch
-        XCTAssertTrue(target.waitForExistence(timeout: 15),
-                      "TextEdit must open the exact isolated configuration file.")
-        defer {
-            if target.exists { target.buttons[XCUIIdentifierCloseWindow].click() }
-        }
-        XCTAssertEqual(try Data(contentsOf: config), original, "Opening settings must not rewrite the file")
+        let target = app.windows.containing(.button, identifier: "bailey.tab.file").firstMatch
+        let tab = WorkspaceUITestSupport.fileTab(config, in: target)
+        XCTAssertTrue(tab.waitForExistence(timeout: 15), "Open the actual configuration in Bailey's editor")
+        let editor = target.textViews.matching(NSPredicate(format: "value CONTAINS %@", marker)).firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        let documented = try Data(contentsOf: config)
+        XCTAssertTrue(documented.suffix(original.count).elementsEqual(original),
+                      "Adding the reference must preserve every original byte")
+        XCTAssertEqual(editor.value as? String, String(data: documented, encoding: .utf8))
+        XCTAssertTrue(String(data: documented, encoding: .utf8)?.hasPrefix("# Bailey configuration reference") == true)
         XCTAssertTrue(settings.exists)
+        settings.buttons["bailey.settings.openFile"].click()
+        XCTAssertTrue(tab.waitForExistence(timeout: 10))
+        XCTAssertEqual(target.buttons.matching(identifier: "bailey.tab.file").count, 1)
+        XCTAssertEqual(try Data(contentsOf: config), documented)
     }
 
     func testCoreAndBuiltInExtensionSettingsKeepIndependentPreferences() throws {
@@ -57,7 +71,11 @@ final class SettingsNavigationUITests: XCTestCase {
         func choose(_ page: String) {
             let row = sidebar.staticTexts.matching(NSPredicate(format: "value == %@", page)).firstMatch
             XCTAssertTrue(row.waitForExistence(timeout: 5), window.debugDescription)
-            row.click()
+            let frame = row.frame
+            XCTAssertTrue(window.frame.contains(frame), "The sidebar row must be visible")
+            window.coordinate(withNormalizedOffset: .zero).withOffset(
+                CGVector(dx: frame.midX - window.frame.minX, dy: frame.midY - window.frame.minY)
+            ).click()
             XCTAssertTrue(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
                 predicate: NSPredicate(format: "title == %@", page), object: window
             )], timeout: 5) == .completed)

@@ -145,6 +145,19 @@ struct SettingsView: View {
                 }
             }
             .listStyle(.sidebar)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                Button(action: openSettingsFile) {
+                    Label(String(localized: "Open Settings File", table: "Settings"), systemImage: "doc.text")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 5)
+                        .padding(.horizontal, 8)
+                }
+                .buttonStyle(.plain)
+                .tooltip(String(localized: "Open Settings File", table: "Settings"))
+                .accessibilityIdentifier("bailey.settings.openFile")
+                .padding(.horizontal, 8)
+                .padding(.bottom, 8)
+            }
             .toolbar(removing: .sidebarToggle)
             .navigationSplitViewColumnWidth(min: 180, ideal: 195, max: 215)
         } detail: {
@@ -222,17 +235,6 @@ struct SettingsView: View {
                         .accessibilityIdentifier("bailey.settings.forward")
                     }
                     .controlGroupStyle(.navigation)
-                }
-                if selectedPage == .general {
-                    ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            Task { await openSettingsFile() }
-                        } label: {
-                            Label(String(localized: "Open Settings File", table: "Settings"), systemImage: "doc.text")
-                        }
-                        .help(String(localized: "Open config.toml in TextEdit. Reopen Bailey before changing other settings.", table: "Settings"))
-                        .accessibilityIdentifier("bailey.settings.openFile")
-                    }
                 }
                 if selectedPage == .shortcuts {
                     ToolbarItem(placement: .primaryAction) {
@@ -315,15 +317,10 @@ struct SettingsView: View {
         }
     }
 
-    private func openSettingsFile() async {
-        let workspace = NSWorkspace.shared
-        guard let editor = workspace.urlForApplication(withBundleIdentifier: "com.apple.TextEdit") else {
-            settingsFileError = String(localized: "TextEdit is not available.", table: "Settings")
-            return
-        }
+    private func openSettingsFile() {
         do {
-            _ = try await workspace.open([settings.settingsURL], withApplicationAt: editor,
-                                         configuration: NSWorkspace.OpenConfiguration())
+            try settings.documentConfigurationFile()
+            application.openExternalFiles([settings.settingsURL], openContainingFolderIfNeeded: true)
         } catch {
             settingsFileError = error.localizedDescription
         }
