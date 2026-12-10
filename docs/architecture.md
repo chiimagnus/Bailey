@@ -73,7 +73,7 @@ Bailey 复用 SwiftUI Observation、AppKit、现有 Dock/Tab 与后端，不机�
 | Git 面板展示 | `ContentView` 持有 `GitStatusModel` | 跟随当前项目与机器身份，不因一次失败丢弃有效展示 |
 | 项目 | `Project` | 持有标签、文件树和组内排列／选择；视图重建不更换项目 |
 | 标签内容 | `PaneTab` 及其 `TerminalSession`、`FileTab`、`DiffTab`、`BrowserTab` | 每个标签只有一份内容，原生对象随内容生存 |
-| 设置与主题 | `AppSettings`、`Theme` | 现有应用级共享状态仍是唯一来源，不再缓存另一份偏好 |
+| 设置与主题 | `AppSettings`、`Theme` | 应用级共享状态是唯一来源；[设置页面](features/settings.md#设置界面)按职责装配，不再缓存另一份偏好 |
 | 长期隧道 | `TunnelManager` | 独立于某个终端或浏览器标签 |
 
 表中类型是当前实现，不是永久名称。

@@ -184,8 +184,8 @@ final class AppSettings {
         }
     }
 
-    /// Terminal font family name; empty string means the bundled default
-    /// (JetBrains Mono).
+    /// Shared monospace family for the terminal, source editor, and Git Diff.
+    /// Empty string selects the bundled JetBrains Mono.
     var fontFamily: String {
         didSet { save() }
     }
