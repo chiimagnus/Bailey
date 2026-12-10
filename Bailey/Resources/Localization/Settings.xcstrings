@@ -811,6 +811,16 @@
         }
       }
     },
+    "Interface" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "界面"
+          }
+        }
+      }
+    },
     "Font Size" : {
       "localizations" : {
         "zh-Hans" : {

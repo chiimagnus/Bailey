@@ -9,6 +9,7 @@ struct WindowChromeAccessor: NSViewRepresentable {
     static let buttonSpacing: CGFloat = 20
     static let leadingReserve = buttonLeading + 3 * buttonSpacing
 
+    @Environment(\.dockMetrics) private var metrics
     private let onAttach: (NSWindow) -> Void
     private let needsPreparation: () -> Bool
     private let hasUnsavedEdits: () -> Bool
@@ -27,10 +28,12 @@ struct WindowChromeAccessor: NSViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(
+        let coordinator = Coordinator(
             onAttach: onAttach, needsPreparation: needsPreparation, hasUnsavedEdits: hasUnsavedEdits,
             saveBeforeClose: saveBeforeClose
         )
+        coordinator.headerHeight = metrics.headerHeight
+        return coordinator
     }
 
     func makeNSView(context: Context) -> NSView {
@@ -42,6 +45,7 @@ struct WindowChromeAccessor: NSViewRepresentable {
     func updateNSView(_ view: NSView, context: Context) {
         guard let view = view as? WindowChromeAttachmentView else { return }
         view.coordinator = context.coordinator
+        context.coordinator.headerHeight = metrics.headerHeight
         if let window = view.window {
             context.coordinator.attach(window)
         }
@@ -50,6 +54,9 @@ struct WindowChromeAccessor: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSWindowDelegate {
         private weak var window: NSWindow?
+        var headerHeight = DockMetrics.standard.headerHeight {
+            didSet { if oldValue != headerHeight { reposition() } }
+        }
         // Objective-C selector forwarding is nonisolated; AppKit owns this
         // delegate and calls it on the main thread, like our attach method.
         nonisolated(unsafe) private weak var originalDelegate: (any NSWindowDelegate)?
@@ -168,7 +175,7 @@ struct WindowChromeAccessor: NSViewRepresentable {
                 else { continue }
                 let centerInWindow = NSPoint(
                     x: WindowChromeAccessor.buttonLeading + CGFloat(index) * WindowChromeAccessor.buttonSpacing + button.frame.width / 2,
-                    y: window.frame.height - DockMetrics.headerHeight / 2
+                    y: window.frame.height - headerHeight / 2
                 )
                 let center = superview.convert(centerInWindow, from: nil)
                 let origin = NSPoint(

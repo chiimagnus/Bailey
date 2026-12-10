@@ -1,6 +1,10 @@
 import AppKit
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var dockMetrics = DockMetrics.standard
+}
+
 struct ContentMenuLabel: View {
     let title: String
     let icon: NSImage
@@ -115,8 +119,10 @@ struct PaneTabItem: View {
 
 struct TabItemChrome: View {
     private static let iconWidth: CGFloat = 14
-    private static let contentPadding: CGFloat = 4
-    static var minimumWidth: CGFloat { iconWidth + 2 * contentPadding }
+    static func minimumWidth(for metrics: DockMetrics) -> CGFloat {
+        iconWidth * metrics.scale + 2 * metrics.itemSpacing
+    }
+    @Environment(\.dockMetrics) private var metrics
     private let themeChanges = Theme.changes
     @Environment(\.colorScheme) private var colorScheme
     let systemImage: String
@@ -137,11 +143,11 @@ struct TabItemChrome: View {
     var body: some View {
         let _ = themeChanges.revision
         Button(action: select) {
-            HStack(spacing: 5) {
+            HStack(spacing: 5 * metrics.scale) {
                 Group {
                     if let browserIcon {
-                        BrowserFaviconView(browser: browserIcon, size: 11)
-                            .font(.system(size: 9, weight: .medium))
+                        BrowserFaviconView(browser: browserIcon, size: 11 * metrics.scale)
+                            .font(.system(size: 9 * metrics.scale, weight: .medium))
                             .foregroundStyle(
                                 isDisplayed && isPaneFocused
                                     ? AnyShapeStyle(Color(nsColor: Theme.accent))
@@ -151,12 +157,12 @@ struct TabItemChrome: View {
                     } else if let fileIconPath {
                         MaterialFileIconView(
                             path: fileIconPath,
-                            size: 12,
+                            size: 12 * metrics.scale,
                             opacity: isDisplayed && isPaneFocused ? 1 : 0.82
                         )
                     } else {
                         Image(systemName: systemImage)
-                            .font(.system(size: 9, weight: .medium))
+                            .font(.system(size: 9 * metrics.scale, weight: .medium))
                             .foregroundStyle(
                                 isDisplayed && isPaneFocused
                                     ? AnyShapeStyle(Color(nsColor: Theme.accent))
@@ -164,31 +170,31 @@ struct TabItemChrome: View {
                             )
                     }
                 }
-                .frame(width: Self.iconWidth, height: Self.iconWidth)
+                .frame(width: Self.iconWidth * metrics.scale, height: Self.iconWidth * metrics.scale)
                 Text(verbatim: title)
-                    .font(.system(size: 11.5))
+                    .font(.system(size: 11.5 * metrics.scale))
                     .italic(isBrowsing)
                     .foregroundStyle((isDisplayed || isSelected) && isPaneFocused ? .primary : .secondary)
                     .lineLimit(1)
                 if isDirty {
                     Circle()
                         .fill(.secondary)
-                        .frame(width: 5, height: 5)
+                        .frame(width: 5 * metrics.scale, height: 5 * metrics.scale)
                 }
             }
-            .padding(.horizontal, Self.contentPadding)
-            .frame(height: DockMetrics.itemHeight)
-            .contentShape(RoundedRectangle(cornerRadius: 6))
+            .padding(.horizontal, metrics.itemSpacing)
+            .frame(height: metrics.itemHeight)
+            .contentShape(RoundedRectangle(cornerRadius: 6 * metrics.scale))
         }
         .buttonStyle(.plain)
         // Cap tab width so a long title truncates instead of stretching the
         // tab; short titles still shrink to fit (maxWidth is an upper bound).
-        .frame(maxWidth: 220)
+        .frame(maxWidth: 220 * metrics.scale)
         .background {
-            RoundedRectangle(cornerRadius: 6).fill(background)
+            RoundedRectangle(cornerRadius: 6 * metrics.scale).fill(background)
         }
         .overlay {
-            RoundedRectangle(cornerRadius: 6)
+            RoundedRectangle(cornerRadius: 6 * metrics.scale)
                 .strokeBorder(isContextTarget || isKeyboardFocused
                     ? Color(nsColor: Theme.terminal(dark: colorScheme == .dark).accentNSColor).opacity(0.65)
                     : .clear, lineWidth: 1)
@@ -218,7 +224,9 @@ struct TabItemChrome: View {
 struct ChromeIconButton: View {
     let systemImage: String
     let tooltip: String
-    var font: Font = .system(size: 12, weight: .medium)
+    var fontSize: CGFloat = 12
+    var fontWeight: Font.Weight = .medium
+    @Environment(\.dockMetrics) private var metrics
     var tooltipEdge: TooltipEdge = .below
     var tooltipAlignment: HorizontalAlignment = .trailing
     var shortcut: KeyboardShortcut? = nil
@@ -230,14 +238,14 @@ struct ChromeIconButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
-                .font(font)
+                .font(.system(size: fontSize * metrics.scale, weight: fontWeight))
                 .foregroundStyle(isHovering ? .primary : .secondary)
-                .frame(width: DockMetrics.itemHeight, height: DockMetrics.itemHeight)
+                .frame(width: metrics.itemHeight, height: metrics.itemHeight)
                 .background {
-                    RoundedRectangle(cornerRadius: 6)
+                    RoundedRectangle(cornerRadius: 6 * metrics.scale)
                         .fill(isHovering ? Color.primary.opacity(0.08) : .clear)
                 }
-                .contentShape(RoundedRectangle(cornerRadius: 6))
+                .contentShape(RoundedRectangle(cornerRadius: 6 * metrics.scale))
         }
         .buttonStyle(.plain)
         .pointerStyle(isEnabled ? .link : .default)

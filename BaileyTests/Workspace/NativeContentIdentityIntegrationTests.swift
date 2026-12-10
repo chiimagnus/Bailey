@@ -152,7 +152,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
                 XCTAssertEqual(frame.height, 24, accuracy: 0.5)
                 let top = host.isFlipped ? frame.minY - host.bounds.minY : host.bounds.maxY - frame.maxY
                 XCTAssertEqual(top, 4, accuracy: 0.5)
-                XCTAssertEqual(DockMetrics.headerHeight - top - frame.height, 4, accuracy: 0.5)
+                XCTAssertEqual(DockMetrics.standard.headerHeight - top - frame.height, 4, accuracy: 0.5)
             }
             let target = try XCTUnwrap(tabs.last)
             XCTAssertGreaterThan(target.bounds.width, 24,
@@ -707,7 +707,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
             let host = NSHostingView(rootView: DockTabGroupView(
                 group: group, project: project, manager: manager, git: GitStatusModel(),
                 dragging: DockTabDragCoordinator(),
-                leadingInset: DockMetrics.itemSpacing + (index == 0 ? WindowChromeAccessor.leadingReserve : 0)
+                leadingInset: DockMetrics.standard.itemSpacing + (index == 0 ? WindowChromeAccessor.leadingReserve : 0)
             ))
             window.contentView = host
             window.orderFront(nil)
@@ -717,7 +717,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
                 return dragAreas(in: host).contains { $0.bounds.width > 60 }
             }
             let blankAreas = dragAreas(in: host).map(\.bounds)
-            XCTAssertTrue(blankAreas.contains { $0.width > 100 && abs($0.height - DockMetrics.headerHeight) < 0.5 },
+            XCTAssertTrue(blankAreas.contains { $0.width > 100 && abs($0.height - DockMetrics.standard.headerHeight) < 0.5 },
                           "Every Dock group must retain its full-height blank window drag surface")
         }
     }
@@ -927,7 +927,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         let host = NSHostingView(rootView: DockTabGroupView(
             group: tabGroup, project: project, manager: manager,
             git: GitStatusModel(), dragging: DockTabDragCoordinator(),
-            leadingInset: WindowChromeAccessor.leadingReserve + DockMetrics.itemSpacing
+            leadingInset: WindowChromeAccessor.leadingReserve + DockMetrics.standard.itemSpacing
         ))
         window.contentView = host
         window.orderFront(nil)
@@ -969,6 +969,10 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
     }
 
     func testMarkdownPreviewRespectsDockHeaderBoundary() async throws {
+        let settings = AppSettings.shared
+        let previousSize = settings.panelFontSize
+        defer { settings.panelFontSize = previousSize }
+        settings.panelFontSize = 17
         let (root, _) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("reader.md")
@@ -983,7 +987,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         guard case .file(let file) = tab.content else { return XCTFail("Expected Markdown file") }
         XCTAssertTrue(file.setFilePreview(false))
         let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 1100, height: 650),
-                              styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.isReleasedWhenClosed = false
@@ -1003,7 +1007,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         let editor = try XCTUnwrap(file.editorView as? NSScrollView)
         let editorFrame = frame(editor)
         let editorClip = frame(editor.contentView)
-        XCTAssertEqual(editorFrame.minY, DockMetrics.headerHeight, accuracy: 1)
+        XCTAssertEqual(editorFrame.minY, DockMetrics.standard.headerHeight, accuracy: 1)
         XCTAssertTrue(file.setFilePreview(true))
         try await wait { layout(); return file.markdownFind?.window === window }
         let reader = try XCTUnwrap(scrolls(host).first {
@@ -1033,19 +1037,35 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
             window.setContentSize(NSSize(width: fullSize ? 1100 : 850, height: fullSize ? 650 : 530))
             try await wait {
                 layout()
-                return reader.window === window && abs(frame(reader).minY - DockMetrics.headerHeight) < 1
+                return reader.window === window && abs(frame(reader).minY - DockMetrics.standard.headerHeight) < 1
                     && abs(frame(reader).maxY - host.bounds.maxY) < 1
                     && abs(host.safeAreaInsets.top) < 1
             }
-            XCTAssertEqual(frame(reader.contentView).minY, DockMetrics.headerHeight, accuracy: 1)
+            XCTAssertEqual(frame(reader.contentView).minY, DockMetrics.standard.headerHeight, accuracy: 1)
             XCTAssertEqual(frame(reader.contentView).maxY, host.bounds.maxY, accuracy: 1)
             XCTAssertEqual(reader.contentInsets.top, 0, accuracy: 1)
             if !fullSize { XCTAssertEqual(host.additionalSafeAreaInsets.top, 0, accuracy: 1) }
         }
+        let independentSizes = [settings.editorFontSize, settings.readerFontSize, settings.tableFontSize, settings.fontSize]
+        for size in [23.0, 8, 13, 32, 17] {
+            settings.panelFontSize = size
+            let scale = CGFloat(max(0.75, size / 17))
+            let headerHeight = 32 * scale
+            try await wait {
+                layout()
+                return reader.window === window && abs(frame(reader).minY - headerHeight) < 1
+            }
+            XCTAssertEqual(frame(reader.contentView).minY, headerHeight, accuracy: 1)
+            XCTAssertEqual(reader.contentInsets.top, 0, accuracy: 1)
+            XCTAssertEqual(frame(reader).maxY, host.bounds.maxY, accuracy: 1)
+            let close = try XCTUnwrap(window.standardWindowButton(.closeButton))
+            XCTAssertEqual(close.convert(close.bounds, to: nil).midY, window.frame.height - headerHeight / 2, accuracy: 1)
+            XCTAssertEqual([settings.editorFontSize, settings.readerFontSize, settings.tableFontSize, settings.fontSize], independentSizes)
+        }
         XCTAssertTrue(file.setFilePreview(false))
         try await wait { layout(); return file.editorView?.window === window }
         XCTAssertTrue(file.editorView === editor)
-        XCTAssertEqual(frame(editor).minY, DockMetrics.headerHeight, accuracy: 1)
+        XCTAssertEqual(frame(editor).minY, DockMetrics.standard.headerHeight, accuracy: 1)
     }
 
     func testFoldingPreservesNativeStripsAndEditorWhileParkingTools() async throws {
@@ -1298,7 +1318,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
                       let frame = attribute(element, "accessibilityFrame") as? NSRect else { return false }
                 measured = frame
                 viewport = window.convertToScreen(scroll.contentView.convert(scroll.contentView.bounds, to: nil))
-                return frame.width >= TabItemChrome.minimumWidth
+                return frame.width >= TabItemChrome.minimumWidth(for: .standard)
                     && frame.intersection(viewport).width >= min(frame.width, viewport.width) - 2
             }
             XCTAssertEqual(project.selectedTabID, tab.id)

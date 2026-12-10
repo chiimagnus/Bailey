@@ -229,6 +229,7 @@ struct MarkdownNativeImage: View {
         }
         .sheet(item: $inspection) { picture in
             MarkdownPictureInspector(picture: picture)
+                .systemPresentationTypography()
                 .frame(minWidth: 360, minHeight: 280)
         }
     }

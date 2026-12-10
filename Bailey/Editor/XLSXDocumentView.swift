@@ -45,7 +45,6 @@ struct XLSXDocumentView: View {
                         .popover(item: $inspected) { value in
                             ScrollView([.vertical, .horizontal]) {
                                 Text(value.text)
-                                    .font(.system(size: CGFloat(settings.tableFontSize)))
                                     .textSelection(.enabled)
                                     .fixedSize(horizontal: true, vertical: true)
                                     .padding(12)

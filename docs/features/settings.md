@@ -29,14 +29,16 @@ Terminal 设置终端字号、等宽字体家族、光标、Option 和历史。
 
 | 设置 | 作用范围 | 配置键 | 默认 |
 | --- | --- | --- | ---: |
-| 标签页 → 字号 | 项目、文件管理器和 Git 管理器的内容，不影响 Dock 标签标题 | `panel.font-size` | 17 pt |
+| 界面 → 字号 | Dock、项目、文件与 Git 面板、命令面板和空间切换器 | `panel.font-size` | 17 pt |
 | 终端字号 | Terminal | `font-size` | 17 pt |
 | 编辑器字号 | 所有源码与 Git Diff | `editor.font-size` | 17 pt |
 | 表格字号 | CSV／TSV 和 XLSX／XLTX 工作表 | `table.font-size` | 17 pt |
 | 阅读字号 | Markdown 预览 | `reader.font-size` | 17 pt |
 
 五组字号的范围均为 8–32 pt。源码与终端继续共用等宽字体家族，字号独立。
-五组默认均为 17 pt。每组独立保存，调整一组不会改变其他组。
+五组默认均为 17 pt。每组独立保存，调整界面字号不改变内容渲染器的字号或页面缩放。
+界面字号继续使用原有 `panel.font-size` 配置键；Dock 等紧凑控件的比例以默认字号为基准，最低保留 75% 的尺寸。
+Alert、Sheet、Popover 和右键菜单不参与此缩放，沿用 macOS 标准字号及控件尺寸。
 Window 菜单默认以 `⌘+`、`⌘-`、`⌘0` 按当前活动组的实际内容放大、缩小或恢复该组默认值，
 不因并排预览指向同一文件而误调源码。HTML／Browser 使用当前 WebView 的页面缩放；
 图片／SVG 使用现有图形视口缩放，恢复适应窗口；音视频保留系统控件，无字号命令。

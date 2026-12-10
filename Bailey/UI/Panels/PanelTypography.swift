@@ -32,6 +32,11 @@ private struct PanelFontModifier: ViewModifier {
 }
 
 extension View {
+    /// Presented controls retain system typography, even when launched from scaled content.
+    func systemPresentationTypography() -> some View {
+        environment(\.panelFontScale, 1).environment(\.font, nil)
+    }
+
     func panelFont(
         size: CGFloat,
         weight: Font.Weight = .regular,

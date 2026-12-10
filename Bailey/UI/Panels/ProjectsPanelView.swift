@@ -149,11 +149,12 @@ struct ProjectsPanelView: View {
 
 /// The window owns the switcher; project changes do not remount it.
 struct SpaceSwitcher: View {
-    static let height: CGFloat = 24
-    static let bottomInset: CGFloat = 4
-    static let sideInset: CGFloat = 6
-    static let clearance = height + bottomInset
-    private static let itemWidth: CGFloat = 28
+    private static var scale: CGFloat { AppSettings.shared.interfaceChromeScale }
+    static var height: CGFloat { 24 * scale }
+    static var bottomInset: CGFloat { 4 * scale }
+    static var sideInset: CGFloat { 6 * scale }
+    static var clearance: CGFloat { height + bottomInset }
+    private static var itemWidth: CGFloat { 28 * scale }
 
     let manager: WorkspaceWindowModel
     let availableWidth: CGFloat
@@ -179,7 +180,7 @@ struct SpaceSwitcher: View {
             }
         }
         .frame(width: width, height: Self.height)
-        .workspaceFloatingSurface(cornerRadius: 7)
+        .workspaceFloatingSurface(cornerRadius: 7 * Self.scale)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(String(localized: "Space", table: "Interface"))
         .accessibilityIdentifier("bailey.projects.spacePicker")
@@ -191,12 +192,12 @@ struct SpaceSwitcher: View {
             ForEach(Array(spaces.enumerated()), id: \.element.id) { index, space in
                 let selected = space.id == selection
                 Button { manager.selectSpace(space.id) } label: {
-                    SpaceGlyph(icon: space.icon)
+                    SpaceGlyph(icon: space.icon, size: 14 * Self.scale)
                         .foregroundStyle(selected ? .primary : .secondary)
-                        .frame(width: Self.itemWidth, height: 20)
+                        .frame(width: Self.itemWidth, height: 20 * Self.scale)
                         .background {
                             if selected {
-                                RoundedRectangle(cornerRadius: 5)
+                                RoundedRectangle(cornerRadius: 5 * Self.scale)
                                     .fill(Color.primary.opacity(0.12))
                             }
                         }

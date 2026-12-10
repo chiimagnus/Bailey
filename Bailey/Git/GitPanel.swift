@@ -216,6 +216,7 @@ struct GitPanel: View {
                 dialogActionAfterDismissal = action
                 gitDialog = nil
             }
+            .systemPresentationTypography()
             .tint(Color.accentColor)
         }
         .alert(gitNotice?.title ?? "", isPresented: showGitNotice, presenting: gitNotice) { _ in
