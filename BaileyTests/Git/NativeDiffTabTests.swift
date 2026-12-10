@@ -1244,6 +1244,87 @@ final class NativeDiffTabTests: XCTestCase {
         }
     }
 
+    func testSplitDiffAlignsVariableHeightRowsAcrossSourcesAndWidthModes() async throws {
+        let settings = AppSettings.shared
+        let originalWrap = settings.wrapLines, originalWidth = settings.longLineDisplayWidth
+        defer {
+            settings.wrapLines = originalWrap
+            settings.longLineDisplayWidth = originalWidth
+        }
+        let preferences = try isolatedPreferences()
+        preferences.diffStyle = .split
+        for source: DiffTab.Source in [.worktree, .staged] {
+            let root = try repository()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let file = root.appendingPathComponent("long.txt")
+            let longOld = String(repeating: "long baseline ", count: 400)
+            let longNew = String(repeating: "new replacement ", count: 320)
+            let old = longOld + "\nshared tail\n" + longOld + "\nshared middle\nshort old\nshared last\nlast\n"
+            let new = "short replacement\nshared tail\nshared middle\n" + longNew + "\nshared last\nlast\n"
+            try Data(old.utf8).write(to: file)
+            XCTAssertEqual(GitCommandExecution.run(["add", "."], in: root.path).status, 0)
+            XCTAssertEqual(GitCommandExecution.run(["commit", "-qm", "base"], in: root.path).status, 0)
+            try Data(new.utf8).write(to: file)
+            if source == .staged {
+                XCTAssertEqual(GitCommandExecution.run(["add", "."], in: root.path).status, 0)
+            }
+            settings.wrapLines = true
+            settings.longLineDisplayWidth = .compact
+            let diff = DiffTab(repoRoot: root.path, path: "long.txt", source: source,
+                               untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared,
+                               workspaceIdentity: nil, preferences: preferences)
+            defer { diff.retireContent() }
+            try await wait { diff.canPresentNativeContent && (source != .worktree || diff.editableBaseline != nil) }
+            let surface = diff.mountNativeSurface()
+            let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 760, height: 340),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = surface
+            defer { window.close() }
+            surface.render()
+            surface.layoutSubtreeIfNeeded()
+            let panes = surface.subviews.compactMap { $0 as? DiffCodePaneView }
+                .filter { !$0.isHidden }.sorted { $0.frame.minX < $1.frame.minX }
+            XCTAssertEqual(panes.count, 2)
+            let left = try XCTUnwrap(panes.first), right = try XCTUnwrap(panes.last)
+            func y(_ pane: DiffCodePaneView, matching needle: String) throws -> CGFloat {
+                let editor = pane.textView
+                let offset = (editor.string as NSString).range(of: needle).location
+                let range = try XCTUnwrap(NSTextRange(NSRange(location: offset, length: 1),
+                                                      in: editor.nativeContentManager))
+                editor.nativeLayoutManager.ensureLayout(for: range)
+                let fragment = try XCTUnwrap(editor.nativeLayoutManager.textLayoutFragment(for: range.location))
+                return fragment.layoutFragmentFrame.minY + editor.textContainerInset.height
+            }
+            for width: CGFloat in [760, 540, 900] {
+                window.setContentSize(NSSize(width: width, height: 340))
+                surface.layoutSubtreeIfNeeded()
+                XCTAssertTrue(left.textView.wrapsAtViewport)
+                XCTAssertTrue(right.textView.wrapsAtViewport)
+                let leftY = try y(left, matching: "shared tail")
+                let rightY = try y(right, matching: "shared tail")
+                XCTAssertGreaterThan(leftY, 2 * DiffTypography.lineHeight(for: TerminalFont.editor()))
+                XCTAssertEqual(leftY, rightY, accuracy: 0.5)
+                for marker in ["shared middle", "shared last"] {
+                    XCTAssertEqual(try y(left, matching: marker), try y(right, matching: marker), accuracy: 0.5)
+                }
+                XCTAssertEqual(left.textView.frame.height, right.textView.frame.height, accuracy: 1)
+            }
+            settings.wrapLines = false
+            settings.longLineDisplayWidth = .showAll
+            surface.render()
+            surface.layoutSubtreeIfNeeded()
+            XCTAssertEqual(left.textView.longLineDisplayWidth, .showAll)
+            XCTAssertEqual(right.textView.longLineDisplayWidth, .showAll)
+            XCTAssertFalse(left.textView.truncatesLongLines)
+            XCTAssertTrue(left.textView.wrapsLines)
+            for marker in ["shared tail", "shared middle", "shared last"] {
+                XCTAssertEqual(try y(left, matching: marker), try y(right, matching: marker), accuracy: 0.5)
+            }
+            XCTAssertEqual(try Data(contentsOf: file), Data(new.utf8))
+        }
+    }
+
     func testDiffShortDocumentsDoNotExposePhantomHorizontalScroll() {
         for mode in [DiffCodePaneView.Mode.review, .edit] {
             let pane = DiffCodePaneView(mode: mode, gutterLayout: .single)

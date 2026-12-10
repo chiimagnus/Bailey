@@ -255,6 +255,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
             )
         }
         if bounds.width > 0, bounds.height > 0 {
+            alignVisibleRows()
             restorePendingViewports()
             if let row = pendingFirstChangeRow, let pane = editPane, !pane.isHidden {
                 pane.layoutSubtreeIfNeeded()
@@ -275,6 +276,38 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
         }
         focusIfRequested()
         scheduleVisibleSyntax()
+    }
+
+    /// Both columns measure their actual native visual rows. Reserve the
+    /// maximum height for each shared Git slot, including editable filler rows.
+    private func alignVisibleRows() {
+        let panes = visibleFindPanes
+        guard let left = leftPane, !left.isHidden,
+              let right = showsEditor ? editPane : rightPane, !right.isHidden else {
+            for pane in panes { pane.alignRows([:], height: nil) }
+            return
+        }
+        left.layoutSubtreeIfNeeded()
+        right.layoutSubtreeIfNeeded()
+        guard left.projectedRowCount == right.projectedRowCount else {
+            left.alignRows([:], height: nil)
+            right.alignRows([:], height: nil)
+            return
+        }
+        let old = left.naturalExpandedRows(), new = right.naturalExpandedRows()
+        let shared = old.merging(new, uniquingKeysWith: max)
+        func padding(_ local: [Int: Int]) -> [Int: Int] {
+            shared.reduce(into: [:]) { result, entry in
+                let extra = entry.value - (local[entry.key] ?? 0)
+                if extra > 0 { result[entry.key] = extra }
+            }
+        }
+        let oldPadding = padding(old), newPadding = padding(new)
+        let height = max(left.heightForAlignment(oldPadding) ?? 0, right.heightForAlignment(newPadding) ?? 0)
+        left.alignRows(oldPadding, height: height)
+        right.alignRows(newPadding, height: height)
+        left.layoutSubtreeIfNeeded()
+        right.layoutSubtreeIfNeeded()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -324,11 +357,8 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
             pane.decorations = .empty
         } else if editing {
             let pane = editPane ?? makeEditPane()
-            let width: LongLineDisplayWidth = split && !diff.showsCanonicalComparison
-                && longLineDisplayWidth == .showAll ? .expanded : longLineDisplayWidth
             pane.applyTypography(font: font, paragraphStyle: style, textColor: palette.text,
-                                 longLineDisplayWidth: width,
-                                 wrapLines: wrapLines && (!split || diff.showsCanonicalComparison))
+                                 longLineDisplayWidth: longLineDisplayWidth, wrapLines: wrapLines)
             pane.textView.insertionPointColor = palette.insertionPoint
             pane.textView.isEditable = diff.isEditableNow
             loadSourceText(diff.editedNewContent, revision: diff.editBufferRevision,
@@ -348,7 +378,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
                 let left = leftPane ?? makeSplitPane(side: .oldOnly)
                 apply(baseline.document,
                       id: baseline.id, to: left, font: font, style: style, palette: palette,
-                      longLineDisplayWidth: width)
+                      longLineDisplayWidth: longLineDisplayWidth, wrapLines: wrapLines)
                 _ = ensureDivider()
                 left.onScroll = { [weak pane] offset in pane?.setScrollOffset(offset) }
                 pane.onScroll = { [weak left] offset in left?.setScrollOffset(offset) }
@@ -370,18 +400,14 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
             }
         } else if let display = diff.display, let review = display.review {
             if split {
-                // Two panes must share fixed row heights; wrapping one side
-                // independently would move corresponding Git rows out of alignment.
-                let splitWidth: LongLineDisplayWidth = longLineDisplayWidth == .showAll
-                    ? .expanded : longLineDisplayWidth
                 let left = leftPane ?? makeSplitPane(side: .oldOnly)
                 let right = rightPane ?? makeSplitPane(side: .newOnly)
                 apply(review.splitLeft,
                       id: display.id, to: left, font: font, style: style, palette: palette,
-                      longLineDisplayWidth: splitWidth)
+                      longLineDisplayWidth: longLineDisplayWidth, wrapLines: wrapLines)
                 apply(review.splitRight,
                       id: display.id, to: right, font: font, style: style, palette: palette,
-                      longLineDisplayWidth: splitWidth)
+                      longLineDisplayWidth: longLineDisplayWidth, wrapLines: wrapLines)
                 left.onScroll = { [weak right] offset in right?.setScrollOffset(offset) }
                 right.onScroll = { [weak left] offset in left?.setScrollOffset(offset) }
                 restoreAnchor(to: right, rows: review.splitRight.rows)
@@ -515,6 +541,10 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
         }
         pane.onExpandCollapsedRun = { [weak self] run in self?.diff?.expandRun(run) }
         pane.onSyntaxViewportChange = { [weak self] in self?.scheduleVisibleSyntax() }
+        pane.onRowGeometryInvalidated = { [weak self] in
+            guard let self, self.leftPane?.isHidden == false else { return }
+            self.needsLayout = true
+        }
         addSubview(pane)
         return pane
     }

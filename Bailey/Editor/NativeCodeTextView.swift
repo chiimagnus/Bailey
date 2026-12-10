@@ -1271,6 +1271,8 @@ class NativeCodeTextView: NSTextView {
         lineIndex?.offset(atLine: sourceLineProjection.sourceRow(forDisplayRow: row)) ?? 0
     }
 
+    func nativeOnlyLineEndOffsets() -> [Int] { lineIndex?.nativeOnlyLineEndOffsets() ?? [] }
+
     /// UTF-16 starts of logical lines wider than the native container.
     /// Several such lines can belong to one TextKit paragraph.
     func nativeWrapCandidates() -> [Int] {
@@ -1290,6 +1292,9 @@ class NativeCodeTextView: NSTextView {
         let line = min(lineIndex.lineCount - 1, max(0, Int(y / lineHeight)))
         return sourceUTF16Offset(forDisplayRow: line)
     }
+
+    /// Read-only projections, such as deleted Diff rows, contribute to the same width policy.
+    var supplementaryLineWidth: CGFloat { 0 }
 
     func configureWrapping(_ wraps: Bool, viewportWidth: CGFloat) {
         wrapsAtViewport = wraps
@@ -1314,7 +1319,7 @@ class NativeCodeTextView: NSTextView {
             let width = sourceFolding == nil ? widths.maximum
                 : widths.maximum(excluding: sourceLineProjection.hiddenSourceRows)
             let marker = sourceFolding?.hasCollapsed == true ? CGFloat(23) : 0
-            let naturalWidth = max(viewportWidth, ceil(width + padding + marker))
+            let naturalWidth = max(viewportWidth, ceil(max(width, supplementaryLineWidth) + padding + marker))
             // TextKit 2 can omit glyphs from very wide single-line surfaces.
             // Full display keeps every glyph by wrapping only beyond the
             // largest width verified in the real App compositor.

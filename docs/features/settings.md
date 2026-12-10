@@ -21,7 +21,7 @@ File Manager、Git Manager、Shortcuts、Spaces，以及连接设置（端口转
 后退后改选其他分类会清除原本可前进的记录。
 
 General 设置 System／Light／Dark 外观、明暗 Ghostty 主题和「界面 → 字号」。
-Text Editor 设置下表的编辑器、表格和阅读字号。折行作用于源码及支持可变行高的 Diff 文本表面，不改变富内容预览排版；分栏对齐限制见[Diff 布局](diff.md#折叠与滚动)。
+Text Editor 设置下表的编辑器、表格和阅读字号。折行作用于源码及统一／分栏 Diff 文本表面，不改变富内容预览排版；分栏行高对齐见[Diff 布局](diff.md#折叠与滚动)。
 Terminal 设置终端字号、等宽字体家族、光标、Option 和历史。
 系统字体家族仅在首次展示 Terminal 字体选择器时枚举，其他页面和 App 启动不预载该列表。
 
