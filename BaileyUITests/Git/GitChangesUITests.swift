@@ -28,19 +28,32 @@ final class GitChangesUITests: XCTestCase {
         let disclosure = window.buttons["CHANGES"]
         waitForAction(disclosure, "The native Changes disclosure is the test entry.")
         let gitScroll = window.scrollViews.containing(.button, identifier: "CHANGES").firstMatch
-        XCTAssertTrue(gitScroll.exists, "Changes and Graph belong to the same Git scroll view.")
+        XCTAssertTrue(gitScroll.exists, "Changes must own its native scroll view.")
         let existing = WorkspaceUITestSupport.fileRow(working, in: gitScroll, relativeTo: fixture.root)
         waitForAction(existing, "Initially, Changes must contain the one modified file.")
         disclosure.click()
         XCTAssertTrue(existing.waitForNonExistence(timeout: 8))
         disclosure.click()
         waitForAction(existing, "Keep Changes expanded before opening history.")
-        let commit = gitScroll.buttons["Viewport history"]
+        let graphScroll = window.scrollViews.containing(.button, identifier: "Viewport history").firstMatch
+        XCTAssertTrue(graphScroll.waitForExistence(timeout: 15), "Graph must own a separate native scroll view.")
+        XCTAssertFalse(gitScroll.frame.intersects(graphScroll.frame), "The native viewports must not overlap.")
+        let commit = graphScroll.buttons["Viewport history"]
         waitForAction(commit, "The real history row must be reachable before the refresh.")
         if commit.value as? String != "Expanded" { commit.click() }
         let historical = window.descendants(matching: .any).matching(identifier: "bailey.git.history.file")
             .matching(NSPredicate(format: "label ENDSWITH %@", ", review.txt")).firstMatch
         waitForAction(historical, "Open a committed file rather than any working-tree file.")
+        window.buttons["Filter Changed Files"].click()
+        let filter = window.textFields["Filter changed files"]
+        XCTAssertTrue(filter.waitForExistence(timeout: 5))
+        filter.click()
+        filter.typeText("no-such-working-file")
+        XCTAssertTrue(existing.waitForNonExistence(timeout: 8))
+        waitForAction(commit, "Filtering Changes must not hide Graph.")
+        waitForAction(historical, "Filtering Changes must preserve expanded history.")
+        window.buttons["Filter Changed Files"].click()
+        waitForAction(existing, "Clearing the filter must restore the Changes rows.")
         historical.click()
         let displayedHistory = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             window.textViews.allElementsBoundByIndex.contains {

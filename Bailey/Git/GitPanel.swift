@@ -61,6 +61,7 @@ struct GitPanel: View {
     @State private var stagedCollapsed = false
     @State private var changesCollapsed = false
     @State private var historyCollapsed = false
+    @State private var changesContentHeight: CGFloat?
     @State private var remoteURLs: [String: String] = [:]
     private var remoteLookupID: String {
         [model.currentScope, model.repoRoot, model.remotes.joined(separator: ","),
@@ -1762,8 +1763,9 @@ struct GitPanel: View {
 
     // MARK: Change list
 
-    // Only text scrolls horizontally. Section controls and row actions remain
-    // anchored to the visible sidebar, even for exceptionally long paths.
+    // Changes and Graph own independent native vertical viewports. Changes
+    // uses only the space its rows need, up to half the available height while
+    // Graph is expanded; long change lists never push history offscreen.
     private var changeList: some View {
         let changes = changesDisplay
         let selected = model.selectedChanges
@@ -1772,73 +1774,16 @@ struct GitPanel: View {
                 && changes.selections.uniquelyContains(selected)
         )
         let graphCommits = model.graphCommits
-        let graphTarget = model.actionTarget()
-        // Section and Graph heights must update even when offscreen. Only data rows
-        // stay lazy; the native scroll and keyboard hosts keep their identities.
-        // Resolve width from this Dock pane, not the enclosing window.
+        let showsGraph = model.hasHead || !graphCommits.isEmpty
+        let graphExpanded = showsGraph && !historyCollapsed
         return GeometryReader { geometry in
-            ScrollViewReader { proxy in
-                ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 0) {
-                if model.totalChangeCount == 0 {
-                    cleanState
-                } else if changes.filteredCount == 0 {
-                    inlinePlaceholder(
-                        icon: "line.3.horizontal.decrease",
-                        text: String(localized: "No changed files match “\(filterText)”", table: "Sidebar")
-                    )
-                }
-                if changes.mergeCount > 0 {
-                    PanelSectionHeader(
-                        title: String(localized: "MERGE CHANGES", table: "Sidebar"),
-                        count: changes.mergeCount,
-                        isCollapsed: $mergeCollapsed,
-                        actions: [],
-                        actionsDisabled: model.isBusy,
-                        menuActions: uncommittedMenuActions
-                    )
-                    if !mergeCollapsed {
-                        changedFileRows(changes.mergeRows,
-                                        allowsBatchMutation: allowsBatchMutation)
-                    }
-                }
-                if changes.stagedCount > 0 {
-                    PanelSectionHeader(
-                        title: String(localized: "STAGED CHANGES", table: "Sidebar"),
-                        count: changes.stagedCount,
-                        isCollapsed: $stagedCollapsed,
-                        actions: filterText.isEmpty ? [
-                            .init(
-                                systemImage: "minus",
-                                help: String(localized: "Unstage All Changes", table: "Sidebar"),
-                                isLoading: operationIsLoading(.unstageAll)
-                            ) {
-                                performOperation(.unstageAll, model.unstageAll)
-                            }
-                        ] : [],
-                        actionsDisabled: model.isBusy,
-                        menuActions: uncommittedMenuActions
-                    )
-                    if !stagedCollapsed {
-                        changedFileRows(changes.stagedRows,
-                                        allowsBatchMutation: allowsBatchMutation)
-                    }
-                }
-                if changes.changedCount > 0 {
-                    PanelSectionHeader(
-                        title: String(localized: "CHANGES", table: "Sidebar"),
-                        count: changes.changedCount,
-                        isCollapsed: $changesCollapsed,
-                        actions: filterText.isEmpty ? changeHeaderActions : [],
-                        actionsDisabled: model.isBusy,
-                        menuActions: uncommittedMenuActions
-                    )
-                    if !changesCollapsed {
-                        changedFileRows(changes.changedRows,
-                                        allowsBatchMutation: allowsBatchMutation)
-                    }
-                }
-                if filterText.isEmpty, model.hasHead || !graphCommits.isEmpty {
+            VStack(spacing: 0) {
+                changesScroll(changes, allowsBatchMutation: allowsBatchMutation,
+                              width: geometry.size.width)
+                    .frame(maxHeight: graphExpanded
+                           ? min(changesContentHeight ?? .infinity, geometry.size.height / 2)
+                           : (showsGraph ? changesContentHeight ?? .infinity : .infinity))
+                if showsGraph {
                     PanelSectionHeader(
                         title: String(localized: "GIT GRAPH", table: "Git"),
                         count: graphCommits.count,
@@ -1846,166 +1791,100 @@ struct GitPanel: View {
                         actions: [],
                         actionsDisabled: model.isBusy
                     )
-                    if !historyCollapsed {
-                        if graphCommits.isEmpty {
-                            if model.isRefreshing {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 16)
-                            } else {
-                                Text(String(localized: "Unable to read Git history.", table: "Git"))
-                                    .panelFont(size: 11)
-                                    .foregroundStyle(.secondary)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 16)
-                            }
-                        } else {
-                            RecentCommitsView(
-                                commits: graphCommits,
-                            remotes: model.remotes,
-                            remoteURLs: remoteURLs,
-                            knownRemotesByCommit: model.knownRemotesByCommit,
-                            hostProviders: settings.gitHostProviders,
-                            hostedBranch: { reference, oid in
-                                guard hasCurrentPanelTarget, model.canBrowse(graphTarget) else { return nil }
-                                return model.hostedBranch(reference, oid: oid)
-                            },
-                            openHosted: { remote, object, url in
-                                guard hasCurrentPanelTarget, model.canBrowse(graphTarget) else { return }
-                                model.openInBrowser(remote: remote, object: object, expectedURL: url,
-                                                    hostProviders: settings.gitHostProviders)
-                            },
-                            historicalFilesByOID: model.historicalFilesByOID,
-                            stashFilesByOID: model.stashFilesByOID,
-                            repoRoot: model.repoRoot,
-                            selectionScope: model.currentScope,
-                            displayedDiff: displayedDiff,
-                            fileAction: { commit, file, action in
-                                guard model.canBrowse(graphTarget) else { return }
-                                handleHistoricalFile(commit, file: file, action: action)
-                            },
-                            isBinaryFile: { commit, file in
-                                model.isHistoricalBinaryFile(commit: commit, path: file.path)
-                            },
-                            expandedCommitIDs: expandedCommitIDsBinding,
-                            collapsedFolders: { model.collapsedFolders },
-                            toggleFolder: { key in
-                                guard hasCurrentPanelTarget else { return }
-                                model.toggleCollapsedFolder(key)
-                            },
-                            viewMode: settings.gitViewMode,
-                            fontScale: panelFontScale,
-                            hasMoreCommits: model.hasMoreRecentCommits,
-                            loadMore: model.loadMoreCommits,
-                            openDiff: { commit, file in
-                                guard hasCurrentPanelTarget, model.canBrowse(graphTarget) else { return }
-                                openCommitDiff(commit, file)
-                            },
-                            canSwitchBranch: !model.isBusy && model.canUseCurrentReferences,
-                            switchBranch: { name, oid in
-                                switchBranchSafely(to: name, expectedOID: oid)
-                            },
-                            branchAction: { ref, commit, action in
-                                presentBranchAction(ref, commit: commit, action: action)
-                            },
-                            remoteAction: { ref, commit, action in
-                                presentRemoteBranchAction(ref, commit: commit, action: action)
-                            },
-                            tagAction: { ref, commit, action in
-                                presentTagAction(ref, commit: commit, action: action)
-                            },
-                            isAnnotatedTag: model.isAnnotatedTag,
-                            canReadTagDetails: model.canUseCurrentHistory && model.repositoryOperation == nil,
-                            canFetchRemoteBranch: { ref in
-                                guard let selected = model.remoteBranch(named: ref.name) else { return false }
-                                return model.branches.contains(selected.branch)
-                                    && model.branch != selected.branch
-                            },
-                            createBranch: { commit in
-                                presentBranchCreate(at: commit, initialCheckout: false)
-                            },
-                            addTag: { commit in
-                                presentTagCreate(at: commit)
-                            },
-                            canActOnCommit: !model.isBusy && model.canUseCurrentHistory && model.repositoryOperation == nil,
-                            canDropCommit: model.canDrop,
-                            commitAction: { commit, action in
-                                presentCommitDialog(commit, action: action)
-                            },
-                            squashAction: presentSquashDialog,
-                            commitBatchAction: presentCommitBatchDialog,
-                            headOID: model.headOID,
-                            worktreeLocations: model.worktreeLocations,
-                            canActOnStash: !model.isBusy && model.canUseCurrentStashes,
-                            stashAction: { stash, action in
-                                presentStashDialog(stash, action: action)
-                            },
-                            openWorktreeDiff: { worktree, entry, staged in
-                                guard hasCurrentPanelTarget,
-                                      model.canBrowse(graphTarget),
-                                      model.graphCommits.contains(where: {
-                                          $0.worktree?.path == worktree.path
-                                              && $0.worktree?.entries.contains(entry) == true
-                                      })
-                                else { return }
-                                manager.openDiff(
-                                    repoRoot: worktree.path, path: entry.path,
-                                    staged: staged, untracked: entry.isUntracked,
-                                    origPath: entry.diffOriginalPath(staged: staged),
-                                    activating: false, intent: .browse
-                                )
-                            },
-                            canActOnWorktrees: !model.isBusy && model.hasCurrentWorktrees
-                                && model.canUseCurrentReferences,
-                            canRevealInFinder: graphTarget.scope == "local",
-                            worktreeAction: { location, action in
-                                presentWorktreeAction(location, action: action)
-                            },
-                            canCreateWorktree: { ref in
-                                model.canCreateWorktree(for: ref.name)
-                            },
-                            createWorktree: { ref, commit in
-                                presentBranchAction(ref, commit: commit, action: .createWorktree)
-                            },
-                            keyboardOwner: graphKeyboardOwner,
-                            loadCommitMessage: { commit in
-                                await model.readCommitMessage(for: commit, target: graphTarget)
-                            },
-                            isKeyboardActive: isGitActive && hasCurrentPanelTarget,
-                            isCurrentTarget: { hasCurrentPanelTarget && model.canBrowse(graphTarget) },
-                            onKeyboardFocused: {
-                                lastKeyboardRegion = .graph
-                                if let tree = graphKeyboardOwner.view, let project {
-                                    manager.registerTreeResponder(tree, for: .git, in: project)
-                                }
-                            },
-                            onKeyboardAttached: focusGitChanges
-                        )
-                            .frame(maxWidth: .infinity)
-                            .onAppear {
-                                if hasCurrentPanelTarget, model.canBrowse(graphTarget) {
-                                    model.loadExpandedHistoryFiles()
-                                }
-                            }
-                            .onDisappear {
-                                if hasCurrentPanelTarget, model.canBrowse(graphTarget) {
-                                    model.releaseHistoryDetails()
-                                }
-                            }
-                            .onChange(of: model.canUseCurrentHistory) { _, verified in
-                                if verified, hasCurrentPanelTarget, model.canBrowse(graphTarget) {
-                                    model.loadExpandedHistoryFiles()
-                                }
-                            }
-                        }
+                    .padding(.horizontal, 6)
+                    if graphExpanded {
+                        graphScroll(graphCommits, width: geometry.size.width)
                     }
                 }
             }
-            .padding(.horizontal, 6)
-            .padding(.bottom, 8)
-            .frame(width: geometry.size.width, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .onChange(of: graphExpanded) { _, expanded in
+                if !expanded, lastKeyboardRegion == .graph {
+                    lastKeyboardRegion = .changes
+                    focusGitChanges()
                 }
+            }
+            .onChange(of: graphCommits.map(\.id)) { _, _ in
+                if isGitActive && changes.navigation.isEmpty { focusGitChanges() }
+            }
+        }
+    }
+
+    // Only text scrolls horizontally. Section controls and row actions remain
+    // anchored to the visible sidebar, even for exceptionally long paths.
+    private func changesScroll(
+        _ changes: GitStatusModel.ChangeDisplay, allowsBatchMutation: Bool, width: CGFloat
+    ) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 0) {
+                    if model.totalChangeCount == 0 {
+                        cleanState
+                    } else if changes.filteredCount == 0 {
+                        inlinePlaceholder(
+                            icon: "line.3.horizontal.decrease",
+                            text: String(localized: "No changed files match “\(filterText)”", table: "Sidebar")
+                        )
+                    }
+                    if changes.mergeCount > 0 {
+                        PanelSectionHeader(
+                            title: String(localized: "MERGE CHANGES", table: "Sidebar"),
+                            count: changes.mergeCount,
+                            isCollapsed: $mergeCollapsed,
+                            actions: [],
+                            actionsDisabled: model.isBusy,
+                            menuActions: uncommittedMenuActions
+                        )
+                        if !mergeCollapsed {
+                            changedFileRows(changes.mergeRows,
+                                            allowsBatchMutation: allowsBatchMutation)
+                        }
+                    }
+                    if changes.stagedCount > 0 {
+                        PanelSectionHeader(
+                            title: String(localized: "STAGED CHANGES", table: "Sidebar"),
+                            count: changes.stagedCount,
+                            isCollapsed: $stagedCollapsed,
+                            actions: filterText.isEmpty ? [
+                                .init(
+                                    systemImage: "minus",
+                                    help: String(localized: "Unstage All Changes", table: "Sidebar"),
+                                    isLoading: operationIsLoading(.unstageAll)
+                                ) {
+                                    performOperation(.unstageAll, model.unstageAll)
+                                }
+                            ] : [],
+                            actionsDisabled: model.isBusy,
+                            menuActions: uncommittedMenuActions
+                        )
+                        if !stagedCollapsed {
+                            changedFileRows(changes.stagedRows,
+                                            allowsBatchMutation: allowsBatchMutation)
+                        }
+                    }
+                    if changes.changedCount > 0 {
+                        PanelSectionHeader(
+                            title: String(localized: "CHANGES", table: "Sidebar"),
+                            count: changes.changedCount,
+                            isCollapsed: $changesCollapsed,
+                            actions: filterText.isEmpty ? changeHeaderActions : [],
+                            actionsDisabled: model.isBusy,
+                            menuActions: uncommittedMenuActions
+                        )
+                        if !changesCollapsed {
+                            changedFileRows(changes.changedRows,
+                                            allowsBatchMutation: allowsBatchMutation)
+                        }
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.bottom, 8)
+                .frame(width: width, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) {
+                    changesContentHeight = $0
+                }
+            }
+            .accessibilityIdentifier("bailey.git.changes.scroll")
             .background {
                 TreeKeyboardHost(owner: keyboardOwner, onKeyDown: handleGitChangeKey,
                                  onFocusChanged: { focused in
@@ -2072,15 +1951,6 @@ struct GitPanel: View {
                 lastKeyboardRegion = .changes
                 if isGitActive { focusGitChanges() }
             }
-            .onChange(of: historyCollapsed) { _, collapsed in
-                if collapsed, lastKeyboardRegion == .graph {
-                    lastKeyboardRegion = .changes
-                    focusGitChanges()
-                }
-            }
-            .onChange(of: graphCommits.map(\.id)) { _, _ in
-                if isGitActive && changes.navigation.isEmpty { focusGitChanges() }
-            }
             .onChange(of: changes.revision) { _, _ in
                 if waitingForChanges { focusGitChanges() }
                 model.reconcileChangeSelection(visible: changes.selections)
@@ -2105,8 +1975,171 @@ struct GitPanel: View {
                     focusGitChanges()
                 }
             }
-            }
         }
+    }
+
+    private func graphScroll(_ graphCommits: [GitStatusModel.RecentCommit], width: CGFloat) -> some View {
+        let graphTarget = model.actionTarget()
+        return ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 0) {
+                if graphCommits.isEmpty {
+                    if model.isRefreshing {
+                        ProgressView()
+                            .controlSize(.small)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 16)
+                    } else {
+                        Text(String(localized: "Unable to read Git history.", table: "Git"))
+                            .panelFont(size: 11)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 16)
+                    }
+                } else {
+                    RecentCommitsView(
+                        commits: graphCommits,
+                        remotes: model.remotes,
+                        remoteURLs: remoteURLs,
+                        knownRemotesByCommit: model.knownRemotesByCommit,
+                        hostProviders: settings.gitHostProviders,
+                        hostedBranch: { reference, oid in
+                            guard hasCurrentPanelTarget, model.canBrowse(graphTarget) else { return nil }
+                            return model.hostedBranch(reference, oid: oid)
+                        },
+                        openHosted: { remote, object, url in
+                            guard hasCurrentPanelTarget, model.canBrowse(graphTarget) else { return }
+                            model.openInBrowser(remote: remote, object: object, expectedURL: url,
+                                                hostProviders: settings.gitHostProviders)
+                        },
+                        historicalFilesByOID: model.historicalFilesByOID,
+                        stashFilesByOID: model.stashFilesByOID,
+                        repoRoot: model.repoRoot,
+                        selectionScope: model.currentScope,
+                        displayedDiff: displayedDiff,
+                        fileAction: { commit, file, action in
+                            guard model.canBrowse(graphTarget) else { return }
+                            handleHistoricalFile(commit, file: file, action: action)
+                        },
+                        isBinaryFile: { commit, file in
+                            model.isHistoricalBinaryFile(commit: commit, path: file.path)
+                        },
+                        expandedCommitIDs: expandedCommitIDsBinding,
+                        collapsedFolders: { model.collapsedFolders },
+                        toggleFolder: { key in
+                            guard hasCurrentPanelTarget else { return }
+                            model.toggleCollapsedFolder(key)
+                        },
+                        viewMode: settings.gitViewMode,
+                        fontScale: panelFontScale,
+                        hasMoreCommits: model.hasMoreRecentCommits,
+                        loadMore: model.loadMoreCommits,
+                        openDiff: { commit, file in
+                            guard hasCurrentPanelTarget, model.canBrowse(graphTarget) else { return }
+                            openCommitDiff(commit, file)
+                        },
+                        canSwitchBranch: !model.isBusy && model.canUseCurrentReferences,
+                        switchBranch: { name, oid in
+                            switchBranchSafely(to: name, expectedOID: oid)
+                        },
+                        branchAction: { ref, commit, action in
+                            presentBranchAction(ref, commit: commit, action: action)
+                        },
+                        remoteAction: { ref, commit, action in
+                            presentRemoteBranchAction(ref, commit: commit, action: action)
+                        },
+                        tagAction: { ref, commit, action in
+                            presentTagAction(ref, commit: commit, action: action)
+                        },
+                        isAnnotatedTag: model.isAnnotatedTag,
+                        canReadTagDetails: model.canUseCurrentHistory && model.repositoryOperation == nil,
+                        canFetchRemoteBranch: { ref in
+                            guard let selected = model.remoteBranch(named: ref.name) else { return false }
+                            return model.branches.contains(selected.branch)
+                                && model.branch != selected.branch
+                        },
+                        createBranch: { commit in
+                            presentBranchCreate(at: commit, initialCheckout: false)
+                        },
+                        addTag: { commit in
+                            presentTagCreate(at: commit)
+                        },
+                        canActOnCommit: !model.isBusy && model.canUseCurrentHistory && model.repositoryOperation == nil,
+                        canDropCommit: model.canDrop,
+                        commitAction: { commit, action in
+                            presentCommitDialog(commit, action: action)
+                        },
+                        squashAction: presentSquashDialog,
+                        commitBatchAction: presentCommitBatchDialog,
+                        headOID: model.headOID,
+                        worktreeLocations: model.worktreeLocations,
+                        canActOnStash: !model.isBusy && model.canUseCurrentStashes,
+                        stashAction: { stash, action in
+                            presentStashDialog(stash, action: action)
+                        },
+                        openWorktreeDiff: { worktree, entry, staged in
+                            guard hasCurrentPanelTarget,
+                                  model.canBrowse(graphTarget),
+                                  model.graphCommits.contains(where: {
+                                      $0.worktree?.path == worktree.path
+                                          && $0.worktree?.entries.contains(entry) == true
+                                  })
+                            else { return }
+                            manager.openDiff(
+                                repoRoot: worktree.path, path: entry.path,
+                                staged: staged, untracked: entry.isUntracked,
+                                origPath: entry.diffOriginalPath(staged: staged),
+                                activating: false, intent: .browse
+                            )
+                        },
+                        canActOnWorktrees: !model.isBusy && model.hasCurrentWorktrees
+                            && model.canUseCurrentReferences,
+                        canRevealInFinder: graphTarget.scope == "local",
+                        worktreeAction: { location, action in
+                            presentWorktreeAction(location, action: action)
+                        },
+                        canCreateWorktree: { ref in
+                            model.canCreateWorktree(for: ref.name)
+                        },
+                        createWorktree: { ref, commit in
+                            presentBranchAction(ref, commit: commit, action: .createWorktree)
+                        },
+                        keyboardOwner: graphKeyboardOwner,
+                        loadCommitMessage: { commit in
+                            await model.readCommitMessage(for: commit, target: graphTarget)
+                        },
+                        isKeyboardActive: isGitActive && hasCurrentPanelTarget,
+                        isCurrentTarget: { hasCurrentPanelTarget && model.canBrowse(graphTarget) },
+                        onKeyboardFocused: {
+                            lastKeyboardRegion = .graph
+                            if let tree = graphKeyboardOwner.view, let project {
+                                manager.registerTreeResponder(tree, for: .git, in: project)
+                            }
+                        },
+                        onKeyboardAttached: focusGitChanges
+                    )
+                        .frame(maxWidth: .infinity)
+                        .onAppear {
+                            if hasCurrentPanelTarget, model.canBrowse(graphTarget) {
+                                model.loadExpandedHistoryFiles()
+                            }
+                        }
+                        .onDisappear {
+                            if hasCurrentPanelTarget, model.canBrowse(graphTarget) {
+                                model.releaseHistoryDetails()
+                            }
+                        }
+                        .onChange(of: model.canUseCurrentHistory) { _, verified in
+                            if verified, hasCurrentPanelTarget, model.canBrowse(graphTarget) {
+                                model.loadExpandedHistoryFiles()
+                            }
+                        }
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.bottom, 8)
+            .frame(width: width, alignment: .leading)
+        }
+        .accessibilityIdentifier("bailey.git.graph.scroll")
     }
 
     private func focusGitChanges() {
@@ -2116,13 +2149,14 @@ struct GitPanel: View {
             selectedChange = visible.first
         }
         waitingForChanges = visible.isEmpty
-        let tree = (lastKeyboardRegion == .graph || visible.isEmpty)
-            ? graphKeyboardOwner.view : keyboardOwner.view
-        if let tree, let project {
+        let prefersGraph = !historyCollapsed && (lastKeyboardRegion == .graph || visible.isEmpty)
+        let owner = prefersGraph && graphKeyboardOwner.view?.window != nil
+            ? graphKeyboardOwner : keyboardOwner
+        if let tree = owner.view, let project {
             manager.registerTreeResponder(tree, for: .git, in: project)
         }
         guard !manager.isCommandPaletteVisible,
-              let window = keyboardOwner.view?.window ?? graphKeyboardOwner.view?.window,
+              let window = owner.view?.window,
               window.isKeyWindow, NSApp.isActive, window.attachedSheet == nil else {
             return
         }
@@ -2130,12 +2164,7 @@ struct GitPanel: View {
         if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor {
             return
         }
-        if (lastKeyboardRegion == .graph || visible.isEmpty),
-           graphKeyboardOwner.view?.window === window {
-            graphKeyboardOwner.focus()
-        } else if !visible.isEmpty {
-            keyboardOwner.focus()
-        }
+        owner.focus()
     }
 
     /// Dock activation changes the selected SCM resource, not its native keyboard owner.
@@ -2376,8 +2405,8 @@ struct GitPanel: View {
                 }
             }
         }
-        // Every change row uses the shared fixed tree height. An offscreen
-        // section must not ask SwiftUI to discover its full height before Graph.
+        // Fixed row heights keep the Changes document geometry exact without
+        // measuring offscreen rows.
         .frame(height: CGFloat(rows.count) * TreeRowStyle.rowHeight(panelFontScale),
                alignment: .topLeading)
     }
