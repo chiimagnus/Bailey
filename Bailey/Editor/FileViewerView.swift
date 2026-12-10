@@ -1117,9 +1117,11 @@ final class FileTab: nonisolated Identifiable {
     }
 
     func mountedPreviewAssetDirectory(in directory: String?) -> String? {
-        guard !isRetired, readOnlyReason == nil else { return nil }
+        guard !isRetired, versionResource?.isPinnedVersion != true,
+              readOnlyReason == nil || versionResource != nil else { return nil }
         switch previewKind {
-        case .markdown where markdownFind != nil: return previewAssetDirectory(in: directory)
+        case .markdown where markdownFind != nil:
+            return versionResource?.directory ?? previewAssetDirectory(in: directory)
         case .html: return htmlPreview?.mountedAssetDirectory
         default: return nil
         }

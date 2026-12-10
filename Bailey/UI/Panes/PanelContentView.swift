@@ -68,7 +68,8 @@ struct PanelContentView: View {
                 )
             case .diff(let diff):
                 DiffViewerView(diff: diff, isSelected: true, isFocused: isFocused,
-                               canFocus: canFocus, onFocused: onFocused, onHunk: onDiffHunk)
+                               canFocus: canFocus, onFocused: onFocused, onHunk: onDiffHunk,
+                               presentationWindow: presentationWindow)
                     .onDrop(of: [UTType.fileURL.identifier], isTargeted: nil, perform: onExternalFilesDropped)
             }
         }

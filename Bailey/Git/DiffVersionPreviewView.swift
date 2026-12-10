@@ -6,14 +6,17 @@ struct DiffVersionPreviewView: View {
     let isFocused: Bool
     let canFocus: () -> Bool
     let onFocused: () -> Void
+    var presentationWindow: () -> NSWindow? = { nil }
 
     var body: some View {
         HStack(spacing: 0) {
             if !diff.source.isPlainRevision {
-                VersionSide(diff: diff, before: true, isFocused: isFocused, canFocus: canFocus, onFocused: onFocused)
+                VersionSide(diff: diff, before: true, isFocused: isFocused, canFocus: canFocus,
+                            onFocused: onFocused, presentationWindow: presentationWindow)
                 Divider()
             }
-            VersionSide(diff: diff, before: false, isFocused: isFocused, canFocus: canFocus, onFocused: onFocused)
+            VersionSide(diff: diff, before: false, isFocused: isFocused, canFocus: canFocus,
+                        onFocused: onFocused, presentationWindow: presentationWindow)
         }
     }
 
@@ -23,6 +26,8 @@ struct DiffVersionPreviewView: View {
         let isFocused: Bool
         let canFocus: () -> Bool
         let onFocused: () -> Void
+        let presentationWindow: () -> NSWindow?
+        @State private var pdfPaneHost = PDFPaneHost()
 
         private var title: String {
             if before { return String(localized: "Before", table: "Git") }
@@ -37,11 +42,13 @@ struct DiffVersionPreviewView: View {
             Group {
                 switch diff.presentedVersionPreview(before: before) {
                 case .file(let file):
-                    FileViewerView(file: file, isFocused: isFocused, canFocus: canFocus,
+                    FileViewerView(file: file,
+                                   isFocused: isFocused && (file.isMediaFile || diff.focusedVersionFile === file),
+                                   canFocus: canFocus,
                                    onFocused: {
-                                       diff.focusedVersionFile = file
-                                       onFocused()
-                                   }, rendersOnlyPreview: file.canPreviewFile || !isText(file),
+                                       if diff.focusVersionFile(file, before: before) { onFocused() }
+                                   }, presentationWindow: presentationWindow,
+                                   rendersOnlyPreview: file.canPreviewFile || !isText(file), pdfPaneHost: pdfPaneHost,
                                    onRevealFileSource: { diff.showsVersionPreview = false })
                         .id(file.id)
                 case .missing:

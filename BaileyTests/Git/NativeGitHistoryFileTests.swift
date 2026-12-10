@@ -92,10 +92,12 @@ final class NativeGitHistoryFileTests: XCTestCase {
     private func requireVersionFile(
         _ diff: DiffTab, before: Bool = false, file: StaticString = #filePath, line: UInt = #line
     ) async throws -> FileTab {
-        switch try await diff.readVersionPreview(before: before) {
+        await diff.prepareVersionPreview(before: before)
+        switch diff.presentedVersionPreview(before: before) {
         case .file(let preview): return preview
         case .missing: XCTFail("Version was unexpectedly absent", file: file, line: line)
         case .failed(let message): XCTFail(message, file: file, line: line)
+        case nil: XCTFail("Version was not published", file: file, line: line)
         }
         throw WorkspaceError.notFound
     }
@@ -124,10 +126,9 @@ final class NativeGitHistoryFileTests: XCTestCase {
         diff.showsVersionPreview = true
         let before = try await requireVersionFile(diff, before: true)
         let after = try await requireVersionFile(diff)
-        defer { before.retireContent(); after.retireContent() }
-        diff.focusedVersionFile = after
+        XCTAssertTrue(diff.focusedVersionFile === after)
         XCTAssertEqual(manager.focusedFontRole, .reader)
-        diff.focusedVersionFile = before
+        XCTAssertTrue(diff.focusVersionFile(before, before: true))
         XCTAssertEqual(manager.focusedFontRole, .editor)
         XCTAssertTrue(manager.canFind)
 
@@ -152,6 +153,106 @@ final class NativeGitHistoryFileTests: XCTestCase {
         XCTAssertFalse(editor.isEditable)
         XCTAssertTrue(editor.isSelectable)
         XCTAssertEqual(try git(["status", "--porcelain"], in: root), "")
+    }
+
+    func testVersionCommandsAndAssetRefreshFollowAcceptedRendererInRealPanel() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let note = root.appendingPathComponent("note.md")
+        let asset = root.appendingPathComponent("badge.svg")
+        let document = "# Saved version\n\n![badge](badge.svg)\n\nfind needle\n"
+        let original = Data("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"30\" height=\"30\"><rect width=\"30\" height=\"30\" fill=\"red\"/></svg>".utf8)
+        let changed = Data("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"30\" height=\"30\"><rect width=\"30\" height=\"30\" fill=\"green\"/></svg>".utf8)
+        try Data(document.utf8).write(to: note)
+        try original.write(to: asset)
+        try git(["add", "."], in: root)
+        try git(["commit", "-qm", "initial"], in: root)
+        try Data((document + "\nChanged worktree\n").utf8).write(to: note)
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([root])
+        manager.openDiff(repoRoot: root.path, path: "note.md", staged: false,
+                         untracked: false, origPath: nil)
+        let tab = try XCTUnwrap(manager.selectedProject?.selectedTab)
+        guard case .diff(let diff) = tab.content else { return XCTFail("Expected DiffTab") }
+        diff.showsVersionPreview = true
+        try await wait { !diff.isLoading }
+        let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 820, height: 420),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+        let host = NSHostingView(rootView: PanelContentView(
+            tab: tab, isFocused: false, canFocus: { true }, onFocused: {},
+            onNewBrowserTab: { _ in }, onNewFileTab: { _ in },
+            presentationWindow: { [weak window] in window }, resourceDirectory: root.path))
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderBack(nil)
+        func rendered(_ before: Bool) -> FileTab? {
+            if case .file(let file)? = diff.presentedVersionPreview(before: before) { return file }
+            return nil
+        }
+        try await wait {
+            host.layoutSubtreeIfNeeded()
+            return rendered(false)?.markdownFind?.window === window
+                && rendered(true)?.markdownFind?.window === window
+        }
+        let saved = try XCTUnwrap(rendered(false))
+        let baseline = try XCTUnwrap(rendered(true))
+        XCTAssertTrue(diff.focusedVersionFile === saved, "The visible after renderer is the default command target")
+        XCTAssertEqual(manager.focusedFontRole, .reader)
+        XCTAssertTrue(manager.canFind)
+        let savedRevision = saved.previewAssetRevision
+        let baselineRevision = baseline.previewAssetRevision
+        let unrelated = NSWindow()
+        unrelated.isReleasedWhenClosed = false
+        defer { unrelated.close() }
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: unrelated)
+        XCTAssertEqual(saved.previewAssetRevision, savedRevision)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        XCTAssertGreaterThan(saved.previewAssetRevision, savedRevision)
+        XCTAssertEqual(baseline.previewAssetRevision, baselineRevision)
+        let beforeGitAction = saved.previewAssetRevision
+        try changed.write(to: asset, options: .atomic)
+        workspaceApplication.reloadAfterGitAction(repository: root.path, scope: "local",
+                                                  affectedPaths: [asset.path])
+        XCTAssertGreaterThan(saved.previewAssetRevision, beforeGitAction,
+                             "A Git action on a dependency must refresh the mounted worktree preview")
+        XCTAssertEqual(baseline.previewAssetRevision, baselineRevision)
+        XCTAssertTrue(rendered(false) === saved)
+        let url = try XCTUnwrap(URL(string: "badge.svg"))
+        let savedAsset = try await saved.previewResource(in: nil).read(url, maxBytes: 4096)
+        let baselineAsset = try await baseline.previewResource(in: nil).read(url, maxBytes: 4096)
+        XCTAssertEqual(savedAsset, changed)
+        XCTAssertEqual(baselineAsset, original)
+        XCTAssertEqual(try Data(contentsOf: note), Data((document + "\nChanged worktree\n").utf8))
+
+        try git(["add", "note.md"], in: root)
+        manager.openDiff(repoRoot: root.path, path: "note.md", staged: true,
+                         untracked: false, origPath: nil)
+        guard case .diff(let staged)? = manager.selectedProject?.focusedContent else {
+            return XCTFail("Expected staged DiffTab")
+        }
+        staged.showsVersionPreview = true
+        try await wait { !staged.isLoading }
+        await staged.prepareVersionPreview(before: false)
+        guard case .file(let indexed)? = staged.presentedVersionPreview(before: false) else {
+            return XCTFail("Expected staged renderer")
+        }
+        let indexedAsset = try await indexed.previewResource(in: nil).read(url, maxBytes: 4096)
+        XCTAssertEqual(indexedAsset, original)
+        try git(["add", "badge.svg"], in: root)
+        let generation = staged.versionPreviewRevision
+        workspaceApplication.reloadAfterGitAction(repository: root.path, scope: "local",
+                                                  affectedPaths: [asset.path], indexOnly: true)
+        XCTAssertGreaterThan(staged.versionPreviewRevision, generation,
+                             "Index-only Git actions must invalidate dependent staged previews")
+        await staged.prepareVersionPreview(before: false)
+        guard case .file(let updated)? = staged.presentedVersionPreview(before: false) else {
+            return XCTFail("Expected refreshed staged renderer")
+        }
+        let newIndexedAsset = try await updated.previewResource(in: nil).read(url, maxBytes: 4096)
+        XCTAssertEqual(newIndexedAsset, changed)
     }
 
     func testImmutableVersionPreviewSurvivesRemountWithoutGitAndRetiresOnlyOnClose() async throws {
@@ -231,7 +332,7 @@ final class NativeGitHistoryFileTests: XCTestCase {
         }
         let baseline = try await prepared(working, before: true)
         let saved = try await prepared(working, before: false)
-        working.focusedVersionFile = saved
+        XCTAssertTrue(working.focusVersionFile(saved, before: false))
         working.reload()
         try await wait { !working.isLoading }
         let unchangedBaseline = try await prepared(working, before: true)
@@ -257,6 +358,8 @@ final class NativeGitHistoryFileTests: XCTestCase {
         XCTAssertEqual(replacement.text, changed)
         XCTAssertTrue(working.focusedVersionFile === replacement)
         XCTAssertEqual(saved.text, "")
+        XCTAssertFalse(working.focusVersionFile(saved, before: false), "An obsolete view cannot retarget commands")
+        XCTAssertTrue(working.focusedVersionFile === replacement)
         let retainedBaseline = try await prepared(working, before: true)
         XCTAssertTrue(retainedBaseline === baseline)
         let staged = DiffTab(repoRoot: root.path, path: "note.md", source: .staged,
@@ -310,7 +413,7 @@ final class NativeGitHistoryFileTests: XCTestCase {
         let prior = try await requireVersionFile(index, before: true)
         let staged = try await requireVersionFile(index)
         let saved = try await requireVersionFile(working)
-        defer { prior.retireContent(); staged.retireContent(); saved.retireContent() }
+        defer { index.retireContent(); working.retireContent() }
         XCTAssertTrue(prior.text.hasPrefix("# commit"))
         XCTAssertTrue(staged.text.hasPrefix("# staged"))
         XCTAssertTrue(saved.text.hasPrefix("# working"))
@@ -349,6 +452,7 @@ final class NativeGitHistoryFileTests: XCTestCase {
                                 untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared, workspaceIdentity: nil)
         try await wait { !historical.isLoading }
         let raw = try await requireVersionFile(historical)
+        defer { historical.retireContent() }
         XCTAssertEqual(raw.text, prior.text)
         let dirty = try git(["-c", "core.quotePath=false", "diff", "--name-only"], in: root)
         XCTAssertEqual(Set(dirty.split(separator: "\n").map(String.init)), [note, "figure.png"])
@@ -398,10 +502,13 @@ final class NativeGitHistoryFileTests: XCTestCase {
         XCTAssertEqual(a.pixelSize.width, 2)
         XCTAssertEqual(b.pixelSize.width, 5)
         XCTAssertFalse(old.canAnnotateImage || new.canAnnotateImage)
-        guard case .missing = try await deleted.readVersionPreview(before: false) else {
+        defer { imageDiff.retireContent(); deleted.retireContent() }
+        await deleted.prepareVersionPreview(before: false)
+        guard case .missing? = deleted.presentedVersionPreview(before: false) else {
             return XCTFail("A deletion is absent, not an empty preview")
         }
         let artwork = try await requireVersionFile(deleted, before: true)
+        XCTAssertTrue(deleted.focusedVersionFile === artwork, "Deleted files target the surviving side")
         await artwork.showSVGPreview(request: artwork.textPreviewRequestID)
         XCTAssertNotNil(artwork.svgPreview?.drawing)
 
@@ -419,7 +526,7 @@ final class NativeGitHistoryFileTests: XCTestCase {
         window.isReleasedWhenClosed = false
         window.contentView = host
         window.orderBack(nil)
-        defer { grid.retireContent(); window.close() }
+        defer { csv.retireContent(); window.close() }
         try await wait {
             host.layoutSubtreeIfNeeded()
             return grid.delimitedTable.grid?.table.numberOfRows == 1
@@ -459,7 +566,7 @@ final class NativeGitHistoryFileTests: XCTestCase {
                                workspaceIdentity: nil)
             try await wait { !diff.isLoading }
             let preview = try await requireVersionFile(diff)
-            defer { preview.retireContent() }
+            defer { diff.retireContent() }
             let request = try XCTUnwrap(preview.gifFramesRequest())
             let frames = try await request()
             XCTAssertEqual(frames.count, 2)
@@ -508,7 +615,7 @@ final class NativeGitHistoryFileTests: XCTestCase {
             let diff = revision(URL(fileURLWithPath: name).lastPathComponent)
             try await wait { !diff.isLoading }
             let preview = try await requireVersionFile(diff)
-            defer { preview.retireContent() }
+            defer { diff.retireContent() }
             guard case .document(let document) = preview.content else {
                 XCTFail("The native document loader must recognize " + name)
                 continue
@@ -526,12 +633,13 @@ final class NativeGitHistoryFileTests: XCTestCase {
         let unsafe = revision("unsafe.pdf")
         try await wait { !unsafe.isLoading }
         let rejected = try await requireVersionFile(unsafe)
+        defer { unsafe.retireContent() }
         guard case .unavailable = rejected.content else { return XCTFail("Active PDF content was not rejected") }
 
         let audio = revision("sound.wav")
         try await wait { !audio.isLoading }
         let playable = try await requireVersionFile(audio)
-        defer { playable.retireContent() }
+        defer { audio.retireContent() }
         guard case .media(let native) = playable.content else { return XCTFail("WAV must use native playback") }
         XCTAssertEqual(native.kind, .audio)
         XCTAssertNotNil(playable.mediaPlayer)

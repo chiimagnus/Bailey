@@ -1896,6 +1896,70 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: note, encoding: .utf8), "# Saved worktree\n\nUNSTAGED_VERSION_BODY\n")
     }
 
+    func testStagedMarkdownFindFollowsRenderedSideViaFileMenu() throws {
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let note = try fixture.file("note.md", text: "# Committed\n\nBASE_VERSION_BODY\n")
+        try fixture.initializeGit()
+        try "## Indexed\n\nINDEX_VERSION_BODY\n".write(to: note, atomically: true, encoding: .utf8)
+        try fixture.git(["add", "--", "note.md"])
+        let index = try fixture.git(["show", ":note.md"])
+        let worktree = try Data(contentsOf: note)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let window = app.windows.firstMatch
+        let row = window.descendants(matching: .any).matching(identifier: "bailey.tree.file")
+            .matching(NSPredicate(format: "label ENDSWITH %@", ", note.md")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 25))
+        row.click()
+        let staged = window.buttons.matching(identifier: "bailey.tab.diff")
+            .matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", "note.md", "Staged")).firstMatch
+        XCTAssertTrue(staged.waitForExistence(timeout: 15))
+        // Selecting the Git tree row does not transfer keyboard focus to the
+        // comparison. Focus its source before toggling the presentation.
+        let canonical = window.textViews.matching(identifier: "bailey.diff.canonical").firstMatch
+        let split = window.textViews.matching(identifier: "bailey.diff.readonly-new").firstMatch
+        let mounted = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            canonical.exists || split.exists
+        }, object: nil)
+        guard XCTWaiter.wait(for: [mounted], timeout: 15) == .completed else {
+            return XCTFail("The staged source must be mounted")
+        }
+        let source = canonical.exists ? canonical : split
+        XCTAssertTrue(source.isHittable)
+        source.click()
+        let fileMenu = app.menuBars.menuBarItems["File"]
+        fileMenu.click()
+        let showPreview = WorkspaceUITestSupport.menuItem("Show Preview", in: fileMenu)
+        XCTAssertTrue(showPreview.waitForExistence(timeout: 8))
+        XCTAssertTrue(showPreview.isEnabled)
+        showPreview.click()
+
+        let before = window.staticTexts["BASE_VERSION_BODY"].firstMatch
+        let after = window.staticTexts["INDEX_VERSION_BODY"].firstMatch
+        XCTAssertTrue(before.waitForExistence(timeout: 15))
+        XCTAssertTrue(after.waitForExistence(timeout: 15))
+        func verifyFind(in text: XCUIElement) throws {
+            let reader = try XCTUnwrap(window.scrollViews.matching(identifier: "bailey.markdown.preview")
+                .allElementsBoundByIndex.first {
+                    $0.frame.contains(CGPoint(x: text.frame.midX, y: text.frame.midY))
+                })
+            app.typeKey("f", modifierFlags: .command)
+            let query = window.textFields["bailey.find.query"].firstMatch
+            guard query.waitForExistence(timeout: 10) else {
+                return XCTFail("Find did not open in the focused comparison")
+            }
+            XCTAssertTrue(reader.frame.contains(CGPoint(x: query.frame.midX, y: query.frame.midY)))
+            window.buttons["bailey.find.close"].firstMatch.click()
+        }
+        // Opening the preview through the File menu must default to After,
+        // then follow a deliberate change of the rendered side.
+        try verifyFind(in: after)
+        before.click()
+        try verifyFind(in: before)
+        XCTAssertEqual(try fixture.git(["show", ":note.md"]), index)
+        XCTAssertEqual(try Data(contentsOf: note), worktree)
+    }
+
     func testFolderInlineStageAndUnstageAreScopedToThatDirectory() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         let insideA = try fixture.file("selected/a.txt", text: "A old\n")
