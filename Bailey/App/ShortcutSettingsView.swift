@@ -5,8 +5,7 @@ struct ShortcutSettingsEntry: Identifiable {
     let command: ShortcutCommand
     let binding: ShortcutBinding?
     let hasOverride: Bool
-    var conflict: ShortcutCommand?
-    var overrideHasUnsupportedModifiers = false
+    var issue: ShortcutBindingError?
 
     var id: ShortcutCommand { command }
     var category: ShortcutCommand.Category { command.category }
@@ -21,8 +20,7 @@ struct ShortcutSettingsEntry: Identifiable {
     static func entries(in settings: AppSettings) -> [Self] {
         ShortcutCommand.allCases.filter(\.isCustomizable).map {
             Self(command: $0, binding: settings.shortcutBinding(for: $0),
-                 hasOverride: settings.hasShortcutOverride(for: $0), conflict: settings.shortcutConflict(for: $0),
-                 overrideHasUnsupportedModifiers: settings.shortcutOverrideHasUnsupportedModifiers(for: $0))
+                 hasOverride: settings.hasShortcutOverride(for: $0), issue: settings.shortcutIssue(for: $0))
         }
     }
 }
@@ -152,12 +150,19 @@ struct ShortcutSettingsSections: View {
 
     private func message(for entry: ShortcutSettingsEntry) -> LocalizedStringResource? {
         if let issue, issue.command == entry.command { return issue.message }
-        if entry.overrideHasUnsupportedModifiers {
+        switch entry.issue {
+        case .unsupportedModifiers:
             return LocalizedStringResource("Unsupported modifiers; using the default shortcut.", table: "Settings")
+        case .unsupported:
+            return LocalizedStringResource("Invalid shortcut; using the default.", table: "Settings")
+        case .reserved:
+            return LocalizedStringResource("Reserved shortcut; using the default.", table: "Settings")
+        case .conflict(let owner):
+            let name = String(localized: owner.title)
+            return LocalizedStringResource("Conflicts with \(name); using the default shortcut.", table: "Settings")
+        case nil:
+            return nil
         }
-        guard let conflict = entry.conflict else { return nil }
-        let name = String(localized: conflict.title)
-        return LocalizedStringResource("Conflicts with \(name); using the default shortcut.", table: "Settings")
     }
 
     private func capture(_ input: ShortcutCaptureInput, for command: ShortcutCommand) -> Bool {

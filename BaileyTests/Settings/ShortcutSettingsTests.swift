@@ -12,11 +12,11 @@ final class ShortcutSettingsTests: XCTestCase {
         let customFolder = ShortcutSettingsEntry(command: .newWindow, binding: custom, hasOverride: true)
         let unassigned = ShortcutSettingsEntry(command: .commandPalette, binding: nil, hasOverride: true)
         let conflicted = ShortcutSettingsEntry(command: .focusAddressBar, binding: ShortcutCommand.focusAddressBar.defaultBinding,
-                                               hasOverride: true, conflict: .newWindow)
+                                               hasOverride: true, issue: .conflict(.newWindow))
         let entries = [defaultFile, customFolder, unassigned, conflicted]
         var search = ShortcutSettingsSearch()
         XCTAssertEqual(entries.filter(search.includes).map(\.id), [.showFiles, .newWindow, .commandPalette, .focusAddressBar])
-        XCTAssertEqual(entries.filter(search.includes).compactMap(\.conflict), [.newWindow])
+        XCTAssertEqual(entries.filter(search.includes).compactMap(\.issue), [.conflict(.newWindow)])
 
         search.query = "  nEw WINDOW "
         XCTAssertEqual(entries.filter(search.includes).map(\.id), [.newWindow])
@@ -60,7 +60,7 @@ final class ShortcutSettingsTests: XCTestCase {
     func testScopeHintDescribesTheEffectiveBindingRatherThanTheStoredOverride() {
         let position = ShortcutCommand.tabPosition1
         let fallback = ShortcutSettingsEntry(command: position, binding: position.defaultBinding,
-                                             hasOverride: true, conflict: .showFiles)
+                                             hasOverride: true, issue: .conflict(.showFiles))
         let scoped: [EventModifiers] = [.control, .option, .shift, [.control, .option, .shift]]
         for flags in scoped {
             let custom = ShortcutSettingsEntry(command: .showFiles, binding: .init(key: "j", modifiers: flags),

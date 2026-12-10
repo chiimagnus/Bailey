@@ -300,12 +300,8 @@ final class AppSettings {
         return binding.keyboardShortcut
     }
 
-    func shortcutConflict(for command: ShortcutCommand) -> ShortcutCommand? {
-        shortcutPreferences.conflicts[command]
-    }
-
-    func shortcutOverrideHasUnsupportedModifiers(for command: ShortcutCommand) -> Bool {
-        shortcutPreferences.overrideHasUnsupportedModifiers(for: command)
+    func shortcutIssue(for command: ShortcutCommand) -> ShortcutBindingError? {
+        shortcutPreferences.issues[command]
     }
 
     func setShortcut(_ binding: ShortcutBinding?, for command: ShortcutCommand) throws {
