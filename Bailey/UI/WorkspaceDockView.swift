@@ -341,10 +341,13 @@ private struct DockTreeView: View {
             let hidden = project?.dock.hiddenGroupIDs(in: node) ?? []
             let layout = DockLayout(node, in: bounds, resizing: resizing, hiddenGroupIDs: hidden)
             let visiblePanes = layout.panes
-            let topLeft = visiblePanes.first?.id
-            let topRight = visiblePanes.last { $0.frame.minY == bounds.minY }?.id
             let leftGroups = project == nil ? [] : node.sideGroups(.left)
             let rightGroups = project == nil ? [] : node.sideGroups(.right)
+            let spacing = DockMetrics.itemSpacing
+            let buttonSlot = DockMetrics.itemHeight + spacing
+            let nativeReserve = manager.isFullScreen ? 0 : WindowChromeAccessor.leadingReserve
+            let leftReserve = nativeReserve + (leftGroups.isEmpty ? 0 : buttonSlot)
+            let rightReserve = rightGroups.isEmpty ? 0 : buttonSlot
             ZStack(alignment: .topLeading) {
                 let emptyBodyID = project == nil ? layout.emptyProjectPaneID : nil
                 // Keep folded tool views mounted, outside the visible partition,
@@ -352,18 +355,20 @@ private struct DockTreeView: View {
                 ForEach(layout.allPanes) { pane in
                     let visible = pane.isVisible
                     let frame = visible ? pane.frame : pane.frame.offsetBy(dx: -pane.frame.maxX - 1, dy: 0)
+                    // Window-edge controls may cross a narrow split. Reserve their actual span, not a pane ID.
+                    let top = visible && frame.minY == bounds.minY
+                    let leading = min(frame.width, spacing + (top ? max(0, leftReserve - frame.minX) : 0))
+                    let trailing = min(frame.width - leading, spacing + (top ? max(0, frame.maxX - bounds.maxX + rightReserve) : 0))
                     Group {
                         if let project {
                             DockTabGroupView(
                                 group: pane.group, project: project, manager: manager,
-                                git: git, dragging: dragging, isTopLeft: pane.id == topLeft,
-                                showsLeftSideButton: !leftGroups.isEmpty && pane.id == topLeft,
-                                showsRightSideButton: !rightGroups.isEmpty && pane.id == topRight
+                                git: git, dragging: dragging, leadingInset: leading, trailingInset: trailing
                             )
                         } else {
                             EmptyDockGroup(
                                 group: pane.group, manager: manager,
-                                isTopLeft: pane.id == topLeft,
+                                leadingInset: leading, trailingInset: trailing,
                                 showsAddProject: pane.id == emptyBodyID
                             )
                         }
@@ -389,20 +394,24 @@ private struct DockTreeView: View {
                 }
             }
             .frame(width: geometry.size.width, height: geometry.size.height)
-            // The controls belong to the window edge, not a pane that may
-            // move away. Their slots are reserved within the existing headers.
+            // The controls and native titlebar reserve belong to the window, not a movable pane.
+            .overlay(alignment: .topLeading) {
+                if nativeReserve > 0 {
+                    WindowDragArea().frame(width: min(nativeReserve, bounds.width), height: DockMetrics.headerHeight)
+                }
+            }
             .overlay(alignment: .topLeading) {
                 if !leftGroups.isEmpty, let project {
                     sideButton(.left, project: project, collapsed: !leftGroups.isDisjoint(with: hidden))
-                        .padding(.leading, (manager.isFullScreen ? 0 : WindowChromeAccessor.leadingReserve) + 4)
-                        .padding(.top, (DockMetrics.headerHeight - 22) / 2)
+                        .padding(.leading, nativeReserve + spacing)
+                        .padding(.top, spacing)
                 }
             }
             .overlay(alignment: .topTrailing) {
                 if !rightGroups.isEmpty, let project {
                     sideButton(.right, project: project, collapsed: !rightGroups.isDisjoint(with: hidden))
-                        .padding(.trailing, 8)
-                        .padding(.top, (DockMetrics.headerHeight - 22) / 2)
+                        .padding(.trailing, spacing)
+                        .padding(.top, spacing)
                 }
             }
         }
@@ -410,7 +419,7 @@ private struct DockTreeView: View {
 
     private func sideButton(_ side: DockSide, project: Project, collapsed: Bool) -> some View {
         let title = side.toggleTitle(collapsed: collapsed)
-        return ChromeIconButton(systemImage: "sidebar.\(side.rawValue)", tooltip: title, iconSize: 14,
+        return ChromeIconButton(systemImage: "sidebar.\(side.rawValue)", tooltip: title,
                                 shortcut: AppSettings.shared.shortcut(for: side.shortcutCommand)) {
             guard manager.selectedProject === project else { return }
             manager.toggleDockSide(side)
@@ -457,27 +466,28 @@ private struct DockTreeView: View {
 private struct EmptyDockGroup: View {
     let group: DockGroup
     let manager: WorkspaceWindowModel
-    let isTopLeft: Bool
+    let leadingInset: CGFloat
+    let trailingInset: CGFloat
     let showsAddProject: Bool
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 4) {
-                if isTopLeft && !manager.isFullScreen {
-                    WindowDragArea().frame(width: WindowChromeAccessor.leadingReserve)
-                }
+            HStack(spacing: DockMetrics.itemSpacing) {
                 ForEach(group.items, id: \.self) { item in
                     Label(item.label(project: nil), systemImage: item.symbol)
                         .font(.system(size: 11.5))
                         .lineLimit(1)
                         .foregroundStyle(item == .projects ? .primary : .secondary)
-                        .padding(4)
+                        .padding(.horizontal, 4)
+                        .frame(height: DockMetrics.itemHeight)
                         .background(item == .projects ? Color.secondary.opacity(0.14) : .clear,
                                     in: RoundedRectangle(cornerRadius: 6))
                         .layoutPriority(1)
                 }
                 WindowDragArea().frame(maxWidth: .infinity)
             }
+            .padding(.leading, leadingInset)
+            .padding(.trailing, trailingInset)
             .frame(height: DockMetrics.headerHeight)
             let hasProjectsPanel = group.items.contains(.projects)
             ZStack {
@@ -550,9 +560,8 @@ struct DockTabGroupView: View {
     let manager: WorkspaceWindowModel
     let git: GitStatusModel
     let dragging: DockTabDragCoordinator
-    var isTopLeft = false
-    var showsLeftSideButton = false
-    var showsRightSideButton = false
+    var leadingInset = DockMetrics.itemSpacing
+    var trailingInset = DockMetrics.itemSpacing
     @State private var showingPanelPicker = false
     @FocusState private var panelPickerFocus: Bool
     @State private var isGroupHovered = false
@@ -668,26 +677,24 @@ struct DockTabGroupView: View {
 
     private var header: some View {
         GeometryReader { geometry in
+            let spacing = DockMetrics.itemSpacing
+            let buttonSlot = DockMetrics.itemHeight + spacing
+            let available = max(0, geometry.size.width - leadingInset - trailingInset)
+            let minimumTabWidth = group.items.isEmpty ? 0 : TabItemChrome.minimumWidth
             let comparison = displayedComparison
-            let layoutButtonWidth: CGFloat = comparison == nil ? 0 : 26
-            let sideButtonWidth: CGFloat = (showsLeftSideButton ? 26 : 0) + (showsRightSideButton ? 26 : 0)
-            let reserve = WindowChromeAccessor.leadingReserve
-            let dragWidth = isTopLeft && !manager.isFullScreen
-                ? (showsLeftSideButton ? reserve : min(reserve, max(0, geometry.size.width - 124 - layoutButtonWidth))) : 0
-            let leadingPadding: CGFloat = showsLeftSideButton && manager.isFullScreen ? 4 : 0
-            HStack(spacing: 4) {
-                if dragWidth > 0 { WindowDragArea().frame(width: dragWidth) }
-                if showsLeftSideButton { Color.clear.frame(width: 22, height: 22).allowsHitTesting(false) }
-                tabStrip(maxWidth: max(0, geometry.size.width - dragWidth - leadingPadding - 44 - layoutButtonWidth - sideButtonWidth))
-                if let (tabID, diff) = comparison {
+            // A narrow pane gives the scrollable tab first claim on the available width.
+            let fitsAdd = available >= minimumTabWidth + buttonSlot
+            let fitsDiff = comparison != nil && available >= minimumTabWidth + 2 * buttonSlot
+            let actionsWidth = (fitsAdd ? buttonSlot : 0) + (fitsDiff ? buttonSlot : 0)
+            HStack(spacing: spacing) {
+                tabStrip(maxWidth: available - actionsWidth)
+                if fitsDiff, let (tabID, diff) = comparison {
                     headerAction(.diffLayout) { diffLayoutButton(diff, tabID: tabID) }
                 }
-                headerAction(.addPanel) { panelAddButton }
-                WindowDragArea().frame(minWidth: 0, maxWidth: .infinity)
-                if showsRightSideButton { Color.clear.frame(width: 22, height: 22).allowsHitTesting(false) }
+                if fitsAdd { headerAction(.addPanel) { panelAddButton } }
             }
-            .padding(.leading, leadingPadding)
-            .padding(.trailing, 8)
+            .padding(.leading, leadingInset)
+            .padding(.trailing, trailingInset)
             .frame(height: geometry.size.height)
         }
     }
@@ -718,7 +725,6 @@ struct DockTabGroupView: View {
             systemImage: style.otherLayout.icon,
             tooltip: style.switchTitle,
             font: .system(size: 10, weight: .semibold),
-            iconSize: 14,
             shortcut: AppSettings.shared.shortcut(for: .diffLayout)
         ) {
             guard let window = manager.attachedWindow, window.isVisible, window.attachedSheet == nil,
@@ -738,8 +744,7 @@ struct DockTabGroupView: View {
         ChromeIconButton(
             systemImage: "plus",
             tooltip: String(localized: "Add Tab", table: "Interface"),
-            font: .system(size: 10, weight: .semibold),
-            iconSize: 14
+            font: .system(size: 10, weight: .semibold)
         ) { showingPanelPicker.toggle() }
         .accessibilityLabel(String(localized: "Add Tab", table: "Interface"))
         .accessibilityIdentifier("bailey.dock.addPanel")
@@ -849,7 +854,7 @@ struct DockTabGroupView: View {
         let draggedItems = Set(dragging.position?.items ?? [])
         return ScrollViewReader { scrollProxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 3) {
+                HStack(spacing: DockMetrics.itemSpacing) {
                     ForEach(group.items, id: \.self) { item in
                         let mounted = mountedTabItems.contains(item)
                         let selected = selectedItems.contains(item)
@@ -907,8 +912,7 @@ struct DockTabGroupView: View {
                     }
                 }
                 .scrollTargetLayout()
-                .padding(.leading, 4)
-                .padding(.trailing, 2)
+                .frame(height: DockMetrics.itemHeight)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
                     tabStripContentWidth = $0
                 }
@@ -924,8 +928,9 @@ struct DockTabGroupView: View {
             .frame(width: maxWidth, alignment: .leading)
             .clipped()
             .overlay(alignment: .trailing) {
-                if tabStripContentWidth > 0 && tabStripContentWidth < maxWidth {
-                    WindowDragArea().frame(width: maxWidth - tabStripContentWidth, height: DockMetrics.headerHeight)
+                let contentWidth = group.items.isEmpty ? 0 : tabStripContentWidth
+                if (group.items.isEmpty || contentWidth > 0) && contentWidth < maxWidth {
+                    WindowDragArea().frame(width: maxWidth - contentWidth, height: DockMetrics.headerHeight)
                 }
             }
             .background(TreeKeyboardHost(
