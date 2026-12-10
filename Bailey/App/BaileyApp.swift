@@ -518,16 +518,20 @@ private struct BaileyCommands: Commands {
                 .disabled((manager?.selectedProject?.dock.tabOrder.count ?? 0) < 2)
 
                 Button(String(localized: "Switch Recent Tab", table: "Interface")) {
-                    if let manager { manager.tabSwitcher.cycle(in: manager, reverse: false) }
+                    if let manager {
+                        manager.tabSwitcher.cycle(in: manager, reverse: false, holdingControl: NSEvent.modifierFlags.contains(.control))
+                    }
                 }
                 .keyboardShortcut(.tab, modifiers: .control)
-                .disabled((manager?.selectedProject?.tabs.count ?? 0) < 2)
+                .disabled(manager?.canSwitchRecentTabs != true)
 
                 Button(String(localized: "Switch Recent Tab Backward", table: "Interface")) {
-                    if let manager { manager.tabSwitcher.cycle(in: manager, reverse: true) }
+                    if let manager {
+                        manager.tabSwitcher.cycle(in: manager, reverse: true, holdingControl: NSEvent.modifierFlags.contains(.control))
+                    }
                 }
                 .keyboardShortcut(.tab, modifiers: [.control, .shift])
-                .disabled((manager?.selectedProject?.tabs.count ?? 0) < 2)
+                .disabled(manager?.canSwitchRecentTabs != true)
 
                 let entries = menuPresentation.panelEntries(for: manager?.selectedProject)
                 if !entries.isEmpty {

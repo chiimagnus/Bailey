@@ -618,8 +618,7 @@ struct DockTabGroupView: View {
             guard let manager, let project else { return false }
             return manager.selectedProject === project
                 && manager.attachedWindow?.isKeyWindow == true && NSApp.isActive
-                && !manager.isCommandPaletteVisible && !manager.isSSHFolderPickerVisible
-                && manager.attachedWindow?.attachedSheet == nil
+                && !manager.workspaceInputCovered && manager.attachedWindow?.attachedSheet == nil
         }
     }
 
@@ -630,8 +629,8 @@ struct DockTabGroupView: View {
     }
 
     private func focusGroup() {
-        guard manager.selectedProject === project, !manager.isCommandPaletteVisible,
-              !manager.isSSHFolderPickerVisible, manager.attachedWindow?.attachedSheet == nil,
+        guard manager.selectedProject === project, !manager.workspaceInputCovered,
+              manager.attachedWindow?.attachedSheet == nil,
               !project.dock.hiddenGroupIDs.contains(group.id) else { return }
         project.dock.activate(group.id)
         if case .tab(let id)? = project.dock.root.group(id: group.id)?.selected,
@@ -674,7 +673,9 @@ struct DockTabGroupView: View {
             focusesEmptySpace: active?.tabID == nil,
             canFocus: { canFocusGroup() && dragging.position == nil && !tabKeyboardFocused },
             onFocused: { if dragging.position == nil && !tabKeyboardFocused { focusGroup() } },
-            onPrimaryClick: { project.dock.clearContextTarget() }
+            onPrimaryClick: {
+                if !manager.workspaceInputCovered { project.dock.clearContextTarget() }
+            }
         ).id(project.id))
         .contentShape(Rectangle())
         .onHover { isGroupHovered = $0 }

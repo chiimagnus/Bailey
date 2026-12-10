@@ -136,6 +136,7 @@ final class WorkspaceWindowModel {
             for project in projects where !oldValue.contains(where: { $0 === project }) {
                 bind(project)
             }
+            tabSwitcher.reconcile()
             requestSave()
         }
     }
@@ -324,6 +325,14 @@ final class WorkspaceWindowModel {
     private(set) var isCommandPaletteVisible = false
     private(set) var isSSHFolderPickerVisible = false
     let tabSwitcher = TabSwitcherController()
+    var workspaceInputCovered: Bool {
+        isCommandPaletteVisible || isSSHFolderPickerVisible || tabSwitcher.isPresented
+    }
+    var canSwitchRecentTabs: Bool {
+        !isClosed && !isCommandPaletteVisible && !isSSHFolderPickerVisible
+            && dialogs.sheet == nil && dialogs.notice == nil && attachedWindow?.attachedSheet == nil
+            && (selectedProject?.tabs.count ?? 0) > 1 && selectedProject?.selectedTabID != nil
+    }
 
     private var savesSpaces: Bool {
         spaces.count > 1 || !spaces[0].name.isEmpty || spaces[0].icon != Space.Dog.face.rawValue
@@ -683,6 +692,7 @@ final class WorkspaceWindowModel {
         } else {
             sshPickerPreviousResponder = nil
         }
+        tabSwitcher.cancel()
         isSSHFolderPickerVisible = true
     }
 
@@ -761,7 +771,10 @@ final class WorkspaceWindowModel {
     }
 
     private func bind(_ project: Project) {
-        project.onSnapshotChange = { [weak self] in self?.requestSave() }
+        project.onSnapshotChange = { [weak self] in
+            self?.tabSwitcher.reconcile()
+            self?.requestSave()
+        }
         project.onClosedTab = { [weak self] tab in
             guard let self, !self.isClosed else { return }
             self.rememberClosed(.tab(tab))
@@ -779,7 +792,9 @@ final class WorkspaceWindowModel {
             })
         }
         project.dock.onActiveItemChange = { [weak self, weak project] previous, _ in
-            guard let self, let project, !self.openingFilesAfterExplicitReveal else { return }
+            guard let self, let project else { return }
+            self.tabSwitcher.reconcile()
+            guard !self.openingFilesAfterExplicitReveal else { return }
             self.autoRevealActiveFile(in: project, previous: previous)
         }
     }
@@ -2069,6 +2084,7 @@ final class WorkspaceWindowModel {
             } else {
                 commandPalettePreviousResponder = nil
             }
+            tabSwitcher.cancel()
             isCommandPaletteVisible = true
         }
     }
@@ -2102,7 +2118,7 @@ final class WorkspaceWindowModel {
         DispatchQueue.main.async {
             guard let window, NSApp.isActive, window.isKeyWindow,
                   window === self.window, window.attachedSheet == nil,
-                  !self.isCommandPaletteVisible, !self.isSSHFolderPickerVisible else { return }
+                  !self.workspaceInputCovered else { return }
             // A later command or project change must always own the new focus.
             if let current = window.firstResponder,
                self.isStableWorkspaceResponder(current),

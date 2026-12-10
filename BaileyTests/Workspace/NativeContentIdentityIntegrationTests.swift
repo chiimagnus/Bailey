@@ -466,6 +466,50 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
                        "A terminal without scrollback must not expose an inert scrollbar")
     }
 
+    func testTabSwitcherOwnsInputAboveNativeDockGroups() async throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let project = Project(customDirectory: root.path, layout: manager.dockLayout)
+        manager.projects = [project]
+        manager.selectedProjectID = project.id
+        let tabs = (0..<2).map { _ in PaneTab(content: .browser(BrowserTab(initialFocus: .none))) }
+        for tab in tabs { project.append(tab) }
+        let filesGroup = try XCTUnwrap(project.dock.group(containing: .files))
+        let originalGroup = try XCTUnwrap(project.dock.activeGroupID)
+        XCTAssertNotEqual(originalGroup, filesGroup.id)
+        let host = NSHostingView(rootView: ContentView(manager: manager))
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 1100, height: 650),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderFront(nil)
+        defer { window.contentView = nil; window.close() }
+        func readers(_ view: NSView) -> [DockGroupFocusView] {
+            (view as? DockGroupFocusView).map { [$0] } ?? view.subviews.flatMap(readers)
+        }
+        try await wait {
+            host.layoutSubtreeIfNeeded()
+            return readers(host).contains { $0.groupID == filesGroup.id && $0.onFocused != nil }
+        }
+        let reader = try XCTUnwrap(readers(host).first { $0.groupID == filesGroup.id })
+        XCTAssertTrue(manager.tabSwitcher.cycle(in: manager, reverse: false, holdingControl: true))
+        // The native reader also observes events over the floating switcher.
+        reader.onFocused?()
+        XCTAssertEqual(project.dock.activeGroupID, originalGroup)
+        XCTAssertEqual(project.selectedTabID, tabs.last?.id)
+        XCTAssertTrue(manager.tabSwitcher.isPresented)
+        manager.tabSwitcher.finish()
+        XCTAssertEqual(project.selectedTabID, tabs.first?.id)
+        XCTAssertFalse(manager.tabSwitcher.isPresented)
+        reader.onFocused?()
+        XCTAssertEqual(project.dock.activeGroupID, filesGroup.id)
+    }
+
     func testTabSwitcherCardsAndViewportFollowInterfaceFont() async throws {
         let settings = AppSettings.shared
         let previous = settings.panelFontSize
@@ -479,7 +523,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         let tabs = (0..<8).map { _ in PaneTab(content: .browser(BrowserTab(initialFocus: .none))) }
         for tab in tabs { project.append(tab) }
         let selected = project.selectedTabID
-        XCTAssertTrue(manager.tabSwitcher.cycle(in: manager, reverse: false))
+        XCTAssertTrue(manager.tabSwitcher.cycle(in: manager, reverse: false, holdingControl: true))
         let highlighted = manager.tabSwitcher.highlightedTabID
         let host = NSHostingView(rootView: TabSwitcherOverlay(project: project, controller: manager.tabSwitcher))
         host.sizingOptions = []
@@ -534,7 +578,7 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
         project.append(target)
         project.append(other)
         XCTAssertEqual(project.selectedTabID, other.id)
-        XCTAssertTrue(manager.tabSwitcher.cycle(in: manager, reverse: false))
+        XCTAssertTrue(manager.tabSwitcher.cycle(in: manager, reverse: false, holdingControl: true))
 
         let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 1000, height: 650),
                               styleMask: [.borderless], backing: .buffered, defer: false)
