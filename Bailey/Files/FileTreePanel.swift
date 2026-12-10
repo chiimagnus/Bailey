@@ -770,7 +770,7 @@ private struct FileTreeRow: View {
     }
 
     private var renameRow: some View {
-        HStack(spacing: TreeRowStyle.iconSpacing) {
+        HStack(spacing: TreeRowStyle.iconSpacing * fontScale) {
             TreeRowIcon(row: item, scale: fontScale)
             if !item.compactPrefix.isEmpty {
                 Text(item.compactPrefix.map(\.name).joined(separator: " / ") + " /")
@@ -793,7 +793,7 @@ private struct FileTreeRow: View {
     }
 
     private var draftRow: some View {
-        HStack(spacing: TreeRowStyle.iconSpacing) {
+        HStack(spacing: TreeRowStyle.iconSpacing * fontScale) {
             TreeRowIcon(row: item, scale: fontScale)
             nameField(item.isDirectory
                 ? String(localized: "Folder name", table: "Sidebar")

@@ -418,7 +418,7 @@ struct TreeRowSurface<Content: View>: View {
 
     var body: some View {
         content(isHovering, TreeRowLayout(
-            leadingInset: leadingInset + CGFloat(depth) * TreeRowStyle.indent,
+            leadingInset: leadingInset + CGFloat(depth) * TreeRowStyle.indent * scale,
             trailingInset: trailingInset,
             height: height ?? TreeRowStyle.rowHeight(scale)
         ))
@@ -432,7 +432,7 @@ struct TreeRowSurface<Content: View>: View {
             .padding(.horizontal, outerInset)
             .background {
                 if showsGuides {
-                    TreeGuideBackground(depth: depth, leadingInset: outerInset + leadingInset)
+                    TreeGuideBackground(depth: depth, leadingInset: outerInset + leadingInset, scale: scale)
                 }
             }
     }
@@ -455,11 +455,11 @@ struct TreeRowIcon: View {
             let folder = Image(systemName: TreeRowStyle.folderSymbol(expanded: row.isExpanded))
                 .font(.system(size: 11 * scale))
                 .foregroundStyle(color)
-                .frame(width: TreeRowStyle.iconSize, height: TreeRowStyle.iconSize)
+                .frame(width: TreeRowStyle.iconSize * scale, height: TreeRowStyle.iconSize * scale)
             icon(folder, aliasColor: linked ? color : nil)
         } else {
             let variant = MaterialFileIcon.variant(forPath: path ?? row.path, light: colorScheme == .light)
-            icon(MaterialFileIconView.glyph(variant: variant, size: TreeRowStyle.iconSize),
+            icon(MaterialFileIconView.glyph(variant: variant, size: TreeRowStyle.iconSize * scale),
                  aliasColor: linked ? MaterialFileIcon.color(variant: variant) : nil)
                 .opacity(row.status == .deleted ? 0.6 : 1)
         }
@@ -468,24 +468,25 @@ struct TreeRowIcon: View {
     @ViewBuilder
     private func icon(_ base: some View, aliasColor: Color?) -> some View {
         if let aliasColor {
-            let side: CGFloat = 5.5
-            let offset = CGSize(width: 0.95, height: -1.25)
+            let side = 5.5 * scale
+            let offset = CGSize(width: 0.95 * scale, height: -1.25 * scale)
             base
                 .mask {
-                    let size = TreeRowStyle.iconSize
-                    let gap = CGRect(x: side / 2 + offset.width - 2.45,
-                                     y: size - side / 2 + offset.height - 2.45,
-                                     width: 4.9, height: 4.9)
+                    let size = TreeRowStyle.iconSize * scale
+                    let gapSize = 4.9 * scale
+                    let gap = CGRect(x: side / 2 + offset.width - gapSize / 2,
+                                     y: size - side / 2 + offset.height - gapSize / 2,
+                                     width: gapSize, height: gapSize)
                     // 仅裁剪图标，间隙直接显示行背景。
                     Path { path in
                         path.addRect(CGRect(x: 0, y: 0, width: size, height: size))
-                        path.addRoundedRect(in: gap, cornerSize: CGSize(width: 0.8, height: 0.8))
+                        path.addRoundedRect(in: gap, cornerSize: CGSize(width: 0.8 * scale, height: 0.8 * scale))
                     }
                     .fill(.white, style: FillStyle(eoFill: true))
                 }
                 .overlay(alignment: .bottomLeading) {
                     Image(systemName: "arrowshape.turn.up.right.fill")
-                        .font(.system(size: 3.85, weight: .semibold))
+                        .font(.system(size: 3.85 * scale, weight: .semibold))
                         .rotationEffect(.degrees(-40))
                         .foregroundStyle(aliasColor)
                         .frame(width: side, height: side)
@@ -506,6 +507,7 @@ struct TreeGuideBackground: View {
     @Environment(\.colorScheme) private var colorScheme
     let depth: Int
     var leadingInset = TreeRowStyle.leadingInset
+    let scale: CGFloat
 
     var body: some View {
         let _ = themeChanges.revision
@@ -513,8 +515,8 @@ struct TreeGuideBackground: View {
         Canvas { context, size in
             guard depth > 0 else { return }
             for level in 0..<depth {
-                let x = leadingInset + TreeRowStyle.iconSize / 2
-                    + CGFloat(level) * TreeRowStyle.indent
+                let x = leadingInset + TreeRowStyle.iconSize * scale / 2
+                    + CGFloat(level) * TreeRowStyle.indent * scale
                 let line = Path(CGRect(x: x - 0.5, y: 0, width: 1, height: size.height))
                 context.fill(line, with: .color(guideColor.opacity(0.18)))
             }
@@ -600,7 +602,7 @@ private struct TreeRowLabel: View {
         let _ = themeChanges.revision
         let theme = Theme.terminal(dark: colorScheme == .dark)
         let text = Color(nsColor: theme.foregroundNSColor)
-        HStack(spacing: TreeRowStyle.iconSpacing) {
+        HStack(spacing: TreeRowStyle.iconSpacing * scale) {
             TreeRowIcon(row: row, path: iconPath, scale: scale)
             ViewThatFits(in: .horizontal) {
                 labels(theme: theme, text: text)
