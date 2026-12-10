@@ -78,16 +78,10 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertFalse(window.descendants(matching: .any)["bailey.settings.externalBrowser"].firstMatch.exists)
 
         choose("Git")
-        let checkout = window.descendants(matching: .any)["bailey.settings.git.warnCheckout"].firstMatch
-        let pushTag = window.descendants(matching: .any)["bailey.settings.git.warnTagPush"].firstMatch
-        XCTAssertTrue(checkout.waitForExistence(timeout: 5))
-        XCTAssertTrue(pushTag.exists)
-        XCTAssertEqual(String(describing: checkout.value ?? ""), "0")
-        XCTAssertEqual(String(describing: pushTag.value ?? ""), "0")
-        checkout.click()
-        pushTag.click()
-        XCTAssertEqual(String(describing: checkout.value ?? ""), "1")
-        XCTAssertEqual(String(describing: pushTag.value ?? ""), "1")
+        XCTAssertTrue(window.textViews["Custom Git hosting domains"].waitForExistence(timeout: 5))
+        XCTAssertFalse(window.staticTexts["Confirmations"].exists)
+        XCTAssertFalse(window.descendants(matching: .any)["bailey.settings.git.warnCheckout"].exists)
+        XCTAssertFalse(window.descendants(matching: .any)["bailey.settings.git.warnTagPush"].exists)
         let saved = try String(contentsOf: config, encoding: .utf8)
         XCTAssertFalse(saved.contains("git.always-accept-checkout"))
         XCTAssertFalse(saved.contains("git.always-proceed-push-tag"))

@@ -53,7 +53,7 @@ Window 菜单默认以 `⌘+`、`⌘-`、`⌘0` 按当前活动组的实际内�
 不因并排预览指向同一文件而误调源码。HTML／Browser 使用当前 WebView 的页面缩放；
 图片／SVG 使用现有图形视口缩放，恢复适应窗口；音视频保留系统控件，无字号命令。
 调整立即作用于同类内容，不重建终端、编辑器或预览文档。
-Git 提供树／列表布局、自部署托管域名映射和操作确认偏好。
+Git 提供树／列表布局和自部署托管域名映射。
 File Manager 配置 Files 树和快速打开共用的排除规则。
 「空间」用工具栏开关启用。有多个工作窗口时，先选择要管理的窗口；项目数只在总览显示，
 详情直接列出项目。详情与侧栏分类共用前进／后退，不另设「保存／取消」。
@@ -108,9 +108,6 @@ macOS 仍可能响应该组合，Bailey 不拦截它。不能检测 macOS 或第
 
 ## Git 设置与托管平台
 
-在「设置 → Git → 操作确认」可以重新开启此前在 Git 操作中选择不再显示的提示。
-检出提交的提示和标签推送的远端检查提示独立控制，不改变实际 Git 操作及保存保护。
-
 提交与仓库网页链接见 [Git 托管平台](git-graph.md#托管平台与-git-remotes)。
 自部署实例只需在「Self-hosted Git Providers」每行填写 `host=provider`，
 例如 `git.company.cn=gitlab`、`code.example.org=gitea`。
@@ -130,11 +127,6 @@ macOS 仍可能响应该组合，Bailey 不拦截它。不能检测 macOS 或第
 详情见 [文件可见性](files.md#文件可见性)。
 
 ## 设置传播
-
-Git 检出提交的“总是接受”写入 `git.always-accept-checkout`，默认关闭，仅略过游离 HEAD 确认。
-Tag 推送前的“以后总是继续”写入 `git.always-proceed-push-tag`，默认关闭，
-仅略过远端分支包含关系的启发式警告，不绕过 Git 真实推送权限和错误。
-两项跳过确认的偏好独立，默认均关闭。
 
 终端字体、配色、光标和 Option-as-Alt 变化即时作用于现有原生表面，不重建 Shell。
 只有 `AppSettings.shared` 会将外观和配色同步到整个 App；
@@ -168,7 +160,7 @@ Tag 推送前的“以后总是继续”写入 `git.always-proceed-push-tag`，�
 ## 验证
 
 `AppSettingsTests` 使用临时配置检查默认值、往返、无效类型、旧键清理及写入失败。
-`SettingsNavigationUITests` 检查核心功能与内置扩展的页面导航、配置隔离和操作确认恢复。
+`SettingsNavigationUITests` 检查核心功能与内置扩展的页面导航、配置隔离和旧键清理。
 `WorkspaceRetentionUITests` 在隔离 Bailey Dev 中通过 ⌘, 切换外观，
 核对临时 TOML 写入与重启后界面选项；终端的主题传播仍须验证同一 Shell 进程与原生显示，
 不由配置文件变化推断。

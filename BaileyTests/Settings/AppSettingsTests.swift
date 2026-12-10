@@ -463,25 +463,21 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: blocked), Data("unmodified".utf8))
     }
 
-    func testGitConsentCanBeChangedIndependentlyWithTemporaryConfig() throws {
-        let domain = "bailey-checkout-consent-\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
-        defer { defaults.removePersistentDomain(forName: domain) }
-        defaults.set(["en"], forKey: "AppleLanguages")
-        let settings = AppSettings(configURL: configURL, languageDefaults: defaults, languageDomain: domain)
-        XCTAssertEqual(settings.language, .english)
-        XCTAssertFalse(settings.gitAlwaysAcceptCheckout)
-        XCTAssertFalse(settings.gitAlwaysProceedPushTag)
-        settings.gitAlwaysAcceptCheckout = true
-        settings.gitAlwaysProceedPushTag = true
-        let saved = AppSettings(configURL: configURL)
-        XCTAssertTrue(saved.gitAlwaysAcceptCheckout)
-        XCTAssertTrue(saved.gitAlwaysProceedPushTag)
-        settings.gitAlwaysAcceptCheckout = false
-        XCTAssertFalse(AppSettings(configURL: configURL).gitAlwaysAcceptCheckout)
-        XCTAssertTrue(AppSettings(configURL: configURL).gitAlwaysProceedPushTag)
-        settings.gitAlwaysProceedPushTag = false
-        XCTAssertFalse(AppSettings(configURL: configURL).gitAlwaysProceedPushTag)
+    func testObsoleteGitConfirmationPreferencesAreNotPersisted() throws {
+        try """
+            git.always-accept-checkout = true
+            git.always-proceed-push-tag = true
+            editor.font-size = 19
+            git.host-providers = ["git.example.com=gitlab"]
+            """.write(to: configURL, atomically: true, encoding: .utf8)
+        let settings = AppSettings(configURL: configURL)
+        XCTAssertEqual(settings.gitHostingRules, ["git.example.com=gitlab"])
+        settings.fontSize = 21
+        let saved = try String(contentsOf: configURL, encoding: .utf8)
+        XCTAssertFalse(saved.contains("git.always-accept-checkout"))
+        XCTAssertFalse(saved.contains("git.always-proceed-push-tag"))
+        XCTAssertEqual(AppSettings(configURL: configURL).gitHostingRules, ["git.example.com=gitlab"])
+        XCTAssertEqual(AppSettings(configURL: configURL).fontSize, 21)
     }
 
     func testObservationTracksAllNativeTerminalSettingsWithTemporaryConfig() {

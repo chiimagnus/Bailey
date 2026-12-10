@@ -737,8 +737,8 @@ struct GitPanel: View {
                     model.createTag(named: name, at: commit.hash, replacing: nil, target: target) { success in
                         guard isCurrent() else { return }
                         if success {
-                            presentCreatedTagPush(name: name, to: remote, commitOID: commit.hash,
-                                                  target: target, isCurrent: isCurrent)
+                            pushCreatedTag(name: name, to: remote, commitOID: commit.hash,
+                                           target: target, isCurrent: isCurrent)
                         } else if model.operation?.gitError?.localizedCaseInsensitiveContains("already exists") == true {
                             presentTagReplacement(name: name, remote: remote, commit: commit,
                                                   target: target, isCurrent: isCurrent)
@@ -784,8 +784,8 @@ struct GitPanel: View {
                                 model.createTag(named: name, at: commit.hash,
                                                 replacing: previous, target: target) { success in
                                     guard success else { return }
-                                    presentCreatedTagPush(name: name, to: remote, commitOID: commit.hash,
-                                                          target: target, isCurrent: isCurrent)
+                                    pushCreatedTag(name: name, to: remote, commitOID: commit.hash,
+                                                   target: target, isCurrent: isCurrent)
                                 }
                             }
                         }
@@ -795,17 +795,13 @@ struct GitPanel: View {
         }
     }
 
-    private func presentCreatedTagPush(
+    private func pushCreatedTag(
         name: String, to remote: String?, commitOID: String, target: GitStatusModel.ActionTarget,
         isCurrent: @escaping @MainActor () -> Bool
     ) {
         guard let remote, isCurrent() else { return }
-        // New tags point directly at their commit; do not push a replacement tag object.
-        Task { @MainActor in
-            guard await model.referenceOID(named: "refs/tags/" + name, target: target) == commitOID,
-                  isCurrent() else { return }
-            presentTagPushWarning(name: name, commitOID: commitOID, oid: commitOID,
-                                  remotes: [remote], target: target, isCurrent: isCurrent)
+        performOperation(.branchMenu) {
+            model.pushTag(name, to: [remote], target: target, selectedOID: commitOID)
         }
     }
 
@@ -1221,53 +1217,14 @@ struct GitPanel: View {
                     title: String(localized: "Push Tag…", table: "Git"), detail: name)
                 presentGitForm(dialog.view) {
                     guard isCurrent() else { return }
-                    presentTagPushWarning(name: name, commitOID: commit.hash, oid: oid,
-                        remotes: dialog.selectedPushRemotes, target: target,
-                        isCurrent: isCurrent)
+                    performOperation(.branchMenu) {
+                        model.pushTag(name, to: dialog.selectedPushRemotes, target: target, selectedOID: oid)
+                    }
                 }
             }
         case .archive:
             presentArchiveDialog(reference: "refs/tags/" + name, objectOID: oid,
                 target: target, context: context, window: window, isCurrent: isCurrent)
-        }
-    }
-
-    private func presentTagPushWarning(
-        name: String, commitOID: String, oid: String, remotes: [String],
-        target: GitStatusModel.ActionTarget,
-        isCurrent: @escaping @MainActor () -> Bool
-    ) {
-        guard !remotes.isEmpty, isCurrent() else { return }
-        let push: @MainActor () -> Void = {
-            guard isCurrent() else { return }
-            performOperation(.branchMenu) {
-                model.pushTag(name, to: remotes, target: target, selectedOID: oid)
-            }
-        }
-        Task { @MainActor in
-            let unknown = await model.tagRemotesWithoutCommit(
-                commitOID, selected: remotes, target: target)
-            guard isCurrent(), let unknown else { return }
-            guard !settings.gitAlwaysProceedPushTag, !unknown.isEmpty else {
-                push()
-                return
-            }
-            presentGitDialog { finish in
-                GitDialogValueForm(
-                    title: String(localized: "Tag Commit May Not Be on the Remote", table: "Git"),
-                    detail: String(localized:
-                        "The selected commit was not found in locally tracked branches of: \(unknown.joined(separator: ", ")). Push the tag anyway?",
-                        table: "Git"),
-                    confirmTitle: String(localized: "Proceed to Push", table: "Git"),
-                    value: false, finish: finish
-                ) { always in
-                    Toggle(isOn: always) { Text("Always Proceed", tableName: "Git") }
-                } submit: { always in
-                    guard isCurrent() else { return }
-                    if always { settings.gitAlwaysProceedPushTag = true }
-                    push()
-                }
-            }
         }
     }
 
@@ -1403,9 +1360,6 @@ struct GitPanel: View {
                     )
                 }
             }
-            if action == .checkout, dialog?.alwaysAccept == true {
-                settings.gitAlwaysAcceptCheckout = true
-            }
             performOperation(.commitMenu) {
                 model.actOnCommit(
                     commit, action: action, target: target,
@@ -1434,7 +1388,7 @@ struct GitPanel: View {
                 )
             }
         }
-        if action == .checkout, settings.gitAlwaysAcceptCheckout, targets == [.current] {
+        if action == .checkout, targets == [.current] {
             execute(nil)
             return
         }

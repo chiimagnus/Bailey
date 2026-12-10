@@ -199,7 +199,6 @@ final class GitNativeDialogTests: XCTestCase {
             let dialog = GitCommitDialog(action: action, commit: merged, target: target, worktrees: [.current])
             XCTAssertEqual(dialog.isDestructive, action == .rebase || action == .reset || action == .drop)
             XCTAssertTrue(dialog.detail.contains(merged.shortHash))
-            XCTAssertFalse(dialog.alwaysAccept)
             XCTAssertEqual(dialog.parent, 1)
             XCTAssertFalse(dialog.recordOrigin)
             XCTAssertFalse(dialog.noCommit)
