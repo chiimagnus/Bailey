@@ -53,6 +53,7 @@ final class WorkspaceDockUITests: XCTestCase {
     }
 
     func testPhysicalOptionCommandBackslashReachesTheRealDock() throws {
+        try WorkspaceUITestSupport.requirePhysicalKeyboardAccess()
         try verifySideToggleShortcuts(physicalPunctuation: true)
     }
 
@@ -97,6 +98,7 @@ final class WorkspaceDockUITests: XCTestCase {
 
     func testSidedCustomBindingsDispatchIndependentlyInTheWorkspace() throws {
         continueAfterFailure = false
+        try WorkspaceUITestSupport.requirePhysicalKeyboardAccess()
         let fixture = try WorkspaceUITestFixture(in: self)
         _ = try fixture.file(".config/bailey-dev/config.toml", text: """
             shortcuts.toggle-left-panels = "left-command+b"

@@ -1,8 +1,56 @@
+import AppKit
 import CoreGraphics
 import XCTest
 
 @MainActor
 final class ShortcutSettingsUITests: XCTestCase {
+    func testLiveRecordingShowsSidedKeysBeforeSavingAndSearching() throws {
+        continueAfterFailure = false
+        try WorkspaceUITestSupport.requirePhysicalKeyboardAccess()
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    configurationHome: fixture.root, clipboardIsReadOnly: true)
+        let window = openShortcuts(in: app)
+        searchShortcuts("toggle left panels", in: window)
+        let row = shortcut("toggle-left-panels", in: window)
+        let keySearch = window.buttons["bailey.settings.shortcuts.keySearch"]
+        let config = configURL(in: fixture)
+        let initial = try Data(contentsOf: config)
+        let command = NSEvent.ModifierFlags.command.rawValue
+        func post(_ key: UInt16, _ bits: UInt, down: Bool) throws {
+            try WorkspaceUITestSupport.postPhysicalKey(in: app, key: key,
+                flags: NSEvent.ModifierFlags(rawValue: bits), down: down)
+        }
+        row.click()
+        assertValue("Press Shortcut", of: row)
+        try post(55, command | 8, down: true)
+        assertValue("L⌘", of: row)
+        try post(54, command | 24, down: true)
+        assertValue("⌘", of: row)
+        try post(55, command | 16, down: false)
+        assertValue("R⌘", of: row)
+        try post(11, command | 16, down: true)
+        assertValue("R⌘B", of: row)
+        XCTAssertEqual(try Data(contentsOf: config), initial, "Preview must not persist before release")
+        try post(11, command | 16, down: false)
+        try post(54, 0, down: false)
+        assertValue("R⌘B", of: row)
+        let saved = try String(contentsOf: config, encoding: .utf8)
+        XCTAssertTrue(saved.contains("shortcuts.toggle-left-panels = \"right-command+b\""))
+        keySearch.click()
+        assertValue("Press Shortcut", of: keySearch)
+        try post(54, command | 16, down: true)
+        assertValue("R⌘", of: keySearch)
+        try post(11, command | 16, down: true)
+        assertValue("R⌘B", of: keySearch)
+        XCTAssertTrue(row.exists)
+        try post(11, command | 16, down: false)
+        try post(54, 0, down: false)
+        assertValue("R⌘B", of: keySearch)
+        XCTAssertTrue(row.exists)
+        XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), saved)
+    }
+
     func testRecorderSuppressesMenuEquivalentsAndSearchesFromTheToolbar() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

@@ -455,6 +455,12 @@ struct ShortcutBinding: Hashable {
         return (left, right)
     }
 
+    static func modifierKeycaps(for flags: NSEvent.ModifierFlags) -> [String] {
+        let modifiers = eventModifiers(flags)
+        let sides = modifierSides(flags, modifiers: modifiers)
+        return modifierKeycaps(modifiers, left: sides.left, right: sides.right)
+    }
+
     private static func modifierKeycaps(_ modifiers: EventModifiers,
                                        left: EventModifiers, right: EventModifiers) -> [String] {
         modifierNames.compactMap { modifier in

@@ -161,6 +161,19 @@ enum WorkspaceUITestSupport {
         return app
     }
 
+    /// Request access before launching the isolated app so the system permission
+    /// prompt cannot interrupt a recorded chord or redirect keyboard input.
+    static func requirePhysicalKeyboardAccess() throws {
+        guard !CGPreflightPostEventAccess() else { return }
+        if ProcessInfo.processInfo.environment["BAILEY_REQUEST_KEYBOARD_EVENT_ACCESS"] == "1" {
+            if CGRequestPostEventAccess() { return }
+            throw NSError(domain: "BaileyUITestKeyboard", code: 4, userInfo: [
+                NSLocalizedDescriptionKey: "Approve event posting for BaileyUITests-Runner in System Settings > Privacy & Security > Accessibility, then rerun."
+            ])
+        }
+        throw XCTSkip("The UI runner lacks permission to post physical keyboard events")
+    }
+
     /// Send the real virtual key and device flags to the isolated app. XCTest
     /// typeKey cannot express modifier sides or reliably type Option punctuation.
     static func pressPhysicalShortcut(in app: XCUIApplication, key: UInt16,

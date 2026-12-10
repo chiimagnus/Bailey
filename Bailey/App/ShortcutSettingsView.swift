@@ -34,6 +34,7 @@ struct ShortcutSettingsSections: View {
     private struct Recording {
         let command: ShortcutCommand
         var hasFocus = false
+        var preview: [String] = []
     }
 
     private struct Issue {
@@ -66,6 +67,7 @@ struct ShortcutSettingsSections: View {
         let isRecording = recording?.command == entry.command
         let hasFocus = isRecording && recording?.hasFocus == true
         let prompt = String(localized: "Press Shortcut", table: "Settings")
+        let preview = hasFocus ? recording?.preview ?? [] : []
         return VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Text(entry.command.title)
@@ -76,17 +78,17 @@ struct ShortcutSettingsSections: View {
                         recording = Recording(command: entry.command)
                     }
                 } label: {
-                    if hasFocus {
+                    if hasFocus && preview.isEmpty {
                         Text(verbatim: prompt)
                             .fontWeight(.medium)
                             .foregroundStyle(Color.accentColor)
-                    } else if let binding = entry.binding {
-                        let keycaps = binding.keycaps
+                    } else if let keycaps = hasFocus ? preview : entry.binding?.keycaps {
                         HStack(spacing: 2) {
                             ForEach(keycaps.indices, id: \.self) { index in
                                 ConfirmationKeycap(text: keycaps[index])
                             }
                         }
+                        .foregroundStyle(hasFocus ? Color.accentColor : Color.primary)
                         .contentShape(.rect)
                     } else {
                         Text("Add Hotkey", tableName: "Settings")
@@ -95,7 +97,7 @@ struct ShortcutSettingsSections: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text(entry.command.title))
-                .accessibilityValue(hasFocus ? prompt :
+                .accessibilityValue(hasFocus ? (preview.isEmpty ? prompt : preview.joined()) :
                     entry.binding?.displayText ?? String(localized: "Unassigned", table: "Settings"))
                 .accessibilityIdentifier("bailey.settings.shortcuts.\(entry.command.rawValue)")
                 .tooltip(!isRecording && entry.hasScopedShortcut
@@ -171,6 +173,9 @@ struct ShortcutSettingsSections: View {
         case .focusAcquired:
             recording?.hasFocus = true
             return false
+        case .preview(let keys):
+            recording?.preview = keys
+            return false
         case .cancel:
             recording = nil
             issue = nil
@@ -224,6 +229,7 @@ struct ShortcutSettingsSections: View {
 enum ShortcutCaptureInput: Equatable {
     case cancel, focusAcquired, focusUnavailable, unsupported
     case binding(ShortcutBinding)
+    case preview([String])
 }
 
 extension ShortcutBinding {
@@ -236,18 +242,28 @@ extension ShortcutBinding {
 struct ShortcutCaptureStroke {
     private var pressed: Set<UInt16> = []
     private var pending: ShortcutCaptureInput?
+    private(set) var previewKeycaps: [String] = []
 
     mutating func receive(_ event: NSEvent) -> ShortcutCaptureInput? {
         switch event.type {
+        case .flagsChanged:
+            if pending == nil { previewKeycaps = ShortcutBinding.modifierKeycaps(for: event.modifierFlags) }
         case .keyDown:
             pressed.insert(event.keyCode)
             if !event.isARepeat {
                 let input = Self.input(for: event)
-                if pending == nil || input == .cancel { pending = input }
+                if pending == nil || input == .cancel {
+                    pending = input
+                    if case .binding(let binding) = input { previewKeycaps = binding.keycaps }
+                    else { previewKeycaps = ShortcutBinding.modifierKeycaps(for: event.modifierFlags) }
+                }
             }
         case .keyUp:
             if pressed.remove(event.keyCode) != nil, pressed.isEmpty {
-                defer { pending = nil }
+                defer {
+                    pending = nil
+                    previewKeycaps = ShortcutBinding.modifierKeycaps(for: event.modifierFlags)
+                }
                 return pending
             }
         default: break
@@ -347,7 +363,7 @@ struct ShortcutKeyboardCapture: NSViewRepresentable {
                 return
             }
             let monitor = NSEvent.addLocalMonitorForEvents(
-                matching: [.keyDown, .keyUp, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
+                matching: [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
             ) { [weak self] event in
                 guard let self else { return event }
                 return self.filter(event)
@@ -384,9 +400,14 @@ struct ShortcutKeyboardCapture: NSViewRepresentable {
             guard let window, event.window === window, window.isKeyWindow,
                   window.firstResponder === self else { return event }
             switch event.type {
-            case .keyDown, .keyUp:
-                if let input = stroke.receive(event), onInput(input) { stop() }
-                return nil
+            case .keyDown, .keyUp, .flagsChanged:
+                let before = stroke.previewKeycaps
+                let input = stroke.receive(event)
+                if before != stroke.previewKeycaps, onInput(.preview(stroke.previewKeycaps)) {
+                    stop()
+                } else if let input, onInput(input) { stop() }
+                // Flags changes also reach AppKit so its native modifier state stays current.
+                return event.type == .flagsChanged ? event : nil
             default:
                 cancel()
                 return event

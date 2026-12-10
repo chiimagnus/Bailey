@@ -75,6 +75,36 @@ final class ShortcutSettingsTests: XCTestCase {
         XCTAssertFalse(unbound.hasScopedShortcut)
     }
 
+    func testRecordingPreviewsEachModifierAndChordBeforeKeyUp() throws {
+        var stroke = ShortcutCaptureStroke()
+        func flags(_ bits: UInt, _ code: UInt16) throws -> NSEvent {
+            let cg = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true))
+            cg.flags = CGEventFlags(rawValue: UInt64(bits))
+            return try XCTUnwrap(NSEvent(cgEvent: cg))
+        }
+        let command = NSEvent.ModifierFlags.command.rawValue
+        let option = NSEvent.ModifierFlags.option.rawValue
+        XCTAssertNil(stroke.receive(try flags(command | 8, 55)))
+        XCTAssertEqual(stroke.previewKeycaps, ["L⌘"])
+        XCTAssertNil(stroke.receive(try flags(command | 24, 54)))
+        XCTAssertEqual(stroke.previewKeycaps, ["⌘"])
+        XCTAssertNil(stroke.receive(try flags(command | 16, 55)))
+        XCTAssertEqual(stroke.previewKeycaps, ["R⌘"])
+        XCTAssertNil(stroke.receive(try flags(command | option | 16 | 32, 58)))
+        XCTAssertEqual(stroke.previewKeycaps, ["L⌥", "R⌘"])
+        let chordFlags = NSEvent.ModifierFlags(rawValue: command | option | 16 | 32)
+        XCTAssertNil(stroke.receive(try event(.keyDown, key: "b", code: 11, flags: chordFlags)))
+        XCTAssertEqual(stroke.previewKeycaps, ["L⌥", "R⌘", "B"])
+        XCTAssertNil(stroke.receive(try flags(command | 16, 58)))
+        XCTAssertEqual(stroke.previewKeycaps, ["L⌥", "R⌘", "B"], "Keep the recognized chord until release")
+        XCTAssertEqual(stroke.receive(try event(.keyUp, key: "b", code: 11,
+            flags: NSEvent.ModifierFlags(rawValue: command | 16))),
+            .binding(.init(key: "b", modifiers: [.option, .command], left: .option, right: .command)))
+        XCTAssertEqual(stroke.previewKeycaps, ["R⌘"])
+        XCTAssertNil(stroke.receive(try flags(0, 54)))
+        XCTAssertTrue(stroke.previewKeycaps.isEmpty)
+    }
+
     func testRecorderCommitsOnceAfterHeldKeysRelease() throws {
         var stroke = ShortcutCaptureStroke()
         let command: NSEvent.ModifierFlags = [.command, .control]
