@@ -1766,7 +1766,7 @@ struct GitPanel: View {
     // MARK: Change list
 
     // The default allocation favors Changes without wasting space on short lists.
-    // An explicit resize overrides it until the panel is remounted.
+    // An explicit resize overrides it until the handle is double-clicked or the panel is remounted.
     private var changeList: some View {
         let changes = changesDisplay
         let selected = model.selectedChanges
@@ -1841,9 +1841,13 @@ struct GitPanel: View {
                     state = value.translation.height
                 }
                 .onEnded { resize($0.translation.height) })
+            .onTapGesture(count: 2) { changesViewportFraction = nil }
             .accessibilityElement(children: .ignore)
             .accessibilityIdentifier("bailey.git.graph.resize")
             .accessibilityLabel(String(localized: "Resize Git Graph", table: "Git"))
+            .accessibilityAction(named: Text("Restore Automatic Height", tableName: "Git")) {
+                changesViewportFraction = nil
+            }
             .accessibilityAdjustableAction { direction in
                 let step = TreeRowStyle.rowHeight(panelFontScale) * 2
                 switch direction {
