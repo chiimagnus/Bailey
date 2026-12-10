@@ -1765,7 +1765,8 @@ struct GitPanel: View {
 
     // Changes and Graph own independent native vertical viewports. Changes
     // uses only the space its rows need, up to half the available height while
-    // Graph is expanded; long change lists never push history offscreen.
+    // Graph is expanded; when collapsed, Changes fills the remaining space
+    // so the Graph heading stays at the bottom.
     private var changeList: some View {
         let changes = changesDisplay
         let selected = model.selectedChanges
@@ -1779,17 +1780,18 @@ struct GitPanel: View {
         return GeometryReader { geometry in
             VStack(spacing: 0) {
                 changesScroll(changes, allowsBatchMutation: allowsBatchMutation,
-                              width: geometry.size.width)
+                              width: geometry.size.width, followedByGraph: showsGraph)
                     .frame(maxHeight: graphExpanded
                            ? min(changesContentHeight ?? .infinity, geometry.size.height / 2)
-                           : (showsGraph ? changesContentHeight ?? .infinity : .infinity))
+                           : .infinity)
                 if showsGraph {
                     PanelSectionHeader(
                         title: String(localized: "GIT GRAPH", table: "Git"),
                         count: graphCommits.count,
                         isCollapsed: $historyCollapsed,
                         actions: [],
-                        actionsDisabled: model.isBusy
+                        actionsDisabled: model.isBusy,
+                        isViewportHeader: true
                     )
                     .padding(.horizontal, 6)
                     if graphExpanded {
@@ -1813,7 +1815,8 @@ struct GitPanel: View {
     // Only text scrolls horizontally. Section controls and row actions remain
     // anchored to the visible sidebar, even for exceptionally long paths.
     private func changesScroll(
-        _ changes: GitStatusModel.ChangeDisplay, allowsBatchMutation: Bool, width: CGFloat
+        _ changes: GitStatusModel.ChangeDisplay, allowsBatchMutation: Bool,
+        width: CGFloat, followedByGraph: Bool
     ) -> some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
@@ -1878,7 +1881,7 @@ struct GitPanel: View {
                     }
                 }
                 .padding(.horizontal, 6)
-                .padding(.bottom, 8)
+                .padding(.bottom, followedByGraph ? 0 : 8)
                 .frame(width: width, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) {
                     changesContentHeight = $0

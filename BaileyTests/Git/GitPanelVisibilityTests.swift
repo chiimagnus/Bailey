@@ -106,6 +106,62 @@ final class GitPanelVisibilityTests: XCTestCase {
         guard scrolls.count == 2 else { return }
         let changes = scrolls[0], graph = scrolls[1]
         XCTAssertFalse(changes.convert(changes.bounds, to: nil).intersects(graph.convert(graph.bounds, to: nil)))
+        let access = await Task.detached {
+            var windows: CFTypeRef?
+            return AXUIElementCopyAttributeValue(
+                AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier),
+                kAXWindowsAttribute as CFString, &windows
+            ).rawValue
+        }.value
+        XCTAssertEqual(access, AXError.success.rawValue)
+        func attribute(_ node: NSObject, _ key: String) -> Any? {
+            guard node.responds(to: NSSelectorFromString(key)) else { return nil }
+            return node.value(forKey: key)
+        }
+        func descendants(_ node: NSObject) -> [NSObject] {
+            let children = attribute(node, "accessibilityChildrenInNavigationOrder") as? [NSObject]
+                ?? attribute(node, "accessibilityChildren") as? [NSObject] ?? []
+            return [node] + children.flatMap(descendants)
+        }
+        func button(label: String) throws -> NSObject {
+            let nodes = (host.accessibilityChildren() as? [NSObject] ?? []).flatMap(descendants)
+            return try XCTUnwrap(nodes.first {
+                attribute($0, "accessibilityRole") as? String == "AXButton"
+                    && attribute($0, "accessibilityLabel") as? String == label
+            }, "Missing rendered button: " + label)
+        }
+        func rowFrame(label: String) throws -> NSRect {
+            return window.convertFromScreen(try XCTUnwrap(
+                (attribute(try button(label: label), "accessibilityFrame") as? NSValue)?.rectValue
+            ))
+        }
+        func pressDisclosure(_ label: String, collapsed: Bool) async throws {
+            let target = try button(label: label)
+            let selector = NSSelectorFromString("accessibilityPerformPress")
+            typealias Action = @convention(c) (AnyObject, Selector) -> Bool
+            XCTAssertTrue(target.responds(to: selector))
+            guard target.responds(to: selector) else { return }
+            let perform = unsafeBitCast(target.method(for: selector), to: Action.self)
+            XCTAssertTrue(perform(target, selector))
+            let expected = collapsed ? "Collapsed" : "Expanded"
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            while .now < deadline {
+                try await settle()
+                if let current = try? button(label: label),
+                   attribute(current, "accessibilityValue") as? String == expected { return }
+            }
+            XCTFail("Disclosure did not reach " + expected + ": " + label)
+        }
+        func assertCenteredGraphHeader() throws {
+            let title = try rowFrame(label: String(localized: "GIT GRAPH", table: "Git"))
+            let above = changes.convert(changes.bounds, to: nil).minY - title.maxY
+            let below = title.minY - graph.convert(graph.bounds, to: nil).maxY
+            XCTAssertEqual(above, below, accuracy: 1,
+                           "The fixed Graph heading must have balanced vertical spacing")
+            XCTAssertEqual(above + below + title.height, 22, accuracy: 1,
+                           "The fixed Graph heading must use a 16-point row and 3-point vertical padding")
+        }
+        try assertCenteredGraphHeader()
         let originalHistoryCount = model.recentCommits.count
         let graphOffset = graph.contentView.bounds.minY
         func scroll(_ viewport: NSScrollView, to offset: CGFloat) async throws {
@@ -118,6 +174,12 @@ final class GitPanelVisibilityTests: XCTestCase {
         XCTAssertEqual(graph.contentView.bounds.minY, graphOffset, accuracy: 1)
         XCTAssertEqual(model.recentCommits.count, originalHistoryCount,
                        "Scrolling changes must not paginate history")
+        try await scroll(changes, to: max(0, (changes.documentView?.frame.height ?? 0) - changes.contentSize.height))
+        let lastChange = try XCTUnwrap(model.displayChanges(filter: "", mode: .list, closed: []).navigation.last)
+        let lastFrame = try rowFrame(label: lastChange.row.accessibilityLabel + ", " + lastChange.row.path)
+        XCTAssertEqual(lastFrame.minY, changes.contentView.convert(changes.contentView.bounds, to: nil).minY,
+                       accuracy: 1, "Changes must not add a second gap above the fixed Graph heading")
+        try assertCenteredGraphHeader()
         let changesOffset = changes.contentView.bounds.minY
         try await scroll(graph, to: 300)
         XCTAssertGreaterThan(graph.contentView.bounds.minY, 200)
@@ -130,6 +192,33 @@ final class GitPanelVisibilityTests: XCTestCase {
         }
         XCTAssertEqual(changes.contentView.bounds.minY, changesOffset, accuracy: 1)
         XCTAssertTrue(views(host).contains { $0 === graph })
+        XCTAssertTrue(views(host).contains { $0 === changes })
+
+        // A collapsed Graph is a bottom drawer even when Changes is short.
+        try await scroll(changes, to: 0)
+        let changesLabel = String(localized: "CHANGES", table: "Sidebar")
+        let graphLabel = String(localized: "GIT GRAPH", table: "Git")
+        try await pressDisclosure(changesLabel, collapsed: true)
+        try await pressDisclosure(graphLabel, collapsed: true)
+        for height: CGFloat in [780, 560, 900] {
+            window.setContentSize(.init(width: 360, height: height))
+            for _ in 0..<5 { try await settle() }
+            let bottom = host.convert(host.bounds, to: nil).minY
+            let title = try rowFrame(label: graphLabel)
+            XCTAssertEqual(changes.convert(changes.bounds, to: nil).minY - bottom, 22,
+                           accuracy: 1, "Changes must fill the space above the collapsed Graph")
+            XCTAssertEqual(title.midY - bottom, 11, accuracy: 1,
+                           "The collapsed Graph title must stay at the bottom")
+            XCTAssertNil(graphViewport(in: host))
+            XCTAssertTrue(views(host).contains { $0 === changes })
+        }
+        try await pressDisclosure(graphLabel, collapsed: false)
+        let reopenedDeadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while graphViewport(in: host) == nil && .now < reopenedDeadline { try await settle() }
+        let reopenedGraph = try XCTUnwrap(graphViewport(in: host))
+        XCTAssertGreaterThan(reopenedGraph.contentSize.height, 100)
+        XCTAssertEqual(reopenedGraph.convert(reopenedGraph.bounds, to: nil).minY,
+                       host.convert(host.bounds, to: nil).minY, accuracy: 1)
         XCTAssertTrue(views(host).contains { $0 === changes })
     }
 

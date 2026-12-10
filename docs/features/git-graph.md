@@ -13,7 +13,8 @@
 
 Git Changes 与 Git Graph 各自使用独立的原生纵向滚动区域。
 Graph 展开时，Changes 按内容高度收缩，最多占可用高度的一半；Graph 标题固定在其视口上方，
-折叠后将空间交还 Changes。Changes 的过滤不会隐藏或重建 Graph。
+上下留白对称，不叠加 Changes 的末尾留白。折叠时 Graph 标题固定在面板底部，Changes 填满其余空间；
+过滤 Changes 不会隐藏或重建 Graph。
 新增提交、历史分页、Ref 或 Stash 变化时，滚动内容高度、轨道连线和点击区域必须同步更新，
 不能依赖切换 Project 或重建整棵 Graph 恢复显示；已有提交的展开状态和原生键盘焦点应保留。
 Git Graph 的布局仅随有序节点、节点类型或父关系变化重算；
