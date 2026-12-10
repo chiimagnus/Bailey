@@ -104,7 +104,8 @@ struct MarkdownPreview: View {
                             coordinates: sourceCoordinates, document: document,
                             detailsState: detailsState,
                             collapsedHeadings: collapsedHeadings,
-                            onLocateSource: onLocateSource
+                            onLocateSource: onLocateSource,
+                            canFocus: canFocus, onFocused: onFocused
                         )
                         .frame(width: 0, height: 0)
                     }
@@ -692,6 +693,8 @@ private struct MarkdownReaderClipBridge: NSViewRepresentable {
     let detailsState: MarkdownDetailsState
     let collapsedHeadings: Set<MarkdownDocument.HeadingIdentity>
     let onLocateSource: ((Int) -> Void)?
+    let canFocus: () -> Bool
+    let onFocused: () -> Void
 
     func makeNSView(context: Context) -> MarkdownReaderClipView {
         MarkdownReaderClipView()
@@ -702,6 +705,8 @@ private struct MarkdownReaderClipBridge: NSViewRepresentable {
         view.detailsState = detailsState
         view.collapsedHeadings = collapsedHeadings
         view.onLocateSource = onLocateSource
+        view.canFocus = canFocus
+        view.onFocused = onFocused
         coordinates.document = document
         view.attach()
     }
@@ -710,6 +715,8 @@ private struct MarkdownReaderClipBridge: NSViewRepresentable {
         view.detachSelectionGesture()
         view.detachKeyboardMonitor()
         view.onLocateSource = nil
+        view.canFocus = nil
+        view.onFocused = nil
         view.detailsState = nil
         if let coordinates = view.coordinates, coordinates.attachedBridge === view {
             coordinates.attachedBridge = nil
@@ -725,6 +732,8 @@ private final class MarkdownReaderClipView: NSView, NSGestureRecognizerDelegate 
     var detailsState: MarkdownDetailsState?
     var collapsedHeadings: Set<MarkdownDocument.HeadingIdentity> = []
     var onLocateSource: ((Int) -> Void)?
+    var canFocus: (() -> Bool)?
+    var onFocused: (() -> Void)?
     private var dragAnchor: MarkdownSelectionGlyph?
     private var selectionAnchor: MarkdownReadingPosition?
     private var selectionCaret: MarkdownReadingPosition?
@@ -877,7 +886,9 @@ private final class MarkdownReaderClipView: NSView, NSGestureRecognizerDelegate 
                 yieldReaderFocus()
                 return event
             }
-            previewHasInputFocus = event.window === window && clip.bounds.contains(location)
+            previewHasInputFocus = event.window === window && !scrollView.isHiddenOrHasHiddenAncestor
+                && clip.bounds.contains(location) && canFocus?() == true
+            if previewHasInputFocus { onFocused?() }
             if previewHasInputFocus, event.type == .leftMouseDown {
                 if event.modifierFlags.contains(.shift), let anchor = selectionAnchor,
                    let caret = coordinates?.insertionPosition(at: point) {

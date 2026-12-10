@@ -1186,9 +1186,8 @@ final class WorkspaceWindowModel {
         }
         switch selectedProject?.focusedContent {
         case .session(let session): session.find.present()
-        case .file(let file): file.textFind.present()
         case .diff(let diff) where !diff.showsVersionPreview: diff.nativeSurface?.presentFind()
-        case .diff: break
+        case .file, .diff: focusedRenderedFile?.textFind.present()
         case .browser, .none: break
         }
     }
@@ -1202,9 +1201,9 @@ final class WorkspaceWindowModel {
         }
         switch selectedProject?.focusedContent {
         case .session: return true
-        case .diff(let diff): return !diff.showsVersionPreview && diff.canPresentNativeContent
-        case .file(let file):
-            guard case .text = file.content else { return false }
+        case .diff(let diff) where !diff.showsVersionPreview: return diff.canPresentNativeContent
+        case .file, .diff:
+            guard let file = focusedRenderedFile, case .text = file.content else { return false }
             return selectedProject?.dock.activeGroup?.selected?.tabID != nil
         case .browser, .none: return false
         }
@@ -1309,8 +1308,8 @@ final class WorkspaceWindowModel {
         case .tab, .filePreview:
             switch project.focusedContent {
             case .session: return .terminal
-            case .diff: return .editor
-            case .file(let file):
+            case .diff(let diff) where !diff.showsVersionPreview: return .editor
+            case .file, .diff:
                 if focusedXLSX != nil { return .table }
                 if let preview = focusedPreviewFile {
                     switch preview.previewKind {
@@ -1319,7 +1318,7 @@ final class WorkspaceWindowModel {
                     case .html, .svg, .none: return nil
                     }
                 }
-                if case .text = file.content { return .editor }
+                if let file = focusedRenderedFile, case .text = file.content { return .editor }
                 return nil
             case .browser, .none: return nil
             }
@@ -1334,7 +1333,7 @@ final class WorkspaceWindowModel {
 
     private var focusedGraphicZoomView: PreviewScrollView? {
         guard !isClosed, !isCommandPaletteVisible, attachedWindow?.attachedSheet == nil,
-              case .file(let file)? = selectedProject?.focusedContent,
+              let file = focusedRenderedFile,
               let view = file.graphicViewport, let window = attachedWindow,
               view.window === window, !view.isHiddenOrHasHiddenAncestor else { return nil }
         if case .image = file.content { return view }

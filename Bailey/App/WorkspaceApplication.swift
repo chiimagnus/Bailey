@@ -387,28 +387,43 @@ final class WorkspaceApplication {
     func reloadAfterGitAction(
         repository: String, scope: String, affectedPaths: [String]? = nil, indexOnly: Bool = false
     ) {
+        var invalidatedDiffs = Set<UUID>()
         for content in gitContents(repository: repository, scope: scope, affectedPaths: affectedPaths) {
             switch content {
             case .file(let file) where !indexOnly: file.reloadFromDiskIfClean()
-            case .diff(let diff) where !indexOnly || diff.source == .staged || diff.source == .worktree: diff.reload()
+            case .diff(let diff):
+                let revision = diff.versionPreviewRevision
+                diff.reload()
+                if diff.versionPreviewRevision != revision { invalidatedDiffs.insert(diff.id) }
             default: break
             }
         }
-        guard !indexOnly else { return }
-        // An open document can refer to an asset changed by the Git operation
-        // even when the document itself is not one of its affected paths.
+        // Renderers can refer to assets outside the changed document itself.
+        // Mutable Git snapshots also depend on HEAD and the index.
         let workspace = scope == "local" ? nil : scope
         let paths = affectedPaths ?? [repository]
         for project in windows.flatMap(\.projects) {
             for tab in project.tabs {
-                guard case .file(let file) = tab.content, file.workspaceIdentity == workspace else { continue }
+                let files: [FileTab]
+                switch tab.content {
+                case .file(let file): files = [file]
+                case .diff(let diff) where diff.workspaceIdentity == workspace && diff.readOnlyReason == nil:
+                    if diff.repoRoot == repository, !invalidatedDiffs.contains(diff.id) {
+                        diff.invalidateVersionAssetSnapshots()
+                    }
+                    files = diff.presentedVersionFiles
+                default: continue
+                }
+                guard !indexOnly else { continue }
                 let root = project.workspaceIdentity == workspace ? project.customDirectory : nil
-                guard let directory = file.mountedPreviewAssetDirectory(in: root),
-                      paths.contains(where: {
-                          matchesFile($0, inside: directory, workspace: workspace)
-                              || matchesFile(directory, inside: $0, workspace: workspace)
-                      }) else { continue }
-                file.refreshPreviewAssets()
+                for file in files where file.workspaceIdentity == workspace {
+                    guard let directory = file.mountedPreviewAssetDirectory(in: root),
+                          paths.contains(where: {
+                              matchesFile($0, inside: directory, workspace: workspace)
+                                  || matchesFile(directory, inside: $0, workspace: workspace)
+                          }) else { continue }
+                    file.refreshPreviewAssets()
+                }
             }
         }
     }

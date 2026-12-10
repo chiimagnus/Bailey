@@ -80,6 +80,18 @@ nonisolated struct NativeTextLineIndex {
         }
     }
 
+    func nativeOnlyLineEndOffsets() -> [Int] {
+        guard hasNativeOnlySeparators else { return [] }
+        var result: [Int] = []
+        result.reserveCapacity(nativeOnlySeparatorCount)
+        var offset = 0
+        for (length, nativeOnly) in zip(lineLengths, nativeOnlyLineEnds) {
+            offset += length
+            if nativeOnly { result.append(offset) }
+        }
+        return result
+    }
+
     func row(at offset: Int) -> Int { min(lengths.containing(offset), lineCount - 1) }
 
     func utf16Coordinate(at offset: Int) -> (row: Int, byteColumn: Int)? {

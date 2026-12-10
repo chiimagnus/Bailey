@@ -1112,7 +1112,7 @@ final class WorkspaceGitUITests: XCTestCase {
         app.typeKey("g", modifierFlags: [.command, .shift])
         let git = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
         XCTAssertTrue(git.waitForExistence(timeout: 20))
-        XCTAssertTrue(git.isHittable, "Git Manager must be on screen before selecting changes")
+        XCTAssertTrue(git.isSelected, "Git Manager must be displayed before selecting changes")
         let change = WorkspaceUITestSupport.fileRow(file, in: window, relativeTo: fixture.root)
         XCTAssertTrue(change.waitForExistence(timeout: 25))
         change.click()

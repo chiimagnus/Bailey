@@ -1271,14 +1271,17 @@ class NativeCodeTextView: NSTextView {
         lineIndex?.offset(atLine: sourceLineProjection.sourceRow(forDisplayRow: row)) ?? 0
     }
 
+    func nativeOnlyLineEndOffsets() -> [Int] { lineIndex?.nativeOnlyLineEndOffsets() ?? [] }
+
     /// UTF-16 starts of logical lines wider than the native container.
     /// Several such lines can belong to one TextKit paragraph.
     func nativeWrapCandidates() -> [Int] {
-        guard isWrappingLines, let lineIndex, let measuredLineWidths,
+        guard isWrappingLines, let lineIndex,
               let container = textContainer else { return [] }
         let available = container.size.width - 2 * container.lineFragmentPadding
         guard available > 0 else { return [] }
-        return measuredLineWidths.rowsExceeding(available).map {
+        return measureLineWidths(index: lineIndex, viewportWidth: container.size.width)
+            .rowsExceeding(available).map {
             lineIndex.offset(atLine: $0)
         }
     }
@@ -1289,6 +1292,9 @@ class NativeCodeTextView: NSTextView {
         let line = min(lineIndex.lineCount - 1, max(0, Int(y / lineHeight)))
         return sourceUTF16Offset(forDisplayRow: line)
     }
+
+    /// Read-only projections, such as deleted Diff rows, contribute to the same width policy.
+    var supplementaryLineWidth: CGFloat { 0 }
 
     func configureWrapping(_ wraps: Bool, viewportWidth: CGFloat) {
         wrapsAtViewport = wraps
@@ -1308,27 +1314,12 @@ class NativeCodeTextView: NSTextView {
             codeWidth = viewportWidth
             truncate = false
         } else if let index = lineIndex {
-            let currentFont = gutterNumberFont
-            // The raw full-width value is never rendered above this ceiling.
-            // A genuinely wider viewport must remeasure, not reuse an old witness.
-            let measurementLimit = source?.projectsLongParagraphs == true
-                ? max(viewportWidth, CGFloat(LongLineDisplayWidth.expanded.rawValue)) : .greatestFiniteMagnitude
-            let requiresNewPrefixProof = source?.usesOnlyVerifiedTruncation == true
-                && measurementLimit < .greatestFiniteMagnitude
-                && measuredLineWidths?.measurementLimit == .greatestFiniteMagnitude
-            if measuredLineWidths?.font.isEqual(currentFont) != true
-                || measuredLineWidths?.count != index.lineCount
-                || (measuredLineWidths?.measurementLimit ?? 0) < measurementLimit
-                || requiresNewPrefixProof {
-                measuredLineWidths = NativeMeasuredLineWidths(
-                    index: index, text: string as NSString, font: currentFont, measurementLimit: measurementLimit
-                )
-            }
+            let widths = measureLineWidths(index: index, viewportWidth: viewportWidth)
             let padding = (textContainer?.lineFragmentPadding ?? 5) * 2
-            let width = sourceFolding == nil ? measuredLineWidths?.maximum
-                : measuredLineWidths?.maximum(excluding: sourceLineProjection.hiddenSourceRows)
+            let width = sourceFolding == nil ? widths.maximum
+                : widths.maximum(excluding: sourceLineProjection.hiddenSourceRows)
             let marker = sourceFolding?.hasCollapsed == true ? CGFloat(23) : 0
-            let naturalWidth = max(viewportWidth, ceil((width ?? 0) + padding + marker))
+            let naturalWidth = max(viewportWidth, ceil(max(width, supplementaryLineWidth) + padding + marker))
             // TextKit 2 can omit glyphs from very wide single-line surfaces.
             // Full display keeps every glyph by wrapping only beyond the
             // largest width verified in the real App compositor.
@@ -1358,6 +1349,26 @@ class NativeCodeTextView: NSTextView {
         // Keep the native document and TextKit 2 container at the same finite
         // width so far-distance navigation does not eagerly lay out every row.
         setCodeWidth(codeWidth)
+    }
+
+    private func measureLineWidths(index: NativeTextLineIndex, viewportWidth: CGFloat) -> NativeMeasuredLineWidths {
+        let currentFont = gutterNumberFont
+        let source = textContentStorage as? SourceContentStorage
+        // A wider viewport needs a new measurement if it exceeds the previous witness.
+        let measurementLimit = source?.projectsLongParagraphs == true
+            ? max(viewportWidth, CGFloat(LongLineDisplayWidth.expanded.rawValue)) : .greatestFiniteMagnitude
+        if let widths = measuredLineWidths, widths.font.isEqual(currentFont),
+           widths.count == index.lineCount, widths.measurementLimit >= measurementLimit,
+           !(source?.usesOnlyVerifiedTruncation == true
+             && measurementLimit < .greatestFiniteMagnitude
+             && widths.measurementLimit == .greatestFiniteMagnitude) {
+            return widths
+        }
+        let widths = NativeMeasuredLineWidths(
+            index: index, text: string as NSString, font: currentFont, measurementLimit: measurementLimit
+        )
+        measuredLineWidths = widths
+        return widths
     }
 
     private func setLongLineTruncation(_ truncate: Bool) {

@@ -1179,6 +1179,253 @@ final class NativeDiffTabTests: XCTestCase {
                    distinctColors(at: bitmap.pixelsHigh - 1 - centerY))
     }
 
+    func testSingleColumnDiffFollowsViewportWrappingAcrossReloadAndResize() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("long.txt")
+        let old = String(repeating: "baseline word ", count: 80) + "\nunchanged tail\n"
+        let new = String(repeating: "changed word ", count: 80) + "\nunchanged tail\n"
+        try Data(old.utf8).write(to: file)
+        XCTAssertEqual(GitCommandExecution.run(["add", "."], in: root.path).status, 0)
+        XCTAssertEqual(GitCommandExecution.run(["commit", "-qm", "base"], in: root.path).status, 0)
+        let hash = GitCommandExecution.run(["rev-parse", "HEAD"], in: root.path)
+            .stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        try Data(new.utf8).write(to: file)
+        XCTAssertEqual(GitCommandExecution.run(["add", "."], in: root.path).status, 0)
+
+        let settings = AppSettings.shared
+        let originalWrap = settings.wrapLines, originalWidth = settings.longLineDisplayWidth
+        defer {
+            settings.wrapLines = originalWrap
+            settings.longLineDisplayWidth = originalWidth
+        }
+        settings.longLineDisplayWidth = .compact
+        let preferences = try isolatedPreferences()
+        preferences.diffStyle = .unified
+        for source: DiffTab.Source in [.worktree, .staged, .revision(hash: hash)] {
+            settings.wrapLines = false
+            let diff = DiffTab(repoRoot: root.path, path: "long.txt", source: source,
+                               untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared,
+                               workspaceIdentity: nil, preferences: preferences)
+            try await wait { diff.canPresentNativeContent }
+            let surface = diff.mountNativeSurface()
+            let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 560, height: 300),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = surface
+            defer { diff.retireContent(); window.close() }
+            surface.render()
+            surface.layoutSubtreeIfNeeded()
+            let pane = try XCTUnwrap(surface.subviews.compactMap { $0 as? DiffCodePaneView }
+                .first { !$0.isHidden })
+            let editor = pane.textView
+            let original = editor.string
+            XCTAssertFalse(editor.wrapsAtViewport)
+            settings.wrapLines = true
+            surface.render()
+            surface.layoutSubtreeIfNeeded()
+            XCTAssertTrue(editor.wrapsAtViewport, "\(source)")
+            XCTAssertTrue(editor.wrapsLines)
+            XCTAssertFalse(editor.truncatesLongLines)
+            let firstWidth = try XCTUnwrap(editor.textContainer).size.width
+            XCTAssertEqual(firstWidth, pane.scrollView.contentView.bounds.width, accuracy: 1)
+            let firstHeight = try XCTUnwrap(editor.overrideContentHeight)
+            window.setContentSize(NSSize(width: 330, height: 300))
+            surface.layoutSubtreeIfNeeded()
+            XCTAssertLessThan(try XCTUnwrap(editor.textContainer).size.width, firstWidth)
+            XCTAssertGreaterThan(try XCTUnwrap(editor.overrideContentHeight), firstHeight)
+            XCTAssertEqual(editor.string, original)
+            settings.wrapLines = false
+            surface.render()
+            surface.layoutSubtreeIfNeeded()
+            XCTAssertFalse(editor.wrapsAtViewport)
+            XCTAssertEqual(editor.string, original)
+            XCTAssertEqual(try Data(contentsOf: file), Data(new.utf8))
+        }
+    }
+
+    func testSplitDiffAlignsVariableHeightRowsAcrossSourcesAndWidthModes() async throws {
+        let settings = AppSettings.shared
+        let originalWrap = settings.wrapLines, originalWidth = settings.longLineDisplayWidth
+        defer {
+            settings.wrapLines = originalWrap
+            settings.longLineDisplayWidth = originalWidth
+        }
+        let preferences = try isolatedPreferences()
+        preferences.diffStyle = .split
+        for source: DiffTab.Source in [.worktree, .staged] {
+            let root = try repository()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let file = root.appendingPathComponent("long.txt")
+            let longOld = String(repeating: "long baseline ", count: 400)
+            let longNew = String(repeating: "new replacement ", count: 320)
+            let old = longOld + "\nshared tail\n" + longOld + "\nshared middle\nshort old\nshared last\nlast\n"
+            let new = "short replacement\nshared tail\nshared middle\n" + longNew + "\nshared last\nlast\n"
+            try Data(old.utf8).write(to: file)
+            XCTAssertEqual(GitCommandExecution.run(["add", "."], in: root.path).status, 0)
+            XCTAssertEqual(GitCommandExecution.run(["commit", "-qm", "base"], in: root.path).status, 0)
+            try Data(new.utf8).write(to: file)
+            if source == .staged {
+                XCTAssertEqual(GitCommandExecution.run(["add", "."], in: root.path).status, 0)
+            }
+            settings.wrapLines = true
+            settings.longLineDisplayWidth = .compact
+            let diff = DiffTab(repoRoot: root.path, path: "long.txt", source: source,
+                               untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared,
+                               workspaceIdentity: nil, preferences: preferences)
+            defer { diff.retireContent() }
+            try await wait { diff.canPresentNativeContent && (source != .worktree || diff.editableBaseline != nil) }
+            let surface = diff.mountNativeSurface()
+            let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 760, height: 340),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = surface
+            defer { window.close() }
+            surface.render()
+            surface.layoutSubtreeIfNeeded()
+            let panes = surface.subviews.compactMap { $0 as? DiffCodePaneView }
+                .filter { !$0.isHidden }.sorted { $0.frame.minX < $1.frame.minX }
+            XCTAssertEqual(panes.count, 2)
+            let left = try XCTUnwrap(panes.first), right = try XCTUnwrap(panes.last)
+            func y(_ pane: DiffCodePaneView, matching needle: String) throws -> CGFloat {
+                let editor = pane.textView
+                let offset = (editor.string as NSString).range(of: needle).location
+                let range = try XCTUnwrap(NSTextRange(NSRange(location: offset, length: 1),
+                                                      in: editor.nativeContentManager))
+                editor.nativeLayoutManager.ensureLayout(for: range)
+                let fragment = try XCTUnwrap(editor.nativeLayoutManager.textLayoutFragment(for: range.location))
+                return fragment.layoutFragmentFrame.minY + editor.textContainerInset.height
+            }
+            for width: CGFloat in [760, 540, 900] {
+                window.setContentSize(NSSize(width: width, height: 340))
+                surface.layoutSubtreeIfNeeded()
+                XCTAssertTrue(left.textView.wrapsAtViewport)
+                XCTAssertTrue(right.textView.wrapsAtViewport)
+                let leftY = try y(left, matching: "shared tail")
+                let rightY = try y(right, matching: "shared tail")
+                XCTAssertGreaterThan(leftY, 2 * DiffTypography.lineHeight(for: TerminalFont.editor()))
+                XCTAssertEqual(leftY, rightY, accuracy: 0.5)
+                for marker in ["shared middle", "shared last"] {
+                    XCTAssertEqual(try y(left, matching: marker), try y(right, matching: marker), accuracy: 0.5)
+                }
+                XCTAssertEqual(left.textView.frame.height, right.textView.frame.height, accuracy: 1)
+            }
+            settings.wrapLines = false
+            settings.longLineDisplayWidth = .showAll
+            surface.render()
+            surface.layoutSubtreeIfNeeded()
+            XCTAssertEqual(left.textView.longLineDisplayWidth, .showAll)
+            XCTAssertEqual(right.textView.longLineDisplayWidth, .showAll)
+            XCTAssertFalse(left.textView.truncatesLongLines)
+            XCTAssertTrue(left.textView.wrapsLines)
+            for marker in ["shared tail", "shared middle", "shared last"] {
+                XCTAssertEqual(try y(left, matching: marker), try y(right, matching: marker), accuracy: 0.5)
+            }
+            XCTAssertEqual(try Data(contentsOf: file), Data(new.utf8))
+        }
+    }
+
+    func testSplitGeometryMatrixAcrossHistoricalLiveSourcesHardBreaksAndSettings() async throws {
+        let settings = AppSettings.shared
+        let originalWrap = settings.wrapLines, originalWidth = settings.longLineDisplayWidth
+        let originalFontSize = settings.editorFontSize
+        defer {
+            settings.wrapLines = originalWrap
+            settings.longLineDisplayWidth = originalWidth
+            settings.editorFontSize = originalFontSize
+        }
+        let preferences = try isolatedPreferences()
+        for ending in ["\n", "\r\n"] {
+            let root = try repository()
+            defer { try? FileManager.default.removeItem(at: root) }
+            let file = root.appendingPathComponent("matrix.txt")
+            let oldWide = String(repeating: "old\t日本語 e\u{0301} שלום ", count: 300)
+            let newWide = String(repeating: "new\t中文 👩🏽‍💻 ", count: 300)
+            let markers = ["shared alpha", "shared beta", "shared gamma"]
+            let old = [oldWide + "\rseparator\u{2028}tail", markers[0],
+                       "removed\rpart\u{2028}tail", markers[1], "short old", markers[2]]
+                .joined(separator: ending) + ending
+            let new = ["short replacement", markers[0], markers[1],
+                       newWide + "\rnew separator", markers[2]].joined(separator: ending) + ending
+            try Data(old.utf8).write(to: file)
+            func git(_ args: [String]) throws -> String {
+                let result = GitCommandExecution.run(args, in: root.path)
+                guard result.status == 0 else { throw WorkspaceError.notFound }
+                return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            try git(["add", "."])
+            try git(["commit", "-qm", "base"])
+            let base = try git(["rev-parse", "HEAD"])
+            try Data(new.utf8).write(to: file)
+            for kind in 0..<4 {
+                let source: DiffTab.Source
+                switch kind {
+                case 0: source = .worktree
+                case 1: source = .revisionWorktree(hash: base)
+                case 2:
+                    _ = try git(["add", "."])
+                    source = .staged
+                default:
+                    _ = try git(["commit", "-qm", "changed"])
+                    source = .commit(hash: try git(["rev-parse", "HEAD"]), parent: base, status: "M")
+                }
+                preferences.diffStyle = .split
+                settings.wrapLines = true
+                let diff = DiffTab(repoRoot: root.path, path: "matrix.txt", source: source,
+                                   untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared,
+                                   workspaceIdentity: nil, preferences: preferences)
+                defer { diff.retireContent() }
+                try await wait {
+                    diff.canPresentNativeContent && (source != .worktree || diff.editableBaseline != nil)
+                }
+                let surface = diff.mountNativeSurface()
+                let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 820, height: 340),
+                                      styleMask: [.titled], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.contentView = surface
+                defer { window.contentView = nil; window.close() }
+                func y(_ pane: DiffCodePaneView, needle: String) throws -> CGFloat {
+                    let editor = pane.textView
+                    let offset = (editor.string as NSString).range(of: needle).location
+                    XCTAssertNotEqual(offset, NSNotFound)
+                    let range = try XCTUnwrap(NSTextRange(NSRange(location: offset, length: 1),
+                                                          in: editor.nativeContentManager))
+                    editor.nativeLayoutManager.ensureLayout(for: range)
+                    let fragment = try XCTUnwrap(editor.nativeLayoutManager.textLayoutFragment(for: range.location))
+                    return fragment.layoutFragmentFrame.minY + editor.textContainerInset.height
+                }
+                for (wrap, width) in [(true, LongLineDisplayWidth.compact), (false, .compact),
+                                      (true, .standard), (false, .standard), (true, .expanded),
+                                      (false, .expanded), (true, .showAll), (false, .showAll)] {
+                    settings.wrapLines = wrap
+                    settings.longLineDisplayWidth = width
+                    for (size, appearance, windowWidth) in [
+                        (12.0, NSAppearance.Name.aqua, 520.0), (18.0, .darkAqua, 880.0)
+                    ] {
+                        settings.editorFontSize = size
+                        window.appearance = NSAppearance(named: appearance)
+                        window.setContentSize(NSSize(width: windowWidth, height: 340))
+                        surface.render()
+                        surface.layoutSubtreeIfNeeded()
+                        let panes = surface.subviews.compactMap { $0 as? DiffCodePaneView }
+                            .filter { !$0.isHidden }.sorted { $0.frame.minX < $1.frame.minX }
+                        XCTAssertEqual(panes.count, 2)
+                        let left = try XCTUnwrap(panes.first), right = try XCTUnwrap(panes.last)
+                        let context = "\(source) ending=\(ending.utf8.count) wrap=\(wrap) width=\(width) font=\(size)"
+                        XCTAssertEqual(left.textView.wrapsAtViewport, wrap, context)
+                        XCTAssertEqual(right.textView.wrapsAtViewport, wrap, context)
+                        for marker in markers {
+                            XCTAssertEqual(try y(left, needle: marker), try y(right, needle: marker),
+                                           accuracy: 0.5, "\(context): \(marker)")
+                        }
+                        XCTAssertEqual(left.textView.frame.height, right.textView.frame.height, accuracy: 1, context)
+                    }
+                }
+                XCTAssertEqual(try Data(contentsOf: file), Data(new.utf8))
+            }
+        }
+    }
+
     func testDiffShortDocumentsDoNotExposePhantomHorizontalScroll() {
         for mode in [DiffCodePaneView.Mode.review, .edit] {
             let pane = DiffCodePaneView(mode: mode, gutterLayout: .single)
@@ -5890,6 +6137,53 @@ final class NativeDiffTabTests: XCTestCase {
         }
     }
 
+    func testVersionPreviewSharesInFlightReadsAndRetainsAcceptedSnapshotThroughDisconnect() async throws {
+        let backend = DiffWorkspaceFixture()
+        await backend.simulateIndexChangeDuringBatch()
+        let diff = DiffTab(repoRoot: "/fixture", path: "stable.txt", source: .staged,
+                           untracked: false, origPath: nil, backend: backend,
+                           workspaceIdentity: "ssh:fixture", preferences: try isolatedPreferences())
+        defer { diff.retireContent() }
+        try await wait { !diff.isLoading }
+        await backend.holdNextGitTree()
+        let first = Task { await diff.prepareVersionPreview(before: true) }
+        try await wait({ await backend.heldGitStats().active == 1 }, timeout: 3)
+        let second = Task { await diff.prepareVersionPreview(before: true) }
+        await Task.yield()
+        XCTAssertNil(diff.presentedVersionPreview(before: true),
+                     "A duplicate request must not publish around the held read")
+        diff.reload()
+        await first.value
+        await second.value
+        try await wait({ await backend.heldGitStats().cancelled == 1 }, timeout: 3)
+        try await wait { !diff.isLoading }
+        await diff.prepareVersionPreview(before: true)
+        guard case .file(let accepted)? = diff.presentedVersionPreview(before: true) else {
+            return XCTFail("Expected accepted historical side")
+        }
+        XCTAssertEqual(accepted.text, "head\n")
+        diff.rebindWorkspace(to: nil)
+        XCTAssertNotNil(diff.readOnlyReason)
+        await diff.prepareVersionPreview(before: true)
+        guard case .file(let offline)? = diff.presentedVersionPreview(before: true) else {
+            return XCTFail("Disconnect must retain the accepted read-only snapshot")
+        }
+        XCTAssertTrue(offline === accepted)
+        XCTAssertEqual(accepted.text, "head\n")
+        diff.rebindWorkspace(to: backend)
+        try await wait { !diff.isLoading }
+        await diff.prepareVersionPreview(before: true)
+        guard case .file(let reconnected)? = diff.presentedVersionPreview(before: true) else {
+            return XCTFail("Expected preview after reconnect")
+        }
+        XCTAssertEqual(reconnected.text, "head\n")
+        diff.retireContent()
+        XCTAssertNil(diff.presentedVersionPreview(before: true))
+        XCTAssertEqual(reconnected.text, "")
+        await diff.prepareVersionPreview(before: true)
+        XCTAssertNil(diff.presentedVersionPreview(before: true))
+    }
+
     func testSupersededGitReadCancelsActualBackendWork() async throws {
         let backend = DiffWorkspaceFixture()
         await backend.holdNextGitTree()
@@ -6824,7 +7118,11 @@ final class NativeDiffTabTests: XCTestCase {
         let newText = String(repeating: row, count: (5 << 20) / (row.utf16.count * 2) + 1)
         XCTAssertLessThan(newText.utf8.count, 5 << 20)
         XCTAssertGreaterThan(try XCTUnwrap(TextFileEncoding.utf16LEBOM.encoded(newText)).count, 5 << 20)
+        let editStart = CFAbsoluteTimeGetCurrent()
         try replaceNativeDiffText(diff, with: newText)
+        let editSeconds = CFAbsoluteTimeGetCurrent() - editStart
+        print("AUDIT_DIFF_DETACHED_BULK_EDIT bytes=\(newText.utf8.count) seconds=\(editSeconds)")
+        XCTAssertLessThan(editSeconds, 10, "A detached editor must not realize the entire document to reveal an invisible caret")
         await diff.save(as: .utf16LEBOM)
         XCTAssertNotNil(diff.saveError, "Oversized encoded output must not publish an unreadable Diff")
         XCTAssertTrue(diff.isDirty)

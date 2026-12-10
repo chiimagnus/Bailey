@@ -6,14 +6,17 @@ struct DiffVersionPreviewView: View {
     let isFocused: Bool
     let canFocus: () -> Bool
     let onFocused: () -> Void
+    var presentationWindow: () -> NSWindow? = { nil }
 
     var body: some View {
         HStack(spacing: 0) {
             if !diff.source.isPlainRevision {
-                VersionSide(diff: diff, before: true, isFocused: isFocused, canFocus: canFocus, onFocused: onFocused)
+                VersionSide(diff: diff, before: true, isFocused: isFocused, canFocus: canFocus,
+                            onFocused: onFocused, presentationWindow: presentationWindow)
                 Divider()
             }
-            VersionSide(diff: diff, before: false, isFocused: isFocused, canFocus: canFocus, onFocused: onFocused)
+            VersionSide(diff: diff, before: false, isFocused: isFocused, canFocus: canFocus,
+                        onFocused: onFocused, presentationWindow: presentationWindow)
         }
     }
 
@@ -23,7 +26,8 @@ struct DiffVersionPreviewView: View {
         let isFocused: Bool
         let canFocus: () -> Bool
         let onFocused: () -> Void
-        @State private var result: DiffTab.VersionPreview?
+        let presentationWindow: () -> NSWindow?
+        @State private var pdfPaneHost = PDFPaneHost()
 
         private var title: String {
             if before { return String(localized: "Before", table: "Git") }
@@ -36,13 +40,15 @@ struct DiffVersionPreviewView: View {
 
         var body: some View {
             Group {
-                switch result {
+                switch diff.presentedVersionPreview(before: before) {
                 case .file(let file):
-                    FileViewerView(file: file, isFocused: isFocused, canFocus: canFocus,
+                    FileViewerView(file: file,
+                                   isFocused: isFocused && (file.isMediaFile || diff.focusedVersionFile === file),
+                                   canFocus: canFocus,
                                    onFocused: {
-                                       diff.focusedVersionFile = file
-                                       onFocused()
-                                   }, rendersOnlyPreview: true,
+                                       if diff.focusVersionFile(file, before: before) { onFocused() }
+                                   }, presentationWindow: presentationWindow,
+                                   rendersOnlyPreview: file.canPreviewFile || !isText(file), pdfPaneHost: pdfPaneHost,
                                    onRevealFileSource: { diff.showsVersionPreview = false })
                         .id(file.id)
                 case .missing:
@@ -68,23 +74,14 @@ struct DiffVersionPreviewView: View {
                     .allowsHitTesting(false)
             }
             .task(id: diff.versionPreviewRevision) {
-                let preview = try? await diff.readVersionPreview(before: before)
-                guard !Task.isCancelled, let preview else {
-                    preview?.retire()
-                    return
-                }
-                releasePreview()
-                result = preview
+                await diff.prepareVersionPreview(before: before)
             }
-            .onDisappear(perform: releasePreview)
         }
 
-        private func releasePreview() {
-            if case .file(let file) = result, diff.focusedVersionFile === file {
-                diff.focusedVersionFile = nil
-            }
-            result?.retire()
-            result = nil
+        private func isText(_ file: FileTab) -> Bool {
+            if case .text = file.content { return true }
+            return false
         }
+
     }
 }

@@ -35,6 +35,67 @@ final class DiffGhostSlotTests: XCTestCase {
         XCTAssertEqual(editor.string, source)
     }
 
+    func testDeletedRowsUseTheSameWidthPolicyAndReserveAllVisualLines() throws {
+        let pane = DiffCodePaneView(mode: .edit, gutterLayout: .single)
+        let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 640, height: 360),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane
+        window.orderBack(nil)
+        defer { pane.retireNativeDocument(); window.close() }
+        let font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        let style = DiffTypography.paragraphStyle(for: font)
+        let rowHeight = style.maximumLineHeight
+        let source = "before\nafter\nlast"
+        let removed = String(repeating: "deleted visible word ", count: 14)
+        func install(_ text: String, revision: UInt) {
+            let ghost = DiffDecorations.GhostBlock(anchorLine: 1, firstOldLine: 2,
+                lines: [NSAttributedString(string: text, attributes: [
+                    .font: font, .foregroundColor: NSColor.textColor, .paragraphStyle: style
+                ])])
+            pane.setEditingFolds([], baseDecorations: .edit(
+                state: DiffEditState(addedLines: [], addedEmphasis: [:], ghosts: []),
+                lineCount: 3, ghostBlocks: [ghost]), revision: revision)
+            pane.layoutSubtreeIfNeeded()
+        }
+        func followingY() throws -> CGFloat {
+            let editor = pane.textView
+            let offset = try XCTUnwrap(editor.liveGitOffset(forLine: 1))
+            let range = try XCTUnwrap(NSTextRange(NSRange(location: offset, length: 1),
+                                                  in: editor.nativeContentManager))
+            editor.nativeLayoutManager.ensureLayout(for: range)
+            return try XCTUnwrap(editor.nativeLayoutManager.textLayoutFragment(for: range.location))
+                .layoutFragmentFrame.minY + editor.textContainerInset.height
+        }
+        pane.applyTypography(font: font, paragraphStyle: style, textColor: .textColor,
+                             longLineDisplayWidth: .compact, wrapLines: true)
+        pane.setEditBufferText(source)
+        install(removed, revision: 1)
+        let firstY = try followingY()
+        XCTAssertGreaterThan(firstY, 3 * rowHeight)
+        XCTAssertEqual(pane.textView.string, source)
+        window.displayIfNeeded()
+        let bitmap = try XCTUnwrap(pane.bitmapImageRepForCachingDisplay(in: pane.bounds))
+        pane.cacheDisplay(in: pane.bounds, to: bitmap)
+        let secondLine = try ink(in: bitmap, pane: pane, x: pane.scrollView.frame.minX,
+                                 y: (2 * rowHeight)..<(3 * rowHeight))
+        XCTAssertGreaterThan(secondLine, 12, "The second deleted visual line must contain glyphs")
+        window.setContentSize(NSSize(width: 430, height: 360))
+        pane.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(try followingY(), firstY)
+        pane.applyTypography(font: font, paragraphStyle: style, textColor: .textColor,
+                             longLineDisplayWidth: .showAll, wrapLines: false)
+        pane.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(try XCTUnwrap(pane.textView.textContainer).size.width,
+                             pane.scrollView.contentView.bounds.width)
+        XCTAssertEqual(try followingY(), 2 * rowHeight, accuracy: 1)
+        install(String(repeating: "deleted visible word ", count: 450), revision: 2)
+        XCTAssertTrue(pane.textView.wrapsLines)
+        XCTAssertFalse(pane.textView.truncatesLongLines)
+        XCTAssertGreaterThan(try followingY(), 2 * rowHeight)
+        XCTAssertEqual(pane.textView.string, source)
+    }
+
     func testUnifiedTOMLReplacementKeepsDeletedAndEditableGlyphsInSeparateRows() async throws {
         try await verifyReplacement(ending: "\n", appearance: .darkAqua)
         try await verifyReplacement(ending: "\r\n", appearance: .aqua)

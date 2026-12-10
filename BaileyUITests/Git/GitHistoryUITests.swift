@@ -571,7 +571,7 @@ final class GitHistoryUITests: XCTestCase {
         app.typeKey("g", modifierFlags: [.command, .shift])
         let git = WorkspaceUITestSupport.element("bailey.dock.git", in: app)
         XCTAssertTrue(git.waitForExistence(timeout: 20))
-        XCTAssertTrue(git.isHittable)
+        XCTAssertTrue(git.isSelected, "The Git Manager must be displayed before opening its commit")
         let commitRow = app.buttons.matching(NSPredicate(format: "label == %@", commit)).firstMatch
         XCTAssertTrue(commitRow.waitForExistence(timeout: 20),
                       "Git Graph must show the old revision from real fixture commits")
