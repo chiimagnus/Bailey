@@ -148,7 +148,12 @@ private final class TooltipPresenter {
         let screenFrame = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) }?.visibleFrame
             ?? screen.visibleFrame
         let host = NSHostingView(rootView: TooltipBubble(
-            text: candidate.text, shortcut: candidate.shortcut, maxWidth: min(360, screenFrame.width - 16)
+            text: candidate.text, shortcut: candidate.shortcut, maxWidth: max(0, screenFrame.width - 16),
+            onScaleChange: { [weak self, weak candidate] in
+                Task { @MainActor in
+                    if let candidate { self?.refresh(candidate) }
+                }
+            }
         ))
         let frame = TooltipGeometry.frame(anchor: rect, size: host.fittingSize, in: screenFrame,
                                           edge: candidate.edge, alignment: candidate.hintAlignment)
@@ -199,6 +204,7 @@ private final class TooltipPresenter {
 enum TooltipGeometry {
     static func frame(anchor: CGRect, size: CGSize, in screen: CGRect,
                       edge: TooltipEdge, alignment: HorizontalAlignment) -> CGRect {
+        let size = CGSize(width: min(size.width, screen.width), height: min(size.height, screen.height))
         let gap: CGFloat = 4
         let x = alignment == .center ? anchor.midX - size.width / 2
             : alignment == .trailing ? anchor.maxX - size.width : anchor.minX
@@ -216,38 +222,41 @@ enum TooltipGeometry {
     }
 }
 
-private struct TooltipBubble: View {
+struct TooltipBubble: View {
     let text: String
     let shortcut: KeyboardShortcut?
     let maxWidth: CGFloat
+    var onScaleChange: () -> Void = {}
 
     var body: some View {
-        HStack(spacing: 8) {
+        let scale = AppSettings.shared.interfaceChromeScale
+        HStack(spacing: 8 * scale) {
             Text(verbatim: text)
                 .lineLimit(8)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("bailey.tooltip")
             if let shortcut {
-                HStack(spacing: 2) {
+                HStack(spacing: 2 * scale) {
                     ForEach(Array(shortcut.keycaps.enumerated()), id: \.offset) { _, key in
                         Text(verbatim: key)
                             .foregroundStyle(.white.opacity(0.72))
-                            .frame(minWidth: 20, minHeight: 20)
-                            .background(.white.opacity(0.12), in: .rect(cornerRadius: 6))
+                            .frame(minWidth: 20 * scale, minHeight: 20 * scale)
+                            .background(.white.opacity(0.12), in: .rect(cornerRadius: 6 * scale))
                     }
                 }
                 .fixedSize()
             }
         }
-        .font(.system(size: 12, weight: .semibold))
+        .font(.system(size: 12 * scale, weight: .semibold))
         .foregroundStyle(.white)
-        .padding(.leading, 8)
-        .padding(.trailing, shortcut == nil ? 8 : 4)
-        .padding(.vertical, 4)
-        .frame(minHeight: 28)
-        .frame(maxWidth: maxWidth)
-        .background(.black.opacity(0.45), in: .rect(cornerRadius: 8))
-        .workspaceFloatingSurface(cornerRadius: 8)
+        .padding(.leading, 8 * scale)
+        .padding(.trailing, (shortcut == nil ? 8 : 4) * scale)
+        .padding(.vertical, 4 * scale)
+        .frame(minHeight: 28 * scale)
+        .frame(maxWidth: min(maxWidth, 360 * scale))
+        .background(.black.opacity(0.45), in: .rect(cornerRadius: 8 * scale))
+        .workspaceFloatingSurface(cornerRadius: 8 * scale)
         .environment(\.colorScheme, .dark)
+        .onChange(of: scale) { onScaleChange() }
     }
 }
