@@ -44,6 +44,30 @@ func chooseWorkspaceDialog(_ kind: ConfirmationButton.Kind, in window: NSWindow,
 
 @MainActor
 final class WorkspaceDialogLifecycleTests: XCTestCase {
+    func testSheetResetsInheritedContentTypography() async throws {
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 600, height: 400),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let dialogs = WorkspaceDialogs()
+        dialogs.attach(to: window)
+        window.contentView = NSHostingView(rootView: Color.clear
+            .modifier(WorkspaceDialogPresentation(dialogs: dialogs, window: { [weak window] in window }))
+            .environment(\.font, .system(size: 32))
+            .environment(\.panelFontScale, 2))
+        window.orderBack(nil)
+        defer { dialogs.cancelAll(); window.close() }
+        let appeared = expectation(description: "Presented sheet uses system typography")
+        dialogs.present { _ in
+            PresentationTypographyProbe { font, scale in
+                XCTAssertNil(font)
+                XCTAssertEqual(scale, 1)
+                appeared.fulfill()
+            }
+        }
+        await fulfillment(of: [appeared], timeout: 3)
+        XCTAssertNotNil(window.attachedSheet)
+    }
+
     func testQueuedDestructiveActionRechecksItsOwnerAndResolvesOnce() async throws {
         let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 100, height: 100),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -119,5 +143,15 @@ final class WorkspaceDialogLifecycleTests: XCTestCase {
         while paste.isEmpty, clock.now < deadline { try await Task.sleep(for: .milliseconds(40)) }
         XCTAssertEqual(read, [false])
         XCTAssertEqual(paste, [true])
+    }
+}
+
+private struct PresentationTypographyProbe: View {
+    @Environment(\.font) private var font
+    @Environment(\.panelFontScale) private var scale
+    let report: (Font?, CGFloat) -> Void
+
+    var body: some View {
+        Text("System text").onAppear { report(font, scale) }
     }
 }

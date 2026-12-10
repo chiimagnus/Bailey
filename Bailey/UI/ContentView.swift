@@ -60,6 +60,7 @@ struct ContentView: View {
             if let id { manager.selectProject(id: id) }
         }
         .modifier(WorkspaceDialogPresentation(dialogs: manager.dialogs, window: { manager.attachedWindow }))
+        .environment(\.dockMetrics, DockMetrics(scale: AppSettings.shared.interfaceChromeScale))
         .environment(\.fileHistoryOwner, manager)
         .focusedSceneValue(\.baileyGitModel, git)
         .onChange(of: colorScheme) {

@@ -19,6 +19,7 @@ struct PanelSectionHeader: View {
     @FocusState private var isTitleFocused: Bool
     @State private var isHovering = false
     @State private var isShowingHelp = false
+    @Environment(\.panelFontScale) private var fontScale
 
     var body: some View {
         HStack(spacing: 4) {
@@ -48,7 +49,7 @@ struct PanelSectionHeader: View {
                     Image(systemName: "questionmark.circle")
                         .panelFont(size: 9)
                         .foregroundStyle(.secondary)
-                        .frame(width: 14, height: 14)
+                        .frame(width: 14 * max(1, fontScale), height: 14 * max(1, fontScale))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -56,7 +57,7 @@ struct PanelSectionHeader: View {
                 .accessibilityLabel(String(localized: "About \(title)", table: "Sidebar"))
                 .popover(isPresented: $isShowingHelp, arrowEdge: .bottom) {
                     Text(helpText)
-                        .panelFont(size: 11)
+                        .systemPresentationTypography()
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(width: 230, alignment: .leading)
                         .padding(12)
@@ -79,7 +80,7 @@ struct PanelSectionHeader: View {
             }
         }
         // Fixed height so the taller hover buttons don't grow the header.
-        .frame(height: 16)
+        .frame(height: 16 * max(1, fontScale))
         .padding(.horizontal, 8)
         .padding(.top, 8)
         .padding(.bottom, 3)
@@ -146,7 +147,8 @@ struct PanelInlineActions: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
-                        .frame(width: 16, height: placement == .header ? 16 : TreeRowStyle.rowHeight(fontScale))
+                        .frame(width: 16 * max(1, fontScale),
+                               height: placement == .header ? 16 * max(1, fontScale) : TreeRowStyle.rowHeight(fontScale))
                         .padding(.horizontal, placement == .header ? 0 : 3)
                         .contentShape(Rectangle())
                     }

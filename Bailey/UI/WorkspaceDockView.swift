@@ -108,6 +108,7 @@ final class DockTabDragCoordinator {
     @ObservationIgnored private var source: Source?
     @ObservationIgnored private weak var sourceDock: DockWorkspaceModel?
     @ObservationIgnored private var rootFrame = CGRect.zero
+    @ObservationIgnored private var headerHeight = DockMetrics.standard.headerHeight
     @ObservationIgnored private var tabs: [UUID: [DockItem: CGRect]] = [:]
     @ObservationIgnored private weak var frameOwner: DockWorkspaceModel?
     @ObservationIgnored private var escapeMonitor: Any?
@@ -132,6 +133,12 @@ final class DockTabDragCoordinator {
         guard rootFrame != frame else { return }
         cancel()
         rootFrame = frame
+    }
+
+    func setHeaderHeight(_ height: CGFloat) {
+        guard headerHeight != height else { return }
+        cancel()
+        headerHeight = height
     }
 
     func useTabFrames(for dock: DockWorkspaceModel?) {
@@ -173,7 +180,7 @@ final class DockTabDragCoordinator {
     func insertionX(in group: DockGroup) -> CGFloat? {
         guard let position, position.destination == group.id, position.edge == nil,
               let frame = position.destinationFrame,
-              position.location.y >= frame.minY, position.location.y < frame.minY + DockMetrics.headerHeight,
+              position.location.y >= frame.minY, position.location.y < frame.minY + headerHeight,
               let index = position.index, !group.items.isEmpty else { return nil }
         if index < group.items.count, let bounds = tabs[group.id]?[group.items[index]] {
             return bounds.minX
@@ -197,9 +204,9 @@ final class DockTabDragCoordinator {
         if let hit {
             let target = hit.group
             let frame = hit.frame
-            edge = DockDropHitTest.edge(at: location, in: frame)
+            edge = DockDropHitTest.edge(at: location, in: frame, headerHeight: headerHeight)
             if edge == nil {
-                if location.y < frame.minY + DockMetrics.headerHeight {
+                if location.y < frame.minY + headerHeight {
                     let mounted = tabs[target.id] ?? [:]
                     insertIndex = target.items.firstIndex { tab in
                         mounted[tab].map { location.x < $0.midX } ?? false
@@ -232,6 +239,7 @@ final class DockTabDragCoordinator {
 }
 
 struct WorkspaceDockView: View {
+    @Environment(\.dockMetrics) private var metrics
     private let themeChanges = Theme.changes
     @Environment(\.colorScheme) private var colorScheme
     let manager: WorkspaceWindowModel
@@ -255,22 +263,22 @@ struct WorkspaceDockView: View {
             .overlay(alignment: .topLeading) {
                 if let project, let position = dragging.position, position.destination != nil {
                     let origin = rootGeometry.frame(in: .global).origin
-                    HStack(spacing: 6) {
+                    HStack(spacing: 6 * metrics.scale) {
                         Image(systemName: position.item.symbol)
                         Text(position.item.label(project: project))
                             .lineLimit(1)
                         if position.items.count > 1 { Text(verbatim: "+\(position.items.count - 1)") }
                     }
-                    .font(.system(size: 11.5, weight: .medium))
-                    .padding(.horizontal, 11)
-                    .frame(height: 27)
+                    .font(.system(size: 11.5 * metrics.scale, weight: .medium))
+                    .padding(.horizontal, 11 * metrics.scale)
+                    .frame(height: 27 * metrics.scale)
                     .foregroundStyle(Color.primary)
                     .background(
-                        RoundedRectangle(cornerRadius: 6)
+                        RoundedRectangle(cornerRadius: 6 * metrics.scale)
                             .fill(Color(nsColor: Theme.background))
                             .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
                     )
-                    .overlay(RoundedRectangle(cornerRadius: 6)
+                    .overlay(RoundedRectangle(cornerRadius: 6 * metrics.scale)
                         .strokeBorder(Color(nsColor: Theme.accent).opacity(0.5), lineWidth: 1))
                     .offset(
                         x: position.location.x - origin.x + 14,
@@ -285,6 +293,7 @@ struct WorkspaceDockView: View {
             dragging.useTabFrames(for: manager.selectedProject?.dock)
         }
         .onChange(of: manager.selectedProject?.dock.hiddenGroupIDs) { dragging.cancel() }
+        .onChange(of: metrics.headerHeight, initial: true) { _, height in dragging.setHeaderHeight(height) }
         .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) {
             dragging.setRootFrame($0)
         }
@@ -326,6 +335,7 @@ extension DockItem {
 /// A group keeps its SwiftUI identity when a neighboring split is inserted
 /// or collapsed. Only its rectangle changes.
 private struct DockTreeView: View {
+    @Environment(\.dockMetrics) private var metrics
     private let themeChanges = Theme.changes
     let node: DockNode
     let project: Project?
@@ -343,8 +353,8 @@ private struct DockTreeView: View {
             let visiblePanes = layout.panes
             let leftGroups = project == nil ? [] : node.sideGroups(.left)
             let rightGroups = project == nil ? [] : node.sideGroups(.right)
-            let spacing = DockMetrics.itemSpacing
-            let buttonSlot = DockMetrics.itemHeight + spacing
+            let spacing = metrics.itemSpacing
+            let buttonSlot = metrics.itemHeight + spacing
             let nativeReserve = manager.isFullScreen ? 0 : WindowChromeAccessor.leadingReserve
             let leftReserve = nativeReserve + (leftGroups.isEmpty ? 0 : buttonSlot)
             let rightReserve = rightGroups.isEmpty ? 0 : buttonSlot
@@ -397,7 +407,7 @@ private struct DockTreeView: View {
             // The controls and native titlebar reserve belong to the window, not a movable pane.
             .overlay(alignment: .topLeading) {
                 if nativeReserve > 0 {
-                    WindowDragArea().frame(width: min(nativeReserve, bounds.width), height: DockMetrics.headerHeight)
+                    WindowDragArea().frame(width: min(nativeReserve, bounds.width), height: metrics.headerHeight)
                 }
             }
             .overlay(alignment: .topLeading) {
@@ -464,6 +474,7 @@ private struct DockTreeView: View {
 
 /// Unbound tool slots retain the real window geometry without making a fake Project.
 private struct EmptyDockGroup: View {
+    @Environment(\.dockMetrics) private var metrics
     let group: DockGroup
     let manager: WorkspaceWindowModel
     let leadingInset: CGFloat
@@ -472,23 +483,23 @@ private struct EmptyDockGroup: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: DockMetrics.itemSpacing) {
+            HStack(spacing: metrics.itemSpacing) {
                 ForEach(group.items, id: \.self) { item in
                     Label(item.label(project: nil), systemImage: item.symbol)
-                        .font(.system(size: 11.5))
+                        .font(.system(size: 11.5 * metrics.scale))
                         .lineLimit(1)
                         .foregroundStyle(item == .projects ? .primary : .secondary)
-                        .padding(.horizontal, 4)
-                        .frame(height: DockMetrics.itemHeight)
+                        .padding(.horizontal, metrics.itemSpacing)
+                        .frame(height: metrics.itemHeight)
                         .background(item == .projects ? Color.secondary.opacity(0.14) : .clear,
-                                    in: RoundedRectangle(cornerRadius: 6))
+                                    in: RoundedRectangle(cornerRadius: 6 * metrics.scale))
                         .layoutPriority(1)
                 }
                 WindowDragArea().frame(maxWidth: .infinity)
             }
             .padding(.leading, leadingInset)
             .padding(.trailing, trailingInset)
-            .frame(height: DockMetrics.headerHeight)
+            .frame(height: metrics.headerHeight)
             let hasProjectsPanel = group.items.contains(.projects)
             ZStack {
                 if hasProjectsPanel { ProjectsPanelView(manager: manager) }
@@ -554,14 +565,15 @@ private struct WorkspaceEmptyState: View {
 }
 
 struct DockTabGroupView: View {
+    @Environment(\.dockMetrics) private var metrics
     private let themeChanges = Theme.changes
     let group: DockGroup
     let project: Project
     let manager: WorkspaceWindowModel
     let git: GitStatusModel
     let dragging: DockTabDragCoordinator
-    var leadingInset = DockMetrics.itemSpacing
-    var trailingInset = DockMetrics.itemSpacing
+    var leadingInset = DockMetrics.standard.itemSpacing
+    var trailingInset = DockMetrics.standard.itemSpacing
     @State private var showingPanelPicker = false
     @FocusState private var panelPickerFocus: Bool
     @State private var isGroupHovered = false
@@ -632,7 +644,7 @@ struct DockTabGroupView: View {
         let _ = themeChanges.revision
         VStack(spacing: 0) {
             header
-                .frame(height: DockMetrics.headerHeight)
+                .frame(height: metrics.headerHeight)
                 .onDrop(of: [UTType.fileURL.identifier], delegate: FinderWindowDrop(
                     manager: manager,
                     destination: (projectID: project.id, groupID: group.id)
@@ -642,9 +654,9 @@ struct DockTabGroupView: View {
                         if let x = dragging.insertionX(in: group) {
                             Capsule()
                                 .fill(Color(nsColor: Theme.accent))
-                                .frame(width: 2, height: 19)
+                                .frame(width: 2, height: 19 * metrics.scale)
                                 .shadow(color: Color(nsColor: Theme.accent).opacity(0.6), radius: 3)
-                                .position(x: x - geometry.frame(in: .global).minX, y: DockMetrics.headerHeight / 2)
+                                .position(x: x - geometry.frame(in: .global).minX, y: metrics.headerHeight / 2)
                                 .allowsHitTesting(false)
                         }
                     }
@@ -657,7 +669,7 @@ struct DockTabGroupView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(DockGroupFocusReader(
-            groupID: group.id,
+            groupID: group.id, headerHeight: metrics.headerHeight,
             isActive: isFocused,
             focusesEmptySpace: active?.tabID == nil,
             canFocus: { canFocusGroup() && dragging.position == nil && !tabKeyboardFocused },
@@ -677,10 +689,10 @@ struct DockTabGroupView: View {
 
     private var header: some View {
         GeometryReader { geometry in
-            let spacing = DockMetrics.itemSpacing
-            let buttonSlot = DockMetrics.itemHeight + spacing
+            let spacing = metrics.itemSpacing
+            let buttonSlot = metrics.itemHeight + spacing
             let available = max(0, geometry.size.width - leadingInset - trailingInset)
-            let minimumTabWidth = group.items.isEmpty ? 0 : TabItemChrome.minimumWidth
+            let minimumTabWidth = group.items.isEmpty ? 0 : TabItemChrome.minimumWidth(for: metrics)
             let comparison = displayedComparison
             // A narrow pane gives the scrollable tab first claim on the available width.
             let fitsAdd = available >= minimumTabWidth + buttonSlot
@@ -724,7 +736,7 @@ struct DockTabGroupView: View {
         return ChromeIconButton(
             systemImage: style.otherLayout.icon,
             tooltip: style.switchTitle,
-            font: .system(size: 10, weight: .semibold),
+            fontSize: 10, fontWeight: .semibold,
             shortcut: AppSettings.shared.shortcut(for: .diffLayout)
         ) {
             guard let window = manager.attachedWindow, window.isVisible, window.attachedSheet == nil,
@@ -744,7 +756,7 @@ struct DockTabGroupView: View {
         ChromeIconButton(
             systemImage: "plus",
             tooltip: String(localized: "Add Tab", table: "Interface"),
-            font: .system(size: 10, weight: .semibold)
+            fontSize: 10, fontWeight: .semibold
         ) { showingPanelPicker.toggle() }
         .accessibilityLabel(String(localized: "Add Tab", table: "Interface"))
         .accessibilityIdentifier("bailey.dock.addPanel")
@@ -854,7 +866,7 @@ struct DockTabGroupView: View {
         let draggedItems = Set(dragging.position?.items ?? [])
         return ScrollViewReader { scrollProxy in
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: DockMetrics.itemSpacing) {
+                HStack(spacing: metrics.itemSpacing) {
                     ForEach(group.items, id: \.self) { item in
                         let mounted = mountedTabItems.contains(item)
                         let selected = selectedItems.contains(item)
@@ -912,7 +924,7 @@ struct DockTabGroupView: View {
                     }
                 }
                 .scrollTargetLayout()
-                .frame(height: DockMetrics.itemHeight)
+                .frame(height: metrics.itemHeight)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
                     tabStripContentWidth = $0
                 }
@@ -930,7 +942,7 @@ struct DockTabGroupView: View {
             .overlay(alignment: .trailing) {
                 let contentWidth = group.items.isEmpty ? 0 : tabStripContentWidth
                 if (group.items.isEmpty || contentWidth > 0) && contentWidth < maxWidth {
-                    WindowDragArea().frame(width: maxWidth - contentWidth, height: DockMetrics.headerHeight)
+                    WindowDragArea().frame(width: maxWidth - contentWidth, height: metrics.headerHeight)
                 }
             }
             .background(TreeKeyboardHost(
@@ -1330,7 +1342,7 @@ struct DockTabGroupView: View {
                 showingPanelPicker = true
             }
         }
-        .font(.system(size: 12))
+        .font(.system(size: 12 * metrics.scale))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onDrop(of: [UTType.fileURL.identifier], delegate: FinderWindowDrop(
             manager: manager,
@@ -1543,6 +1555,7 @@ struct DockTabGroupView: View {
 
 private struct DockGroupFocusReader: NSViewRepresentable {
     let groupID: UUID
+    let headerHeight: CGFloat
     let isActive: Bool
     let focusesEmptySpace: Bool
     let canFocus: () -> Bool
@@ -1554,6 +1567,7 @@ private struct DockGroupFocusReader: NSViewRepresentable {
     }
 
     func updateNSView(_ view: DockGroupFocusView, context: Context) {
+        view.headerHeight = headerHeight
         view.canFocus = canFocus
         view.onFocused = onFocused
         view.onPrimaryClick = onPrimaryClick
@@ -1573,6 +1587,7 @@ private struct DockGroupFocusReader: NSViewRepresentable {
 
 final class DockGroupFocusView: NSView {
     let groupID: UUID
+    var headerHeight = DockMetrics.standard.headerHeight
     var isActive = false
     var focusesEmptySpace = true
     var canFocus: (() -> Bool)?
@@ -1626,7 +1641,7 @@ final class DockGroupFocusView: NSView {
                 if self.bounds.contains(self.convert(event.locationInWindow, from: nil)) {
                     self.onPrimaryClick?()
                     let location = self.convert(event.locationInWindow, from: nil)
-                    guard location.y < self.bounds.maxY - DockMetrics.headerHeight else { return event }
+                    guard location.y < self.bounds.maxY - self.headerHeight else { return event }
                     self.onFocused?()
                     if self.focusesEmptySpace { self.requestFocusAfterClick() }
                 }

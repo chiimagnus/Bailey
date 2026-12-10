@@ -33,7 +33,11 @@ struct FileHistoryAnchor: ViewModifier {
                 manager?.fileHistoryRequest = nil
             }
         }), arrowEdge: .bottom) { request in
-            if let manager { FileHistoryPopover(request: request, manager: manager).id(request.id) }
+            if let manager {
+                FileHistoryPopover(request: request, manager: manager)
+                    .systemPresentationTypography()
+                    .id(request.id)
+            }
         }
         .onDisappear {
             if let id, manager?.fileHistoryRequest?.id == id { manager?.fileHistoryRequest = nil }

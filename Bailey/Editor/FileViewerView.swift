@@ -2617,8 +2617,7 @@ struct FileViewerView: View {
             case .text:
                 VStack(spacing: 0) {
                     if !file.isGitVersionPreview, let reason = file.readOnlyReason {
-                        RemoteReadOnlyBanner(message: reason)
-                            .frame(height: 22)
+                        WorkspaceErrorBanner(message: reason, isReadOnly: true)
                     }
                     if let error = file.reloadError {
                         errorBar(error)

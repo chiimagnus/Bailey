@@ -29,11 +29,15 @@ final class RemotePaneHeaderView: NSView {
     private let lamp = NSView(frame: .zero)
     private let label = NSTextField(labelWithString: "")
     private let subtitle = NSTextField(labelWithString: "")
-    private var lampWidth: NSLayoutConstraint?
+    private lazy var lampWidth = lamp.widthAnchor.constraint(equalToConstant: 0)
+    private lazy var lampHeight = lamp.heightAnchor.constraint(equalToConstant: Metrics.lamp)
+    private lazy var labelGap = label.leadingAnchor.constraint(equalTo: lamp.trailingAnchor, constant: Metrics.gap)
+    private lazy var topInset = label.topAnchor.constraint(equalTo: topAnchor, constant: Metrics.topInset)
+    private lazy var subtitleGap = subtitle.topAnchor.constraint(equalTo: label.bottomAnchor, constant: Metrics.titleToSubtitle)
     /// Hiding a view does not take it out of the layout, so the path's row is
     /// collapsed explicitly; otherwise a heading with no path still reserves
     /// one and the panel below it starts lower than it should.
-    private var subtitleHeight: NSLayoutConstraint?
+    private lazy var subtitleHeight = subtitle.heightAnchor.constraint(equalToConstant: 0)
 
     /// The directory the remote session is in, shown under the destination the
     /// way the panel headings show their path. Hidden while it is unknown,
@@ -63,13 +67,11 @@ final class RemotePaneHeaderView: NSView {
 
         lamp.translatesAutoresizingMaskIntoConstraints = false
         lamp.wantsLayer = true
-        lamp.layer?.cornerRadius = Metrics.lamp / 2
         lamp.layer?.cornerCurve = .circular
 
         label.translatesAutoresizingMaskIntoConstraints = false
         label.lineBreakMode = .byTruncatingTail
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        applyFont()
 
         subtitle.translatesAutoresizingMaskIntoConstraints = false
         subtitle.textColor = .secondaryLabelColor
@@ -82,27 +84,26 @@ final class RemotePaneHeaderView: NSView {
         addSubview(label)
         addSubview(subtitle)
 
-        let width = lamp.widthAnchor.constraint(equalToConstant: Metrics.lamp)
-        lampWidth = width
         NSLayoutConstraint.activate([
             lamp.leadingAnchor.constraint(equalTo: leadingAnchor),
             lamp.centerYAnchor.constraint(equalTo: label.centerYAnchor),
-            width,
-            lamp.heightAnchor.constraint(equalToConstant: Metrics.lamp),
+            lampWidth,
+            lampHeight,
 
-            label.leadingAnchor.constraint(
-                equalTo: lamp.trailingAnchor, constant: Metrics.gap),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
-            label.topAnchor.constraint(equalTo: topAnchor, constant: Metrics.topInset),
+            labelGap,
+            // NSTextField anchors refer to its alignment rect, not its full frame.
+            label.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor,
+                                            constant: -label.alignmentRectInsets.right),
+            topInset,
 
             subtitle.leadingAnchor.constraint(equalTo: label.leadingAnchor),
-            subtitle.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
-            subtitle.topAnchor.constraint(
-                equalTo: label.bottomAnchor, constant: Metrics.titleToSubtitle),
+            subtitle.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor,
+                                               constant: -subtitle.alignmentRectInsets.right),
+            subtitleGap,
             subtitle.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
-        subtitleHeight = subtitle.heightAnchor.constraint(equalToConstant: 0)
 
+        applyFont()
         apply(state: .local)
         applyWorkingDirectory()
     }
@@ -129,7 +130,7 @@ final class RemotePaneHeaderView: NSView {
         let showsLamp = Self.isProminent(state)
         lamp.isHidden = !showsLamp
         lamp.layer?.backgroundColor = NSColor.systemGreen.cgColor
-        lampWidth?.constant = showsLamp ? Metrics.lamp : 0
+        lampWidth.constant = showsLamp ? Metrics.lamp * fontScale : 0
         applyWorkingDirectory()
     }
 
@@ -184,7 +185,8 @@ final class RemotePaneHeaderView: NSView {
         subtitle.stringValue = path
         let hidden = path.isEmpty || !Self.isProminent(state)
         subtitle.isHidden = hidden
-        subtitleHeight?.isActive = hidden
+        subtitleHeight.isActive = hidden
+        subtitleGap.constant = hidden ? 0 : Metrics.titleToSubtitle * fontScale
     }
 
     private func applyFont() {
@@ -192,5 +194,12 @@ final class RemotePaneHeaderView: NSView {
             ofSize: Metrics.titleSize * fontScale, weight: .semibold
         )
         subtitle.font = .systemFont(ofSize: Metrics.subtitleSize * fontScale)
+        let diameter = Metrics.lamp * fontScale
+        lampWidth.constant = Self.isProminent(state) ? diameter : 0
+        lampHeight.constant = diameter
+        lamp.layer?.cornerRadius = diameter / 2
+        labelGap.constant = Metrics.gap * fontScale
+        topInset.constant = Metrics.topInset * fontScale
+        subtitleGap.constant = subtitle.isHidden ? 0 : Metrics.titleToSubtitle * fontScale
     }
 }

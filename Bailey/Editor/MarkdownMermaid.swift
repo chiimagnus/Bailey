@@ -79,6 +79,7 @@ struct MarkdownMermaidView: View {
                 ImageInspector(image: RasterPreview(
                     poster: poster, pixelSize: CGSize(width: poster.width, height: poster.height)
                 ), showsCloseButton: true)
+                    .systemPresentationTypography()
                     .frame(minWidth: 360, minHeight: 280)
             }
         }

@@ -4852,6 +4852,21 @@ final class FileTreeTests: XCTestCase {
         XCTAssertEqual(try pigment("/fixture/no-file-extension"), 0x90a4ae)
     }
 
+    func testSharedTreeIconGeometryFollowsFontScaleForFilesFoldersAndAliases() {
+        for directory in [false, true] {
+            for linked in [false, true] {
+                var row = TreeDisplayModel.Row(name: "fixture", path: "/fixture", isDirectory: directory)
+                row.isSymlink = linked
+                let scales: [CGFloat] = [8.0 / 14, 1, 17.0 / 14, 32.0 / 14]
+                for scale in scales {
+                    let host = NSHostingView(rootView: TreeRowIcon(row: row, scale: scale))
+                    XCTAssertEqual(host.fittingSize.width, TreeRowStyle.iconSize * scale, accuracy: 0.5)
+                    XCTAssertEqual(host.fittingSize.height, TreeRowStyle.iconSize * scale, accuracy: 0.5)
+                }
+            }
+        }
+    }
+
     func testSharedTreePaintsAliasArrowInIconCornerWithoutMovingNames() throws {
         let size = CGSize(width: 180, height: 24)
         let previousLight = Theme.terminal(dark: false).name

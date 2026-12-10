@@ -161,7 +161,8 @@ struct CommandPaletteView: View {
 
     private nonisolated static let fuzzyMatcher = FuzzyMatcher(config: .smithWaterman)
     private nonisolated static let maxFileResults = 50
-    private static let resultRowHeight: CGFloat = 30
+    private var chromeScale: CGFloat { AppSettings.shared.interfaceChromeScale }
+    private var resultRowHeight: CGFloat { 30 * chromeScale }
 
     var body: some View {
         let _ = themeChanges.revision
@@ -656,12 +657,12 @@ struct CommandPaletteView: View {
         return VStack(spacing: 0) {
             HStack {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 13 * chromeScale, weight: .medium))
                     .foregroundStyle(.secondary)
                 TextField(String(localized: "Search commands, files, and sessions…", table: "Interface"), text: $query)
                     .accessibilityIdentifier("bailey.commandPalette.search")
                     .textFieldStyle(.plain)
-                    .font(.system(size: 15))
+                    .font(.system(size: 15 * chromeScale))
                     .focused($searchFocused)
                     .onKeyPress(.downArrow) { move(1); return .handled }
                     .onKeyPress(.upArrow) { move(-1); return .handled }
@@ -669,7 +670,7 @@ struct CommandPaletteView: View {
                     .onSubmit { runSelected() }
             }
             .padding(.horizontal, 14)
-            .frame(height: 44)
+            .frame(height: 44 * chromeScale)
             // The field itself only claims its text-height slice of the row,
             // so the rest of the 44pt search bar would fall back to the arrow.
             .contentShape(.rect)
@@ -680,19 +681,20 @@ struct CommandPaletteView: View {
 
             if let indexIssue {
                 Text(verbatim: indexIssue)
-                    .font(.callout)
+                    .font(.system(size: 12 * chromeScale))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 14)
             } else if indexLimited {
                 Text(String(localized: "File index is incomplete; narrow the project to see more results.", table: "Interface"))
-                    .font(.callout)
+                    .font(.system(size: 12 * chromeScale))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 14)
             }
             results(rendered)
                 .pointerStyle(.default)
         }
-        .frame(width: 560)
+        .frame(maxWidth: 560 * chromeScale)
+        .fixedSize(horizontal: false, vertical: true)
         .background(
             RoundedRectangle(cornerRadius: 12)
                 .fill(Color(nsColor: Theme.background))
@@ -736,7 +738,7 @@ struct CommandPaletteView: View {
                 .padding(.vertical, 24)
         } else if items.isEmpty {
             Text(String(localized: "No matches", table: "Interface"))
-                .font(.system(size: 12))
+                .font(.system(size: 12 * chromeScale))
                 .foregroundStyle(.secondary)
                 .padding(.vertical, 24)
         } else {
@@ -756,7 +758,7 @@ struct CommandPaletteView: View {
                                 }
                                 // Headers have their own intrinsic height;
                                 // only uniform result rows participate in lazy layout.
-                                .frame(height: CGFloat(entries.count) * Self.resultRowHeight
+                                .frame(height: CGFloat(entries.count) * resultRowHeight
                                     + CGFloat(entries.count - 1), alignment: .top)
                             }
                         }
@@ -774,7 +776,7 @@ struct CommandPaletteView: View {
 
     private func sectionHeader(_ section: PaletteSection, isFirst: Bool) -> some View {
         Text(section.title)
-            .font(.system(size: 10, weight: .semibold))
+            .font(.system(size: 10 * chromeScale, weight: .semibold))
             .foregroundStyle(.tertiary)
             .textCase(.uppercase)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -796,21 +798,21 @@ struct CommandPaletteView: View {
                 if let fileIconPath = command.fileIconPath {
                     MaterialFileIconView(
                         path: fileIconPath,
-                        size: 15,
+                        size: 15 * chromeScale,
                         opacity: isSelected ? 1 : 0.86
                     )
-                    .frame(width: 16)
+                    .frame(width: 16 * chromeScale)
                 } else {
                     Image(systemName: command.systemImage)
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: 11 * chromeScale, weight: .medium))
                         .foregroundStyle(isSelected ? AnyShapeStyle(Color(nsColor: Theme.accent)) : AnyShapeStyle(.secondary))
-                        .frame(width: 16)
+                        .frame(width: 16 * chromeScale)
                 }
                 Text(attributedTitle(command, highlightQuery: highlightQuery, isSelected: isSelected))
                     .lineLimit(1)
                 if let subtitle = command.subtitle, !subtitle.isEmpty {
                     Text(subtitle)
-                        .font(.system(size: 11))
+                        .font(.system(size: 11 * chromeScale))
                         .foregroundStyle(.tertiary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -819,12 +821,12 @@ struct CommandPaletteView: View {
                 Spacer(minLength: 12)
                 if let shortcut = command.shortcut {
                     Text(shortcut)
-                        .font(.system(size: 11))
+                        .font(.system(size: 11 * chromeScale))
                         .foregroundStyle(.tertiary)
                 }
             }
             .padding(.horizontal, 9)
-            .frame(height: Self.resultRowHeight)
+            .frame(height: resultRowHeight)
             .contentShape(RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(.plain)
@@ -858,7 +860,7 @@ struct CommandPaletteView: View {
         isSelected: Bool
     ) -> AttributedString {
         var title = AttributedString(command.title)
-        title.font = .system(size: 12.5)
+        title.font = .system(size: 12.5 * chromeScale)
         title.foregroundColor = isSelected ? .primary : .secondary
         guard command.section == .file,
               let highlightQuery
@@ -869,7 +871,7 @@ struct CommandPaletteView: View {
             guard let lower = AttributedString.Index(range.lowerBound, within: title),
                   let upper = AttributedString.Index(range.upperBound, within: title)
             else { continue }
-            title[lower..<upper].font = .system(size: 12.5, weight: .semibold)
+            title[lower..<upper].font = .system(size: 12.5 * chromeScale, weight: .semibold)
             title[lower..<upper].foregroundColor = Color(nsColor: Theme.accent)
         }
         return title

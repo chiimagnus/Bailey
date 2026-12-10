@@ -34,19 +34,22 @@ nonisolated enum DockSide: String, Sendable {
     case left, right
 }
 
-nonisolated enum DockMetrics {
-    static let headerHeight: CGFloat = 32
-    static let itemSpacing: CGFloat = 4
-    static let itemHeight = headerHeight - 2 * itemSpacing
+nonisolated struct DockMetrics: Equatable, Sendable {
+    static let standard = Self(scale: 1)
+    let scale: CGFloat
+    var headerHeight: CGFloat { 32 * scale }
+    var itemSpacing: CGFloat { 4 * scale }
+    var itemHeight: CGFloat { headerHeight - 2 * itemSpacing }
 }
 
 /// Hit-test directly against the pane's visible content, not a five-zone
 /// overlay. The tab strip always accepts a merge/reorder drop.
 enum DockDropHitTest {
-    static func edge(at pointer: CGPoint, in frame: CGRect) -> DockEdge? {
-        guard frame.contains(pointer), pointer.y >= frame.minY + DockMetrics.headerHeight else { return nil }
+    static func edge(at pointer: CGPoint, in frame: CGRect,
+                     headerHeight: CGFloat = DockMetrics.standard.headerHeight) -> DockEdge? {
+        guard frame.contains(pointer), pointer.y >= frame.minY + headerHeight else { return nil }
         let x = (pointer.x - frame.minX) / max(frame.width, 1)
-        let y = (pointer.y - frame.minY - DockMetrics.headerHeight) / max(frame.height - DockMetrics.headerHeight, 1)
+        let y = (pointer.y - frame.minY - headerHeight) / max(frame.height - headerHeight, 1)
         let nearest = min(x, 1 - x, y, 1 - y)
         guard nearest < 0.22 else { return nil }
         if nearest == x { return .left }

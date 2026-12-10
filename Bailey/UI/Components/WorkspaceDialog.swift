@@ -220,6 +220,7 @@ struct WorkspaceDialogPresentation: ViewModifier {
                 set: { if $0 == nil, let sheet { dialogs.dismissSheet(sheet.id) } }
             )) { sheet in
                 sheet.content()
+                    .systemPresentationTypography()
                     .presentationSizing(.fitted)
                     .onDisappear { dialogs.dismissSheet(sheet.id) }
             }

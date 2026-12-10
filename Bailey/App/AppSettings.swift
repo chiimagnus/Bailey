@@ -194,11 +194,13 @@ final class AppSettings {
         didSet { save() }
     }
 
-    /// Base text size for project and tool panels. Each panel preserves its relative
-    /// hierarchy for section labels, content, metadata, and controls.
+    /// Base text size for the IDE, including the Dock and project/tool panels.
     var panelFontSize: Double {
         didSet { save() }
     }
+
+    /// Preserve the default chrome geometry and usable native click targets at small sizes.
+    var interfaceChromeScale: CGFloat { max(0.75, CGFloat(panelFontSize / FontSizeRole.panel.defaultSize)) }
 
     var editorFontSize: Double { didSet { save() } }
     var tableFontSize: Double { didSet { save() } }
