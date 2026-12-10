@@ -324,6 +324,15 @@ final class AppSettingsTests: XCTestCase {
     }
 
     func testMountedRuleEditorsAutosaveWithoutChangingPages() throws {
+        try """
+            files.exclude = [
+                "**/build_*",
+                "!**/build_docs",
+            ]
+            git.host-providers = [
+                "git.initial.example=gitlab",
+            ]
+            """.write(to: configURL, atomically: true, encoding: .utf8)
         let settings = AppSettings(configURL: configURL)
         for isGit in [false, true] {
             let owner = RuleDraftOwner()
@@ -356,7 +365,11 @@ final class AppSettingsTests: XCTestCase {
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [mounted], timeout: 3), .completed)
             let field = try XCTUnwrap(editor(in: host))
-            let valid = isGit ? "git.example.com=gitlab" : "**/cache"
+            XCTAssertEqual(field.string, isGit ? "git.initial.example=gitlab" : "**/build_*\n!**/build_docs")
+            let validRules = isGit
+                ? ["git.example.com=gitlab", "git.second.example=github"]
+                : ["**/cache", "**/build_*"]
+            let valid = validRules.joined(separator: "\n")
             let invalid = isGit ? "git.example.com=invalid" : "../invalid"
             func replace(_ text: String) {
                 field.insertText(text, replacementRange: NSRange(location: 0, length: field.string.utf16.count))
@@ -364,11 +377,17 @@ final class AppSettingsTests: XCTestCase {
             replace(valid)
             let saved = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 MainActor.assumeIsolated {
-                    isGit ? settings.gitHostingRules == [valid] : settings.filesExclude == [valid]
+                    isGit ? settings.gitHostingRules == validRules : settings.filesExclude == validRules
                 }
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 4), .completed)
             XCTAssertEqual(field.string, valid)
+            let reopened = AppSettings(configURL: configURL)
+            XCTAssertEqual(isGit ? reopened.gitHostingRules : reopened.filesExclude, validRules)
+            let key = isGit ? "git.host-providers" : "files.exclude"
+            XCTAssertTrue(try String(contentsOf: configURL, encoding: .utf8).contains(
+                key + " = " + TOML.list(validRules)
+            ))
             let previous = try Data(contentsOf: configURL)
             replace(invalid)
             let rejected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -415,6 +434,92 @@ final class AppSettingsTests: XCTestCase {
             try text.write(to: url, atomically: true, encoding: .utf8)
             XCTAssertFalse(AppSettings(configURL: url).spacesEnabled, value)
             XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), text)
+        }
+    }
+
+    func testMultilineConfigurationPreservesUserRulesAndOtherSettings() throws {
+        let source = #"""
+        font-size = 18
+        files.exclude = [ # A comment with [ and "
+            "**/build_*",
+            "**/a#b[0-9]", # A literal hash and brackets in the rule
+            "!**/build_docs",
+            "**/quote\"name",
+        ]
+        git.host-providers = [
+            "git.example.com=gitlab",
+        ]
+        [shortcuts] # Future values must survive an unrelated setting change.
+        future-field = [
+            [1, 2],
+            "# [ ] =",
+            false,
+        ]
+        """#
+        let rules = ["**/build_*", "**/a#b[0-9]", "!**/build_docs", "**/quote\"name"]
+        let future: TOML.Value = .array([.array([.number(1), .number(2)]), .string("# [ ] ="), .bool(false)])
+        for newline in ["\n", "\r\n"] {
+            try source.replacingOccurrences(of: "\n", with: newline)
+                .write(to: configURL, atomically: true, encoding: .utf8)
+            let settings = AppSettings(configURL: configURL)
+            XCTAssertEqual(settings.filesExclude, rules)
+            XCTAssertEqual(settings.fontSize, 18)
+            XCTAssertEqual(settings.gitHostingRules, ["git.example.com=gitlab"])
+            XCTAssertEqual(TOML.parse(at: configURL)?["shortcuts.future-field"], future)
+
+            settings.fontSize = 21
+            let saved = try String(contentsOf: configURL, encoding: .utf8)
+            XCTAssertTrue(saved.contains(#"""
+            files.exclude = [
+                "**/build_*",
+                "**/a#b[0-9]",
+                "!**/build_docs",
+                "**/quote\"name",
+            ]
+            """#))
+            XCTAssertTrue(saved.contains("git.host-providers = [\n    \"git.example.com=gitlab\",\n]"))
+            XCTAssertEqual(TOML.parse(at: configURL)?["shortcuts.future-field"], future)
+            let reopened = AppSettings(configURL: configURL)
+            XCTAssertEqual(reopened.filesExclude, rules)
+            XCTAssertEqual(reopened.gitHostingRules, settings.gitHostingRules)
+            XCTAssertEqual(reopened.fontSize, 21)
+        }
+    }
+
+    func testMultilineArraysReadLegacyListsAndRejectMalformedRulesWithoutLosingOtherSettings() throws {
+        let settings = AppSettings(configURL: configURL)
+        try settings.applyFilesExclude(["**/build_*", "**/.git", "!**/build_docs"])
+        let expected = """
+            files.exclude = [
+                "**/build_*",
+                "**/.git",
+                "!**/build_docs",
+            ]
+            """
+        XCTAssertTrue(try String(contentsOf: configURL, encoding: .utf8).contains(expected))
+        XCTAssertEqual(AppSettings(configURL: configURL).filesExclude, settings.filesExclude)
+
+        for value in [
+            "[\n]",
+            "[\"**/cache\", \"**/build_*\"]",
+            "[\n    \"**/cache\", # ]\n\n    \"**/build_*\",\n]",
+        ] {
+            try "files.exclude = \(value)\nfont-size = 21\n"
+                .write(to: configURL, atomically: true, encoding: .utf8)
+            let reopened = AppSettings(configURL: configURL)
+            XCTAssertEqual(reopened.filesExclude, value == "[\n]" ? [] : ["**/cache", "**/build_*"])
+            XCTAssertEqual(reopened.fontSize, 21)
+        }
+        for value in [
+            "[\n    \"**/cache\"\n    \"**/build_*\"\n]",
+            "[\n    \"**/cache\",\n",
+            "[\n    \"**/cache\", true,\n]",
+        ] {
+            try "files.exclude = \(value)\nfont-size = 21\n"
+                .write(to: configURL, atomically: true, encoding: .utf8)
+            let reopened = AppSettings(configURL: configURL)
+            XCTAssertEqual(reopened.filesExclude, AppSettings.defaultFilesExclude)
+            XCTAssertEqual(reopened.fontSize, 21)
         }
     }
 

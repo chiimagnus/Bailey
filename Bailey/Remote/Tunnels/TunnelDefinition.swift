@@ -181,9 +181,7 @@ enum TunnelStore {
     static func parse(_ text: String) -> [TunnelDefinition] {
         var tables: [[String: TOML.Value]] = []
         var current: [String: TOML.Value]?
-        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: true) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty || line.hasPrefix("#") { continue }
+        for line in TOML.statements(text) {
             if line.hasPrefix("[") {
                 if let current { tables.append(current) }
                 current = line == "[[tunnel]]" ? [:] : nil

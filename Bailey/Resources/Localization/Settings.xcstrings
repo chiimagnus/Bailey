@@ -349,6 +349,18 @@
         }
       }
     },
+    "Open Settings File" : {
+      "localizations" : {"zh-Hans" : {"stringUnit" : {"state" : "translated", "value" : "打开设置文件"}}}
+    },
+    "Open config.toml in TextEdit. Reopen Bailey before changing other settings." : {
+      "localizations" : {"zh-Hans" : {"stringUnit" : {"state" : "translated", "value" : "使用文本编辑打开 config.toml。修改后请重新打开 Bailey，再调整其他设置。"}}}
+    },
+    "Couldn’t Open Settings File" : {
+      "localizations" : {"zh-Hans" : {"stringUnit" : {"state" : "translated", "value" : "无法打开设置文件"}}}
+    },
+    "TextEdit is not available." : {
+      "localizations" : {"zh-Hans" : {"stringUnit" : {"state" : "translated", "value" : "文本编辑 App 不可用。"}}}
+    },
     "Back" : {
       "localizations" : {
         "zh-Hans" : {

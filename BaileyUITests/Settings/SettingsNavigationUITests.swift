@@ -3,6 +3,39 @@ import XCTest
 
 @MainActor
 final class SettingsNavigationUITests: XCTestCase {
+    func testOpenSettingsFileUsesCurrentInstanceWithoutAProject() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let marker = "Bailey configuration fixture " + UUID().uuidString
+        let config = try fixture.file(".config/bailey-dev/config.toml", text: """
+            font-size = 19
+            # \(marker)
+            files.exclude = [
+                "**/build_*",
+            ]
+            """)
+        let original = try Data(contentsOf: config)
+        let app = try WorkspaceUITestSupport.launch(
+            in: self, language: "en", configurationHome: fixture.root, clipboardIsReadOnly: true
+        )
+        app.typeKey(",", modifierFlags: .command)
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        let open = settings.buttons["bailey.settings.openFile"]
+        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        open.click()
+
+        let textEdit = XCUIApplication(bundleIdentifier: "com.apple.TextEdit")
+        let target = textEdit.windows.containing(NSPredicate(format: "value CONTAINS %@", marker)).firstMatch
+        XCTAssertTrue(target.waitForExistence(timeout: 15),
+                      "TextEdit must open the exact isolated configuration file.")
+        defer {
+            if target.exists { target.buttons[XCUIIdentifierCloseWindow].click() }
+        }
+        XCTAssertEqual(try Data(contentsOf: config), original, "Opening settings must not rewrite the file")
+        XCTAssertTrue(settings.exists)
+    }
+
     func testCoreAndBuiltInExtensionSettingsKeepIndependentPreferences() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
