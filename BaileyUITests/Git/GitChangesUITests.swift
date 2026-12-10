@@ -3,6 +3,67 @@ import XCTest
 
 @MainActor
 final class GitChangesUITests: XCTestCase {
+    func testGraphBoundaryDoubleClickRestoresAutomaticHeight() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let file = try fixture.file("working.txt", text: "base\n")
+        try fixture.initializeGit()
+        try Data("changed\n".utf8).write(to: file)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let changes = window.scrollViews["bailey.git.changes.scroll"]
+        let graph = window.scrollViews["bailey.git.graph.scroll"]
+        let handle = window.descendants(matching: .any).matching(identifier: "bailey.git.graph.resize").firstMatch
+        let disclosure = window.buttons["CHANGES"]
+        let row = WorkspaceUITestSupport.fileRow(file, in: window, relativeTo: fixture.root)
+        func wait(_ message: String, condition: @escaping () -> Bool) {
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                condition()
+            }, object: nil)], timeout: 10), .completed, message)
+        }
+        wait("The real change and history must be visible") {
+            changes.exists && graph.exists && handle.exists && row.exists
+                && changes.frame.intersects(row.frame) && changes.frame.height > 20
+        }
+        func coordinate(_ element: XCUIElement) -> XCUICoordinate {
+            let frame = element.frame
+            let origin = window.frame.origin
+            return window.coordinate(withNormalizedOffset: .zero).withOffset(
+                CGVector(dx: frame.midX - origin.x, dy: frame.midY - origin.y)
+            )
+        }
+        let automaticHeight = changes.frame.height
+        let automaticGraphHeight = graph.frame.height
+        let drag = coordinate(handle)
+        drag.click(forDuration: 0.1, thenDragTo: drag.withOffset(CGVector(dx: 0, dy: 100)))
+        wait("Dragging must enlarge Changes") {
+            changes.exists && changes.frame.height > automaticHeight + 60
+        }
+        let manualHeight = changes.frame.height
+        coordinate(handle).click()
+        XCTAssertEqual(changes.frame.height, manualHeight, accuracy: 1)
+        coordinate(handle).doubleClick()
+        wait("Double-click restores automatic allocation") {
+            changes.exists && graph.exists && abs(changes.frame.height - automaticHeight) < 2
+                && abs(graph.frame.height - automaticGraphHeight) < 2
+        }
+        coordinate(disclosure).click()
+        wait("Automatic mode follows the collapsed Changes content") {
+            changes.exists && changes.frame.height < automaticHeight - 10
+        }
+        coordinate(disclosure).click()
+        wait("Automatic mode follows expanded Changes content") {
+            changes.exists && abs(changes.frame.height - automaticHeight) < 2
+        }
+        let secondDrag = coordinate(handle)
+        secondDrag.click(forDuration: 0.1, thenDragTo: secondDrag.withOffset(CGVector(dx: 0, dy: 100)))
+        wait("Manual resizing must remain available after reset") {
+            changes.exists && changes.frame.height > automaticHeight + 60
+        }
+    }
+
     func testExpandedChangesRemainsVisibleWhileBrowsingHistoryAndRefreshing() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

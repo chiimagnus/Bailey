@@ -165,11 +165,14 @@ final class GitPanelVisibilityTests: XCTestCase {
         let available = changes.frame.height + graph.frame.height
         XCTAssertEqual(changes.frame.height / available, 0.75, accuracy: 0.02,
                        "The default allocation must favor Changes")
-        func adjustGraph(_ action: String) async throws {
+        func resizeHandle() throws -> NSObject {
             let nodes = (host.accessibilityChildren() as? [NSObject] ?? []).flatMap(descendants)
-            let handle = try XCTUnwrap(nodes.first {
+            return try XCTUnwrap(nodes.first {
                 attribute($0, "accessibilityIdentifier") as? String == "bailey.git.graph.resize"
             })
+        }
+        func adjustGraph(_ action: String) async throws {
+            let handle = try resizeHandle()
             let selector = NSSelectorFromString(action)
             guard handle.responds(to: selector) else {
                 return XCTFail("The resize handle must expose the native adjustable action")
@@ -183,6 +186,21 @@ final class GitPanelVisibilityTests: XCTestCase {
         try await adjustGraph("accessibilityPerformIncrement")
         XCTAssertLessThan(changes.frame.height, defaultChangesHeight - 20)
         try await adjustGraph("accessibilityPerformDecrement")
+        XCTAssertEqual(changes.frame.height, defaultChangesHeight, accuracy: 1)
+        try await adjustGraph("accessibilityPerformIncrement")
+        let reset = try XCTUnwrap(
+            (attribute(try resizeHandle(), "accessibilityCustomActions") as? [NSAccessibilityCustomAction])?
+                .first { $0.name == String(localized: "Restore Automatic Height", table: "Git") }
+        )
+        XCTAssertTrue(try XCTUnwrap(reset.handler)())
+        for _ in 0..<5 { try await settle() }
+        XCTAssertEqual(changes.frame.height, defaultChangesHeight, accuracy: 1)
+        try await pressDisclosure(String(localized: "CHANGES", table: "Sidebar"), collapsed: true)
+        for _ in 0..<5 { try await settle() }
+        XCTAssertLessThan(changes.frame.height, defaultChangesHeight / 2,
+                          "Restoring automatic mode must make Changes follow its content again")
+        try await pressDisclosure(String(localized: "CHANGES", table: "Sidebar"), collapsed: false)
+        for _ in 0..<5 { try await settle() }
         XCTAssertEqual(changes.frame.height, defaultChangesHeight, accuracy: 1)
         XCTAssertTrue(views(host).contains { $0 === graph })
         XCTAssertTrue(views(host).contains { $0 === changes })
