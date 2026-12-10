@@ -7,6 +7,221 @@ import XCTest
 
 @MainActor
 final class GitPanelVisibilityTests: XCTestCase {
+    private func nativeViews(in root: NSView) -> [NSView] {
+        [root] + root.subviews.flatMap { nativeViews(in: $0) }
+    }
+
+    // Graph's native keyboard host lives inside its document; the Changes
+    // keyboard host lives outside its ScrollView. Do not identify Graph by
+    // the first tall scrollbar now that the two viewports are independent.
+    private func graphViewport(in root: NSView) -> NSScrollView? {
+        nativeViews(in: root).compactMap { ($0 as? TreeKeyboardView)?.enclosingScrollView }.first
+    }
+
+    private func changesViewport(in root: NSView, above graph: NSScrollView) -> NSScrollView? {
+        let graphFrame = graph.convert(graph.bounds, to: nil)
+        return nativeViews(in: root).compactMap { $0 as? NSScrollView }.first {
+            let frame = $0.convert($0.bounds, to: nil)
+            return $0 !== graph && !$0.isDescendant(of: graph) && !graph.isDescendant(of: $0)
+                && abs(frame.minX - graphFrame.minX) < 2
+                && abs(frame.width - graphFrame.width) < 2
+                && frame.minY >= graphFrame.maxY - 1 && frame.height > 0
+        }
+    }
+
+    func testChangesAndGraphHaveIndependentNativeViewports() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Bailey-GitViewports-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func git(_ arguments: [String]) throws -> String {
+            let result = GitCommandExecution.run(arguments, in: root.path)
+            guard result.status == 0 else {
+                throw NSError(domain: "GitViewports", code: Int(result.status),
+                              userInfo: [NSLocalizedDescriptionKey: result.stderr])
+            }
+            return result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        _ = try git(["init", "-q", "-b", "main"])
+        _ = try git(["config", "user.name", "Bailey Git Viewports"])
+        _ = try git(["config", "user.email", "fixture@invalid"])
+        _ = try git(["config", "commit.gpgsign", "false"])
+        try Data("seed\n".utf8).write(to: root.appendingPathComponent("seed.txt"))
+        _ = try git(["add", "seed.txt"])
+        _ = try git(["commit", "-qm", "Root"])
+        let tree = try git(["rev-parse", "HEAD^{tree}"])
+        var tip = try git(["rev-parse", "HEAD"])
+        for index in 0..<65 {
+            tip = try git(["commit-tree", tree, "-p", tip, "-m", "History \(index)"])
+        }
+        _ = try git(["update-ref", "refs/heads/main", tip])
+        for index in 0..<160 {
+            try Data("working change\n".utf8).write(to: root.appendingPathComponent("change-\(index).txt"))
+        }
+        let application = WorkspaceApplication()
+        let manager = application.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([root])
+        let project = try XCTUnwrap(manager.selectedProject)
+        project.dock.select(.git)
+        let model = GitStatusModel()
+        defer { model.sync(root: "") }
+        let config = root.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".toml")
+        defer { try? FileManager.default.removeItem(at: config) }
+        let settings = AppSettings(configURL: config)
+        settings.gitViewMode = .list
+        let window = NSWindow(contentRect: .init(x: -2000, y: -2000, width: 360, height: 780),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: GitPanel(
+            settings: settings, model: model, manager: manager, project: project, sshHost: nil,
+            openFile: { _ in }, openDiff: { _, _ in }, openCommitDiff: { _, _ in }
+        ))
+        host.sizingOptions = []
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderFront(nil)
+        manager.syncGitStatus(model)
+
+        func views(_ view: NSView) -> [NSView] {
+            [view] + view.subviews.flatMap(views)
+        }
+        func settle() async throws {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+        while !model.canUseCurrentHistory || model.isRefreshing || model.changedEntries.count != 160 {
+            guard .now < deadline else { return XCTFail("The real repository must load both lists") }
+            try await settle()
+        }
+        for _ in 0..<10 { try await settle() }
+        let scrolls = views(host).compactMap { $0 as? NSScrollView }.filter {
+            $0.contentView.bounds.height > 40 && $0.contentView.bounds.width > 100
+                && ($0.documentView?.frame.height ?? 0) > $0.contentView.bounds.height + 100
+        }.sorted { $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY }
+        XCTAssertEqual(scrolls.count, 2, "Changes and Graph must each own a scrollable native viewport")
+        guard scrolls.count == 2 else { return }
+        let changes = scrolls[0], graph = scrolls[1]
+        XCTAssertFalse(changes.convert(changes.bounds, to: nil).intersects(graph.convert(graph.bounds, to: nil)))
+        let access = await Task.detached {
+            var windows: CFTypeRef?
+            return AXUIElementCopyAttributeValue(
+                AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier),
+                kAXWindowsAttribute as CFString, &windows
+            ).rawValue
+        }.value
+        XCTAssertEqual(access, AXError.success.rawValue)
+        func attribute(_ node: NSObject, _ key: String) -> Any? {
+            guard node.responds(to: NSSelectorFromString(key)) else { return nil }
+            return node.value(forKey: key)
+        }
+        func descendants(_ node: NSObject) -> [NSObject] {
+            let children = attribute(node, "accessibilityChildrenInNavigationOrder") as? [NSObject]
+                ?? attribute(node, "accessibilityChildren") as? [NSObject] ?? []
+            return [node] + children.flatMap(descendants)
+        }
+        func button(label: String) throws -> NSObject {
+            let nodes = (host.accessibilityChildren() as? [NSObject] ?? []).flatMap(descendants)
+            return try XCTUnwrap(nodes.first {
+                attribute($0, "accessibilityRole") as? String == "AXButton"
+                    && attribute($0, "accessibilityLabel") as? String == label
+            }, "Missing rendered button: " + label)
+        }
+        func rowFrame(label: String) throws -> NSRect {
+            return window.convertFromScreen(try XCTUnwrap(
+                (attribute(try button(label: label), "accessibilityFrame") as? NSValue)?.rectValue
+            ))
+        }
+        func pressDisclosure(_ label: String, collapsed: Bool) async throws {
+            let target = try button(label: label)
+            let selector = NSSelectorFromString("accessibilityPerformPress")
+            typealias Action = @convention(c) (AnyObject, Selector) -> Bool
+            XCTAssertTrue(target.responds(to: selector))
+            guard target.responds(to: selector) else { return }
+            let perform = unsafeBitCast(target.method(for: selector), to: Action.self)
+            XCTAssertTrue(perform(target, selector))
+            let expected = collapsed ? "Collapsed" : "Expanded"
+            let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+            while .now < deadline {
+                try await settle()
+                if let current = try? button(label: label),
+                   attribute(current, "accessibilityValue") as? String == expected { return }
+            }
+            XCTFail("Disclosure did not reach " + expected + ": " + label)
+        }
+        func assertCenteredGraphHeader() throws {
+            let title = try rowFrame(label: String(localized: "GIT GRAPH", table: "Git"))
+            let above = changes.convert(changes.bounds, to: nil).minY - title.maxY
+            let below = title.minY - graph.convert(graph.bounds, to: nil).maxY
+            XCTAssertEqual(above, below, accuracy: 1,
+                           "The fixed Graph heading must have balanced vertical spacing")
+            XCTAssertEqual(above + below + title.height, 22, accuracy: 1,
+                           "The fixed Graph heading must use a 16-point row and 3-point vertical padding")
+        }
+        try assertCenteredGraphHeader()
+        let originalHistoryCount = model.recentCommits.count
+        let graphOffset = graph.contentView.bounds.minY
+        func scroll(_ viewport: NSScrollView, to offset: CGFloat) async throws {
+            viewport.contentView.scroll(to: NSPoint(x: 0, y: offset))
+            viewport.reflectScrolledClipView(viewport.contentView)
+            for _ in 0..<5 { try await settle() }
+        }
+        try await scroll(changes, to: 700)
+        XCTAssertGreaterThan(changes.contentView.bounds.minY, 500)
+        XCTAssertEqual(graph.contentView.bounds.minY, graphOffset, accuracy: 1)
+        XCTAssertEqual(model.recentCommits.count, originalHistoryCount,
+                       "Scrolling changes must not paginate history")
+        try await scroll(changes, to: max(0, (changes.documentView?.frame.height ?? 0) - changes.contentSize.height))
+        let lastChange = try XCTUnwrap(model.displayChanges(filter: "", mode: .list, closed: []).navigation.last)
+        let lastFrame = try rowFrame(label: lastChange.row.accessibilityLabel + ", " + lastChange.row.path)
+        XCTAssertEqual(lastFrame.minY, changes.contentView.convert(changes.contentView.bounds, to: nil).minY,
+                       accuracy: 1, "Changes must not add a second gap above the fixed Graph heading")
+        try assertCenteredGraphHeader()
+        let changesOffset = changes.contentView.bounds.minY
+        try await scroll(graph, to: 300)
+        XCTAssertGreaterThan(graph.contentView.bounds.minY, 200)
+        XCTAssertEqual(changes.contentView.bounds.minY, changesOffset, accuracy: 1)
+        try await scroll(graph, to: max(0, (graph.documentView?.frame.height ?? 0) - graph.contentSize.height))
+        let pageDeadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while model.recentCommits.count <= originalHistoryCount || model.isLoadingMoreCommits {
+            guard .now < pageDeadline else { return XCTFail("The Graph viewport must trigger real history pagination") }
+            try await settle()
+        }
+        XCTAssertEqual(changes.contentView.bounds.minY, changesOffset, accuracy: 1)
+        XCTAssertTrue(views(host).contains { $0 === graph })
+        XCTAssertTrue(views(host).contains { $0 === changes })
+
+        // A collapsed Graph is a bottom drawer even when Changes is short.
+        try await scroll(changes, to: 0)
+        let changesLabel = String(localized: "CHANGES", table: "Sidebar")
+        let graphLabel = String(localized: "GIT GRAPH", table: "Git")
+        try await pressDisclosure(changesLabel, collapsed: true)
+        try await pressDisclosure(graphLabel, collapsed: true)
+        for height: CGFloat in [780, 560, 900] {
+            window.setContentSize(.init(width: 360, height: height))
+            for _ in 0..<5 { try await settle() }
+            let bottom = host.convert(host.bounds, to: nil).minY
+            let title = try rowFrame(label: graphLabel)
+            XCTAssertEqual(changes.convert(changes.bounds, to: nil).minY - bottom, 22,
+                           accuracy: 1, "Changes must fill the space above the collapsed Graph")
+            XCTAssertEqual(title.midY - bottom, 11, accuracy: 1,
+                           "The collapsed Graph title must stay at the bottom")
+            XCTAssertNil(graphViewport(in: host))
+            XCTAssertTrue(views(host).contains { $0 === changes })
+        }
+        try await pressDisclosure(graphLabel, collapsed: false)
+        let reopenedDeadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while graphViewport(in: host) == nil && .now < reopenedDeadline { try await settle() }
+        let reopenedGraph = try XCTUnwrap(graphViewport(in: host))
+        XCTAssertGreaterThan(reopenedGraph.contentSize.height, 100)
+        XCTAssertEqual(reopenedGraph.convert(reopenedGraph.bounds, to: nil).minY,
+                       host.convert(host.bounds, to: nil).minY, accuracy: 1)
+        XCTAssertTrue(views(host).contains { $0 === changes })
+    }
+
     func testLoadedCodeProjectsAndSplitGitPanelsSwitchUnderRealHistoryLoad() async throws {
         try await exerciseLoadedProjects(projectCount: 2, tabCount: 24, historyCount: 3_000)
     }
@@ -500,10 +715,8 @@ final class GitPanelVisibilityTests: XCTestCase {
             XCTAssertEqual(views(host).compactMap { $0 as? FocusReportingTextView }.count, 1)
             try await waitFor { !model.isRefreshing && model.canUseCurrentHistory && !model.recentCommits.isEmpty }
             let commit = try XCTUnwrap(model.recentCommits.first)
-            let scroll = try XCTUnwrap(views(host).compactMap { $0 as? NSScrollView }.first {
-                $0.convert($0.bounds, to: host).minX > host.bounds.width * 0.75
-                    && $0.contentSize.height > 200
-            })
+            let scroll = try XCTUnwrap(graphViewport(in: host))
+            XCTAssertGreaterThan(scroll.convert(scroll.bounds, to: host).minX, host.bounds.width * 0.75)
             // Exercise the same disclosure binding as the commit row. Keep the
             // native rendering/scroll assertions here; keyboard and pointer
             // activation are covered separately in the interaction tests.
@@ -705,9 +918,7 @@ final class GitPanelVisibilityTests: XCTestCase {
         try await waitFor { !model.isRefreshing && model.canUseCurrentHistory && !model.recentCommits.isEmpty }
         layout()
         let commit = try XCTUnwrap(model.recentCommits.first)
-        let scroll = try XCTUnwrap(views(host).compactMap { $0 as? NSScrollView }.first {
-            $0.contentView.bounds.height > 200
-        })
+        let scroll = try XCTUnwrap(graphViewport(in: host))
         try await waitFor {
             (scroll.documentView?.frame.height ?? 0) >= CGFloat(model.graphCommits.count) * 38
         }
@@ -864,17 +1075,15 @@ final class GitPanelVisibilityTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
 
-        func scrolls(in view: NSView) -> [NSScrollView] {
-            let own = (view as? NSScrollView).map { [$0] } ?? []
-            return own + view.subviews.flatMap(scrolls)
-        }
         func checkWidth(expected: CGFloat? = nil) throws {
             host.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
-            let candidates = scrolls(in: host).map { ($0, $0.convert($0.bounds, to: host)) }
-            let scroll = try XCTUnwrap(candidates.first { _, frame in
-                frame.minX > host.bounds.width * 0.65 && frame.height > 140
-            }, "Cannot locate the Git panel's vertical ScrollView in its right-side Dock group")
+            let graph = try XCTUnwrap(graphViewport(in: host), "Cannot locate Graph's native scroll viewport")
+            let changes = try XCTUnwrap(changesViewport(in: host, above: graph))
+            let scroll = (graph, graph.convert(graph.bounds, to: host))
+            XCTAssertEqual(changes.frame.width, graph.frame.width, accuracy: 2)
+            XCTAssertGreaterThan(scroll.1.minX, host.bounds.width * 0.65)
+            XCTAssertGreaterThan(scroll.1.height, 140)
             let width = host.bounds.width
             print("GIT_DOCK_SCROLL_FRAME \(scroll.1) host=\(host.bounds)")
             XCTAssertGreaterThan(scroll.1.width, 100)
@@ -964,10 +1173,7 @@ final class GitPanelVisibilityTests: XCTestCase {
         }
         host.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
-        let scrolling = try XCTUnwrap(scrolls(in: host).first { candidate in
-            let frame = candidate.convert(candidate.bounds, to: host)
-            return frame.minX > host.bounds.width * 0.65 && frame.height > 140
-        })
+        let scrolling = try XCTUnwrap(graphViewport(in: host))
         let initialHistoryCount = model.recentCommits.count
         while (scrolling.documentView?.frame.height ?? 0) < CGFloat(initialHistoryCount) * 38,
               Date() < historyDeadline {
@@ -1038,10 +1244,7 @@ final class GitPanelVisibilityTests: XCTestCase {
             window.displayIfNeeded()
         }
         XCTAssertEqual(model.graphCommits.count, 1)
-        let liveScroll = try XCTUnwrap(scrolls(in: host).first { candidate in
-            let frame = candidate.convert(candidate.bounds, to: host)
-            return frame.minX > host.bounds.width * 0.65 && frame.height > 140
-        })
+        let liveScroll = try XCTUnwrap(graphViewport(in: host))
         XCTAssertTrue(liveScroll === scrolling,
                       "History replacement must not destroy the real Dock scroll host")
         let finalHeight = liveScroll.documentView?.frame.height ?? 0
@@ -1176,10 +1379,6 @@ final class GitPanelVisibilityTests: XCTestCase {
         }.value
         XCTAssertEqual(axStatus, AXError.success.rawValue)
 
-        func scrolls(in view: NSView) -> [NSScrollView] {
-            let own = (view as? NSScrollView).map { [$0] } ?? []
-            return own + view.subviews.flatMap(scrolls)
-        }
         func attribute(_ node: NSObject, _ key: String) -> Any? {
             guard node.responds(to: NSSelectorFromString(key)) else { return nil }
             return node.value(forKey: key)
@@ -1215,10 +1414,9 @@ final class GitPanelVisibilityTests: XCTestCase {
                         try await Task.sleep(for: .milliseconds(35))
                         host.layoutSubtreeIfNeeded()
                         window.displayIfNeeded()
-                        let scrolling = try XCTUnwrap(scrolls(in: host).first {
-                            $0.contentView.bounds.height > 80
-                                && $0.contentView.bounds.width > 70
-                        }, "The Git panel must keep a native ScrollView for every size")
+                        let scrolling = try XCTUnwrap(graphViewport(in: host),
+                            "The Git Graph must keep its own native ScrollView for every size")
+                        XCTAssertGreaterThan(scrolling.contentView.bounds.height, 0)
                         if let stableScroll {
                             XCTAssertTrue(scrolling === stableScroll,
                                           "Resizing must not replace the native scroll host")
@@ -1291,9 +1489,7 @@ final class GitPanelVisibilityTests: XCTestCase {
         window.setContentSize(NSSize(width: 120, height: 280))
         host.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
-        let narrowScroll = try XCTUnwrap(scrolls(in: host).first {
-            $0.contentView.bounds.height > 80 && $0.contentView.bounds.width > 70
-        })
+        let narrowScroll = try XCTUnwrap(graphViewport(in: host))
         narrowScroll.contentView.scroll(to: .zero)
         narrowScroll.reflectScrolledClipView(narrowScroll.contentView)
         host.layoutSubtreeIfNeeded()
@@ -1340,10 +1536,16 @@ final class GitPanelVisibilityTests: XCTestCase {
                        "A  " + filename,
                        "Layout, theme and mode must not mutate the real index or working tree")
 
-        // Combine the two independent stressors: 1026 changed files above a
-        // dense 20-branch DAG. Neither the offscreen header nor its hit target
-        // may disappear when the shared scroll document grows substantially.
-        let previousHeight = try XCTUnwrap(narrowScroll.documentView?.frame.height)
+        // Combine the two independent stressors: 1,026 changed files and a
+        // dense 20-branch DAG. Changes must not bury or resize Graph's document.
+        // A taller viewport lets both native surfaces expose complete rows
+        // while retaining the 120pt narrow-width pressure.
+        window.setContentSize(NSSize(width: 120, height: 560))
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        let changesScroll = try XCTUnwrap(changesViewport(in: host, above: narrowScroll))
+        let previousChangesHeight = try XCTUnwrap(changesScroll.documentView?.frame.height)
+        let previousGraphHeight = try XCTUnwrap(narrowScroll.documentView?.frame.height)
         for index in 0..<1025 {
             try "staged \(index)\n".write(
                 to: repository.appendingPathComponent("mass-change-\(index).txt"),
@@ -1357,56 +1559,41 @@ final class GitPanelVisibilityTests: XCTestCase {
         while Date() < bigChangesDeadline {
             host.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
-            increasedHeight = narrowScroll.documentView?.frame.height ?? 0
+            increasedHeight = changesScroll.documentView?.frame.height ?? 0
             if !model.isRefreshing && model.stagedEntries.count == 1026
-                && increasedHeight > previousHeight + 5_000 {
+                && increasedHeight > previousChangesHeight + 5_000 {
                 break
             }
             try await Task.sleep(for: .milliseconds(50))
         }
         XCTAssertEqual(model.stagedEntries.count, 1026)
-        XCTAssertGreaterThan(increasedHeight, previousHeight + 5_000,
-                             "1,026 staged rows must enlarge the single native scroll document")
-        let liveScroll = try XCTUnwrap(scrolls(in: host).first {
-            $0.contentView.bounds.height > 80 && $0.contentView.bounds.width > 70
-        })
-        XCTAssertTrue(liveScroll === narrowScroll, "A large stage must not recreate the scroll host")
+        XCTAssertGreaterThan(increasedHeight, previousChangesHeight + 5_000,
+                             "1,026 staged rows must enlarge only the Changes document")
+        let liveScroll = try XCTUnwrap(graphViewport(in: host))
+        XCTAssertTrue(liveScroll === narrowScroll, "A large stage must not recreate Graph's scroll host")
+        XCTAssertTrue(changesViewport(in: host, above: liveScroll) === changesScroll)
+        XCTAssertEqual(liveScroll.documentView?.frame.height ?? 0, previousGraphHeight, accuracy: 2)
         XCTAssertEqual(CommitGraphLayout(commits: model.graphCommits).laneCount, graph.laneCount,
                        "Staging files must not change the real Git DAG or its lanes")
-        // The original Graph sits below the Changes section. Scroll through
-        // the moved boundary like the user instead of assuming its old offset
-        // remains valid after 1,025 additional rows.
-        let addedHeight = increasedHeight - previousHeight
-        var foundGraph: NSObject?
-        for step in 0..<14 {
-            let end = (liveScroll.documentView?.frame.height ?? increasedHeight)
-                - liveScroll.contentView.bounds.height
-            let offset = min(end, addedHeight + CGFloat(step) * 140)
-            liveScroll.contentView.scroll(to: NSPoint(x: 0, y: offset))
-            liveScroll.reflectScrolledClipView(liveScroll.contentView)
-            host.layoutSubtreeIfNeeded()
-            window.displayIfNeeded()
-            let nodes = (host.accessibilityChildren() as? [NSObject] ?? []).flatMap(descendants)
-            let row = nodes.first {
-                attribute($0, "accessibilityRole") as? String == "AXButton"
-                    && attribute($0, "accessibilityLabel") as? String == "Dense main 3"
-            }
-            if let row, let frame = (attribute(row, "accessibilityFrame") as? NSValue)?.rectValue {
-                let clippedToWindow = liveScroll.contentView.convert(
-                    liveScroll.contentView.bounds, to: nil
-                )
-                if clippedToWindow.intersects(window.convertFromScreen(frame)) {
-                    foundGraph = row
-                    break
-                }
-            }
-            try await Task.sleep(for: .milliseconds(30))
-        }
-        let visibleGraph = try XCTUnwrap(foundGraph,
-            "The newly moved Graph must become visible and hittable when scrolling down from 1,026 Changes")
-        XCTAssertEqual(attribute(visibleGraph, "accessibilityLabel") as? String, "Dense main 3")
+
+        let graphOffset = liveScroll.contentView.bounds.minY
+        changesScroll.contentView.scroll(to: NSPoint(x: 0, y: 1000))
+        changesScroll.reflectScrolledClipView(changesScroll.contentView)
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        XCTAssertGreaterThan(changesScroll.contentView.bounds.minY, 500)
+        XCTAssertEqual(liveScroll.contentView.bounds.minY, graphOffset, accuracy: 1)
+        liveScroll.contentView.scroll(to: .zero)
+        liveScroll.reflectScrolledClipView(liveScroll.contentView)
+        host.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        let visibleGraph = try narrowCommitButton()
+        let frame = try XCTUnwrap((attribute(visibleGraph, "accessibilityFrame") as? NSValue)?.rectValue)
+        XCTAssertTrue(liveScroll.contentView.convert(liveScroll.contentView.bounds, to: nil)
+            .intersects(window.convertFromScreen(frame)),
+            "Graph must remain visible while Changes is scrolled deeply")
         try await pressCommit(visibleGraph, expanded: true,
-                              message: "The dense HEAD must still expand after the shared scroll grows")
+                              message: "The dense HEAD must remain independently actionable")
         let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)
         let picture = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
@@ -1594,13 +1781,8 @@ final class GitPanelVisibilityTests: XCTestCase {
         window.orderFront(nil)
         manager.syncGitStatus(model)
 
-        func scrollViews(in view: NSView) -> [NSScrollView] {
-            let own = (view as? NSScrollView).map { [$0] } ?? []
-            return own + view.subviews.flatMap(scrollViews)
-        }
-
         func visibleScroll() -> NSScrollView? {
-            scrollViews(in: host).first { $0.contentView.bounds.height > 200 }
+            graphViewport(in: host)
         }
 
         func keyboardViews(in view: NSView) -> [TreeKeyboardView] {
@@ -1700,24 +1882,28 @@ final class GitPanelVisibilityTests: XCTestCase {
         _ = try git(["add", "-A"])
         model.refresh()
         // Native rows can publish after the status model settles.
+        let changesScroll = try XCTUnwrap(changesViewport(in: host, above: scroll))
         let manyLoaded = try await waitFor {
             model.stagedEntries.count == 1_025 && !model.isRefreshing
-                && (scroll.documentView?.frame.height ?? 0) > initialHeight + 500
+                && (changesScroll.documentView?.frame.height ?? 0) > 500
         }
-        XCTAssertTrue(manyLoaded, "Staging 1,025 changes must expand the native scroll document")
-        let expandedHeight = scroll.documentView?.frame.height ?? 0
-        scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, expandedHeight - 300)))
-        scroll.reflectScrolledClipView(scroll.contentView)
+        XCTAssertTrue(manyLoaded, "Staging 1,025 changes must expand the Changes document")
+        let expandedHeight = changesScroll.documentView?.frame.height ?? 0
+        let previousGraphOffset = scroll.contentView.bounds.minY
+        changesScroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, expandedHeight - 300)))
+        changesScroll.reflectScrolledClipView(changesScroll.contentView)
+        XCTAssertEqual(scroll.contentView.bounds.minY, previousGraphOffset, accuracy: 1)
 
         try FileManager.default.removeItem(at: staged)
         _ = try git(["reset", "--hard", "HEAD"])
         model.refresh()
         let cleared = try await waitFor {
             model.totalChangeCount == 0 && !model.isRefreshing
-                && (scroll.documentView?.frame.height ?? .infinity) < expandedHeight - 500
+                && (changesScroll.documentView?.frame.height ?? .infinity) < expandedHeight - 500
         }
-        XCTAssertTrue(cleared, "Clearing 1,025 changes must shrink the scroll document without changing HEAD")
-        XCTAssertTrue(visibleScroll() === scroll, "Ordinary Git status refresh must retain scroll identity")
+        XCTAssertTrue(cleared, "Clearing 1,025 changes must shrink the Changes document without changing HEAD")
+        XCTAssertTrue(visibleScroll() === scroll, "Ordinary Git status refresh must retain Graph scroll identity")
+        XCTAssertTrue(changesViewport(in: host, above: scroll) === changesScroll)
         scroll.contentView.scroll(to: .zero)
         scroll.reflectScrolledClipView(scroll.contentView)
         let sameHead = try capture()
@@ -1726,7 +1912,7 @@ final class GitPanelVisibilityTests: XCTestCase {
 
         let originalKeyboardHosts = keyboardViews(in: host)
         XCTAssertEqual(originalKeyboardHosts.count, 2)
-        let nativeResponder = try XCTUnwrap(originalKeyboardHosts.last)
+        let nativeResponder = try XCTUnwrap(originalKeyboardHosts.first { $0.enclosingScrollView === scroll })
         XCTAssertTrue(window.makeFirstResponder(nativeResponder))
 
         let rootCommit = try git(["rev-parse", "HEAD~79"])
@@ -1744,7 +1930,7 @@ final class GitPanelVisibilityTests: XCTestCase {
 
         let liveScroll = try XCTUnwrap(visibleScroll())
         let finalHeight = liveScroll.documentView?.frame.height ?? 0
-        XCTAssertGreaterThan(finalHeight, 110)
+        XCTAssertGreaterThanOrEqual(finalHeight, 36, "The standalone Graph must contain the remaining commit row")
         XCTAssertLessThan(finalHeight, 1_100)
         XCTAssertEqual(model.graphCommits.count, 1)
         let maxOffset = max(0, finalHeight - liveScroll.contentView.bounds.height)

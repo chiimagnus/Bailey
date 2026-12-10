@@ -12,6 +12,7 @@ struct PanelSectionHeader: View {
     @Binding var isCollapsed: Bool
     let actions: [PanelInlineActions.Action]
     var actionsDisabled = false
+    var isViewportHeader = false
     /// When set, a small "?" after the title opens this in a popover.
     var helpText: String?
     var menuActions: [MenuAction] = []
@@ -82,7 +83,7 @@ struct PanelSectionHeader: View {
         // Fixed height so the taller hover buttons don't grow the header.
         .frame(height: 16 * max(1, fontScale))
         .padding(.horizontal, 8)
-        .padding(.top, 8)
+        .padding(.top, isViewportHeader ? 3 : 8)
         .padding(.bottom, 3)
         .contentShape(Rectangle())
         .onHover { isHovering = $0 }

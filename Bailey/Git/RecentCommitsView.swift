@@ -1019,7 +1019,7 @@ struct RecentCommitsView: View {
               let scroll = view.enclosingScrollView, let document = scroll.documentView,
               let position = display.positions[id] else { return }
         let visible = scroll.documentVisibleRect
-        // The keyboard host fills the Graph, not the Changes sections above it.
+        // Measure from the Graph keyboard host inside its own scroll document.
         let top = view.convert(NSPoint(x: view.bounds.minX,
                                       y: view.isFlipped ? view.bounds.minY : view.bounds.maxY),
                                to: document)
