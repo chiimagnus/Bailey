@@ -138,7 +138,7 @@ private struct WorkspaceSaveConflictReview: NSViewRepresentable {
         let style = DiffTypography.paragraphStyle(for: font)
         let color = Theme.terminal(dark: colorScheme == .dark).foregroundNSColor
         pane.applyTypography(font: font, paragraphStyle: style, textColor: color,
-                             longLineDisplayWidth: settings.longLineDisplayWidth)
+                             longLineDisplayWidth: settings.longLineDisplayWidth, wrapLines: settings.wrapLines)
         let initial = pane.renderedDisplayID == nil
         pane.presentReview(comparison.review, id: comparison.context.failure.id, font: font, color: color)
         if initial, let row = comparison.review.rows.firstIndex(where: { $0.kind == .added || $0.kind == .removed }) {

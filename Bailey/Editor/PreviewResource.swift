@@ -7,6 +7,7 @@ nonisolated struct PreviewResource: Sendable {
 
     /// Takes a scoped repository-relative path, never a worktree path.
     private let readVersion: (@Sendable (String, Int) async throws -> Data)?
+    var isPinnedVersion: Bool { readVersion != nil }
 
     init(path: String, directory: String?, backend: any WorkspaceBackend,
          readVersion: (@Sendable (String, Int) async throws -> Data)? = nil) {

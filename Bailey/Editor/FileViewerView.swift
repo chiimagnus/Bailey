@@ -1126,7 +1126,7 @@ final class FileTab: nonisolated Identifiable {
     }
 
     func refreshPreviewAssets() {
-        guard !isRetired, readOnlyReason == nil else { return }
+        guard !isRetired, readOnlyReason == nil || versionResource?.isPinnedVersion == false else { return }
         switch previewKind {
         case .markdown:
             cachedMarkdownResource = nil
@@ -1288,7 +1288,7 @@ final class FileTab: nonisolated Identifiable {
             || ReadOnlyDocument.isCandidate(path) || NativeMedia.candidate(suffix) != nil
     }
 
-    private nonisolated static func versionPreviewLimit(for path: String) -> Int {
+    nonisolated static func versionPreviewLimit(for path: String) -> Int {
         let suffix = (path as NSString).pathExtension.lowercased()
         if suffix == "pdf" { return ReadOnlyDocument.pdfInputLimit }
         if imageExtensionHints.contains(suffix) { return maxImageBytes }
@@ -1299,13 +1299,14 @@ final class FileTab: nonisolated Identifiable {
     /// Versions use the file renderer but never create a writable workspace tab.
     static func versionPreview(
         resource: PreviewResource, workspaceIdentity: String?,
-        encoding: TextFileEncoding?, read: @escaping @Sendable (Int) async throws -> Data
+        encoding: TextFileEncoding?, data: Data, version: WorkspaceFileVersion,
+        read: @escaping @Sendable (Int) async throws -> Data
     ) async throws -> FileTab {
-        let data = try await read(versionPreviewLimit(for: resource.path))
         try Task.checkCancellation()
         let suffix = (resource.path as NSString).pathExtension.lowercased()
         let tab = FileTab(path: resource.path, backend: resource.backend, workspaceIdentity: workspaceIdentity)
         tab.versionResource = resource
+        tab.savedSourceVersion = version
         tab.readOnlyReason = String(localized: "Read-only Git preview", table: "Git")
         if NativeMedia.candidate(suffix) != nil {
             let staged = try await MarkdownMedia.loadSnapshot(data, pathExtension: suffix)
@@ -1316,7 +1317,7 @@ final class FileTab: nonisolated Identifiable {
             return tab
         }
         let loaded = try await decodeContent(data, path: resource.path, backend: resource.backend,
-                                             override: encoding, version: nil, allowsAnnotations: false)
+                                             override: encoding, version: version, allowsAnnotations: false)
         let geometry: (paragraphs: [SourceContentStorage.Paragraph], index: SourceContentStorage.InitialIndex)?
         if case .text = loaded.content { geometry = await prepareNativeGeometry(loaded.text) }
         else { geometry = nil }

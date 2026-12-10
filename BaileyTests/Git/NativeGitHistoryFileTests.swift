@@ -100,6 +100,185 @@ final class NativeGitHistoryFileTests: XCTestCase {
         throw WorkspaceError.notFound
     }
 
+    func testMixedFormatVersionPreviewAndZoomFollowTheRenderedSide() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = "# Before\n\nPlain text with a stable source.\n"
+        try Data(original.utf8).write(to: root.appendingPathComponent("note.txt"))
+        _ = try git(["add", "."], in: root)
+        _ = try git(["commit", "-qm", "before"], in: root)
+        let base = try git(["rev-parse", "HEAD"], in: root)
+        _ = try git(["mv", "note.txt", "note.md"], in: root)
+        _ = try git(["commit", "-qm", "rename"], in: root)
+        let head = try git(["rev-parse", "HEAD"], in: root)
+
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([root])
+        manager.openCommitDiff(repoRoot: root.path, path: "note.md", commitHash: head,
+                               parentHash: base, status: "R", origPath: "note.txt")
+        guard case .diff(let diff)? = manager.selectedProject?.focusedContent else {
+            return XCTFail("The historical comparison must be active")
+        }
+        try await wait { !diff.isLoading }
+        diff.showsVersionPreview = true
+        let before = try await requireVersionFile(diff, before: true)
+        let after = try await requireVersionFile(diff)
+        defer { before.retireContent(); after.retireContent() }
+        diff.focusedVersionFile = after
+        XCTAssertEqual(manager.focusedFontRole, .reader)
+        diff.focusedVersionFile = before
+        XCTAssertEqual(manager.focusedFontRole, .editor)
+        XCTAssertTrue(manager.canFind)
+
+        let host = NSHostingView(rootView: DiffVersionPreviewView(
+            diff: diff, isFocused: false, canFocus: { true }, onFocused: {}))
+        let window = NSWindow(contentRect: NSRect(x: -800, y: -800, width: 800, height: 340),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        func source(in view: NSView) -> NativeCodeTextView? {
+            if let editor = view as? NativeCodeTextView { return editor }
+            return view.subviews.lazy.compactMap { source(in: $0) }.first
+        }
+        try await wait {
+            host.layoutSubtreeIfNeeded()
+            return source(in: host) != nil
+        }
+        let editor = try XCTUnwrap(source(in: host))
+        XCTAssertEqual(editor.string, original)
+        XCTAssertFalse(editor.isEditable)
+        XCTAssertTrue(editor.isSelectable)
+        XCTAssertEqual(try git(["status", "--porcelain"], in: root), "")
+    }
+
+    func testImmutableVersionPreviewSurvivesRemountWithoutGitAndRetiresOnlyOnClose() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let original = "# Before\n\n" + String(repeating: "Version source.\n", count: 80)
+        try Data(original.utf8).write(to: root.appendingPathComponent("note.txt"))
+        _ = try git(["add", "."], in: root)
+        _ = try git(["commit", "-qm", "before"], in: root)
+        let base = try git(["rev-parse", "HEAD"], in: root)
+        _ = try git(["mv", "note.txt", "note.md"], in: root)
+        _ = try git(["commit", "-qm", "rename"], in: root)
+        let head = try git(["rev-parse", "HEAD"], in: root)
+        let diff = DiffTab(repoRoot: root.path, path: "note.md",
+                           source: .commit(hash: head, parent: base, status: "R"),
+                           untracked: false, origPath: "note.txt", backend: LocalWorkspaceBackend.shared,
+                           workspaceIdentity: nil)
+        defer { diff.retireContent() }
+        try await wait { !diff.isLoading }
+        diff.showsVersionPreview = true
+        func presentation() -> AnyView {
+            AnyView(DiffVersionPreviewView(diff: diff, isFocused: false, canFocus: { true }, onFocused: {}))
+        }
+        let host = NSHostingView(rootView: presentation())
+        let window = NSWindow(contentRect: NSRect(x: -800, y: -800, width: 800, height: 340),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.close() }
+        func source(in view: NSView) -> NativeCodeTextView? {
+            if let editor = view as? NativeCodeTextView { return editor }
+            return view.subviews.lazy.compactMap { source(in: $0) }.first
+        }
+        try await wait { host.layoutSubtreeIfNeeded(); return source(in: host) != nil }
+        let editor = try XCTUnwrap(source(in: host))
+        let selection = NSRange(location: 45, length: 7)
+        editor.setSelectedRange(selection)
+        XCTAssertEqual(editor.string, original)
+        host.rootView = AnyView(EmptyView())
+        try await wait { host.layoutSubtreeIfNeeded(); return editor.window == nil }
+        let gitFolder = root.appendingPathComponent(".git")
+        let suspended = root.appendingPathComponent(".git-suspended")
+        try FileManager.default.moveItem(at: gitFolder, to: suspended)
+        defer { try? FileManager.default.moveItem(at: suspended, to: gitFolder) }
+        host.rootView = presentation()
+        try await wait { host.layoutSubtreeIfNeeded(); return source(in: host) != nil }
+        XCTAssertTrue(source(in: host) === editor, "A remount must retain the accepted native document")
+        XCTAssertEqual(editor.selectedRange(), selection)
+        XCTAssertEqual(editor.string, original)
+        diff.retireContent()
+        XCTAssertEqual(editor.string, "", "True tab closure must retire retained version content")
+    }
+
+    func testLiveVersionPreviewRetainsUnchangedRendererAndRefreshesChangedContentAndAssets() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let note = root.appendingPathComponent("note.md")
+        let asset = root.appendingPathComponent("figure.png")
+        let original = "# Before\n\n![figure](figure.png)\n"
+        let changed = "# After\n\n![figure](figure.png)\n"
+        try Data(original.utf8).write(to: note)
+        try Data("old asset".utf8).write(to: asset)
+        try git(["add", "."], in: root)
+        try git(["commit", "-qm", "initial"], in: root)
+        let working = DiffTab(repoRoot: root.path, path: "note.md", source: .worktree,
+                              untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared,
+                              workspaceIdentity: nil)
+        defer { working.retireContent() }
+        try await wait { !working.isLoading }
+        func prepared(_ tab: DiffTab, before: Bool) async throws -> FileTab {
+            await tab.prepareVersionPreview(before: before)
+            guard case .file(let file)? = tab.presentedVersionPreview(before: before) else {
+                throw WorkspaceError.notFound
+            }
+            return file
+        }
+        let baseline = try await prepared(working, before: true)
+        let saved = try await prepared(working, before: false)
+        working.focusedVersionFile = saved
+        working.reload()
+        try await wait { !working.isLoading }
+        let unchangedBaseline = try await prepared(working, before: true)
+        let unchangedSaved = try await prepared(working, before: false)
+        XCTAssertTrue(unchangedBaseline === baseline)
+        XCTAssertTrue(unchangedSaved === saved)
+        XCTAssertTrue(working.focusedVersionFile === saved)
+        let revision = saved.previewAssetRevision
+        try Data("new asset".utf8).write(to: asset)
+        working.reload()
+        try await wait { !working.isLoading }
+        let assetRefresh = try await prepared(working, before: false)
+        XCTAssertTrue(assetRefresh === saved)
+        XCTAssertGreaterThan(saved.previewAssetRevision, revision)
+        let url = try XCTUnwrap(URL(string: "figure.png"))
+        let refreshed = try await assetRefresh.previewResource(in: nil).read(url, maxBytes: 100)
+        XCTAssertEqual(refreshed, Data("new asset".utf8))
+        try Data(changed.utf8).write(to: note)
+        working.reload()
+        try await wait { !working.isLoading }
+        let replacement = try await prepared(working, before: false)
+        XCTAssertFalse(replacement === saved)
+        XCTAssertEqual(replacement.text, changed)
+        XCTAssertTrue(working.focusedVersionFile === replacement)
+        XCTAssertEqual(saved.text, "")
+        let retainedBaseline = try await prepared(working, before: true)
+        XCTAssertTrue(retainedBaseline === baseline)
+        let staged = DiffTab(repoRoot: root.path, path: "note.md", source: .staged,
+                             untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared,
+                             workspaceIdentity: nil)
+        defer { staged.retireContent() }
+        try await wait { !staged.isLoading }
+        let pinned = try await prepared(staged, before: false)
+        try git(["add", "figure.png"], in: root)
+        staged.reload()
+        try await wait { !staged.isLoading }
+        let newPinned = try await prepared(staged, before: false)
+        XCTAssertFalse(newPinned === pinned, "Changed pinned dependencies must invalidate the renderer")
+        XCTAssertEqual(newPinned.text, original)
+        let newAsset = try await newPinned.previewResource(in: nil).read(url, maxBytes: 100)
+        XCTAssertEqual(newAsset, Data("new asset".utf8))
+        staged.reload()
+        try await wait { !staged.isLoading }
+        let unchangedPinned = try await prepared(staged, before: false)
+        XCTAssertTrue(unchangedPinned === newPinned)
+    }
+
     func testVersionPreviewPinsMarkdownAssetsToHistoryAndIndex() async throws {
         let root = try repository(objectFormat: "sha256")
         defer { try? FileManager.default.removeItem(at: root) }

@@ -1179,6 +1179,71 @@ final class NativeDiffTabTests: XCTestCase {
                    distinctColors(at: bitmap.pixelsHigh - 1 - centerY))
     }
 
+    func testSingleColumnDiffFollowsViewportWrappingAcrossReloadAndResize() async throws {
+        let root = try repository()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("long.txt")
+        let old = String(repeating: "baseline word ", count: 80) + "\nunchanged tail\n"
+        let new = String(repeating: "changed word ", count: 80) + "\nunchanged tail\n"
+        try Data(old.utf8).write(to: file)
+        XCTAssertEqual(GitCommandExecution.run(["add", "."], in: root.path).status, 0)
+        XCTAssertEqual(GitCommandExecution.run(["commit", "-qm", "base"], in: root.path).status, 0)
+        let hash = GitCommandExecution.run(["rev-parse", "HEAD"], in: root.path)
+            .stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+        try Data(new.utf8).write(to: file)
+        XCTAssertEqual(GitCommandExecution.run(["add", "."], in: root.path).status, 0)
+
+        let settings = AppSettings.shared
+        let originalWrap = settings.wrapLines, originalWidth = settings.longLineDisplayWidth
+        defer {
+            settings.wrapLines = originalWrap
+            settings.longLineDisplayWidth = originalWidth
+        }
+        settings.longLineDisplayWidth = .compact
+        let preferences = try isolatedPreferences()
+        preferences.diffStyle = .unified
+        for source: DiffTab.Source in [.worktree, .staged, .revision(hash: hash)] {
+            settings.wrapLines = false
+            let diff = DiffTab(repoRoot: root.path, path: "long.txt", source: source,
+                               untracked: false, origPath: nil, backend: LocalWorkspaceBackend.shared,
+                               workspaceIdentity: nil, preferences: preferences)
+            try await wait { diff.canPresentNativeContent }
+            let surface = diff.mountNativeSurface()
+            let window = NSWindow(contentRect: NSRect(x: -900, y: -900, width: 560, height: 300),
+                                  styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = surface
+            defer { diff.retireContent(); window.close() }
+            surface.render()
+            surface.layoutSubtreeIfNeeded()
+            let pane = try XCTUnwrap(surface.subviews.compactMap { $0 as? DiffCodePaneView }
+                .first { !$0.isHidden })
+            let editor = pane.textView
+            let original = editor.string
+            XCTAssertFalse(editor.wrapsAtViewport)
+            settings.wrapLines = true
+            surface.render()
+            surface.layoutSubtreeIfNeeded()
+            XCTAssertTrue(editor.wrapsAtViewport, "\(source)")
+            XCTAssertTrue(editor.wrapsLines)
+            XCTAssertFalse(editor.truncatesLongLines)
+            let firstWidth = try XCTUnwrap(editor.textContainer).size.width
+            XCTAssertEqual(firstWidth, pane.scrollView.contentView.bounds.width, accuracy: 1)
+            let firstHeight = try XCTUnwrap(editor.overrideContentHeight)
+            window.setContentSize(NSSize(width: 330, height: 300))
+            surface.layoutSubtreeIfNeeded()
+            XCTAssertLessThan(try XCTUnwrap(editor.textContainer).size.width, firstWidth)
+            XCTAssertGreaterThan(try XCTUnwrap(editor.overrideContentHeight), firstHeight)
+            XCTAssertEqual(editor.string, original)
+            settings.wrapLines = false
+            surface.render()
+            surface.layoutSubtreeIfNeeded()
+            XCTAssertFalse(editor.wrapsAtViewport)
+            XCTAssertEqual(editor.string, original)
+            XCTAssertEqual(try Data(contentsOf: file), Data(new.utf8))
+        }
+    }
+
     func testDiffShortDocumentsDoNotExposePhantomHorizontalScroll() {
         for mode in [DiffCodePaneView.Mode.review, .edit] {
             let pane = DiffCodePaneView(mode: mode, gutterLayout: .single)

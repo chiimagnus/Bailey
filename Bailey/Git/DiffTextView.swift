@@ -539,7 +539,7 @@ final class DiffTextView: NativeCodeTextView, NSTextLayoutManagerDelegate {
             return NSTextLayoutFragment(textElement: textElement, range: nil)
         }
         let fragment: DiffFixedRowFragment
-        if preparesLargeParagraphs, longLineDisplayWidth == .showAll,
+        if preparesLargeParagraphs, wrapsAtViewport || longLineDisplayWidth == .showAll,
            let paragraph = textElement as? NSTextParagraph,
            DiffGlyphWork.needsWorker(for: paragraph.attributedString),
            let container = textLayoutManager.textContainer,
@@ -1885,7 +1885,7 @@ final class DiffCodePaneView: NSView {
     }
 
     private var usesSparseWrappedLayout: Bool {
-        rowHeight > 0 && textView.wrapsLines && textView.longLineDisplayWidth == .showAll
+        rowHeight > 0 && textView.wrapsLines
     }
 
     private func extraWrappedRows(beforeNativeRow nativeRow: Int) -> Int {
@@ -2065,7 +2065,7 @@ final class DiffCodePaneView: NSView {
         invalidateDocumentLayout()
         textView.string = text
         textView.resetLiveGitLineIndex()
-        textView.configureWrapping(false, viewportWidth: scrollView.contentView.bounds.width)
+        textView.configureWrapping(textView.wrapsAtViewport, viewportWidth: scrollView.contentView.bounds.width)
         applyContentHeightOverride()
     }
 
@@ -2198,7 +2198,7 @@ final class DiffCodePaneView: NSView {
         textView.isSelectable = true
         textView.highlightSelectedLine = false
         textView.showsLineNumbers = false
-        textView.configureWrapping(false, viewportWidth: scrollView.contentView.bounds.width)
+        textView.configureWrapping(textView.wrapsAtViewport, viewportWidth: scrollView.contentView.bounds.width)
         underlay.textView = textView
         underlay.clipView = scrollView.contentView
         foldOverlay.textView = textView
@@ -2575,7 +2575,7 @@ final class DiffCodePaneView: NSView {
         )
         scrollView.frame = contentFrame
         let viewportWidth = scrollView.contentView.bounds.width
-        textView.configureWrapping(false, viewportWidth: viewportWidth)
+        textView.configureWrapping(textView.wrapsAtViewport, viewportWidth: viewportWidth)
         if viewportWidth > 0 {
             // Show All can keep the same native wrap width as the viewport resizes.
             let wrappedWidth = textView.wrapsLines ? textView.textContainer?.size.width : nil
@@ -2876,7 +2876,7 @@ final class DiffCodePaneView: NSView {
             storage.endEditing()
         }
         if contentChanged {
-            textView.configureWrapping(false, viewportWidth: scrollView.contentView.bounds.width)
+            textView.configureWrapping(textView.wrapsAtViewport, viewportWidth: scrollView.contentView.bounds.width)
         }
         decorations = newDecorations
         // The shared native line index already owns paragraph separator kinds.
@@ -2942,24 +2942,26 @@ final class DiffCodePaneView: NSView {
     /// whole document, and this runs on every re-render (each keystroke while
     /// editing).
     func applyTypography(font: NSFont, paragraphStyle: NSParagraphStyle, textColor: NSColor,
-                         longLineDisplayWidth: LongLineDisplayWidth = .standard) {
+                         longLineDisplayWidth: LongLineDisplayWidth = .standard, wrapLines: Bool = false) {
         let previousFont = textView.font
         let previousWidth = textView.longLineDisplayWidth
         let wasWrapping = textView.wrapsLines
-        if previousFont != font || previousWidth != longLineDisplayWidth {
+        let viewportWrapChanged = textView.wrapsAtViewport != wrapLines
+        if previousFont != font || previousWidth != longLineDisplayWidth || viewportWrapChanged {
             rememberReviewAnchor()
         }
         if textView.font != font {
             textView.font = font
         }
-        if previousWidth == .showAll && longLineDisplayWidth != .showAll {
+        if (textView.wrapsAtViewport || previousWidth == .showAll),
+           !wrapLines && longLineDisplayWidth != .showAll {
             textView.glyphWork.retire(resumeNative: true)
             updateTypesettingStatus()
         }
         textView.longLineDisplayWidth = longLineDisplayWidth
-        textView.configureWrapping(false, viewportWidth: scrollView.contentView.bounds.width)
+        textView.configureWrapping(wrapLines, viewportWidth: scrollView.contentView.bounds.width)
         let geometryChanged = previousFont != font || previousWidth != longLineDisplayWidth
-            || wasWrapping != textView.wrapsLines
+            || viewportWrapChanged || wasWrapping != textView.wrapsLines
         if geometryChanged { invalidateDocumentLayout() }
         let effectiveStyle: NSParagraphStyle
         if textView.truncatesLongLines {

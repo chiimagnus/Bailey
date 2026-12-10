@@ -117,6 +117,8 @@ final class DiffTab: nonisolated Identifiable {
     var showsVersionPreview = false
     private var remoteChangesFileExists = false
     weak var focusedVersionFile: FileTab?
+    private var versionPresentations: [Bool: VersionPresentation] = [:]
+    @ObservationIgnored private var versionReads: [Bool: Task<Void, Never>] = [:]
     var untracked: Bool {
         didSet { if untracked != oldValue { onSnapshotChange?() } }
     }
@@ -229,6 +231,9 @@ final class DiffTab: nonisolated Identifiable {
         guard !isRetired else { return }
         isRetired = true
         invalidateReload()
+        focusedVersionFile = nil
+        for presentation in versionPresentations.values { presentation.result.retire() }
+        versionPresentations.removeAll()
         displayTask?.cancel()
         displayCoreTask?.cancel()
         editTask?.cancel()
@@ -306,7 +311,7 @@ final class DiffTab: nonisolated Identifiable {
     @ObservationIgnored private var revealedOldLines: [Range<Int>] = []
     @ObservationIgnored private var editGeneration: UInt = 0
     @ObservationIgnored private var editTask: Task<Void, Never>?
-    @ObservationIgnored private var reloadGeneration: UInt = 0
+    private var reloadGeneration: UInt = 0
     @ObservationIgnored private var reloadTask: Task<Void, Never>?
     @ObservationIgnored private var externalRefreshPending = false
     @ObservationIgnored private var lastSaveTask: Task<Void, Never>?
@@ -518,6 +523,8 @@ final class DiffTab: nonisolated Identifiable {
 
     private func invalidateReload() {
         reloadGeneration &+= 1
+        for task in versionReads.values { task.cancel() }
+        versionReads.removeAll()
         reloadTask?.cancel()
         reloadTask = nil
         externalRefreshPending = false
@@ -1627,24 +1634,101 @@ final class DiffTab: nonisolated Identifiable {
         FileTab.supportsVersionPreview(path) || origPath.map(FileTab.supportsVersionPreview) == true
     }
 
+    private struct VersionIdentity: Equatable {
+        let path: String
+        let bytes: WorkspaceFileVersion
+        let assets: GitPreviewAssets?
+        let pinned: Bool
+        let target: UInt
+        let encoding: TextFileEncoding?
+    }
+
+    private struct VersionInput {
+        let resource: PreviewResource
+        let assets: GitPreviewAssets?
+        let read: @Sendable (Int) async throws -> Data
+    }
+
+    private struct VersionPresentation {
+        let generation: UInt
+        let result: VersionPreview
+        var identity: VersionIdentity? = nil
+    }
+
     var versionPreviewRevision: UInt { reloadGeneration }
 
-    /// Read the requested side without asking the worktree for a versioned blob.
-    func readVersionPreview(before: Bool) async throws -> VersionPreview {
-        guard !isRetired else { throw CancellationError() }
-        if let readOnlyReason { return .failed(readOnlyReason) }
-        let root = repoRoot, backend = backend
+    func presentedVersionPreview(before: Bool) -> VersionPreview? {
+        versionPresentations[before]?.result
+    }
+
+    /// Accepted version renderers belong to the tab, not its temporary SwiftUI view.
+    func prepareVersionPreview(before: Bool) async {
+        guard !isRetired else { return }
         let generation = reloadGeneration
+        if let existing = versionPresentations[before], existing.generation == generation {
+            switch existing.result {
+            case .file, .missing: return
+            case .failed: break
+            }
+        }
+        if let task = versionReads[before] {
+            await task.value
+            return
+        }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.reloadGeneration == generation { self.versionReads[before] = nil }
+            }
+            let previous = self.versionPresentations[before]
+            guard let preview = try? await self.loadVersionPreview(before: before, retaining: previous) else { return }
+            let reused = preview.identity != nil && previous?.identity == preview.identity
+            guard !Task.isCancelled, !self.isRetired, self.reloadGeneration == generation else {
+                if !reused { preview.result.retire() }
+                return
+            }
+            self.versionPresentations[before] = preview
+            if reused {
+                if preview.identity?.pinned == false, case .file(let file) = preview.result {
+                    file.refreshPreviewAssets()
+                }
+                return
+            }
+            if case .file(let oldFile)? = previous?.result, self.focusedVersionFile === oldFile {
+                if case .file(let newFile) = preview.result { self.focusedVersionFile = newFile }
+                else { self.focusedVersionFile = nil }
+            }
+            previous?.result.retire()
+        }
+        versionReads[before] = task
+        await task.value
+    }
+
+    /// Read a standalone snapshot without replacing the tab's accepted renderer.
+    func readVersionPreview(before: Bool) async throws -> VersionPreview {
+        try await loadVersionPreview(before: before, retaining: nil).result
+    }
+
+    @concurrent private static func previewByteIdentity(_ data: Data) async -> WorkspaceFileVersion {
+        WorkspaceFileVersion(data: data)
+    }
+
+    /// Resolve version and dependency scope before decoding or allocating a renderer.
+    private func loadVersionPreview(before: Bool, retaining previous: VersionPresentation?) async throws
+        -> VersionPresentation {
+        guard !isRetired else { throw CancellationError() }
+        let generation = reloadGeneration
+        if let readOnlyReason { return .init(generation: generation, result: .failed(readOnlyReason)) }
+        let root = repoRoot, backend = backend
+        let target = targetGeneration
+        let encoding = preferredEncoding
         let endpoints = VersionEndpoints(source, path: path, oldPath: origPath ?? path)
         let locations = before ? endpoints.before : endpoints.after
         let required = before ? endpoints.requireBefore : endpoints.requireAfter
-        var file: FileTab?
+        var input: VersionInput?
         do {
             if !locations.isEmpty {
-                file = try await Self.previewBlob(
-                    locations, required: required, root: root, backend: backend,
-                    workspace: workspaceIdentity, encoding: preferredEncoding
-                )
+                input = try await Self.previewBlob(locations, required: required, root: root, backend: backend)
             } else if !before && source.isLive {
                 var destination: String? = path
                 if case .revisionWorktree(let from) = source {
@@ -1662,24 +1746,38 @@ final class DiffTab: nonisolated Identifiable {
                         return try await Self.resolveLFS(raw, in: root, backend: backend, limit: limit)
                             .mapError(VersionReadError.init).get().data
                     }
-                    do {
-                        file = try await FileTab.versionPreview(resource: resource, workspaceIdentity: workspaceIdentity,
-                                                               encoding: preferredEncoding, read: read)
-                    } catch WorkspaceError.notFound {
-                        // A missing worktree path is an absent side; a failed LFS read is not.
-                    }
+                    input = .init(resource: resource, assets: nil, read: read)
                 }
             }
             guard !Task.isCancelled, !isRetired, reloadGeneration == generation else {
-                file?.retireContent()
                 throw CancellationError()
             }
-            return file.map(VersionPreview.file) ?? .missing
+            guard let input else { return .init(generation: generation, result: .missing) }
+            let data: Data
+            do {
+                data = try await input.read(FileTab.versionPreviewLimit(for: input.resource.path))
+            } catch WorkspaceError.notFound where !input.resource.isPinnedVersion {
+                return .init(generation: generation, result: .missing)
+            }
+            let bytes = await Self.previewByteIdentity(data)
+            let identity = VersionIdentity(path: input.resource.path, bytes: bytes, assets: input.assets,
+                                           pinned: input.resource.isPinnedVersion, target: target, encoding: encoding)
+            guard !Task.isCancelled, !isRetired, reloadGeneration == generation else { throw CancellationError() }
+            if let previous, previous.identity == identity, case .file = previous.result {
+                return .init(generation: generation, result: previous.result, identity: identity)
+            }
+            let file = try await FileTab.versionPreview(resource: input.resource, workspaceIdentity: workspaceIdentity,
+                                                        encoding: encoding, data: data, version: bytes, read: input.read)
+            guard !Task.isCancelled, !isRetired, reloadGeneration == generation else {
+                file.retireContent()
+                throw CancellationError()
+            }
+            return .init(generation: generation, result: .file(file), identity: identity)
         } catch {
             try Task.checkCancellation()
             guard !isRetired, reloadGeneration == generation else { throw CancellationError() }
             if error is CancellationError { throw error }
-            return .failed(error.localizedDescription)
+            return .init(generation: generation, result: .failed(error.localizedDescription))
         }
     }
 
@@ -1696,9 +1794,8 @@ final class DiffTab: nonisolated Identifiable {
     }
 
     private static func previewBlob(
-        _ locations: [GitLocation], required: Bool, root: String, backend: WorkspaceBackend,
-        workspace: String?, encoding: TextFileEncoding?
-    ) async throws -> FileTab? {
+        _ locations: [GitLocation], required: Bool, root: String, backend: WorkspaceBackend
+    ) async throws -> VersionInput? {
         for location in locations {
             let object = await gitObject(location, in: root, backend: backend)
             try Task.checkCancellation()
@@ -1748,16 +1845,15 @@ final class DiffTab: nonisolated Identifiable {
                 guard let blob else { throw WorkspaceError.notFound }
                 return try await previewBytes(blob, root: root, backend: backend, limit: limit)
             }
-            return try await FileTab.versionPreview(resource: resource, workspaceIdentity: workspace,
-                                                   encoding: encoding) { limit in
+            return VersionInput(resource: resource, assets: assets, read: { limit in
                 try await previewBytes(oid, root: root, backend: backend, limit: limit)
-            }
+            })
         }
         if required { throw VersionReadError(String(localized: "Selected Git revision does not contain this file", table: "Git")) }
         return nil
     }
 
-    private nonisolated enum GitPreviewAssets: Sendable {
+    private nonisolated enum GitPreviewAssets: Sendable, Equatable {
         case tree(String)
         case index([Data: String])
     }
@@ -2399,6 +2495,7 @@ struct DiffViewerView: View {
         .onChange(of: settings.fontFamily) { _, _ in diff.refreshNativeAppearance() }
         .onChange(of: settings.editorFontSize) { _, _ in diff.refreshNativeAppearance() }
         .onChange(of: settings.longLineDisplayWidth) { _, _ in diff.nativeSurface?.render() }
+        .onChange(of: settings.wrapLines) { _, _ in diff.nativeSurface?.render() }
         .onChange(of: themeChanges.revision) { _, _ in diff.refreshNativeAppearance() }
     }
 

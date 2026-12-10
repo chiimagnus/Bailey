@@ -303,7 +303,9 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
         guard let diff else { return }
         let font = TerminalFont.editor()
         let style = DiffTypography.paragraphStyle(for: font)
-        let longLineDisplayWidth = AppSettings.shared.longLineDisplayWidth
+        let settings = AppSettings.shared
+        let longLineDisplayWidth = settings.longLineDisplayWidth
+        let wrapLines = settings.wrapLines
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         let palette = EditorPalette.theme(dark: dark)
         let editing = showsEditor
@@ -315,7 +317,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
             // whose every line should be colored as an insertion.
             let pane = editPane ?? makeEditPane()
             pane.applyTypography(font: font, paragraphStyle: style, textColor: palette.text,
-                                 longLineDisplayWidth: longLineDisplayWidth)
+                                 longLineDisplayWidth: longLineDisplayWidth, wrapLines: wrapLines)
             loadSourceText(diff.newContent, revision: diff.editBufferRevision,
                            path: diff.path, into: pane)
             pane.textView.isEditable = false
@@ -325,7 +327,8 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
             let width: LongLineDisplayWidth = split && !diff.showsCanonicalComparison
                 && longLineDisplayWidth == .showAll ? .expanded : longLineDisplayWidth
             pane.applyTypography(font: font, paragraphStyle: style, textColor: palette.text,
-                                 longLineDisplayWidth: width)
+                                 longLineDisplayWidth: width,
+                                 wrapLines: wrapLines && (!split || diff.showsCanonicalComparison))
             pane.textView.insertionPointColor = palette.insertionPoint
             pane.textView.isEditable = diff.isEditableNow
             loadSourceText(diff.editedNewContent, revision: diff.editBufferRevision,
@@ -338,7 +341,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
                 let pane = unifiedPane ?? makeUnifiedPane()
                 apply(review.unified,
                       id: display.id, to: pane, font: font, style: style, palette: palette,
-                      longLineDisplayWidth: longLineDisplayWidth)
+                      longLineDisplayWidth: longLineDisplayWidth, wrapLines: wrapLines)
                 _ = ensureDivider()
             }
             if split, !diff.showsCanonicalComparison, let baseline = diff.editableBaseline {
@@ -387,7 +390,7 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
                 let pane = unifiedPane ?? makeUnifiedPane()
                 apply(review.unified,
                       id: display.id, to: pane, font: font, style: style, palette: palette,
-                      longLineDisplayWidth: longLineDisplayWidth)
+                      longLineDisplayWidth: longLineDisplayWidth, wrapLines: wrapLines)
                 restoreAnchor(to: pane, rows: review.unified.rows)
             }
         }
@@ -574,10 +577,10 @@ final class DiffNativeSurface: NSView, NSTextViewDelegate {
     private func apply(
         _ document: DiffSideDocument, id: UUID,
         to pane: DiffCodePaneView, font: NSFont, style: NSParagraphStyle,
-        palette: EditorPalette, longLineDisplayWidth: LongLineDisplayWidth
+        palette: EditorPalette, longLineDisplayWidth: LongLineDisplayWidth, wrapLines: Bool = false
     ) {
         pane.applyTypography(font: font, paragraphStyle: style, textColor: palette.text,
-                             longLineDisplayWidth: longLineDisplayWidth)
+                             longLineDisplayWidth: longLineDisplayWidth, wrapLines: wrapLines)
         pane.presentReview(document, id: id, font: font, color: palette.text)
     }
 
