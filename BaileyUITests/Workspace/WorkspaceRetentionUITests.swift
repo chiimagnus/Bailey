@@ -72,7 +72,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertEqual(String(describing: restored.value ?? ""), "1")
         let reset = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             guard let text = try? String(contentsOf: config, encoding: .utf8) else { return false }
-            return !text.contains("browser.open-web-links-in-default-browser")
+            return !WorkspaceUITestSupport.hasConfigAssignment("browser.open-web-links-in-default-browser", in: text)
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [reset], timeout: 8), .completed)
         let shot = XCTAttachment(screenshot: restoredSettings.screenshot())

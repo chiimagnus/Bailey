@@ -454,6 +454,59 @@ final class FinderDeliveryIntegrationTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "original")
     }
 
+    func testExplicitConfigurationOpenUsesTheExistingLocalFileRoute() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let config = root.appendingPathComponent("config.toml")
+        try "font-size = 19\n".write(to: config, atomically: true, encoding: .utf8)
+        let owner = workspaceApplication.makeWindow()
+        defer { owner.windowClosed() }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 750, height: 490),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        owner.attach(to: window)
+
+        // The ordinary Finder contract must remain unchanged.
+        XCTAssertEqual(owner.openExternalLocalItems([config]), [config])
+        XCTAssertTrue(owner.projects.isEmpty)
+        var replies: [Bool] = []
+        workspaceApplication.openExternalFiles([config], preferred: owner, openContainingFolderIfNeeded: true) {
+            replies.append($0)
+        }
+        XCTAssertEqual(replies, [true])
+        let project = try XCTUnwrap(owner.selectedProject)
+        XCTAssertEqual(project.customDirectory, root.path)
+        guard case .file(let file) = try XCTUnwrap(project.selectedTab).content else {
+            return XCTFail("The configuration must use an ordinary FileTab")
+        }
+        try await file.waitForText()
+        XCTAssertEqual(file.text, "font-size = 19\n")
+        XCTAssertNil(file.workspaceIdentity)
+        file.replaceFixtureText("font-size = 21\n")
+        file.refreshDirtyState()
+
+        let other = workspaceApplication.makeWindow()
+        defer { other.windowClosed() }
+        let otherWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 750, height: 490),
+                                   styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        otherWindow.isReleasedWhenClosed = false
+        defer { otherWindow.close() }
+        other.attach(to: otherWindow)
+        workspaceApplication.openExternalFiles([config], preferred: other, openContainingFolderIfNeeded: true) {
+            replies.append($0)
+        }
+        XCTAssertEqual(replies, [true, true])
+        XCTAssertTrue(other.projects.isEmpty, "A repeated open must not create a duplicate project or buffer")
+        XCTAssertEqual(project.tabs.count, 1)
+        XCTAssertTrue(file.isDirty)
+        XCTAssertEqual(file.text, "font-size = 21\n")
+        await file.save()
+        XCTAssertFalse(file.isDirty)
+        XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), "font-size = 21\n")
+    }
+
     func testExternalBatchRoutesToFileBuffersWithoutDuplication() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

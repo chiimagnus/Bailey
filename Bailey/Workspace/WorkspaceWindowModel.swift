@@ -525,7 +525,8 @@ final class WorkspaceWindowModel {
     /// new files belong to the current project, never to their parent folder.
     @discardableResult
     func openExternalLocalItems(
-        _ urls: [URL], destination: (projectID: UUID, groupID: UUID)? = nil
+        _ urls: [URL], destination: (projectID: UUID, groupID: UUID)? = nil,
+        openContainingFolderIfNeeded: Bool = false
     ) -> [URL] {
         if let destination, !acceptsDockDestination(destination) { return urls }
         typealias Item = (url: URL, path: String, resolved: String, isDirectory: Bool)
@@ -561,7 +562,7 @@ final class WorkspaceWindowModel {
         let originalProject = selectedProject
         let originalSpace = selectedSpaceID
         addLocalFolders(items.filter(\.isDirectory).map { URL(fileURLWithPath: $0.path, isDirectory: true) })
-        let targetProject = originalProject
+        var targetProject = originalProject
             ?? (selectedSpaceID == originalSpace ? selectedProject : nil)
             ?? projects.last { spaceID(for: $0.id) == originalSpace }
 
@@ -584,8 +585,15 @@ final class WorkspaceWindowModel {
 
             let fileType = (try? FileManager.default.attributesOfItem(atPath: item.resolved))?[.type]
                 as? FileAttributeType
-            guard fileType == .typeRegular, FileManager.default.isReadableFile(atPath: item.path),
-                  let targetProject else {
+            guard fileType == .typeRegular, FileManager.default.isReadableFile(atPath: item.path) else {
+                rejected.append(item.url)
+                continue
+            }
+            if targetProject == nil && openContainingFolderIfNeeded {
+                addLocalFolders([URL(fileURLWithPath: item.path).deletingLastPathComponent()])
+                targetProject = selectedProject
+            }
+            guard let targetProject else {
                 rejected.append(item.url)
                 continue
             }

@@ -428,73 +428,148 @@ final class AppSettings {
         catch { NSLog("bailey: failed to write \(settingsURL.path): \(error)") }
     }
 
-    private func persist(
+    private static let configurationReferenceStart = "# Bailey configuration reference\n"
+    private static let configurationReferenceEnd = "# End Bailey configuration reference\n\n"
+
+    /// Add or refresh the generated reference without changing existing assignments
+    /// or handwritten notes. Loading preferences alone does not rewrite the file.
+    func documentConfigurationFile() throws {
+        let reference = configurationContents(exclude: filesExclude).reference
+        let bytes: Data
+        do {
+            bytes = try Data(contentsOf: settingsURL)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            try persist(exclude: filesExclude)
+            return
+        }
+        guard let source = String(data: bytes, encoding: .utf8) else {
+            throw CocoaError(.fileReadInapplicableStringEncoding)
+        }
+        let body: Substring
+        if source.hasPrefix(Self.configurationReferenceStart),
+           let end = source.range(of: Self.configurationReferenceEnd) {
+            body = source[end.upperBound...]
+        } else {
+            body = source[...]
+        }
+        let documented = Data((reference + body).utf8)
+        if documented != bytes {
+            try documented.write(to: settingsURL, options: .atomic)
+        }
+    }
+
+    /// The same key definitions produce both the editable examples and saved values.
+    private func configurationContents(
         exclude: [String], hostingRules: [String]? = nil,
         shortcutOverrides: [String: TOML.Value]? = nil
-    ) throws {
+    ) -> (reference: String, values: String) {
+        var guide = [
+            Self.configurationReferenceStart.dropLast().description,
+            "# The commented examples show defaults; active assignments follow the reference.",
+            "# Edit an existing assignment, or add one if absent. Do not duplicate keys.",
+            "# Save, then reopen Bailey to apply manual edits.",
+        ]
         var lines: [String] = []
-        if theme != .system {
-            lines.append("theme = \(TOML.quote(theme.rawValue))")
+        func section(_ title: String) {
+            guide.append(contentsOf: ["#", "# " + title])
         }
-        // Top-level like `theme`: the color theme drives the whole window,
-        // not just the terminal.
-        if themeDark != Theme.defaultDarkThemeName {
-            lines.append("theme-dark = \(TOML.quote(themeDark))")
+        func setting(_ key: String, _ value: String, _ defaultValue: String,
+                     _ description: String, alwaysWrite: Bool = false) {
+            let example = "\(key) = \(defaultValue)"
+            if example.contains("\n") {
+                guide.append("# " + description)
+                guide.append(contentsOf: example.components(separatedBy: "\n").map { "# " + $0 })
+            } else {
+                guide.append("# \(example)  # \(description)")
+            }
+            if alwaysWrite || value != defaultValue { lines.append("\(key) = \(value)") }
         }
-        if themeLight != Theme.defaultLightThemeName {
-            lines.append("theme-light = \(TOML.quote(themeLight))")
-        }
-        if !fontFamily.isEmpty {
-            lines.append("font-family = \(TOML.quote(fontFamily))")
-        }
+
+        section("Appearance and typography")
+        setting("theme", TOML.quote(theme.rawValue), TOML.quote(AppTheme.system.rawValue),
+                "Appearance: system, light, dark.")
+        setting("theme-dark", TOML.quote(themeDark), TOML.quote(Theme.defaultDarkThemeName),
+                "Dark palette name from Settings > General.")
+        setting("theme-light", TOML.quote(themeLight), TOML.quote(Theme.defaultLightThemeName),
+                "Light palette name from Settings > General.")
+        setting("font-family", TOML.quote(fontFamily), TOML.quote(""),
+                "Shared monospace font; empty uses bundled JetBrains Mono.")
         for role in FontSizeRole.allCases {
-            lines.append("\(role.configKey) = \(TOML.number(fontSize(for: role)))")
+            let purpose: String = switch role {
+            case .panel: "Interface"
+            case .terminal: "Terminal"
+            case .editor: "Source editor and Git Diff"
+            case .table: "Table"
+            case .reader: "Markdown reading"
+            }
+            setting(role.configKey, TOML.number(fontSize(for: role)), TOML.number(role.defaultSize),
+                    "\(purpose) font size in pt (\(TOML.number(role.range.lowerBound))–\(TOML.number(role.range.upperBound))).",
+                    alwaysWrite: true)
         }
-        if spacesEnabled {
-            lines.append("workspace.spaces-enabled = true")
-        }
-        if !openWebLinksInDefaultBrowser {
-            lines.append("browser.open-web-links-in-default-browser = false")
-        }
-        if gitViewMode != .tree {
-            lines.append("git.view-mode = \(TOML.quote(gitViewMode.rawValue))")
-        }
-        let rules = hostingRules ?? gitHostingRules
-        if !rules.isEmpty { lines.append("git.host-providers = \(TOML.list(rules))") }
-        if fontThicken {
-            lines.append("terminal.font-thicken = true")
-        }
-        if cursorShape != .block {
-            lines.append("terminal.cursor-shape = \(TOML.quote(cursorShape.rawValue))")
-        }
-        if !cursorBlinking {
-            lines.append("terminal.cursor-blinking = false")
-        }
-        if macosOptionAsAlt {
-            lines.append("terminal.macos-option-as-alt = true")
-        }
-        if wrapLines {
-            lines.append("editor.wrap-lines = true")
-        }
-        if longLineDisplayWidth != .standard {
-            lines.append("editor.long-line-width = \(longLineDisplayWidth.rawValue)")
-        }
-        if restoreTerminalHistory {
-            lines.append("terminal.restore-history = true")
-        }
-        if exclude != Self.defaultFilesExclude {
-            lines.append("files.exclude = \(TOML.list(exclude))")
-        }
+
+        section("Workspace and browser")
+        setting("workspace.spaces-enabled", String(spacesEnabled), "false", "Group projects into spaces.")
+        setting("browser.open-web-links-in-default-browser", String(openWebLinksInDefaultBrowser), "true",
+                "False opens document web links in Bailey.")
+
+        section("Git")
+        setting("git.view-mode", TOML.quote(gitViewMode.rawValue), TOML.quote(GitViewMode.tree.rawValue),
+                "Changes and commit files: tree or list.")
+        guide.append("# Self-hosted Git hosts: use host=provider, e.g. git.example.com=gitlab.")
+        guide.append("# Providers: " + GitHostedRemoteURL.Provider.allCases.filter { $0 != .generic }
+            .map(\.rawValue).joined(separator: ", ") + ".")
+        setting("git.host-providers", TOML.list(hostingRules ?? gitHostingRules), "[]",
+                "Empty uses automatic host detection.")
+
+        section("Terminal")
+        setting("terminal.font-thicken", String(fontThicken), "false", "Render heavier glyph strokes.")
+        setting("terminal.cursor-shape", TOML.quote(cursorShape.rawValue), TOML.quote(TerminalCursorShape.block.rawValue),
+                "block, bar, underline.")
+        setting("terminal.cursor-blinking", String(cursorBlinking), "true", "Blink the cursor.")
+        setting("terminal.macos-option-as-alt", String(macosOptionAsAlt), "false", "Send Option as Alt/Meta.")
+        setting("terminal.restore-history", String(restoreTerminalHistory), "false",
+                "Save scrollback to disk and restore it on launch.")
+
+        section("Editor")
+        setting("editor.wrap-lines", String(wrapLines), "false", "Soft-wrap long source and Diff lines.")
+        setting("editor.long-line-width", String(longLineDisplayWidth.rawValue),
+                String(LongLineDisplayWidth.standard.rawValue),
+                "Unwrapped width in pt: 8192, 12288, 24576, or -1 (show all).")
+
+        section("File visibility")
+        guide.append("# A list replaces defaults; [] disables configured exclusions. Does not modify .gitignore.")
+        guide.append("# Root-relative globs: * within a path component, ** across levels, ! for exceptions.")
+        guide.append("# Example: \"**/build_*\", \"!**/build_docs\".")
+        setting("files.exclude", TOML.list(exclude), TOML.list(Self.defaultFilesExclude),
+                "Hide matching paths in Files and Quick Open.")
+
+        section("Keyboard shortcuts")
+        guide.append("# Use a key with command, control, option and/or shift; false unbinds.")
+        guide.append("# Non-command overrides apply only in supported tree/tab scopes; some commands require command.")
+        guide.append("# Reserved or conflicting bindings fall back to defaults. Fixed shortcuts are not configurable.")
         let shortcuts = shortcutOverrides ?? shortcutPreferences.overrides
+        for command in ShortcutCommand.allCases where command.isCustomizable {
+            let value = command.defaultBinding.map { TOML.quote($0.configValue) } ?? "false"
+            guide.append("# \(Self.shortcutPrefix)\(command.rawValue) = \(value)")
+        }
         for key in shortcuts.keys.sorted() {
             if let value = shortcuts[key] {
                 lines.append("\(Self.shortcutPrefix)\(key) = \(value.encoded)")
             }
         }
-        let dir = settingsURL.deletingLastPathComponent()
+        return (guide.joined(separator: "\n") + "\n" + Self.configurationReferenceEnd,
+                lines.joined(separator: "\n") + "\n")
+    }
+
+    private func persist(
+        exclude: [String], hostingRules: [String]? = nil,
+        shortcutOverrides: [String: TOML.Value]? = nil
+    ) throws {
+        let document = configurationContents(exclude: exclude, hostingRules: hostingRules,
+                                             shortcutOverrides: shortcutOverrides)
         try FileManager.default.createDirectory(
-            at: dir, withIntermediateDirectories: true)
-        try (lines.joined(separator: "\n") + "\n")
+            at: settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try (document.reference + document.values)
             .write(to: settingsURL, atomically: true, encoding: .utf8)
     }
 

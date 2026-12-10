@@ -493,7 +493,8 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertTrue(recording.waitForNonExistence(timeout: 5))
         try FileManager.default.removeItem(at: config)
         try FileManager.default.moveItem(at: saved, to: config)
-        XCTAssertFalse(try String(contentsOf: config, encoding: .utf8).contains("shortcuts.next-tab"))
+        XCTAssertFalse(WorkspaceUITestSupport.hasConfigAssignment("shortcuts.next-tab",
+            in: try String(contentsOf: config, encoding: .utf8)))
         let reopened = openShortcuts(in: app)
         searchShortcuts("next tab", in: reopened)
         XCTAssertEqual(shortcut("next-tab", in: reopened).value as? String, "⇧⌘]")
@@ -536,8 +537,8 @@ final class ShortcutSettingsUITests: XCTestCase {
         resetNext.click()
         XCTAssertFalse(resetNext.isEnabled)
         XCTAssertEqual(nextTab.value as? String, "⇧⌘]")
-        XCTAssertFalse(try String(contentsOf: configURL(in: fixture), encoding: .utf8)
-            .contains("shortcuts.next-tab"))
+        XCTAssertFalse(WorkspaceUITestSupport.hasConfigAssignment("shortcuts.next-tab",
+            in: try String(contentsOf: configURL(in: fixture), encoding: .utf8)))
         XCTAssertTrue(try String(contentsOf: configURL(in: fixture), encoding: .utf8)
             .contains("shortcuts.previous-tab = \"control+command+u\""))
     }
@@ -581,7 +582,7 @@ final class ShortcutSettingsUITests: XCTestCase {
         XCTAssertFalse(issue.exists)
         XCTAssertFalse(previousTab.exists)
         let saved = try String(contentsOf: config, encoding: .utf8)
-        XCTAssertFalse(saved.contains("shortcuts.next-tab"))
+        XCTAssertFalse(WorkspaceUITestSupport.hasConfigAssignment("shortcuts.next-tab", in: saved))
         XCTAssertTrue(saved.contains("shortcuts.previous-tab = \"control+command+u\""))
     }
 

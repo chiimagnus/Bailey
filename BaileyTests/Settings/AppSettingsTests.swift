@@ -20,6 +20,66 @@ final class AppSettingsTests: XCTestCase {
         try? FileManager.default.removeItem(at: directory)
     }
 
+    func testSavedConfigurationDocumentsSupportedSettingsAndDefaults() throws {
+        let settings = AppSettings(configURL: configURL)
+        let source = try String(contentsOf: configURL, encoding: .utf8)
+        XCTAssertTrue(source.hasPrefix("# Bailey configuration reference"))
+        XCTAssertTrue(source.contains("# theme = \"system\""))
+        XCTAssertTrue(source.contains("# files.exclude = ["))
+        XCTAssertTrue(source.contains("#     \"**/.git\","))
+        XCTAssertTrue(source.contains("# terminal.cursor-shape = \"block\""))
+        for command in ShortcutCommand.allCases where command.isCustomizable {
+            XCTAssertTrue(source.contains("# shortcuts.\(command.rawValue) = "),
+                          "The reference must document every configurable shortcut")
+        }
+        XCTAssertNil(TOML.parse(at: configURL)?["files.exclude"])
+        XCTAssertNil(TOML.parse(at: configURL)?["theme"])
+        try settings.applyFilesExclude(["**/build_*", "!**/build_docs"])
+        let saved = try String(contentsOf: configURL, encoding: .utf8)
+        XCTAssertTrue(saved.hasPrefix("# Bailey configuration reference"))
+        XCTAssertEqual(TOML.parse(at: configURL)?["files.exclude"]?.strings, settings.filesExclude)
+        XCTAssertTrue(saved.contains("files.exclude = [\n    \"**/build_*\",\n    \"!**/build_docs\",\n]"))
+        XCTAssertEqual(saved.components(separatedBy: "# Bailey configuration reference").count, 2)
+    }
+
+    func testDocumentingExistingConfigurationPreservesAssignmentsAndHandwrittenNotes() throws {
+        let legacy = """
+            # My own note.
+            font-size = 19
+            files.exclude = [
+                "**/build_*", # generated files
+            ]
+            [shortcuts]
+            future-field = ["keep", "this"]
+            """ + "\n"
+        let source = legacy.replacingOccurrences(of: "\n", with: "\r\n")
+        try source.write(to: configURL, atomically: true, encoding: .utf8)
+        let settings = AppSettings(configURL: configURL)
+        XCTAssertEqual(try Data(contentsOf: configURL), Data(source.utf8))
+        let originalValues = TOML.parse(at: configURL)
+        try settings.documentConfigurationFile()
+        let documented = try Data(contentsOf: configURL)
+        XCTAssertTrue(documented.suffix(source.utf8.count).elementsEqual(source.utf8))
+        XCTAssertEqual(TOML.parse(at: configURL), originalValues)
+        try settings.documentConfigurationFile()
+        XCTAssertEqual(try Data(contentsOf: configURL), documented)
+
+        let stale = try XCTUnwrap(String(data: documented, encoding: .utf8))
+            .replacingOccurrences(of: "# Appearance and typography", with: "# Old reference")
+        try stale.write(to: configURL, atomically: true, encoding: .utf8)
+        try settings.documentConfigurationFile()
+        XCTAssertEqual(try Data(contentsOf: configURL), documented)
+
+        try FileManager.default.removeItem(at: configURL)
+        try settings.documentConfigurationFile()
+        XCTAssertEqual(TOML.parse(at: configURL)?["files.exclude"]?.strings, ["**/build_*"])
+        XCTAssertEqual(TOML.parse(at: configURL)?["font-size"]?.double, 19)
+        let invalid = Data([0xff, 0xfe, 0xfd])
+        try invalid.write(to: configURL)
+        XCTAssertThrowsError(try settings.documentConfigurationFile())
+        XCTAssertEqual(try Data(contentsOf: configURL), invalid)
+    }
+
     func testSettingsPagesSeparateCoreAndBuiltInExtensions() {
         XCTAssertEqual(SettingsPage.applicationPages, [.general, .spaces, .shortcuts])
         XCTAssertEqual(SettingsPage.corePages, [.terminal, .textEditor, .fileManager, .git])

@@ -74,6 +74,7 @@ final class WorkspaceApplication {
         let originalProjectID: UUID?
         let originalSpaceID: UUID?
         let destination: (projectID: UUID, groupID: UUID)?
+        let openContainingFolderIfNeeded: Bool
         let completion: (Bool) -> Void
     }
     private var pendingExternalFiles: [PendingExternalOpen] = []
@@ -627,6 +628,7 @@ final class WorkspaceApplication {
     func openExternalFiles(
         _ urls: [URL], preferred: WorkspaceWindowModel? = nil,
         destination: (projectID: UUID, groupID: UUID)? = nil,
+        openContainingFolderIfNeeded: Bool = false,
         completion: @escaping (Bool) -> Void = { _ in }
     ) {
         guard !urls.isEmpty else { completion(false); return }
@@ -638,7 +640,8 @@ final class WorkspaceApplication {
         }
         pendingExternalFiles.append(.init(
             urls: urls, preferred: preferred, originalProjectID: preferred?.selectedProjectID,
-            originalSpaceID: preferred?.selectedSpaceID, destination: destination, completion: completion
+            originalSpaceID: preferred?.selectedSpaceID, destination: destination,
+            openContainingFolderIfNeeded: openContainingFolderIfNeeded, completion: completion
         ))
         deliverPendingExternalFiles()
         requestWindowForPendingDirectories()
@@ -714,7 +717,8 @@ final class WorkspaceApplication {
             for group in groups {
                 let groupDestination = group.manager === request.preferred ? request.destination : nil
                 let rejected = group.manager.openExternalLocalItems(
-                    group.urls, destination: groupDestination
+                    group.urls, destination: groupDestination,
+                    openContainingFolderIfNeeded: request.openContainingFolderIfNeeded
                 )
                 handled = handled || rejected.count < group.urls.count
                 if let owner = group.manager.attachedWindow, !rejected.isEmpty {
