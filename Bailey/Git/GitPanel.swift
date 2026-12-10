@@ -1765,6 +1765,8 @@ struct GitPanel: View {
 
     // MARK: Change list
 
+    private static let scrollEndPadding: CGFloat = 16
+
     // The default allocation favors Changes without wasting space on short lists.
     // An explicit resize overrides it until the handle is double-clicked or the panel is remounted.
     private var changeList: some View {
@@ -1791,7 +1793,7 @@ struct GitPanel: View {
             let height = graphResizeTranslation.map { clamped(baseline + $0) } ?? baseline
             VStack(spacing: 0) {
                 changesScroll(changes, allowsBatchMutation: allowsBatchMutation,
-                              width: geometry.size.width, followedByGraph: showsGraph)
+                              width: geometry.size.width)
                     .frame(height: graphExpanded ? height : nil)
                     .frame(maxHeight: graphExpanded ? nil : .infinity)
                 if showsGraph {
@@ -1863,7 +1865,7 @@ struct GitPanel: View {
     // anchored to the visible sidebar, even for exceptionally long paths.
     private func changesScroll(
         _ changes: GitStatusModel.ChangeDisplay, allowsBatchMutation: Bool,
-        width: CGFloat, followedByGraph: Bool
+        width: CGFloat
     ) -> some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
@@ -1928,7 +1930,7 @@ struct GitPanel: View {
                     }
                 }
                 .padding(.horizontal, 6)
-                .padding(.bottom, followedByGraph ? 0 : 8)
+                .padding(.bottom, Self.scrollEndPadding)
                 .frame(width: width, alignment: .leading)
                 .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) {
                     changesContentHeight = $0
@@ -2186,7 +2188,7 @@ struct GitPanel: View {
                 }
             }
             .padding(.horizontal, 6)
-            .padding(.bottom, 8)
+            .padding(.bottom, model.hasMoreRecentCommits ? 8 : Self.scrollEndPadding)
             .frame(width: width, alignment: .leading)
         }
         .accessibilityIdentifier("bailey.git.graph.scroll")

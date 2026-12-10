@@ -219,8 +219,8 @@ final class GitPanelVisibilityTests: XCTestCase {
         try await scroll(changes, to: max(0, (changes.documentView?.frame.height ?? 0) - changes.contentSize.height))
         let lastChange = try XCTUnwrap(model.displayChanges(filter: "", mode: .list, closed: []).navigation.last)
         let lastFrame = try rowFrame(label: lastChange.row.accessibilityLabel + ", " + lastChange.row.path)
-        XCTAssertEqual(lastFrame.minY, changes.contentView.convert(changes.contentView.bounds, to: nil).minY,
-                       accuracy: 1, "Changes must not add a second gap above the fixed Graph heading")
+        XCTAssertEqual(lastFrame.minY - changes.contentView.convert(changes.contentView.bounds, to: nil).minY,
+                       16, accuracy: 1, "Changes must leave visible space after its last row")
         try assertCenteredGraphHeader()
         let changesOffset = changes.contentView.bounds.minY
         try await scroll(graph, to: 300)
@@ -232,6 +232,20 @@ final class GitPanelVisibilityTests: XCTestCase {
             guard .now < pageDeadline else { return XCTFail("The Graph viewport must trigger real history pagination") }
             try await settle()
         }
+        while model.hasMoreRecentCommits || model.isLoadingMoreCommits {
+            guard .now < pageDeadline else { return XCTFail("The Graph must reach the actual end of history") }
+            try await scroll(graph, to: max(0, (graph.documentView?.frame.height ?? 0) - graph.contentSize.height))
+        }
+        XCTAssertEqual(model.recentCommits.count, 66)
+        for _ in 0..<5 { try await settle() }
+        try await scroll(graph, to: max(0, (graph.documentView?.frame.height ?? 0) - graph.contentSize.height))
+        let graphRowsHeight = CGFloat(model.graphCommits.count) * RecentCommitsView.commitRowHeight(1)
+        XCTAssertEqual(try XCTUnwrap(graph.documentView?.frame.height) - graphRowsHeight,
+                       16, accuracy: 1, "The real history must have visible trailing space after its last row")
+        XCTAssertTrue(graph.contentView.convert(graph.contentView.bounds, to: nil)
+            .contains(try rowFrame(label: "Root")), "The last commit must remain fully visible")
+        XCTAssertEqual(graph.contentView.bounds.maxY, try XCTUnwrap(graph.documentView?.frame.height),
+                       accuracy: 1, "The footer is part of the scrollable content, not a fixed inset")
         XCTAssertEqual(changes.contentView.bounds.minY, changesOffset, accuracy: 1)
         XCTAssertTrue(views(host).contains { $0 === graph })
         XCTAssertTrue(views(host).contains { $0 === changes })
