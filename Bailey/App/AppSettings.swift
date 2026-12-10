@@ -501,7 +501,7 @@ final class AppSettings {
 }
 
 /// TOML subset used by Bailey: dotted keys, tables, primitive values,
-/// one-line arrays and comments.
+/// single- and multiline arrays, and comments.
 enum TOML {
     enum Value: Equatable {
         case string(String)
@@ -514,7 +514,10 @@ enum TOML {
             case .string(let value): TOML.quote(value)
             case .number(let value): TOML.number(value)
             case .bool(let value): String(value)
-            case .array(let values): "[" + values.map(\.encoded).joined(separator: ", ") + "]"
+            case .array(let values):
+                values.isEmpty ? "[]" : "[\n" + values.map {
+                    "    " + $0.encoded.replacingOccurrences(of: "\n", with: "\n    ") + ","
+                }.joined(separator: "\n") + "\n]"
             }
         }
 
@@ -546,9 +549,7 @@ enum TOML {
         }
         var table = ""
         var result: [String: Value] = [:]
-        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: true) {
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            if line.isEmpty || line.hasPrefix("#") { continue }
+        for line in statements(text) {
             if line.hasPrefix("["), line.hasSuffix("]") {
                 table = String(line.dropFirst().dropLast())
                     .trimmingCharacters(in: .whitespaces)
@@ -564,6 +565,65 @@ enum TOML {
         return result
     }
 
+    /// Group array assignments across physical lines, ignoring comments only
+    /// outside strings. An unfinished array must not consume the next assignment.
+    static func statements(_ text: String) -> [String] {
+        var result: [String] = []
+        var pending = ""
+        var depth = 0
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            var quoted = false
+            var escaped = false
+            var brackets = 0
+            var assignment: String.Index?
+            var end = rawLine.endIndex
+            scan: for index in rawLine.indices {
+                let ch = rawLine[index]
+                if quoted {
+                    if escaped { escaped = false }
+                    else if ch == "\\" { escaped = true }
+                    else if ch == "\"" { quoted = false }
+                    continue
+                }
+                switch ch {
+                case "#": end = index; break scan
+                case "\"": quoted = true
+                case "[": brackets += 1
+                case "]": brackets -= 1
+                case "=" where brackets == 0 && assignment == nil: assignment = index
+                default: break
+                }
+            }
+            let line = rawLine[..<end].trimmingCharacters(in: .whitespaces)
+            if line.isEmpty { continue }
+
+            // A table header is not an array element of the supported value types.
+            if assignment != nil || (line.hasPrefix("[") && line.hasSuffix("]") && parseValue(line) == nil) {
+                pending = ""
+                depth = 0
+            }
+            if pending.isEmpty {
+                if let assignment, brackets > 0, !quoted,
+                   rawLine[rawLine.index(after: assignment)..<end]
+                    .trimmingCharacters(in: .whitespaces).hasPrefix("[") {
+                    pending = line
+                    depth = brackets
+                } else {
+                    result.append(line)
+                }
+            } else {
+                pending += "\n" + line
+                depth += brackets
+                if depth <= 0 || quoted {
+                    result.append(pending)
+                    pending = ""
+                    depth = 0
+                }
+            }
+        }
+        return result
+    }
+
     static func parseValue(_ raw: String) -> Value? {
         if raw.hasPrefix("[") {
             var values: [Value] = []
@@ -574,11 +634,11 @@ enum TOML {
             var closed = false
             for ch in raw {
                 if closed {
-                    if ch == "#" { break }
                     guard ch.isWhitespace else { return nil }
                     continue
                 }
                 if quoted {
+                    guard !ch.isNewline else { return nil }
                     token.append(ch)
                     if escaped { escaped = false }
                     else if ch == "\\" { escaped = true }
@@ -594,7 +654,7 @@ enum TOML {
                     depth -= 1
                     guard depth >= 0 else { return nil }
                     if depth == 0 {
-                        let value = token.trimmingCharacters(in: .whitespaces)
+                        let value = token.trimmingCharacters(in: .whitespacesAndNewlines)
                         if !value.isEmpty {
                             guard let item = parseValue(value) else { return nil }
                             values.append(item)
@@ -602,7 +662,7 @@ enum TOML {
                         closed = true
                     } else { token.append(ch) }
                 case "," where depth == 1:
-                    let value = token.trimmingCharacters(in: .whitespaces)
+                    let value = token.trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !value.isEmpty, let item = parseValue(value) else { return nil }
                     values.append(item)
                     token = ""
@@ -616,6 +676,7 @@ enum TOML {
             var escaped = false
             for index in raw.indices.dropFirst() {
                 let ch = raw[index]
+                guard !ch.isNewline else { return nil }
                 if escaped {
                     switch ch {
                     case "n": out.append("\n")
@@ -626,8 +687,8 @@ enum TOML {
                 } else if ch == "\\" {
                     escaped = true
                 } else if ch == "\"" {
-                    let remainder = raw[raw.index(after: index)...].trimmingCharacters(in: .whitespaces)
-                    guard remainder.isEmpty || remainder.hasPrefix("#") else { return nil }
+                    let remainder = raw[raw.index(after: index)...].trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard remainder.isEmpty else { return nil }
                     return .string(out)
                 } else {
                     out.append(ch)
@@ -635,10 +696,7 @@ enum TOML {
             }
             return nil
         }
-        // Unquoted: strip a trailing comment, then try bool/number.
-        let bare = (raw.split(separator: "#", maxSplits: 1,
-                              omittingEmptySubsequences: false).first ?? "")
-            .trimmingCharacters(in: .whitespaces)
+        let bare = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         switch bare {
         case "true": return .bool(true)
         case "false": return .bool(false)
@@ -647,7 +705,7 @@ enum TOML {
     }
 
     static func list(_ values: [String]) -> String {
-        "[" + values.map(quote).joined(separator: ", ") + "]"
+        Value.array(values.map(Value.string)).encoded
     }
 
     static func quote(_ s: String) -> String {

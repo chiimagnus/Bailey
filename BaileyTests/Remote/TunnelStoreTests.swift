@@ -28,6 +28,31 @@ final class TunnelStoreTests: XCTestCase {
         XCTAssertNil(loaded[1].validationProblem)
     }
 
+    func testMultilineArraysAndCommentsDoNotChangeTunnelRouting() {
+        let source = """
+            [[tunnel]] # First tunnel
+            name = "Desktop #1"
+            host = "working"
+            future = [
+                [1, 2],
+                "[[tunnel]]",
+            ]
+            direction = "local"
+            local-port = 4444
+            remote-port = 8080
+            enabled = true
+            """
+        for newline in ["\n", "\r\n"] {
+            let loaded = TunnelStore.parse(source.replacingOccurrences(of: "\n", with: newline))
+            XCTAssertEqual(loaded.count, 1)
+            XCTAssertEqual(loaded.first?.name, "Desktop #1")
+            XCTAssertEqual(loaded.first?.host, "working")
+            XCTAssertEqual(loaded.first?.listenPort, 4444)
+            XCTAssertEqual(loaded.first?.forwardSpecification, "127.0.0.1:4444:127.0.0.1:8080")
+            XCTAssertEqual(loaded.first?.isEnabled, true)
+        }
+    }
+
     func testMissingOrUnknownDirectionNeverStartsAGuessedForward() {
         let text = """
             [other]
