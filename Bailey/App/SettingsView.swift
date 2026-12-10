@@ -117,6 +117,7 @@ struct SettingsView: View {
     @State private var spaceDeletionFailed = false
     @State private var sshProjectRequest: SSHProjectRequest?
     @State private var projectError: String?
+    @State private var settingsFileError: String?
 
     @State private var monospaceFontFamilies: [String]?
     @State private var barkSettings = BarkSettingsState()
@@ -222,6 +223,17 @@ struct SettingsView: View {
                     }
                     .controlGroupStyle(.navigation)
                 }
+                if selectedPage == .general {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            Task { await openSettingsFile() }
+                        } label: {
+                            Label(String(localized: "Open Settings File", table: "Settings"), systemImage: "doc.text")
+                        }
+                        .help(String(localized: "Open config.toml in TextEdit. Reopen Bailey before changing other settings.", table: "Settings"))
+                        .accessibilityIdentifier("bailey.settings.openFile")
+                    }
+                }
                 if selectedPage == .shortcuts {
                     ToolbarItem(placement: .primaryAction) {
                         ShortcutKeySearchButton(query: $shortcutSearch.keyQuery, capture: $shortcutKeySearchCapture)
@@ -293,6 +305,27 @@ struct SettingsView: View {
             Button(String(localized: "OK", table: "Settings"), role: .cancel) {}
         } message: {
             Text(projectError ?? "")
+        }
+        .alert(String(localized: "Couldn’t Open Settings File", table: "Settings"), isPresented: Binding(
+            get: { settingsFileError != nil }, set: { if !$0 { settingsFileError = nil } }
+        )) {
+            Button(String(localized: "OK", table: "Settings"), role: .cancel) {}
+        } message: {
+            Text(settingsFileError ?? "")
+        }
+    }
+
+    private func openSettingsFile() async {
+        let workspace = NSWorkspace.shared
+        guard let editor = workspace.urlForApplication(withBundleIdentifier: "com.apple.TextEdit") else {
+            settingsFileError = String(localized: "TextEdit is not available.", table: "Settings")
+            return
+        }
+        do {
+            _ = try await workspace.open([settings.settingsURL], withApplicationAt: editor,
+                                         configuration: NSWorkspace.OpenConfiguration())
+        } catch {
+            settingsFileError = error.localizedDescription
         }
     }
 

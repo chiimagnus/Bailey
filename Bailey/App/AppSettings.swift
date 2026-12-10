@@ -141,7 +141,7 @@ final class AppSettings {
 
     nonisolated static let configURL = AppIdentity.configDirectory
         .appendingPathComponent("config.toml")
-    private let settingsURL: URL
+    let settingsURL: URL
     private let languageDefaults: UserDefaults
     private let controlsApplicationAppearance: Bool
 
