@@ -81,7 +81,7 @@ struct ShortcutSettingsSections: View {
                             .fontWeight(.medium)
                             .foregroundStyle(Color.accentColor)
                     } else if let binding = entry.binding {
-                        let keycaps = binding.keyboardShortcut.keycaps
+                        let keycaps = binding.keycaps
                         HStack(spacing: 2) {
                             ForEach(keycaps.indices, id: \.self) { index in
                                 ConfirmationKeycap(text: keycaps[index])
@@ -255,12 +255,8 @@ struct ShortcutCaptureStroke {
         return nil
     }
 
-    private static func input(for event: NSEvent) -> ShortcutCaptureInput {
-        var modifiers: EventModifiers = []
-        if event.modifierFlags.contains(.control) { modifiers.insert(.control) }
-        if event.modifierFlags.contains(.option) { modifiers.insert(.option) }
-        if event.modifierFlags.contains(.shift) { modifiers.insert(.shift) }
-        if event.modifierFlags.contains(.command) { modifiers.insert(.command) }
+    static func input(for event: NSEvent) -> ShortcutCaptureInput {
+        let modifiers = ShortcutBinding.eventModifiers(event.modifierFlags)
         guard let characters = event.charactersIgnoringModifiers, characters.count == 1,
               let reportedKey = characters.first,
               let produced = event.characters, produced.count <= 1 else { return .unsupported }
@@ -297,7 +293,7 @@ struct ShortcutCaptureStroke {
             guard key.isLetter || key.isNumber || key.isPunctuation || key.isSymbol
                     || key == KeyEquivalent.space.character else { return .unsupported }
         }
-        return .binding(ShortcutBinding(key: key, modifiers: modifiers))
+        return .binding(ShortcutBinding(key: key, modifiers: modifiers, eventFlags: event.modifierFlags))
     }
 }
 

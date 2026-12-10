@@ -5,7 +5,7 @@ struct ShortcutSettingsSearch {
     var keyQuery: ShortcutBinding?
 
     func includes(_ entry: ShortcutSettingsEntry) -> Bool {
-        (keyQuery == nil || entry.binding == keyQuery) && (query.isEmpty || entry.matches(query))
+        (keyQuery.map { entry.binding?.matches($0) == true } ?? true) && (query.isEmpty || entry.matches(query))
     }
 }
 

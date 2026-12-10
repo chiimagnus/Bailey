@@ -652,8 +652,8 @@ extension ImageAnnotationTool {
         }
     }
 
-    fileprivate var tooltipShortcut: KeyboardShortcut? {
-        shortcut.map { KeyboardShortcut(KeyEquivalent(Character($0)), modifiers: []) }
+    fileprivate var tooltipShortcut: ShortcutBinding? {
+        shortcut.map { ShortcutBinding(key: Character($0), modifiers: []) }
     }
 
     fileprivate var symbol: String {

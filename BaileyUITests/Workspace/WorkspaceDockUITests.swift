@@ -48,6 +48,90 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(strip.frame.intersects(projects.frame))
     }
 
+    func testCustomSideToggleShortcutsReachTheRealDock() throws {
+        try verifySideToggleShortcuts(physicalPunctuation: false)
+    }
+
+    func testPhysicalOptionCommandBackslashReachesTheRealDock() throws {
+        try verifySideToggleShortcuts(physicalPunctuation: true)
+    }
+
+    private func verifySideToggleShortcuts(physicalPunctuation: Bool) throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: #"""
+            shortcuts.toggle-left-panels = "command+b"
+            shortcuts.toggle-right-panels = "option+command+\\"
+            """# + "\n")
+        let project = try fixture.file("Project/readme.txt", text: "original\n").deletingLastPathComponent()
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    configurationHome: fixture.root, project: project,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let left = window.buttons["bailey.dock.sidebar.left"]
+        let right = window.buttons["bailey.dock.sidebar.right"]
+        XCTAssertTrue(left.waitForExistence(timeout: 10))
+        XCTAssertTrue(right.waitForExistence(timeout: 10))
+        func expect(_ button: XCUIElement, _ label: String) {
+            let state = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                button.exists && button.label == label
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [state], timeout: 5), .completed, label)
+        }
+        expect(left, "Hide Left Panels")
+        expect(right, "Hide Right Panels")
+        if physicalPunctuation {
+            try WorkspaceUITestSupport.pressPhysicalShortcut(in: app, key: 42, flags: [.command, .option])
+            expect(right, "Show Right Panels")
+            expect(left, "Hide Left Panels")
+            try WorkspaceUITestSupport.pressPhysicalShortcut(in: app, key: 42, flags: [.command, .option])
+            expect(right, "Hide Right Panels")
+        } else {
+            app.typeKey("b", modifierFlags: .command)
+            expect(left, "Show Left Panels")
+            expect(right, "Hide Right Panels")
+            app.typeKey("b", modifierFlags: .command)
+            expect(left, "Hide Left Panels")
+        }
+    }
+
+    func testSidedCustomBindingsDispatchIndependentlyInTheWorkspace() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: """
+            shortcuts.toggle-left-panels = "left-command+b"
+            shortcuts.toggle-right-panels = "right-command+b"
+            """ + "\n")
+        let project = try fixture.file("Project/readme.txt", text: "original\n").deletingLastPathComponent()
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+                                                    configurationHome: fixture.root, project: project,
+                                                    clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let left = window.buttons["bailey.dock.sidebar.left"]
+        let right = window.buttons["bailey.dock.sidebar.right"]
+        XCTAssertTrue(left.waitForExistence(timeout: 10))
+        func press(_ bits: UInt) throws {
+            try WorkspaceUITestSupport.pressPhysicalShortcut(in: app, key: 11,
+                flags: NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.command.rawValue | bits))
+        }
+        func expect(_ button: XCUIElement, _ label: String) {
+            let state = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                button.exists && button.label == label
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [state], timeout: 5), .completed, label)
+        }
+        try press(8)
+        expect(left, "Show Left Panels")
+        expect(right, "Hide Right Panels")
+        try press(16)
+        expect(right, "Show Right Panels")
+        expect(left, "Show Left Panels")
+        try press(8)
+        expect(left, "Hide Left Panels")
+        try press(16)
+        expect(right, "Hide Right Panels")
+    }
+
     func testSideButtonsFoldAndRestoreExistingDockWithoutClosingTabs() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

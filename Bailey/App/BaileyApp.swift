@@ -204,6 +204,132 @@ enum WorkspaceMenuTitles {
     static var tabs: String { String(localized: "Tabs", table: "Interface") }
 }
 
+/// Resolve an action from the current command context. A missing action
+/// is disabled; selection and side-aware dispatch use exactly this resolution.
+private struct MainMenuActions {
+    let manager: WorkspaceWindowModel?
+    let git: GitStatusModel?
+    let reopenOwner: WorkspaceWindowModel?
+    let settings: AppSettings
+    let openWindow: (() -> Void)?
+
+    func enabled(_ command: ShortcutCommand) -> Bool { action(for: command) != nil }
+    func run(_ command: ShortcutCommand) { action(for: command)?() }
+
+    func action(for command: ShortcutCommand) -> (() -> Void)? {
+        switch command {
+        case .newWindow: return openWindow
+        case .restoreClosedItem:
+            guard let reopenOwner, reopenOwner.canReopenLastClosed else { return nil }
+            return { reopenOwner.reopenLastClosed() }
+        default: break
+        }
+        guard let owner = manager else { return nil }
+        switch command {
+        case .commandPalette: return { owner.toggleCommandPalette() }
+        case .nextSpace, .previousSpace:
+            guard settings.spacesEnabled, owner.spaces.count >= 2 else { return nil }
+            return { owner.selectAdjacentSpace(backward: command == .previousSpace) }
+        case .addProjects: return { owner.chooseFolders() }
+        case .addSSHItems: return { owner.chooseSSHItems() }
+        case .nextProject, .previousProject:
+            guard owner.displayedProjects.count >= 2 else { return nil }
+            return {
+                if command == .nextProject { owner.selectNextProject(inActiveSpace: settings.spacesEnabled) }
+                else { owner.selectPreviousProject(inActiveSpace: settings.spacesEnabled) }
+            }
+        case .closeProject:
+            guard let project = owner.selectedProject else { return nil }
+            return { owner.close(project) }
+        case .nextTab, .previousTab:
+            guard (owner.selectedProject?.dock.tabOrder.count ?? 0) >= 2 else { return nil }
+            return {
+                if command == .nextTab { owner.selectNextPanel() }
+                else { owner.selectPreviousPanel() }
+            }
+        case .showProjects: return { owner.showPanel(.projects) }
+        case .showFiles, .showGit:
+            guard owner.selectedProject != nil else { return nil }
+            return { owner.showPanel(command == .showFiles ? .files : .git) }
+        case .toggleLeftPanels, .toggleRightPanels:
+            let side: DockSide = command == .toggleLeftPanels ? .left : .right
+            guard owner.selectedProject?.dock.root.sideGroups(side).isEmpty == false else { return nil }
+            return { owner.toggleDockSide(side) }
+        case .togglePreview:
+            guard owner.filePreviewMenuTitle != nil else { return nil }
+            return { owner.toggleFilePreview() }
+        case .sideBySidePreview:
+            guard owner.canShowFilePreviewSideBySide else { return nil }
+            return { owner.showFilePreviewSideBySide() }
+        case .toggleExcludedFiles:
+            guard owner.selectedProject != nil else { return nil }
+            return { owner.toggleExcludedFiles() }
+        case .stageAll, .commit:
+            guard let git, let project = owner.selectedProject,
+                  git.matchesPanelTarget(project.panelContext.identity) else { return nil }
+            if command == .stageAll {
+                guard git.canStageAllChanges else { return nil }
+                return { git.stageAll() }
+            }
+            guard git.canCommit else { return nil }
+            return { git.commit(message: git.commitMessage, includeAll: false) }
+        case .diffLayout:
+            guard owner.diffLayoutTarget != nil else { return nil }
+            return { owner.toggleDiffLayout() }
+        case .newTerminal, .newBrowserTab:
+            guard owner.selectedProject != nil else { return nil }
+            return {
+                if command == .newTerminal { owner.newSession() }
+                else { owner.newBrowserTab() }
+            }
+        case .clearTerminal:
+            guard owner.canClearActiveTerminal else { return nil }
+            return { owner.clearActiveTerminal() }
+        case .focusAddressBar, .reloadPage, .stopLoading, .openInDefaultBrowser:
+            guard owner.hasSelectedBrowser else { return nil }
+            return {
+                switch command {
+                case .focusAddressBar: owner.focusBrowserAddressBar()
+                case .reloadPage: owner.reloadSelectedBrowser()
+                case .stopLoading: owner.stopSelectedBrowser()
+                case .openInDefaultBrowser: owner.openSelectedPageInDefaultBrowser()
+                default: break
+                }
+            }
+        case .zoomIn, .zoomOut, .resetZoom:
+            guard owner.canZoomContent else { return nil }
+            return {
+                switch command {
+                case .zoomIn: owner.zoomContent(.increase)
+                case .zoomOut: owner.zoomContent(.decrease)
+                default: owner.zoomContent(.reset)
+                }
+            }
+        default:
+            // Position shortcuts use the current order, not a previously opened menu.
+            for index in 0..<9 {
+                if command == ShortcutCommand.PositionFamily.space.command(at: index),
+                   settings.spacesEnabled, owner.spaces.indices.contains(index) {
+                    let id = owner.spaces[index].id
+                    return { owner.selectSpace(id) }
+                }
+                if command == ShortcutCommand.PositionFamily.project.command(at: index) {
+                    let projects = owner.displayedProjects
+                    guard projects.indices.contains(index) else { return nil }
+                    let id = projects[index].id
+                    return { owner.selectProject(id: id) }
+                }
+                if command == ShortcutCommand.PositionFamily.tab.command(at: index) {
+                    guard let project = owner.selectedProject, project.dock.tabOrder.indices.contains(index) else { return nil }
+                    let id = project.dock.tabOrder[index]
+                    return { owner.selectPanel(.tab(id)) }
+                }
+            }
+            return nil
+        }
+    }
+}
+
 /// Presentation snapshots live only while AppKit tracks an open system menu.
 @MainActor
 @Observable
@@ -215,6 +341,34 @@ final class MainMenuPresentation {
     )?
     private var completedTrackings = 0
     private(set) var trackingEpoch = 0
+    // Only focus-only exceptions need the focused scene values from SwiftUI.
+    @ObservationIgnored private weak var shortcutWindow: NSWindow?
+    @ObservationIgnored private weak var shortcutKeyboardOwner: TreeKeyboardOwner?
+    @ObservationIgnored private weak var settingsReopenOwner: WorkspaceWindowModel?
+
+    func updateShortcutFocus(in window: NSWindow?, keyboardOwner: TreeKeyboardOwner?,
+                             reopenOwner: WorkspaceWindowModel?) {
+        shortcutWindow = window
+        shortcutKeyboardOwner = keyboardOwner
+        settingsReopenOwner = reopenOwner
+    }
+
+    func performSidedShortcut(_ event: NSEvent, settings: AppSettings,
+                              application: WorkspaceApplication, in window: NSWindow?) -> Bool {
+        guard tracked == nil, event.window == nil || event.window === window,
+              let (command, binding) = settings.sidedShortcut(matching: event) else { return false }
+        let owner = window.flatMap { application.owner(of: $0) }
+        if command.usesScopedShortcut(binding) {
+            guard let window, shortcutWindow === window,
+                  shortcutKeyboardOwner?.ownsKeyboard(in: window) == true else { return false }
+        }
+        let reopen = owner ?? (shortcutWindow === window ? settingsReopenOwner : nil)
+        let actions = MainMenuActions(manager: owner, git: owner?.git, reopenOwner: reopen,
+                                      settings: settings, openWindow: application.registeredWindowOpener)
+        guard let action = actions.action(for: command) else { return false }
+        action()
+        return true
+    }
 
     func panelEntries(for project: Project?) -> [PanelMenuEntry] {
         _ = completedTrackings
@@ -315,7 +469,14 @@ private struct BaileyCommands: Commands {
         settings.positionShortcut(family, at: index, allowingScopedOverrides: allowsScopedShortcutOverrides)
     }
 
+    private var actions: MainMenuActions {
+        MainMenuActions(manager: manager, git: gitForMenu, reopenOwner: reopenOwner,
+                        settings: settings, openWindow: { openWindow(id: "main") })
+    }
+
     var body: some Commands {
+        let _ = menuPresentation.updateShortcutFocus(in: NSApp.keyWindow,
+            keyboardOwner: shortcutKeyboardOwner, reopenOwner: settingsReopenOwner)
         let newFileShortcut = menuShortcut(.newFile)
         let newFolderShortcut = menuShortcut(.newFolder)
         let _ = application.registerWindowOpener {
@@ -405,34 +566,34 @@ private struct BaileyCommands: Commands {
 
         CommandMenu(WorkspaceMenuTitles.workspace) {
             Button(String(localized: "Command Palette…", table: "Interface")) {
-                manager?.toggleCommandPalette()
+                actions.run(.commandPalette)
             }
             .keyboardShortcut(menuShortcut(.commandPalette))
-            .disabled(manager == nil)
+            .disabled(!actions.enabled(.commandPalette))
 
             Divider()
 
             Button(reopenOwner?.reopenMenuTitle ?? String(localized: "Reopen Closed Tab", table: "Interface")) {
-                reopenOwner?.reopenLastClosed()
+                actions.run(.restoreClosedItem)
             }
             .keyboardShortcut(menuShortcut(.restoreClosedItem))
-            .disabled(reopenOwner?.canReopenLastClosed != true)
+            .disabled(!actions.enabled(.restoreClosedItem))
 
             Divider()
 
             if AppSettings.shared.spacesEnabled {
                 Menu(WorkspaceMenuTitles.space) {
                     Button(String(localized: "Next Space", table: "Interface")) {
-                        manager?.selectAdjacentSpace(backward: false)
+                        actions.run(.nextSpace)
                     }
                     .keyboardShortcut(menuShortcut(.nextSpace))
-                    .disabled((manager?.spaces.count ?? 0) < 2)
+                    .disabled(!actions.enabled(.nextSpace))
 
                     Button(String(localized: "Previous Space", table: "Interface")) {
-                        manager?.selectAdjacentSpace(backward: true)
+                        actions.run(.previousSpace)
                     }
                     .keyboardShortcut(menuShortcut(.previousSpace))
-                    .disabled((manager?.spaces.count ?? 0) < 2)
+                    .disabled(!actions.enabled(.previousSpace))
 
                     if let manager {
                         Divider()
@@ -455,36 +616,36 @@ private struct BaileyCommands: Commands {
 
             Menu(WorkspaceMenuTitles.project) {
                 Button(String(localized: "Add Projects…", table: "Interface")) {
-                    manager?.chooseFolders()
+                    actions.run(.addProjects)
                 }
                 .keyboardShortcut(menuShortcut(.addProjects))
-                .disabled(manager == nil)
+                .disabled(!actions.enabled(.addProjects))
 
                 Button(String(localized: "Add SSH Files or Projects…", table: "Interface")) {
-                    manager?.chooseSSHItems()
+                    actions.run(.addSSHItems)
                 }
                 .keyboardShortcut(menuShortcut(.addSSHItems))
-                .disabled(manager == nil)
+                .disabled(!actions.enabled(.addSSHItems))
 
                 Divider()
 
                 Button(String(localized: "Next Project", table: "Interface")) {
-                    manager?.selectNextProject(inActiveSpace: AppSettings.shared.spacesEnabled)
+                    actions.run(.nextProject)
                 }
                 .keyboardShortcut(menuShortcut(.nextProject))
-                .disabled((manager?.displayedProjects.count ?? 0) < 2)
+                .disabled(!actions.enabled(.nextProject))
 
                 Button(String(localized: "Previous Project", table: "Interface")) {
-                    manager?.selectPreviousProject(inActiveSpace: AppSettings.shared.spacesEnabled)
+                    actions.run(.previousProject)
                 }
                 .keyboardShortcut(menuShortcut(.previousProject))
-                .disabled((manager?.displayedProjects.count ?? 0) < 2)
+                .disabled(!actions.enabled(.previousProject))
 
                 Button(String(localized: "Close Project", table: "Sidebar")) {
-                    if let project = manager?.selectedProject { manager?.close(project) }
+                    actions.run(.closeProject)
                 }
                 .keyboardShortcut(menuShortcut(.closeProject))
-                .disabled(manager?.selectedProject == nil)
+                .disabled(!actions.enabled(.closeProject))
 
                 let entries = menuPresentation.projectEntries(for: manager?.displayedProjects ?? [])
                 if !entries.isEmpty {
@@ -506,16 +667,16 @@ private struct BaileyCommands: Commands {
 
             Menu(WorkspaceMenuTitles.tabs) {
                 Button(String(localized: "Next Tab", table: "Interface")) {
-                    manager?.selectNextPanel()
+                    actions.run(.nextTab)
                 }
                 .keyboardShortcut(menuShortcut(.nextTab))
-                .disabled((manager?.selectedProject?.dock.tabOrder.count ?? 0) < 2)
+                .disabled(!actions.enabled(.nextTab))
 
                 Button(String(localized: "Previous Tab", table: "Interface")) {
-                    manager?.selectPreviousPanel()
+                    actions.run(.previousTab)
                 }
                 .keyboardShortcut(menuShortcut(.previousTab))
-                .disabled((manager?.selectedProject?.dock.tabOrder.count ?? 0) < 2)
+                .disabled(!actions.enabled(.previousTab))
 
                 Button(String(localized: "Switch Recent Tab", table: "Interface")) {
                     if let manager {
@@ -554,27 +715,27 @@ private struct BaileyCommands: Commands {
             Divider()
 
             Button {
-                manager?.showPanel(.projects)
+                actions.run(.showProjects)
             } label: {
                 ToolMenuLabel(item: .projects, title: String(localized: "Projects Tab", table: "Interface"),
                               project: manager?.selectedProject, presentation: menuPresentation)
             }
             .keyboardShortcut(menuShortcut(.showProjects))
-            .disabled(manager == nil)
+            .disabled(!actions.enabled(.showProjects))
 
-            Button(action: { manager?.showPanel(.files) }) {
+            Button(action: { actions.run(.showFiles) }) {
                 ToolMenuLabel(item: .files, title: String(localized: "File Manager", table: "Sidebar"),
                               project: manager?.selectedProject, presentation: menuPresentation)
             }
             .keyboardShortcut(menuShortcut(.showFiles))
-            .disabled(manager?.selectedProject == nil)
+            .disabled(!actions.enabled(.showFiles))
 
-            Button(action: { manager?.showPanel(.git) }) {
+            Button(action: { actions.run(.showGit) }) {
                 ToolMenuLabel(item: .git, title: String(localized: "Git Manager", table: "Sidebar"),
                               project: manager?.selectedProject, presentation: menuPresentation)
             }
             .keyboardShortcut(menuShortcut(.showGit))
-            .disabled(manager?.selectedProject == nil)
+            .disabled(!actions.enabled(.showGit))
 
             if let dock = manager?.selectedProject?.dock {
                 let node = dock.root
@@ -583,9 +744,10 @@ private struct BaileyCommands: Commands {
                     let groups = node.sideGroups(side)
                     if !groups.isEmpty {
                         Button(side.toggleTitle(collapsed: !groups.isDisjoint(with: hidden))) {
-                            manager?.toggleDockSide(side)
+                            actions.run(side.shortcutCommand)
                         }
                         .keyboardShortcut(menuShortcut(side.shortcutCommand))
+                        .disabled(!actions.enabled(side.shortcutCommand))
                     }
                 }
             }
@@ -594,15 +756,15 @@ private struct BaileyCommands: Commands {
         CommandGroup(after: .saveItem) {
             let previewTitle = manager?.filePreviewMenuTitle
             let togglePreview = Button(previewTitle ?? FilePreviewMode.preview.title) {
-                manager?.toggleFilePreview()
+                actions.run(.togglePreview)
             }
             .keyboardShortcut(menuShortcut(.togglePreview))
-            .disabled(previewTitle == nil)
+            .disabled(!actions.enabled(.togglePreview))
             let sideBySide = Button(FilePreviewMode.sideBySide.title) {
-                manager?.showFilePreviewSideBySide()
+                actions.run(.sideBySidePreview)
             }
             .keyboardShortcut(menuShortcut(.sideBySidePreview))
-            .disabled(manager?.canShowFilePreviewSideBySide != true)
+            .disabled(!actions.enabled(.sideBySidePreview))
             if settings.usesDefaultPreviewAlternate {
                 togglePreview.modifierKeyAlternate(.option) { sideBySide }
             } else {
@@ -645,93 +807,91 @@ private struct BaileyCommands: Commands {
             Button(fileProjectForMenu?.fileTree.showExcluded == true
                 ? String(localized: "Hide Excluded Files", table: "Sidebar")
                 : String(localized: "Show Excluded Files", table: "Sidebar")) {
-                manager?.toggleExcludedFiles()
+                actions.run(.toggleExcludedFiles)
             }
             .keyboardShortcut(menuShortcut(.toggleExcludedFiles))
-            .disabled(fileProjectForMenu == nil)
+            .disabled(!actions.enabled(.toggleExcludedFiles))
 
             Divider()
 
             Menu(String(localized: "Git", table: "Settings")) {
                 Button(String(localized: "Stage All Changes", table: "Sidebar")) {
-                    guard let git = gitForMenu, git.canStageAllChanges else { return }
-                    git.stageAll()
+                    actions.run(.stageAll)
                 }
                 .keyboardShortcut(menuShortcut(.stageAll))
-                .disabled(gitForMenu?.canStageAllChanges != true)
+                .disabled(!actions.enabled(.stageAll))
 
                 Button(gitForMenu?.defaultCommitTitle ?? String(localized: "Commit", table: "Sidebar")) {
-                    guard let git = gitForMenu, git.canCommit else { return }
-                    git.commit(message: git.commitMessage, includeAll: false)
+                    actions.run(.commit)
                 }
                 .keyboardShortcut(menuShortcut(.commit))
-                .disabled(gitForMenu?.canCommit != true)
+                .disabled(!actions.enabled(.commit))
 
                 Divider()
 
                 Button(diffLayoutMenuTitle) {
-                    manager?.toggleDiffLayout()
+                    actions.run(.diffLayout)
                 }
                 .keyboardShortcut(menuShortcut(.diffLayout))
-                .disabled(manager?.diffLayoutTarget == nil)
+                .disabled(!actions.enabled(.diffLayout))
             }
         }
 
         CommandMenu(String(localized: "Terminal", table: "Terminal")) {
             Button(String(localized: "New Terminal", table: "Interface")) {
-                manager?.newSession()
+                actions.run(.newTerminal)
             }
             .keyboardShortcut(menuShortcut(.newTerminal))
-            .disabled(manager?.selectedProject == nil)
+            .disabled(!actions.enabled(.newTerminal))
 
             Divider()
 
             Button(String(localized: "Clear Terminal", table: "Interface")) {
-                manager?.clearActiveTerminal()
+                actions.run(.clearTerminal)
             }
             .keyboardShortcut(menuShortcut(.clearTerminal))
-            .disabled(manager?.canClearActiveTerminal != true)
+            .disabled(!actions.enabled(.clearTerminal))
         }
 
         CommandMenu(String(localized: "Browser", table: "Browser")) {
             Button(String(localized: "New Browser Tab", table: "Interface")) {
-                manager?.newBrowserTab()
+                actions.run(.newBrowserTab)
             }
             .keyboardShortcut(menuShortcut(.newBrowserTab))
-            .disabled(manager?.selectedProject == nil)
+            .disabled(!actions.enabled(.newBrowserTab))
 
             Divider()
 
             Button(String(localized: "Focus Address Bar", table: "Interface")) {
-                manager?.focusBrowserAddressBar()
+                actions.run(.focusAddressBar)
             }
             .keyboardShortcut(menuShortcut(.focusAddressBar))
-            .disabled(manager?.hasSelectedBrowser != true)
+            .disabled(!actions.enabled(.focusAddressBar))
 
             Button(String(localized: "Reload Page", table: "Interface")) {
-                manager?.reloadSelectedBrowser()
+                actions.run(.reloadPage)
             }
             .keyboardShortcut(menuShortcut(.reloadPage))
-            .disabled(manager?.hasSelectedBrowser != true)
+            .disabled(!actions.enabled(.reloadPage))
 
             Button(String(localized: "Stop Loading", table: "Interface")) {
-                manager?.stopSelectedBrowser()
+                actions.run(.stopLoading)
             }
             .keyboardShortcut(menuShortcut(.stopLoading))
-            .disabled(manager?.hasSelectedBrowser != true)
+            .disabled(!actions.enabled(.stopLoading))
 
             Divider()
 
             Button(String(localized: "Open in Default Browser", table: "Interface")) {
-                manager?.openSelectedPageInDefaultBrowser()
+                actions.run(.openInDefaultBrowser)
             }
             .keyboardShortcut(menuShortcut(.openInDefaultBrowser))
-            .disabled(manager?.hasSelectedBrowser != true)
+            .disabled(!actions.enabled(.openInDefaultBrowser))
         }
 
         CommandGroup(before: .windowArrangement) {
             Button(String(localized: "New Window", table: "Interface")) {
-                openWindow(id: "main")
+                actions.run(.newWindow)
             }
             .keyboardShortcut(menuShortcut(.newWindow))
 
@@ -747,22 +907,22 @@ private struct BaileyCommands: Commands {
             Divider()
 
             Button(String(localized: "Zoom In", table: "Interface")) {
-                manager?.zoomContent(.increase)
+                actions.run(.zoomIn)
             }
             .keyboardShortcut(menuShortcut(.zoomIn))
-            .disabled(manager?.canZoomContent != true)
+            .disabled(!actions.enabled(.zoomIn))
 
             Button(String(localized: "Zoom Out", table: "Interface")) {
-                manager?.zoomContent(.decrease)
+                actions.run(.zoomOut)
             }
             .keyboardShortcut(menuShortcut(.zoomOut))
-            .disabled(manager?.canZoomContent != true)
+            .disabled(!actions.enabled(.zoomOut))
 
             Button(String(localized: "Reset Zoom", table: "Interface")) {
-                manager?.zoomContent(.reset)
+                actions.run(.resetZoom)
             }
             .keyboardShortcut(menuShortcut(.resetZoom))
-            .disabled(manager?.canZoomContent != true)
+            .disabled(!actions.enabled(.resetZoom))
         }
     }
 }
