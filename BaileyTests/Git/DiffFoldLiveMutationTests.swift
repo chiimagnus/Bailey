@@ -4,6 +4,49 @@ import XCTest
 
 @MainActor
 final class DiffFoldLiveMutationTests: XCTestCase {
+    func testLiveGitRowsKeepLFIdentityAcrossNativeSeparatorTransitions() throws {
+        for initial in ["zero\none\ntwo\n", "zero\r\none\r\ntwo"] {
+            let view = DiffTextView()
+            view.string = initial
+            view.resetLiveGitLineIndex()
+            let storage = try XCTUnwrap(view.textStorage)
+            func verify() {
+                let expected = NativeTextLineIndex(gitLF: storage.string)
+                let count = storage.length == 0 ? 0
+                    : expected.lineCount - (storage.mutableString.character(at: storage.length - 1) == 10 ? 1 : 0)
+                XCTAssertEqual(view.liveGitSourceLineCount, count)
+                for row in 0..<expected.lineCount {
+                    XCTAssertEqual(view.liveGitOffset(forLine: row), expected.offset(atLine: row))
+                }
+                XCTAssertNil(view.liveGitOffset(forLine: expected.lineCount))
+                for offset in 0...storage.length {
+                    XCTAssertEqual(view.liveGitLine(atUTF16: offset), expected.row(at: offset))
+                }
+            }
+            func edit(_ range: NSRange, _ text: String) throws {
+                storage.replaceCharacters(in: range, with: text)
+                XCTAssertNotNil(view.adjustLiveFoldSource(in: range, replacement: text))
+                verify()
+            }
+            verify()
+            for separator in ["\r", "\u{0085}", "\u{2028}", "\u{2029}"] {
+                let offset = 2
+                try edit(NSRange(location: offset, length: 0), separator)
+                try edit(NSRange(location: offset + 1, length: 0), "\n")
+                try edit(NSRange(location: offset + 1, length: 1), "")
+                try edit(NSRange(location: offset, length: separator.utf16.count), "")
+                XCTAssertEqual(storage.string, initial)
+            }
+            if initial.contains("\r\n") {
+                let lf = (initial as NSString).range(of: "\r\n").location + 1
+                try edit(NSRange(location: lf, length: 1), "")
+                try edit(NSRange(location: lf, length: 0), "\n")
+                XCTAssertEqual(storage.string, initial)
+            }
+            view.retireNativeDocument()
+        }
+    }
+
     func testSparseDecorationIndexesMatchEveryLiveRowMutation() {
         let fold = DiffCollapsedRun(baselineRange: 4..<28, direction: .both)
         let kinds: [DiffRowKind] = [.added, .added, .context, .removed, .collapsed,

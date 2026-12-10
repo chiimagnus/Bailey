@@ -2082,6 +2082,7 @@ final class NativeDiffTabTests: XCTestCase {
             times.sort()
             callbackTimes.sort()
             print("AUDIT_T1_100K_FOLDED_GHOST_STRUCTURAL_INPUT position=\(position) samples=30 median=\(times[15]) p95=\(times[28]) worst=\(times[29]) callbackP95=\(callbackTimes[callbackTimes.count * 95 / 100 - 1])")
+            XCTAssertLessThanOrEqual(times[28], 32, "100,000-row folded structural input at \(position) must meet the P95 budget")
         }
         XCTAssertEqual(pane.textView.string, source)
     }

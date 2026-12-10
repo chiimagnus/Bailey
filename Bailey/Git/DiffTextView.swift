@@ -893,9 +893,16 @@ final class DiffTextView: NativeCodeTextView, NSTextLayoutManagerDelegate {
             : (foldedGitLines?.row(at: NSMaxRange(previousRange)) ?? 0)
         let endAtLineStart = afterFinalLF
             || foldedGitLines?.offset(atLine: last) == NSMaxRange(previousRange)
-        foldedGitLines?.replace(in: previousRange,
-                                replacementLength: replacement.utf16.count,
-                                text: storage.mutableString)
+        // The native storage callback has already updated its index. Reuse
+        // that result when the boundaries match, otherwise advance the old
+        // Git-LF projection with its own separator semantics.
+        if let current = nativeLineIndexForGitLF() {
+            foldedGitLines = current
+        } else {
+            foldedGitLines?.replace(in: previousRange,
+                                    replacementLength: replacement.utf16.count,
+                                    text: storage.mutableString)
+        }
         let sourceCount = storage.length == 0 ? 0
             : (foldedGitLines?.lineCount ?? 0)
                 - (storage.mutableString.character(at: storage.length - 1) == 10 ? 1 : 0)
