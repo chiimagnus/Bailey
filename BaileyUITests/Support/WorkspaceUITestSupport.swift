@@ -412,7 +412,13 @@ enum WorkspaceUITestSupport {
         let tab = window.buttons.matching(identifier: "bailey.tab.diff")
             .matching(NSPredicate(format: "selected == true")).firstMatch
         guard tab.waitForExistence(timeout: timeout) else { return false }
-        tab.hover()
+        // The selected tab is scrolled into its native strip. XCTest's
+        // synthesized hit-point lookup can try to scroll this already-visible
+        // tab again. Hover the actual displayed point, then require the
+        // product's layout control to appear.
+        let frame = tab.frame
+        guard !frame.isEmpty, window.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) else { return false }
+        tab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).hover()
         return button.waitForExistence(timeout: timeout)
     }
 

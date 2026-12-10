@@ -1838,6 +1838,7 @@ final class GitChangesUITests: XCTestCase {
     }
 
     func testGitPreviewRendersBothStagedMarkdownVersionsAndReturnsToSource() throws {
+        continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let note = try fixture.file("note.md", text: "# Committed preview\n\nBASE_VERSION_BODY\n")
         try fixture.initializeGit()
@@ -1857,7 +1858,11 @@ final class GitChangesUITests: XCTestCase {
             format: "label CONTAINS %@ AND label CONTAINS %@", "note.md", "Staged"
         )).firstMatch
         XCTAssertTrue(diffTab.waitForExistence(timeout: 15))
-        diffTab.click()
+        let tabFrame = diffTab.frame
+        XCTAssertFalse(tabFrame.isEmpty)
+        XCTAssertTrue(window.frame.contains(CGPoint(x: tabFrame.midX, y: tabFrame.midY)))
+        let tabPoint = diffTab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        tabPoint.click()
         // The user may have either Unified or Split as the default source layout.
         let unified = window.scrollViews.containing(.textView, identifier: "bailey.diff.canonical").firstMatch
         let split = window.scrollViews.containing(.textView, identifier: "bailey.diff.readonly-new").firstMatch
@@ -1867,12 +1872,16 @@ final class GitChangesUITests: XCTestCase {
         }
         let source = unified.exists ? unified : split
         let sourceViewport = source.frame
-        diffTab.rightClick()
-        let tabMenu = app.menus.containing(.menuItem, identifier: "Close Other Tabs").firstMatch
+        tabPoint.rightClick()
+        let tabMenu = app.menus.matching(identifier: "bailey.tab.diff").firstMatch
+        XCTAssertTrue(tabMenu.waitForExistence(timeout: 8))
+        XCTAssertFalse(tabMenu.frame.isEmpty, "Only the visible Diff tab popup owns this action")
         let showPreview = WorkspaceUITestSupport.menuItem("Show Preview", in: tabMenu)
         XCTAssertTrue(showPreview.waitForExistence(timeout: 8))
         XCTAssertTrue(showPreview.isEnabled)
-        showPreview.click()
+        XCTAssertFalse(showPreview.frame.isEmpty)
+        XCTAssertTrue(tabMenu.frame.contains(CGPoint(x: showPreview.frame.midX, y: showPreview.frame.midY)))
+        showPreview.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).click()
         XCTAssertTrue(window.staticTexts["BASE_VERSION_BODY"].firstMatch.waitForExistence(timeout: 15))
         let indexed = window.staticTexts["INDEX_VERSION_BODY"].firstMatch
         XCTAssertTrue(indexed.waitForExistence(timeout: 15))

@@ -941,6 +941,26 @@ final class NativeContentIdentityIntegrationTests: XCTestCase {
             XCTAssertEqual(dockAccessibilityElement(in: host, identifier: "bailey.diff.layout") != nil, hasDiff)
             XCTAssertEqual(dockAccessibilityElement(in: host, identifier: "bailey.dock.addPanel") != nil, hasAdd)
         }
+        // Inactive comparisons are still real AX buttons. The accessible
+        // press must activate the existing document, not merely its paint.
+        let gitGroup = try XCTUnwrap(project.dock.root.groups.first { $0.items.contains(.git) })
+        project.dock.select(.git)
+        XCTAssertEqual(project.dock.activeGroupID, gitGroup.id)
+        try await wait {
+            host.layoutSubtreeIfNeeded()
+            return dockAccessibilityElement(in: host, identifier: "bailey.tab.diff") != nil
+        }
+        let comparison = try XCTUnwrap(dockAccessibilityElement(in: host, identifier: "bailey.tab.diff"))
+        XCTAssertEqual(comparison.value(forKey: "accessibilityRole") as? String, "AXButton")
+        let comparisonFrame = try XCTUnwrap(comparison.value(forKey: "accessibilityFrame") as? NSRect)
+        let visibleStrip = window.convertToScreen(strip.convert(strip.bounds, to: nil))
+        XCTAssertFalse(comparisonFrame.intersection(visibleStrip).isEmpty)
+        XCTAssertTrue(comparison.responds(to: press))
+        let selectComparison = unsafeBitCast(comparison.method(for: press), to: Press.self)
+        XCTAssertTrue(selectComparison(comparison, press))
+        XCTAssertEqual(project.dock.activeGroupID, group.id)
+        XCTAssertTrue(project.focusedTab === tab)
+        XCTAssertFalse(window.isKeyWindow)
         XCTAssertEqual(try Data(contentsOf: file), Data("changed\n".utf8))
     }
 
