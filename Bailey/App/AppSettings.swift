@@ -287,7 +287,7 @@ final class AppSettings {
     private var shortcutPreferences: ShortcutPreferences
 
     func hasShortcutOverride(for command: ShortcutCommand) -> Bool {
-        shortcutPreferences.overrides[command.rawValue] != nil
+        shortcutPreferences.overrides[command.configurationKey] != nil
     }
 
     func shortcutBinding(for command: ShortcutCommand) -> ShortcutBinding? {
@@ -303,12 +303,12 @@ final class AppSettings {
     func sidedShortcut(matching event: NSEvent) -> (ShortcutCommand, ShortcutBinding)? {
         guard !shortcutPreferences.sidedBindings.isEmpty, event.type == .keyDown,
               case .binding(let stroke) = ShortcutCaptureStroke.input(for: event) else { return nil }
-        return shortcutPreferences.sidedBindings.first { $0.value.matches(stroke) }
+        return shortcutPreferences.sidedBindings.first { $0.value.matches(stroke, event: event) }
             .map { ($0.key, $0.value) }
     }
 
     func shortcutIssue(for command: ShortcutCommand) -> ShortcutBindingError? {
-        shortcutPreferences.issues[command]
+        shortcutPreferences.issues[command.configurationKey]
     }
 
     func setShortcut(_ binding: ShortcutBinding?, for command: ShortcutCommand) throws {
@@ -553,9 +553,12 @@ final class AppSettings {
         guide.append("# Non-command overrides apply only in supported tree/tab scopes; some commands require command.")
         guide.append("# Reserved or conflicting bindings fall back to defaults. Fixed shortcuts are not configurable.")
         let shortcuts = shortcutOverrides ?? shortcutPreferences.overrides
-        for command in ShortcutCommand.allCases where command.isCustomizable {
-            let value = command.defaultBinding.map { TOML.quote($0.configValue) } ?? "false"
-            guide.append("# \(Self.shortcutPrefix)\(command.rawValue) = \(value)")
+        guide.append("# The three -positions settings apply their modifiers to every digit 1–9.")
+        for command in ShortcutCommand.allCases where command.isSettingsEntry {
+            let value = command.defaultBinding.map {
+                TOML.quote(command.positionFamily == nil ? $0.configValue : $0.modifierConfigValue)
+            } ?? "false"
+            guide.append("# \(Self.shortcutPrefix)\(command.configurationKey) = \(value)")
         }
         for key in shortcuts.keys.sorted() {
             if let value = shortcuts[key] {

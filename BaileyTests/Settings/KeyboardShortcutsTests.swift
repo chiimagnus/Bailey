@@ -103,7 +103,7 @@ final class KeyboardShortcutsTests: XCTestCase {
             let event = try XCTUnwrap(NSEvent(cgEvent: cg))
             // On a different layout, the physical key may not produce this logical key.
             let base = event.characters(byApplyingModifiers: .command)
-            if binding.isFunctionKey || ShortcutBinding.isNamedSpecialKey(binding.key)
+            if ShortcutBinding.isNamedSpecialKey(binding.key)
                 || base == String(binding.key) || binding.key == .init(" ") {
                 XCTAssertTrue(menu.performKeyEquivalent(with: event), wire)
                 XCTAssertEqual(calls, 1, wire)
@@ -411,11 +411,51 @@ final class KeyboardShortcutsTests: XCTestCase {
         XCTAssertEqual(settings.shortcutBinding(for: .newWindow), ShortcutCommand.newWindow.defaultBinding)
     }
 
-    func testValidLegacyOverridesReactivateWithoutRewritingAndInvalidOnesFallBack() throws {
+    func testOnlyCurrentShortcutConfigurationKeysAreLoadedAndSaved() throws {
+        let families = ShortcutCommand.PositionFamily.allCases
+        let obsolete = families.flatMap(\.commands).map {
+            "shortcuts.\($0.rawValue) = false"
+        }.joined(separator: "\n")
+        let source = obsolete + "\n" + """
+        shortcuts.new-window = "control+command+j"
+        shortcuts.future-command = ["unused"]
+        shortcuts.new-file = false
+        """
+        try source.write(to: configURL, atomically: true, encoding: .utf8)
+        let settings = load()
+        XCTAssertEqual(try String(contentsOf: configURL, encoding: .utf8), source)
+        for family in families {
+            for command in family.commands {
+                XCTAssertEqual(settings.shortcutBinding(for: command), command.defaultBinding)
+                XCTAssertFalse(settings.hasShortcutOverride(for: command))
+                XCTAssertNil(settings.shortcutIssue(for: command))
+            }
+        }
+        XCTAssertEqual(settings.shortcutBinding(for: .newWindow), .init(configValue: "control+command+j"))
+        XCTAssertEqual(settings.shortcutBinding(for: .newFile), ShortcutCommand.newFile.defaultBinding)
+
+        try settings.setShortcut(.init(configValue: "control+command+a"), for: .tabPosition1)
+        let stored = try XCTUnwrap(TOML.parse(at: configURL))
+        XCTAssertEqual(stored["shortcuts.tab-positions"]?.string, "control+command")
+        XCTAssertNil(stored["shortcuts.future-command"])
+        XCTAssertNil(stored["shortcuts.new-file"])
+        let restored = load()
+        for family in families {
+            for command in family.commands {
+                XCTAssertNil(stored["shortcuts.\(command.rawValue)"])
+                let expected = family == .tab
+                    ? ShortcutBinding(key: Character(command.positionLabel), modifiers: [.control, .command])
+                    : command.defaultBinding
+                XCTAssertEqual(restored.shortcutBinding(for: command), expected)
+            }
+        }
+    }
+
+    func testCurrentOverridesLoadWithoutRewritingAndInvalidValuesFallBack() throws {
         let original = Data("""
         # Keep my shortcut choices for later review.
         shortcuts.new-window = "shift+j"
-        shortcuts.tab-position-1 = "option+2"
+        shortcuts.tab-positions = "option"
         shortcuts.show-files = "control+command+u"
         shortcuts.add-projects = false
         shortcuts.show-git = "b"
@@ -425,7 +465,7 @@ final class KeyboardShortcutsTests: XCTestCase {
         let settings = load()
         XCTAssertEqual(try Data(contentsOf: configURL), original)
         XCTAssertEqual(settings.shortcutBinding(for: .newWindow), ShortcutBinding(configValue: "shift+j"))
-        XCTAssertEqual(settings.shortcutBinding(for: .tabPosition1), ShortcutBinding(configValue: "option+2"))
+        XCTAssertEqual(settings.shortcutBinding(for: .tabPosition1), ShortcutBinding(configValue: "option+1"))
         XCTAssertNil(settings.shortcut(for: .tabPosition1))
         XCTAssertEqual(settings.shortcut(for: .showFiles)?.keycaps, ["⌃", "⌘", "U"])
         XCTAssertEqual(settings.shortcutBinding(for: .showGit), ShortcutCommand.showGit.defaultBinding)
@@ -438,6 +478,7 @@ final class KeyboardShortcutsTests: XCTestCase {
         let tab = try XCTUnwrap(entries.first { $0.command == .tabPosition1 })
         XCTAssertNil(file.issue)
         XCTAssertNil(tab.issue)
+        XCTAssertEqual(tab.keycaps, ["⌥", "1–9"])
         XCTAssertEqual(try XCTUnwrap(entries.first { $0.command == .showGit }).issue, .unsupportedModifiers)
         XCTAssertEqual(try XCTUnwrap(entries.first { $0.command == .reloadPage }).issue, .unsupportedModifiers)
         XCTAssertNil(try XCTUnwrap(entries.first { $0.command == .addProjects }).issue)
@@ -446,18 +487,35 @@ final class KeyboardShortcutsTests: XCTestCase {
         XCTAssertTrue(search.includes(file))
         search.keyQuery = ShortcutCommand.tabPosition1.defaultBinding
         XCTAssertFalse(search.includes(tab))
+        search.keyQuery = .init(configValue: "option+2")
+        XCTAssertTrue(search.includes(tab))
+        search.keyQuery = ShortcutCommand.tabPosition9.defaultBinding
+        XCTAssertFalse(search.includes(tab))
+        for digit in "123456789" {
+            search.keyQuery = .init(key: digit, modifiers: .option)
+            XCTAssertTrue(search.includes(tab))
+            XCTAssertTrue(tab.matches("⌥\(digit)"))
+        }
+        search.keyQuery = .init(key: "0", modifiers: .option)
+        XCTAssertFalse(search.includes(tab))
+        search.keyQuery = .init(key: "j", modifiers: .option)
+        XCTAssertFalse(search.includes(tab))
 
         try settings.setShortcut(.init(key: "j", modifiers: [.shift, .command]), for: .showFiles)
         XCTAssertEqual(TOML.parse(at: configURL)?["shortcuts.new-window"]?.string, "shift+j")
-        XCTAssertEqual(TOML.parse(at: configURL)?["shortcuts.tab-position-1"]?.string, "option+2")
+        XCTAssertEqual(TOML.parse(at: configURL)?["shortcuts.tab-positions"]?.string, "option")
         XCTAssertEqual(load().shortcut(for: .showFiles)?.keycaps, ["⇧", "⌘", "J"])
+        try settings.setShortcut(.init(configValue: "control+command+a"), for: .tabPosition1)
+        XCTAssertNil(TOML.parse(at: configURL)?["shortcuts.tab-position-1"])
+        XCTAssertEqual(TOML.parse(at: configURL)?["shortcuts.tab-positions"]?.string, "control+command")
+        XCTAssertEqual(try XCTUnwrap(ShortcutSettingsEntry.entries(in: load()).first { $0.command == .tabPosition1 }).keycaps, ["⌃", "⌘", "1–9"])
     }
 
     func testApplyNotifiesAndReloadsFromDiskWhilePreservingOtherPreferences() throws {
         try """
         editor.font-size = 19
         [shortcuts]
-        future-command = ["alpha", 3, [false, "beta"]]
+        show-git = ["alpha", 3, [false, "beta"]]
         """.write(to: configURL, atomically: true, encoding: .utf8)
         let settings = load()
         let change = expectation(description: "The effective read for native menus is observable")
@@ -476,8 +534,9 @@ final class KeyboardShortcutsTests: XCTestCase {
         XCTAssertEqual(load().shortcut(for: .showFiles)?.keycaps, ["⇧", "⌘", "E"])
         XCTAssertEqual(load().editorFontSize, 19)
         XCTAssertEqual(TOML.parse(at: configURL)?["shortcuts.new-window"]?.string, "control+command+u")
-        XCTAssertEqual(TOML.parse(at: configURL)?["shortcuts.future-command"],
+        XCTAssertEqual(TOML.parse(at: configURL)?["shortcuts.show-git"],
                        .array([.string("alpha"), .number(3), .array([.bool(false), .string("beta")])]))
+        XCTAssertEqual(load().shortcutIssue(for: .showGit), .unsupported)
 
         settings.editorFontSize = 20
         XCTAssertEqual(load().shortcutBinding(for: .newWindow), replaced)
@@ -750,11 +809,9 @@ final class KeyboardShortcutsTests: XCTestCase {
             (.settings, ",", .command), (.saveFile, "s", .command),
             (.find, "f", .command), (.commandPalette, "p", .command),
             (.restoreClosedItem, "t", [.shift, .command]),
-            (.nextSpace, KeyEquivalent.rightArrow.character, [.option, .command]),
-            (.previousSpace, KeyEquivalent.leftArrow.character, [.option, .command]),
             (.addProjects, "a", [.shift, .command]),
             (.nextProject, "]", [.option, .command]), (.previousProject, "[", [.option, .command]),
-            (.nextTab, "]", [.shift, .command]), (.previousTab, "[", [.shift, .command]),
+            (.nextTab, "]", .command), (.previousTab, "[", .command),
             (.showFiles, "e", [.shift, .command]), (.showGit, "g", [.shift, .command]),
             (.newFile, "n", .command), (.newFolder, "n", [.option, .command]),
             (.openFile, "o", .command), (.stageAll, "y", [.shift, .command]),
@@ -771,7 +828,7 @@ final class KeyboardShortcutsTests: XCTestCase {
             (.zoomIn, "+", .command), (.zoomOut, "-", .command), (.resetZoom, "0", .command),
         ]
         let positions: [(ShortcutCommand.PositionFamily, EventModifiers)] = [
-            (.space, [.option, .command]), (.project, .command), (.tab, .control),
+            (.space, .control), (.project, [.option, .command]), (.tab, .command),
         ]
         var nativeDefaults = evidence
         for (family, modifiers) in positions {
@@ -798,6 +855,109 @@ final class KeyboardShortcutsTests: XCTestCase {
         }
     }
 
+    func testAdjacentSpaceShortcutsAreOptionalAndCanBeCustomizedAndReset() throws {
+        let settings = load()
+        for (command, key) in [(ShortcutCommand.nextSpace, "right"), (.previousSpace, "left")] {
+            XCTAssertNil(command.defaultBinding)
+            XCTAssertNil(settings.shortcutBinding(for: command))
+            XCTAssertFalse(settings.hasShortcutOverride(for: command))
+            let binding = try XCTUnwrap(ShortcutBinding(configValue: "option+command+" + key))
+            try settings.setShortcut(binding, for: command)
+            XCTAssertEqual(load().shortcutBinding(for: command), binding)
+            XCTAssertTrue(settings.hasShortcutOverride(for: command))
+            try settings.resetShortcut(for: command)
+            XCTAssertNil(load().shortcutBinding(for: command))
+            XCTAssertFalse(settings.hasShortcutOverride(for: command))
+        }
+        let rows = ShortcutSettingsEntry.entries(in: settings)
+        for command in [ShortcutCommand.nextSpace, .previousSpace] {
+            let row = try XCTUnwrap(rows.first { $0.command == command })
+            XCTAssertNil(row.binding)
+            XCTAssertFalse(row.hasOverride)
+        }
+    }
+
+    func testNumberFamilyConfigurationAndSettingsRowsAreAtomic() throws {
+        try """
+        shortcuts.tab-positions = "control+command"
+        shortcuts.project-positions = "left-option+command"
+        shortcuts.space-positions = false
+        shortcuts.next-space = "control+command+a"
+        shortcuts.previous-space = "control+command+b"
+        """.write(to: configURL, atomically: true, encoding: .utf8)
+        let settings = load()
+        for index in 0..<9 {
+            let number = index + 1
+            let tab = try XCTUnwrap(ShortcutCommand.PositionFamily.tab.command(at: index))
+            let project = try XCTUnwrap(ShortcutCommand.PositionFamily.project.command(at: index))
+            let space = try XCTUnwrap(ShortcutCommand.PositionFamily.space.command(at: index))
+            XCTAssertEqual(settings.shortcutBinding(for: tab), .init(configValue: "control+command+\(number)"))
+            XCTAssertEqual(settings.shortcutBinding(for: project), .init(configValue: "left-option+command+\(number)"))
+            XCTAssertNil(settings.shortcutBinding(for: space))
+        }
+        let rows = ShortcutSettingsEntry.entries(in: settings)
+        XCTAssertEqual(rows.filter { $0.command.category == .tabs }.count, 4)
+        XCTAssertEqual(rows.filter { $0.command.category == .space }.count, 3)
+        XCTAssertEqual(rows.filter { $0.command.category == .project }.count, 7)
+        let tab = try XCTUnwrap(rows.first { $0.command == .tabPosition1 })
+        XCTAssertEqual(tab.keycaps, ["⌃", "⌘", "1–9"])
+        var search = ShortcutSettingsSearch()
+        search.keyQuery = .init(configValue: "control+command+9")
+        XCTAssertTrue(search.includes(tab))
+
+        try settings.setShortcut(.init(configValue: "control+command+a"), for: .tabPosition1)
+        try settings.resetShortcut(for: .projectPosition1)
+        let restored = load()
+        for index in 0..<9 {
+            XCTAssertEqual(restored.positionShortcut(.tab, at: index)?.modifiers, [.control, .command])
+            XCTAssertEqual(restored.positionShortcut(.project, at: index)?.modifiers, [.option, .command])
+            XCTAssertNil(restored.positionShortcut(.space, at: index))
+        }
+        let stored = try XCTUnwrap(TOML.parse(at: configURL))
+        XCTAssertEqual(stored["shortcuts.tab-positions"]?.string, "control+command")
+        XCTAssertNil(stored["shortcuts.project-positions"])
+        XCTAssertEqual(stored["shortcuts.space-positions"]?.bool, false)
+        XCTAssertEqual(stored["shortcuts.next-space"]?.string, "control+command+a")
+        XCTAssertEqual(stored["shortcuts.previous-space"]?.string, "control+command+b")
+        XCTAssertFalse(stored.keys.contains { $0.contains("-position-") })
+    }
+
+    func testNumberFamilyRejectsEntireChangeWhenAnyDigitConflictsOrIsReserved() throws {
+        let settings = load()
+        let family = ShortcutCommand.PositionFamily.tab
+        try settings.setShortcut(.init(configValue: "control+command+9"), for: .newWindow)
+        let before = try Data(contentsOf: configURL)
+        XCTAssertThrowsError(try settings.setShortcut(.init(configValue: "control+command+a"), for: .tabPosition1)) {
+            XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.newWindow))
+        }
+        XCTAssertThrowsError(try settings.setShortcut(.init(configValue: "shift+command+a"), for: .tabPosition1)) {
+            XCTAssertEqual($0 as? ShortcutBindingError, .reserved)
+        }
+        XCTAssertEqual(try Data(contentsOf: configURL), before)
+        for command in family.commands {
+            XCTAssertEqual(settings.shortcutBinding(for: command), command.defaultBinding)
+        }
+        try """
+        shortcuts.tab-positions = "control+command"
+        shortcuts.new-window = "control+command+9"
+        """.write(to: configURL, atomically: true, encoding: .utf8)
+        let restored = load()
+        for command in family.commands {
+            XCTAssertEqual(restored.shortcutBinding(for: command), command.defaultBinding)
+            XCTAssertEqual(restored.shortcutIssue(for: command), .conflict(.newWindow))
+        }
+        XCTAssertEqual(restored.shortcutBinding(for: .newWindow), ShortcutCommand.newWindow.defaultBinding)
+        try """
+        shortcuts.tab-positions = "shift+command"
+        shortcuts.tab-position-2 = "control+command+u"
+        """.write(to: configURL, atomically: true, encoding: .utf8)
+        let invalid = load()
+        for command in family.commands {
+            XCTAssertEqual(invalid.shortcutBinding(for: command), command.defaultBinding)
+            XCTAssertEqual(invalid.shortcutIssue(for: command), .reserved)
+        }
+    }
+
     func testPositionBindingsReloadWithoutCapturingWindowOrItemIdentity() throws {
         let settings = load()
         let projectOne = try XCTUnwrap(ShortcutCommand.PositionFamily.project.command(at: 0))
@@ -807,26 +967,28 @@ final class KeyboardShortcutsTests: XCTestCase {
         try settings.setShortcut(nil, for: tabNine)
 
         let reloaded = load()
-        XCTAssertEqual(reloaded.positionShortcut(.project, at: 0)?.keycaps, ["⌃", "⌘", "U"])
-        XCTAssertEqual(reloaded.positionShortcut(.space, at: 0)?.keycaps, ["⌥", "⌘", "1"])
-        XCTAssertEqual(reloaded.positionShortcut(.tab, at: 0)?.keycaps, ["⌃", "1"])
-        XCTAssertNil(reloaded.positionShortcut(.tab, at: 8))
+        for index in 0..<9 {
+            XCTAssertEqual(reloaded.positionShortcut(.project, at: index)?.keycaps, ["⌃", "⌘", String(index + 1)])
+            XCTAssertEqual(reloaded.positionShortcut(.space, at: index)?.keycaps, ["⌃", String(index + 1)])
+            XCTAssertNil(reloaded.positionShortcut(.tab, at: index))
+        }
         XCTAssertNil(reloaded.positionShortcut(.tab, at: 9))
         let stored = try XCTUnwrap(TOML.parse(at: configURL))
-        XCTAssertEqual(stored["shortcuts.project-position-1"]?.string, "control+command+u")
-        XCTAssertEqual(stored["shortcuts.tab-position-9"]?.bool, false)
+        XCTAssertEqual(stored["shortcuts.project-positions"]?.string, "control+command")
+        XCTAssertEqual(stored["shortcuts.tab-positions"]?.bool, false)
+        XCTAssertFalse(stored.keys.contains { $0.contains("-position-") })
 
         try reloaded.resetShortcut(for: projectOne)
         try reloaded.resetShortcut(for: tabNine)
-        XCTAssertEqual(load().positionShortcut(.project, at: 0)?.keycaps, ["⌘", "1"])
-        XCTAssertEqual(load().positionShortcut(.tab, at: 8)?.keycaps, ["⌃", "9"])
+        XCTAssertEqual(load().positionShortcut(.project, at: 0)?.keycaps, ["⌥", "⌘", "1"])
+        XCTAssertEqual(load().positionShortcut(.tab, at: 8)?.keycaps, ["⌘", "9"])
     }
 
     func testPositionDefaultsHaveARealOwnerAndDigitsAreReusableWhenReleased() throws {
         let settings = load()
         for (owner, wire) in [
-            (ShortcutCommand.projectPosition1, "command+1"),
-            (.spacePosition2, "option+command+2"),
+            (ShortcutCommand.tabPosition1, "command+1"),
+            (.projectPosition2, "option+command+2"),
         ] {
             let binding = try XCTUnwrap(ShortcutBinding(configValue: wire))
             XCTAssertThrowsError(try settings.setShortcut(binding, for: .newWindow)) {
@@ -842,30 +1004,28 @@ final class KeyboardShortcutsTests: XCTestCase {
             try settings.resetShortcut(for: owner)
         }
 
-        let builtInControlDigit = ShortcutCommand.tabPosition1.defaultBinding
-        XCTAssertEqual(load().shortcutBinding(for: .tabPosition1), builtInControlDigit)
+        let builtInControlDigit = ShortcutCommand.spacePosition1.defaultBinding
+        XCTAssertEqual(load().shortcutBinding(for: .spacePosition1), builtInControlDigit)
         XCTAssertThrowsError(try settings.setShortcut(builtInControlDigit, for: .newWindow)) {
-            XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.tabPosition1))
+            XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.spacePosition1))
         }
-        try settings.setShortcut(nil, for: .tabPosition1)
-        XCTAssertNil(load().shortcut(for: .tabPosition1))
+        try settings.setShortcut(nil, for: .spacePosition1)
+        XCTAssertNil(load().shortcut(for: .spacePosition1))
         try settings.setShortcut(builtInControlDigit, for: .newWindow)
         XCTAssertNil(load().shortcut(for: .newWindow))
         XCTAssertEqual(load().shortcut(for: .newWindow, allowingScopedOverrides: true)?.keycaps, ["⌃", "1"])
-        XCTAssertThrowsError(try settings.resetShortcut(for: .tabPosition1)) {
+        XCTAssertThrowsError(try settings.resetShortcut(for: .spacePosition1)) {
             XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.newWindow))
         }
         try settings.resetShortcut(for: .newWindow)
-        try settings.resetShortcut(for: .tabPosition1)
-        XCTAssertEqual(load().shortcutBinding(for: .tabPosition1), builtInControlDigit)
+        try settings.resetShortcut(for: .spacePosition1)
+        XCTAssertEqual(load().shortcutBinding(for: .spacePosition1), builtInControlDigit)
     }
 
     func testNativePositionMenuDisplaysUpdatedBindingAndKeepsUnboundEntriesClickable() throws {
         let settings = load()
         let first = try XCTUnwrap(ShortcutCommand.PositionFamily.project.command(at: 0))
-        let ninth = try XCTUnwrap(ShortcutCommand.PositionFamily.project.command(at: 8))
         try settings.setShortcut(.init(key: "u", modifiers: [.control, .command]), for: first)
-        try settings.setShortcut(nil, for: ninth)
 
         var selected: Int?
         let menu = NSHostingMenu(rootView: VStack {
@@ -876,13 +1036,24 @@ final class KeyboardShortcutsTests: XCTestCase {
         })
         menu.update()
         let nativeFirst = try XCTUnwrap(menu.items.first { $0.title == "Project 1" })
-        XCTAssertEqual(nativeFirst.keyEquivalent, "u")
+        XCTAssertEqual(nativeFirst.keyEquivalent, "1")
         XCTAssertEqual(nativeFirst.keyEquivalentModifierMask, [.control, .command])
-        for index in [8, 9] {
-            let itemIndex = try XCTUnwrap(menu.items.firstIndex { $0.title == "Project \(index + 1)" })
-            XCTAssertTrue(menu.items[itemIndex].keyEquivalent.isEmpty)
-            XCTAssertTrue(menu.items[itemIndex].isEnabled)
-            menu.performActionForItem(at: itemIndex)
+        let nativeNinth = try XCTUnwrap(menu.items.first { $0.title == "Project 9" })
+        XCTAssertEqual(nativeNinth.keyEquivalent, "9")
+        XCTAssertEqual(nativeNinth.keyEquivalentModifierMask, [.control, .command])
+        try settings.setShortcut(nil, for: first)
+        let disabledMenu = NSHostingMenu(rootView: VStack {
+            ForEach([0, 8, 9], id: \.self) { index in
+                Button("Project \(index + 1)") { selected = index }
+                    .keyboardShortcut(settings.positionShortcut(.project, at: index))
+            }
+        })
+        disabledMenu.update()
+        for index in [0, 8, 9] {
+            let itemIndex = try XCTUnwrap(disabledMenu.items.firstIndex { $0.title == "Project \(index + 1)" })
+            XCTAssertTrue(disabledMenu.items[itemIndex].keyEquivalent.isEmpty)
+            XCTAssertTrue(disabledMenu.items[itemIndex].isEnabled)
+            disabledMenu.performActionForItem(at: itemIndex)
             XCTAssertEqual(selected, index, "Pointer accessibility must not depend on a binding")
         }
     }
@@ -980,7 +1151,6 @@ final class KeyboardShortcutsTests: XCTestCase {
         shortcuts.clear-terminal = "shift+command+n"
         shortcuts.reload-page = "command+k"
         shortcuts.show-files = false
-        shortcuts.future-field = ["retained"]
         """.write(to: configURL, atomically: true, encoding: .utf8)
         let bytes = try Data(contentsOf: configURL)
         let settings = load()
@@ -993,7 +1163,9 @@ final class KeyboardShortcutsTests: XCTestCase {
         XCTAssertEqual(settings.shortcutIssue(for: .reloadPage), .conflict(.clearTerminal))
         XCTAssertNil(settings.shortcutBinding(for: .showFiles))
         let active = ShortcutCommand.allCases.compactMap { settings.shortcutBinding(for: $0) }
-        XCTAssertEqual(Set(active).count, active.count)
+        for (index, binding) in active.enumerated() {
+            XCTAssertFalse(active.dropFirst(index + 1).contains { $0.overlaps(binding) }, binding.configValue)
+        }
         XCTAssertEqual(try Data(contentsOf: configURL), bytes)
 
         // Changing one member releases the valid remaining entries as a group.
@@ -1004,7 +1176,6 @@ final class KeyboardShortcutsTests: XCTestCase {
         XCTAssertEqual(reloaded.shortcut(for: .clearTerminal)?.keycaps, ["⇧", "⌘", "N"])
         XCTAssertEqual(reloaded.shortcut(for: .reloadPage)?.keycaps, ["⌘", "K"])
         XCTAssertNil(reloaded.shortcutIssue(for: .reloadPage))
-        XCTAssertEqual(TOML.parse(at: configURL)?["shortcuts.future-field"]?.strings, ["retained"])
     }
 
     func testSwappingTwoStockBindingsInOneFileAndRestoringRequiresAnAvailableKey() throws {
@@ -1102,7 +1273,6 @@ final class KeyboardShortcutsTests: XCTestCase {
             "command+c", "command+x", "command+v", "command+a", "command+e", "command+.", "shift+command+z",
             "command+q", "control+command+q", "option+command+q", "shift+option+command+q",
             "command+w", "option+command+w",
-            "command+[", "command+]",
             "shift+command+?", "command+?",
             "shift+command+3", "shift+command+#", "control+command+d", "control+command+f",
         ] {
@@ -1112,14 +1282,20 @@ final class KeyboardShortcutsTests: XCTestCase {
             }
         }
         let occupiedNativePairs: [ShortcutCommand] = [
-            .togglePreview, .sideBySidePreview, .commit,
+            .togglePreview, .sideBySidePreview, .commit, .nextTab, .previousTab,
         ]
         for owner in occupiedNativePairs {
             XCTAssertThrowsError(try settings.setShortcut(owner.defaultBinding, for: .newWindow)) {
                 XCTAssertEqual($0 as? ShortcutBindingError, .conflict(owner), owner.rawValue)
             }
         }
-        for wire in ["shift+command+=", "shift+command+plus", "command+!"] {
+        for wire in ["shift+command+=", "shift+command+plus"] {
+            let binding = try XCTUnwrap(ShortcutBinding(configValue: wire))
+            XCTAssertThrowsError(try settings.setShortcut(binding, for: .newWindow), wire) {
+                XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.zoomIn), wire)
+            }
+        }
+        for wire in ["command+!"] {
             let binding = try XCTUnwrap(ShortcutBinding(configValue: wire))
             XCTAssertThrowsError(try settings.setShortcut(binding, for: .newWindow), wire) {
                 XCTAssertEqual($0 as? ShortcutBindingError, .unsupported, wire)
@@ -1132,10 +1308,6 @@ final class KeyboardShortcutsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: configURL), before)
 
         let arrow = try XCTUnwrap(ShortcutBinding(configValue: "option+command+left"))
-        XCTAssertThrowsError(try settings.setShortcut(arrow, for: .newWindow)) {
-            XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.previousSpace))
-        }
-        try settings.setShortcut(nil, for: .previousSpace)
         try settings.setShortcut(arrow, for: .newWindow)
         XCTAssertEqual(load().shortcut(for: .newWindow)?.keycaps, ["⌥", "⌘", "←"])
     }
@@ -1191,8 +1363,8 @@ final class KeyboardShortcutsTests: XCTestCase {
     func testNativeMenuStillDispatchesTheBuiltInControlNumber() throws {
         let settings = load()
         var calls = 0
-        let menu = NSHostingMenu(rootView: Button("Tab 1") { calls += 1 }
-            .keyboardShortcut(settings.positionShortcut(.tab, at: 0)))
+        let menu = NSHostingMenu(rootView: Button("Space 1") { calls += 1 }
+            .keyboardShortcut(settings.positionShortcut(.space, at: 0)))
         menu.update()
         let item = try XCTUnwrap(menu.items.first)
         XCTAssertEqual(item.keyEquivalent, "1")
@@ -1261,6 +1433,104 @@ final class KeyboardShortcutsTests: XCTestCase {
         }
     }
 
+    func testShiftedEqualCanBeRecordedAndReassignedAfterZoomIsUnbound() throws {
+        let settings = load()
+        let expected = try XCTUnwrap(ShortcutBinding(configValue: "shift+command+="))
+        func event(down: Bool, code: UInt16 = 24, bits: UInt = 0, shift: Bool = true) throws -> NSEvent {
+            let cg = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down))
+            let flags = shift ? NSEvent.ModifierFlags.command.union(.shift) : .command
+            cg.flags = CGEventFlags(rawValue: UInt64(flags.rawValue | bits))
+            return try XCTUnwrap(NSEvent(cgEvent: cg))
+        }
+        let down = try event(down: true)
+        guard down.characters(byApplyingModifiers: .command) == "=",
+              down.characters(byApplyingModifiers: [.command, .shift]) == "+" else {
+            throw XCTSkip("The active Command layout does not produce + from Shift-Equal")
+        }
+        var recorder = ShortcutCaptureStroke()
+        XCTAssertNil(recorder.receive(down))
+        XCTAssertEqual(recorder.previewKeycaps, expected.keycaps)
+        XCTAssertEqual(recorder.receive(try event(down: false)), .binding(expected))
+        let before = try Data(contentsOf: configURL)
+        XCTAssertThrowsError(try settings.setShortcut(expected, for: .toggleLeftPanels)) {
+            XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.zoomIn))
+        }
+        XCTAssertEqual(try Data(contentsOf: configURL), before)
+        try settings.setShortcut(nil, for: .zoomIn)
+        try settings.setShortcut(expected, for: .toggleLeftPanels)
+        let restored = load()
+        XCTAssertEqual(restored.shortcutBinding(for: .toggleLeftPanels), expected)
+        XCTAssertNil(restored.shortcutBinding(for: .zoomIn))
+        var calls = 0
+        let menu = NSHostingMenu(rootView: Button("Run") { calls += 1 }
+            .keyboardShortcut(restored.shortcut(for: .toggleLeftPanels)))
+        menu.update()
+        XCTAssertTrue(menu.performKeyEquivalent(with: down))
+        XCTAssertEqual(calls, 1)
+        XCTAssertFalse(menu.performKeyEquivalent(with: try event(down: true, shift: false)))
+        XCTAssertFalse(menu.performKeyEquivalent(with: try event(down: true, code: 69, shift: false)))
+        XCTAssertThrowsError(try restored.resetShortcut(for: .zoomIn)) {
+            XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.toggleLeftPanels))
+        }
+        try restored.setShortcut(nil, for: .toggleLeftPanels)
+        try restored.resetShortcut(for: .zoomIn)
+        XCTAssertEqual(restored.shortcutBinding(for: .zoomIn), ShortcutCommand.zoomIn.defaultBinding)
+    }
+
+    func testPlusEquivalentConflictsAndSidedMatching() throws {
+        let settings = load()
+        let plus = try XCTUnwrap(ShortcutBinding(configValue: "command+plus"))
+        let shifted = try XCTUnwrap(ShortcutBinding(configValue: "shift+command+="))
+        let shiftedPlus = try XCTUnwrap(ShortcutBinding(configValue: "shift+command+plus"))
+        XCTAssertTrue(plus.overlaps(shifted))
+        XCTAssertTrue(shifted.overlaps(plus))
+        XCTAssertTrue(plus.overlaps(shiftedPlus))
+        XCTAssertTrue(shiftedPlus.overlaps(shifted))
+        XCTAssertTrue(plus.matches(shifted))
+        XCTAssertFalse(shifted.matches(plus))
+        XCTAssertFalse(plus.overlaps(.init(key: "=", modifiers: .command)))
+        XCTAssertFalse(plus.matches(shiftedPlus))
+        let controlPlus = try XCTUnwrap(ShortcutBinding(configValue: "control+command+plus"))
+        let controlEqual = try XCTUnwrap(ShortcutBinding(configValue: "control+shift+command+="))
+        XCTAssertTrue(controlPlus.overlaps(controlEqual))
+        XCTAssertFalse(plus.overlaps(controlEqual))
+        let leftPlus = try XCTUnwrap(ShortcutBinding(configValue: "left-command+plus"))
+        let rightEqual = try XCTUnwrap(ShortcutBinding(configValue: "shift+right-command+="))
+        XCTAssertFalse(leftPlus.overlaps(rightEqual))
+        XCTAssertFalse(leftPlus.matches(rightEqual))
+        let leftEqual = try XCTUnwrap(ShortcutBinding(configValue: "left-shift+left-command+="))
+        XCTAssertTrue(leftPlus.overlaps(leftEqual))
+        XCTAssertTrue(leftPlus.matches(leftEqual))
+        try settings.setShortcut(nil, for: .zoomIn)
+        try settings.setShortcut(leftPlus, for: .toggleLeftPanels)
+        try settings.setShortcut(rightEqual, for: .toggleRightPanels)
+        let restored = load()
+        XCTAssertEqual(restored.shortcutBinding(for: .toggleLeftPanels), leftPlus)
+        XCTAssertEqual(restored.shortcutBinding(for: .toggleRightPanels), rightEqual)
+        for (code, flags, expected) in [
+            (UInt16(24), NSEvent.ModifierFlags.command.rawValue | NSEvent.ModifierFlags.shift.rawValue | 8 | 2, ShortcutCommand.toggleLeftPanels),
+            (UInt16(24), NSEvent.ModifierFlags.command.rawValue | NSEvent.ModifierFlags.shift.rawValue | 16 | 2, ShortcutCommand.toggleRightPanels),
+            (UInt16(69), NSEvent.ModifierFlags.command.rawValue | 8, ShortcutCommand.toggleLeftPanels),
+        ] {
+            let cg = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true))
+            cg.flags = CGEventFlags(rawValue: UInt64(flags))
+            let event = try XCTUnwrap(NSEvent(cgEvent: cg))
+            if code == 24 && event.characters(byApplyingModifiers: [.command, .shift]) != "+" {
+                throw XCTSkip("The active Command layout does not produce + from Shift-Equal")
+            }
+            XCTAssertEqual(restored.sidedShortcut(matching: event)?.0, expected)
+        }
+
+        try """
+        shortcuts.zoom-in = "command+plus"
+        shortcuts.toggle-left-panels = "shift+command+="
+        """.write(to: configURL, atomically: true, encoding: .utf8)
+        let conflict = load()
+        XCTAssertEqual(conflict.shortcutIssue(for: .toggleLeftPanels), .conflict(.zoomIn))
+        XCTAssertNil(conflict.shortcutBinding(for: .toggleLeftPanels))
+        XCTAssertEqual(conflict.shortcutBinding(for: .zoomIn), plus)
+    }
+
     func testCurrentNativeZoomPlusAndShiftedEqualAreNotBothAdvertisedAsAvailable() throws {
         let settings = load()
         let shortcut = try XCTUnwrap(settings.shortcut(for: .zoomIn))
@@ -1283,7 +1553,7 @@ final class KeyboardShortcutsTests: XCTestCase {
         for wire in ["shift+command+=", "shift+command+plus"] {
             let binding = try XCTUnwrap(ShortcutBinding(configValue: wire))
             XCTAssertThrowsError(try settings.setShortcut(binding, for: .newWindow)) {
-                XCTAssertEqual($0 as? ShortcutBindingError, .unsupported)
+                XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.zoomIn))
             }
         }
     }
@@ -1311,8 +1581,6 @@ final class KeyboardShortcutsTests: XCTestCase {
         XCTAssertEqual(ShortcutBinding(configValue: "option+İ")?.configValue, "option+İ")
         XCTAssertEqual(ShortcutBinding(configValue: "option+K"), ShortcutBinding(configValue: "option+k"))
         let f8 = try XCTUnwrap(ShortcutBinding(configValue: "option+f8"))
-        XCTAssertTrue(f8.isFunctionKey)
-        XCTAssertFalse(ShortcutBinding(key: "f", modifiers: .option).isFunctionKey)
         let cg = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 100, keyDown: true))
         cg.flags = .maskAlternate
         let native = try XCTUnwrap(NSEvent(cgEvent: cg))

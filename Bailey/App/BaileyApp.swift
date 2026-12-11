@@ -669,13 +669,13 @@ private struct BaileyCommands: Commands {
                 Button(String(localized: "Next Tab", table: "Interface")) {
                     actions.run(.nextTab)
                 }
-                .keyboardShortcut(menuShortcut(.nextTab))
+                .keyboardShortcut(manager == nil ? nil : menuShortcut(.nextTab))
                 .disabled(!actions.enabled(.nextTab))
 
                 Button(String(localized: "Previous Tab", table: "Interface")) {
                     actions.run(.previousTab)
                 }
-                .keyboardShortcut(menuShortcut(.previousTab))
+                .keyboardShortcut(manager == nil ? nil : menuShortcut(.previousTab))
                 .disabled(!actions.enabled(.previousTab))
 
                 Button(String(localized: "Switch Recent Tab", table: "Interface")) {

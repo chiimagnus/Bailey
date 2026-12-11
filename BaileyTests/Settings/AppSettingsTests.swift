@@ -28,10 +28,16 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertTrue(source.contains("# files.exclude = ["))
         XCTAssertTrue(source.contains("#     \"**/.git\","))
         XCTAssertTrue(source.contains("# terminal.cursor-shape = \"block\""))
-        for command in ShortcutCommand.allCases where command.isCustomizable {
-            XCTAssertTrue(source.contains("# shortcuts.\(command.rawValue) = "),
+        for command in ShortcutCommand.allCases where command.isSettingsEntry {
+            XCTAssertTrue(source.contains("# shortcuts.\(command.configurationKey) = "),
                           "The reference must document every configurable shortcut")
         }
+        XCTAssertTrue(source.contains("# shortcuts.tab-positions = \"command\""))
+        XCTAssertTrue(source.contains("# shortcuts.project-positions = \"option+command\""))
+        XCTAssertTrue(source.contains("# shortcuts.space-positions = \"control\""))
+        XCTAssertFalse(source.contains("# shortcuts.tab-position-1 = "))
+        XCTAssertTrue(source.contains("# shortcuts.next-space = false"))
+        XCTAssertTrue(source.contains("# shortcuts.previous-space = false"))
         XCTAssertNil(TOML.parse(at: configURL)?["files.exclude"])
         XCTAssertNil(TOML.parse(at: configURL)?["theme"])
         try settings.applyFilesExclude(["**/build_*", "!**/build_docs"])
@@ -509,15 +515,15 @@ final class AppSettingsTests: XCTestCase {
         git.host-providers = [
             "git.example.com=gitlab",
         ]
-        [shortcuts] # Future values must survive an unrelated setting change.
-        future-field = [
+        [shortcuts] # Invalid values for current keys remain diagnosable.
+        show-git = [
             [1, 2],
             "# [ ] =",
             false,
         ]
         """#
         let rules = ["**/build_*", "**/a#b[0-9]", "!**/build_docs", "**/quote\"name"]
-        let future: TOML.Value = .array([.array([.number(1), .number(2)]), .string("# [ ] ="), .bool(false)])
+        let invalid: TOML.Value = .array([.array([.number(1), .number(2)]), .string("# [ ] ="), .bool(false)])
         for newline in ["\n", "\r\n"] {
             try source.replacingOccurrences(of: "\n", with: newline)
                 .write(to: configURL, atomically: true, encoding: .utf8)
@@ -525,7 +531,7 @@ final class AppSettingsTests: XCTestCase {
             XCTAssertEqual(settings.filesExclude, rules)
             XCTAssertEqual(settings.fontSize, 18)
             XCTAssertEqual(settings.gitHostingRules, ["git.example.com=gitlab"])
-            XCTAssertEqual(TOML.parse(at: configURL)?["shortcuts.future-field"], future)
+            XCTAssertEqual(TOML.parse(at: configURL)?["shortcuts.show-git"], invalid)
 
             settings.fontSize = 21
             let saved = try String(contentsOf: configURL, encoding: .utf8)
@@ -538,8 +544,9 @@ final class AppSettingsTests: XCTestCase {
             ]
             """#))
             XCTAssertTrue(saved.contains("git.host-providers = [\n    \"git.example.com=gitlab\",\n]"))
-            XCTAssertEqual(TOML.parse(at: configURL)?["shortcuts.future-field"], future)
+            XCTAssertEqual(TOML.parse(at: configURL)?["shortcuts.show-git"], invalid)
             let reopened = AppSettings(configURL: configURL)
+            XCTAssertEqual(reopened.shortcutIssue(for: .showGit), .unsupported)
             XCTAssertEqual(reopened.filesExclude, rules)
             XCTAssertEqual(reopened.gitHostingRules, settings.gitHostingRules)
             XCTAssertEqual(reopened.fontSize, 21)

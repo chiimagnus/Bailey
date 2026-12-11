@@ -923,12 +923,12 @@ final class WorkspaceDockUITests: XCTestCase {
         for file in files {
             XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: window).exists)
         }
-        app.typeKey("1", modifierFlags: .control)
+        app.typeKey("1", modifierFlags: .command)
         panel.click()
         panel.menuItems["Tabs"].hover()
         XCTAssertTrue(menu.menuItems[files[0].lastPathComponent].exists)
         let changedAppearance = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        changedAppearance.name = "Workspace → Tabs - after Control-1"
+        changedAppearance.name = "Workspace → Tabs - after Command-1"
         changedAppearance.lifetime = .keepAlways
         add(changedAppearance)
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
@@ -1025,7 +1025,7 @@ final class WorkspaceDockUITests: XCTestCase {
         for _ in 0..<12 {
             first.hover()
             XCTAssertTrue(first.isHittable,
-                          "Control-1 menu item must remain hittable throughout title animation")
+                          "Command-1 menu item must remain hittable throughout title animation")
             XCTAssertEqual(terminalItem.title, displayedTitle,
                            "A tracking system menu must preserve its displayed title")
             XCTAssertEqual(menu.menuItems.count, expectedCount)
@@ -1056,9 +1056,9 @@ final class WorkspaceDockUITests: XCTestCase {
         reopened.menuItems[files[0].lastPathComponent].click()
         XCTAssertTrue(WorkspaceUITestSupport.fileTab(files[0], in: window).isSelected,
                       "A pinned menu entry must still select its real tab")
-        app.typeKey("2", modifierFlags: .control)
+        app.typeKey("2", modifierFlags: .command)
         XCTAssertTrue(WorkspaceUITestSupport.fileTab(files[1], in: window).isSelected,
-                      "Control-2 must retain the native tab shortcut after tracking ends")
+                      "Command-2 must retain the native tab shortcut after tracking ends")
         for (index, file) in files.enumerated() {
             XCTAssertEqual(try String(contentsOf: file, encoding: .utf8),
                            "let value = \(index)\n")
@@ -1974,7 +1974,7 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: second), Data("second\n".utf8))
     }
 
-    func testCustomTabPositionUsesPhysicalKeysAndDisabledEntryStillOpens() throws {
+    func testCustomTabNumberFamilyUsesCurrentWindowAndMenuEntriesStillOpen() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let firstSource = "let firstShortcutTarget = 1\n"
@@ -1982,8 +1982,7 @@ final class WorkspaceDockUITests: XCTestCase {
         let firstFile = try fixture.file("alpha/first.swift", text: firstSource)
         let secondFile = try fixture.file("alpha/second.swift", text: secondSource)
         _ = try fixture.file(".config/bailey-dev/config.toml", text: """
-            shortcuts.tab-position-1 = "control+command+u"
-            shortcuts.tab-position-2 = false
+            shortcuts.tab-positions = "control+command"
             """)
         let app = try WorkspaceUITestSupport.launch(
             in: self, language: "en", configurationHome: fixture.root,
@@ -2007,12 +2006,16 @@ final class WorkspaceDockUITests: XCTestCase {
             XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 8), .completed)
         }
         waitForSource(secondSource)
-        app.typeKey("1", modifierFlags: [.control])
+        app.typeKey("1", modifierFlags: .command)
         XCTAssertEqual(window.textViews.firstMatch.value as? String, secondSource)
-        app.typeKey("u", modifierFlags: [.control, .command])
+        app.typeKey("1", modifierFlags: [.control, .command])
         waitForSource(firstSource)
-        app.typeKey("2", modifierFlags: [.control])
+        app.typeKey("2", modifierFlags: .command)
         XCTAssertEqual(window.textViews.firstMatch.value as? String, firstSource)
+        app.typeKey("2", modifierFlags: [.control, .command])
+        waitForSource(secondSource)
+        app.typeKey("[", modifierFlags: .command)
+        waitForSource(firstSource)
 
         let workspace = app.menuBarItems["Workspace"]
         workspace.click()
@@ -2026,7 +2029,7 @@ final class WorkspaceDockUITests: XCTestCase {
         let empty = app.windows.containing(.button, identifier: "bailey.emptyState.addFolder").firstMatch
         XCTAssertTrue(empty.waitForExistence(timeout: 12))
         XCTAssertNotEqual(empty.identifier, ownerID)
-        app.typeKey("u", modifierFlags: [.control, .command])
+        app.typeKey("1", modifierFlags: [.control, .command])
         XCTAssertTrue(empty.buttons["bailey.emptyState.addFolder"].exists)
         XCTAssertEqual(window.textViews.firstMatch.value as? String, secondSource,
                        "A shortcut in an empty foreground window must not activate a background tab")
@@ -2146,7 +2149,7 @@ final class WorkspaceDockUITests: XCTestCase {
             XCTAssertTrue(item.isHittable)
             app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         }
-        app.typeKey("1", modifierFlags: .command)
+        app.typeKey("1", modifierFlags: [.command, .option])
         XCTAssertTrue(WorkspaceUITestSupport.element("bailey.dock.projects", in: app).exists)
         workspace.click()
         let commands = workspace.children(matching: .menu).firstMatch.children(matching: .menuItem)
@@ -2225,9 +2228,9 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(app.menuItems["Edit Space…"].firstMatch.waitForExistence(timeout: 5))
         app.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(spaces[1]))
-        app.typeKey("1", modifierFlags: [.command, .option])
+        app.typeKey("1", modifierFlags: .control)
         XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(spaces[0]))
-        app.typeKey(.rightArrow, modifierFlags: [.command, .option])
+        app.typeKey("2", modifierFlags: .control)
         XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(spaces[1]))
         XCTAssertEqual(try String(contentsOf: alpha, encoding: .utf8), "Alpha original\n")
         XCTAssertEqual(try String(contentsOf: beta, encoding: .utf8), "Beta original\n")
@@ -2260,7 +2263,7 @@ final class WorkspaceDockUITests: XCTestCase {
                 .matching(NSPredicate(format: "label CONTAINS %@", folders[index].lastPathComponent))
                 .firstMatch
         }
-        app.typeKey("1", modifierFlags: .command)
+        app.typeKey("1", modifierFlags: [.command, .option])
         let first = row(0)
         let indicator = WorkspaceUITestSupport.spacePicker(in: window)
         XCTAssertTrue(first.waitForExistence(timeout: 10))
@@ -2294,8 +2297,7 @@ final class WorkspaceDockUITests: XCTestCase {
                 .deletingLastPathComponent()
         }
         _ = try fixture.file(".config/bailey-dev/config.toml", text: """
-            shortcuts.project-position-1 = "control+command+u"
-            shortcuts.project-position-2 = false
+            shortcuts.project-positions = "control+command"
             """)
         let app = try WorkspaceUITestSupport.launch(
             in: self, language: "en", configurationHome: fixture.root,
@@ -2341,14 +2343,14 @@ final class WorkspaceDockUITests: XCTestCase {
             ([result.label] + result.staticTexts.allElementsBoundByIndex.map(\.label)).joined(separator: " ")
         }
         let first = displayedText(filter(1))
-        XCTAssertTrue(first.contains("⌃⌘U"), first)
-        XCTAssertFalse(first.contains("⌘1"), first)
+        XCTAssertTrue(first.contains("⌃⌘1"), first)
+        XCTAssertFalse(first.contains("⌥⌘1"), first)
         let ninth = displayedText(filter(9))
-        XCTAssertTrue(ninth.contains("⌘9"), ninth)
+        XCTAssertTrue(ninth.contains("⌃⌘9"), ninth)
         let tenth = displayedText(filter(10))
         XCTAssertFalse(tenth.contains("⌘"), tenth)
         let second = filter(2)
-        XCTAssertFalse(displayedText(second).contains("⌘"))
+        XCTAssertTrue(displayedText(second).contains("⌃⌘2"))
         second.click()
         XCTAssertTrue(search.waitForNonExistence(timeout: 8))
         let target = projectRow(2)
@@ -2356,20 +2358,24 @@ final class WorkspaceDockUITests: XCTestCase {
             target.exists && target.isSelected
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [switched], timeout: 8), .completed,
-                       "Removing the hint must not disable the original project action")
-        app.typeKey("1", modifierFlags: .command)
+                       "A group binding must not change the original project action")
+        app.typeKey("1", modifierFlags: [.command, .option])
         XCTAssertTrue(target.isSelected, "The replaced native binding must not change projects")
-        app.typeKey("u", modifierFlags: [.control, .command])
+        app.typeKey("1", modifierFlags: [.control, .command])
         let firstTarget = projectRow(1)
         let switchedByKey = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             firstTarget.exists && firstTarget.isSelected
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [switchedByKey], timeout: 8), .completed)
-        app.typeKey("2", modifierFlags: .command)
-        XCTAssertTrue(firstTarget.isSelected, "An unbound position must not retain its old binding")
+        app.typeKey("2", modifierFlags: [.command, .option])
+        XCTAssertTrue(firstTarget.isSelected, "The old position binding must not remain active")
+        app.typeKey("2", modifierFlags: [.control, .command])
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            target.exists && target.isSelected
+        }, object: nil)], timeout: 8), .completed)
     }
 
-    func testSystemProjectMenuSelectsCurrentProjectAndCommandTwo() throws {
+    func testSystemProjectMenuSelectsCurrentProjectAndOptionCommandTwo() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let first = try fixture.file("alpha-project/readme.txt", text: "alpha stays intact\n")
@@ -2425,12 +2431,12 @@ final class WorkspaceDockUITests: XCTestCase {
             !firstEntry.exists || !firstEntry.isHittable
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 5), .completed)
-        app.typeKey("2", modifierFlags: .command)
+        app.typeKey("2", modifierFlags: [.command, .option])
         let switched = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             row(1).exists && row(1).isSelected
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [switched], timeout: 5), .completed,
-                       "Command-2 must select the second project")
+                       "Option-Command-2 must select the second project")
         app.typeKey("[", modifierFlags: [.command, .option])
         XCTAssertTrue(row(0).isSelected, "The previous-project shortcut also works from the submenu")
         app.typeKey("]", modifierFlags: [.command, .option])

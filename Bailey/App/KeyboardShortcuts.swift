@@ -77,8 +77,19 @@ enum ShortcutCommand: String, CaseIterable {
     case tabPosition8 = "tab-position-8"
     case tabPosition9 = "tab-position-9"
 
-    enum PositionFamily: String {
+    enum PositionFamily: String, CaseIterable {
         case space, project, tab
+
+        var commands: [ShortcutCommand] { (0..<9).compactMap { command(at: $0) } }
+        var configKey: String { "\(rawValue)-positions" }
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .space: LocalizedStringResource("Switch to Spaces 1–9", table: "Settings")
+            case .project: LocalizedStringResource("Switch to Projects 1–9", table: "Settings")
+            case .tab: LocalizedStringResource("Switch to Tabs 1–9", table: "Settings")
+            }
+        }
 
         /// Menu indexes are zero-based. Position commands never capture item identity.
         func command(at index: Int) -> ShortcutCommand? {
@@ -87,7 +98,17 @@ enum ShortcutCommand: String, CaseIterable {
         }
     }
 
-    private var positionLabel: String { String(rawValue.suffix(1)) }
+    var positionLabel: String { String(rawValue.suffix(1)) }
+
+    var positionFamily: PositionFamily? {
+        PositionFamily.allCases.first { rawValue.hasPrefix("\($0.rawValue)-position-") }
+    }
+
+    var configurationKey: String { positionFamily?.configKey ?? rawValue }
+
+    var isSettingsEntry: Bool {
+        isCustomizable && (positionFamily.map { $0.command(at: 0) == self } ?? true)
+    }
 
     enum Category: String, CaseIterable, Identifiable {
         case workspace, space, project, tabs, layout, files, editor, git, terminal, browser, window
@@ -151,15 +172,15 @@ enum ShortcutCommand: String, CaseIterable {
         case .spacePosition1, .spacePosition2, .spacePosition3,
              .spacePosition4, .spacePosition5, .spacePosition6,
              .spacePosition7, .spacePosition8, .spacePosition9:
-            LocalizedStringResource("Switch to Space \(positionLabel)", table: "Interface")
+            PositionFamily.space.title
         case .projectPosition1, .projectPosition2, .projectPosition3,
              .projectPosition4, .projectPosition5, .projectPosition6,
              .projectPosition7, .projectPosition8, .projectPosition9:
-            LocalizedStringResource("Switch to Project \(positionLabel)", table: "Interface")
+            PositionFamily.project.title
         case .tabPosition1, .tabPosition2, .tabPosition3,
              .tabPosition4, .tabPosition5, .tabPosition6,
              .tabPosition7, .tabPosition8, .tabPosition9:
-            LocalizedStringResource("Switch to Tab \(positionLabel)", table: "Interface")
+            PositionFamily.tab.title
         case .newFile: LocalizedStringResource("New File…", table: "Sidebar")
         case .newFolder: LocalizedStringResource("New Folder…", table: "Sidebar")
         case .openFile: LocalizedStringResource("Open File…", table: "Interface")
@@ -212,15 +233,15 @@ enum ShortcutCommand: String, CaseIterable {
         case .spacePosition1, .spacePosition2, .spacePosition3,
              .spacePosition4, .spacePosition5, .spacePosition6,
              .spacePosition7, .spacePosition8, .spacePosition9:
-            ShortcutBinding(key: Character(positionLabel), modifiers: [.option, .command])
+            ShortcutBinding(key: Character(positionLabel), modifiers: .control)
         case .projectPosition1, .projectPosition2, .projectPosition3,
              .projectPosition4, .projectPosition5, .projectPosition6,
              .projectPosition7, .projectPosition8, .projectPosition9:
-            ShortcutBinding(key: Character(positionLabel), modifiers: .command)
+            ShortcutBinding(key: Character(positionLabel), modifiers: [.option, .command])
         case .tabPosition1, .tabPosition2, .tabPosition3,
              .tabPosition4, .tabPosition5, .tabPosition6,
              .tabPosition7, .tabPosition8, .tabPosition9:
-            ShortcutBinding(key: Character(positionLabel), modifiers: .control)
+            ShortcutBinding(key: Character(positionLabel), modifiers: .command)
         case .newFile: ShortcutBinding(key: "n", modifiers: .command)
         case .newFolder: ShortcutBinding(key: "n", modifiers: [.command, .option])
         case .openFile: ShortcutBinding(key: "o", modifiers: .command)
@@ -233,17 +254,15 @@ enum ShortcutCommand: String, CaseIterable {
         case .find: ShortcutBinding(key: "f", modifiers: .command)
         case .showFiles: ShortcutBinding(key: "e", modifiers: [.command, .shift])
         case .toggleLeftPanels, .toggleRightPanels, .toggleExcludedFiles, .showProjects,
-             .addSSHItems, .closeProject, .newBrowserTab, .stopLoading, .openInDefaultBrowser: nil
+             .nextSpace, .previousSpace, .addSSHItems, .closeProject, .newBrowserTab, .stopLoading, .openInDefaultBrowser: nil
         case .settings: ShortcutBinding(key: ",", modifiers: .command)
         case .commandPalette: ShortcutBinding(key: "p", modifiers: .command)
         case .restoreClosedItem: ShortcutBinding(key: "t", modifiers: [.command, .shift])
-        case .nextSpace: ShortcutBinding(key: KeyEquivalent.rightArrow.character, modifiers: [.command, .option])
-        case .previousSpace: ShortcutBinding(key: KeyEquivalent.leftArrow.character, modifiers: [.command, .option])
         case .addProjects: ShortcutBinding(key: "a", modifiers: [.command, .shift])
         case .nextProject: ShortcutBinding(key: "]", modifiers: [.command, .option])
         case .previousProject: ShortcutBinding(key: "[", modifiers: [.command, .option])
-        case .nextTab: ShortcutBinding(key: "]", modifiers: [.command, .shift])
-        case .previousTab: ShortcutBinding(key: "[", modifiers: [.command, .shift])
+        case .nextTab: ShortcutBinding(key: "]", modifiers: .command)
+        case .previousTab: ShortcutBinding(key: "[", modifiers: .command)
         case .togglePreview: ShortcutBinding(key: "v", modifiers: [.command, .shift])
         case .sideBySidePreview: ShortcutBinding(key: "v", modifiers: [.command, .shift, .option])
         case .commit: ShortcutBinding(key: KeyEquivalent.return.character, modifiers: .command)
@@ -270,17 +289,16 @@ enum ShortcutCommand: String, CaseIterable {
     }
 
     func usesScopedShortcut(_ binding: ShortcutBinding) -> Bool {
-        binding.withoutSides != defaultBinding && !binding.modifiers.contains(.command)
+        !binding.modifiers.contains(.command) && !binding.hasSameChord(as: defaultBinding)
     }
 
     func hasUnsupportedModifiers(_ binding: ShortcutBinding) -> Bool {
-        binding.withoutSides != defaultBinding && (binding.modifiers.isEmpty
-            || (!allowsNonCommandShortcut && !binding.modifiers.contains(.command)))
+        binding.modifiers.isEmpty || (!allowsNonCommandShortcut && !binding.modifiers.contains(.command))
     }
 
     func validate(_ binding: ShortcutBinding) throws {
-        if binding.withoutSides == defaultBinding { return }
         if hasUnsupportedModifiers(binding) { throw ShortcutBindingError.unsupportedModifiers }
+        if binding.hasSameChord(as: defaultBinding) { return }
         if binding.isReserved { throw ShortcutBindingError.reserved }
         guard binding.isSupportedCustomKey else { throw ShortcutBindingError.unsupported }
     }
@@ -326,34 +344,45 @@ enum ShortcutBindingError: Error, Equatable {
 struct ShortcutPreferences {
     let overrides: [String: TOML.Value]
     let bindings: [ShortcutCommand: ShortcutBinding]
-    let issues: [ShortcutCommand: ShortcutBindingError]
+    let issues: [String: ShortcutBindingError]
     let sidedBindings: [ShortcutCommand: ShortcutBinding]
 
     init(overrides: [String: TOML.Value]) {
-        self.overrides = overrides.filter { ShortcutCommand(rawValue: $0.key)?.isCustomizable != false }
-        var effective: [ShortcutCommand: ShortcutBinding] = [:]
-        var requested = Set<ShortcutCommand>()
-        var rejected: [ShortcutCommand: ShortcutBindingError] = [:]
+        let commands = ShortcutCommand.allCases.filter(\.isSettingsEntry)
+        let keys = Set(commands.map(\.configurationKey))
+        let stored = overrides.filter { keys.contains($0.key) }
+        self.overrides = stored
 
-        for command in ShortcutCommand.allCases {
-            let raw = self.overrides[command.rawValue]
-            if raw?.bool == false { continue }
-            effective[command] = command.defaultBinding
-            guard let raw else { continue }
-            guard let text = raw.string, let binding = ShortcutBinding(configValue: text) else {
-                rejected[command] = .unsupported
+        var effective = Dictionary(uniqueKeysWithValues: ShortcutCommand.allCases.compactMap { command in
+            command.defaultBinding.map { (command, $0) }
+        })
+        var requested = Set<ShortcutCommand>()
+        var rejected: [String: ShortcutBindingError] = [:]
+
+        for command in commands {
+            guard let raw = stored[command.configurationKey] else { continue }
+            let family = command.positionFamily
+            let members = family?.commands ?? [command]
+            if raw.bool == false {
+                for member in members { effective.removeValue(forKey: member) }
                 continue
             }
             do {
-                try command.validate(binding)
-                if binding != command.defaultBinding {
-                    effective[command] = binding
-                    requested.insert(command)
+                guard let text = raw.string,
+                      let binding = ShortcutBinding(configValue: family == nil ? text : "\(text)+1") else {
+                    throw ShortcutBindingError.unsupported
                 }
-            } catch let error as ShortcutBindingError {
-                rejected[command] = error
+                let proposed = try members.map { member in
+                    let value = family == nil ? binding : binding.replacingKey(Character(member.positionLabel))
+                    try member.validate(value)
+                    return (member, value)
+                }
+                for (member, binding) in proposed where binding != member.defaultBinding {
+                    effective[member] = binding
+                    requested.insert(member)
+                }
             } catch {
-                rejected[command] = .unsupported
+                rejected[command.configurationKey] = error as? ShortcutBindingError ?? .unsupported
             }
         }
 
@@ -365,18 +394,20 @@ struct ShortcutPreferences {
             // Collect the entire round before falling back so duplicates are symmetric.
             let collisions = active.compactMap { member -> (ShortcutCommand, ShortcutCommand)? in
                 guard requested.contains(member.command) else { return nil }
-                let others = active.filter {
-                    $0.command != member.command && $0.binding.overlaps(member.binding)
+                var firstOwner: ShortcutCommand?
+                for other in active where other.command != member.command && other.binding.overlaps(member.binding) {
+                    if !requested.contains(other.command) { return (member.command, other.command) }
+                    firstOwner = firstOwner ?? other.command
                 }
-                guard let owner = others.first(where: { !requested.contains($0.command) }) ?? others.first
-                else { return nil }
-                return (member.command, owner.command)
+                return firstOwner.map { (member.command, $0) }
             }
             if collisions.isEmpty { break }
-            for (command, owner) in collisions {
-                rejected[command] = .conflict(owner)
-                effective[command] = command.defaultBinding
-                requested.remove(command)
+            for (command, owner) in collisions where requested.contains(command) {
+                rejected[command.configurationKey] = .conflict(owner)
+                for member in command.positionFamily?.commands ?? [command] {
+                    effective[member] = member.defaultBinding
+                    requested.remove(member)
+                }
             }
         }
 
@@ -387,24 +418,35 @@ struct ShortcutPreferences {
 
     func setting(_ binding: ShortcutBinding?, for command: ShortcutCommand) throws -> Self {
         guard command.isCustomizable else { throw ShortcutBindingError.reserved }
-        if let binding {
-            if let owner = ShortcutCommand.allCases.first(where: { $0 != command && bindings[$0]?.overlaps(binding) == true }),
-               !command.hasUnsupportedModifiers(binding) {
-                throw ShortcutBindingError.conflict(owner)
+        let family = command.positionFamily
+        let members = family?.commands ?? [command]
+        let normalized = family == nil ? binding : binding?.replacingKey(Character(command.positionLabel))
+        if let normalized {
+            for member in members {
+                let proposed = family == nil ? normalized : normalized.replacingKey(Character(member.positionLabel))
+                if let owner = ShortcutCommand.allCases.first(where: {
+                    !members.contains($0) && bindings[$0]?.overlaps(proposed) == true
+                }), !member.hasUnsupportedModifiers(proposed) {
+                    throw ShortcutBindingError.conflict(owner)
+                }
+                try member.validate(proposed)
             }
-            try command.validate(binding)
         }
         var modified = overrides
-        if binding == command.defaultBinding {
-            modified.removeValue(forKey: command.rawValue)
+        if normalized == command.defaultBinding {
+            modified.removeValue(forKey: command.configurationKey)
         } else {
-            modified[command.rawValue] = binding.map { .string($0.configValue) } ?? .bool(false)
+            modified[command.configurationKey] = normalized.map {
+                .string(family == nil ? $0.configValue : $0.modifierConfigValue)
+            } ?? .bool(false)
         }
         let candidate = Self(overrides: modified)
-        if let issue = candidate.issues[command] { throw issue }
+        if let issue = candidate.issues[command.configurationKey] { throw issue }
         if let displaced = ShortcutCommand.allCases.first(where: {
-            guard $0 != command, case .conflict = candidate.issues[$0] else { return false }
-            if case .conflict = issues[$0] { return false }
+            let key = $0.configurationKey
+            guard $0.isSettingsEntry, key != command.configurationKey,
+                  case .conflict = candidate.issues[key] else { return false }
+            if case .conflict = issues[key] { return false }
             return true
         }) {
             throw ShortcutBindingError.conflict(displaced)
@@ -414,7 +456,7 @@ struct ShortcutPreferences {
 }
 
 /// Stores a logical key and semantic modifiers, not a physical key code or a translated key name.
-struct ShortcutBinding: Hashable {
+struct ShortcutBinding: Equatable {
     let key: Character
     let modifiers: EventModifiers
     // Neither side specified means either side (including both pressed).
@@ -453,6 +495,13 @@ struct ShortcutBinding: Hashable {
             if hasRight && !hasLeft { right.insert(modifier.flag) }
         }
         return (left, right)
+    }
+
+    static func modifierIdentityBits(for flags: NSEvent.ModifierFlags) -> UInt {
+        modifierNames.reduce(UInt(0)) { bits, modifier in
+            guard flags.contains(modifier.eventFlag) else { return bits }
+            return bits | (flags.rawValue & (modifier.eventFlag.rawValue | modifier.leftMask | modifier.rightMask))
+        }
     }
 
     static func modifierKeycaps(for flags: NSEvent.ModifierFlags) -> [String] {
@@ -506,53 +555,67 @@ struct ShortcutBinding: Hashable {
 
     var hasSideRestrictions: Bool { !leftModifiers.isEmpty || !rightModifiers.isEmpty }
 
-    var withoutSides: Self { Self(key: key, modifiers: modifiers) }
+    func hasSameChord(as other: Self?) -> Bool {
+        guard let other else { return false }
+        return key == other.key && modifiers == other.modifiers
+    }
+
+    // Plus and Shift-Equal may share a native key equivalent across layouts.
+    private var shiftedEqualModifiers: EventModifiers? {
+        switch key {
+        case "+": modifiers.union(.shift)
+        case "=" where modifiers.contains(.shift): modifiers
+        default: nil
+        }
+    }
 
     /// An unspecified side overlaps either side, but opposing qualified sides do not overlap.
     func overlaps(_ other: Self) -> Bool {
-        key == other.key && modifiers == other.modifiers
-            && leftModifiers.isDisjoint(with: other.rightModifiers)
-            && rightModifiers.isDisjoint(with: other.leftModifiers)
+        guard leftModifiers.isDisjoint(with: other.rightModifiers),
+              rightModifiers.isDisjoint(with: other.leftModifiers) else { return false }
+        if hasSameChord(as: other) { return true }
+        guard let shiftedEqualModifiers else { return false }
+        return shiftedEqualModifiers == other.shiftedEqualModifiers
     }
 
     /// For a real stroke, absent device-specific bits must never invent a side.
-    func matches(_ stroke: Self) -> Bool {
-        key == stroke.key && modifiers == stroke.modifiers
-            && leftModifiers.isSubset(of: stroke.leftModifiers)
-            && rightModifiers.isSubset(of: stroke.rightModifiers)
+    func matches(_ stroke: Self, event: NSEvent? = nil) -> Bool {
+        guard leftModifiers.isSubset(of: stroke.leftModifiers),
+              rightModifiers.isSubset(of: stroke.rightModifiers) else { return false }
+        if hasSameChord(as: stroke) { return true }
+        guard key == "+", stroke.key == "=", shiftedEqualModifiers == stroke.modifiers else { return false }
+        // Dispatch an alias only when the actual layout produces plus.
+        guard let event else { return true }
+        let flags: NSEvent.ModifierFlags = modifiers.contains(.command) ? [.command, .shift] : .shift
+        return event.characters(byApplyingModifiers: flags) == "+"
     }
 
-    var configValue: String {
-        let logicalKey = Self.namedKeys.first(where: { $0.key == key })?.config ?? String(key)
-        return (Self.modifierNames.compactMap { modifier -> String? in
+    func replacingKey(_ key: Character) -> Self {
+        Self(key: key, modifiers: modifiers, left: leftModifiers, right: rightModifiers)
+    }
+
+    var modifierConfigValue: String {
+        Self.modifierNames.compactMap { modifier -> String? in
             guard modifiers.contains(modifier.flag) else { return nil }
             let prefix = leftModifiers.contains(modifier.flag) ? "left-"
                 : rightModifiers.contains(modifier.flag) ? "right-" : ""
             return prefix + modifier.name
-        } + [logicalKey]).joined(separator: "+")
+        }.joined(separator: "+")
     }
 
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(key)
-        hasher.combine(modifiers.rawValue)
-        hasher.combine(leftModifiers.rawValue)
-        hasher.combine(rightModifiers.rawValue)
+    var configValue: String {
+        let logicalKey = Self.namedKeys.first(where: { $0.key == key })?.config ?? String(key)
+        return modifiers.isEmpty ? logicalKey : modifierConfigValue + "+" + logicalKey
     }
 
     fileprivate var isSupportedCustomKey: Bool {
         let recognized: EventModifiers = [.control, .option, .shift, .command]
         guard modifiers.subtracting(recognized).isEmpty else { return false }
-        if Self.namedKeys.contains(where: { $0.key == key }) {
-            // AppKit treats the produced plus and Shift+Equal as overlapping native
-            // equivalents. Keep the stock Zoom binding and the existing canonical
-            // input boundary until equivalent-key ownership is resolved together.
-            return key != "+"
-        }
+        if Self.namedKeys.contains(where: { $0.key == key }) { return true }
         if !key.isASCII {
             return key.unicodeScalars.count == 1 && (key.isLetter || key.isNumber || key.isPunctuation || key.isSymbol)
         }
         if key.isLetter || key.isNumber { return true }
-        if modifiers == [.shift, .command] && key == "=" { return false }
         // Canonical unshifted ASCII punctuation. The recorder retains Shift
         // explicitly instead of storing the symbol produced by Shift.
         return ",.-=[]/;\\'`".contains(key)
@@ -624,13 +687,11 @@ struct ShortcutBinding: Hashable {
 
     var displayText: String { keycaps.joined() }
 
-    var isFunctionKey: Bool { Self.functionKeys.contains { $0.key == key } }
-
     static func isNamedSpecialKey(_ key: Character) -> Bool {
         key != "+" && key != KeyEquivalent.space.character && namedKeys.contains { $0.key == key }
     }
 
-    fileprivate static func namedKeycap(for key: Character) -> String? {
+    private static func namedKeycap(for key: Character) -> String? {
         namedKeys.first { $0.key == key }?.keycap
     }
 

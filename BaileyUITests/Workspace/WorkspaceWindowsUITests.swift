@@ -257,7 +257,7 @@ final class WorkspaceWindowsUITests: XCTestCase {
         capture("Window menu - second selected")
         secondMenu.menuItems[firstTitle].click()
         XCTAssertEqual(app.windows.firstMatch.title, firstTitle)
-        app.typeKey("1", modifierFlags: .command)
+        app.typeKey("1", modifierFlags: [.command, .option])
         let firstMenu = try openWindowMenu()
         capture("Window menu - first selected after project switch")
         firstMenu.menuItems[secondTitle].click()
