@@ -241,6 +241,8 @@ final class AppSettings {
         didSet { save() }
     }
 
+    var gitSmartScroll: Bool { didSet { save() } }
+
     private(set) var gitHostingRules: [String]
 
     var gitHostProviders: [String: GitHostedRemoteURL.Provider] {
@@ -389,6 +391,7 @@ final class AppSettings {
         spacesEnabled = toml["workspace.spaces-enabled"]?.bool ?? false
         openWebLinksInDefaultBrowser = toml["browser.open-web-links-in-default-browser"]?.bool ?? true
         gitViewMode = GitViewMode(rawValue: toml["git.view-mode"]?.string ?? "") ?? .tree
+        gitSmartScroll = toml["git.smart-scroll"]?.bool ?? true
         if let rules = toml["git.host-providers"]?.strings,
            (try? GitHostedRemoteURL.validateHostProviders(rules)) != nil {
             gitHostingRules = rules
@@ -540,6 +543,8 @@ final class AppSettings {
         section("Git")
         setting("git.view-mode", TOML.quote(gitViewMode.rawValue), TOML.quote(GitViewMode.tree.rawValue),
                 "Changes and commit files: tree or list.")
+        setting("git.smart-scroll", String(gitSmartScroll), "true",
+                "Temporarily expand the Git region being scrolled.")
         guide.append("# Self-hosted Git hosts: use host=provider, e.g. git.example.com=gitlab.")
         guide.append("# Providers: " + GitHostedRemoteURL.Provider.allCases.filter { $0 != .generic }
             .map(\.rawValue).joined(separator: ", ") + ".")

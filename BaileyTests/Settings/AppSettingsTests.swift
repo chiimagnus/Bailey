@@ -26,6 +26,7 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertTrue(source.hasPrefix("# Bailey configuration reference"))
         XCTAssertTrue(source.contains("# theme = \"system\""))
         XCTAssertTrue(source.contains("# workspace.show-tab-close-on-hover = false"))
+        XCTAssertTrue(source.contains("# git.smart-scroll = true"))
         for kind in PreviewAppearanceKind.allCases {
             XCTAssertTrue(source.contains("# \(kind.configurationKey) = false"))
         }
@@ -225,6 +226,20 @@ final class AppSettingsTests: XCTestCase {
         for kind in removed { XCTAssertFalse(saved.contains("preview.\(kind).keep-light")) }
         XCTAssertEqual(TOML.parse(at: configURL)?["preview.table.keep-light"]?.bool, true)
         XCTAssertEqual(TOML.parse(at: configURL)?["preview.image.keep-light"]?.bool, true)
+    }
+
+    func testSmartScrollDefaultsOnAndPersists() throws {
+        let settings = AppSettings(configURL: configURL)
+        XCTAssertTrue(settings.gitSmartScroll)
+        XCTAssertNil(TOML.parse(at: configURL)?["git.smart-scroll"])
+        settings.gitSmartScroll = false
+        XCTAssertFalse(AppSettings(configURL: configURL).gitSmartScroll)
+        XCTAssertEqual(TOML.parse(at: configURL)?["git.smart-scroll"]?.bool, false)
+        settings.gitSmartScroll = true
+        XCTAssertTrue(AppSettings(configURL: configURL).gitSmartScroll)
+        XCTAssertNil(TOML.parse(at: configURL)?["git.smart-scroll"])
+        try "git.smart-scroll = \"invalid\"".write(to: configURL, atomically: true, encoding: .utf8)
+        XCTAssertTrue(AppSettings(configURL: configURL).gitSmartScroll)
     }
 
     func testTabCloseOnHoverDefaultsOffAndPersists() throws {

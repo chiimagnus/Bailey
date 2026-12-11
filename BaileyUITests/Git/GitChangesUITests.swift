@@ -3,6 +3,190 @@ import XCTest
 
 @MainActor
 final class GitChangesUITests: XCTestCase {
+    func testDeliberateScrollingTemporarilyExpandsEachGitRegionAndRestoresTheSplit() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        _ = try fixture.file("seed.txt", text: "root\n")
+        try fixture.initializeGit()
+        func gitText(_ args: [String]) throws -> String {
+            String(decoding: try fixture.git(args), as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let tree = try gitText(["rev-parse", "HEAD^{tree}"])
+        var tip = try gitText(["rev-parse", "HEAD"])
+        for index in 0..<25 {
+            tip = try gitText(["commit-tree", tree, "-p", tip, "-m", "Reading history \(index)"])
+        }
+        _ = try fixture.git(["update-ref", "HEAD", tip])
+        let home = try WorkspaceUITestFixture(in: self)
+        let config = try home.file(".config/bailey-dev/config.toml", text: "git.view-mode = \"list\"\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: home.root,
+                                                    project: fixture.root, clipboardIsReadOnly: true,
+                                                    showScrollBars: "Always")
+        let window = app.windows.firstMatch
+        app.typeKey("g", modifierFlags: [.command, .shift])
+        let changes = window.scrollViews["bailey.git.changes.scroll"]
+        let graph = window.scrollViews["bailey.git.graph.scroll"]
+        let graphTitle = window.buttons["GIT GRAPH"].firstMatch
+        let changesTitle = window.buttons["GIT CHANGES"].firstMatch
+        func wait(_ message: String, _ predicate: @escaping () -> Bool) {
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate { _, _ in predicate() }, object: nil
+            )], timeout: 10), .completed, message)
+        }
+        func scrollValue(_ viewport: XCUIElement) -> Double? {
+            viewport.scrollBars.allElementsBoundByIndex.first { $0.frame.height > $0.frame.width * 3 }
+                .flatMap { Double(String(describing: $0.value ?? "")) }
+        }
+        func checkReverseScroll(_ viewport: XCUIElement, name: String) throws {
+            let start = try XCTUnwrap(scrollValue(viewport), name + " must expose a native vertical scrollbar")
+            XCTAssertGreaterThan(start, 0.005, name + " must not jump back to the previous keyboard cursor")
+            viewport.scroll(byDeltaX: 0, deltaY: 160)
+            wait(name + " must immediately respond to reverse scrolling") {
+                (scrollValue(viewport) ?? 2) < start - 0.005
+            }
+            let reversed = try XCTUnwrap(scrollValue(viewport))
+            XCTAssertGreaterThanOrEqual(reversed, 0)
+            viewport.scroll(byDeltaX: 0, deltaY: -160)
+            wait(name + " must scroll forward again without changing the reading layout") {
+                (scrollValue(viewport) ?? -1) > reversed + 0.005
+            }
+            XCTAssertLessThanOrEqual(try XCTUnwrap(scrollValue(viewport)), 1.001)
+        }
+        func setSmartScroll(_ enabled: Bool) throws {
+            app.typeKey(",", modifierFlags: .command)
+            let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+            XCTAssertTrue(settings.waitForExistence(timeout: 10))
+            let git = settings.outlines.firstMatch.staticTexts.matching(NSPredicate(format: "value == %@", "Git")).firstMatch
+            XCTAssertTrue(git.waitForExistence(timeout: 5))
+            git.click()
+            let toggle = settings.descendants(matching: .any)["bailey.settings.git.smartScroll"].firstMatch
+            XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+            XCTAssertEqual(String(describing: toggle.value ?? ""), enabled ? "0" : "1")
+            toggle.click()
+            XCTAssertEqual(String(describing: toggle.value ?? ""), enabled ? "1" : "0")
+            let source = try String(contentsOf: config, encoding: .utf8)
+            if enabled {
+                XCTAssertFalse(source.split(separator: "\n").contains("git.smart-scroll = false"))
+            } else {
+                XCTAssertTrue(source.split(separator: "\n").contains("git.smart-scroll = false"))
+            }
+            settings.buttons[XCUIIdentifierCloseWindow].click()
+            XCTAssertTrue(settings.waitForNonExistence(timeout: 5))
+        }
+        let commitField = window.descendants(matching: .any)["bailey.git.commit.message"].firstMatch
+        let clean = changes.staticTexts["Working tree clean"]
+        wait("The clean working tree and its history must be visible") {
+            clean.exists && graph.exists && graphTitle.exists && graph.frame.height > 40
+                && graph.buttons["Reading history 24"].firstMatch.exists && scrollValue(graph) != nil
+        }
+        let cleanChangesHeight = changes.frame.height
+        let cleanGraphHeight = graph.frame.height
+        // Start at the top of a clean repository's history, so this scroll moves content.
+        graph.scroll(byDeltaX: 0, deltaY: -320)
+        wait("A clean working tree must not disable reading history") {
+            changesTitle.exists && changesTitle.value as? String == "Collapsed"
+        }
+        XCTAssertTrue(commitField.exists)
+        commitField.hover()
+        wait("Restore the clean working tree and its original allocation") {
+            !changesTitle.exists && clean.exists && abs(changes.frame.height - cleanChangesHeight) < 3
+                && abs(graph.frame.height - cleanGraphHeight) < 3
+        }
+
+        for index in 0..<100 {
+            _ = try fixture.file("change-\(index).txt", text: "working change\n")
+        }
+        wait("Both native viewports must mount") {
+            changes.exists && graph.exists && graphTitle.exists
+                && changes.frame.height > 100 && graph.frame.height > 40
+                && scrollValue(changes) != nil
+        }
+        let initialChanges = changes.frame.height
+        let initialGraph = graph.frame.height
+        let beforeChangesScroll = try XCTUnwrap(scrollValue(changes))
+        changes.scroll(byDeltaX: 0, deltaY: -320)
+        wait("Changes receives actual vertical input") {
+            (scrollValue(changes) ?? -1) > beforeChangesScroll + 0.005
+        }
+        wait("Scrolling Changes gives the reader the available space") {
+            graphTitle.value as? String == "Collapsed" && changes.frame.height > initialChanges + 30
+        }
+        try checkReverseScroll(changes, name: "Changes")
+        // The scrollbar must remain in range at the end, and the first upward gesture must move it.
+        changes.scroll(byDeltaX: 0, deltaY: -8000)
+        wait("Changes reaches the true end") {
+            (scrollValue(changes) ?? -1) >= 0.98
+        }
+        changes.scroll(byDeltaX: 0, deltaY: 160)
+        wait("Changes must leave the bottom immediately on reversal") {
+            (scrollValue(changes) ?? 2) < 0.98
+        }
+        graphTitle.click()
+        wait("Clicking the temporarily collapsed heading restores the prior allocation") {
+            graph.exists && graphTitle.value as? String == "Expanded"
+                && abs(changes.frame.height - initialChanges) < 3
+                && abs(graph.frame.height - initialGraph) < 3
+        }
+        // Reading history must work directly, without first clicking a commit.
+        graph.scroll(byDeltaX: 0, deltaY: -240)
+        wait("Scrolling Graph temporarily collapses Changes") {
+            changesTitle.exists && changesTitle.value as? String == "Collapsed"
+                && graph.frame.height > initialGraph + 30
+        }
+        try checkReverseScroll(graph, name: "Graph")
+        commitField.hover()
+        wait("Leaving the reading area restores the user's original split") {
+            !changesTitle.exists && changes.exists && graph.exists
+                && abs(changes.frame.height - initialChanges) < 3
+                && abs(graph.frame.height - initialGraph) < 3
+        }
+        XCTAssertEqual(graphTitle.value as? String, "Expanded")
+
+        let handle = window.descendants(matching: .any).matching(identifier: "bailey.git.graph.resize").firstMatch
+        XCTAssertTrue(handle.waitForExistence(timeout: 5))
+        let drag = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        drag.click(forDuration: 0.1, thenDragTo: drag.withOffset(CGVector(dx: 0, dy: -60)))
+        wait("Manual split must differ from automatic allocation") {
+            graph.frame.height > initialGraph + 30
+        }
+        let manualChanges = changes.frame.height
+        let manualGraph = graph.frame.height
+        graph.scroll(byDeltaX: 0, deltaY: 320)
+        wait("Manual allocation must not prevent temporary reading space") {
+            changesTitle.exists && graph.frame.height > manualGraph + 30
+        }
+        changesTitle.click()
+        wait("Restore the manual split instead of the automatic allocation") {
+            graph.exists && changes.exists && abs(changes.frame.height - manualChanges) < 3
+                && abs(graph.frame.height - manualGraph) < 3
+        }
+
+        func scrollAwayFromNearestEnd(_ viewport: XCUIElement) throws {
+            let start = try XCTUnwrap(scrollValue(viewport))
+            viewport.scroll(byDeltaX: 0, deltaY: start > 0.5 ? 320 : -320)
+            wait("The viewport must actually scroll") {
+                guard let value = scrollValue(viewport) else { return false }
+                return abs(value - start) > 0.005
+            }
+        }
+
+        try setSmartScroll(false)
+        try scrollAwayFromNearestEnd(changes)
+        XCTAssertEqual(changes.frame.height, manualChanges, accuracy: 3)
+        XCTAssertEqual(graph.frame.height, manualGraph, accuracy: 3)
+        XCTAssertEqual(graphTitle.value as? String, "Expanded")
+        try scrollAwayFromNearestEnd(graph)
+        XCTAssertFalse(changesTitle.exists)
+        XCTAssertEqual(graph.frame.height, manualGraph, accuracy: 3)
+
+        try setSmartScroll(true)
+        try scrollAwayFromNearestEnd(changes)
+        wait("Turning the setting back on restores smart scrolling without restarting") {
+            graphTitle.value as? String == "Collapsed" && changes.frame.height > manualChanges + 30
+        }
+    }
+
     func testGraphBoundaryDoubleClickRestoresAutomaticHeight() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
