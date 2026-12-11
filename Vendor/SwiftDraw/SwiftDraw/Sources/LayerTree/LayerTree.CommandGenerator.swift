@@ -1258,9 +1258,12 @@ extension LayerTree.CommandGenerator {
     }
 
     func logUnsupportedFilters(_ filters: [LayerTree.FilterPrimitive]) {
+        // Record every omission for the document, even if a console warning was already emitted.
+        let unsupported = filters.map(\.effect).filter { !$0.isSupported }
+        if unsupported.isEmpty { LogSink.omit("filter") }
+        else { for effect in unsupported { LogSink.omit(effect.name) } }
         guard !hasLoggedFilterWarning else { return }
         // name only what is unsupported: the rest of the filter renders
-        let unsupported = filters.map(\.effect).filter { !$0.isSupported }
         let name =
             unsupported.isEmpty
             ? "A filter of more than \(LayerTree.FilterLayer.maxPrimitives) primitives"

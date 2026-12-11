@@ -59,6 +59,7 @@ package extension DOM {
             case url(url: DOM.URL, format: String?)
             /// An installed font by its full name or PostScript name (CSS Fonts 4 §4.3.2).
             case local(String)
+            case legacy(LegacyFont)
         }
 
         package init(family: String, src: [Source], weight: ClosedRange<Int> = 400...400, style: FontStyle = .normal) {

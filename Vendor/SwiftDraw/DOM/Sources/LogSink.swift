@@ -49,6 +49,14 @@ package enum LogSink {
 
     package typealias Handler = @Sendable (Level, String) -> Void
 
+    // A preview captures omissions belonging to its own synchronous parse/build.
+    // Parallel previews never replace the process-wide log handler.
+    @TaskLocal package static var omissionHandler: (@Sendable (String) -> Void)?
+
+    package static func omit(_ feature: String) {
+        omissionHandler?(feature)
+    }
+
     /// Receives every message emitted while parsing and rendering.
     ///
     /// Defaults to `standardStreams()`. Assign once during startup; the property

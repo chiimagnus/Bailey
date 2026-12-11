@@ -292,7 +292,7 @@ struct CGProvider: RendererTypeProvider {
         isItalic: Bool
     ) -> CTFont? {
         switch font {
-        case .truetype(let data):
+        case .embedded(let data):
             // an @font-face font is already the face matching the weight and style
             guard let provider = CGDataProvider(data: data as CFData),
                 let cgFont = CGFont(provider)
@@ -375,7 +375,7 @@ struct CGProvider: RendererTypeProvider {
             return synthesis
         case .name:
             return fontSynthesis(for: ctFont, weight: weight, isItalic: isItalic)
-        case .truetype, .postScript:
+        case .embedded, .postScript:
             // an @font-face face that has the weight and slant it was matched for
             return []
         }

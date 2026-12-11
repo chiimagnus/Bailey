@@ -221,7 +221,7 @@ extension LayerTree {
         var baseline: DOM.TextBaseline
 
         enum Font: Hashable {
-            case truetype(Data)
+            case embedded(Data)
             /// A family name ("Helvetica"), or a face's PostScript name ("Helvetica-Bold")
             case name(String)
             /// One installed face by PostScript name, from `local()` in `@font-face`: used as named,

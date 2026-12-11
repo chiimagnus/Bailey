@@ -106,6 +106,52 @@ public struct SVG: Hashable, Sendable {
 
 public extension SVG {
 
+    /// Collect parse/build omissions for one document without changing global logging.
+    static func parseReportingOmissions(_ xml: String) -> (image: SVG, omitted: [String])? {
+        let omissions = Mutex(Set<String>())
+        return LogSink.$omissionHandler.withValue({ name in
+            omissions.withLock { _ = $0.insert(name) }
+        }) {
+            guard let image = SVG(xml: xml) else { return nil }
+            return (image, omissions.copy().sorted())
+        }
+    }
+
+    static var graphicsElementNames: Set<String> { DOMXMLParser.graphicsElementNames }
+    static var staticElementNames: Set<String> { DOMXMLParser.staticElementNames }
+
+    static func prepareStaticStyles(
+        in root: XMLElement, maximumDepth: Int, maximumEvaluations: Int, maximumFontBytes: Int,
+        normalize: (String) -> String?
+    ) throws -> (omitted: Set<String>, references: [ObjectIdentifier: [String]],
+                 markers: [ObjectIdentifier: [String: URL]], vertices: [ObjectIdentifier: Int], fontBytes: Int)? {
+        try DOMXMLParser.prepareStaticStyles(in: root, maximumDepth: maximumDepth,
+            maximumEvaluations: maximumEvaluations, maximumFontBytes: maximumFontBytes,
+            normalize: normalize, validateFont: { url in
+                guard let decoded = url.decodedData else { return nil }
+                return Self.embeddedFontSize(decoded.data, maximumBytes: maximumFontBytes)
+            })
+    }
+
+    /// Use the OS font decoder. Bound the compressed font's declared sfnt size before decoding.
+    static func embeddedFontSize(_ data: Data, maximumBytes: Int) -> Int? {
+        guard data.count >= 12, data.count <= maximumBytes else { return nil }
+        let signature = data.prefix(4)
+        let size: Int
+        if signature == Data("wOFF".utf8) || signature == Data("wOF2".utf8) {
+            guard data.count >= (signature == Data("wOF2".utf8) ? 48 : 44) else { return nil }
+            size = data[16..<20].reduce(0) { ($0 << 8) | Int($1) }
+            guard size > 0, size <= maximumBytes else { return nil }
+        } else {
+            guard signature == Data([0, 1, 0, 0]) || signature == Data("OTTO".utf8)
+                || signature == Data("true".utf8) else { return nil }
+            size = data.count
+        }
+        guard let provider = CGDataProvider(data: data as CFData), let font = CGFont(provider),
+              font.numberOfGlyphs > 0, font.postScriptName != nil else { return nil }
+        return size
+    }
+
     func sized(_ s: CGSize) -> SVG {
         guard size != s else { return self }
 

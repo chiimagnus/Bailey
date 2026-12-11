@@ -39,7 +39,6 @@ package struct XMLParser {
         case invalidAttribute(name: String, value: any Sendable)
         case invalidElement(name: String, error: Swift.Error, line: Int?, column: Int?)
         case invalidDocument(error: Swift.Error?, element: String?, line: Int, column: Int)
-        case unresolvableDimension(reason: String)
     }
 
     package var options: Options = []

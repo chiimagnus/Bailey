@@ -49,6 +49,17 @@ extension LayerTree {
             var total = 0
         }
         private let active = Active()
+
+        private struct FontKey: Hashable {
+            let family: String
+            let weight: Int
+            let style: DOM.FontStyle
+        }
+        private final class FontCache {
+            var faces = [FontKey: [LayerTree.TextAttributes.Font]]()
+        }
+        private let fontCache = FontCache()
+
         // References dropped because they are recursive, found once per document.
         let recursion = Recursion()
         // The clip paths being resolved (SD8): cycles are dropped without spending the reference budget.
@@ -370,9 +381,12 @@ extension LayerTree {
                 }
                 return makeTextContents(from: text, with: state)
             } else if let image = element as? DOM.Image {
-                return isVisible ? try? makeImageContents(from: image) : nil
+                guard isVisible else { return nil }
+                do { return try makeImageContents(from: image) }
+                catch { LogSink.omit("image"); return nil }
             } else if let use = element as? DOM.Use {
-                return try? makeUseLayerContents(from: use, with: state)
+                do { return try makeUseLayerContents(from: use, with: state) }
+                catch { LogSink.omit("use"); return nil }
             } else if let sw = element as? DOM.Switch {
                 // SVG 2 §5.8.2: only the first direct child whose conditions evaluate to true is rendered,
                 // even if it then draws nothing (such as `display="none"`)
@@ -783,18 +797,22 @@ extension LayerTree.Builder {
         weight: Int = 400,
         style: DOM.FontStyle = .normal
     ) -> [LayerTree.TextAttributes.Font] {
+        let key = FontKey(family: faceName, weight: weight, style: style)
+        if let cached = fontCache.faces[key] { return cached }
         let faces = Self.matchFontFaces(svg.fontFaces(for: faceName), weight: weight, style: style)
         // each face uses the first of its sources that loads (a local font that is installed, a URL that decodes)
         let fonts = faces.compactMap { face -> LayerTree.TextAttributes.Font? in
-            guard let font = face.src.lazy.compactMap({ try? self.makeFont(for: $0) }).first else { return nil }
+            guard let font = face.src.lazy.compactMap({ try? self.makeFont(for: $0) }).first else {
+                LogSink.omit("@font-face")
+                return nil
+            }
             let synthesis = Self.makeFontSynthesis(for: face, weight: weight, style: style)
             return synthesis.isEmpty ? font : .synthesized(font, synthesis)
         }
 
-        guard !fonts.isEmpty else {
-            return [.name(faceName)]
-        }
-        return fonts
+        let resolved: [LayerTree.TextAttributes.Font] = fonts.isEmpty ? [.name(faceName)] : fonts
+        fontCache.faces[key] = resolved
+        return resolved
     }
 
     /// CSS Fonts 4 §5.2 font matching: the faces of one family closest in style, then in weight. Every face
@@ -849,6 +867,15 @@ extension LayerTree.Builder {
 
     func makeFont(for source: DOM.FontFace.Source) throws -> LayerTree.TextAttributes.Font {
         switch source {
+        case .legacy(let font):
+            #if canImport(CoreGraphics)
+            if let data = LegacySVGFontEncoder.encode(font),
+               SVG.embeddedFontSize(data, maximumBytes: 2 << 20) != nil {
+                return .embedded(data)
+            }
+            #endif
+            LogSink.omit("font")
+            throw LayerTree.Error.invalid("invalid SVG outline font")
         case .local(let name):
             // CSS Fonts 4 §4.3.2: an installed face by full name or PostScript name; when it is not
             // installed this source fails and the next one in `src` is tried
@@ -861,29 +888,13 @@ extension LayerTree.Builder {
             return .postScript(name)
             #endif
         case let .url(url: url, format: format):
-            if let (mime, data) = url.decodedData {
-                if mime == "font/truetype" || format == "truetype" {
-                    return .truetype(data)
-                } else if mime == "font/woff" || format == "woff" {
-                    #if canImport(Compression)
-                    let decoded = try WOFF(data: data)
-                    return .truetype(decoded.fontData)
-                    #else
-                    throw LayerTree.Error.invalid("unsupported font: \(mime)")
-                    #endif
-                } else if mime == "font/woff2" || format == "woff2" {
-                    #if canImport(Compression)
-                    let decoded = try WOFF2(data: data)
-                    return .truetype(decoded.fontData)
-                    #else
-                    throw LayerTree.Error.invalid("unsupported font: \(mime)")
-                    #endif
-                } else {
-                    throw LayerTree.Error.invalid("unsupported font: \(mime)")
-                }
-            } else {
-                throw LayerTree.Error.invalid("unsupported format: \(format ?? "unknown")")
+            #if canImport(CoreGraphics)
+            if let decoded = url.decodedData,
+               SVG.embeddedFontSize(decoded.data, maximumBytes: 2 << 20) != nil {
+                return .embedded(decoded.data)
             }
+            #endif
+            throw LayerTree.Error.invalid("unsupported font format: \(format ?? "unknown")")
         }
     }
 
