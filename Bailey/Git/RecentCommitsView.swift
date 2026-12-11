@@ -155,6 +155,7 @@ struct RecentCommitsView: View {
     @State private var commitMessages: [String: String] = [:]
     @State private var messageRowHeights: [String: CGFloat] = [:]
     private let isKeyboardActive: Bool
+    private let isPointerReading: () -> Bool
     private let isCurrentTarget: () -> Bool
     private let onKeyboardFocused: () -> Void
     private let onKeyboardAttached: () -> Void
@@ -264,6 +265,7 @@ struct RecentCommitsView: View {
         keyboardOwner: TreeKeyboardOwner,
         loadCommitMessage: @escaping (Commit) async -> String?,
         isKeyboardActive: Bool,
+        isPointerReading: @escaping () -> Bool,
         isCurrentTarget: @escaping () -> Bool,
         onKeyboardFocused: @escaping () -> Void,
         onKeyboardAttached: @escaping () -> Void
@@ -318,6 +320,7 @@ struct RecentCommitsView: View {
         self.keyboardOwner = keyboardOwner
         self.loadCommitMessage = loadCommitMessage
         self.isKeyboardActive = isKeyboardActive
+        self.isPointerReading = isPointerReading
         self.isCurrentTarget = isCurrentTarget
         self.onKeyboardFocused = onKeyboardFocused
         self.onKeyboardAttached = onKeyboardAttached
@@ -375,7 +378,7 @@ struct RecentCommitsView: View {
                 onFocusChanged: { focused in
                     keyboardFocused = focused
                     if focused {
-                        if focusedRowID == nil { focusedRowID = keyboardRows.first?.id }
+                        if focusedRowID == nil, !isPointerReading() { focusedRowID = keyboardRows.first?.id }
                         onKeyboardFocused()
                     }
                 }, onAttachedToWindow: onKeyboardAttached,
@@ -420,8 +423,8 @@ struct RecentCommitsView: View {
                 self.contextRowID = nil
             }
             if let focusedRowID, !ids.contains(focusedRowID) {
-                self.focusedRowID = ids.first
-            } else if focusedRowID == nil && keyboardFocused {
+                self.focusedRowID = isPointerReading() ? nil : ids.first
+            } else if focusedRowID == nil && keyboardFocused && !isPointerReading() {
                 focusedRowID = ids.first
             }
         }
@@ -429,7 +432,7 @@ struct RecentCommitsView: View {
             if keyboardFocused, let id { revealKeyboardRow(id) }
         }
         .onChange(of: keyboardFocused) { _, focused in
-            if focused, let focusedRowID { revealKeyboardRow(focusedRowID) }
+            if focused, !isPointerReading(), let focusedRowID { revealKeyboardRow(focusedRowID) }
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) {
             viewportWidth = $0

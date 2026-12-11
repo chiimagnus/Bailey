@@ -61,6 +61,7 @@ struct GitPanel: View {
     @State private var stagedCollapsed = false
     @State private var changesCollapsed = false
     @State private var historyCollapsed = false
+    @State private var scrollFocus = GitScrollFocus()
     @State private var changesContentHeight: CGFloat?
     @State private var changesViewportFraction: CGFloat?
     @GestureState private var graphResizeTranslation: CGFloat?
@@ -82,7 +83,7 @@ struct GitPanel: View {
     @State private var showFilter = false
     @State private var keyboardOwner = TreeKeyboardOwner()
     @State private var graphKeyboardOwner = TreeKeyboardOwner()
-    @State private var lastKeyboardRegion: KeyboardRegion = .changes
+    @State private var lastKeyboardRegion: GitScrollFocus.Region = .changes
     @State private var keyboardFocused = false
     private var selectedChange: ChangeSelection? {
         get { model.changeCursor }
@@ -94,8 +95,6 @@ struct GitPanel: View {
     @State private var operationExpanded = false
     @State private var operationTrigger: OperationTrigger?
     @Environment(\.panelFontScale) private var panelFontScale
-
-    private enum KeyboardRegion { case changes, graph }
 
     private struct GitNotice {
         let title: String
@@ -1779,6 +1778,7 @@ struct GitPanel: View {
         let graphCommits = model.graphCommits
         let showsGraph = model.hasHead || !graphCommits.isEmpty
         let graphExpanded = showsGraph && !historyCollapsed
+        let readingRegion = settings.gitSmartScroll ? scrollFocus.expanded : nil
         return GeometryReader { geometry in
             let available = max(0, geometry.size.height - PanelSectionHeader.viewportHeight(panelFontScale))
             let minimumChanges = min(available / 4, TreeRowStyle.rowHeight(panelFontScale) * 2)
@@ -1791,23 +1791,47 @@ struct GitPanel: View {
             let baseline = changesViewportFraction.map { clamped($0 * available) }
                 ?? min(changesContentHeight ?? .infinity, available * 0.75, maximumChanges)
             let height = graphResizeTranslation.map { clamped(baseline + $0) } ?? baseline
+            let changesHeight = readingRegion == .changes ? available : height
+            let graphHeight = readingRegion == .graph
+                ? max(0, available - PanelSectionHeader.viewportHeight(panelFontScale))
+                : available - height
             VStack(spacing: 0) {
                 changesScroll(changes, allowsBatchMutation: allowsBatchMutation,
                               width: geometry.size.width)
-                    .frame(height: graphExpanded ? height : nil)
+                    .frame(height: graphExpanded ? changesHeight : nil)
                     .frame(maxHeight: graphExpanded ? nil : .infinity)
+                    .frame(height: readingRegion == .graph ? 0 : nil, alignment: .top)
+                    .clipped()
+                    .accessibilityHidden(readingRegion == .graph)
+                    .allowsHitTesting(readingRegion != .graph)
+                if readingRegion == .graph {
+                    PanelSectionHeader(
+                        title: String(localized: "GIT CHANGES", table: "Git"),
+                        count: model.totalChangeCount,
+                        isCollapsed: Binding(get: { true }, set: { _ in scrollFocus.reset() }),
+                        actions: [],
+                        isViewportHeader: true
+                    )
+                    .padding(.horizontal, 6)
+                }
                 if showsGraph {
                     PanelSectionHeader(
                         title: String(localized: "GIT GRAPH", table: "Git"),
                         count: graphCommits.count,
-                        isCollapsed: $historyCollapsed,
+                        isCollapsed: Binding(
+                            get: { historyCollapsed || readingRegion == .changes },
+                            set: { collapsed in
+                                scrollFocus.reset()
+                                historyCollapsed = collapsed
+                            }
+                        ),
                         actions: [],
                         actionsDisabled: model.isBusy,
                         isViewportHeader: true
                     )
                     .padding(.horizontal, 6)
                     .overlay(alignment: .top) {
-                        if graphExpanded, available > 0 {
+                        if graphExpanded, readingRegion == nil, available > 0 {
                             graphResizeHandle { translation in
                                 changesViewportFraction = clamped(baseline + translation) / available
                             }
@@ -1815,11 +1839,25 @@ struct GitPanel: View {
                     }
                     if graphExpanded {
                         graphScroll(graphCommits, width: geometry.size.width)
+                            .frame(height: graphHeight)
+                            .frame(height: readingRegion == .changes ? 0 : nil, alignment: .top)
+                            .clipped()
+                            .accessibilityHidden(readingRegion == .changes)
+                            .allowsHitTesting(readingRegion != .changes)
                     }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .onHover { scrollFocus.pointerInside($0) }
+            .onChange(of: settings.gitSmartScroll) { _, enabled in
+                if !enabled { scrollFocus.reset() }
+            }
+            .onChange(of: filterText) { scrollFocus.reset() }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+                if note.object as? NSWindow === manager.attachedWindow { scrollFocus.reset() }
+            }
             .onChange(of: graphExpanded) { _, expanded in
+                if !expanded { scrollFocus.reset() }
                 if !expanded, lastKeyboardRegion == .graph {
                     lastKeyboardRegion = .changes
                     focusGitChanges()
@@ -1828,6 +1866,28 @@ struct GitPanel: View {
             .onChange(of: graphCommits.map(\.id)) { _, _ in
                 if isGitActive && changes.navigation.isEmpty { focusGitChanges() }
             }
+        }
+    }
+
+    private var canExpandReadingRegion: Bool {
+        settings.gitSmartScroll && hasCurrentPanelTarget && !historyCollapsed && graphResizeTranslation == nil
+            && (model.hasHead || !model.graphCommits.isEmpty)
+    }
+
+    private func scrollThreshold(_ region: GitScrollFocus.Region) -> CGFloat {
+        region == .changes ? TreeRowStyle.rowHeight(panelFontScale) * 2
+            : RecentCommitsView.commitRowHeight(panelFontScale) * 2
+    }
+
+    private func updateScrollPhase(_ region: GitScrollFocus.Region, _ phase: ScrollPhase,
+                                   _ geometry: ScrollGeometry) {
+        guard settings.gitSmartScroll,
+              scrollFocus.phase(region, phase, at: .init(geometry),
+                                minimumTravel: scrollThreshold(region),
+                                canExpand: canExpandReadingRegion) else { return }
+        let peer = region == .changes ? graphKeyboardOwner : keyboardOwner
+        if let window = peer.view?.window, peer.ownsKeyboard(in: window) {
+            (region == .changes ? keyboardOwner : graphKeyboardOwner).focus()
         }
     }
 
@@ -1937,11 +1997,15 @@ struct GitPanel: View {
                 }
             }
             .accessibilityIdentifier("bailey.git.changes.scroll")
+            .onScrollPhaseChange { _, phase, context in
+                updateScrollPhase(.changes, phase, context.geometry)
+            }
             .background {
                 TreeKeyboardHost(owner: keyboardOwner, onKeyDown: handleGitChangeKey,
                                  onFocusChanged: { focused in
                                      keyboardFocused = focused
                                      if focused {
+                                         if scrollFocus.expanded == .graph { scrollFocus.reset() }
                                          lastKeyboardRegion = .changes
                                          if let tree = keyboardOwner.view, let project {
                                              manager.registerTreeResponder(tree, for: .git, in: project)
@@ -2017,7 +2081,8 @@ struct GitPanel: View {
                 }
             }
             .onChange(of: keyboardFocused) { _, focused in
-                if focused, let selectedChange, let index = changes.selections.position(of: selectedChange) {
+                if focused, scrollFocus.expanded != .changes,
+                   let selectedChange, let index = changes.selections.position(of: selectedChange) {
                     proxy.scrollTo(changes.navigation[index].row.id)
                 }
             }
@@ -2160,8 +2225,10 @@ struct GitPanel: View {
                             await model.readCommitMessage(for: commit, target: graphTarget)
                         },
                         isKeyboardActive: isGitActive && hasCurrentPanelTarget,
+                        isPointerReading: { scrollFocus.expanded == .graph },
                         isCurrentTarget: { hasCurrentPanelTarget && model.canBrowse(graphTarget) },
                         onKeyboardFocused: {
+                            if scrollFocus.expanded == .changes { scrollFocus.reset() }
                             lastKeyboardRegion = .graph
                             if let tree = graphKeyboardOwner.view, let project {
                                 manager.registerTreeResponder(tree, for: .git, in: project)
@@ -2192,6 +2259,9 @@ struct GitPanel: View {
             .frame(width: width, alignment: .leading)
         }
         .accessibilityIdentifier("bailey.git.graph.scroll")
+        .onScrollPhaseChange { _, phase, context in
+            updateScrollPhase(.graph, phase, context.geometry)
+        }
     }
 
     private func focusGitChanges() {
@@ -2799,6 +2869,7 @@ struct GitPanel: View {
     }
 
     private func clearGitPresentation() {
+        scrollFocus.reset()
         remoteDiscardPreparation?.cancel()
         remoteDiscardPreparation = nil
         dialogActionAfterDismissal = nil

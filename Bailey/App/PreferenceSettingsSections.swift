@@ -173,6 +173,8 @@ struct GitSettingsSections: View {
                 Text(String(localized: "Tree", table: "Settings")).tag(GitViewMode.tree)
                 Text(String(localized: "List", table: "Settings")).tag(GitViewMode.list)
             }
+            Toggle(String(localized: "Smart scrolling", table: "Settings"), isOn: $settings.gitSmartScroll)
+                .accessibilityIdentifier("bailey.settings.git.smartScroll")
         }
         Section {
             SettingsRulesEditor(

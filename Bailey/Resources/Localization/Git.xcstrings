@@ -643,6 +643,16 @@
     "Resize Git Graph" : {
       "localizations": {"zh-Hans": {"stringUnit": {"state": "translated", "value": "调整 Git 图谱高度"}}}
     },
+    "GIT CHANGES" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Git 更改"
+          }
+        }
+      }
+    },
     "GIT GRAPH" : {
       "localizations" : {
         "zh-Hans" : {

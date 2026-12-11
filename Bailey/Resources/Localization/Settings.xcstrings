@@ -842,6 +842,16 @@
         }
       }
     },
+    "Smart scrolling" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "智能滚动"
+          }
+        }
+      }
+    },
     "File layout" : {
       "localizations" : {
         "zh-Hans" : {
