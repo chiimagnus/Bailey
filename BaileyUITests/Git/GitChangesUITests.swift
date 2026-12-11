@@ -38,7 +38,9 @@ final class GitChangesUITests: XCTestCase {
             viewport.scrollBars.allElementsBoundByIndex.first { $0.frame.height > $0.frame.width * 3 }
                 .flatMap { Double(String(describing: $0.value ?? "")) }
         }
-        func checkReverseScroll(_ viewport: XCUIElement, name: String) throws {
+        func checkReverseScroll(_ viewport: XCUIElement, peerTitle: XCUIElement, name: String) throws {
+            viewport.scroll(byDeltaX: 0, deltaY: -640)
+            let height = viewport.frame.height
             let start = try XCTUnwrap(scrollValue(viewport), name + " must expose a native vertical scrollbar")
             XCTAssertGreaterThan(start, 0.005, name + " must not jump back to the previous keyboard cursor")
             viewport.scroll(byDeltaX: 0, deltaY: 160)
@@ -46,7 +48,9 @@ final class GitChangesUITests: XCTestCase {
                 (scrollValue(viewport) ?? 2) < start - 0.005
             }
             let reversed = try XCTUnwrap(scrollValue(viewport))
-            XCTAssertGreaterThanOrEqual(reversed, 0)
+            XCTAssertGreaterThan(reversed, 0.005, "This gesture must stay inside the content")
+            XCTAssertEqual(peerTitle.value as? String, "Collapsed")
+            XCTAssertEqual(viewport.frame.height, height, accuracy: 3)
             viewport.scroll(byDeltaX: 0, deltaY: -160)
             wait(name + " must scroll forward again without changing the reading layout") {
                 (scrollValue(viewport) ?? -1) > reversed + 0.005
@@ -145,7 +149,13 @@ final class GitChangesUITests: XCTestCase {
                 && graph.frame.height > 12
         }
         let partialHeight = changes.frame.height
-        changes.scroll(byDeltaX: 0, deltaY: -320)
+        XCTAssertEqual(try XCTUnwrap(scrollValue(changes)), beforeChangesScroll, accuracy: 0.002,
+                       "The first input must be consumed by the split, not the document")
+        changes.scroll(byDeltaX: 0, deltaY: 24)
+        wait("Reverse before content scroll immediately restores part of Graph") {
+            changes.frame.height < partialHeight - 3 && changes.frame.height > initialChanges + 3
+        }
+        changes.scroll(byDeltaX: 0, deltaY: -max(320, initialGraph + 240))
         wait("Changes receives actual vertical input") {
             (scrollValue(changes) ?? -1) > beforeChangesScroll + 0.005
                 && changes.frame.height > partialHeight + 3
@@ -153,7 +163,7 @@ final class GitChangesUITests: XCTestCase {
         wait("Scrolling Changes gives the reader the available space") {
             graphTitle.value as? String == "Collapsed" && changes.frame.height > initialChanges + 30
         }
-        try checkReverseScroll(changes, name: "Changes")
+        try checkReverseScroll(changes, peerTitle: graphTitle, name: "Changes")
         // The scrollbar must remain in range at the end, and the first upward gesture must move it.
         changes.scroll(byDeltaX: 0, deltaY: -8000)
         wait("Changes reaches the true end") {
@@ -163,6 +173,13 @@ final class GitChangesUITests: XCTestCase {
         wait("Changes must leave the bottom immediately on reversal") {
             (scrollValue(changes) ?? 2) < 0.98
         }
+        changes.scroll(byDeltaX: 0, deltaY: 8000)
+        wait("Only after scrolling to its own top does Changes restore Graph") {
+            graphTitle.value as? String == "Expanded" && abs(changes.frame.height - initialChanges) < 3
+                && abs(graph.frame.height - initialGraph) < 3 && (scrollValue(changes) ?? 1) < 0.005
+        }
+        changes.scroll(byDeltaX: 0, deltaY: -max(320, initialGraph + 240))
+        wait("Changes folds Graph again") { graphTitle.value as? String == "Collapsed" }
         graphTitle.click()
         wait("Clicking the temporarily collapsed heading restores the prior allocation") {
             graph.exists && graphTitle.value as? String == "Expanded"
@@ -170,22 +187,29 @@ final class GitChangesUITests: XCTestCase {
                 && abs(graph.frame.height - initialGraph) < 3
         }
         // Reading history must work directly, without first clicking a commit.
-        // Each actual scroll extends the reading space. A single wheel event
-        // is not required to complete the full transition.
-        let graphStart = try XCTUnwrap(scrollValue(graph))
-        graph.scroll(byDeltaX: 0, deltaY: graphStart > 0.5 ? 48 : -48)
+        // Use the original history top, so the first input changes only the split.
+        graph.scroll(byDeltaX: 0, deltaY: 8000)
+        wait("Graph returns to its native top") { (scrollValue(graph) ?? 1) < 0.005 }
+        graph.scroll(byDeltaX: 0, deltaY: -48)
         wait("A small history scroll expands Graph progressively") {
             graph.frame.height > initialGraph + 3 && !changesTitle.exists
         }
         let partialGraphHeight = graph.frame.height
-        let graphPosition = try XCTUnwrap(scrollValue(graph))
-        graph.scroll(byDeltaX: 0, deltaY: graphPosition > 0.5 ? 320 : -320)
+        XCTAssertEqual(try XCTUnwrap(scrollValue(graph)), 0, accuracy: 0.002)
+        graph.scroll(byDeltaX: 0, deltaY: -max(320, initialChanges + 240))
         wait("Further history scrolling temporarily collapses Changes") {
             changesTitle.exists && changesTitle.value as? String == "Collapsed"
                 && graph.frame.height > partialGraphHeight + 3
                 && graph.frame.height > initialGraph + 30
         }
-        try checkReverseScroll(graph, name: "Graph")
+        try checkReverseScroll(graph, peerTitle: changesTitle, name: "Graph")
+        graph.scroll(byDeltaX: 0, deltaY: 8000)
+        wait("Only after returning to the history top does Graph restore Changes") {
+            !changesTitle.exists && abs(graph.frame.height - initialGraph) < 3
+                && abs(changes.frame.height - initialChanges) < 3 && (scrollValue(graph) ?? 1) < 0.005
+        }
+        graph.scroll(byDeltaX: 0, deltaY: -max(320, initialChanges + 240))
+        wait("Graph folds Changes again") { changesTitle.exists }
         commitField.hover()
         wait("Leaving the reading area restores the user's original split") {
             !changesTitle.exists && changes.exists && graph.exists
@@ -203,7 +227,9 @@ final class GitChangesUITests: XCTestCase {
         }
         let manualChanges = changes.frame.height
         let manualGraph = graph.frame.height
-        graph.scroll(byDeltaX: 0, deltaY: 320)
+        graph.scroll(byDeltaX: 0, deltaY: 8000)
+        wait("History is at its top before a new reading gesture") { (scrollValue(graph) ?? 1) < 0.005 }
+        graph.scroll(byDeltaX: 0, deltaY: -max(320, manualChanges + 240))
         wait("Manual allocation must not prevent temporary reading space") {
             changesTitle.exists && graph.frame.height > manualGraph + 30
         }
@@ -232,7 +258,9 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertEqual(graph.frame.height, manualGraph, accuracy: 3)
 
         try setSmartScroll(true)
-        try scrollAwayFromNearestEnd(changes)
+        changes.scroll(byDeltaX: 0, deltaY: 8000)
+        wait("Changes is at its top before a new reading gesture") { (scrollValue(changes) ?? 1) < 0.005 }
+        changes.scroll(byDeltaX: 0, deltaY: -48)
         wait("Turning the setting back on restores progressive smart scrolling without restarting") {
             changes.frame.height > manualChanges + 3
         }
