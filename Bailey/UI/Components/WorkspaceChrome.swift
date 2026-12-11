@@ -70,6 +70,8 @@ struct PaneTabItem: View {
     let isPaneFocused: Bool
     let isContextTarget: Bool
     var mountsTooltip = true
+    var close: (() -> Void)? = nil
+    var closeTitle = ""
     let select: () -> Void
     var body: some View {
         switch tab.content {
@@ -78,9 +80,9 @@ struct PaneTabItem: View {
                 systemImage: "terminal", title: session.title,
                 isDisplayed: isDisplayed, isSelected: isSelected,
                 isKeyboardFocused: isKeyboardFocused, isPaneFocused: isPaneFocused,
-                isContextTarget: isContextTarget, select: select
+                isContextTarget: isContextTarget, close: close, closeTitle: closeTitle,
+                accessibilityID: "bailey.tab.terminal", select: select
             )
-            .accessibilityIdentifier("bailey.tab.terminal")
         case .file(let file):
             TabItemChrome(
                 systemImage: "doc.text", fileIconPath: file.path,
@@ -88,18 +90,18 @@ struct PaneTabItem: View {
                 isDisplayed: isDisplayed, isSelected: isSelected,
                 isKeyboardFocused: isKeyboardFocused, isPaneFocused: isPaneFocused,
                 isContextTarget: isContextTarget, isDirty: file.isDirty, isBrowsing: isBrowsing,
-                select: select
+                close: close, closeTitle: closeTitle, accessibilityID: "bailey.tab.file",
+                accessibilityValue: file.path, select: select
             )
             .tooltip(file.path, showsHover: mountsTooltip)
-            .accessibilityIdentifier("bailey.tab.file")
-            .accessibilityValue(file.path)
         case .browser(let browser):
             TabItemChrome(
                 systemImage: "globe", browserIcon: browser,
                 title: browser.title,
                 isDisplayed: isDisplayed, isSelected: isSelected,
                 isKeyboardFocused: isKeyboardFocused, isPaneFocused: isPaneFocused,
-                isContextTarget: isContextTarget, select: select
+                isContextTarget: isContextTarget, close: close, closeTitle: closeTitle,
+                accessibilityID: "bailey.tab.browser", select: select
             )
             .tooltip(browser.urlString, showsHover: mountsTooltip)
         case .diff(let diff):
@@ -109,10 +111,9 @@ struct PaneTabItem: View {
                 isDisplayed: isDisplayed, isSelected: isSelected,
                 isKeyboardFocused: isKeyboardFocused, isPaneFocused: isPaneFocused,
                 isContextTarget: isContextTarget, isDirty: diff.isDirty, isBrowsing: isBrowsing,
-                select: select
+                close: close, closeTitle: closeTitle, accessibilityID: "bailey.tab.diff", select: select
             )
             .tooltip(diff.path, showsHover: mountsTooltip)
-            .accessibilityIdentifier("bailey.tab.diff")
         }
     }
 }
@@ -136,12 +137,17 @@ struct TabItemChrome: View {
     let isContextTarget: Bool
     var isDirty = false
     var isBrowsing = false
+    var close: (() -> Void)? = nil
+    var closeTitle = ""
+    var accessibilityID = "bailey.tab"
+    var accessibilityValue = ""
     let select: () -> Void
 
     @State private var isHovering = false
 
     var body: some View {
         let _ = themeChanges.revision
+        let showsClose = AppSettings.shared.showTabCloseOnHover && isHovering && close != nil && !isContextTarget
         Button(action: select) {
             HStack(spacing: 5 * metrics.scale) {
                 Group {
@@ -171,6 +177,7 @@ struct TabItemChrome: View {
                     }
                 }
                 .frame(width: Self.iconWidth * metrics.scale, height: Self.iconWidth * metrics.scale)
+                .opacity(showsClose ? 0 : 1)
                 Text(verbatim: title)
                     .font(.system(size: 11.5 * metrics.scale))
                     .italic(isBrowsing)
@@ -187,6 +194,10 @@ struct TabItemChrome: View {
             .contentShape(RoundedRectangle(cornerRadius: 6 * metrics.scale))
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier(accessibilityID)
+        .accessibilityValue(Text(verbatim: accessibilityValue))
+        .accessibilityAddTraits(isDisplayed || isSelected ? .isSelected : [])
         // Cap tab width so a long title truncates instead of stretching the
         // tab; short titles still shrink to fit (maxWidth is an upper bound).
         .frame(maxWidth: 220 * metrics.scale)
@@ -200,8 +211,23 @@ struct TabItemChrome: View {
                     : .clear, lineWidth: 1)
                 .allowsHitTesting(false)
         }
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(isDisplayed || isSelected ? .isSelected : [])
+        // The close control is a sibling overlay, not a nested button or
+        // a gesture on the selection button. Both use the original icon slot.
+        .overlay(alignment: .leading) {
+            if showsClose, let close {
+                Button(action: close) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9 * metrics.scale, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: Self.iconWidth * metrics.scale + 2 * metrics.itemSpacing,
+                               height: metrics.itemHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(verbatim: closeTitle))
+                .accessibilityIdentifier("bailey.tab.close")
+            }
+        }
         .onHover { isHovering = $0 }
     }
 

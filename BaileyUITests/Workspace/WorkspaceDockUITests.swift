@@ -320,6 +320,72 @@ final class WorkspaceDockUITests: XCTestCase {
         expect("Files restores to its original group") { files.exists && dividers.count == 1 && right.label == "Hide Right Panels" }
     }
 
+    func testEnabledHoverCloseUsesItsOwnHitTargetAndPreservesTheActiveFile() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let first = try fixture.file("First.swift", text: "let first = 1\n")
+        let second = try fixture.file("Second.swift", text: "let second = 2\n")
+        let home = try WorkspaceUITestFixture(in: self)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en",
+            configurationHome: home.root, project: fixture.root, clipboardIsReadOnly: true)
+        let window = app.windows.firstMatch
+        let files = WorkspaceUITestSupport.element("bailey.dock.files", in: app)
+        XCTAssertTrue(files.waitForExistence(timeout: 10))
+        files.click()
+        let firstRow = WorkspaceUITestSupport.fileRow(first, in: window)
+        let secondRow = WorkspaceUITestSupport.fileRow(second, in: window)
+        XCTAssertTrue(firstRow.waitForExistence(timeout: 10))
+        firstRow.doubleClick()
+        XCTAssertTrue(secondRow.waitForExistence(timeout: 10))
+        secondRow.doubleClick()
+        let firstTab = WorkspaceUITestSupport.fileTab(first, in: window)
+        let secondTab = WorkspaceUITestSupport.fileTab(second, in: window)
+        XCTAssertTrue(firstTab.waitForExistence(timeout: 10))
+        XCTAssertTrue(secondTab.waitForExistence(timeout: 10))
+        let close = window.buttons.matching(identifier: "bailey.tab.close").firstMatch
+        firstTab.hover()
+        XCTAssertFalse(close.exists)
+
+        app.typeKey(",", modifierFlags: .command)
+        let settings = WorkspaceUITestSupport.settingsWindow(in: app)
+        XCTAssertTrue(settings.waitForExistence(timeout: 8))
+        let general = settings.outlines.staticTexts["General"].firstMatch
+        XCTAssertTrue(general.waitForExistence(timeout: 5))
+        general.click()
+        let toggle = settings.descendants(matching: .any)["bailey.settings.showTabCloseOnHover"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        XCTAssertEqual(String(describing: toggle.value ?? ""), "0")
+        toggle.click()
+        XCTAssertEqual(String(describing: toggle.value ?? ""), "1")
+        let config = home.root.appendingPathComponent(".config/bailey-dev/config.toml")
+        XCTAssertTrue(try String(contentsOf: config, encoding: .utf8).contains("workspace.show-tab-close-on-hover = true"))
+        app.typeKey("w", modifierFlags: .command)
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 8))
+
+        let editor = window.textViews.firstMatch
+        XCTAssertTrue(editor.waitForExistence(timeout: 10))
+        editor.hover()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 5))
+        let frame = firstTab.frame
+        firstTab.hover()
+        XCTAssertTrue(close.waitForExistence(timeout: 5))
+        XCTAssertEqual(close.label, "Close Tab")
+        XCTAssertEqual(firstTab.frame.width, frame.width, accuracy: 1)
+        let closeFrame = close.frame
+        XCTAssertLessThan(closeFrame.midX, frame.midX)
+        XCTAssertTrue(frame.contains(CGPoint(x: closeFrame.midX, y: closeFrame.midY)))
+        // A hover-only control disappears if XCTest scrolls it into view before clicking.
+        // Click its measured on-screen position directly without automatic scrolling.
+        let windowFrame = window.frame
+        window.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: closeFrame.midX - windowFrame.minX, dy: closeFrame.midY - windowFrame.minY)).click()
+        XCTAssertTrue(firstTab.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(secondTab.exists)
+        XCTAssertEqual(editor.value as? String, "let second = 2\n")
+        XCTAssertEqual(try String(contentsOf: first, encoding: .utf8), "let first = 1\n")
+        XCTAssertTrue(files.exists)
+    }
+
     func testDockTabIconsStayVisibleAndSelectWithoutClosingWhenHovered() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

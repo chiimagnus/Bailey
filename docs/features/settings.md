@@ -30,6 +30,7 @@
 后退后改选其他分类会清除原本可前进的记录。
 
 通用设置外观、语言、明暗配色、界面字号、共享等宽字体和网页链接打开方式。
+通用的「标签页」分组提供「悬停时显示标签页关闭按钮」（`workspace.show-tab-close-on-hover`，默认关闭），见[标签页关闭](dock.md#标签页切换与关闭)。
 Markdown 与表格各自提供「始终使用浅色预览」；CSV／TSV、Excel 共用表格设置。
 图片（含 SVG）、PDF 与 Word 各自提供「始终使用白色背景」，不改变图像像素、PDF 页面或 Word 文档内容。
 五项配置分别为 `preview.markdown.keep-light`、`preview.table.keep-light`、`preview.image.keep-light`、

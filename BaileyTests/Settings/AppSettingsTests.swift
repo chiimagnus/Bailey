@@ -25,6 +25,7 @@ final class AppSettingsTests: XCTestCase {
         let source = try String(contentsOf: configURL, encoding: .utf8)
         XCTAssertTrue(source.hasPrefix("# Bailey configuration reference"))
         XCTAssertTrue(source.contains("# theme = \"system\""))
+        XCTAssertTrue(source.contains("# workspace.show-tab-close-on-hover = false"))
         for kind in PreviewAppearanceKind.allCases {
             XCTAssertTrue(source.contains("# \(kind.configurationKey) = false"))
         }
@@ -224,6 +225,17 @@ final class AppSettingsTests: XCTestCase {
         for kind in removed { XCTAssertFalse(saved.contains("preview.\(kind).keep-light")) }
         XCTAssertEqual(TOML.parse(at: configURL)?["preview.table.keep-light"]?.bool, true)
         XCTAssertEqual(TOML.parse(at: configURL)?["preview.image.keep-light"]?.bool, true)
+    }
+
+    func testTabCloseOnHoverDefaultsOffAndPersists() throws {
+        let settings = AppSettings(configURL: configURL)
+        XCTAssertFalse(settings.showTabCloseOnHover)
+        settings.showTabCloseOnHover = true
+        XCTAssertTrue(AppSettings(configURL: configURL).showTabCloseOnHover)
+        XCTAssertEqual(TOML.parse(at: configURL)?["workspace.show-tab-close-on-hover"]?.bool, true)
+        settings.showTabCloseOnHover = false
+        XCTAssertFalse(AppSettings(configURL: configURL).showTabCloseOnHover)
+        XCTAssertNil(TOML.parse(at: configURL)?["workspace.show-tab-close-on-hover"])
     }
 
     func testRemovedGitToolbarPreferenceIsIgnoredAndDroppedOnNextSave() throws {

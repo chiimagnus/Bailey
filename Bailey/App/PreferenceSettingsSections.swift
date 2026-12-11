@@ -71,6 +71,12 @@ struct GeneralSettingsSections: View {
             Text(String(localized: "Shared by the terminal, text editor, and Git diff.", table: "Settings"))
         }
 
+        Section(String(localized: "Tabs", table: "Settings")) {
+            Toggle(String(localized: "Show tab close button on hover", table: "Settings"),
+                   isOn: $settings.showTabCloseOnHover)
+                .accessibilityIdentifier("bailey.settings.showTabCloseOnHover")
+        }
+
         Section {
             Toggle(String(localized: "Open web links in the default browser", table: "Settings"),
                    isOn: $settings.openWebLinksInDefaultBrowser)
