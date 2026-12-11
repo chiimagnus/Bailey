@@ -51,7 +51,6 @@ struct ShortcutSettingsSections: View {
 
     private struct Recording {
         let command: ShortcutCommand
-        var hasFocus = false
         var preview: [String] = []
     }
 
@@ -83,11 +82,10 @@ struct ShortcutSettingsSections: View {
 
     private func row(_ entry: ShortcutSettingsEntry) -> some View {
         let isRecording = recording?.command == entry.command
-        let hasFocus = isRecording && recording?.hasFocus == true
         let prompt = entry.family == nil
             ? String(localized: "Press Shortcut", table: "Settings")
             : String(localized: "Press Modifiers", table: "Settings")
-        let recorded = hasFocus ? recording?.preview ?? [] : []
+        let recorded = isRecording ? recording?.preview ?? [] : []
         let preview = entry.family != nil && !recorded.isEmpty ? recorded + ["1–9"] : recorded
         return VStack(alignment: .leading, spacing: 5) {
             HStack {
@@ -99,17 +97,17 @@ struct ShortcutSettingsSections: View {
                         recording = Recording(command: entry.command)
                     }
                 } label: {
-                    if hasFocus && preview.isEmpty {
+                    if isRecording && preview.isEmpty {
                         Text(verbatim: prompt)
                             .fontWeight(.medium)
                             .foregroundStyle(Color.accentColor)
-                    } else if let keycaps = hasFocus ? preview : entry.keycaps {
+                    } else if let keycaps = isRecording ? preview : entry.keycaps {
                         HStack(spacing: 2) {
                             ForEach(keycaps.indices, id: \.self) { index in
                                 ConfirmationKeycap(text: keycaps[index])
                             }
                         }
-                        .foregroundStyle(hasFocus ? Color.accentColor : Color.primary)
+                        .foregroundStyle(isRecording ? Color.accentColor : Color.primary)
                         .contentShape(.rect)
                     } else {
                         Text("Add Hotkey", tableName: "Settings")
@@ -118,7 +116,7 @@ struct ShortcutSettingsSections: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text(entry.title))
-                .accessibilityValue(hasFocus ? (preview.isEmpty ? prompt : preview.joined()) :
+                .accessibilityValue(isRecording ? (preview.isEmpty ? prompt : preview.joined()) :
                     entry.keycaps?.joined() ?? String(localized: "Unassigned", table: "Settings"))
                 .accessibilityIdentifier("bailey.settings.shortcuts.\(entry.command.configurationKey)")
                 .tooltip(!isRecording && entry.hasScopedShortcut
@@ -200,9 +198,6 @@ struct ShortcutSettingsSections: View {
     private func capture(_ input: ShortcutCaptureInput, for command: ShortcutCommand) -> Bool {
         guard recording?.command == command else { return true }
         switch input {
-        case .focusAcquired:
-            recording?.hasFocus = true
-            return false
         case .preview(let keys):
             recording?.preview = keys
             return false
@@ -210,7 +205,7 @@ struct ShortcutSettingsSections: View {
             recording = nil
             issue = nil
             return true
-        case .focusUnavailable:
+        case .captureUnavailable:
             recording = nil
             issue = Issue(command: command, message: LocalizedStringResource(
                 "Couldn’t start recording the shortcut.", table: "Settings"
@@ -238,12 +233,16 @@ struct ShortcutSettingsSections: View {
             issue = Issue(command: command, message: LocalizedStringResource(
                 "This shortcut is already used by macOS or a built-in action.", table: "Settings"
             ))
-        } catch ShortcutBindingError.unsupportedModifiers, ShortcutBindingError.unsupported {
+        } catch ShortcutBindingError.unsupported {
+            issue = Issue(command: command, message: LocalizedStringResource(
+                "This key cannot be used as a shortcut.", table: "Settings"
+            ))
+        } catch ShortcutBindingError.unsupportedModifiers {
             let message: LocalizedStringResource
             if command.positionFamily != nil {
                 message = LocalizedStringResource("Use at least one modifier key.", table: "Settings")
             } else if command.allowsNonCommandShortcut {
-                message = LocalizedStringResource("Use at least one modifier and a supported key.", table: "Settings")
+                message = LocalizedStringResource("Use at least one modifier or a function key.", table: "Settings")
             } else {
                 message = LocalizedStringResource("Use Command and a supported key. You can add other modifiers.", table: "Settings")
             }
@@ -259,7 +258,7 @@ struct ShortcutSettingsSections: View {
 }
 
 enum ShortcutCaptureInput: Equatable {
-    case cancel, focusAcquired, focusUnavailable, unsupported
+    case cancel, captureUnavailable, unsupported
     case binding(ShortcutBinding)
     case preview([String])
 }
@@ -278,7 +277,18 @@ struct ShortcutCaptureStroke {
     private var modifierBits: UInt = 0
     private(set) var previewKeycaps: [String] = []
 
-    init(modifierOnly: Bool = false) { self.modifierOnly = modifierOnly }
+    init(modifierOnly: Bool = false, heldFlags: NSEvent.ModifierFlags = []) {
+        self.modifierOnly = modifierOnly
+        previewKeycaps = ShortcutBinding.modifierKeycaps(for: heldFlags)
+        if modifierOnly, !previewKeycaps.isEmpty {
+            modifierBits = ShortcutBinding.modifierIdentityBits(for: heldFlags)
+            pending = .binding(Self.modifierBinding(heldFlags))
+        }
+    }
+
+    private static func modifierBinding(_ flags: NSEvent.ModifierFlags) -> ShortcutBinding {
+        ShortcutBinding(key: "1", modifiers: ShortcutBinding.eventModifiers(flags), eventFlags: flags)
+    }
 
     mutating func receive(_ event: NSEvent) -> ShortcutCaptureInput? {
         if modifierOnly { return receiveModifiers(event) }
@@ -327,8 +337,7 @@ struct ShortcutCaptureStroke {
             }
             if bits != 0, bits & ~modifierBits != 0 || pending == nil,
                pending != .cancel {
-                let binding = ShortcutBinding(key: "1", modifiers: ShortcutBinding.eventModifiers(event.modifierFlags),
-                                              eventFlags: event.modifierFlags)
+                let binding = Self.modifierBinding(event.modifierFlags)
                 pending = .binding(binding)
                 previewKeycaps = Array(binding.keycaps.dropLast())
             }
@@ -345,26 +354,36 @@ struct ShortcutCaptureStroke {
     }
 
     static func input(for event: NSEvent) -> ShortcutCaptureInput {
+        guard event.type == .keyDown else { return .unsupported }
         let modifiers = ShortcutBinding.eventModifiers(event.modifierFlags)
-        guard let characters = event.charactersIgnoringModifiers, characters.count == 1,
-              let reportedKey = characters.first,
-              let produced = event.characters, produced.count <= 1 else { return .unsupported }
+        let physical = ShortcutBinding.physicalKey(event.keyCode)
+        let characters = event.charactersIgnoringModifiers ?? ""
+        let reported: Character? = characters.count == 1 ? characters.first : nil
 
-        // AppKit reports backspace as DEL and Shift-Tab as Backtab.
-        var key = switch reportedKey {
+        // Fn-transformed navigation can report another real special key.
+        if let physical, ShortcutBinding.isNamedSpecialKey(physical) {
+            let key = reported.flatMap { ShortcutBinding.isNamedSpecialKey($0) ? $0 : nil } ?? physical
+            if key == KeyEquivalent.escape.character, modifiers.isEmpty { return .cancel }
+            return .binding(ShortcutBinding(key: key, modifiers: modifiers, eventFlags: event.modifierFlags))
+        }
+
+        if let physical, reported == nil, characters.isEmpty,
+           event.characters?.isEmpty != false, !event.modifierFlags.contains(.function) {
+            return .binding(ShortcutBinding(key: physical, modifiers: modifiers, eventFlags: event.modifierFlags))
+        }
+
+        guard let reported, let produced = event.characters, produced.count <= 1 else { return .unsupported }
+        var key = switch reported {
         case "\u{7f}": KeyEquivalent.delete.character
         case "\u{19}": KeyEquivalent.tab.character
-        default: reportedKey
+        default: reported
         }
         let isSpecial = ShortcutBinding.isNamedSpecialKey(key)
-        // AppKit also applies this flag to genuine navigation and F-keys; it is not a shortcut modifier.
         if event.modifierFlags.contains(.function), !isSpecial || key.isASCII { return .unsupported }
         if key == KeyEquivalent.escape.character, modifiers.isEmpty { return .cancel }
 
         if !isSpecial {
             if produced.isEmpty || !key.isASCII {
-                // A real layout key can have an empty Option/dead-key translation. Do not turn
-                // an unattached composition into a shortcut: verify its direct layout character.
                 let layoutModifiers = event.modifierFlags.intersection([.shift, .capsLock])
                 guard (!produced.isEmpty || modifiers.contains(.option)),
                       event.characters(byApplyingModifiers: layoutModifiers) == characters else {
@@ -372,8 +391,6 @@ struct ShortcutCaptureStroke {
                 }
             }
             if modifiers.contains(.shift) || modifiers.contains(.command) {
-                // AppKit's Command layer may translate differently from text (e.g. an IME's brackets).
-                // Remove Shift here; it remains explicit on the native menu equivalent.
                 let menuModifiers: NSEvent.ModifierFlags = modifiers.contains(.command) ? .command : []
                 guard let base = event.characters(byApplyingModifiers: menuModifiers), base.count == 1,
                       let baseKey = base.first else { return .unsupported }
@@ -386,8 +403,7 @@ struct ShortcutCaptureStroke {
     }
 }
 
-/// A recorder must intercept menu equivalents before normal focus dispatch. The
-/// app-local monitor only exists while this one Settings responder owns focus.
+/// A recorder intercepts local menu equivalents while its Settings window is active.
 struct ShortcutKeyboardCapture: NSViewRepresentable {
     var modifierOnly = false
     var onInput: (ShortcutCaptureInput) -> Bool
@@ -402,10 +418,14 @@ struct ShortcutKeyboardCapture: NSViewRepresentable {
 
     final class CaptureView: NSView {
         var onInput: (ShortcutCaptureInput) -> Bool
-        private weak var previousResponder: NSResponder?
+        private static weak var activeCapture: CaptureView?
+
+        static func isCapturing(in window: NSWindow?) -> Bool {
+            activeCapture?.monitor != nil && activeCapture?.window === window
+        }
         private var monitor: Any?
         private var windowObserver: NSObjectProtocol?
-        private var awaitingFocus = false
+        private var awaitingStart = false
         private var stroke: ShortcutCaptureStroke
 
         init(modifierOnly: Bool, onInput: @escaping (ShortcutCaptureInput) -> Bool) {
@@ -418,27 +438,26 @@ struct ShortcutKeyboardCapture: NSViewRepresentable {
         @available(*, unavailable)
         required init?(coder: NSCoder) { nil }
 
-        override var acceptsFirstResponder: Bool { true }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window else { return }
-            awaitingFocus = true
-            // SwiftUI must finish the button's native focus transaction first.
+            awaitingStart = true
+            // Finish mounting the recorder before accepting the next event.
             DispatchQueue.main.async { [weak self, weak window] in
-                guard let self, let window, self.window === window, self.awaitingFocus else { return }
-                self.awaitingFocus = false
+                guard let self, let window, self.window === window, self.awaitingStart else { return }
+                self.awaitingStart = false
                 self.start(in: window)
             }
         }
 
         private func start(in window: NSWindow) {
-            previousResponder = window.firstResponder
-            guard window.isKeyWindow, window.makeFirstResponder(self), window.firstResponder === self else {
-                _ = onInput(.focusUnavailable)
+            guard window.isKeyWindow else {
+                _ = onInput(.captureUnavailable)
                 return
             }
+            if let previous = Self.activeCapture, previous !== self { previous.cancel() }
             let monitor = NSEvent.addLocalMonitorForEvents(
                 matching: [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
             ) { [weak self] event in
@@ -447,16 +466,18 @@ struct ShortcutKeyboardCapture: NSViewRepresentable {
             }
             guard let monitor else {
                 stop()
-                _ = onInput(.focusUnavailable)
+                _ = onInput(.captureUnavailable)
                 return
             }
             self.monitor = monitor
+            Self.activeCapture = self
             windowObserver = NotificationCenter.default.addObserver(
                 forName: NSWindow.didResignKeyNotification, object: window, queue: .main
             ) { [weak self] _ in
                 MainActor.assumeIsolated { self?.cancel() }
             }
-            if onInput(.focusAcquired) { stop() }
+            stroke = ShortcutCaptureStroke(modifierOnly: stroke.modifierOnly, heldFlags: NSEvent.modifierFlags)
+            if onInput(.preview(stroke.previewKeycaps)) { stop() }
         }
 
         override func viewWillMove(toWindow newWindow: NSWindow?) {
@@ -464,18 +485,9 @@ struct ShortcutKeyboardCapture: NSViewRepresentable {
             super.viewWillMove(toWindow: newWindow)
         }
 
-        override func resignFirstResponder() -> Bool {
-            let resigned = super.resignFirstResponder()
-            if resigned, monitor != nil {
-                stop(restoreFocus: false)
-                _ = onInput(.cancel)
-            }
-            return resigned
-        }
-
         private func filter(_ event: NSEvent) -> NSEvent? {
-            guard let window, event.window === window, window.isKeyWindow,
-                  window.firstResponder === self else { return event }
+            guard let window, window.isKeyWindow, Self.activeCapture === self,
+                  event.window == nil || event.window === window else { return event }
             switch event.type {
             case .keyDown, .keyUp, .flagsChanged:
                 let before = stroke.previewKeycaps
@@ -496,17 +508,14 @@ struct ShortcutKeyboardCapture: NSViewRepresentable {
             _ = onInput(.cancel)
         }
 
-        func stop(restoreFocus: Bool = true) {
-            awaitingFocus = false
+        func stop() {
+            awaitingStart = false
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
             if let windowObserver { NotificationCenter.default.removeObserver(windowObserver) }
             windowObserver = nil
             stroke = ShortcutCaptureStroke(modifierOnly: stroke.modifierOnly)
-            if restoreFocus, let window, window.firstResponder === self {
-                _ = window.makeFirstResponder(previousResponder)
-            }
-            previousResponder = nil
+            if Self.activeCapture === self { Self.activeCapture = nil }
         }
     }
 }

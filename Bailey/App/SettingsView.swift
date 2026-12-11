@@ -86,20 +86,17 @@ struct SettingsView: View {
 
     private func receiveShortcutKeySearch(_ input: ShortcutCaptureInput) -> Bool {
         switch input {
-        case .focusAcquired:
-            shortcutKeySearchCapture = .recording([])
-            return false
         case .preview(let keys):
-            shortcutKeySearchCapture = .recording(keys)
+            shortcutKeyPreview = keys
             return false
         case .unsupported:
             return false
         case .binding(let binding):
             shortcutSearch.keyQuery = binding
-        case .cancel, .focusUnavailable:
+        case .cancel, .captureUnavailable:
             break
         }
-        shortcutKeySearchCapture = .idle
+        shortcutKeyPreview = nil
         return true
     }
 
@@ -124,7 +121,7 @@ struct SettingsView: View {
     @State private var excludedFilesDraft = SettingsRuleDraft()
     @State private var gitHostingDraft = SettingsRuleDraft()
     @State private var shortcutSearch = ShortcutSettingsSearch()
-    @State private var shortcutKeySearchCapture = ShortcutKeySearchCapture.idle
+    @State private var shortcutKeyPreview: [String]?
 
     init(application: WorkspaceApplication, settings: AppSettings = .shared) {
         self.application = application
@@ -213,11 +210,11 @@ struct SettingsView: View {
                                     prompt: Text("Search Shortcuts", tableName: "Settings"))
                         .background {
                             // The native toolbar may rehost the changing keycap while recording.
-                            if shortcutKeySearchCapture != .idle {
+                            if shortcutKeyPreview != nil {
                                 ShortcutKeyboardCapture(onInput: receiveShortcutKeySearch)
                             }
                         }
-                        .onDisappear { shortcutKeySearchCapture = .idle }
+                        .onDisappear { shortcutKeyPreview = nil }
                 } else {
                     form
                 }
@@ -248,7 +245,7 @@ struct SettingsView: View {
                 }
                 if selectedPage == .shortcuts {
                     ToolbarItem(placement: .primaryAction) {
-                        ShortcutKeySearchButton(query: $shortcutSearch.keyQuery, capture: $shortcutKeySearchCapture)
+                        ShortcutKeySearchButton(query: $shortcutSearch.keyQuery, preview: $shortcutKeyPreview)
                     }
                 }
                 if selectedPage.category == .spaces {
