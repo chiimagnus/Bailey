@@ -535,6 +535,21 @@ final class Project: nonisolated Identifiable {
             let file = FileTab(
                 path: path, backend: backend, workspaceIdentity: workspace, openingReadDirectory: openingReadDirectory
             )
+            // A new Markdown file inherits the most recently used ordinary
+            // Markdown surface in this project. Never change an existing tab
+            // or copy a split, and keep explicit link/source requests stronger.
+            if file.previewKind == .markdown, case .current = surface {
+                let target = groupID.flatMap { dock.root.group(id: $0)?.selected } ?? dock.activeGroup?.selected
+                let preferred = target?.contentTabID.flatMap { id in tabs.first { $0.id == id } }
+                let preview = recentTabTarget(preferring: preferred) { previous -> Bool? in
+                    guard case .file(let document) = previous.content,
+                          document.previewKind == .markdown else { return nil }
+                    if target == .filePreview(previous.id) { return true }
+                    if target == .tab(previous.id) { return document.showsFilePreview }
+                    return document.showsFilePreview || dock.group(containing: .filePreview(previous.id))?.selected == .filePreview(previous.id)
+                } ?? false
+                file.setFilePreview(preview)
+            }
             // Direct Files/Finder opens can prepare their editor before mount.
             if directSourceOpen, let language = file.sourceLanguageForPresentation(previewOnly: false) {
                 HighlightQueryCache.shared.prepare(language)

@@ -6,6 +6,73 @@ import XCTest
 @MainActor
 final class MarkdownNavigationTests: XCTestCase {
 
+    func testNewMarkdownFilesInheritTheRecentSurfaceButDiffAndExistingTabsKeepTheirModes() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let project = Project(customDirectory: root.path, layout: .init())
+        defer { project.terminateAll() }
+        func path(_ name: String) throws -> String {
+            let url = root.appending(path: name)
+            try Data("# Document\n".utf8).write(to: url)
+            return url.path
+        }
+        func displayed(_ mode: FilePreviewMode, path: String) throws -> PaneTab {
+            let tab = try XCTUnwrap(project.selectedTab)
+            guard case .file(let file) = tab.content else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            XCTAssertEqual(file.path, path)
+            XCTAssertEqual(project.filePreviewMode(for: tab), mode)
+            return tab
+        }
+
+        let a = try path("a.md")
+        project.openFile(a)
+        let first = try displayed(.source, path: a)
+        project.setFilePreviewMode(.preview, for: first)
+        let b = try path("b.MARKDOWN")
+        project.openLocalFile(b)
+        _ = try displayed(.preview, path: b)
+        let c = try path("c.md")
+        project.browseFile(c)
+        _ = try displayed(.preview, path: c)
+        let source = try path("source.swift")
+        project.openFile(source)
+        _ = try displayed(.source, path: source)
+        let d = try path("d.md")
+        project.openFile(d)
+        let fourth = try displayed(.preview, path: d)
+
+        project.openDiff(repoRoot: root.path, path: "d.md", staged: false, untracked: true, origPath: nil)
+        let diffTab = try XCTUnwrap(project.selectedTab)
+        guard case .diff(let diff) = diffTab.content else { return XCTFail("Expected Git Diff") }
+        XCTAssertFalse(diff.showsVersionPreview)
+        let e = try path("e.md")
+        project.openFile(e)
+        let fifth = try displayed(.preview, path: e)
+        project.setFilePreviewMode(.source, for: fifth)
+        let f = try path("f.md")
+        project.openFile(f)
+        _ = try displayed(.source, path: f)
+        project.openFile(d)
+        XCTAssertTrue(try displayed(.preview, path: d) === fourth)
+        project.setFilePreviewMode(.sideBySide, for: fourth)
+        project.dock.select(.filePreview(fourth.id))
+        let g = try path("g.md")
+        project.openFile(g)
+        _ = try displayed(.preview, path: g)
+        XCTAssertEqual(project.filePreviewMode(for: fourth), .sideBySide)
+        project.selectTab(first.id)
+        project.openFile(a)
+        XCTAssertTrue(try displayed(.preview, path: a) === first)
+
+        let other = Project(customDirectory: root.path, layout: .init())
+        defer { other.terminateAll() }
+        other.openFile(a)
+        XCTAssertEqual(other.filePreviewMode(for: try XCTUnwrap(other.selectedTab)), .source)
+    }
+
     func testMarkdownWebLinksFollowLiveBrowserPreferenceWithoutChangingLocalNavigation() async throws {
         continueAfterFailure = false
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
