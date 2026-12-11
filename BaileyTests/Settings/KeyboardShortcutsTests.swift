@@ -1239,7 +1239,13 @@ final class KeyboardShortcutsTests: XCTestCase {
                 XCTAssertEqual($0 as? ShortcutBindingError, .conflict(owner), owner.rawValue)
             }
         }
-        for wire in ["shift+command+=", "shift+command+plus", "command+!"] {
+        for wire in ["shift+command+=", "shift+command+plus"] {
+            let binding = try XCTUnwrap(ShortcutBinding(configValue: wire))
+            XCTAssertThrowsError(try settings.setShortcut(binding, for: .newWindow), wire) {
+                XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.zoomIn), wire)
+            }
+        }
+        for wire in ["command+!"] {
             let binding = try XCTUnwrap(ShortcutBinding(configValue: wire))
             XCTAssertThrowsError(try settings.setShortcut(binding, for: .newWindow), wire) {
                 XCTAssertEqual($0 as? ShortcutBindingError, .unsupported, wire)
@@ -1377,6 +1383,104 @@ final class KeyboardShortcutsTests: XCTestCase {
         }
     }
 
+    func testShiftedEqualCanBeRecordedAndReassignedAfterZoomIsUnbound() throws {
+        let settings = load()
+        let expected = try XCTUnwrap(ShortcutBinding(configValue: "shift+command+="))
+        func event(down: Bool, code: UInt16 = 24, bits: UInt = 0, shift: Bool = true) throws -> NSEvent {
+            let cg = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down))
+            let flags = shift ? NSEvent.ModifierFlags.command.union(.shift) : .command
+            cg.flags = CGEventFlags(rawValue: UInt64(flags.rawValue | bits))
+            return try XCTUnwrap(NSEvent(cgEvent: cg))
+        }
+        let down = try event(down: true)
+        guard down.characters(byApplyingModifiers: .command) == "=",
+              down.characters(byApplyingModifiers: [.command, .shift]) == "+" else {
+            throw XCTSkip("The active Command layout does not produce + from Shift-Equal")
+        }
+        var recorder = ShortcutCaptureStroke()
+        XCTAssertNil(recorder.receive(down))
+        XCTAssertEqual(recorder.previewKeycaps, expected.keycaps)
+        XCTAssertEqual(recorder.receive(try event(down: false)), .binding(expected))
+        let before = try Data(contentsOf: configURL)
+        XCTAssertThrowsError(try settings.setShortcut(expected, for: .toggleLeftPanels)) {
+            XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.zoomIn))
+        }
+        XCTAssertEqual(try Data(contentsOf: configURL), before)
+        try settings.setShortcut(nil, for: .zoomIn)
+        try settings.setShortcut(expected, for: .toggleLeftPanels)
+        let restored = load()
+        XCTAssertEqual(restored.shortcutBinding(for: .toggleLeftPanels), expected)
+        XCTAssertNil(restored.shortcutBinding(for: .zoomIn))
+        var calls = 0
+        let menu = NSHostingMenu(rootView: Button("Run") { calls += 1 }
+            .keyboardShortcut(restored.shortcut(for: .toggleLeftPanels)))
+        menu.update()
+        XCTAssertTrue(menu.performKeyEquivalent(with: down))
+        XCTAssertEqual(calls, 1)
+        XCTAssertFalse(menu.performKeyEquivalent(with: try event(down: true, shift: false)))
+        XCTAssertFalse(menu.performKeyEquivalent(with: try event(down: true, code: 69, shift: false)))
+        XCTAssertThrowsError(try restored.resetShortcut(for: .zoomIn)) {
+            XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.toggleLeftPanels))
+        }
+        try restored.setShortcut(nil, for: .toggleLeftPanels)
+        try restored.resetShortcut(for: .zoomIn)
+        XCTAssertEqual(restored.shortcutBinding(for: .zoomIn), ShortcutCommand.zoomIn.defaultBinding)
+    }
+
+    func testPlusEquivalentConflictsAndSidedMatching() throws {
+        let settings = load()
+        let plus = try XCTUnwrap(ShortcutBinding(configValue: "command+plus"))
+        let shifted = try XCTUnwrap(ShortcutBinding(configValue: "shift+command+="))
+        let shiftedPlus = try XCTUnwrap(ShortcutBinding(configValue: "shift+command+plus"))
+        XCTAssertTrue(plus.overlaps(shifted))
+        XCTAssertTrue(shifted.overlaps(plus))
+        XCTAssertTrue(plus.overlaps(shiftedPlus))
+        XCTAssertTrue(shiftedPlus.overlaps(shifted))
+        XCTAssertTrue(plus.matches(shifted))
+        XCTAssertFalse(shifted.matches(plus))
+        XCTAssertFalse(plus.overlaps(.init(key: "=", modifiers: .command)))
+        XCTAssertFalse(plus.matches(shiftedPlus))
+        let controlPlus = try XCTUnwrap(ShortcutBinding(configValue: "control+command+plus"))
+        let controlEqual = try XCTUnwrap(ShortcutBinding(configValue: "control+shift+command+="))
+        XCTAssertTrue(controlPlus.overlaps(controlEqual))
+        XCTAssertFalse(plus.overlaps(controlEqual))
+        let leftPlus = try XCTUnwrap(ShortcutBinding(configValue: "left-command+plus"))
+        let rightEqual = try XCTUnwrap(ShortcutBinding(configValue: "shift+right-command+="))
+        XCTAssertFalse(leftPlus.overlaps(rightEqual))
+        XCTAssertFalse(leftPlus.matches(rightEqual))
+        let leftEqual = try XCTUnwrap(ShortcutBinding(configValue: "left-shift+left-command+="))
+        XCTAssertTrue(leftPlus.overlaps(leftEqual))
+        XCTAssertTrue(leftPlus.matches(leftEqual))
+        try settings.setShortcut(nil, for: .zoomIn)
+        try settings.setShortcut(leftPlus, for: .toggleLeftPanels)
+        try settings.setShortcut(rightEqual, for: .toggleRightPanels)
+        let restored = load()
+        XCTAssertEqual(restored.shortcutBinding(for: .toggleLeftPanels), leftPlus)
+        XCTAssertEqual(restored.shortcutBinding(for: .toggleRightPanels), rightEqual)
+        for (code, flags, expected) in [
+            (UInt16(24), NSEvent.ModifierFlags.command.rawValue | NSEvent.ModifierFlags.shift.rawValue | 8 | 2, ShortcutCommand.toggleLeftPanels),
+            (UInt16(24), NSEvent.ModifierFlags.command.rawValue | NSEvent.ModifierFlags.shift.rawValue | 16 | 2, ShortcutCommand.toggleRightPanels),
+            (UInt16(69), NSEvent.ModifierFlags.command.rawValue | 8, ShortcutCommand.toggleLeftPanels),
+        ] {
+            let cg = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true))
+            cg.flags = CGEventFlags(rawValue: UInt64(flags))
+            let event = try XCTUnwrap(NSEvent(cgEvent: cg))
+            if code == 24 && event.characters(byApplyingModifiers: [.command, .shift]) != "+" {
+                throw XCTSkip("The active Command layout does not produce + from Shift-Equal")
+            }
+            XCTAssertEqual(restored.sidedShortcut(matching: event)?.0, expected)
+        }
+
+        try """
+        shortcuts.zoom-in = "command+plus"
+        shortcuts.toggle-left-panels = "shift+command+="
+        """.write(to: configURL, atomically: true, encoding: .utf8)
+        let conflict = load()
+        XCTAssertEqual(conflict.shortcutIssue(for: .toggleLeftPanels), .conflict(.zoomIn))
+        XCTAssertNil(conflict.shortcutBinding(for: .toggleLeftPanels))
+        XCTAssertEqual(conflict.shortcutBinding(for: .zoomIn), plus)
+    }
+
     func testCurrentNativeZoomPlusAndShiftedEqualAreNotBothAdvertisedAsAvailable() throws {
         let settings = load()
         let shortcut = try XCTUnwrap(settings.shortcut(for: .zoomIn))
@@ -1399,7 +1503,7 @@ final class KeyboardShortcutsTests: XCTestCase {
         for wire in ["shift+command+=", "shift+command+plus"] {
             let binding = try XCTUnwrap(ShortcutBinding(configValue: wire))
             XCTAssertThrowsError(try settings.setShortcut(binding, for: .newWindow)) {
-                XCTAssertEqual($0 as? ShortcutBindingError, .unsupported)
+                XCTAssertEqual($0 as? ShortcutBindingError, .conflict(.zoomIn))
             }
         }
     }

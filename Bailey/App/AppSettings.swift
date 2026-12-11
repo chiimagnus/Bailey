@@ -304,7 +304,7 @@ final class AppSettings {
     func sidedShortcut(matching event: NSEvent) -> (ShortcutCommand, ShortcutBinding)? {
         guard !shortcutPreferences.sidedBindings.isEmpty, event.type == .keyDown,
               case .binding(let stroke) = ShortcutCaptureStroke.input(for: event) else { return nil }
-        return shortcutPreferences.sidedBindings.first { $0.value.matches(stroke) }
+        return shortcutPreferences.sidedBindings.first { $0.value.matches(stroke, event: event) }
             .map { ($0.key, $0.value) }
     }
 

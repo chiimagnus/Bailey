@@ -557,18 +557,40 @@ struct ShortcutBinding: Hashable {
 
     var withoutSides: Self { Self(key: key, modifiers: modifiers) }
 
+    // A native plus equivalent can also consume Shift-Equal on layouts where
+    // that chord produces "+". Reserve the shared activation across layouts
+    // without rewriting the stored logical key or losing sided modifiers.
+    private var activationPatterns: [Self] {
+        guard key == "+" else { return [self] }
+        return [self, Self(key: "=", modifiers: modifiers.union(.shift),
+                           left: leftModifiers, right: rightModifiers)]
+    }
+
     /// An unspecified side overlaps either side, but opposing qualified sides do not overlap.
     func overlaps(_ other: Self) -> Bool {
-        key == other.key && modifiers == other.modifiers
-            && leftModifiers.isDisjoint(with: other.rightModifiers)
-            && rightModifiers.isDisjoint(with: other.leftModifiers)
+        activationPatterns.contains { lhs in
+            other.activationPatterns.contains { rhs in
+                lhs.key == rhs.key && lhs.modifiers == rhs.modifiers
+                    && lhs.leftModifiers.isDisjoint(with: rhs.rightModifiers)
+                    && lhs.rightModifiers.isDisjoint(with: rhs.leftModifiers)
+            }
+        }
     }
 
     /// For a real stroke, absent device-specific bits must never invent a side.
-    func matches(_ stroke: Self) -> Bool {
-        key == stroke.key && modifiers == stroke.modifiers
-            && leftModifiers.isSubset(of: stroke.leftModifiers)
-            && rightModifiers.isSubset(of: stroke.rightModifiers)
+    func matches(_ stroke: Self, event: NSEvent? = nil) -> Bool {
+        activationPatterns.contains { pattern in
+            guard pattern.key == stroke.key, pattern.modifiers == stroke.modifiers,
+                  pattern.leftModifiers.isSubset(of: stroke.leftModifiers),
+                  pattern.rightModifiers.isSubset(of: stroke.rightModifiers) else { return false }
+            // The real event must produce plus in its current layout; a
+            // potential overlap alone is not enough to dispatch a sided action.
+            if pattern.key != key, let event {
+                let flags: NSEvent.ModifierFlags = modifiers.contains(.command) ? [.command, .shift] : .shift
+                return event.characters(byApplyingModifiers: flags) == "+"
+            }
+            return true
+        }
     }
 
     func replacingKey(_ key: Character) -> Self {
@@ -599,17 +621,11 @@ struct ShortcutBinding: Hashable {
     fileprivate var isSupportedCustomKey: Bool {
         let recognized: EventModifiers = [.control, .option, .shift, .command]
         guard modifiers.subtracting(recognized).isEmpty else { return false }
-        if Self.namedKeys.contains(where: { $0.key == key }) {
-            // AppKit treats the produced plus and Shift+Equal as overlapping native
-            // equivalents. Keep the stock Zoom binding and the existing canonical
-            // input boundary until equivalent-key ownership is resolved together.
-            return key != "+"
-        }
+        if Self.namedKeys.contains(where: { $0.key == key }) { return true }
         if !key.isASCII {
             return key.unicodeScalars.count == 1 && (key.isLetter || key.isNumber || key.isPunctuation || key.isSymbol)
         }
         if key.isLetter || key.isNumber { return true }
-        if modifiers == [.shift, .command] && key == "=" { return false }
         // Canonical unshifted ASCII punctuation. The recorder retains Shift
         // explicitly instead of storing the symbol produced by Shift.
         return ",.-=[]/;\\'`".contains(key)
