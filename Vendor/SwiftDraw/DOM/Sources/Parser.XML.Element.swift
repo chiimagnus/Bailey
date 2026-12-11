@@ -235,6 +235,7 @@ extension XMLParser {
     func parseError(for error: any Swift.Error, parsing element: XML.Element, with options: Options) -> XMLParser.Error?
     {
         guard options.contains(.skipInvalidElements) == false else {
+            LogSink.omit(element.name)
             Self.logParsingError(for: error, filename: filename, parsing: element)
             return nil
         }
@@ -419,13 +420,11 @@ extension XMLParser {
     func parseStyleAttributes(_ data: String) throws -> [String: String] {
         var style = [String: String]()
 
-        let data = Self.removeCSSComments(from: data)
-        for declaration in data.split(separator: ";", omittingEmptySubsequences: true) {
-            guard let colon = declaration.firstIndex(of: ":") else { continue }
-            let key = declaration[declaration.startIndex..<colon].trimmingCharacters(in: .whitespacesAndNewlines)
-            let value = declaration[declaration.index(after: colon)...].trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !key.isEmpty, !value.isEmpty else { continue }
-            style[key] = value
+        let declarations = Self.parseCSSDeclarations(
+            Self.removeCSSComments(from: data), preserveWideKeywords: true)
+        // Use the same grammar as presentation properties, including quoted semicolons.
+        for declaration in declarations.filter({ !$0.important }) + declarations.filter(\.important) {
+            style[declaration.name] = declaration.value
         }
         return style
     }

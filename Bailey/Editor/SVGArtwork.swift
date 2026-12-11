@@ -91,11 +91,11 @@ nonisolated enum SVGArtwork {
 
     static func parse(_ data: Data) throws -> Vector {
         let cleaned = try sanitizedXML(data)
-        guard let svg = SVG(xml: cleaned.xml),
-              svg.size.width.isFinite, svg.size.height.isFinite,
-              svg.size.width > 0, svg.size.height > 0 else { throw CocoaError(.fileReadCorruptFile) }
+        guard let parsed = SVG.parseReportingOmissions(cleaned.xml),
+              parsed.image.size.width.isFinite, parsed.image.size.height.isFinite,
+              parsed.image.size.width > 0, parsed.image.size.height > 0 else { throw CocoaError(.fileReadCorruptFile) }
         try Task.checkCancellation()
-        return Vector(image: svg, omitted: cleaned.omitted)
+        return Vector(image: parsed.image, omitted: Set(cleaned.omitted + parsed.omitted).sorted())
     }
 
     static func viewport(_ data: Data) throws -> Vector {
@@ -196,6 +196,7 @@ nonisolated enum SVGArtwork {
         var nodes = 0
         var bytes = 0
         var pixels = 0
+        var fontBytes = 0
         var depth = 0
     }
 
@@ -271,16 +272,10 @@ nonisolated enum SVGArtwork {
         return declaration + source[end...]
     }
 
-    private static let instanceTargets: Set<String> = [
-        "svg", "g", "rect", "circle", "ellipse", "line", "polygon", "polyline", "path", "text", "use", "symbol", "image",
+    private static let fragmentReferences: Set<String> = [
+        "use", "textPath", "pattern", "linearGradient", "radialGradient", "filter", "feImage",
     ]
-    private static let allowed = instanceTargets.union([
-        "a", "defs", "title", "desc", "tspan", "linearGradient", "radialGradient", "stop", "pattern",
-        "clipPath", "mask", "filter", "feGaussianBlur", "feOffset", "feBlend", "feComposite",
-        "feFlood", "feMerge", "feMergeNode", "feColorMatrix", "feDropShadow",
-    ])
-
-    private static let fragmentReferences: Set<String> = ["use", "pattern", "linearGradient", "radialGradient"]
+    private static let rasterReferences: Set<String> = ["image", "feImage"]
 
     /// Only a validated, self-contained PNG or JPEG is passed to SwiftDraw's image decoder.
     private static func embeddedRaster(_ href: String) throws -> (href: String, pixels: Int)? {
@@ -307,11 +302,9 @@ nonisolated enum SVGArtwork {
         try Task.checkCancellation()
         guard depth <= depthLimit, budget > 0 else { throw WorkspaceError.tooLarge }
         budget -= 1
-        // An SVG hyperlink is a graphical container even without an action.
-        // Rename it to an inert group; the attribute pass removes its href.
-        if element.localName == "a" { element.name = "g" }
+        // A hyperlink remains a graphical container; its href is removed below.
         let kind = element.localName ?? ""
-        if fragmentReferences.contains(kind) || kind == "image" {
+        if fragmentReferences.contains(kind) || rasterReferences.contains(kind) {
             let attributes = element.attributes ?? []
             let reference = attributes.first { $0.name == "href" }
                 ?? attributes.first { $0.name == "xlink:href" }
@@ -320,11 +313,14 @@ nonisolated enum SVGArtwork {
                 attribute.detach()
             }
             var accepted: String?
-            if kind == "image" {
+            if kind == "feImage", let href, localFragment(href) != nil {
+                accepted = href
+                references.append(element)
+            } else if rasterReferences.contains(kind) {
                 if let href, let raster = try embeddedRaster(href) {
                     accepted = raster.href
                     images[raster.href] = Expansion(pixels: raster.pixels)
-                } else if let href {
+                } else if kind == "image", let href {
                     let prefix = "data:image/svg+xml;base64,"
                     if href.hasPrefix(prefix),
                        let bytes = Data(base64Encoded: String(href.dropFirst(prefix.count)).filter { !$0.isWhitespace }) {
@@ -362,20 +358,29 @@ nonisolated enum SVGArtwork {
         for attribute in element.attributes ?? [] {
             let name = attribute.localName?.lowercased() ?? ""
             let value = attribute.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if attribute.name == "href", fragmentReferences.contains(kind) || kind == "image" { continue }
-            guard !name.hasPrefix("on"), name != "href", name != "base",
-                  !(name == "style" && value.contains("@")), let urls = localURLs(in: value) else {
+            if attribute.name == "href", fragmentReferences.contains(kind) || rasterReferences.contains(kind) { continue }
+            // A link target is inert in the native renderer. Preserve its literal value for CSS
+            // attribute selectors; only actual resource references go through resource validation.
+            if kind == "a", name == "href" { continue }
+            // CSS declarations are normalized together with the stylesheet below.
+            if name == "style" { continue }
+            guard !name.hasPrefix("on"), name != "href", name != "base", let urls = localURLs(in: value) else {
                 omitted.insert("@" + name)
                 attribute.detach()
                 continue
             }
-            if ["fill", "stroke", "style", "clip-path", "mask", "filter"].contains(name),
+            if ["fill", "stroke", "clip-path", "mask", "filter", "marker-start", "marker-mid", "marker-end"].contains(name),
                urls.value != value {
                 attribute.stringValue = urls.value
             }
         }
         for child in element.children ?? [] {
-            if let child = child as? XMLElement, let name = child.localName, allowed.contains(name) {
+            if let child = child as? XMLElement, let name = child.localName,
+               SVG.staticElementNames.contains(name) {
+                if name == "metadata" {
+                    // Metadata is non-graphical; preserve the element for sibling selectors.
+                    child.setChildren(nil)
+                }
                 try clean(child, depth: depth + 1, budget: &budget, references: &references, images: &images, omitted: &omitted)
             } else if child.kind != .text {
                 if child.kind == .element, let name = child.localName { omitted.insert(name) }
@@ -403,8 +408,13 @@ nonisolated enum SVGArtwork {
             if let href = reference.attribute(forName: "href")?.stringValue, let id = localFragment(href),
                let target = targets[id], let name = target.localName, target !== root {
                 guard !ambiguous.contains(id) else { throw CocoaError(.fileReadCorruptFile) }
-                let valid = kind == "use" ? instanceTargets.contains(name) :
-                    (kind == "pattern" ? name == "pattern" : ["linearGradient", "radialGradient"].contains(name))
+                let valid: Bool
+                switch kind {
+                case "use", "feImage": valid = SVG.graphicsElementNames.contains(name)
+                case "textPath": valid = ["path", "line", "polygon", "polyline", "rect", "circle", "ellipse"].contains(name)
+                case "pattern", "filter": valid = name == kind
+                default: valid = ["linearGradient", "radialGradient"].contains(name)
+                }
                 if valid { continue }
             }
             if kind == "use" {
@@ -416,25 +426,36 @@ nonisolated enum SVGArtwork {
             }
         }
 
+        // Resolve selectors against the final structure, including the removal
+        // of invalid references above, before expanding any paint or filter.
+        guard let styles = try SVG.prepareStaticStyles(
+            in: root, maximumDepth: depthLimit, maximumEvaluations: 2_000_000, maximumFontBytes: byteLimit,
+            normalize: { localURLs(in: $0)?.value }
+        ) else { throw WorkspaceError.tooLarge }
+        omitted.formUnion(styles.omitted)
+
         var nodes = nodeLimit
         var bytes = byteLimit
         var pixels = RasterPreview.pixelLimit
+        var fontBytes = byteLimit - styles.fontBytes
         var deepest = 0
-        func visit(_ element: XMLElement, depth: Int, path: Set<String>, inheritedPaints: Set<String>) throws {
+        func visit(_ element: XMLElement, depth: Int, path: Set<String>, inheritedPaints: Set<String>,
+                   inheritedMarkers: [String: URL]) throws {
             try Task.checkCancellation()
             guard depth <= depthLimit, nodes > 0 else { throw WorkspaceError.tooLarge }
             nodes -= 1
             deepest = max(deepest, depth)
-            if element.localName == "image", let href = element.attribute(forName: "href")?.stringValue,
+            if rasterReferences.contains(element.localName ?? ""), let href = element.attribute(forName: "href")?.stringValue,
                let image = images[href] {
                 nodes -= image.nodes
                 pixels -= image.pixels
+                fontBytes -= image.fontBytes
                 // The attribute cost below already includes the encoded image.
                 // Count expanded vector geometry beyond that representation.
                 bytes -= max(0, image.bytes - href.utf8.count)
                 if image.nodes > 0 { deepest = max(deepest, depth + 1 + image.depth) }
             }
-            guard nodes >= 0, pixels >= 0, deepest <= depthLimit else { throw WorkspaceError.tooLarge }
+            guard nodes >= 0, pixels >= 0, fontBytes >= 0, deepest <= depthLimit else { throw WorkspaceError.tooLarge }
             let attributes = element.attributes ?? []
             let children = element.children ?? []
             bytes -= (element.name?.utf8.count ?? 0) + attributes.reduce(0) { cost, attribute in
@@ -444,27 +465,38 @@ nonisolated enum SVGArtwork {
             }
             guard bytes >= 0 else { throw WorkspaceError.tooLarge }
 
-            func follow(_ id: String, paints: Set<String> = []) throws {
+            func follow(_ id: String, paints: Set<String> = [], markers: [String: URL] = [:]) throws {
                 guard let target = targets[id] else { return }
                 guard !ambiguous.contains(id), !path.contains(id) else {
                     throw CocoaError(.fileReadCorruptFile)
                 }
                 guard path.count < referenceDepthLimit else { throw WorkspaceError.tooLarge }
-                try visit(target, depth: depth + 1, path: path.union([id]), inheritedPaints: paints)
+                try visit(target, depth: depth + 1, path: path.union([id]), inheritedPaints: paints,
+                          inheritedMarkers: markers)
             }
 
             var paints = inheritedPaints
-            for attribute in attributes where attribute.name != "href" {
-                for id in localURLs(in: attribute.stringValue ?? "")?.fragments ?? [] {
-                    guard !ambiguous.contains(id) else { throw CocoaError(.fileReadCorruptFile) }
-                    switch targets[id]?.localName {
-                    case "linearGradient", "radialGradient", "pattern":
-                        paints.insert(id)
-                    case "clipPath", "mask", "filter":
-                        try follow(id)
-                    default:
-                        break
-                    }
+            let identity = ObjectIdentifier(element)
+            let markers = inheritedMarkers.merging(styles.markers[identity] ?? [:]) { _, local in local }
+            if let count = styles.vertices[identity], count > 0 {
+                for (position, url) in markers {
+                    guard let id = url.fragment(percentEncoded: false), targets[id]?.localName == "marker" else { continue }
+                    let repetitions = position == "mid" ? max(0, count - 2) : 1
+                    for _ in 0..<repetitions { try follow(id) }
+                }
+            }
+            let fragments = attributes.filter { $0.name != "href" }.flatMap {
+                localURLs(in: $0.stringValue ?? "")?.fragments ?? []
+            } + (styles.references[ObjectIdentifier(element)] ?? [])
+            for id in fragments {
+                guard !ambiguous.contains(id) else { throw CocoaError(.fileReadCorruptFile) }
+                switch targets[id]?.localName {
+                case "linearGradient", "radialGradient", "pattern":
+                    paints.insert(id)
+                case "clipPath", "mask", "filter":
+                    try follow(id)
+                default:
+                    break
                 }
             }
             for id in paints {
@@ -473,15 +505,17 @@ nonisolated enum SVGArtwork {
             }
             if fragmentReferences.contains(element.localName ?? ""),
                let href = element.attribute(forName: "href")?.stringValue, let id = localFragment(href) {
-                try follow(id, paints: element.localName == "use" ? paints : [])
+                let isUse = element.localName == "use"
+                try follow(id, paints: isUse ? paints : [], markers: isUse ? markers : [:])
             }
             for child in children.compactMap({ $0 as? XMLElement }) {
-                try visit(child, depth: depth + 1, path: path, inheritedPaints: paints)
+                try visit(child, depth: depth + 1, path: path, inheritedPaints: paints,
+                          inheritedMarkers: markers)
             }
         }
-        try visit(root, depth: 0, path: [], inheritedPaints: [])
+        try visit(root, depth: 0, path: [], inheritedPaints: [], inheritedMarkers: [:])
         return Expansion(nodes: nodeLimit - nodes, bytes: byteLimit - bytes,
-                         pixels: RasterPreview.pixelLimit - pixels, depth: deepest)
+                         pixels: RasterPreview.pixelLimit - pixels, fontBytes: byteLimit - fontBytes, depth: deepest)
     }
 
     private static func localFragment(_ value: String) -> String? {

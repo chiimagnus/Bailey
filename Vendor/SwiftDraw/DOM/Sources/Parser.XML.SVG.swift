@@ -70,8 +70,9 @@ package extension XMLParser {
             svg.x = parseDefaultedLength(att, "x", .horizontal)
             svg.y = parseDefaultedLength(att, "y", .vertical)
         } else {
-            var width = try resolveRootDimension(widthRaw, viewport: defaultViewport?.width, attribute: "width")
-            var height = try resolveRootDimension(heightRaw, viewport: defaultViewport?.height, attribute: "height")
+            let intrinsicFallback = viewBox == nil ? Viewport(width: 300, height: 150) : nil
+            var width = try resolveRootDimension(widthRaw, viewport: defaultViewport?.width ?? intrinsicFallback?.width, attribute: "width")
+            var height = try resolveRootDimension(heightRaw, viewport: defaultViewport?.height ?? intrinsicFallback?.height, attribute: "height")
 
             // only one side given: the other follows the viewBox's aspect ratio (SVG 2 §8.2, CSS
             // replaced elements with an intrinsic ratio), as in Chrome and Safari
@@ -83,19 +84,8 @@ package extension XMLParser {
                 }
             }
 
-            width = width ?? viewBox?.width ?? defaultViewport?.width
-            height = height ?? viewBox?.height ?? defaultViewport?.height
-
-            guard let w = width else {
-                throw XMLParser.Error.unresolvableDimension(
-                    reason: makeUnresolvedReason(attribute: "width", raw: widthRaw, hasViewBox: viewBox != nil)
-                )
-            }
-            guard let h = height else {
-                throw XMLParser.Error.unresolvableDimension(
-                    reason: makeUnresolvedReason(attribute: "height", raw: heightRaw, hasViewBox: viewBox != nil)
-                )
-            }
+            let w = width ?? viewBox?.width ?? defaultViewport?.width ?? 300
+            let h = height ?? viewBox?.height ?? defaultViewport?.height ?? 150
 
             // fractional sizes are kept, but a size past Int (or infinite or NaN) is rejected:
             // callers make pixel buffers from it, and Int(size) traps
@@ -182,10 +172,20 @@ package extension XMLParser {
     }
 
     /// The elements `parseGraphicsElement(_:)` parses.
-    static let graphicsElementNames: Set<String> = [
+    package static let graphicsElementNames: Set<String> = [
         "g", "line", "circle", "ellipse", "rect", "polyline", "polygon", "path", "text",
         "a", "use", "switch", "image", "svg", "symbol",
     ]
+
+    /// Static elements implemented by the DOM and layer tree, including non-painting resources.
+    package static let staticElementNames = graphicsElementNames.union([
+        "style", "defs", "title", "desc", "metadata", "tspan", "textPath",
+        "linearGradient", "radialGradient", "stop", "pattern", "clipPath", "mask", "marker",
+        "filter", "feGaussianBlur", "feOffset", "feBlend", "feComposite", "feFlood",
+        "feMerge", "feMergeNode", "feColorMatrix", "feDropShadow", "feComponentTransfer",
+        "feFuncR", "feFuncG", "feFuncB", "feFuncA", "feMorphology", "feTurbulence",
+        "feConvolveMatrix", "feImage", "font", "font-face", "glyph", "missing-glyph", "hkern",
+    ])
 
     func parseViewBox(_ data: String?) throws -> DOM.SVG.ViewBox? {
         guard let data = data else { return nil }
@@ -289,21 +289,6 @@ package extension XMLParser {
 
     func popViewport() {
         lengthContext.viewports.removeLast()
-    }
-
-    func makeUnresolvedReason(attribute: String, raw: String?, hasViewBox: Bool) -> String {
-        if let raw, raw.contains("%") {
-            return
-                "<svg> \(attribute)=\"\(raw)\" cannot be resolved without a viewBox or an explicit viewport (--size on the command line)"
-        }
-        if raw == nil {
-            if hasViewBox {
-                return "<svg> \(attribute) attribute is missing"
-            }
-            return
-                "<svg> \(attribute) attribute is missing and no viewBox or explicit viewport (--size on the command line) was provided"
-        }
-        return "<svg> \(attribute)=\"\(raw ?? "")\" cannot be resolved"
     }
 
     // search all nodes within document for any defs

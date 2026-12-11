@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import Darwin
 import ImageIO
 import WebKit
@@ -28,6 +29,374 @@ final class SVGArtworkTests: XCTestCase {
         <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
           "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
         """#
+
+    func testNotationStylesheetCascadeAndCurrentColorAcrossNativeOutputs() async throws {
+        // Verovio scores put their staff strokes and hidden placeholders in a scoped sheet.
+        let source = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="80" height="40" id="score">
+              <style type="text/css"><![CDATA[
+                #score path {stroke:currentColor; stroke-width:4}
+                #score g.cursor {color:blue; fill:blue}
+                #score g.cursor.chord {color:green}
+                #score g.placeholder {visibility:hidden}
+                #score .accent {fill:red !important}
+              ]]></style>
+              <svg viewBox="0 0 80 40" color="black">
+                <path d="M4 8 H76"/>
+                <g class="cursor chord"><path d="M4 16 H76"/></g>
+                <g class="placeholder"><rect x="4" y="22" width="16" height="12"/></g>
+                <rect class="accent" x="40" y="22" width="24" height="12" style="fill:blue"/>
+              </svg>
+            </svg>
+            """.utf8)
+        let artwork = try SVGArtwork.viewport(source)
+        XCTAssertTrue(artwork.omitted.isEmpty, "\(artwork.omitted)")
+        let expected = try await referencePixels(source, coordinates: [[20, 8], [20, 16], [12, 28], [50, 28]])
+        XCTAssertGreaterThan(expected[0][3], 240)
+        XCTAssertGreaterThan(expected[1][1], 100)
+        XCTAssertEqual(expected[2][3], 0)
+        XCTAssertGreaterThan(expected[3][0], 240)
+        let png = try await SVGArtwork.png(artwork, options: .init(width: 80, height: 40))
+        let markdown = try MarkdownPicture.decode(source)
+        let viewport = try XCTUnwrap(SVGArtwork.Viewport(
+            region: CGRect(x: 0, y: 0, width: 80, height: 40), pixels: CGSize(width: 80, height: 40)))
+        let visible = try await SVGArtwork.renderViewport(artwork.image, viewport)
+        for image in [try XCTUnwrap(NSBitmapImageRep(data: png)?.cgImage), markdown.poster, visible] {
+            let bitmap = try sRGBBitmap(image)
+            for (point, rgba) in zip([[20, 8], [20, 16], [12, 28], [50, 28]], expected) {
+                let color = try XCTUnwrap(bitmap.colorAt(x: point[0] * bitmap.pixelsWide / 80,
+                                                       y: point[1] * bitmap.pixelsHigh / 40)?.usingColorSpace(.sRGB))
+                XCTAssertEqual(color.alphaComponent, CGFloat(rgba[3]) / 255, accuracy: 0.08)
+                if rgba[3] > 240 {
+                    XCTAssertEqual(color.redComponent, CGFloat(rgba[0]) / 255, accuracy: 0.08)
+                    XCTAssertEqual(color.greenComponent, CGFloat(rgba[1]) / 255, accuracy: 0.08)
+                    XCTAssertEqual(color.blueComponent, CGFloat(rgba[2]) / 255, accuracy: 0.08)
+                }
+            }
+        }
+    }
+
+    func testStylesheetReferencesUseTheSameExpansionBudgetAndKeepSafeRules() throws {
+        func source(repetitions: Int, css: String) -> Data {
+            let shapes = String(repeating: "<rect class=\"paint\" width=\"1\" height=\"1\"/>", count: repetitions)
+            let stops = String(repeating: "<stop offset=\"0\" stop-color=\"red\"/>", count: 31)
+            return Data("""
+                <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+                  <style>\(css)</style>
+                  <defs><linearGradient id="ink">\(stops)</linearGradient></defs>
+                  \(shapes)
+                </svg>
+                """.utf8)
+        }
+        let css = """
+            @import url('https://example.invalid/style.css');
+            @font-face {font-family:bad;src:url('file:///private/font.woff')}
+            .paint {fill:url('#ink');stroke:url('https://example.invalid/paint');opacity:1}
+            """
+        let cleaned = try SVGArtwork.sanitizedXML(source(repetitions: 5, css: css))
+        XCTAssertTrue(cleaned.omitted.contains("style"))
+        XCTAssertTrue(cleaned.xml.contains("url(#ink)"))
+        XCTAssertTrue(cleaned.xml.contains("opacity:1"))
+        XCTAssertFalse(cleaned.xml.contains("example.invalid"))
+        XCTAssertFalse(cleaned.xml.contains("file:///"))
+        XCTAssertNoThrow(try SVGArtwork.sanitizedXML(source(repetitions: 240, css: ".paint {fill:url(#ink)}")))
+        XCTAssertThrowsError(try SVGArtwork.sanitizedXML(source(repetitions: 260, css: ".paint {fill:url(#ink)}"))) {
+            guard case WorkspaceError.tooLarge = $0 else { return XCTFail("Expected expanded SVG limit: \($0)") }
+        }
+    }
+
+    func testExternalNotationCorpusRetainsStaffStrokesAndHiddenPlaceholders() async throws {
+        guard let path = ProcessInfo.processInfo.environment["BAILEY_NOTATION_SVG_SAMPLE"] else {
+            throw XCTSkip("Set BAILEY_NOTATION_SVG_SAMPLE to a Verovio arpeggiate-016.svg sample")
+        }
+        let source = try Data(contentsOf: URL(fileURLWithPath: path))
+        let vector = try SVGArtwork.viewport(source)
+        XCTAssertEqual(vector.omitted, [])
+        XCTAssertEqual(vector.image.size, CGSize(width: 1470, height: 2079))
+        let points = [[200, 72], [200, 73], [200, 85], [200, 86], [141, 35]]
+        let expected = try await referencePixels(source, coordinates: points)
+        XCTAssertTrue(expected.prefix(4).contains(where: { $0[3] > 100 }))
+        XCTAssertEqual(expected.last?[3], 0)
+        let png = try await SVGArtwork.png(vector, options: .init(width: 1470, height: 2079))
+        let bitmap = try sRGBBitmap(png)
+        for (point, rgba) in zip(points, expected) {
+            let color = try XCTUnwrap(bitmap.colorAt(x: point[0], y: point[1]))
+            XCTAssertEqual(color.alphaComponent, CGFloat(rgba[3]) / 255, accuracy: 0.15)
+        }
+    }
+
+    func testStaticContainersAndTextPathAreNotDroppedByThePreview() async throws {
+        let source = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="100" height="50">
+              <metadata>Non-graphical information</metadata>
+              <style>a .ink {fill:blue} switch rect {fill:green}</style>
+              <defs>
+                <path id="line" d="M10 38 H90"/>
+                <filter id="base"><feComponentTransfer><feFuncR type="linear" slope="0"/></feComponentTransfer></filter>
+                <filter id="derived" href="#base"/>
+              </defs>
+              <a><rect class="ink" x="4" y="4" width="16" height="12"/></a>
+              <switch><rect x="25" y="4" width="16" height="12"/></switch>
+              <rect x="50" y="4" width="16" height="12" fill="yellow" filter="url(#derived)"/>
+              <text font-size="12"><textPath href="#line">ABC</textPath></text>
+            </svg>
+            """.utf8)
+        let vector = try SVGArtwork.viewport(source)
+        XCTAssertEqual(vector.omitted, [])
+        // The derived filter must be equivalent to applying its base directly.
+        // WebKit does not consistently resolve href on a filter with no primitives.
+        let referenceSource = Data(String(decoding: source, as: UTF8.self)
+            .replacingOccurrences(of: "filter=\"url(#derived)\"", with: "filter=\"url(#base)\"").utf8)
+        let reference = try await referencePixels(referenceSource, coordinates: [[10, 10], [30, 10], [58, 10]])
+        XCTAssertEqual(reference.last, [0, 255, 0, 255])
+        let actual = try sRGBBitmap(try await SVGArtwork.png(vector, options: .init(width: 100, height: 50)))
+        for (coordinate, rgba) in zip([[10, 10], [30, 10], [58, 10]], reference) {
+            let color = try XCTUnwrap(actual.colorAt(x: coordinate[0], y: coordinate[1]))
+            XCTAssertEqual(color.redComponent, CGFloat(rgba[0]) / 255, accuracy: 0.08)
+            XCTAssertEqual(color.greenComponent, CGFloat(rgba[1]) / 255, accuracy: 0.08)
+            XCTAssertEqual(color.blueComponent, CGFloat(rgba[2]) / 255, accuracy: 0.08)
+            XCTAssertGreaterThan(color.alphaComponent, 0.9)
+        }
+        let textPixels = (29..<40).flatMap { y in
+            (10..<50).compactMap { x in actual.colorAt(x: x, y: y)?.alphaComponent }
+        }
+        XCTAssertTrue(textPixels.contains(where: { $0 > 0.5 }))
+    }
+
+    func testEmbeddedNotationFontUsesRealGlyphOutline() async throws {
+        guard let root = ProcessInfo.processInfo.environment["BAILEY_NOTATION_SVG_ROOT"] else {
+            throw XCTSkip("Set BAILEY_NOTATION_SVG_ROOT to the notation corpus")
+        }
+        let source = try Data(contentsOf: URL(fileURLWithPath: root)
+            .appendingPathComponent("rule-controls/direction-point/066.svg"))
+        let vector = try SVGArtwork.viewport(source)
+        XCTAssertTrue(vector.omitted.isEmpty, "\(vector.omitted)")
+        // Keep the actual font resource and do not permit network or file sources.
+        let sanitized = try SVGArtwork.sanitizedXML(source)
+        XCTAssertTrue(sanitized.xml.contains("@font-face"))
+        XCTAssertTrue(sanitized.xml.contains("base64,"))
+        let document = try XMLDocument(data: source, options: [.nodeLoadExternalEntitiesNever])
+        let sheets = try document.nodes(forXPath: "//*[local-name()='style']")
+        let css = try XCTUnwrap(sheets.compactMap(\.stringValue).first(where: { $0.contains("@font-face") }))
+        let encodedRange = try XCTUnwrap(css.range(of: "base64,[A-Za-z0-9+/=]+", options: .regularExpression))
+        let encoded = css[encodedRange].dropFirst("base64,".count)
+        let bytes = try XCTUnwrap(Data(base64Encoded: String(encoded)))
+        let provider = try XCTUnwrap(CGDataProvider(data: bytes as CFData))
+        let cgFont = try XCTUnwrap(CGFont(provider))
+        let font = CTFontCreateWithGraphicsFont(cgFont, 64, nil, nil)
+        var character: UniChar = 0xE520
+        var glyph: CGGlyph = 0
+        XCTAssertTrue(CTFontGetGlyphsForCharacters(font, &character, &glyph, 1))
+        let outline = try XCTUnwrap(CTFontCreatePathForGlyph(font, glyph, nil))
+        let sample = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="160" height="120">
+              <style><![CDATA[\(css)]]></style>
+              <text x="20" y="90" font-family="Bravura" font-size="64">&#xE520;</text>
+            </svg>
+            """.utf8)
+        let actual = try SVGArtwork.viewport(sample)
+        XCTAssertEqual(actual.omitted, [])
+        let bitmap = try sRGBBitmap(try await SVGArtwork.png(actual, options: .init(width: 160, height: 120)))
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try XCTUnwrap(CGContext(data: nil, width: 160, height: 120, bitsPerComponent: 8,
+                                               bytesPerRow: 0, space: space,
+                                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.translateBy(x: 20, y: 30)
+        context.addPath(outline)
+        context.setFillColor(CGColor(gray: 0, alpha: 1))
+        context.fillPath()
+        let reference = try sRGBBitmap(try XCTUnwrap(context.makeImage()))
+        var intersection = 0, union = 0
+        for y in 0..<120 {
+            for x in 0..<160 {
+                let a = (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.4
+                let b = (reference.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.4
+                if a && b { intersection += 1 }
+                if a || b { union += 1 }
+            }
+        }
+        XCTAssertGreaterThan(union, 80)
+        XCTAssertGreaterThan(Double(intersection) / Double(max(1, union)), 0.90,
+                             "Embedded Bravura must draw the actual outline, not a fallback glyph")
+    }
+
+    func testEmbeddedFontSourceIsolationWithoutExternalFixtures() throws {
+        let fixture = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="80" height="40">
+              <style>@font-face {font-family:Example;src:url('file:///private/font.woff2'),local('Helvetica')}
+                text {font-family:Example}</style>
+              <text x="5" y="30" font-size="25">A</text>
+            </svg>
+            """.utf8)
+        let cleaned = try SVGArtwork.sanitizedXML(fixture)
+        XCTAssertFalse(cleaned.xml.contains("file:///"))
+        XCTAssertTrue(cleaned.xml.contains("local("))
+        XCTAssertTrue(cleaned.omitted.contains("style"))
+    }
+
+    func testNativeMarkersAndAdvancedFiltersPaintExpectedPixels() async throws {
+        let source = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="100" height="60">
+              <style>.arrows {marker-start:url('#dot');marker-mid:url(#dot);marker-end:url(#dot)}</style>
+              <defs>
+                <marker id="dot" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8" refX="4" refY="4">
+                  <circle cx="4" cy="4" r="3" fill="red"/>
+                </marker>
+                <filter id="morph" x="-50%" y="-50%" width="200%" height="200%">
+                  <feMorphology operator="dilate" radius="2"/>
+                </filter>
+                <filter id="identity"><feConvolveMatrix order="1" kernelMatrix="1"/></filter>
+                <filter id="image" x="0" y="0" width="100%" height="100%">
+                  <feImage href="#blue" preserveAspectRatio="none"/>
+                </filter>
+                <rect id="blue" width="10" height="10" fill="blue"/>
+              </defs>
+              <g class="arrows"><polyline points="12,12 30,12 48,12" stroke="black" fill="none"/></g>
+              <rect x="15" y="30" width="12" height="12" fill="green" filter="url(#morph)"/>
+              <rect x="38" y="30" width="12" height="12" fill="red" filter="url(#identity)"/>
+              <rect x="65" y="30" width="12" height="12" fill="yellow" filter="url(#image)"/>
+            </svg>
+            """.utf8)
+        let art = try SVGArtwork.viewport(source)
+        XCTAssertEqual(art.omitted, [])
+        let png = try await SVGArtwork.png(art, options: .init(width: 100, height: 60))
+        let actual = try sRGBBitmap(png)
+        for x in [12, 30, 48] {
+            let color = try XCTUnwrap(actual.colorAt(x: x, y: 10))
+            XCTAssertGreaterThan(color.redComponent, 0.9)
+            XCTAssertGreaterThan(color.alphaComponent, 0.9)
+        }
+        XCTAssertGreaterThan(try XCTUnwrap(actual.colorAt(x: 14, y: 36)).greenComponent, 0.3)
+        XCTAssertGreaterThan(try XCTUnwrap(actual.colorAt(x: 44, y: 36)).redComponent, 0.9)
+        let imagePixel = try XCTUnwrap(actual.colorAt(x: 70, y: 36))
+        XCTAssertGreaterThan(imagePixel.blueComponent, 0.9)
+        XCTAssertGreaterThan(imagePixel.alphaComponent, 0.9)
+        // Local image references need to paint in the primitive's region; they must not load a file.
+        let sanitized = try SVGArtwork.sanitizedXML(source)
+        XCTAssertTrue(sanitized.xml.contains("feImage"))
+        XCTAssertTrue(sanitized.xml.contains("href=\"#blue\""))
+    }
+
+    func testStaticLinkAttributesPreserveStylesWithoutNavigationOrOmissions() async throws {
+        let source = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="30" height="20">
+              <style>a[href="https://example.invalid/score"] rect {fill:blue}</style>
+              <a href="https://example.invalid/score"><rect width="30" height="20" fill="red"/></a>
+            </svg>
+            """.utf8)
+        let vector = try SVGArtwork.viewport(source)
+        XCTAssertEqual(vector.omitted, [])
+        let bitmap = try sRGBBitmap(try await SVGArtwork.png(vector, options: .init(width: 30, height: 20)))
+        let pixel = try XCTUnwrap(bitmap.colorAt(x: 15, y: 10))
+        XCTAssertGreaterThan(pixel.blueComponent, 0.9)
+        XCTAssertGreaterThan(pixel.alphaComponent, 0.9)
+    }
+
+    func testParserOmissionsBelongToTheirOwnDocument() async throws {
+        let invalid = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+              <path d="not a path"/>
+              <rect width="10" height="10" fill="red"/>
+            </svg>
+            """.utf8)
+        let valid = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+              <rect width="10" height="10" fill="red"/>
+            </svg>
+            """.utf8)
+        let results = try await withThrowingTaskGroup(of: (Bool, [String]).self) { group in
+            for i in 0..<12 {
+                group.addTask {
+                    let isInvalid = i.isMultiple(of: 2)
+                    return (isInvalid, try SVGArtwork.viewport(isInvalid ? invalid : valid).omitted)
+                }
+            }
+            var results = [(Bool, [String])]()
+            for try await result in group { results.append(result) }
+            return results
+        }
+        for (isInvalid, omissions) in results {
+            XCTAssertEqual(omissions, isInvalid ? ["path"] : [])
+        }
+    }
+
+    func testMarkerInstancesUseExpandedGeometryBudget() throws {
+        func source(points: Int) -> Data {
+            let path = (0..<points).map { "\($0 % 32),\($0 / 32)" }.joined(separator: " ")
+            let geometry = String(repeating: "<circle cx=\"1\" cy=\"1\" r=\"1\"/>", count: 40)
+            return Data("""
+                <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+                  <style>.marked {marker-mid:url(#mark)}</style>
+                  <defs><marker id="mark">\(geometry)</marker></defs>
+                  <g class="marked"><polyline points="\(path)"/></g>
+                </svg>
+                """.utf8)
+        }
+        XCTAssertNoThrow(try SVGArtwork.sanitizedXML(source(points: 300)))
+        XCTAssertThrowsError(try SVGArtwork.sanitizedXML(source(points: 500))) {
+            guard case WorkspaceError.tooLarge = $0 else { return XCTFail("Expected marker expansion budget: \($0)") }
+        }
+    }
+
+    func testAllNotationSVGsParseWithoutDiscardingSupportedContent() throws {
+        guard let root = ProcessInfo.processInfo.environment["BAILEY_NOTATION_SVG_ROOT"] else {
+            throw XCTSkip("Set BAILEY_NOTATION_SVG_ROOT to the notation corpus")
+        }
+        let directory = URL(fileURLWithPath: root)
+        let files = try XCTUnwrap(FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil))
+            .compactMap { $0 as? URL }.filter { $0.pathExtension.lowercased() == "svg" }
+            .sorted { $0.path < $1.path }
+        XCTAssertFalse(files.isEmpty)
+        var failures = [String]()
+        for (index, file) in files.enumerated() {
+            if index.isMultiple(of: 100) { print("SVG corpus progress: \(index)/\(files.count)") }
+            autoreleasepool {
+                do {
+                    let vector = try SVGArtwork.viewport(Data(contentsOf: file))
+                    if !vector.omitted.isEmpty { failures.append("\(file.path): \(vector.omitted)") }
+                } catch {
+                    failures.append("\(file.path): \(error)")
+                }
+            }
+        }
+        print("SVG corpus: \(files.count - failures.count)/\(files.count) parsed without omissions")
+        XCTAssertTrue(failures.isEmpty, failures.joined(separator: "\n"))
+    }
+
+    func testLegacySVGFontIsAResourceAndItsGlyphsPaintAsText() async throws {
+        let definition = """
+            <font id="fixture" horiz-adv-x="600">
+              <font-face font-family="BaileySVGFixture" units-per-em="1000" ascent="800" descent="200"/>
+              <missing-glyph horiz-adv-x="500" d="M0 0 H200 V200 H0 Z"/>
+              <glyph unicode="A" glyph-name="square" d="M0 0 H400 V800 H0 Z"/>
+              <glyph unicode="B" glyph-name="bar" d="M0 0 H100 V800 H0 Z"/>
+              <hkern u1="A" u2="B" k="100"/>
+            </font>
+            """
+        let resource = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg"><defs>\(definition)</defs></svg>
+            """.utf8)
+        let pure = try SVGArtwork.viewport(resource)
+        XCTAssertEqual(pure.omitted, [])
+        let source = Data("""
+            <svg xmlns="http://www.w3.org/2000/svg" width="80" height="50">
+              <defs>\(definition)</defs>
+              <text x="10" y="40" font-family="BaileySVGFixture" font-size="20" fill="red">AB</text>
+            </svg>
+            """.utf8)
+        let vector = try SVGArtwork.viewport(source)
+        XCTAssertEqual(vector.omitted, [])
+        let actual = try sRGBBitmap(try await SVGArtwork.png(vector, options: .init(width: 80, height: 50)))
+        for point in [[12, 27], [17, 36], [20, 27]] {
+            let color = try XCTUnwrap(actual.colorAt(x: point[0], y: point[1]))
+            XCTAssertGreaterThan(color.redComponent, 0.9, "\(point)")
+            XCTAssertGreaterThan(color.alphaComponent, 0.9, "\(point)")
+        }
+        for point in [[19, 27], [23, 27], [12, 42], [12, 20]] {
+            XCTAssertLessThan(try XCTUnwrap(actual.colorAt(x: point[0], y: point[1])).alphaComponent, 0.1,
+                              "\(point)")
+        }
+    }
 
     func testCanonicalSVG11DeclarationUsesTheSameNativeArtAndExportWithoutRewritingSource() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -708,7 +1077,7 @@ final class SVGArtworkTests: XCTestCase {
     func testDocumentSampleAndBlurHaveObservablePixels() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
-        let file = root.appendingPathComponent(".github/features/svg-source-preview/demo-plot.svg")
+        let file = root.appendingPathComponent("BaileyTests/Fixtures/SVG/demo-plot.svg")
         let sample = try Data(contentsOf: file)
         let vector = try SVGArtwork.parse(sample)
         XCTAssertEqual(vector.image.size, CGSize(width: 900, height: 520))
@@ -1401,7 +1770,9 @@ final class SVGArtworkTests: XCTestCase {
         let root = try XCTUnwrap(try XMLDocument(xmlString: cleaned.xml).rootElement())
         let href = try XCTUnwrap(root.elements(forName: "image").first?.attribute(forName: "href")?.stringValue)
         let xml = String(decoding: try XCTUnwrap(Data(base64Encoded: String(href.dropFirst("data:image/svg+xml;base64,".count)))), as: UTF8.self)
-        XCTAssertFalse(xml.contains("example.invalid"))
+        // Navigation targets remain inert selector attributes. Image resource URLs and handlers do not.
+        XCTAssertTrue(xml.contains("https://example.invalid/activate"))
+        XCTAssertFalse(xml.contains("https://example.invalid/external.svg"))
         XCTAssertFalse(xml.contains("onclick"))
         XCTAssertFalse(xml.contains("<script"))
         XCTAssertTrue(xml.contains("url(#paint)"))

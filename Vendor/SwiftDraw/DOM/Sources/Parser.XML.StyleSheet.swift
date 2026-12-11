@@ -50,10 +50,17 @@ extension XMLParser {
             do {
                 try sheets.append(parseStyleSheetElement(e.innerText, element: e))
             } catch {
+                LogSink.omit("style")
                 Self.logParsingError(for: error, filename: filename, parsing: e)
             }
         }
 
+        let fonts = parseLegacyFontFaces(within: element)
+        if !fonts.isEmpty {
+            var legacy = DOM.StyleSheet()
+            legacy.fonts = fonts
+            sheets.insert(legacy, at: 0)
+        }
         return sheets
     }
 
@@ -171,6 +178,7 @@ extension XMLParser {
         } catch {
             let error = InvalidFontFace(error: error)
             guard options.contains(.skipInvalidElements) else { throw error }
+            LogSink.omit("style")
             Self.logParsingError(for: error, filename: filename, parsing: element)
             return nil
         }
@@ -223,15 +231,17 @@ extension XMLParser {
     // (@media, @supports, @import…) are skipped with their nested blocks.
     // Each @font-face is its descriptors, or the error for a block that could not be read.
     static func parseCSSBlocks(
-        _ text: String
+        _ text: String, preserveWideKeywords: Bool = false
     ) -> (
         rules: [(prelude: String, declarations: [CSSDeclaration])],
-        fontFaces: [Result<[String: String], any Swift.Error>]
+        fontFaces: [Result<[String: String], any Swift.Error>],
+        hasUnsupportedAtRules: Bool
     ) {
         let chars = Array(removeCSSComments(from: text))
         var i = 0
         var rules = [(prelude: String, declarations: [CSSDeclaration])]()
         var fontFaces = [Result<[String: String], any Swift.Error>]()
+        var hasUnsupportedAtRules = false
 
         // Reads up to (not including) the first top-level character in `stops`, skipping strings, (), [].
         func scanPrelude(stops: Set<Character>) -> String {
@@ -326,6 +336,7 @@ extension XMLParser {
             if c == "@" {
                 let prelude = scanPrelude(stops: ["{", ";"])
                 guard i < chars.count, chars[i] == "{" else {
+                    hasUnsupportedAtRules = true
                     i += 1
                     continue
                 }
@@ -333,6 +344,8 @@ extension XMLParser {
                 let name = prelude.dropFirst().prefix { !$0.isWhitespace }.lowercased()
                 if name == "font-face" {
                     fontFaces.append(parseFontFaceDescriptors(prelude: prelude, block: block))
+                } else {
+                    hasUnsupportedAtRules = true
                 }
                 continue
             }
@@ -340,10 +353,11 @@ extension XMLParser {
             let prelude = scanPrelude(stops: ["{"])
             guard i < chars.count else { break }
             let block = scanBlock()
-            rules.append((prelude.trimmingCharacters(in: .whitespacesAndNewlines), parseCSSDeclarations(block)))
+            rules.append((prelude.trimmingCharacters(in: .whitespacesAndNewlines),
+                          parseCSSDeclarations(block, preserveWideKeywords: preserveWideKeywords)))
         }
 
-        return (rules, fontFaces)
+        return (rules, fontFaces, hasUnsupportedAtRules)
     }
 
     // A garbled `@font-face` (or one with a prelude) fails by itself, without failing the rules after it.
@@ -351,8 +365,8 @@ extension XMLParser {
         guard prelude.dropFirst("@font-face".count).allSatisfy(\.isWhitespace) else {
             return .failure(XMLParser.Error.invalid)
         }
-        var descriptors = XMLParser.Scanner(text: block + "}")
-        return Result { try descriptors.scanAtttributes() }
+        // A data URL contains a semicolon before base64, not a new descriptor.
+        return .success(makeDictionary(parseCSSDeclarations(block, preserveWideKeywords: true)))
     }
 
     static func hasBadString(_ text: String) -> Bool {
@@ -375,7 +389,7 @@ extension XMLParser {
     }
 
     // A declaration without a name or a value is skipped; the others are kept (CSS Syntax §5.4.5).
-    static func parseCSSDeclarations(_ text: String) -> [CSSDeclaration] {
+    static func parseCSSDeclarations(_ text: String, preserveWideKeywords: Bool = false) -> [CSSDeclaration] {
         DOM.StyleSheet.ComplexSelector.splitTopLevel(text, separator: ";").compactMap { declaration in
             guard let colon = declaration.firstIndex(of: ":") else { return nil }
             let name = declaration[..<colon].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -391,7 +405,8 @@ extension XMLParser {
             value = stripped.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !value.isEmpty else { return nil }
             // CSS-wide keywords are not supported: drop them so a lower rule still applies
-            guard !["inherit", "initial", "unset", "revert", "revert-layer"].contains(value.lowercased()) else {
+            guard preserveWideKeywords ||
+                    !["inherit", "initial", "unset", "revert", "revert-layer"].contains(value.lowercased()) else {
                 return nil
             }
             return CSSDeclaration(

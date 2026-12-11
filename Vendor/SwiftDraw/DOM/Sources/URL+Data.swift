@@ -52,7 +52,7 @@ package extension URL {
 
     var decodedData: (mimeType: String, data: Data)? {
         let txt = absoluteString
-        guard let schemeRange = txt.range(of: "data:"),
+        guard isDataURL, let schemeRange = txt.range(of: "data:"),
             let mimeRange = txt.range(of: ";", options: [], range: schemeRange.upperBound..<txt.endIndex),
             let encodingRange = txt.range(of: "base64,", options: [], range: mimeRange.upperBound..<txt.endIndex)
         else {
