@@ -227,6 +227,8 @@ final class AppSettings {
         setFontSize(action.fontSize(fontSize(for: role), role: role), for: role)
     }
 
+    var showTabCloseOnHover: Bool { didSet { save() } }
+
     var spacesEnabled: Bool {
         didSet { if spacesEnabled != oldValue { save() } }
     }
@@ -383,6 +385,7 @@ final class AppSettings {
         lightPreviews = Set(PreviewAppearanceKind.allCases.filter {
             toml[$0.configurationKey]?.bool == true
         })
+        showTabCloseOnHover = toml["workspace.show-tab-close-on-hover"]?.bool ?? false
         spacesEnabled = toml["workspace.spaces-enabled"]?.bool ?? false
         openWebLinksInDefaultBrowser = toml["browser.open-web-links-in-default-browser"]?.bool ?? true
         gitViewMode = GitViewMode(rawValue: toml["git.view-mode"]?.string ?? "") ?? .tree
@@ -528,6 +531,8 @@ final class AppSettings {
         }
 
         section("Workspace and browser")
+        setting("workspace.show-tab-close-on-hover", String(showTabCloseOnHover), "false",
+                "Replace the leading tab icon with a close button while hovered.")
         setting("workspace.spaces-enabled", String(spacesEnabled), "false", "Group projects into spaces.")
         setting("browser.open-web-links-in-default-browser", String(openWebLinksInDefaultBrowser), "true",
                 "False opens document web links in Bailey.")

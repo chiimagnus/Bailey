@@ -982,6 +982,8 @@ struct DockTabGroupView: View {
                     isSelected: isSelected,
                     isKeyboardFocused: tabKeyboardFocused && tabCursor == item, isPaneFocused: isFocused,
                     isContextTarget: project.dock.contextTarget == item, mountsTooltip: isMounted,
+                    close: project.isClosingPanels ? nil : { close(item) },
+                    closeTitle: Self.tabCloseTitle(closesSelection: closesSelection),
                     select: {
                         let modifiers = NSEvent.modifierFlags
                         if group.browsingTabID == paneTab.id,
@@ -999,9 +1001,11 @@ struct DockTabGroupView: View {
                     isSelected: isSelected,
                     isKeyboardFocused: tabKeyboardFocused && tabCursor == item, isPaneFocused: isFocused,
                     isContextTarget: project.dock.contextTarget == item,
+                    close: project.isClosingPanels ? nil : { close(item) },
+                    closeTitle: Self.tabCloseTitle(closesSelection: closesSelection),
+                    accessibilityID: "bailey.dock.\(item.accessibilityName)",
                     select: { select(item, extending: selectionChange(NSEvent.modifierFlags)) }
                 )
-                .accessibilityIdentifier("bailey.dock.\(item.accessibilityName)")
             }
         }
         .overlay {

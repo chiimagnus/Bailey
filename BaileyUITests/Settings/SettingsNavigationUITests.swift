@@ -91,6 +91,10 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertEqual(window.title, "General")
         XCTAssertTrue(window.descendants(matching: .any)["bailey.settings.externalBrowser"].firstMatch.exists)
         XCTAssertTrue(window.popUpButtons["bailey.settings.monospaceFont"].exists)
+        let hoverClose = window.descendants(matching: .any)["bailey.settings.showTabCloseOnHover"].firstMatch
+        XCTAssertTrue(hoverClose.exists)
+        XCTAssertTrue(hoverClose.frame.minY > window.popUpButtons["bailey.settings.monospaceFont"].frame.maxY)
+        XCTAssertTrue(window.debugDescription.contains("Tabs"), "General must have a Tabs section")
         XCTAssertFalse(sidebar.staticTexts["Browser"].exists)
         for removed in ["CSV / TSV Preview", "Excel Preview", "SVG Preview", "HTML Preview", "PowerPoint Preview"] {
             XCTAssertFalse(sidebar.staticTexts.matching(NSPredicate(format: "value == %@", removed)).firstMatch.exists, removed)
