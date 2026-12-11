@@ -289,17 +289,16 @@ enum ShortcutCommand: String, CaseIterable {
     }
 
     func usesScopedShortcut(_ binding: ShortcutBinding) -> Bool {
-        binding.withoutSides != defaultBinding && !binding.modifiers.contains(.command)
+        !binding.modifiers.contains(.command) && !binding.hasSameChord(as: defaultBinding)
     }
 
     func hasUnsupportedModifiers(_ binding: ShortcutBinding) -> Bool {
-        binding.withoutSides != defaultBinding && (binding.modifiers.isEmpty
-            || (!allowsNonCommandShortcut && !binding.modifiers.contains(.command)))
+        binding.modifiers.isEmpty || (!allowsNonCommandShortcut && !binding.modifiers.contains(.command))
     }
 
     func validate(_ binding: ShortcutBinding) throws {
-        if binding.withoutSides == defaultBinding { return }
         if hasUnsupportedModifiers(binding) { throw ShortcutBindingError.unsupportedModifiers }
+        if binding.hasSameChord(as: defaultBinding) { return }
         if binding.isReserved { throw ShortcutBindingError.reserved }
         guard binding.isSupportedCustomKey else { throw ShortcutBindingError.unsupported }
     }
@@ -368,14 +367,14 @@ struct ShortcutPreferences {
             for member in members { effective[member] = member.defaultBinding }
             guard let raw else { continue }
             do {
-                guard let text = raw.string else { throw ShortcutBindingError.unsupported }
+                guard let text = raw.string,
+                      let binding = ShortcutBinding(configValue: family == nil ? text : "\(text)+1") else {
+                    throw ShortcutBindingError.unsupported
+                }
                 let proposed = try members.map { member in
-                    let value = family == nil ? text : "\(text)+\(member.positionLabel)"
-                    guard let binding = ShortcutBinding(configValue: value) else {
-                        throw ShortcutBindingError.unsupported
-                    }
-                    try member.validate(binding)
-                    return (member, binding)
+                    let value = family == nil ? binding : binding.replacingKey(Character(member.positionLabel))
+                    try member.validate(value)
+                    return (member, value)
                 }
                 for (member, binding) in proposed where binding != member.defaultBinding {
                     effective[member] = binding
@@ -394,12 +393,12 @@ struct ShortcutPreferences {
             // Collect the entire round before falling back so duplicates are symmetric.
             let collisions = active.compactMap { member -> (ShortcutCommand, ShortcutCommand)? in
                 guard requested.contains(member.command) else { return nil }
-                let others = active.filter {
-                    $0.command != member.command && $0.binding.overlaps(member.binding)
+                var firstOwner: ShortcutCommand?
+                for other in active where other.command != member.command && other.binding.overlaps(member.binding) {
+                    if !requested.contains(other.command) { return (member.command, other.command) }
+                    firstOwner = firstOwner ?? other.command
                 }
-                guard let owner = others.first(where: { !requested.contains($0.command) }) ?? others.first
-                else { return nil }
-                return (member.command, owner.command)
+                return firstOwner.map { (member.command, $0) }
             }
             if collisions.isEmpty { break }
             for (command, owner) in collisions where requested.contains(command) {
@@ -434,7 +433,9 @@ struct ShortcutPreferences {
         }
         var modified = overrides
         // Editing a family explicitly replaces its former individual overrides.
-        for member in members { modified.removeValue(forKey: member.rawValue) }
+        if family != nil {
+            for member in members { modified.removeValue(forKey: member.rawValue) }
+        }
         if normalized == command.defaultBinding {
             modified.removeValue(forKey: command.configurationKey)
         } else {
@@ -456,7 +457,7 @@ struct ShortcutPreferences {
 }
 
 /// Stores a logical key and semantic modifiers, not a physical key code or a translated key name.
-struct ShortcutBinding: Hashable {
+struct ShortcutBinding: Equatable {
     let key: Character
     let modifiers: EventModifiers
     // Neither side specified means either side (including both pressed).
@@ -555,42 +556,39 @@ struct ShortcutBinding: Hashable {
 
     var hasSideRestrictions: Bool { !leftModifiers.isEmpty || !rightModifiers.isEmpty }
 
-    var withoutSides: Self { Self(key: key, modifiers: modifiers) }
+    func hasSameChord(as other: Self?) -> Bool {
+        guard let other else { return false }
+        return key == other.key && modifiers == other.modifiers
+    }
 
-    // A native plus equivalent can also consume Shift-Equal on layouts where
-    // that chord produces "+". Reserve the shared activation across layouts
-    // without rewriting the stored logical key or losing sided modifiers.
-    private var activationPatterns: [Self] {
-        guard key == "+" else { return [self] }
-        return [self, Self(key: "=", modifiers: modifiers.union(.shift),
-                           left: leftModifiers, right: rightModifiers)]
+    // Plus and Shift-Equal may share a native key equivalent across layouts.
+    private var shiftedEqualModifiers: EventModifiers? {
+        switch key {
+        case "+": modifiers.union(.shift)
+        case "=" where modifiers.contains(.shift): modifiers
+        default: nil
+        }
     }
 
     /// An unspecified side overlaps either side, but opposing qualified sides do not overlap.
     func overlaps(_ other: Self) -> Bool {
-        activationPatterns.contains { lhs in
-            other.activationPatterns.contains { rhs in
-                lhs.key == rhs.key && lhs.modifiers == rhs.modifiers
-                    && lhs.leftModifiers.isDisjoint(with: rhs.rightModifiers)
-                    && lhs.rightModifiers.isDisjoint(with: rhs.leftModifiers)
-            }
-        }
+        guard leftModifiers.isDisjoint(with: other.rightModifiers),
+              rightModifiers.isDisjoint(with: other.leftModifiers) else { return false }
+        if hasSameChord(as: other) { return true }
+        guard let shiftedEqualModifiers else { return false }
+        return shiftedEqualModifiers == other.shiftedEqualModifiers
     }
 
     /// For a real stroke, absent device-specific bits must never invent a side.
     func matches(_ stroke: Self, event: NSEvent? = nil) -> Bool {
-        activationPatterns.contains { pattern in
-            guard pattern.key == stroke.key, pattern.modifiers == stroke.modifiers,
-                  pattern.leftModifiers.isSubset(of: stroke.leftModifiers),
-                  pattern.rightModifiers.isSubset(of: stroke.rightModifiers) else { return false }
-            // The real event must produce plus in its current layout; a
-            // potential overlap alone is not enough to dispatch a sided action.
-            if pattern.key != key, let event {
-                let flags: NSEvent.ModifierFlags = modifiers.contains(.command) ? [.command, .shift] : .shift
-                return event.characters(byApplyingModifiers: flags) == "+"
-            }
-            return true
-        }
+        guard leftModifiers.isSubset(of: stroke.leftModifiers),
+              rightModifiers.isSubset(of: stroke.rightModifiers) else { return false }
+        if hasSameChord(as: stroke) { return true }
+        guard key == "+", stroke.key == "=", shiftedEqualModifiers == stroke.modifiers else { return false }
+        // Dispatch an alias only when the actual layout produces plus.
+        guard let event else { return true }
+        let flags: NSEvent.ModifierFlags = modifiers.contains(.command) ? [.command, .shift] : .shift
+        return event.characters(byApplyingModifiers: flags) == "+"
     }
 
     func replacingKey(_ key: Character) -> Self {
@@ -609,13 +607,6 @@ struct ShortcutBinding: Hashable {
     var configValue: String {
         let logicalKey = Self.namedKeys.first(where: { $0.key == key })?.config ?? String(key)
         return modifiers.isEmpty ? logicalKey : modifierConfigValue + "+" + logicalKey
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(key)
-        hasher.combine(modifiers.rawValue)
-        hasher.combine(leftModifiers.rawValue)
-        hasher.combine(rightModifiers.rawValue)
     }
 
     fileprivate var isSupportedCustomKey: Bool {
@@ -697,13 +688,11 @@ struct ShortcutBinding: Hashable {
 
     var displayText: String { keycaps.joined() }
 
-    var isFunctionKey: Bool { Self.functionKeys.contains { $0.key == key } }
-
     static func isNamedSpecialKey(_ key: Character) -> Bool {
         key != "+" && key != KeyEquivalent.space.character && namedKeys.contains { $0.key == key }
     }
 
-    fileprivate static func namedKeycap(for key: Character) -> String? {
+    private static func namedKeycap(for key: Character) -> String? {
         namedKeys.first { $0.key == key }?.keycap
     }
 

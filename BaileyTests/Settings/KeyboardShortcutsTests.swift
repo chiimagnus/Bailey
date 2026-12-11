@@ -103,7 +103,7 @@ final class KeyboardShortcutsTests: XCTestCase {
             let event = try XCTUnwrap(NSEvent(cgEvent: cg))
             // On a different layout, the physical key may not produce this logical key.
             let base = event.characters(byApplyingModifiers: .command)
-            if binding.isFunctionKey || ShortcutBinding.isNamedSpecialKey(binding.key)
+            if ShortcutBinding.isNamedSpecialKey(binding.key)
                 || base == String(binding.key) || binding.key == .init(" ") {
                 XCTAssertTrue(menu.performKeyEquivalent(with: event), wire)
                 XCTAssertEqual(calls, 1, wire)
@@ -1114,7 +1114,9 @@ final class KeyboardShortcutsTests: XCTestCase {
         XCTAssertEqual(settings.shortcutIssue(for: .reloadPage), .conflict(.clearTerminal))
         XCTAssertNil(settings.shortcutBinding(for: .showFiles))
         let active = ShortcutCommand.allCases.compactMap { settings.shortcutBinding(for: $0) }
-        XCTAssertEqual(Set(active).count, active.count)
+        for (index, binding) in active.enumerated() {
+            XCTAssertFalse(active.dropFirst(index + 1).contains { $0.overlaps(binding) }, binding.configValue)
+        }
         XCTAssertEqual(try Data(contentsOf: configURL), bytes)
 
         // Changing one member releases the valid remaining entries as a group.
@@ -1531,8 +1533,6 @@ final class KeyboardShortcutsTests: XCTestCase {
         XCTAssertEqual(ShortcutBinding(configValue: "option+İ")?.configValue, "option+İ")
         XCTAssertEqual(ShortcutBinding(configValue: "option+K"), ShortcutBinding(configValue: "option+k"))
         let f8 = try XCTUnwrap(ShortcutBinding(configValue: "option+f8"))
-        XCTAssertTrue(f8.isFunctionKey)
-        XCTAssertFalse(ShortcutBinding(key: "f", modifiers: .option).isFunctionKey)
         let cg = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 100, keyDown: true))
         cg.flags = .maskAlternate
         let native = try XCTUnwrap(NSEvent(cgEvent: cg))

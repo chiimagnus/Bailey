@@ -430,7 +430,7 @@ struct ShortcutKeyboardCapture: NSViewRepresentable {
         private var awaitingFocus = false
         private var stroke: ShortcutCaptureStroke
 
-        init(modifierOnly: Bool = false, onInput: @escaping (ShortcutCaptureInput) -> Bool) {
+        init(modifierOnly: Bool, onInput: @escaping (ShortcutCaptureInput) -> Bool) {
             self.stroke = ShortcutCaptureStroke(modifierOnly: modifierOnly)
             self.onInput = onInput
             super.init(frame: .zero)
