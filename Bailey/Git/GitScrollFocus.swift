@@ -1,3 +1,4 @@
+import AppKit
 import Observation
 import SwiftUI
 
@@ -6,102 +7,133 @@ import SwiftUI
 final class GitScrollFocus {
     enum Region: Equatable { case changes, graph }
 
-    struct Measurement: Equatable {
-        let offset: CGFloat
-        let contentHeight: CGFloat
-        let viewportHeight: CGFloat
+    struct Split: Equatable {
+        let available: CGFloat
+        let baselineChangesHeight: CGFloat
+        let changesHeaderHeight: CGFloat
 
-        init(offset: CGFloat, contentHeight: CGFloat, viewportHeight: CGFloat) {
-            self.offset = offset
-            self.contentHeight = contentHeight
-            self.viewportHeight = viewportHeight
-        }
-
-        init(_ geometry: ScrollGeometry) {
-            self.init(offset: geometry.contentOffset.y + geometry.contentInsets.top,
-                      contentHeight: geometry.contentSize.height + geometry.contentInsets.top
-                        + geometry.contentInsets.bottom,
-                      viewportHeight: geometry.containerSize.height)
-        }
-
-        var scrollRange: CGFloat { max(0, contentHeight - viewportHeight) }
-        var boundedOffset: CGFloat { min(max(0, offset), scrollRange) }
+        var baseline: CGFloat { min(max(0, baselineChangesHeight), available) }
     }
 
-    private(set) var expanded: Region?
-    @ObservationIgnored private var motion: (region: Region, phase: ScrollPhase, measurement: Measurement)?
-    @ObservationIgnored private var candidate: Region?
-    @ObservationIgnored private var travel: CGFloat = 0
-    @ObservationIgnored private var restoreWhenIdle = false
-
-    // Use geometry from the phase transition itself, not independently scheduled
-    // geometry callbacks. A resize must never compete with the native gesture.
-    @discardableResult
-    func phase(_ region: Region, _ phase: ScrollPhase, at measurement: Measurement,
-               minimumTravel: CGFloat, canExpand: Bool) -> Bool {
-        let previous = motion
-        switch phase {
-        case .tracking, .interacting, .decelerating:
-            if candidate != region {
-                candidate = region
-                travel = 0
-            }
-            if let previous, previous.region == region {
-                accumulate(from: previous, to: measurement, minimumTravel: minimumTravel,
-                           canExpand: canExpand)
-            }
-            if !canExpand { travel = 0 }
-            motion = (region, phase, measurement)
-        case .animating:
-            if previous?.region == region {
-                motion = (region, phase, measurement)
-                candidate = nil
-                travel = 0
-            }
-        case .idle:
-            guard let previous, previous.region == region else { return false }
-            motion = nil
-            if restoreWhenIdle { reset(); return false }
-            accumulate(from: previous, to: measurement, minimumTravel: minimumTravel,
-                       canExpand: canExpand)
-            guard expanded == nil, canExpand, candidate == region, travel >= minimumTravel else {
-                return false
-            }
-            expanded = region
-            return true
-        @unknown default: break
-        }
-        return false
+    struct Reading: Equatable {
+        let region: Region
+        let progress: CGFloat
+        let baselineFraction: CGFloat
     }
 
-    private func accumulate(from previous: (region: Region, phase: ScrollPhase, measurement: Measurement),
-                            to new: Measurement, minimumTravel: CGFloat, canExpand: Bool) {
-        let old = previous.measurement
-        guard canExpand, old.viewportHeight == new.viewportHeight,
-              old.contentHeight == new.contentHeight, new.scrollRange > minimumTravel else {
-            travel = 0
-            return
+    struct Layout: Equatable {
+        let available: CGFloat
+        let baselineChangesHeight: CGFloat
+        let changesHeaderHeight: CGFloat
+        let changesVisible: CGFloat
+        let reading: Reading?
+
+        var graphVisible: CGFloat { max(0, available - changesVisible) }
+        var changesHidden: Bool { reading?.region == .graph && reading?.progress == 1 }
+        var graphHidden: Bool { reading?.region == .changes && reading?.progress == 1 }
+
+        func collapseDistance(for region: Region) -> CGFloat {
+            switch region {
+            case .changes: available - baselineChangesHeight
+            case .graph: max(0, baselineChangesHeight - changesHeaderHeight)
+            }
         }
-        guard expanded == nil, !restoreWhenIdle,
-              previous.phase == .interacting || previous.phase == .decelerating else { return }
-        travel += abs(new.boundedOffset - old.boundedOffset)
     }
 
-    func pointerInside(_ inside: Bool) {
-        if inside {
-            restoreWhenIdle = false
-        } else if motion == nil {
-            reset()
-        } else {
-            restoreWhenIdle = true
+    private(set) var reading: Reading?
+    @ObservationIgnored private(set) var generation = 0
+    @ObservationIgnored private weak var changesAnchor: NSView?
+    @ObservationIgnored private weak var graphAnchor: NSView?
+
+    func registerViewportAnchor(_ anchor: NSView, for region: Region) {
+        switch region {
+        case .changes: changesAnchor = anchor
+        case .graph: graphAnchor = anchor
         }
+    }
+
+    func unregisterViewportAnchor(_ anchor: NSView, for region: Region) {
+        switch region {
+        case .changes:
+            if changesAnchor === anchor { changesAnchor = nil }
+        case .graph:
+            if graphAnchor === anchor { graphAnchor = nil }
+        }
+    }
+
+    func viewport(for region: Region) -> NSScrollView? {
+        switch region {
+        case .changes: changesAnchor?.enclosingScrollView
+        case .graph: graphAnchor?.enclosingScrollView
+        }
+    }
+
+    func layout(in split: Split) -> Layout {
+        let base = reading.map { $0.baselineFraction * split.available } ?? split.baseline
+        let span = reading?.region == .changes ? split.available - base
+            : max(0, base - split.changesHeaderHeight)
+        let progress = reading?.progress ?? 0
+        let visible = reading?.region == .changes ? base + span * progress : base - span * progress
+        return Layout(available: split.available, baselineChangesHeight: base,
+                      changesHeaderHeight: split.changesHeaderHeight,
+                      changesVisible: visible, reading: reading)
+    }
+
+    /// Positive distance scrolls toward the end of the document. Allocate it
+    /// to the split first. Negative distance returns to the document's top
+    /// before restoring the split. The returned distance belongs to the native
+    /// viewport, not to another layout pass.
+    func distribute(_ distance: CGFloat, in region: Region, offset: CGFloat,
+                    canScrollDown: Bool, split: Split) -> CGFloat {
+        guard distance.isFinite, distance != 0, split.available > 0 else { return distance }
+        var remaining = abs(distance)
+        var content: CGFloat = 0
+
+        if distance < 0 {
+            guard reading != nil else { return distance }
+            let toTop = max(0, offset)
+            guard remaining > toTop else { return distance }
+            content = -toTop
+            remaining -= toTop
+        }
+
+        if let current = reading, distance < 0 || current.region != region {
+            let span = layout(in: split).collapseDistance(for: current.region)
+            let toBaseline = span * current.progress
+            let used = min(remaining, toBaseline)
+            remaining -= used
+            if toBaseline - used <= span.ulp * 4 {
+                reading = nil
+            } else {
+                reading = Reading(region: current.region,
+                                  progress: current.progress - used / span,
+                                  baselineFraction: current.baselineFraction)
+            }
+        }
+
+        if distance > 0, remaining > 0 {
+            if reading == nil, canScrollDown, layout(in: split).collapseDistance(for: region) > 0 {
+                reading = Reading(region: region, progress: 0,
+                                  baselineFraction: split.baseline / split.available)
+            }
+            if let current = reading, current.region == region, current.progress < 1 {
+                let span = layout(in: split).collapseDistance(for: region)
+                if span > 0 {
+                    let toEnd = span * (1 - current.progress)
+                    let used = min(remaining, toEnd)
+                    remaining -= used
+                    reading = Reading(region: region,
+                                      progress: toEnd - used <= span.ulp * 4 ? 1 : current.progress + used / span,
+                                      baselineFraction: current.baselineFraction)
+                }
+            }
+        }
+
+        return content + (distance > 0 ? remaining : -remaining)
     }
 
     func reset() {
-        if expanded != nil { expanded = nil }
-        motion = nil
-        candidate = nil
-        travel = 0
-        restoreWhenIdle = false
+        reading = nil
+        generation &+= 1
     }
 }

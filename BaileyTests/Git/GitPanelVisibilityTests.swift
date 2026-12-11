@@ -105,6 +105,10 @@ final class GitPanelVisibilityTests: XCTestCase {
         XCTAssertEqual(scrolls.count, 2, "Changes and Graph must each own a scrollable native viewport")
         guard scrolls.count == 2 else { return }
         let changes = scrolls[0], graph = scrolls[1]
+        let registered = views(host).compactMap { ($0 as? GitScrollViewportAnchor)?.enclosingScrollView }
+        XCTAssertEqual(registered.count, 2)
+        XCTAssertTrue(registered.contains { $0 === changes })
+        XCTAssertTrue(registered.contains { $0 === graph })
         XCTAssertFalse(changes.convert(changes.bounds, to: nil).intersects(graph.convert(graph.bounds, to: nil)))
         let access = await Task.detached {
             var windows: CFTypeRef?

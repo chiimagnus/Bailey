@@ -1,128 +1,173 @@
+import AppKit
 import SwiftUI
 import XCTest
 @testable import Bailey
 
 @MainActor
 final class GitScrollFocusTests: XCTestCase {
-    private func measurement(_ offset: CGFloat, content: CGFloat = 1000,
-                             viewport: CGFloat = 200) -> GitScrollFocus.Measurement {
-        .init(offset: offset, contentHeight: content, viewportHeight: viewport)
-    }
+    private typealias Region = GitScrollFocus.Region
+    private let regions: [Region] = [.changes, .graph]
+    private let split = GitScrollFocus.Split(available: 600, baselineChangesHeight: 400,
+                                             changesHeaderHeight: 22)
 
     @discardableResult
-    private func phase(_ state: GitScrollFocus, _ region: GitScrollFocus.Region,
-                       _ phase: ScrollPhase, _ offset: CGFloat,
-                       content: CGFloat = 1000, viewport: CGFloat = 200,
-                       allowed: Bool = true) -> Bool {
-        state.phase(region, phase, at: measurement(offset, content: content, viewport: viewport),
-                    minimumTravel: 32, canExpand: allowed)
+    private func wheel(_ state: GitScrollFocus, _ region: Region, _ distance: CGFloat,
+                       offset: CGFloat = 0, canScrollDown: Bool = true,
+                       split: GitScrollFocus.Split? = nil) -> CGFloat {
+        state.distribute(distance, in: region, offset: offset,
+                         canScrollDown: canScrollDown, split: split ?? self.split)
     }
 
-    func testLayoutDoesNotChangeDuringNativeScrollAndMomentum() {
-        for region in [GitScrollFocus.Region.changes, .graph] {
+    func testFoldConsumesInputBeforeContentAndHandsOffTheExactRemainder() {
+        for region in regions {
             let state = GitScrollFocus()
-            phase(state, region, .tracking, 0)
-            phase(state, region, .idle, 0)
-            XCTAssertNil(state.expanded, "Tracking without actual scrolling must not expand")
-            phase(state, region, .interacting, 0)
-            phase(state, region, .decelerating, 100)
-            XCTAssertNil(state.expanded, "Do not resize a viewport while momentum is active")
-            XCTAssertTrue(phase(state, region, .idle, 160))
-            XCTAssertEqual(state.expanded, region, "Apply the layout once native scrolling is idle")
-            XCTAssertFalse(phase(state, region, .idle, 160))
-            phase(state, region, .interacting, 160)
-            phase(state, region, .idle, 100)
-            XCTAssertEqual(state.expanded, region, "Reverse scrolling must not alter the layout")
+            let span = state.layout(in: split).collapseDistance(for: region)
+            XCTAssertEqual(wheel(state, region, 40), 0)
+            XCTAssertEqual(state.reading?.region, region)
+            XCTAssertEqual(state.reading?.progress ?? 0, 40 / span, accuracy: 0.0001)
+            let partial = state.layout(in: split)
+            XCTAssertEqual(partial.changesVisible, region == .changes ? 440 : 360, accuracy: 0.001)
+            XCTAssertEqual(wheel(state, region, span - 40 + 37), 37, accuracy: 0.001)
+            XCTAssertEqual(state.reading?.progress, 1)
+            XCTAssertEqual(state.layout(in: split).changesVisible,
+                           region == .changes ? 600 : 22, accuracy: 0.001)
+            XCTAssertEqual(wheel(state, region, 64, offset: 37), 64)
         }
     }
 
-    func testPhaseGeometryDetectsCompletedScrollWithoutGeometryCallbacks() {
-        for region in [GitScrollFocus.Region.changes, .graph] {
-            for (start, end): (CGFloat, CGFloat) in [(0, 90), (800, 700), (100, 200)] {
+    func testReverseInsideContentDoesNotMoveTheSplit() {
+        for region in regions {
+            let state = GitScrollFocus()
+            let span = state.layout(in: split).collapseDistance(for: region)
+            XCTAssertEqual(wheel(state, region, span + 200), 200)
+            let reading = state.reading
+            XCTAssertEqual(wheel(state, region, -50, offset: 200), -50)
+            XCTAssertEqual(state.reading, reading)
+            XCTAssertEqual(wheel(state, region, -150, offset: 150), -150)
+            XCTAssertEqual(state.reading, reading, "Exactly reaching the top leaves the split unchanged")
+            XCTAssertEqual(wheel(state, region, -30, offset: 0), 0)
+            XCTAssertEqual(state.reading?.progress ?? 0, 1 - 30 / span, accuracy: 0.0001)
+        }
+    }
+
+    func testReverseAcrossTopOnlyUsesSurplusForRestoringLayout() {
+        for region in regions {
+            let state = GitScrollFocus()
+            let span = state.layout(in: split).collapseDistance(for: region)
+            XCTAssertEqual(wheel(state, region, span + 120), 120)
+            XCTAssertEqual(wheel(state, region, -150, offset: 120), -120)
+            XCTAssertEqual(state.reading?.progress ?? 0, 1 - 30 / span, accuracy: 0.0001)
+            XCTAssertEqual(wheel(state, region, -(span - 30)), 0, accuracy: 0.0001)
+            XCTAssertNil(state.reading)
+            XCTAssertEqual(state.layout(in: split).changesVisible, 400)
+            XCTAssertEqual(wheel(state, region, -50), -50)
+        }
+    }
+
+    func testReversalIsContinuousAtEveryPartialProgress() {
+        for region in regions {
+            for initial: CGFloat in [0.25, 1, 17, 43, 100] {
                 let state = GitScrollFocus()
-                phase(state, region, .interacting, start)
-                XCTAssertNil(state.expanded)
-                XCTAssertTrue(phase(state, region, .idle, end))
-                XCTAssertEqual(state.expanded, region)
+                let original = state.layout(in: split)
+                XCTAssertEqual(wheel(state, region, initial), 0, accuracy: 0.0001)
+                let partial = state.reading
+                XCTAssertEqual(wheel(state, region, -initial / 2), 0, accuracy: 0.0001)
+                XCTAssertEqual(state.reading?.progress ?? 0, (partial?.progress ?? 0) / 2, accuracy: 0.0001)
+                XCTAssertEqual(wheel(state, region, initial / 2), 0, accuracy: 0.0001)
+                XCTAssertEqual(state.reading?.progress ?? 0, partial?.progress ?? 0, accuracy: 0.0001)
+                XCTAssertEqual(wheel(state, region, -initial), 0, accuracy: 0.0001)
+                XCTAssertNil(state.reading)
+                XCTAssertEqual(state.layout(in: split), original)
             }
         }
     }
 
-    func testSmallGesturesAccumulateAndPausingPreservesReadingUntilLeaving() {
-        for region in [GitScrollFocus.Region.changes, .graph] {
+    func testExistingNonzeroOffsetIsPreservedDuringFold() {
+        for region in regions {
             let state = GitScrollFocus()
-            XCTAssertFalse(phase(state, region, .idle, 200))
-            phase(state, region, .interacting, 0)
-            XCTAssertFalse(phase(state, region, .idle, 15))
-            phase(state, region, .interacting, 15)
-            XCTAssertTrue(phase(state, region, .idle, 45))
-            XCTAssertEqual(state.expanded, region)
-            state.pointerInside(false)
-            XCTAssertNil(state.expanded)
+            XCTAssertEqual(wheel(state, region, 80, offset: 100), 0)
+            let partial = state.reading
+            XCTAssertEqual(wheel(state, region, -20, offset: 100), -20)
+            XCTAssertEqual(state.reading, partial)
+            XCTAssertEqual(wheel(state, region, -100, offset: 80), -80)
+            XCTAssertLessThan(state.reading?.progress ?? 1, partial?.progress ?? 0)
         }
     }
 
-    func testLeavingDuringMomentumWaitsForIdleAndReentryCancelsRestore() {
-        let state = GitScrollFocus()
-        phase(state, .graph, .interacting, 0)
-        phase(state, .graph, .decelerating, 100)
-        state.pointerInside(false)
-        XCTAssertNil(state.expanded)
-        XCTAssertFalse(phase(state, .graph, .idle, 200))
-        phase(state, .graph, .interacting, 200)
-        XCTAssertTrue(phase(state, .graph, .idle, 300))
-        phase(state, .graph, .interacting, 300)
-        phase(state, .graph, .decelerating, 400)
-        state.pointerInside(false)
-        XCTAssertEqual(state.expanded, .graph)
-        state.pointerInside(true)
-        phase(state, .graph, .idle, 500)
-        XCTAssertEqual(state.expanded, .graph)
-        phase(state, .graph, .interacting, 500)
-        state.pointerInside(false)
-        phase(state, .graph, .idle, 400)
-        XCTAssertNil(state.expanded)
-    }
-
-    func testNoExpansionForElasticOverscrollResizeShortListsOrBlockedExpansion() {
-        for (old, new, allowed) in [
-            (measurement(-90), measurement(-10), true),
-            (measurement(800), measurement(970), true),
-            (measurement(0, content: 210), measurement(10, content: 210), true),
-            (measurement(0), measurement(70, viewport: 260), true),
-            (measurement(0), measurement(70, content: 1200), true),
-            (measurement(0), measurement(200), false),
-        ] {
+    func testExplicitPeerSwitchRestoresBeforeFoldingTheNewPeer() {
+        for region in regions {
             let state = GitScrollFocus()
-            state.phase(.changes, .interacting, at: old, minimumTravel: 32, canExpand: allowed)
-            XCTAssertFalse(state.phase(.changes, .idle, at: new, minimumTravel: 32, canExpand: allowed))
-            XCTAssertNil(state.expanded)
+            let peer: Region = region == .changes ? .graph : .changes
+            XCTAssertEqual(wheel(state, region, 80), 0)
+            XCTAssertEqual(wheel(state, peer, 30), 0)
+            XCTAssertEqual(state.reading?.region, region)
+            let span = state.layout(in: split).collapseDistance(for: region)
+            XCTAssertEqual(state.reading?.progress ?? 0, 50 / span, accuracy: 0.0001)
+            XCTAssertEqual(wheel(state, peer, 70), 0)
+            XCTAssertEqual(state.reading?.region, peer)
+            let peerSpan = state.layout(in: split).collapseDistance(for: peer)
+            XCTAssertEqual(state.reading?.progress ?? 0, 20 / peerSpan, accuracy: 0.0001)
         }
-        let state = GitScrollFocus()
-        phase(state, .changes, .interacting, 0)
-        phase(state, .changes, .idle, 20)
-        phase(state, .graph, .interacting, 0)
-        XCTAssertFalse(phase(state, .graph, .idle, 20), "A different scroll area starts its own gesture")
-        phase(state, .graph, .interacting, 20)
-        XCTAssertTrue(phase(state, .graph, .idle, 60))
-        state.reset()
-        XCTAssertNil(state.expanded)
     }
 
-    func testProgrammaticScrollAndDisabledPreferenceCancelPendingExpansion() {
-        for region in [GitScrollFocus.Region.changes, .graph] {
+    func testRefreshAndResizeKeepTheReadingBaselineUntilRestore() {
+        for region in regions {
             let state = GitScrollFocus()
-            phase(state, region, .interacting, 0)
-            phase(state, region, .animating, 100)
-            XCTAssertFalse(phase(state, region, .idle, 200))
-            phase(state, region, .interacting, 200)
-            XCTAssertFalse(phase(state, region, .idle, 300, allowed: false))
-            phase(state, region, .interacting, 300, allowed: false)
-            XCTAssertFalse(phase(state, region, .idle, 400, allowed: false))
-            XCTAssertNil(state.expanded)
-            phase(state, region, .interacting, 400)
+            wheel(state, region, 80)
+            let reading = state.reading
+            let original = state.layout(in: split)
+            let refreshed = GitScrollFocus.Split(available: 600, baselineChangesHeight: 54,
+                                                  changesHeaderHeight: 22)
+            XCTAssertEqual(state.layout(in: refreshed), original)
+            let resized = GitScrollFocus.Split(available: 900, baselineChangesHeight: 54,
+                                                changesHeaderHeight: 22)
+            XCTAssertEqual(state.layout(in: resized).baselineChangesHeight, 600, accuracy: 0.001)
+            XCTAssertEqual(state.reading, reading)
+            let generation = state.generation
             state.reset()
-            XCTAssertFalse(phase(state, region, .idle, 500), "A late idle event cannot revive a reset layout")
+            XCTAssertNil(state.reading)
+            XCTAssertNotEqual(state.generation, generation)
+            XCTAssertEqual(state.layout(in: refreshed).changesVisible, 54)
         }
+    }
+
+    func testShortListsUpwardInputAtBaselineAndZeroSpaceStayNative() {
+        for region in regions {
+            let state = GitScrollFocus()
+            XCTAssertEqual(wheel(state, region, 100, canScrollDown: false), 100)
+            XCTAssertEqual(wheel(state, region, -100, offset: 150), -100)
+            XCTAssertEqual(wheel(state, region, 0), 0)
+            let zero = GitScrollFocus.Split(available: 0, baselineChangesHeight: 0, changesHeaderHeight: 22)
+            XCTAssertEqual(wheel(state, region, 100, split: zero), 100)
+            XCTAssertNil(state.reading)
+        }
+        let state = GitScrollFocus()
+        let headerOnly = GitScrollFocus.Split(available: 600, baselineChangesHeight: 22,
+                                               changesHeaderHeight: 22)
+        XCTAssertEqual(wheel(state, .graph, 100, split: headerOnly), 100)
+        XCTAssertNil(state.reading)
+    }
+
+    func testNativeClipMovementUsesOnlyAllocatedDistanceAndClampsAtEdges() {
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 240, height: 200))
+        let document = FlippedDocument(frame: NSRect(x: 0, y: 0, width: 240, height: 1000))
+        scroll.documentView = document
+        scroll.contentView.scroll(to: .zero)
+        XCTAssertEqual(GitScrollWheelView.offset(in: scroll), 0, accuracy: 0.01)
+        let state = GitScrollFocus()
+        let span = state.layout(in: split).collapseDistance(for: .changes)
+        GitScrollWheelView.move(scroll, by: wheel(state, .changes, span + 120))
+        XCTAssertEqual(GitScrollWheelView.offset(in: scroll), 120, accuracy: 0.01)
+        GitScrollWheelView.move(scroll, by: wheel(state, .changes, -150, offset: 120))
+        XCTAssertEqual(GitScrollWheelView.offset(in: scroll), 0, accuracy: 0.01)
+        XCTAssertEqual(state.reading?.progress ?? 0, 1 - 30 / span, accuracy: 0.0001)
+        GitScrollWheelView.move(scroll, by: 20_000)
+        XCTAssertEqual(GitScrollWheelView.offset(in: scroll), 800, accuracy: 1)
+        GitScrollWheelView.move(scroll, by: -20_000)
+        XCTAssertEqual(GitScrollWheelView.offset(in: scroll), 0, accuracy: 1)
+    }
+
+    private final class FlippedDocument: NSView {
+        override var isFlipped: Bool { true }
     }
 }
