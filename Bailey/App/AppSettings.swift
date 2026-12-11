@@ -288,7 +288,6 @@ final class AppSettings {
 
     func hasShortcutOverride(for command: ShortcutCommand) -> Bool {
         shortcutPreferences.overrides[command.configurationKey] != nil
-            || shortcutPreferences.overrides[command.rawValue] != nil
     }
 
     func shortcutBinding(for command: ShortcutCommand) -> ShortcutBinding? {
@@ -309,7 +308,7 @@ final class AppSettings {
     }
 
     func shortcutIssue(for command: ShortcutCommand) -> ShortcutBindingError? {
-        shortcutPreferences.issues[command]
+        shortcutPreferences.issues[command.configurationKey]
     }
 
     func setShortcut(_ binding: ShortcutBinding?, for command: ShortcutCommand) throws {

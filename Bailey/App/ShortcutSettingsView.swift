@@ -6,57 +6,39 @@ struct ShortcutSettingsEntry: Identifiable {
     let binding: ShortcutBinding?
     let hasOverride: Bool
     var issue: ShortcutBindingError?
-    var positionBindings: [ShortcutBinding?] = []
 
     var id: ShortcutCommand { command }
     var category: ShortcutCommand.Category { command.category }
     var family: ShortcutCommand.PositionFamily? { command.positionFamily }
-    var title: LocalizedStringResource { Self.title(for: command) }
-
-    static func title(for command: ShortcutCommand) -> LocalizedStringResource {
-        command.positionFamily?.title ?? command.title
-    }
+    var title: LocalizedStringResource { command.title }
     var keycaps: [String]? {
         binding.map { family == nil ? $0.keycaps : Array($0.keycaps.dropLast()) + ["1–9"] }
     }
-    var isMixed: Bool { binding == nil && positionBindings.contains { $0 != nil } }
-    var hasBinding: Bool { binding != nil || isMixed }
-    var hasScopedShortcut: Bool {
-        if let family, !positionBindings.isEmpty {
-            return zip(family.commands, positionBindings).contains { member, value in
-                value.map(member.usesScopedShortcut) == true
-            }
-        }
-        return binding.map(command.usesScopedShortcut) == true
-    }
+    var hasScopedShortcut: Bool { binding.map(command.usesScopedShortcut) == true }
 
     func matches(_ query: String) -> Bool {
         if ShortcutCommandSearch.matches(query, title: String(localized: title),
                                          identifier: command.configurationKey, shortcut: keycaps?.joined(),
                                          sectionTitle: String(localized: category.title)) { return true }
-        guard let family else { return false }
-        return zip(family.commands, positionBindings).contains { member, value in
-            ShortcutCommandSearch.matches(query, title: String(localized: member.title),
-                                          identifier: member.rawValue, shortcut: value?.displayText)
-        }
+        guard family != nil, let binding else { return false }
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return "123456789".contains { binding.replacingKey($0).displayText.localizedStandardContains(text) }
     }
 
     func matches(_ stroke: ShortcutBinding) -> Bool {
-        (positionBindings.isEmpty ? [binding] : positionBindings).contains { $0?.matches(stroke) == true }
+        guard let binding else { return false }
+        if family != nil {
+            guard "123456789".contains(stroke.key) else { return false }
+            return binding.replacingKey(stroke.key).matches(stroke)
+        }
+        return binding.matches(stroke)
     }
 
     static func entries(in settings: AppSettings) -> [Self] {
         ShortcutCommand.allCases.filter(\.isSettingsEntry).map { command in
-            let members = command.positionFamily?.commands ?? [command]
-            let bindings = members.map { settings.shortcutBinding(for: $0) }
-            let first = bindings[0]
-            let uniform = command.positionFamily == nil || zip(members, bindings).allSatisfy { member, value in
-                value == first?.replacingKey(Character(member.positionLabel))
-            }
-            return Self(command: command, binding: uniform ? first : nil,
-                        hasOverride: members.contains(where: settings.hasShortcutOverride),
-                        issue: members.compactMap(settings.shortcutIssue).first,
-                        positionBindings: command.positionFamily == nil ? [] : bindings)
+            Self(command: command, binding: settings.shortcutBinding(for: command),
+                 hasOverride: settings.hasShortcutOverride(for: command),
+                 issue: settings.shortcutIssue(for: command))
         }
     }
 }
@@ -105,7 +87,6 @@ struct ShortcutSettingsSections: View {
         let prompt = entry.family == nil
             ? String(localized: "Press Shortcut", table: "Settings")
             : String(localized: "Press Modifiers", table: "Settings")
-        let mixed = String(localized: "Mixed Shortcuts", table: "Settings")
         let recorded = hasFocus ? recording?.preview ?? [] : []
         let preview = entry.family != nil && !recorded.isEmpty ? recorded + ["1–9"] : recorded
         return VStack(alignment: .leading, spacing: 5) {
@@ -130,9 +111,6 @@ struct ShortcutSettingsSections: View {
                         }
                         .foregroundStyle(hasFocus ? Color.accentColor : Color.primary)
                         .contentShape(.rect)
-                    } else if entry.isMixed {
-                        Text(verbatim: mixed)
-                            .foregroundStyle(.secondary)
                     } else {
                         Text("Add Hotkey", tableName: "Settings")
                             .foregroundStyle(.secondary)
@@ -141,7 +119,7 @@ struct ShortcutSettingsSections: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text(entry.title))
                 .accessibilityValue(hasFocus ? (preview.isEmpty ? prompt : preview.joined()) :
-                    entry.keycaps?.joined() ?? (entry.isMixed ? mixed : String(localized: "Unassigned", table: "Settings")))
+                    entry.keycaps?.joined() ?? String(localized: "Unassigned", table: "Settings"))
                 .accessibilityIdentifier("bailey.settings.shortcuts.\(entry.command.configurationKey)")
                 .tooltip(!isRecording && entry.hasScopedShortcut
                          ? String(localized: "Works in a focused tree, the tab bar, or a relevant context menu.", table: "Settings")
@@ -165,7 +143,7 @@ struct ShortcutSettingsSections: View {
         }
         .contentShape(.rect)
         .contextMenu {
-            if entry.hasBinding {
+            if entry.binding != nil {
                 Button(String(localized: "Remove Shortcut", table: "Settings")) {
                     update(entry.command) { try settings.setShortcut(nil, for: entry.command) }
                 }
@@ -196,7 +174,7 @@ struct ShortcutSettingsSections: View {
     }
 
     static func conflictMessage(for owner: ShortcutCommand, usingDefault: Bool) -> LocalizedStringResource {
-        let name = String(localized: ShortcutSettingsEntry.title(for: owner))
+        let name = String(localized: owner.title)
         if usingDefault {
             return LocalizedStringResource("Conflicts with \(name); using the default shortcut.", table: "Settings")
         }

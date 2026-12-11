@@ -111,16 +111,6 @@
         }
       }
     },
-    "Mixed Shortcuts" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "混合快捷键"
-          }
-        }
-      }
-    },
     "Use at least one modifier key." : {
       "localizations" : {
         "zh-Hans" : {

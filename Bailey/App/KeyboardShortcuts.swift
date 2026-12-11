@@ -172,15 +172,15 @@ enum ShortcutCommand: String, CaseIterable {
         case .spacePosition1, .spacePosition2, .spacePosition3,
              .spacePosition4, .spacePosition5, .spacePosition6,
              .spacePosition7, .spacePosition8, .spacePosition9:
-            LocalizedStringResource("Switch to Space \(positionLabel)", table: "Interface")
+            PositionFamily.space.title
         case .projectPosition1, .projectPosition2, .projectPosition3,
              .projectPosition4, .projectPosition5, .projectPosition6,
              .projectPosition7, .projectPosition8, .projectPosition9:
-            LocalizedStringResource("Switch to Project \(positionLabel)", table: "Interface")
+            PositionFamily.project.title
         case .tabPosition1, .tabPosition2, .tabPosition3,
              .tabPosition4, .tabPosition5, .tabPosition6,
              .tabPosition7, .tabPosition8, .tabPosition9:
-            LocalizedStringResource("Switch to Tab \(positionLabel)", table: "Interface")
+            PositionFamily.tab.title
         case .newFile: LocalizedStringResource("New File…", table: "Sidebar")
         case .newFolder: LocalizedStringResource("New Folder…", table: "Sidebar")
         case .openFile: LocalizedStringResource("Open File…", table: "Interface")
@@ -344,28 +344,29 @@ enum ShortcutBindingError: Error, Equatable {
 struct ShortcutPreferences {
     let overrides: [String: TOML.Value]
     let bindings: [ShortcutCommand: ShortcutBinding]
-    let issues: [ShortcutCommand: ShortcutBindingError]
+    let issues: [String: ShortcutBindingError]
     let sidedBindings: [ShortcutCommand: ShortcutBinding]
 
     init(overrides: [String: TOML.Value]) {
-        let stored = overrides.filter { ShortcutCommand(rawValue: $0.key)?.isCustomizable != false }
+        let commands = ShortcutCommand.allCases.filter(\.isSettingsEntry)
+        let keys = Set(commands.map(\.configurationKey))
+        let stored = overrides.filter { keys.contains($0.key) }
         self.overrides = stored
-        func configuredFamily(_ command: ShortcutCommand) -> ShortcutCommand.PositionFamily? {
-            command.positionFamily.flatMap { stored[$0.configKey] != nil ? $0 : nil }
-        }
 
-        var effective: [ShortcutCommand: ShortcutBinding] = [:]
+        var effective = Dictionary(uniqueKeysWithValues: ShortcutCommand.allCases.compactMap { command in
+            command.defaultBinding.map { (command, $0) }
+        })
         var requested = Set<ShortcutCommand>()
-        var rejected: [ShortcutCommand: ShortcutBindingError] = [:]
+        var rejected: [String: ShortcutBindingError] = [:]
 
-        for command in ShortcutCommand.allCases {
-            let family = configuredFamily(command)
-            if let family, family.command(at: 0) != command { continue }
+        for command in commands {
+            guard let raw = stored[command.configurationKey] else { continue }
+            let family = command.positionFamily
             let members = family?.commands ?? [command]
-            let raw = stored[family?.configKey ?? command.rawValue]
-            if raw?.bool == false { continue }
-            for member in members { effective[member] = member.defaultBinding }
-            guard let raw else { continue }
+            if raw.bool == false {
+                for member in members { effective.removeValue(forKey: member) }
+                continue
+            }
             do {
                 guard let text = raw.string,
                       let binding = ShortcutBinding(configValue: family == nil ? text : "\(text)+1") else {
@@ -381,7 +382,7 @@ struct ShortcutPreferences {
                     requested.insert(member)
                 }
             } catch {
-                for member in members { rejected[member] = error as? ShortcutBindingError ?? .unsupported }
+                rejected[command.configurationKey] = error as? ShortcutBindingError ?? .unsupported
             }
         }
 
@@ -402,8 +403,8 @@ struct ShortcutPreferences {
             }
             if collisions.isEmpty { break }
             for (command, owner) in collisions where requested.contains(command) {
-                for member in configuredFamily(command)?.commands ?? [command] {
-                    rejected[member] = .conflict(owner)
+                rejected[command.configurationKey] = .conflict(owner)
+                for member in command.positionFamily?.commands ?? [command] {
                     effective[member] = member.defaultBinding
                     requested.remove(member)
                 }
@@ -432,10 +433,6 @@ struct ShortcutPreferences {
             }
         }
         var modified = overrides
-        // Editing a family explicitly replaces its former individual overrides.
-        if family != nil {
-            for member in members { modified.removeValue(forKey: member.rawValue) }
-        }
         if normalized == command.defaultBinding {
             modified.removeValue(forKey: command.configurationKey)
         } else {
@@ -444,10 +441,12 @@ struct ShortcutPreferences {
             } ?? .bool(false)
         }
         let candidate = Self(overrides: modified)
-        if let issue = members.compactMap({ candidate.issues[$0] }).first { throw issue }
+        if let issue = candidate.issues[command.configurationKey] { throw issue }
         if let displaced = ShortcutCommand.allCases.first(where: {
-            guard !members.contains($0), case .conflict = candidate.issues[$0] else { return false }
-            if case .conflict = issues[$0] { return false }
+            let key = $0.configurationKey
+            guard $0.isSettingsEntry, key != command.configurationKey,
+                  case .conflict = candidate.issues[key] else { return false }
+            if case .conflict = issues[key] { return false }
             return true
         }) {
             throw ShortcutBindingError.conflict(displaced)

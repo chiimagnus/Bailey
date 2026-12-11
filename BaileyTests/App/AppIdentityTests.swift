@@ -565,7 +565,6 @@ final class AppIdentityTests: XCTestCase {
             (workspace, "Command Palette…", "p", .command),
             (project, "Add Projects…", "a", [.command, .shift]),
             (project, "Next Project", "]", [.command, .option]),
-            (tabs, "Next Tab", "]", [.command, .shift]),
             (tabs, "Switch Recent Tab", "\t", .control)
         ] {
             let localized = String(localized: String.LocalizationValue(title), table: "Interface")
@@ -575,6 +574,15 @@ final class AppIdentityTests: XCTestCase {
             XCTAssertEqual(systemMenuItems(in: main).filter {
                 $0.keyEquivalent == key && $0.keyEquivalentModifierMask == modifiers
             }.count, 1)
+        }
+        for (title, command, key): (String, ShortcutCommand, Character) in [
+            ("Next Tab", .nextTab, "]"), ("Previous Tab", .previousTab, "[")
+        ] {
+            let localized = String(localized: String.LocalizationValue(title), table: "Interface")
+            let item = try XCTUnwrap(tabs.items.first { $0.title == localized })
+            XCTAssertEqual(command.defaultBinding, ShortcutBinding(key: key, modifiers: .command))
+            XCTAssertTrue(item.keyEquivalent.isEmpty, "Without a focused workspace, the tab shortcut is not registered.")
+            XCTAssertFalse(item.isEnabled)
         }
         let tools = Array(workspace.items.suffix(3))
         XCTAssertEqual(tools.map(\.title), [projectTool, filesTool, gitTool])

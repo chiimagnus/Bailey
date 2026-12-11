@@ -328,7 +328,7 @@ final class FilePreviewWorkspaceUITests: XCTestCase {
                 } else { false }
                 for _ in 0..<count {
                     if tab.isSelected { break }
-                    app.typeKey(backwards ? "[" : "]", modifierFlags: [.command, .shift])
+                    app.typeKey(backwards ? "[" : "]", modifierFlags: .command)
                 }
             }
             wait("The correct file and its window must receive focus: \(file.lastPathComponent)") {
