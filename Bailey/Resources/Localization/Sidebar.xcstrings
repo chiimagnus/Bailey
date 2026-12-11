@@ -1229,27 +1229,6 @@
         }
       }
     },
-    "Message (%@ to commit on “%@”)" : {
-      "comment" : "Commit message placeholder with the current shortcut and branch name.",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "说明（%1$@ 提交到“%2$@”）"
-          }
-        }
-      }
-    },
-    "Message (%@ to commit)" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "说明（%@ 提交）"
-          }
-        }
-      }
-    },
     "Modified" : {
       "localizations" : {
         "zh-Hans" : {

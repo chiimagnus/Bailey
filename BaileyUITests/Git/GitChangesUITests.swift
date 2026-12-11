@@ -87,6 +87,39 @@ final class GitChangesUITests: XCTestCase {
         wait("A clean working tree must not disable reading history") {
             changesTitle.exists && changesTitle.value as? String == "Collapsed"
         }
+        // A background status refresh must not take over history reading.
+        let readingGraphHeight = graph.frame.height
+        // A dirty worktree adds a real Graph row above HEAD. Normalized
+        // scrollbar values can legitimately change as the document grows.
+        let readingGraphOffset = try XCTUnwrap(scrollValue(graph))
+        XCTAssertGreaterThan(readingGraphOffset, 0.005)
+        let readingAnchor = try XCTUnwrap((0..<25).reversed().map {
+            graph.buttons["Reading history \($0)"].firstMatch
+        }.first { $0.exists && graph.frame.contains($0.frame) })
+        let readingAnchorY = readingAnchor.frame.minY
+        func assertHistoryReadingSurvivesRefresh() throws {
+            XCTAssertEqual(graph.frame.height, readingGraphHeight, accuracy: 3)
+            XCTAssertGreaterThan(try XCTUnwrap(scrollValue(graph)), 0.005)
+            XCTAssertTrue(readingAnchor.exists)
+            // Inserting/removing one worktree row may move the same commit
+            // by one row, but must not jump to an unrelated cursor.
+            XCTAssertEqual(readingAnchor.frame.minY, readingAnchorY, accuracy: 40)
+        }
+        _ = try fixture.file("background-change.txt", text: "new file\n")
+        func collapsedChanges(count: Int) -> Bool {
+            let label = "GIT CHANGES, \(count) " + (count == 1 ? "item" : "items")
+            return changesTitle.exists && changesTitle.value as? String == "Collapsed"
+                && window.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch.exists
+        }
+        wait("The collapsed Changes heading reflects an added file") {
+            collapsedChanges(count: 1)
+        }
+        try assertHistoryReadingSurvivesRefresh()
+        try FileManager.default.removeItem(at: fixture.root.appendingPathComponent("background-change.txt"))
+        wait("A removed change is reflected without ending history reading") {
+            collapsedChanges(count: 0)
+        }
+        try assertHistoryReadingSurvivesRefresh()
         XCTAssertTrue(commitField.exists)
         commitField.hover()
         wait("Restore the clean working tree and its original allocation") {
@@ -105,9 +138,17 @@ final class GitChangesUITests: XCTestCase {
         let initialChanges = changes.frame.height
         let initialGraph = graph.frame.height
         let beforeChangesScroll = try XCTUnwrap(scrollValue(changes))
+        changes.scroll(byDeltaX: 0, deltaY: -48)
+        wait("A small scroll enlarges Changes without collapsing Graph in one jump") {
+            changes.frame.height > initialChanges + 3
+                && graphTitle.value as? String == "Expanded"
+                && graph.frame.height > 12
+        }
+        let partialHeight = changes.frame.height
         changes.scroll(byDeltaX: 0, deltaY: -320)
         wait("Changes receives actual vertical input") {
             (scrollValue(changes) ?? -1) > beforeChangesScroll + 0.005
+                && changes.frame.height > partialHeight + 3
         }
         wait("Scrolling Changes gives the reader the available space") {
             graphTitle.value as? String == "Collapsed" && changes.frame.height > initialChanges + 30
@@ -129,9 +170,19 @@ final class GitChangesUITests: XCTestCase {
                 && abs(graph.frame.height - initialGraph) < 3
         }
         // Reading history must work directly, without first clicking a commit.
-        graph.scroll(byDeltaX: 0, deltaY: -240)
-        wait("Scrolling Graph temporarily collapses Changes") {
+        // Each actual scroll extends the reading space. A single wheel event
+        // is not required to complete the full transition.
+        let graphStart = try XCTUnwrap(scrollValue(graph))
+        graph.scroll(byDeltaX: 0, deltaY: graphStart > 0.5 ? 48 : -48)
+        wait("A small history scroll expands Graph progressively") {
+            graph.frame.height > initialGraph + 3 && !changesTitle.exists
+        }
+        let partialGraphHeight = graph.frame.height
+        let graphPosition = try XCTUnwrap(scrollValue(graph))
+        graph.scroll(byDeltaX: 0, deltaY: graphPosition > 0.5 ? 320 : -320)
+        wait("Further history scrolling temporarily collapses Changes") {
             changesTitle.exists && changesTitle.value as? String == "Collapsed"
+                && graph.frame.height > partialGraphHeight + 3
                 && graph.frame.height > initialGraph + 30
         }
         try checkReverseScroll(graph, name: "Graph")
@@ -182,8 +233,8 @@ final class GitChangesUITests: XCTestCase {
 
         try setSmartScroll(true)
         try scrollAwayFromNearestEnd(changes)
-        wait("Turning the setting back on restores smart scrolling without restarting") {
-            graphTitle.value as? String == "Collapsed" && changes.frame.height > manualChanges + 30
+        wait("Turning the setting back on restores progressive smart scrolling without restarting") {
+            changes.frame.height > manualChanges + 3
         }
     }
 
