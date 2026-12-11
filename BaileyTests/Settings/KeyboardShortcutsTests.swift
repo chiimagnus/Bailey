@@ -117,6 +117,66 @@ final class KeyboardShortcutsTests: XCTestCase {
         XCTAssertNil(load().shortcutBinding(for: .showGit))
     }
 
+    func testOptionCommandSlashKeysSurviveRecordingAndPersistence() throws {
+        let settings = load()
+        try settings.setShortcut(.init(configValue: "command+\\"), for: .toggleLeftPanels)
+        try settings.setShortcut(.init(configValue: "shift+command+\\"), for: .toggleRightPanels)
+
+        // Translate both physical punctuation keys using the actual AppKit keyboard layout.
+        // A layout that does not put these symbols at the ANSI key positions needs
+        // its own physical fixture; never silently count it as a passing test.
+        let punctuation: [(UInt16, Character)] = [(42, "\\"), (44, "/")]
+        for (code, key) in punctuation {
+            let base = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true))
+            base.flags = .maskCommand
+            let baseEvent = try XCTUnwrap(NSEvent(cgEvent: base))
+            guard baseEvent.characters(byApplyingModifiers: .command) == String(key) else {
+                throw XCTSkip("The active Command layout does not place \(key) at ANSI key \(code)")
+            }
+            let cases: [(UInt, EventModifiers, EventModifiers)] = [
+                (0, [], []),
+                (8 | 32, [.command, .option], []),
+                (16 | 64, [], [.command, .option]),
+                (8 | 16 | 32 | 64, [], []),
+            ]
+            for (bits, left, right) in cases {
+                let flags = NSEvent.ModifierFlags.command.union(.option).rawValue | bits
+                func event(down: Bool) throws -> NSEvent {
+                    let cg = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down))
+                    cg.flags = CGEventFlags(rawValue: UInt64(flags))
+                    return try XCTUnwrap(NSEvent(cgEvent: cg))
+                }
+                let down = try event(down: true)
+                let expected = ShortcutBinding(key: key, modifiers: [.command, .option],
+                                               left: left, right: right)
+                var stroke = ShortcutCaptureStroke()
+                XCTAssertNil(stroke.receive(down))
+                XCTAssertEqual(stroke.previewKeycaps, expected.keycaps)
+                guard case .binding(let captured)? = stroke.receive(try event(down: false)) else {
+                    XCTFail("Failed to record \(expected.configValue)")
+                    continue
+                }
+                XCTAssertEqual(captured, expected)
+                try settings.setShortcut(captured, for: .toggleRightPanels)
+                let restored = load()
+                XCTAssertEqual(restored.shortcutBinding(for: .toggleLeftPanels), .init(configValue: "command+\\"))
+                XCTAssertEqual(restored.shortcutBinding(for: .toggleRightPanels), expected)
+                XCTAssertNil(restored.shortcutIssue(for: .toggleRightPanels))
+                if expected.hasSideRestrictions {
+                    XCTAssertEqual(restored.sidedShortcut(matching: down)?.0, .toggleRightPanels)
+                    XCTAssertNil(restored.shortcut(for: .toggleRightPanels))
+                } else {
+                    var calls = 0
+                    let menu = NSHostingMenu(rootView: Button("Toggle") { calls += 1 }
+                        .keyboardShortcut(restored.shortcut(for: .toggleRightPanels)))
+                    menu.update()
+                    XCTAssertTrue(menu.performKeyEquivalent(with: down), expected.configValue)
+                    XCTAssertEqual(calls, 1)
+                }
+            }
+        }
+    }
+
     func testSideQualifiedBindingsRoundTripAndMatchOnlyTheirSide() throws {
         let settings = load()
         let left = try XCTUnwrap(ShortcutBinding(configValue: "left-command+b"))
