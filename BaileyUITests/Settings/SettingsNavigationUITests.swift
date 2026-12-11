@@ -70,6 +70,13 @@ final class SettingsNavigationUITests: XCTestCase {
         let sidebar = window.outlines.firstMatch
         func choose(_ page: String) {
             let row = sidebar.staticTexts.matching(NSPredicate(format: "value == %@", page)).firstMatch
+            if !row.exists || !row.isHittable || !window.frame.contains(row.frame) {
+                sidebar.scroll(byDeltaX: 0, deltaY: 1_000)
+                for _ in 0..<8 {
+                    if row.exists, row.isHittable, window.frame.contains(row.frame) { break }
+                    sidebar.scroll(byDeltaX: 0, deltaY: -240)
+                }
+            }
             XCTAssertTrue(row.waitForExistence(timeout: 5), window.debugDescription)
             let frame = row.frame
             XCTAssertTrue(window.frame.contains(frame), "The sidebar row must be visible")
@@ -85,7 +92,10 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(window.descendants(matching: .any)["bailey.settings.externalBrowser"].firstMatch.exists)
         XCTAssertTrue(window.popUpButtons["bailey.settings.monospaceFont"].exists)
         XCTAssertFalse(sidebar.staticTexts["Browser"].exists)
-        XCTAssertTrue(sidebar.staticTexts.matching(NSPredicate(format: "value == %@", "Phone Notifications")).firstMatch.exists)
+        for removed in ["CSV / TSV Preview", "Excel Preview", "SVG Preview", "HTML Preview", "PowerPoint Preview"] {
+            XCTAssertFalse(sidebar.staticTexts.matching(NSPredicate(format: "value == %@", removed)).firstMatch.exists, removed)
+        }
+        XCTAssertFalse(window.descendants(matching: .any)["bailey.settings.preview.markdown.keepLight"].firstMatch.exists)
 
         choose("Text Editor")
         XCTAssertTrue(window.sliders["Editor font size"].exists)
@@ -117,6 +127,30 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(sizes.contains("editor.font-size = 19"))
         XCTAssertTrue(sizes.contains("table.font-size = \(tableSize)"), sizes)
         XCTAssertTrue(sizes.contains("reader.font-size = \(readerSize)"), sizes)
+
+        let previewPages = [
+            ("Markdown Preview", "markdown"), ("Tables", "table"),
+            ("Image Preview", "image"), ("PDF Preview", "pdf"), ("Word Preview", "word")
+        ]
+        for (page, kind) in previewPages {
+            choose(page)
+            let toggle = window.descendants(matching: .any)["bailey.settings.preview.\(kind).keepLight"].firstMatch
+            XCTAssertTrue(toggle.waitForExistence(timeout: 5), page)
+            XCTAssertEqual(String(describing: toggle.value ?? ""), "0", page)
+            if kind == "table" || kind == "pdf" { toggle.click() }
+        }
+        choose("Markdown Preview")
+        XCTAssertEqual(String(describing: window.descendants(matching: .any)[
+            "bailey.settings.preview.markdown.keepLight"
+        ].firstMatch.value ?? ""), "0")
+        choose("Tables")
+        XCTAssertEqual(String(describing: window.descendants(matching: .any)[
+            "bailey.settings.preview.table.keepLight"
+        ].firstMatch.value ?? ""), "1")
+        let previewConfig = try String(contentsOf: config, encoding: .utf8)
+        XCTAssertTrue(previewConfig.contains("preview.table.keep-light = true"))
+        XCTAssertTrue(previewConfig.contains("preview.pdf.keep-light = true"))
+        XCTAssertFalse(WorkspaceUITestSupport.hasConfigAssignment("preview.markdown.keep-light", in: previewConfig))
 
         choose("Port Forwarding")
         choose("Phone Notifications")
@@ -161,14 +195,16 @@ final class SettingsNavigationUITests: XCTestCase {
         func row(_ title: String) -> XCUIElement {
             sidebar.staticTexts.matching(NSPredicate(format: "value == %@", title)).firstMatch
         }
-        for title in ["Markdown 预览", "表格", "端口转发", "手机通知"] {
+        for title in ["Markdown 预览", "表格", "图片预览", "PDF 预览", "Word 预览"] {
             XCTAssertTrue(row(title).waitForExistence(timeout: 5), title)
         }
         row("Markdown 预览").click()
         XCTAssertTrue(window.sliders["阅读字号"].waitForExistence(timeout: 5))
+        XCTAssertTrue(window.descendants(matching: .any)["bailey.settings.preview.markdown.keepLight"].firstMatch.exists)
         row("表格").click()
         XCTAssertTrue(window.sliders["表格字号"].waitForExistence(timeout: 5))
         XCTAssertFalse(window.sliders["阅读字号"].exists)
+        XCTAssertTrue(window.descendants(matching: .any)["bailey.settings.preview.table.keepLight"].firstMatch.exists)
         let shot = XCTAttachment(screenshot: window.screenshot())
         shot.name = "Chinese built-in extension settings"
         shot.lifetime = .keepAlways

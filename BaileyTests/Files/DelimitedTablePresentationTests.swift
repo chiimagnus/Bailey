@@ -968,6 +968,10 @@ final class DelimitedTablePresentationTests: XCTestCase {
     }
 
     func testMountedCSVGridRepaintsWithoutReplacingSelectionOrInput() async throws {
+        let settings = AppSettings.shared
+        let previousPreviewPreference = settings[keepLight: .table]
+        defer { settings[keepLight: .table] = previousPreviewPreference }
+        settings[keepLight: .table] = false
         let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".csv")
         let original = "sample_id,material,confining_MPa,strain_rate_s-1,peak_MPa,notes\n"
             + "F-001,shale,0,82.4,116.3,baseline\n"
@@ -1089,6 +1093,28 @@ final class DelimitedTablePresentationTests: XCTestCase {
                 XCTAssertEqual(grid.scrollView.contentView.bounds.origin, origin)
                 XCTAssertEqual(file.textPreviewRequestID, revision)
                 if name == Theme.defaultLightThemeName || name == "Dracula" { try capture(expected: expected, name: name) }
+            }
+        }
+        for dark in [false, true] {
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            for keepLight in [true, false] {
+                settings[keepLight: .table] = keepLight
+                let expected = keepLight ? Theme.defaultLightDefinition.backgroundNSColor
+                    : Theme.terminal(dark: dark).backgroundNSColor
+                let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+                while grid.scrollView.backgroundColor != expected, ContinuousClock.now < deadline {
+                    hosted.layoutSubtreeIfNeeded()
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                XCTAssertEqual(grid.scrollView.backgroundColor, expected)
+                XCTAssertTrue(mountedGrid(hosted) === grid)
+                XCTAssertTrue(grid.activeEditor === editor)
+                XCTAssertEqual(editor.markedRange(), marked)
+                XCTAssertEqual(editor.selectedRange(), selectedRange)
+                XCTAssertEqual(grid.table.selection.caret, selected)
+                XCTAssertEqual(grid.scrollView.contentView.bounds.origin, origin)
+                XCTAssertEqual(file.textPreviewRequestID, revision)
+                try capture(expected: expected, name: "Forced light=\(keepLight), dark=\(dark)")
             }
         }
         grid.cancelEditing()

@@ -10,15 +10,14 @@ enum SettingsPage: Hashable, Identifiable {
     case shortcuts
     case spaces
     case space(WorkspaceApplication.SpaceSettingsTarget)
-    case markdownPreview
-    case tables
+    case preview(PreviewAppearanceKind)
     case notifications
     case portForwarding
 
     static let applicationPages: [Self] = [.general, .spaces, .shortcuts]
     static let corePages: [Self] = [.terminal, .textEditor, .fileManager, .git]
 
-    static let builtInExtensionPages: [Self] = [.markdownPreview, .tables, .portForwarding, .notifications]
+    static let builtInExtensionPages: [Self] = PreviewAppearanceKind.allCases.map(Self.preview) + [.portForwarding, .notifications]
 
     var id: Self { self }
     var category: Self { if case .space = self { .spaces } else { self } }
@@ -33,8 +32,7 @@ enum SettingsPage: Hashable, Identifiable {
         case .terminal: String(localized: "Terminal", table: "Settings")
         case .fileManager: String(localized: "File Manager", table: "Settings")
         case .git: String(localized: "Git", table: "Settings")
-        case .markdownPreview: String(localized: "Markdown Preview", table: "Settings")
-        case .tables: String(localized: "Tables", table: "Settings")
+        case .preview(let kind): kind.title
         case .shortcuts: String(localized: "Shortcuts", table: "Settings")
         case .spaces, .space: String(localized: "Spaces", table: "Settings")
         case .notifications: String(localized: "Phone Notifications", table: "Settings")
@@ -49,8 +47,7 @@ enum SettingsPage: Hashable, Identifiable {
         case .terminal: "terminal"
         case .fileManager: "folder"
         case .git: DockItem.git.symbol
-        case .markdownPreview: "doc.richtext"
-        case .tables: "tablecells"
+        case .preview(let kind): kind.icon
         case .shortcuts: "command"
         case .spaces, .space: WorkspaceWindowModel.Space.defaultIcon
         case .notifications: "bell"
@@ -171,13 +168,25 @@ struct SettingsView: View {
                 case .terminal: TerminalSettingsSections(settings: settings)
                 case .fileManager: FileManagerSettingsSections(settings: settings, draft: $excludedFilesDraft)
                 case .git: GitSettingsSections(settings: settings, draft: $gitHostingDraft)
-                case .markdownPreview:
-                    Section(String(localized: "Font", table: "Settings")) {
-                        SettingsFontSizeRow(String(localized: "Reading font size", table: "Settings"), role: .reader, settings: settings)
+                case .preview(let kind):
+                    Section(String(localized: "Appearance", table: "Settings")) {
+                        let label = kind == .markdown || kind == .table
+                            ? String(localized: "Always use light previews", table: "Settings")
+                            : String(localized: "Always use white background", table: "Settings")
+                        Toggle(label, isOn: Binding(
+                            get: { settings[keepLight: kind] },
+                            set: { settings[keepLight: kind] = $0 }
+                        ))
+                        .accessibilityIdentifier("bailey.settings.preview.\(kind.rawValue).keepLight")
                     }
-                case .tables:
-                    Section(String(localized: "Font", table: "Settings")) {
-                        SettingsFontSizeRow(String(localized: "Table font size", table: "Settings"), role: .table, settings: settings)
+                    if kind == .markdown || kind == .table {
+                        Section(String(localized: "Font", table: "Settings")) {
+                            if kind == .markdown {
+                                SettingsFontSizeRow(String(localized: "Reading font size", table: "Settings"), role: .reader, settings: settings)
+                            } else {
+                                SettingsFontSizeRow(String(localized: "Table font size", table: "Settings"), role: .table, settings: settings)
+                            }
+                        }
                     }
                 case .shortcuts: ShortcutSettingsSections(settings: settings, search: shortcutSearch)
                 case .spaces, .space:

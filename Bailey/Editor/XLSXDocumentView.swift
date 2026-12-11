@@ -15,12 +15,10 @@ struct XLSXDocumentView: View {
     @State private var inspected: InspectedCell?
     @Environment(\.colorScheme) private var appearance
     private let settings = AppSettings.shared
-    private let themeChanges = Theme.changes
 
     private var isActive: Bool { isFocused && data.isGridWindowKey }
 
     var body: some View {
-        let _ = themeChanges.revision
         dataSurface
             .onAppear { data.setFindActive(isActive); data.resume() }
             .onChange(of: isActive) { _, active in data.setFindActive(active) }
@@ -37,7 +35,7 @@ struct XLSXDocumentView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if data.sheet != nil {
-                    let theme = Theme.terminal(dark: appearance == .dark)
+                    let theme = PreviewAppearance.palette(dark: appearance == .dark, kind: .table)
                     XLSXNativeGrid(data: data, theme: theme, fontSize: CGFloat(settings.tableFontSize),
                                    canFocus: canFocus, isActive: { isActive },
                                    onFocused: onFocused, onInspect: { inspected = InspectedCell(text: $0) })

@@ -316,6 +316,7 @@ struct MarkdownPictureInspector: View {
                     failure = error.localizedDescription
                 }
             }
+            .previewAppearance(.image)
         } else {
             ImageInspector(image: picture.raster,
                            loadOriginal: picture.hasOriginalRaster ? { try await picture.originalRaster() } : nil,

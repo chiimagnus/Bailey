@@ -416,6 +416,7 @@ nonisolated private final class XLSXAccessibleCell: NSAccessibilityElement {
 }
 
 struct XLSXNativeGrid: NSViewRepresentable {
+    @Environment(\.previewKeepsLight) private var keepLight
     let data: XLSXDataPreview
     let theme: GhosttyThemeDefinition
     let fontSize: CGFloat
@@ -431,6 +432,7 @@ struct XLSXNativeGrid: NSViewRepresentable {
         view.isActive = isActive
         view.onFocused = onFocused
         view.onInspect = onInspect
+        PreviewAppearance.apply(to: view, keepLight: keepLight)
         view.update(data, theme: theme, fontSize: fontSize)
     }
 

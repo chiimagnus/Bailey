@@ -64,10 +64,12 @@ struct ImageInspector: View {
                     .padding(12)
             }
         }
+        .previewAppearance(.image)
     }
 }
 
 private struct RasterViewport: NSViewRepresentable {
+    @Environment(\.previewKeepsLight) private var keepLight
     let image: RasterPreview
     let loadOriginal: (() async throws -> RasterDetail)?
     let animationFrame: CGImage?
@@ -83,6 +85,7 @@ private struct RasterViewport: NSViewRepresentable {
     func makeNSView(context: Context) -> RasterScrollView { RasterScrollView(frame: .zero) }
 
     func updateNSView(_ scroll: RasterScrollView, context: Context) {
+        scroll.applyPreviewAppearance(keepLight: keepLight)
         scroll.update(image, loadOriginal: loadOriginal, animationFrame: animationFrame,
                       paused: paused, toggleAnimation: toggleAnimation,
                       resourceRevision: resourceRevision, viewportPosition: viewportPosition,
@@ -125,6 +128,14 @@ class PreviewScrollView: NSScrollView {
             menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
         }
         self.menu = menu
+    }
+
+    func applyPreviewAppearance(keepLight: Bool) {
+        PreviewAppearance.apply(to: self, keepLight: keepLight)
+        if drawsBackground != keepLight {
+            backgroundColor = keepLight ? .white : .clear
+            drawsBackground = keepLight
+        }
     }
 
     override func accessibilityLabel() -> String? {

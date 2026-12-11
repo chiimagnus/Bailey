@@ -1542,8 +1542,7 @@ final class MarkdownCursorRectView: NSView {
 
 enum MarkdownReaderColors {
     static func theme(dark: Bool) -> GhosttyThemeDefinition {
-        let _ = Theme.changes.revision
-        return Theme.terminal(dark: dark)
+        PreviewAppearance.palette(dark: dark, kind: .markdown)
     }
 
     static func background(dark: Bool) -> Color {
@@ -2104,12 +2103,14 @@ private struct MarkdownCodeBlockView: View {
 
 struct MarkdownCodeText: View {
     @Environment(\.panelFontScale) private var fontScale
+    @Environment(\.colorScheme) private var colorScheme
     struct Request: Equatable {
         let source: String
         let language: String?
+        var dark: Bool? = nil
 
         static func == (lhs: Self, rhs: Self) -> Bool {
-            lhs.language == rhs.language && lhs.source.utf8.elementsEqual(rhs.source.utf8)
+            lhs.language == rhs.language && lhs.dark == rhs.dark && lhs.source.utf8.elementsEqual(rhs.source.utf8)
         }
     }
 
@@ -2132,7 +2133,7 @@ struct MarkdownCodeText: View {
             ? Array(sourceRuns.dropLast()) : sourceRuns
     }
 
-    private var request: Request { Request(source: source, language: language) }
+    private var request: Request { Request(source: source, language: language, dark: colorScheme == .dark) }
 
     private var mappedText: Text {
         let text: Text
@@ -2163,21 +2164,26 @@ struct MarkdownCodeText: View {
         .task(id: request) {
             let current = request
             guard rendered?.request != current,
-                  let value = await Self.highlight(current.source, language: current.language),
+                  let value = await Self.highlight(current.source, language: current.language, dark: current.dark),
                   !Task.isCancelled else { return }
             rendered = Rendered(request: current, value: value)
         }
     }
 
     /// Code fences use the same query and injected language semantics as source editors.
-    static func highlight(_ source: String, language marker: String?) async -> AttributedString? {
+    static func highlight(_ source: String, language marker: String?, dark: Bool? = nil) async -> AttributedString? {
         guard !source.isEmpty, source.utf8.count <= 1 << 20,
               let marker, let language = SyntaxHighlighting.language(forInjectionName: marker) else { return nil }
         let coverage = IndexSet(integersIn: 0..<source.utf16.count)
         let input = SyntaxReadOnlySource(text: source, language: language)
         guard let captures = await input.captures(in: coverage), !Task.isCancelled else { return nil }
         let attributed = NSMutableAttributedString(string: source)
-        let theme = SyntaxHighlighting.theme
+        var theme = SyntaxHighlighting.theme
+        if let dark, let appearance = NSAppearance(named: dark ? .darkAqua : .aqua) {
+            appearance.performAsCurrentDrawingAppearance {
+                theme = theme.mapValues { $0.usingColorSpace(.sRGB) ?? $0 }
+            }
+        }
         for run in SyntaxForegroundRun.resolve(captures, in: coverage, color: {
             SyntaxHighlightCoordinator.themeColor(for: $0, theme: theme)
         }) {
@@ -2192,7 +2198,10 @@ struct MarkdownCodeText: View {
 /// Compose adjacent AST inline fragments as one Text so selection remains native.
 struct MarkdownNativeText {
     private let fragments: [MarkdownFootnoteAnchor: String]
-    private var highlightColor: Color { Color(nsColor: Theme.accent).opacity(0.25) }
+    private var highlightColor: Color {
+        Color(nsColor: AppSettings.shared[keepLight: .markdown]
+              ? Theme.defaultLightDefinition.accentNSColor : Theme.accent).opacity(0.25)
+    }
 
     static func make(_ nodes: [MarkdownInline], fontScale: CGFloat = 1, highlighted: Bool = false,
                      fragments: [MarkdownFootnoteAnchor: String] = [:]) -> Text {

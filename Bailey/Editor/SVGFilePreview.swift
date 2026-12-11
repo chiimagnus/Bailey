@@ -82,6 +82,7 @@ struct SVGFilePreview: View {
 }
 
 struct NativeSVGViewport: NSViewRepresentable {
+    @Environment(\.previewKeepsLight) private var keepLight
     let file: FileTab?
     let svg: SVG
     let request: String
@@ -92,6 +93,7 @@ struct NativeSVGViewport: NSViewRepresentable {
     func makeNSView(context: Context) -> SVGPreviewScrollView { SVGPreviewScrollView() }
 
     func updateNSView(_ scroll: SVGPreviewScrollView, context: Context) {
+        scroll.applyPreviewAppearance(keepLight: keepLight)
         guard file.map({ $0.svgPreview?.drawing?.request == request }) ?? true else {
             scroll.clear()
             return
