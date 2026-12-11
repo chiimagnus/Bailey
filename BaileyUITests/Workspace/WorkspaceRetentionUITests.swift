@@ -1291,7 +1291,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(title.exists)
     }
 
-    func testNativeSpaceMenuSwitchesByClickNumberAndArrowKeys() throws {
+    func testNativeSpaceMenuSwitchesByClickAndNumberKeys() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("alpha/README.md", text: "# Alpha remains open\n")
@@ -1339,29 +1339,28 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertEqual(title.label, "Dog Park")
         let selectedSpace = WorkspaceUITestSupport.spaceTab("Dog Park", in: window)
         XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(selectedSpace))
-        app.typeKey("1", modifierFlags: [.command, .option])
+        app.typeKey("1", modifierFlags: .control)
         XCTAssertTrue(project("alpha").waitForExistence(timeout: 10))
         XCTAssertFalse(window.buttons["bailey.emptyState.addFolder"].exists)
 
-        app.typeKey("2", modifierFlags: [.command, .option])
+        app.typeKey("2", modifierFlags: .control)
         XCTAssertTrue(project("alpha").waitForNonExistence(timeout: 5))
         app.typeKey(XCUIKeyboardKey.rightArrow, modifierFlags: [.command, .option])
-        XCTAssertTrue(project("alpha").waitForExistence(timeout: 5), "Next wraps to the first Space")
-        app.typeKey(XCUIKeyboardKey.leftArrow, modifierFlags: [.command, .option])
-        XCTAssertTrue(project("alpha").waitForNonExistence(timeout: 5), "Previous wraps to the last Space")
-        app.typeKey("1", modifierFlags: [.command, .option])
+        XCTAssertFalse(project("alpha").exists, "The former adjacent-space key no longer switches spaces")
+        app.typeKey("1", modifierFlags: .control)
         XCTAssertTrue(project("alpha").waitForExistence(timeout: 5))
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "# Alpha remains open\n")
     }
 
-    func testCustomSpacePositionIsDormantWhenSpacesAreOffAndCanStillBeClickedUnbound() throws {
+    func testCustomSpaceNumberFamilyIsDormantWhenSpacesAreOff() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("alpha/README.md", text: "# Alpha\n")
         _ = try fixture.file(".config/bailey-dev/config.toml", text: """
             workspace.spaces-enabled = true
-            shortcuts.space-position-1 = false
-            shortcuts.space-position-2 = "control+command+j"
+            shortcuts.space-positions = "control+command"
+            shortcuts.next-space = "option+command+right"
+            shortcuts.previous-space = "option+command+left"
             """)
         let app = try WorkspaceUITestSupport.launch(
             in: self, language: "en", configurationHome: fixture.root,
@@ -1386,22 +1385,30 @@ final class WorkspaceRetentionUITests: XCTestCase {
         settings.buttons["_XCUI:CloseWindow"].click()
         XCTAssertTrue(settings.waitForNonExistence(timeout: 8))
 
-        app.typeKey("2", modifierFlags: [.option, .command])
+        app.typeKey("2", modifierFlags: .control)
         XCTAssertTrue(project.exists)
-        app.typeKey("j", modifierFlags: [.control, .command])
+        app.typeKey("2", modifierFlags: [.control, .command])
         XCTAssertTrue(project.waitForNonExistence(timeout: 8))
         XCTAssertTrue(WorkspaceUITestSupport.isSpaceTabSelected(
             WorkspaceUITestSupport.spaceTab("Configured Space", in: window)
         ))
-        app.typeKey("1", modifierFlags: [.option, .command])
+        app.typeKey("1", modifierFlags: .control)
         XCTAssertFalse(project.exists)
+        app.typeKey("1", modifierFlags: [.control, .command])
+        XCTAssertTrue(project.waitForExistence(timeout: 8))
+        app.typeKey("2", modifierFlags: [.control, .command])
+        XCTAssertTrue(project.waitForNonExistence(timeout: 8))
 
         let workspace = app.menuBarItems["Workspace"]
         workspace.click()
         workspace.menuItems["Space"].hover()
-        let unbound = app.menuItems["Dog Face"].firstMatch
-        XCTAssertTrue(unbound.waitForExistence(timeout: 8))
-        unbound.click()
+        let first = app.menuItems["Dog Face"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        first.click()
+        XCTAssertTrue(project.waitForExistence(timeout: 8))
+        app.typeKey(.rightArrow, modifierFlags: [.command, .option])
+        XCTAssertTrue(project.waitForNonExistence(timeout: 8))
+        app.typeKey(.leftArrow, modifierFlags: [.command, .option])
         XCTAssertTrue(project.waitForExistence(timeout: 8))
 
         app.typeKey(",", modifierFlags: .command)
@@ -1418,7 +1425,8 @@ final class WorkspaceRetentionUITests: XCTestCase {
         workspace.click()
         XCTAssertFalse(workspace.menuItems["Space"].exists, "Disabled Spaces must not register a submenu")
         app.typeKey(.escape, modifierFlags: [])
-        app.typeKey("j", modifierFlags: [.control, .command])
+        app.typeKey("2", modifierFlags: [.control, .command])
+        app.typeKey(.rightArrow, modifierFlags: [.command, .option])
         XCTAssertTrue(project.exists)
     }
 
@@ -1830,7 +1838,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertEqual(window.textViews.firstMatch.value as? String,
                        "let terminalUntouched = true\n")
 
-        app.typeKey("[", modifierFlags: [.command, .shift])
+        app.typeKey("[", modifierFlags: .command)
         terminalCenter.click()
         try send("printf '%s' $$ > '\(afterPID.path)'", marker: afterPID)
         XCTAssertEqual(try String(contentsOf: afterPID, encoding: .utf8), originalShell,
@@ -1839,7 +1847,7 @@ final class WorkspaceRetentionUITests: XCTestCase {
         XCTAssertTrue(window.textFields["bailey.find.query"].waitForExistence(timeout: 12),
                       "Terminal Find must mount the native find input")
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
-        app.typeKey("]", modifierFlags: [.command, .shift])
+        app.typeKey("]", modifierFlags: .command)
         XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: window).exists)
         XCTAssertEqual(try Data(contentsOf: file), Data("let terminalUntouched = true\n".utf8))
     }

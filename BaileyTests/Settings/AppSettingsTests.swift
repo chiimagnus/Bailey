@@ -28,10 +28,16 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertTrue(source.contains("# files.exclude = ["))
         XCTAssertTrue(source.contains("#     \"**/.git\","))
         XCTAssertTrue(source.contains("# terminal.cursor-shape = \"block\""))
-        for command in ShortcutCommand.allCases where command.isCustomizable {
-            XCTAssertTrue(source.contains("# shortcuts.\(command.rawValue) = "),
+        for command in ShortcutCommand.allCases where command.isSettingsEntry {
+            XCTAssertTrue(source.contains("# shortcuts.\(command.configurationKey) = "),
                           "The reference must document every configurable shortcut")
         }
+        XCTAssertTrue(source.contains("# shortcuts.tab-positions = \"command\""))
+        XCTAssertTrue(source.contains("# shortcuts.project-positions = \"option+command\""))
+        XCTAssertTrue(source.contains("# shortcuts.space-positions = \"control\""))
+        XCTAssertFalse(source.contains("# shortcuts.tab-position-1 = "))
+        XCTAssertTrue(source.contains("# shortcuts.next-space = false"))
+        XCTAssertTrue(source.contains("# shortcuts.previous-space = false"))
         XCTAssertNil(TOML.parse(at: configURL)?["files.exclude"])
         XCTAssertNil(TOML.parse(at: configURL)?["theme"])
         try settings.applyFilesExclude(["**/build_*", "!**/build_docs"])

@@ -739,7 +739,7 @@ final class WorkspaceFilesUITests: XCTestCase {
         // The local fixture is preloaded; switching projects avoids changing
         // an unsnapshotable Universal Clipboard through the native picker.
         app.activate()
-        app.typeKey("1", modifierFlags: .command)
+        app.typeKey("1", modifierFlags: [.command, .option])
         let localFiles = remoteWindow.descendants(matching: .any)
             .matching(identifier: "bailey.dock.files").firstMatch
         XCTAssertTrue(localFiles.waitForExistence(timeout: 15))

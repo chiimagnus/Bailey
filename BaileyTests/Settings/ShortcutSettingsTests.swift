@@ -29,11 +29,9 @@ final class ShortcutSettingsTests: XCTestCase {
     func testShortcutRowsKeepTheirDisplayGroupsWithoutRestrictingSearch() {
         let groups: [(String, [ShortcutCommand])] = [
             ("workspace", [.commandPalette]),
-            ("space", [.nextSpace, .previousSpace] + (0..<9).compactMap { ShortcutCommand.PositionFamily.space.command(at: $0) }),
-            ("project", [.showProjects, .addProjects, .addSSHItems, .closeProject, .nextProject, .previousProject]
-                + (0..<9).compactMap { ShortcutCommand.PositionFamily.project.command(at: $0) }),
-            ("tabs", [.restoreClosedItem, .nextTab, .previousTab]
-                + (0..<9).compactMap { ShortcutCommand.PositionFamily.tab.command(at: $0) }),
+            ("space", [.nextSpace, .previousSpace, .spacePosition1]),
+            ("project", [.showProjects, .addProjects, .addSSHItems, .closeProject, .nextProject, .previousProject, .projectPosition1]),
+            ("tabs", [.restoreClosedItem, .nextTab, .previousTab, .tabPosition1]),
             ("layout", [.toggleLeftPanels, .toggleRightPanels]),
             ("files", [.showFiles, .toggleExcludedFiles]),
             ("editor", [.togglePreview, .sideBySidePreview]),
@@ -43,7 +41,7 @@ final class ShortcutSettingsTests: XCTestCase {
             ("window", [.newWindow, .zoomIn, .zoomOut, .resetZoom])
         ]
         XCTAssertEqual(ShortcutCommand.Category.allCases.map(\.rawValue), groups.map(\.0))
-        let editable = ShortcutCommand.allCases.filter(\.isCustomizable)
+        let editable = ShortcutCommand.allCases.filter(\.isSettingsEntry)
         XCTAssertEqual(Set(groups.flatMap(\.1)), Set(editable))
         XCTAssertEqual(groups.flatMap(\.1).count, editable.count)
         for (category, commands) in groups {
@@ -55,6 +53,26 @@ final class ShortcutSettingsTests: XCTestCase {
         XCTAssertEqual(entries.filter(search.includes).map(\.id), editable)
         search.query = "new terminal"
         XCTAssertEqual(entries.filter(search.includes).map(\.id), [.newTerminal])
+    }
+
+    func testConflictMessagesNameTheEntireNumberFamily() {
+        for family in ShortcutCommand.PositionFamily.allCases {
+            let name = String(localized: family.title)
+            for command in family.commands {
+                let row = ShortcutSettingsEntry(command: command, binding: command.defaultBinding, hasOverride: false)
+                XCTAssertEqual(String(localized: row.title), name)
+                XCTAssertEqual(String(localized: ShortcutSettingsSections.conflictMessage(for: command, usingDefault: false)),
+                               String(localized: "Already used by \(name)", table: "Settings"), command.rawValue)
+                XCTAssertEqual(String(localized: ShortcutSettingsSections.conflictMessage(for: command, usingDefault: true)),
+                               String(localized: "Conflicts with \(name); using the default shortcut.", table: "Settings"),
+                               command.rawValue)
+            }
+        }
+        let name = String(localized: ShortcutCommand.newWindow.title)
+        XCTAssertEqual(String(localized: ShortcutSettingsSections.conflictMessage(for: .newWindow, usingDefault: false)),
+                       String(localized: "Already used by \(name)", table: "Settings"))
+        XCTAssertEqual(String(localized: ShortcutSettingsSections.conflictMessage(for: .newWindow, usingDefault: true)),
+                       String(localized: "Conflicts with \(name); using the default shortcut.", table: "Settings"))
     }
 
     func testScopeHintDescribesTheEffectiveBindingRatherThanTheStoredOverride() {
@@ -105,6 +123,53 @@ final class ShortcutSettingsTests: XCTestCase {
         XCTAssertTrue(stroke.previewKeycaps.isEmpty)
     }
 
+    func testNumberFamilyRecordsModifiersRegardlessOfOrdinaryKeys() throws {
+        var stroke = ShortcutCaptureStroke(modifierOnly: true)
+        func flags(_ bits: UInt, _ code: UInt16) throws -> NSEvent {
+            let cg = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true))
+            cg.flags = CGEventFlags(rawValue: UInt64(bits))
+            return try XCTUnwrap(NSEvent(cgEvent: cg))
+        }
+        let command = NSEvent.ModifierFlags.command.rawValue
+        let option = NSEvent.ModifierFlags.option.rawValue
+        let control = NSEvent.ModifierFlags.control.rawValue
+        let combined = command | option | control | 8 | 16 | 32 | 1
+        let expected = ShortcutBinding(key: "1", modifiers: [.command, .option, .control],
+                                       left: [.option, .control])
+        let keys: [(String, UInt16)] = [("a", 0), ("9", 25), ("/", 44), ("]", 30)]
+        for (key, code) in keys {
+            XCTAssertNil(stroke.receive(try flags(command | 8, 55)))
+            XCTAssertEqual(stroke.previewKeycaps, ["L⌘"])
+            XCTAssertNil(stroke.receive(try flags(command | 8 | 16, 54)))
+            XCTAssertEqual(stroke.previewKeycaps, ["⌘"])
+            XCTAssertNil(stroke.receive(try flags(command | option | 8 | 16 | 32, 58)))
+            XCTAssertNil(stroke.receive(try flags(combined, 59)))
+            XCTAssertEqual(stroke.previewKeycaps, ["L⌃", "L⌥", "⌘"])
+            let active = NSEvent.ModifierFlags(rawValue: combined)
+            XCTAssertNil(stroke.receive(try event(.keyDown, key: key, code: code, flags: active)))
+            XCTAssertEqual(stroke.previewKeycaps, ["L⌃", "L⌥", "⌘"])
+            XCTAssertNil(stroke.receive(try event(.keyDown, key: key, code: code, flags: active, repeats: true)))
+            XCTAssertNil(stroke.receive(try flags(command | option | 8 | 16 | 32, 59)))
+            XCTAssertNil(stroke.receive(try flags(command | option | 16 | 32, 55)))
+            XCTAssertNil(stroke.receive(try flags(command | 16, 58)))
+            XCTAssertNil(stroke.receive(try flags(0, 54)))
+            XCTAssertEqual(stroke.receive(try event(.keyUp, key: key, code: code)), .binding(expected))
+            XCTAssertTrue(stroke.previewKeycaps.isEmpty)
+        }
+
+        XCTAssertNil(stroke.receive(try event(.keyDown, key: "a", code: 0)))
+        XCTAssertNil(stroke.receive(try event(.keyUp, key: "a", code: 0)))
+        XCTAssertNil(stroke.receive(try flags(command | 8, 55)))
+        XCTAssertEqual(stroke.receive(try flags(0, 55)), .binding(.init(key: "1", modifiers: .command, left: .command)))
+        XCTAssertNil(stroke.receive(try event(.keyDown, key: "\u{1b}", code: 53)))
+        XCTAssertEqual(stroke.receive(try event(.keyUp, key: "\u{1b}", code: 53)), .cancel)
+        XCTAssertNil(stroke.receive(try event(.keyDown, key: "\u{7f}", code: 51)))
+        guard case .binding(let clear)? = stroke.receive(try event(.keyUp, key: "\u{7f}", code: 51)) else {
+            return XCTFail("Plain Delete should unbind the entire family")
+        }
+        XCTAssertTrue(clear.clearsShortcutWhenRecording)
+    }
+
     func testRecorderCommitsOnceAfterHeldKeysRelease() throws {
         var stroke = ShortcutCaptureStroke()
         let command: NSEvent.ModifierFlags = [.command, .control]
@@ -138,10 +203,9 @@ final class ShortcutSettingsTests: XCTestCase {
                        .binding(ShortcutBinding(key: "q", modifiers: [.shift, .command])))
     }
 
-    func testAppKitArrowCanMatchARegisteredDefaultDespiteItsFunctionFlag() throws {
+    func testAppKitArrowCanBeRecordedDespiteItsFunctionFlag() throws {
         var stroke = ShortcutCaptureStroke()
-        let command = ShortcutCommand.previousSpace
-        let binding = try XCTUnwrap(command.defaultBinding)
+        let binding = try XCTUnwrap(ShortcutBinding(configValue: "option+command+left"))
         let arrow = String(binding.key)
         XCTAssertNil(stroke.receive(try event(.keyDown, key: arrow, code: 123, flags: [.option, .command, .function])))
         XCTAssertEqual(stroke.receive(try event(.keyUp, key: arrow, code: 123)), .binding(binding))

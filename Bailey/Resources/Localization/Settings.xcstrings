@@ -71,6 +71,66 @@
         }
       }
     },
+    "Switch to Spaces 1–9" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换到第 1–9 个空间"
+          }
+        }
+      }
+    },
+    "Switch to Projects 1–9" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换到第 1–9 个项目"
+          }
+        }
+      }
+    },
+    "Switch to Tabs 1–9" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换到第 1–9 个标签页"
+          }
+        }
+      }
+    },
+    "Press Modifiers" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "按下修饰键"
+          }
+        }
+      }
+    },
+    "Mixed Shortcuts" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "混合快捷键"
+          }
+        }
+      }
+    },
+    "Use at least one modifier key." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请至少使用一个修饰键。"
+          }
+        }
+      }
+    },
     "Press Shortcut" : {
       "localizations" : {
         "zh-Hans" : {
