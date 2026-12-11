@@ -39,27 +39,22 @@ enum ShortcutCommandSearch {
     }
 }
 
-enum ShortcutKeySearchCapture: Equatable {
-    case idle, requestingFocus, recording([String])
-
-    var previewText: String? {
-        guard case .recording(let keys) = self else { return nil }
-        return keys.isEmpty ? String(localized: "Press Shortcut", table: "Settings") : keys.joined()
-    }
-}
-
 struct ShortcutKeySearchButton: View {
     @Binding var query: ShortcutBinding?
-    @Binding var capture: ShortcutKeySearchCapture
+    @Binding var preview: [String]?
+
+    private var previewText: String? {
+        preview.map { $0.isEmpty ? String(localized: "Press Shortcut", table: "Settings") : $0.joined() }
+    }
 
     var body: some View {
         Button {
             if query != nil { query = nil }
-            else { capture = .requestingFocus }
+            else { preview = [] }
         } label: {
             if let query {
                 Text(verbatim: query.displayText)
-            } else if let preview = capture.previewText {
+            } else if let preview = previewText {
                 Text(verbatim: preview)
             } else {
                 Image(systemName: "keyboard")
@@ -67,7 +62,7 @@ struct ShortcutKeySearchButton: View {
         }
         .accessibilityLabel(query == nil ? Text("Search by Shortcut", tableName: "Settings")
                                          : Text("Clear Shortcut Search", tableName: "Settings"))
-        .accessibilityValue(capture.previewText ?? query?.displayText ?? "")
+        .accessibilityValue(previewText ?? query?.displayText ?? "")
         .accessibilityIdentifier("bailey.settings.shortcuts.keySearch")
     }
 }

@@ -1,6 +1,16 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "This key cannot be used as a shortcut." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此按键无法用作快捷键。"
+          }
+        }
+      }
+    },
     "Word Preview" : {
       "localizations" : {
         "zh-Hans" : {
@@ -247,12 +257,12 @@
         }
       }
     },
-    "Use at least one modifier and a supported key." : {
+    "Use at least one modifier or a function key." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "请用至少一个修饰键加一个受支持的按键。"
+            "value" : "请至少使用一个修饰键，或使用功能键。"
           }
         }
       }

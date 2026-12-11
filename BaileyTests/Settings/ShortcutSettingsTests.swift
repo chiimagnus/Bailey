@@ -170,6 +170,24 @@ final class ShortcutSettingsTests: XCTestCase {
         XCTAssertTrue(clear.clearsShortcutWhenRecording)
     }
 
+    func testRecordingStartsWithTheActualHeldModifiers() throws {
+        let flags = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.command.rawValue | 8)
+        let cg = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 55, keyDown: false))
+        cg.flags = []
+        let release = try XCTUnwrap(NSEvent(cgEvent: cg))
+
+        var ordinary = ShortcutCaptureStroke(heldFlags: flags)
+        XCTAssertEqual(ordinary.previewKeycaps, ["L⌘"])
+        XCTAssertNil(ordinary.receive(release))
+        XCTAssertTrue(ordinary.previewKeycaps.isEmpty)
+
+        var family = ShortcutCaptureStroke(modifierOnly: true, heldFlags: flags)
+        XCTAssertEqual(family.previewKeycaps, ["L⌘"])
+        XCTAssertEqual(family.receive(release),
+                       .binding(.init(key: "1", modifiers: .command, left: .command)))
+        XCTAssertTrue(family.previewKeycaps.isEmpty)
+    }
+
     func testRecorderCommitsOnceAfterHeldKeysRelease() throws {
         var stroke = ShortcutCaptureStroke()
         let command: NSEvent.ModifierFlags = [.command, .control]
@@ -285,6 +303,46 @@ final class ShortcutSettingsTests: XCTestCase {
                 continue
             }
             XCTAssertEqual(binding.configValue, wire)
+        }
+    }
+
+    func testPhysicalSpecialKeysAreCapturedWithoutACharacterTranslation() throws {
+        let functions: [UInt16] = [
+            122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90
+        ]
+        var fixtures: [(UInt16, String, NSEvent.ModifierFlags)] = [
+            (123, "control+left", [.control, .function]),
+            (124, "control+right", [.control, .function]),
+            (125, "control+down", [.control, .function]),
+            (126, "control+up", [.control, .function]),
+            (115, "control+home", [.control, .function]),
+            (119, "control+end", [.control, .function]),
+            (116, "control+page-up", [.control, .function]),
+            (121, "control+page-down", [.control, .function]),
+            (114, "control+help", [.control, .function]),
+            (71, "control+keypad-clear", .control),
+            (36, "control+return", .control),
+            (48, "control+tab", .control),
+            (49, "control+space", .control),
+            (53, "control+escape", .control),
+            (76, "control+keypad-enter", .control),
+            (67, "control+*", [.control, .numericPad]),
+            (69, "control+plus", [.control, .numericPad]),
+            (78, "control+-", [.control, .numericPad]),
+            (75, "control+/", [.control, .numericPad]),
+            (81, "control+=", [.control, .numericPad]),
+            (51, "delete", []),
+            (117, "delete-forward", .function),
+        ]
+        for (index, code) in functions.enumerated() {
+            fixtures.append((code, "f\(index + 1)", .function))
+        }
+        for (code, wire, flags) in fixtures {
+            var stroke = ShortcutCaptureStroke()
+            let down = try event(.keyDown, key: "", code: code, flags: flags)
+            XCTAssertNil(stroke.receive(down))
+            XCTAssertEqual(stroke.receive(try event(.keyUp, key: "", code: code)),
+                           .binding(try XCTUnwrap(ShortcutBinding(configValue: wire))), wire)
         }
     }
 

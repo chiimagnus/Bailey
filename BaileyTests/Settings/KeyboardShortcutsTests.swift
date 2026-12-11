@@ -370,6 +370,21 @@ final class KeyboardShortcutsTests: XCTestCase {
         }
     }
 
+    func testFunctionKeysAndKeypadMultiplyCanBeAssignedWithoutStealingTextInput() throws {
+        let settings = load()
+        for wire in ["f8", "f20", "control+*", "control+help"] {
+            let binding = try XCTUnwrap(ShortcutBinding(configValue: wire))
+            try settings.setShortcut(binding, for: .newWindow)
+            XCTAssertEqual(load().shortcutBinding(for: .newWindow), binding, wire)
+            XCTAssertNil(settings.shortcut(for: .newWindow), wire)
+            XCTAssertEqual(settings.shortcut(for: .newWindow, allowingScopedOverrides: true)?.key.character,
+                           binding.key, wire)
+        }
+        XCTAssertThrowsError(try settings.setShortcut(ShortcutBinding(configValue: "f8"), for: .reloadPage)) {
+            XCTAssertEqual($0 as? ShortcutBindingError, .unsupportedModifiers)
+        }
+    }
+
     func testSavedControlOnlyBindingRecoversWithoutRewritingConfiguration() throws {
         let bytes = Data("""
         # This assignment was saved before Control-only support.
@@ -386,7 +401,7 @@ final class KeyboardShortcutsTests: XCTestCase {
     func testBareKeysAndNonCommandInputOnlyActionsAreRejectedWithoutWriting() throws {
         let settings = load()
         let original = try Data(contentsOf: configURL)
-        for wire in ["j", "0", "f8"] {
+        for wire in ["j", "0"] {
             let binding = try XCTUnwrap(ShortcutBinding(configValue: wire))
             XCTAssertThrowsError(try settings.setShortcut(binding, for: .newWindow), wire) {
                 XCTAssertEqual($0 as? ShortcutBindingError, .unsupportedModifiers, wire)

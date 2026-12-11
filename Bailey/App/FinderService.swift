@@ -45,7 +45,7 @@ final class BaileyApplicationDelegate: NSObject, NSApplicationDelegate, NSMenuIt
         sidedShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, NSApp.isActive, NSApp.modalWindow == nil,
                   NSApp.keyWindow?.attachedSheet == nil,
-                  !(NSApp.keyWindow?.firstResponder is ShortcutKeyboardCapture.CaptureView) else { return event }
+                  !ShortcutKeyboardCapture.CaptureView.isCapturing(in: NSApp.keyWindow) else { return event }
             return self.menuPresentation.performSidedShortcut(event, settings: AppSettings.shared,
                                                               application: self.workspace, in: NSApp.keyWindow) ? nil : event
         }
