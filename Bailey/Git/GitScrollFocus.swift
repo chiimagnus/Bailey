@@ -25,9 +25,13 @@ final class GitScrollFocus {
         let available: CGFloat
         let baselineChangesHeight: CGFloat
         let changesHeaderHeight: CGFloat
-        let changesVisible: CGFloat
         let reading: Reading?
 
+        var changesVisible: CGFloat {
+            guard let reading else { return baselineChangesHeight }
+            let distance = collapseDistance(for: reading.region) * reading.progress
+            return baselineChangesHeight + (reading.region == .changes ? distance : -distance)
+        }
         var graphVisible: CGFloat { max(0, available - changesVisible) }
         var changesHidden: Bool { reading?.region == .graph && reading?.progress == 1 }
         var graphHidden: Bool { reading?.region == .changes && reading?.progress == 1 }
@@ -52,31 +56,15 @@ final class GitScrollFocus {
         }
     }
 
-    func unregisterViewportAnchor(_ anchor: NSView, for region: Region) {
-        switch region {
-        case .changes:
-            if changesAnchor === anchor { changesAnchor = nil }
-        case .graph:
-            if graphAnchor === anchor { graphAnchor = nil }
-        }
-    }
-
     func viewport(for region: Region) -> NSScrollView? {
-        switch region {
-        case .changes: changesAnchor?.enclosingScrollView
-        case .graph: graphAnchor?.enclosingScrollView
-        }
+        let anchor = region == .changes ? changesAnchor : graphAnchor
+        return anchor?.window == nil ? nil : anchor?.enclosingScrollView
     }
 
     func layout(in split: Split) -> Layout {
         let base = reading.map { $0.baselineFraction * split.available } ?? split.baseline
-        let span = reading?.region == .changes ? split.available - base
-            : max(0, base - split.changesHeaderHeight)
-        let progress = reading?.progress ?? 0
-        let visible = reading?.region == .changes ? base + span * progress : base - span * progress
         return Layout(available: split.available, baselineChangesHeight: base,
-                      changesHeaderHeight: split.changesHeaderHeight,
-                      changesVisible: visible, reading: reading)
+                      changesHeaderHeight: split.changesHeaderHeight, reading: reading)
     }
 
     /// Positive distance scrolls toward the end of the document. Allocate it

@@ -97,17 +97,22 @@ final class GitChangesUITests: XCTestCase {
         // scrollbar values can legitimately change as the document grows.
         let readingGraphOffset = try XCTUnwrap(scrollValue(graph))
         XCTAssertGreaterThan(readingGraphOffset, 0.005)
-        let readingAnchor = try XCTUnwrap((0..<25).reversed().map {
+        let visibleHistory = Array((0..<25).reversed().lazy.map {
             graph.buttons["Reading history \($0)"].firstMatch
-        }.first { $0.exists && graph.frame.contains($0.frame) })
-        let readingAnchorY = readingAnchor.frame.minY
+        }.filter { $0.exists && graph.frame.contains($0.frame) }.prefix(2))
+        let readingAnchor = try XCTUnwrap(visibleHistory.first)
+        let nextHistory = try XCTUnwrap(visibleHistory.dropFirst().first)
+        let rowPitch = nextHistory.frame.minY - readingAnchor.frame.minY
+        XCTAssertGreaterThan(rowPitch, 0)
+        let readingAnchorY = readingAnchor.frame.minY - graph.frame.minY
         func assertHistoryReadingSurvivesRefresh() throws {
             XCTAssertEqual(graph.frame.height, readingGraphHeight, accuracy: 3)
             XCTAssertGreaterThan(try XCTUnwrap(scrollValue(graph)), 0.005)
             XCTAssertTrue(readingAnchor.exists)
             // Inserting/removing one worktree row may move the same commit
             // by one row, but must not jump to an unrelated cursor.
-            XCTAssertEqual(readingAnchor.frame.minY, readingAnchorY, accuracy: 40)
+            XCTAssertEqual(readingAnchor.frame.minY - graph.frame.minY, readingAnchorY,
+                           accuracy: rowPitch + 1, "The anchor may move by at most one rendered history row")
         }
         _ = try fixture.file("background-change.txt", text: "new file\n")
         func collapsedChanges(count: Int) -> Bool {
@@ -258,8 +263,15 @@ final class GitChangesUITests: XCTestCase {
         XCTAssertEqual(graph.frame.height, manualGraph, accuracy: 3)
 
         try setSmartScroll(true)
-        changes.scroll(byDeltaX: 0, deltaY: 8000)
-        wait("Changes is at its top before a new reading gesture") { (scrollValue(changes) ?? 1) < 0.005 }
+        let reenabledOffset = try XCTUnwrap(scrollValue(changes))
+        XCTAssertGreaterThan(reenabledOffset, 0.005)
+        XCTAssertLessThan(reenabledOffset, 0.95)
+        changes.scroll(byDeltaX: 0, deltaY: 48)
+        wait("Reenabled smart scrolling preserves native upward input at the baseline split") {
+            (scrollValue(changes) ?? 2) < reenabledOffset - 0.005
+        }
+        XCTAssertEqual(changes.frame.height, manualChanges, accuracy: 3)
+        XCTAssertEqual(graph.frame.height, manualGraph, accuracy: 3)
         changes.scroll(byDeltaX: 0, deltaY: -48)
         wait("Turning the setting back on restores progressive smart scrolling without restarting") {
             changes.frame.height > manualChanges + 3

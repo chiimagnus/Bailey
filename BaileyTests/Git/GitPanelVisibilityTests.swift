@@ -109,6 +109,51 @@ final class GitPanelVisibilityTests: XCTestCase {
         XCTAssertEqual(registered.count, 2)
         XCTAssertTrue(registered.contains { $0 === changes })
         XCTAssertTrue(registered.contains { $0 === graph })
+        func wheelHosts() -> [GitScrollWheelView] {
+            views(host).compactMap { $0 as? GitScrollWheelView }
+        }
+        XCTAssertEqual(wheelHosts().count, 1)
+        settings.gitSmartScroll = false
+        for _ in 0..<5 { try await settle() }
+        XCTAssertTrue(wheelHosts().isEmpty, "Disabled smart scrolling must not retain an event monitor host")
+        XCTAssertTrue(views(host).contains { $0 === changes })
+        XCTAssertTrue(views(host).contains { $0 === graph })
+        settings.gitSmartScroll = true
+        for _ in 0..<5 { try await settle() }
+        XCTAssertEqual(wheelHosts().count, 1)
+
+        // Exercise the mounted adapter using real AppKit wheel events without
+        // posting input to the shared desktop or depending on global focus.
+        func wheel(_ viewport: NSScrollView, y: Int32, x: Int32 = 0,
+                   flags: CGEventFlags = []) throws -> NSEvent? {
+            let adapter = try XCTUnwrap(wheelHosts().first)
+            let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
+                                          wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0))
+            cg.flags = flags
+            let event = try XCTUnwrap(NSEvent(cgEvent: cg))
+            let location = viewport.convert(NSPoint(x: viewport.bounds.midX, y: viewport.bounds.midY), to: nil)
+            return adapter.route(event, at: location)
+        }
+        func verifyReadingRoute(_ viewport: NSScrollView, peer: NSScrollView) async throws {
+            let originalHeight = viewport.frame.height
+            let originalOffset = GitScrollWheelView.offset(in: viewport)
+            XCTAssertEqual(originalOffset, 0, accuracy: 1)
+            XCTAssertNotNil(try wheel(viewport, y: -10, x: 50), "Horizontal input belongs to AppKit")
+            XCTAssertNotNil(try wheel(viewport, y: -48, flags: .maskCommand))
+            XCTAssertNil(try wheel(viewport, y: -48), "A forward wheel must consume split distance")
+            for _ in 0..<5 { try await settle() }
+            XCTAssertEqual(viewport.frame.height, originalHeight + 48, accuracy: 2)
+            XCTAssertEqual(GitScrollWheelView.offset(in: viewport), originalOffset, accuracy: 1)
+            XCTAssertNil(try wheel(viewport, y: 24), "Reverse at the top must restore part of the split")
+            for _ in 0..<5 { try await settle() }
+            XCTAssertEqual(viewport.frame.height, originalHeight + 24, accuracy: 2)
+            XCTAssertNil(try wheel(viewport, y: 24))
+            for _ in 0..<5 { try await settle() }
+            XCTAssertEqual(viewport.frame.height, originalHeight, accuracy: 2)
+            XCTAssertTrue(views(host).contains { $0 === peer })
+        }
+        try await verifyReadingRoute(changes, peer: graph)
+        try await verifyReadingRoute(graph, peer: changes)
         XCTAssertFalse(changes.convert(changes.bounds, to: nil).intersects(graph.convert(graph.bounds, to: nil)))
         let access = await Task.detached {
             var windows: CFTypeRef?
@@ -273,18 +318,26 @@ final class GitPanelVisibilityTests: XCTestCase {
             XCTAssertEqual(title.midY - bottom, 11, accuracy: 1,
                            "The collapsed Graph title must stay at the bottom")
             XCTAssertNil(graphViewport(in: host))
+            XCTAssertTrue(wheelHosts().isEmpty, "A manually collapsed Graph has no smart-scroll listener")
             XCTAssertTrue(views(host).contains { $0 === changes })
         }
         try await pressDisclosure(graphLabel, collapsed: false)
         let reopenedDeadline = ContinuousClock.now.advanced(by: .seconds(3))
         while graphViewport(in: host) == nil && .now < reopenedDeadline { try await settle() }
         let reopenedGraph = try XCTUnwrap(graphViewport(in: host))
+        XCTAssertEqual(wheelHosts().count, 1)
+        let reopenedAnchors = views(host).compactMap { ($0 as? GitScrollViewportAnchor)?.enclosingScrollView }
+        XCTAssertEqual(reopenedAnchors.count, 2)
+        XCTAssertTrue(reopenedAnchors.contains { $0 === reopenedGraph })
+        XCTAssertTrue(reopenedAnchors.contains { $0 === changes })
         XCTAssertGreaterThan(reopenedGraph.contentSize.height, 100)
         XCTAssertEqual(changes.frame.height / (changes.frame.height + reopenedGraph.frame.height),
                        chosenFraction, accuracy: 0.02, "Reopening must restore the chosen proportion")
         XCTAssertEqual(reopenedGraph.convert(reopenedGraph.bounds, to: nil).minY,
                        host.convert(host.bounds, to: nil).minY, accuracy: 1)
         XCTAssertTrue(views(host).contains { $0 === changes })
+        try await scroll(reopenedGraph, to: 0)
+        try await verifyReadingRoute(reopenedGraph, peer: changes)
     }
 
     func testLoadedCodeProjectsAndSplitGitPanelsSwitchUnderRealHistoryLoad() async throws {

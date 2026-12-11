@@ -9,39 +9,17 @@ struct GitScrollViewportHost: NSViewRepresentable {
 
     func makeNSView(context: Context) -> GitScrollViewportAnchor {
         let view = GitScrollViewportAnchor()
-        updateNSView(view, context: context)
+        // The panel owns a stable focus object; only a new mount registers its view.
+        focus.registerViewportAnchor(view, for: region)
         return view
     }
 
-    func updateNSView(_ view: GitScrollViewportAnchor, context: Context) {
-        view.configure(focus: focus, region: region)
-    }
-
-    static func dismantleNSView(_ view: GitScrollViewportAnchor, coordinator: ()) {
-        view.detach()
-    }
+    func updateNSView(_ view: GitScrollViewportAnchor, context: Context) {}
 }
 
 final class GitScrollViewportAnchor: NSView {
-    private weak var focus: GitScrollFocus?
-    private var region: GitScrollFocus.Region?
-
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func isAccessibilityElement() -> Bool { false }
-
-    func configure(focus: GitScrollFocus, region: GitScrollFocus.Region) {
-        guard self.focus !== focus || self.region != region else { return }
-        detach()
-        self.focus = focus
-        self.region = region
-        focus.registerViewportAnchor(self, for: region)
-    }
-
-    func detach() {
-        if let region { focus?.unregisterViewportAnchor(self, for: region) }
-        focus = nil
-        region = nil
-    }
 }
 
 /// Observe only the wheel events entering this Git panel. SwiftUI's scroll
@@ -50,7 +28,6 @@ struct GitScrollWheelHost: NSViewRepresentable {
     let focus: GitScrollFocus
     let split: GitScrollFocus.Split
     let layout: GitScrollFocus.Layout
-    let enabled: Bool
     let restoreAnimation: Animation?
 
     func makeNSView(context: Context) -> GitScrollWheelView {
@@ -61,7 +38,7 @@ struct GitScrollWheelHost: NSViewRepresentable {
 
     func updateNSView(_ view: GitScrollWheelView, context: Context) {
         view.configure(focus: focus, split: split, layout: layout,
-                       enabled: enabled, restoreAnimation: restoreAnimation)
+                       restoreAnimation: restoreAnimation)
     }
 
     static func dismantleNSView(_ view: GitScrollWheelView, coordinator: ()) {
@@ -73,10 +50,8 @@ final class GitScrollWheelView: NSView {
     private weak var focus: GitScrollFocus?
     private var split: GitScrollFocus.Split?
     private var layout: GitScrollFocus.Layout?
-    private var enabled = false
     private var restoreAnimation: Animation?
     private var monitor: Any?
-    private var tracking: NSTrackingArea?
     private var restoreTask: Task<Void, Never>?
 
     private weak var latchedScroll: NSScrollView?
@@ -91,8 +66,8 @@ final class GitScrollWheelView: NSView {
     override func isAccessibilityElement() -> Bool { false }
 
     func configure(focus: GitScrollFocus, split: GitScrollFocus.Split,
-                   layout: GitScrollFocus.Layout, enabled: Bool, restoreAnimation: Animation?) {
-        if self.focus !== focus || generation != focus.generation || !enabled {
+                   layout: GitScrollFocus.Layout, restoreAnimation: Animation?) {
+        if self.focus !== focus || generation != focus.generation {
             clearGesture()
             restoreTask?.cancel()
             restoreTask = nil
@@ -100,7 +75,6 @@ final class GitScrollWheelView: NSView {
         self.focus = focus
         self.split = split
         self.layout = layout
-        self.enabled = enabled
         self.restoreAnimation = restoreAnimation
         generation = focus.generation
     }
@@ -110,23 +84,19 @@ final class GitScrollWheelView: NSView {
         detach()
         guard window != nil else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
-            let input = WheelEvent(event)
-            let result: WheelEvent = assumeMainActor {
-                guard let self, let event = input.value else { return input }
-                return WheelEvent(self.handle(event))
+            assumeMainActor {
+                guard let self else { return event }
+                return self.handle(event)
             }
-            return result.value
         }
     }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(rect: .zero,
-                                  options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited],
-                                  owner: self, userInfo: nil)
-        addTrackingArea(area)
-        tracking = area
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero,
+                                       options: [.activeInKeyWindow, .inVisibleRect, .mouseEnteredAndExited],
+                                       owner: self, userInfo: nil))
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -191,12 +161,16 @@ final class GitScrollWheelView: NSView {
         return nil
     }
 
-    /// Returns the original event for normal native scrolling and consumes
-    /// only boundary events whose distance is shared with the split.
-    func handle(_ event: NSEvent) -> NSEvent? {
-        guard enabled, let focus, let split, let layout, let window,
-              event.window === window, window.isKeyWindow, window.attachedSheet == nil,
+    private func handle(_ event: NSEvent) -> NSEvent? {
+        guard let window, event.window === window, window.isKeyWindow, window.attachedSheet == nil,
               !isHiddenOrHasHiddenAncestor, !visibleRect.isEmpty else { return event }
+        return route(event, at: event.locationInWindow)
+    }
+
+    /// Routes input in this panel after the local monitor establishes window ownership.
+    /// Unchanged events remain native; only shared layout/content distances are consumed.
+    func route(_ event: NSEvent, at location: NSPoint) -> NSEvent? {
+        guard let focus, let split, let layout, let window else { return event }
         if generation != focus.generation {
             clearGesture()
             generation = focus.generation
@@ -207,8 +181,8 @@ final class GitScrollWheelView: NSView {
         let momentum = !event.momentumPhase.isEmpty
         let starts = event.phase.contains(.began) || event.phase.contains(.mayBegin)
         let continuing = !starts && event.timestamp - lastTimestamp <= Self.gestureGap
-            && (!event.phase.isEmpty || momentum || event.locationInWindow == lastLocation)
-        let hoveredRegion = region(at: event.locationInWindow, layout: layout)
+            && (!event.phase.isEmpty || momentum || location == lastLocation)
+        let hoveredRegion = region(at: location, layout: layout)
         let hoveredScroll = hoveredRegion.flatMap { focus.viewport(for: $0) }
 
         let region: GitScrollFocus.Region
@@ -225,8 +199,8 @@ final class GitScrollWheelView: NSView {
             latchedScroll = scroll
         }
         lastTimestamp = event.timestamp
-        lastLocation = event.locationInWindow
-        let pointer = convert(event.locationInWindow, from: nil)
+        lastLocation = location
+        let pointer = convert(location, from: nil)
         inside = bounds.contains(pointer) && visibleRect.contains(pointer)
 
         defer {
@@ -272,11 +246,4 @@ final class GitScrollWheelView: NSView {
         clip.scroll(to: bounds.origin)
         scroll.reflectScrolledClipView(clip)
     }
-}
-
-// The local AppKit monitor runs synchronously on the main thread. The event
-// only crosses the same actor-isolation boundary as the existing tab monitor.
-private struct WheelEvent: @unchecked Sendable {
-    let value: NSEvent?
-    init(_ value: NSEvent?) { self.value = value }
 }

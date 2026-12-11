@@ -1850,9 +1850,10 @@ struct GitPanel: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background {
-                GitScrollWheelHost(focus: scrollFocus, split: split, layout: layout,
-                                   enabled: canExpandReadingRegion,
-                                   restoreAnimation: readingRestoreAnimation)
+                if graphExpanded && settings.gitSmartScroll && hasCurrentPanelTarget && graphResizeTranslation == nil {
+                    GitScrollWheelHost(focus: scrollFocus, split: split, layout: layout,
+                                       restoreAnimation: readingRestoreAnimation)
+                }
             }
             .onChange(of: settings.gitSmartScroll) { _, enabled in
                 if !enabled { scrollFocus.reset() }
@@ -1869,11 +1870,6 @@ struct GitPanel: View {
                 }
             }
         }
-    }
-
-    private var canExpandReadingRegion: Bool {
-        settings.gitSmartScroll && hasCurrentPanelTarget && !historyCollapsed && graphResizeTranslation == nil
-            && (model.hasHead || !model.graphCommits.isEmpty)
     }
 
     private var readingRestoreAnimation: Animation? {
