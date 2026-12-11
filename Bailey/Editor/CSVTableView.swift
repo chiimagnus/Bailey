@@ -262,8 +262,7 @@ struct CSVTableView: View {
     private var controls: DelimitedTableControls { file.delimitedTable }
 
     var body: some View {
-        let _ = Theme.changes.revision
-        let theme = Theme.terminal(dark: colorScheme == .dark)
+        let theme = PreviewAppearance.palette(dark: colorScheme == .dark, kind: .table)
         let parse = controls.request(for: file)
         let display = DisplayRequest(parse: parse, configuration: controls.configuration)
         let snapshot = controls.parsed.flatMap { $0.parseRequest == parse ? $0 : nil }
@@ -569,6 +568,7 @@ private struct DelimitedOverlayStyle: ViewModifier {
 }
 
 private struct NativeDelimitedGrid: NSViewRepresentable {
+    @Environment(\.previewKeepsLight) private var keepLight
     let file: FileTab
     let snapshot: FileTab.DelimitedSnapshot?
     let presentation: DelimitedTablePresentation?
@@ -586,6 +586,7 @@ private struct NativeDelimitedGrid: NSViewRepresentable {
             grid.clearProjection()
             grid.file = file
         }
+        PreviewAppearance.apply(to: grid, keepLight: keepLight)
         grid.applyTheme(theme)
         grid.applyFontSize(fontSize)
         grid.table.onFocused = onFocused

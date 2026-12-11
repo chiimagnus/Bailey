@@ -202,6 +202,16 @@ final class AppSettings {
     /// Preserve the default chrome geometry and usable native click targets at small sizes.
     var interfaceChromeScale: CGFloat { max(0.75, CGFloat(panelFontSize / FontSizeRole.panel.defaultSize)) }
 
+    private var lightPreviews: Set<PreviewAppearanceKind> { didSet { save() } }
+
+    subscript(keepLight kind: PreviewAppearanceKind) -> Bool {
+        get { lightPreviews.contains(kind) }
+        set {
+            if newValue == lightPreviews.contains(kind) { return }
+            if newValue { lightPreviews.insert(kind) } else { lightPreviews.remove(kind) }
+        }
+    }
+
     var editorFontSize: Double { didSet { save() } }
     var tableFontSize: Double { didSet { save() } }
     var readerFontSize: Double { didSet { save() } }
@@ -370,6 +380,9 @@ final class AppSettings {
         editorFontSize = FontSizeRole.editor.validated(toml[FontSizeRole.editor.configKey]?.double)
         tableFontSize = FontSizeRole.table.validated(toml[FontSizeRole.table.configKey]?.double)
         readerFontSize = FontSizeRole.reader.validated(toml[FontSizeRole.reader.configKey]?.double)
+        lightPreviews = Set(PreviewAppearanceKind.allCases.filter {
+            toml[$0.configurationKey]?.bool == true
+        })
         spacesEnabled = toml["workspace.spaces-enabled"]?.bool ?? false
         openWebLinksInDefaultBrowser = toml["browser.open-web-links-in-default-browser"]?.bool ?? true
         gitViewMode = GitViewMode(rawValue: toml["git.view-mode"]?.string ?? "") ?? .tree
@@ -495,6 +508,10 @@ final class AppSettings {
                 "Dark palette name from Settings > General.")
         setting("theme-light", TOML.quote(themeLight), TOML.quote(Theme.defaultLightThemeName),
                 "Light palette name from Settings > General.")
+        for kind in PreviewAppearanceKind.allCases {
+            setting(kind.configurationKey, String(self[keepLight: kind]), "false",
+                    "Use a white reading background for \(kind.rawValue) previews.")
+        }
         setting("font-family", TOML.quote(fontFamily), TOML.quote(""),
                 "Shared monospace font; empty uses bundled JetBrains Mono.")
         for role in FontSizeRole.allCases {

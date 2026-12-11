@@ -283,6 +283,7 @@ struct SwiftUIImageAnnotationCanvas: View {
     let onViewportPositionChange: ((PreviewScrollView.Position?) -> Void)?
 
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.previewKeepsLight) private var keepLight
     @State private var viewport = ImageAnnotationViewport()
     @State private var scrollPosition = ScrollPosition()
     @FocusState private var canvasFocused: Bool
@@ -383,7 +384,7 @@ struct SwiftUIImageAnnotationCanvas: View {
             }) { _, new in viewport.observe(new) }
             .simultaneousGesture(pinchGesture)
             .coordinateSpace(.named(Self.coordinateName))
-            .background(BackgroundStyle())
+            .background(keepLight ? AnyShapeStyle(Color.white) : AnyShapeStyle(BackgroundStyle()))
             .overlay { ImageAnnotationArtwork(frame: currentFrame, layout: layout).allowsHitTesting(false).accessibilityHidden(true) }
         return canvasKeyboard(surface)
             .accessibilityLabel(Text(verbatim: String(localized: "Image preview", table: "Editor")))

@@ -336,6 +336,14 @@ final class PDFDocumentPreview {
 
 @MainActor final class ReadOnlyPDFView: PDFView {
     var openLink: ((URL) -> Void)?
+    private lazy var defaultBackground = backgroundColor
+
+    func applyPreviewAppearance(keepLight: Bool) {
+        let original = defaultBackground
+        PreviewAppearance.apply(to: self, keepLight: keepLight)
+        let color: NSColor = keepLight ? .white : original
+        if backgroundColor != color { backgroundColor = color }
+    }
 
     override func perform(_ action: PDFAction) {
         guard let document else { return }
@@ -378,6 +386,7 @@ final class PDFDocumentPreview {
 }
 
 private struct PDFNativeMount: NSViewRepresentable {
+    @Environment(\.previewKeepsLight) private var keepLight
     let host: PDFPaneHost
     let preview: PDFDocumentPreview
     let identity: UUID
@@ -402,7 +411,9 @@ private struct PDFNativeMount: NSViewRepresentable {
         }
         surface.canFocus = canFocus
         surface.onFocused = onFocused
+        PreviewAppearance.apply(to: surface, keepLight: keepLight)
         host.mount(preview, in: surface, identity: coordinator.identity, openLink: openLink)
+        host.view(for: preview)?.applyPreviewAppearance(keepLight: keepLight)
     }
 
     static func dismantleNSView(_ surface: DocumentSurface, coordinator: Coordinator) {

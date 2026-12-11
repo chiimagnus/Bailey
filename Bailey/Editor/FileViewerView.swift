@@ -2647,10 +2647,13 @@ struct FileViewerView: View {
                                     file.editorCoordinator?.consumePendingMarkdownSource()
                                 }, canFocus: canFocus, onFocused: onFocused
                             )
+                            .previewAppearance(.markdown)
                         case .delimited:
                             CSVTableView(file: file, canFocus: canFocus, onFocused: onFocused)
+                                .previewAppearance(.table)
                         case .svg:
                             SVGFilePreview(file: file, onFocused: onFocused, onShowSource: revealSource)
+                                .previewAppearance(.image)
                         case .html:
                             HTMLFilePreview(file: file, directory: resourceDirectory, canFocus: canFocus,
                                             onFocused: onFocused, openLink: onMarkdownLink,
@@ -2743,13 +2746,16 @@ struct FileViewerView: View {
                             guard file?.hasFilePresentation(presentationIdentity) == true else { return }
                             onPDFLink(url)
                         }, onOpenExternal: openDocumentExternally)
+                            .previewAppearance(.pdf)
                     } else if let workbook = file.xlsxDataPreview {
                         XLSXDocumentView(data: workbook, isFocused: isFocused, canFocus: canFocus, onFocused: onFocused,
                                          onOpenExternal: openDocumentExternally)
                             .id(ObjectIdentifier(workbook))
+                            .previewAppearance(.table)
                     } else if let word = file.wordPreview {
                         WordDocumentView(preview: word, canFocus: canFocus, onFocused: onFocused,
                                          onOpenExternal: openDocumentExternally)
+                            .previewAppearance(.word)
                     } else if let preview = file.documentPreview {
                         OfficeDocumentView(preview: preview, canFocus: canFocus, onFocused: onFocused,
                                            onOpenExternal: openDocumentExternally)

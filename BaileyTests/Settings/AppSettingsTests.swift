@@ -25,6 +25,9 @@ final class AppSettingsTests: XCTestCase {
         let source = try String(contentsOf: configURL, encoding: .utf8)
         XCTAssertTrue(source.hasPrefix("# Bailey configuration reference"))
         XCTAssertTrue(source.contains("# theme = \"system\""))
+        for kind in PreviewAppearanceKind.allCases {
+            XCTAssertTrue(source.contains("# \(kind.configurationKey) = false"))
+        }
         XCTAssertTrue(source.contains("# files.exclude = ["))
         XCTAssertTrue(source.contains("#     \"**/.git\","))
         XCTAssertTrue(source.contains("# terminal.cursor-shape = \"block\""))
@@ -90,7 +93,9 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertEqual(SettingsPage.applicationPages, [.general, .spaces, .shortcuts])
         XCTAssertEqual(SettingsPage.corePages, [.terminal, .textEditor, .fileManager, .git])
         let extensions = SettingsPage.builtInExtensionPages
-        XCTAssertEqual(extensions, [.markdownPreview, .tables, .portForwarding, .notifications])
+        XCTAssertEqual(PreviewAppearanceKind.allCases.map(\.rawValue), ["markdown", "table", "image", "pdf", "word"])
+        XCTAssertEqual(extensions, PreviewAppearanceKind.allCases.map(SettingsPage.preview) + [.portForwarding, .notifications])
+        XCTAssertEqual(extensions.count, 7)
         let pages = SettingsPage.applicationPages + SettingsPage.corePages + extensions
         XCTAssertEqual(Set(pages).count, pages.count)
     }
@@ -187,6 +192,38 @@ final class AppSettingsTests: XCTestCase {
 
         customized.fontSize = 19
         XCTAssertEqual(AppSettings(configURL: configURL).fontSize, 19)
+    }
+
+    func testLightPreviewPreferencesAreIndependentAndPersist() throws {
+        let settings = AppSettings(configURL: configURL)
+        for kind in PreviewAppearanceKind.allCases {
+            XCTAssertFalse(settings[keepLight: kind])
+            XCTAssertNil(TOML.parse(at: configURL)?[kind.configurationKey])
+            settings[keepLight: kind] = true
+            let reloaded = AppSettings(configURL: configURL)
+            for candidate in PreviewAppearanceKind.allCases {
+                XCTAssertEqual(reloaded[keepLight: candidate], kind == candidate)
+            }
+            reloaded[keepLight: kind] = false
+            settings[keepLight: kind] = false
+            XCTAssertNil(TOML.parse(at: configURL)?[kind.configurationKey])
+        }
+    }
+
+    func testRemovedFormatSpecificPreviewKeysAreNotRetained() throws {
+        let removed = ["csv", "xlsx", "svg", "html", "presentation"]
+        let obsolete = removed.map { "preview.\($0).keep-light = true" }.joined(separator: "\n")
+        try (obsolete + "\npreview.image.keep-light = true\n").write(
+            to: configURL, atomically: true, encoding: .utf8
+        )
+        let settings = AppSettings(configURL: configURL)
+        XCTAssertTrue(settings[keepLight: .image])
+        XCTAssertFalse(settings[keepLight: .table])
+        settings[keepLight: .table] = true
+        let saved = try String(contentsOf: configURL, encoding: .utf8)
+        for kind in removed { XCTAssertFalse(saved.contains("preview.\(kind).keep-light")) }
+        XCTAssertEqual(TOML.parse(at: configURL)?["preview.table.keep-light"]?.bool, true)
+        XCTAssertEqual(TOML.parse(at: configURL)?["preview.image.keep-light"]?.bool, true)
     }
 
     func testRemovedGitToolbarPreferenceIsIgnoredAndDroppedOnNextSave() throws {
