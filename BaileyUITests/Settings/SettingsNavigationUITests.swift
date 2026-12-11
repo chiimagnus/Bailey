@@ -31,6 +31,9 @@ final class SettingsNavigationUITests: XCTestCase {
         let open = settings.buttons["bailey.settings.openFile"]
         XCTAssertTrue(open.waitForExistence(timeout: 5), "The sidebar action must remain available outside General")
         XCTAssertLessThan(open.frame.midX, settings.frame.minX + 220)
+        XCTAssertTrue(settings.toolbars.firstMatch.exists)
+        XCTAssertLessThanOrEqual(open.frame.midY, sidebar.frame.minY,
+                                 "The settings-file icon belongs to the sidebar toolbar")
         open.click()
 
         let target = app.windows.containing(.button, identifier: "bailey.tab.file").firstMatch

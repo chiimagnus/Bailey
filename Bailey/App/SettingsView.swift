@@ -145,18 +145,16 @@ struct SettingsView: View {
                 }
             }
             .listStyle(.sidebar)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                Button(action: openSettingsFile) {
-                    Label(String(localized: "Open Settings File", table: "Settings"), systemImage: "doc.text")
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 5)
-                        .padding(.horizontal, 8)
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button(action: openSettingsFile) {
+                        Label(String(localized: "Open Settings File", table: "Settings"),
+                              systemImage: "doc.text")
+                    }
+                    .labelStyle(.iconOnly)
+                    .help(String(localized: "Open Settings File", table: "Settings"))
+                    .accessibilityIdentifier("bailey.settings.openFile")
                 }
-                .buttonStyle(.plain)
-                .tooltip(String(localized: "Open Settings File", table: "Settings"))
-                .accessibilityIdentifier("bailey.settings.openFile")
-                .padding(.horizontal, 8)
-                .padding(.bottom, 8)
             }
             .toolbar(removing: .sidebarToggle)
             .navigationSplitViewColumnWidth(min: 180, ideal: 195, max: 215)
