@@ -107,6 +107,8 @@ struct ProjectFilesPanel: View {
     @State private var keyboardFocused = false
     @State private var cursor: ProjectFilesCursor?
     @State private var rootSelection = ProjectRootSelection()
+    @State private var rowsHeight: CGFloat = 0
+    @Environment(\.openWindow) private var openWindow
     @Environment(\.controlActiveState) private var controlActiveState
 
     private var isListActive: Bool {
@@ -177,18 +179,29 @@ struct ProjectFilesPanel: View {
                             .projectRowLayout(project.id, slot: index, preview: preview, reorder: $reorder)
                         }
                     }
-                    Spacer(minLength: 0)
+                    .padding(.horizontal, 4)
+                    .padding(.top, 4)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+                        rowsHeight = $0
+                    }
+                    // A vertical ScrollView proposes unbounded content height.
+                    // The blank surface owns the viewport remainder and the
+                    // scrollable end clearance, rather than relying on Spacer.
+                    let endClearance = TreeRowStyle.rowHeight(CGFloat(PanelTypography.scale(for: settings.panelFontSize)))
+                        + (settings.spacesEnabled ? SpaceSwitcher.clearance : 0)
+                    Color.clear
+                        .frame(height: max(endClearance, geometry.size.height - rowsHeight))
                         .frame(maxWidth: .infinity)
                         .contentShape(Rectangle())
-                        .contextMenu { ProjectFilesMenu(manager: manager) }
-                        .onDrop(of: [UTType.fileURL.identifier], isTargeted: nil) { providers in
-                            FinderWindowDrop.receive(providers, preferred: manager)
+                        .onDrop(of: [UTType.fileURL.identifier], delegate: FinderWindowDrop(manager: manager))
+                        .overlay {
+                            ContextMenuClickTarget(onContextClick: {}, onMenuClosed: {},
+                                accessibilityID: "bailey.files.blank.menu") {
+                                ProjectFilesMenu(manager: manager, openWindow: openWindow)
+                            }
                         }
                 }
-                .padding(.horizontal, 4)
-                .padding(.top, 4)
-                .padding(.bottom, settings.spacesEnabled ? SpaceSwitcher.clearance : 0)
-                .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .top)
+                .frame(maxWidth: .infinity, alignment: .top)
                 .background {
                     TreeKeyboardHost(owner: keyboardOwner,
                         onKeyDown: { handleKey($0, page: max(1, Int(viewport.height / TreeRowStyle.rowHeight(CGFloat(PanelTypography.scale(for: settings.panelFontSize)))))) },
@@ -431,6 +444,7 @@ struct SpaceSwitcher: View {
 
     let manager: WorkspaceWindowModel
     let availableWidth: CGFloat
+    @Environment(\.openWindow) private var openWindow
     @State private var scrollPosition = ScrollPosition()
 
     var body: some View {
@@ -457,7 +471,7 @@ struct SpaceSwitcher: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(String(localized: "Space", table: "Interface"))
         .accessibilityIdentifier("bailey.projects.spacePicker")
-        .contextMenu { ProjectFilesMenu(manager: manager, spaceID: manager.selectedSpaceID) }
+        .contextMenu { ProjectFilesMenu(manager: manager, spaceID: manager.selectedSpaceID, openWindow: openWindow) }
     }
 
     private func buttons(_ spaces: [WorkspaceWindowModel.Space], selection: UUID) -> some View {
@@ -491,7 +505,7 @@ struct SpaceSwitcher: View {
 private struct ProjectFilesMenu: View {
     let manager: WorkspaceWindowModel
     var spaceID: UUID? = nil
-    @Environment(\.openWindow) private var openWindow
+    let openWindow: OpenWindowAction
 
     @ViewBuilder
     var body: some View {
@@ -534,10 +548,12 @@ private struct ProjectFilesMenu: View {
 
     private func afterMenu(_ action: @escaping @MainActor () -> Void) {
         guard let window = manager.attachedWindow else { return }
+        let space = manager.selectedSpaceID
         // Attach native sheets only after AppKit has left menu tracking.
         DispatchQueue.main.async { [weak manager, weak window] in
             guard let manager, let window, manager.attachedWindow === window,
-                  window.isKeyWindow, window.attachedSheet == nil, !manager.isClosed else { return }
+                  window.isKeyWindow, window.attachedSheet == nil, !manager.isClosed,
+                  manager.selectedSpaceID == space else { return }
             action()
         }
     }
