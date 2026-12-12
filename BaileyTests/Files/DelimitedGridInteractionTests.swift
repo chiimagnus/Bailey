@@ -2517,7 +2517,16 @@ final class DelimitedGridInteractionTests: XCTestCase {
                field.stringValue == value { return grid }
             try await Task.sleep(for: .milliseconds(10))
         } while ContinuousClock.now < deadline
-        XCTFail("Native CSV grid did not show \(value)")
-        return try XCTUnwrap(find(host))
+        let grid = find(host)
+        let parsed = grid?.file?.delimitedTable.parsed
+        let actual = grid?.table.documentView(atColumn: 0, row: 0, makeIfNecessary: false) as? NSTextField
+        let detail = "grid=\(grid != nil), parsed=\(parsed?.index.records.count.description ?? "nil"), "
+            + "rows=\(grid?.table.numberOfRows ?? -1), columns=\(grid?.table.documentColumnCount ?? -1), "
+            + "current=\(grid?.table.acceptsGridActions() ?? false), cell=\(actual?.stringValue ?? "nil"), "
+            + "viewport=\(String(describing: grid?.scrollView.contentView.bounds)), "
+            + "hidden=\(String(describing: grid?.scrollView.isHidden))"
+        throw NSError(domain: "BaileyTests.DelimitedGridInteraction", code: 1, userInfo: [
+            NSLocalizedDescriptionKey: "Native CSV grid did not show \(value): \(detail)"
+        ])
     }
 }
