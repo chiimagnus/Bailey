@@ -11,12 +11,15 @@ final class GitGraphUITests: XCTestCase {
         try fixture.initializeGit()
         _ = try fixture.file("tooltip.txt", text: "after\nextra\n")
         try fixture.git(["add", "--", "tooltip.txt"])
-        try fixture.git(["commit", "-qm", "tooltip commit", "-m", "A real second paragraph"])
+        try fixture.git(["commit", "-qm", "tooltip commit", "-m", "A real second paragraph"], date: "2025-02-03T04:05:06+00:00")
         let app = try launchGraph(fixture, language: "en")
         let commit = app.buttons["tooltip commit"]
         XCTAssertTrue(commit.waitForExistence(timeout: 25))
         let card = WorkspaceUITestSupport.element("bailey.git.commitMessage.text", in: app)
         let fileRow = historicalFile("tooltip.txt", in: app)
+        let added = WorkspaceUITestSupport.element("bailey.git.commitDetails.insertions", in: app)
+        let removed = WorkspaceUITestSupport.element("bailey.git.commitDetails.deletions", in: app)
+        let date = WorkspaceUITestSupport.element("bailey.git.commitDetails.date", in: app)
         if commit.value as? String == "Expanded" { commit.click() }
         XCTAssertTrue(card.waitForNonExistence(timeout: 5),
                       "A collapsed commit must have no inline details: \(card.debugDescription)")
@@ -28,15 +31,32 @@ final class GitGraphUITests: XCTestCase {
         XCTAssertLessThanOrEqual(commit.frame.maxY, card.frame.minY + 1)
         XCTAssertLessThanOrEqual(card.frame.maxY, fileRow.frame.minY + 1)
         XCTAssertFalse(app.popovers.firstMatch.exists)
+        XCTAssertTrue(added.waitForExistence(timeout: 8))
+        XCTAssertTrue(removed.waitForExistence(timeout: 8))
+        XCTAssertTrue(date.waitForExistence(timeout: 8))
+        let timestamp = try XCTUnwrap(ISO8601DateFormatter().date(from: "2025-02-03T04:05:06Z"))
+        // The isolated app launches in English; the runner uses the host language.
+        let region = Locale.current.region?.identifier ?? "US"
+        let expectedDates = ["en_\(region)", "en_GB", "en_US"].map {
+            timestamp.formatted(Date.FormatStyle(date: .abbreviated, time: .standard, locale: Locale(identifier: $0)))
+        }
+        XCTAssertTrue(expectedDates.contains(date.value as? String ?? date.label), date.debugDescription)
+        // Selectable SwiftUI Text exposes its visible contents as AXValue.
+        XCTAssertTrue([added.label, added.value as? String ?? ""].contains("+2")
+                      || added.label == "2 insertions", added.debugDescription)
+        XCTAssertTrue([removed.label, removed.value as? String ?? ""].contains("−0")
+                      || removed.label == "0 deletions", removed.debugDescription)
+        XCTAssertLessThanOrEqual(card.frame.maxY, date.frame.minY + 1)
+        XCTAssertLessThanOrEqual(date.frame.maxY, fileRow.frame.minY + 1)
 
         XCTAssertTrue([card.label, card.value as? String ?? ""].contains("A real second paragraph"),
                       card.debugDescription)
         XCTAssertGreaterThanOrEqual(card.frame.minY - commit.frame.maxY, 25)
-        XCTAssertLessThanOrEqual(abs(fileRow.frame.minY - card.frame.maxY), 2)
         let before = try fixture.git(["rev-parse", "HEAD"])
         XCTAssertEqual(try fixture.git(["status", "--porcelain"]), Data())
         commit.click()
         XCTAssertTrue(card.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(date.waitForNonExistence(timeout: 5))
         XCTAssertTrue(fileRow.waitForNonExistence(timeout: 5))
         XCTAssertEqual(try fixture.git(["rev-parse", "HEAD"]), before)
     }

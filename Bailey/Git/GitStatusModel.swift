@@ -38,7 +38,7 @@ final class GitStatusModel {
     deinit {
         statusRefreshTask?.cancel()
         statusTimeoutTask?.cancel()
-        for task in binaryDetailTasks.values { task.cancel() }
+        for task in changeDetailTasks.values { task.cancel() }
         for task in historicalFileTasks.values { task.cancel() }
         for task in stashFileTasks.values { task.cancel() }
     }
@@ -1163,8 +1163,12 @@ final class GitStatusModel {
                   self.repoRoot == root else { return }
             self.historicalFileTasks[oid] = nil
             self.historicalFilesByOID[oid] = state
-            if case .loaded(let files) = state, !files.isEmpty {
-                self.loadHistoricalBinaryPaths(for: commit)
+            if case .loaded(let files) = state {
+                if files.isEmpty {
+                    self.historicalChangeDetails[oid] = HistoricalChangeDetails()
+                } else {
+                    self.loadHistoricalChangeDetails(for: commit)
+                }
             }
         }
     }
@@ -1187,43 +1191,52 @@ final class GitStatusModel {
     private func releaseHistoricalFiles(_ oid: String) {
         historicalFileTasks.removeValue(forKey: oid)?.cancel()
         historicalFilesByOID.removeValue(forKey: oid)
-        binaryDetailTasks.removeValue(forKey: oid)?.cancel()
-        historicalBinaryPaths.removeValue(forKey: oid)
+        changeDetailTasks.removeValue(forKey: oid)?.cancel()
+        historicalChangeDetails.removeValue(forKey: oid)
     }
 
     /// Each expanded commit is queried once, not each file or each hover.
-    func loadHistoricalBinaryPaths(for commit: RecentCommit) {
+    func loadHistoricalChangeDetails(for commit: RecentCommit) {
         let oid = commit.hash
-        guard historicalBinaryPaths[oid] == nil, binaryDetailTasks[oid] == nil,
+        guard historicalChangeDetails[oid] == nil, changeDetailTasks[oid] == nil,
               isRepo, recentCommits.contains(where: { $0.hash == oid }) else { return }
         let generation = contextGeneration
         let root = repoRoot
         let backend = backend
-        binaryDetailTasks[oid] = Task(priority: .utility) { [weak self] in
-            let binary = await Self.readHistoricalBinaryPaths(oid: oid, root: root, backend: backend)
+        changeDetailTasks[oid] = Task(priority: .utility) { [weak self] in
+            let details = await Self.readHistoricalChangeDetails(oid: oid, root: root, backend: backend)
             guard !Task.isCancelled, let self, self.contextGeneration == generation,
                   self.repoRoot == root else { return }
-            self.binaryDetailTasks[oid] = nil
-            if let binary { self.historicalBinaryPaths[oid] = binary }
+            self.changeDetailTasks[oid] = nil
+            if let details { self.historicalChangeDetails[oid] = details }
         }
     }
 
-    @concurrent private static func readHistoricalBinaryPaths(
+    @concurrent private static func readHistoricalChangeDetails(
         oid: String, root: String, backend: WorkspaceBackend
-    ) async -> Set<String>? {
+    ) async -> HistoricalChangeDetails? {
         let result = await GitCommandExecution.runData(
-            ["show", "--format=", "--numstat", "-z", "--diff-merges=first-parent", oid],
+            ["show", "--format=", "--numstat", "-z", "--diff-merges=first-parent",
+             "--no-ext-diff", "--no-textconv", "--no-notes", "--no-show-signature", "--color=never", oid, "--"],
             in: root, stdoutLimit: (2 << 20) + 1, backend: backend
         )
         guard !Task.isCancelled, result.status == 0, result.stdout.count <= (2 << 20) else {
             return nil
         }
-        return parseHistoricalBinaryPaths(result.stdout)
+        return parseHistoricalChangeDetails(result.stdout)
     }
 
-    nonisolated static func parseHistoricalBinaryPaths(_ output: Data) -> Set<String>? {
-        let entries = output.split(separator: 0, omittingEmptySubsequences: true)
-        var binary: Set<String> = []
+    nonisolated struct HistoricalChangeDetails: Equatable, Sendable {
+        var insertions: Int = 0
+        var deletions: Int = 0
+        var binaryPaths: Set<String> = []
+    }
+
+    nonisolated static func parseHistoricalChangeDetails(_ output: Data) -> HistoricalChangeDetails? {
+        guard output.isEmpty || output.last == 0 else { return nil }
+        if output.isEmpty { return HistoricalChangeDetails() }
+        let entries = output.dropLast().split(separator: 0, omittingEmptySubsequences: false)
+        var details = HistoricalChangeDetails()
         var i = 0
         while i < entries.count {
             let fields = entries[i].split(separator: 9, maxSplits: 2,
@@ -1232,21 +1245,34 @@ final class GitStatusModel {
             let isBinary = fields[0] == Data("-".utf8) && fields[1] == Data("-".utf8)
             let filename: Data
             if fields[2].isEmpty {
-                guard i + 2 < entries.count else { return nil }
+                guard i + 2 < entries.count, !entries[i + 1].isEmpty else { return nil }
                 filename = Data(entries[i + 2])
                 i += 3
             } else {
                 filename = Data(fields[2])
                 i += 1
             }
-            guard let path = String(data: filename, encoding: .utf8) else { return nil }
-            if isBinary { binary.insert(path) }
+            guard !filename.isEmpty, let path = String(data: filename, encoding: .utf8) else { return nil }
+            if isBinary {
+                details.binaryPaths.insert(path)
+            } else {
+                func count(_ data: Data) -> Int? {
+                    guard !data.isEmpty, data.allSatisfy({ (48...57).contains($0) }) else { return nil }
+                    return Int(String(decoding: data, as: UTF8.self))
+                }
+                guard let added = count(Data(fields[0])), let removed = count(Data(fields[1])) else { return nil }
+                let additions = details.insertions.addingReportingOverflow(added)
+                let deletions = details.deletions.addingReportingOverflow(removed)
+                guard !additions.overflow, !deletions.overflow else { return nil }
+                details.insertions = additions.partialValue
+                details.deletions = deletions.partialValue
+            }
         }
-        return binary
+        return details
     }
 
     func isHistoricalBinaryFile(commit: RecentCommit, path: String) -> Bool {
-        historicalBinaryPaths[commit.hash]?.contains(path) == true
+        historicalChangeDetails[commit.hash]?.binaryPaths.contains(path) == true
     }
 
     func isAnnotatedTag(named name: String) -> Bool {
@@ -1293,9 +1319,9 @@ final class GitStatusModel {
         return containing
     }
     /// Loaded only when a historical commit's files are expanded. No per-row
-    /// SSH queries or eager binary inspection during regular status refresh.
-    private(set) var historicalBinaryPaths: [String: Set<String>] = [:]
-    @ObservationIgnored private var binaryDetailTasks: [String: Task<Void, Never>] = [:]
+    /// SSH queries or eager change inspection during regular status refresh.
+    private(set) var historicalChangeDetails: [String: HistoricalChangeDetails] = [:]
+    @ObservationIgnored private var changeDetailTasks: [String: Task<Void, Never>] = [:]
 
     nonisolated struct RemoteBranchTarget: Equatable, Sendable {
         let remote: String
@@ -4403,14 +4429,14 @@ final class GitStatusModel {
     }
 
     func releaseHistoryDetails() {
-        for task in binaryDetailTasks.values { task.cancel() }
-        binaryDetailTasks.removeAll()
+        for task in changeDetailTasks.values { task.cancel() }
+        changeDetailTasks.removeAll()
         for task in historicalFileTasks.values { task.cancel() }
         historicalFileTasks.removeAll()
         for task in stashFileTasks.values { task.cancel() }
         stashFileTasks.removeAll()
         if !historicalFilesByOID.isEmpty { historicalFilesByOID = [:] }
-        if !historicalBinaryPaths.isEmpty { historicalBinaryPaths = [:] }
+        if !historicalChangeDetails.isEmpty { historicalChangeDetails = [:] }
         if !stashFilesByOID.isEmpty { stashFilesByOID = [:] }
     }
 
@@ -4650,8 +4676,8 @@ final class GitStatusModel {
         if recentCommits != history.commits {
             let oldParents = Dictionary(uniqueKeysWithValues: recentCommits.map { ($0.hash, $0.parentHashes) })
             let newParents = Dictionary(uniqueKeysWithValues: history.commits.map { ($0.hash, $0.parentHashes) })
-            let details = Set(historicalFilesByOID.keys).union(binaryDetailTasks.keys)
-                .union(historicalBinaryPaths.keys)
+            let details = Set(historicalFilesByOID.keys).union(changeDetailTasks.keys)
+                .union(historicalChangeDetails.keys)
             let invalid = details.filter { newParents[$0] == nil || oldParents[$0] != newParents[$0] }
             for oid in invalid { releaseHistoricalFiles(oid) }
             recentCommits = history.commits

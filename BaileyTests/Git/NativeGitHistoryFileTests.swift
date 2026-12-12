@@ -2426,19 +2426,23 @@ final class NativeGitHistoryFileTests: XCTestCase {
         model.sync(root: root.path)
         try await wait { model.hasResolvedStatus && !model.isRefreshing }
         let commit = try XCTUnwrap(model.recentCommits.first { $0.hash == first })
-        model.loadHistoricalBinaryPaths(for: commit)
-        try await wait { model.historicalBinaryPaths[first] != nil }
+        model.loadHistoricalChangeDetails(for: commit)
+        try await wait { model.historicalChangeDetails[first] != nil }
         XCTAssertTrue(model.isHistoricalBinaryFile(commit: commit, path: "original binary.bin"))
         XCTAssertFalse(model.isHistoricalBinaryFile(commit: commit, path: "text.txt"))
+        XCTAssertEqual(model.historicalChangeDetails[first]?.insertions, 1)
+        XCTAssertEqual(model.historicalChangeDetails[first]?.deletions, 0)
         _ = try git(["mv", "original binary.bin", "renamed binary.bin"], in: root)
         _ = try git(["commit", "-qm", "renamed binary"], in: root)
         let second = try git(["rev-parse", "HEAD"], in: root)
         model.refresh()
         try await wait { !model.isRefreshing && model.recentCommits.first?.hash == second }
         let renamed = try XCTUnwrap(model.recentCommits.first)
-        model.loadHistoricalBinaryPaths(for: renamed)
-        try await wait { model.historicalBinaryPaths[second] != nil }
+        model.loadHistoricalChangeDetails(for: renamed)
+        try await wait { model.historicalChangeDetails[second] != nil }
         XCTAssertTrue(model.isHistoricalBinaryFile(commit: renamed, path: "renamed binary.bin"))
+        XCTAssertEqual(model.historicalChangeDetails[second]?.insertions, 0)
+        XCTAssertEqual(model.historicalChangeDetails[second]?.deletions, 0)
     }
 
     func testSelectedBinaryAndLargeRevisionsExplainWhyTheyCannotRenderAsText() async throws {

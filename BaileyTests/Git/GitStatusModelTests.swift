@@ -66,6 +66,19 @@ private actor SuspendedGitStatusBackend: WorkspaceBackend {
 final class GitStatusModelTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testHistoricalChangeDetailsPreserveCountsAndBinaryRenamePaths() throws {
+        let bytes = Data("12\t3\tordinary.txt\u{0}0\t0\t\u{0}old\u{0}new\u{0}-\t-\t\u{0}old.bin\u{0}new.bin\u{0}2\t1\tUnicode 文\t件\n名.txt\u{0}".utf8)
+        let details = try XCTUnwrap(GitStatusModel.parseHistoricalChangeDetails(bytes))
+        XCTAssertEqual(details.insertions, 14)
+        XCTAssertEqual(details.deletions, 4)
+        XCTAssertEqual(details.binaryPaths, ["new.bin"])
+        XCTAssertEqual(GitStatusModel.parseHistoricalChangeDetails(Data()), .init())
+        for malformed in ["1\t2\tfile", "-\t1\tfile\u{0}", "1\t2\t\u{0}old\u{0}",
+                          "1\t-2\tfile\u{0}", "\(Int.max)\t0\ta\u{0}1\t0\tb\u{0}"] {
+            XCTAssertNil(GitStatusModel.parseHistoricalChangeDetails(Data(malformed.utf8)))
+        }
+    }
+
     func testCommitMessageReadsMultilineTextWithoutExpandingHistory() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -3690,7 +3703,7 @@ final class GitStatusModelTests: XCTestCase {
         model.sync(root: root.path, backend: old, scope: "ssh:history-cancel")
         try await wait { model.hasCurrentHistory && !model.isRefreshing }
         let commit = try XCTUnwrap(model.recentCommits.first)
-        model.loadHistoricalBinaryPaths(for: commit)
+        model.loadHistoricalChangeDetails(for: commit)
         let startDeadline = Date().addingTimeInterval(3)
         while Date() < startDeadline {
             if await old.counts().started == 1 { break }
@@ -3701,9 +3714,9 @@ final class GitStatusModelTests: XCTestCase {
 
         model.sync(root: root.path, backend: current, scope: "ssh:history-cancel")
         try await wait { model.hasCurrentHistory && !model.isRefreshing }
-        model.loadHistoricalBinaryPaths(for: commit)
+        model.loadHistoricalChangeDetails(for: commit)
         let retryDeadline = Date().addingTimeInterval(3)
-        while model.historicalBinaryPaths[commit.hash] == nil && Date() < retryDeadline {
+        while model.historicalChangeDetails[commit.hash] == nil && Date() < retryDeadline {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertTrue(model.isHistoricalBinaryFile(commit: commit, path: "binary.bin"),
@@ -3768,11 +3781,11 @@ final class GitStatusModelTests: XCTestCase {
         model.expandedCommitIDs.insert(commit.id)
         try await wait { model.historicalFiles(for: commit) != nil }
         XCTAssertEqual(model.historicalFiles(for: commit)?.map(\.path), ["binary.bin"])
-        try await wait { model.historicalBinaryPaths[commit.hash] != nil }
+        try await wait { model.historicalChangeDetails[commit.hash] != nil }
         XCTAssertTrue(model.isHistoricalBinaryFile(commit: commit, path: "binary.bin"))
         model.expandedCommitIDs.remove(commit.id)
         XCTAssertTrue(model.historicalFilesByOID.isEmpty)
-        XCTAssertNil(model.historicalBinaryPaths[commit.hash])
+        XCTAssertNil(model.historicalChangeDetails[commit.hash])
         model.expandedCommitIDs.insert(commit.id)
         try await wait { model.historicalFiles(for: commit) != nil }
         XCTAssertEqual(model.historicalFiles(for: commit)?.map(\.path), ["binary.bin"])
@@ -3906,8 +3919,8 @@ final class GitStatusModelTests: XCTestCase {
         model.sync(root: root.path, backend: backend, scope: "ssh:history-reset")
         try await wait { model.hasCurrentHistory && !model.isRefreshing }
         let oldCommit = try XCTUnwrap(model.recentCommits.first)
-        model.loadHistoricalBinaryPaths(for: oldCommit)
-        model.loadHistoricalBinaryPaths(for: oldCommit)
+        model.loadHistoricalChangeDetails(for: oldCommit)
+        model.loadHistoricalChangeDetails(for: oldCommit)
         let startDeadline = Date().addingTimeInterval(3)
         while await backend.counts().started == 0 && Date() < startDeadline {
             try await Task.sleep(for: .milliseconds(10))
@@ -3929,7 +3942,7 @@ final class GitStatusModelTests: XCTestCase {
         XCTAssertEqual(counts.cancelled, 1,
                        "History no longer displayed by Git must not retain a running metadata query")
         XCTAssertEqual(counts.running, 0)
-        XCTAssertNil(model.historicalBinaryPaths[oldCommit.hash])
+        XCTAssertNil(model.historicalChangeDetails[oldCommit.hash])
     }
 
     func testReleasingGitPanelCancelsPendingStashDetails() async throws {

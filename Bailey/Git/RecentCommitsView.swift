@@ -177,6 +177,7 @@ struct RecentCommitsView: View {
     let hostedBranch: (Reference, String) -> GitStatusModel.RemoteBranchTarget?
     let openHosted: (String, GitStatusModel.HostedObject, String) -> Void
     let historicalFilesByOID: [String: GitStatusModel.HistoryFilesState]
+    let historicalChangeDetails: [String: GitStatusModel.HistoricalChangeDetails]
     let stashFilesByOID: [String: GitStatusModel.HistoryFilesState]
     let repoRoot: String
     let selectionScope: String
@@ -223,6 +224,7 @@ struct RecentCommitsView: View {
         hostedBranch: @escaping (Reference, String) -> GitStatusModel.RemoteBranchTarget?,
         openHosted: @escaping (String, GitStatusModel.HostedObject, String) -> Void,
         historicalFilesByOID: [String: GitStatusModel.HistoryFilesState],
+        historicalChangeDetails: [String: GitStatusModel.HistoricalChangeDetails],
         stashFilesByOID: [String: GitStatusModel.HistoryFilesState],
         repoRoot: String,
         selectionScope: String,
@@ -278,6 +280,7 @@ struct RecentCommitsView: View {
         self.hostedBranch = hostedBranch
         self.openHosted = openHosted
         self.historicalFilesByOID = historicalFilesByOID
+        self.historicalChangeDetails = historicalChangeDetails
         self.stashFilesByOID = stashFilesByOID
         self.repoRoot = repoRoot
         self.selectionScope = selectionScope
@@ -595,7 +598,6 @@ struct RecentCommitsView: View {
         let expanded: Set<String>
         let collapsed: Set<String>
         let mode: GitViewMode
-        var commitsWithMessage: Set<String> = []
 
         var prefix: String { "graph:\(scope)\u{0}\(repository)\u{0}" }
 
@@ -711,7 +713,7 @@ struct RecentCommitsView: View {
                 let expanded = key.expanded.contains(commit.id)
                 rows.append(GraphRow(id: id, commitIndex: index, content: .commit(expanded: expanded)))
                 guard expanded else { continue }
-                if key.commitsWithMessage.contains(commit.hash), commit.stash == nil, commit.worktree == nil {
+                if commit.stash == nil, commit.worktree == nil {
                     rows.append(GraphRow(id: id + "\u{0}commit-details", commitIndex: index,
                                          content: .commitDetails))
                 }
@@ -873,7 +875,7 @@ struct RecentCommitsView: View {
             scope: selectionScope, repository: repoRoot, commits: commits,
             historicalFiles: historicalFilesByOID, stashFiles: stashFilesByOID,
             expanded: expanded, collapsed: collapsed,
-            mode: viewMode, commitsWithMessage: Set(commitMessages.compactMap { $0.value.isEmpty ? nil : $0.key })
+            mode: viewMode
         )
     }
 
@@ -905,20 +907,49 @@ struct RecentCommitsView: View {
                     commitMessages[commit.hash] = message ?? ""
                 }
         case .commitDetails:
-            ScrollView(.horizontal) {
-                Text(verbatim: commitMessages[commit.hash] ?? "")
-                    .font(.system(size: 11 * fontScale))
+            VStack(alignment: .leading, spacing: 5 * fontScale) {
+                if let message = commitMessages[commit.hash], !message.isEmpty {
+                    ScrollView(.horizontal) {
+                        Text(verbatim: message)
+                            .font(.system(size: 11 * fontScale))
+                            .fixedSize()
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("bailey.git.commitMessage.text")
+                    }
+                    .scrollIndicators(.hidden)
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8 * fontScale) {
+                        if let details = historicalChangeDetails[commit.hash] {
+                            Text(verbatim: "+\(details.insertions.formatted())")
+                                .foregroundStyle(Color(nsColor: currentTheme.paletteNSColor(2) ?? currentTheme.foregroundNSColor))
+                                .accessibilityLabel(String(localized: "\(details.insertions) insertions", table: "Git"))
+                                .accessibilityIdentifier("bailey.git.commitDetails.insertions")
+                            Text(verbatim: "−\(details.deletions.formatted())")
+                                .foregroundStyle(Color(nsColor: currentTheme.paletteNSColor(1) ?? currentTheme.foregroundNSColor))
+                                .accessibilityLabel(String(localized: "\(details.deletions) deletions", table: "Git"))
+                                .accessibilityIdentifier("bailey.git.commitDetails.deletions")
+                        }
+                        Text(commit.date.formatted(date: .abbreviated, time: .standard))
+                            .foregroundStyle(graphSecondaryText)
+                            .accessibilityIdentifier("bailey.git.commitDetails.date")
+                    }
+                    .font(.system(size: 10 * fontScale))
+                    .monospacedDigit()
                     .fixedSize()
                     .textSelection(.enabled)
-                    .accessibilityIdentifier("bailey.git.commitMessage.text")
+                }
+                .scrollIndicators(.hidden)
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .scrollIndicators(.hidden)
-            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-            .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, inset)
             .padding(.trailing, TreeRowStyle.contentInset)
-            .padding(.top, 6)
+            .padding(.top, 6 * fontScale)
+            .padding(.bottom, 4 * fontScale)
             .background { fileRails(layout.bottomRails, spacing: spacing) }
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
                 if height > 0 { messageRowHeights[commit.hash] = height }
