@@ -123,9 +123,8 @@ final class Project: nonisolated Identifiable {
         let commands: UInt64
     }
 
-    func panelRefreshKey(includingCommands: Bool = true) -> PanelRefreshKey {
-        PanelRefreshKey(identity: panelContext.identity,
-                        commands: includingCommands ? commandCompletionSequence : 0)
+    var panelRefreshKey: PanelRefreshKey {
+        PanelRefreshKey(identity: panelContext.identity, commands: commandCompletionSequence)
     }
 
     var selectedTab: PaneTab? {

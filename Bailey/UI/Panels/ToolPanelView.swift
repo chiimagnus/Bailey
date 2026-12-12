@@ -7,37 +7,32 @@ import SwiftUI
 @MainActor
 final class PanelSyncQueue {
     private struct Target: Equatable {
-        let identity: PanelContext.Identity?
+        let identity: PanelContext.Identity
         let connectionRevision: UInt64
     }
 
-    private var isRunning = false
     private var target: Target?
-    private var generation: UInt = 0
     private var pendingBody: (() async -> Void)?
     private var activeTask: Task<Void, Never>?
 
     func run(
-        for identity: PanelContext.Identity?, connectionRevision: UInt64 = 0,
+        for identity: PanelContext.Identity, connectionRevision: UInt64 = 0,
         _ body: @escaping () async -> Void
     ) {
         let target = Target(identity: identity, connectionRevision: connectionRevision)
-        if isRunning && self.target == target {
+        if self.target == target {
             pendingBody = body
             return
         }
         cancel()
-        let currentGeneration = generation
         self.target = target
-        isRunning = true
-        pendingBody = nil
         activeTask = Task { @MainActor in
             var currentBody = body
-            while !Task.isCancelled, currentGeneration == generation {
+            while !Task.isCancelled {
                 await currentBody()
-                guard !Task.isCancelled, currentGeneration == generation else { return }
+                guard !Task.isCancelled else { return }
                 guard let next = pendingBody else {
-                    isRunning = false
+                    self.target = nil
                     activeTask = nil
                     return
                 }
@@ -48,11 +43,9 @@ final class PanelSyncQueue {
     }
 
     func cancel() {
-        generation &+= 1
         activeTask?.cancel()
         activeTask = nil
         pendingBody = nil
-        isRunning = false
         target = nil
     }
 }
@@ -250,6 +243,10 @@ struct ProjectFilesRows: View {
     @State private var watcherID = UUID()
     private var target: ProjectFilesTarget { .init(manager: manager, project: project, git: git) }
     private var isPresented: Bool { target.isPresented }
+    private var needsRemotePolling: Bool {
+        applicationIsActive && isPresented && project.panelContext.isRemote
+            && (!project.remoteFileEvents.healthy || project.fileTree.hasVisibleDirectorySymlinks)
+    }
 
     var body: some View {
         let target = target
@@ -296,7 +293,7 @@ struct ProjectFilesRows: View {
             else { syncQueue.cancel(); stopWatchers() }
         }
         .onDisappear { syncQueue.cancel(); stopWatchers() }
-        .onChange(of: project.panelRefreshKey(includingCommands: true)) { _, _ in
+        .onChange(of: project.panelRefreshKey) { _, _ in
             updateWatchers()
             sync()
         }
@@ -323,14 +320,12 @@ struct ProjectFilesRows: View {
             updateWatchers()
             sync()
         }
-        .task(id: applicationIsActive) {
-            guard applicationIsActive, project.panelContext.isRemote else { return }
+        .task(id: needsRemotePolling) {
+            guard needsRemotePolling else { return }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
-                guard applicationIsActive, isPresented, !Task.isCancelled else { return }
-                if !project.remoteFileEvents.healthy || project.fileTree.hasVisibleDirectorySymlinks {
-                    sync()
-                }
+                guard needsRemotePolling, !Task.isCancelled else { return }
+                sync()
             }
         }
     }
