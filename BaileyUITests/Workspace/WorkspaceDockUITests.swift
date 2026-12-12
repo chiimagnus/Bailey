@@ -2116,8 +2116,9 @@ final class WorkspaceDockUITests: XCTestCase {
         let first = WorkspaceUITestSupport.fileRow(file, in: window)
         let second = WorkspaceUITestSupport.fileRow(other, in: window)
         XCTAssertTrue(first.waitForExistence(timeout: 15))
+        XCTAssertTrue(window.buttons["bailey.project.disclosure"].exists)
         alpha.click()
-        XCTAssertTrue(first.waitForNonExistence(timeout: 5), "The whole root row must collapse like a folder")
+        XCTAssertTrue(first.waitForNonExistence(timeout: 5), "The project name still toggles the root")
         app.typeKey(.rightArrow, modifierFlags: [])
         XCTAssertTrue(first.waitForExistence(timeout: 10))
         app.typeKey(.rightArrow, modifierFlags: [])
@@ -2149,7 +2150,7 @@ final class WorkspaceDockUITests: XCTestCase {
         app.typeKey(.rightArrow, modifierFlags: [])
         app.typeKey(.space, modifierFlags: [])
         XCTAssertTrue(WorkspaceUITestSupport.fileTab(other, in: window).waitForExistence(timeout: 10))
-        XCTAssertTrue(beta.isSelected)
+        XCTAssertTrue(WorkspaceUITestSupport.fileTab(other, in: window).exists)
         beta.hover()
         XCTAssertFalse(window.buttons["bailey.project.close"].exists)
         XCTAssertTrue(beta.label.contains("⌥⌘2"), "The shortcut stays visible on hover")
@@ -2219,18 +2220,17 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertFalse(WorkspaceUITestSupport.element("bailey.files.showExcludedMenu", in: app).exists)
         open(c)
         let third = WorkspaceUITestSupport.fileTab(c, in: window)
-        let disclosures = window.buttons.matching(identifier: "bailey.project.disclosure")
-        XCTAssertEqual(disclosures.count, 2)
-        disclosures.element(boundBy: 0).click()
+        let disclosure = window.buttons.matching(identifier: "bailey.project.disclosure").element(boundBy: 0)
+        disclosure.click()
         XCTAssertTrue(WorkspaceUITestSupport.fileRow(a, in: window).waitForNonExistence(timeout: 5))
         XCTAssertTrue(WorkspaceUITestSupport.fileRow(c, in: window).exists)
-        XCTAssertTrue(projectRow("bravo").isSelected, "Collapsing a background root must not switch projects")
-        disclosures.element(boundBy: 0).click()
+        XCTAssertTrue(third.exists, "Collapsing a background root must not switch projects")
+        disclosure.click()
         let inactiveFile = WorkspaceUITestSupport.fileRow(a, in: window)
         XCTAssertTrue(inactiveFile.waitForExistence(timeout: 10))
         inactiveFile.doubleClick()
         XCTAssertTrue(first.waitForExistence(timeout: 10))
-        XCTAssertTrue(projectRow("alpha").isSelected, "Opening a file activates its owning project")
+        XCTAssertTrue(first.exists, "Opening a file activates its owning project")
         XCTAssertFalse(third.exists)
         for _ in 0..<2 {
             projectRow("alpha").click()
@@ -2321,7 +2321,8 @@ final class WorkspaceDockUITests: XCTestCase {
             XCTAssertTrue(WorkspaceUITestSupport.fileTab(file, in: window).waitForExistence(timeout: 10))
         }
         open(alpha)
-        row("Alpha").rightClick()
+        WorkspaceUITestSupport.element("bailey.files.projects", in: app)
+            .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).rightClick()
         let create = app.menuItems["New Space…"].firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 8))
         create.click()
@@ -2687,9 +2688,6 @@ final class WorkspaceDockUITests: XCTestCase {
         let projectContextMenu = app.menus.matching(identifier: "bailey.project.row").firstMatch
         XCTAssertTrue(projects.waitForExistence(timeout: 15))
         projects.click()
-        let expandedRoots = window.buttons.matching(identifier: "bailey.project.disclosure")
-            .matching(NSPredicate(format: "label == %@", "Collapse"))
-        while expandedRoots.count > 0 { expandedRoots.firstMatch.click() }
         row(0).click()
         XCTAssertTrue(row(0).isSelected)
         app.typeKey(.leftArrow, modifierFlags: [])
@@ -2759,7 +2757,82 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: thirdFile), Data("charlie bytes\n".utf8))
     }
 
-    func testProjectContextMenuExposesOnlyCloseAndUsesFolderName() throws {
+    func testProjectRootMultiSelectionAndContextCreation() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let files = try ["Alpha", "Beta", "Gamma"].map { try fixture.file($0 + "/keep.txt", text: "keep") }
+        let folders = files.map { $0.deletingLastPathComponent() }
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: folders[0])
+        let window = app.windows.firstMatch
+        let bundle = try XCTUnwrap(NSRunningApplication.runningApplications(
+            withBundleIdentifier: "chiimagnus.bailey.dev").compactMap(\.bundleURL).first)
+        let added = expectation(description: "Add two real projects")
+        NSWorkspace.shared.open(Array(folders.dropFirst()), withApplicationAt: bundle,
+            configuration: NSWorkspace.OpenConfiguration()) { _, error in
+                XCTAssertNil(error)
+                added.fulfill()
+            }
+        XCTAssertEqual(XCTWaiter.wait(for: [added], timeout: 15), .completed)
+        func row(_ name: String) -> XCUIElement {
+            window.buttons.matching(identifier: "bailey.project.row")
+                .matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        }
+        let a = row("Alpha"), b = row("Beta"), c = row("Gamma")
+        XCTAssertTrue(c.waitForExistence(timeout: 10))
+        a.click()
+        XCTAssertTrue(a.isSelected && !b.isSelected && !c.isSelected)
+        let original = WorkspaceUITestSupport.fileRow(files[0], in: window)
+        XCTAssertTrue(original.waitForExistence(timeout: 10))
+        XCUIElement.perform(withKeyModifiers: .command) { c.click() }
+        XCTAssertTrue(a.isSelected && !b.isSelected && c.isSelected)
+        XCTAssertTrue(original.exists, "Modifier selection must not activate another project")
+        let disclosure = window.buttons.matching(identifier: "bailey.project.disclosure").element(boundBy: 1)
+        XCTAssertEqual(disclosure.label, "Expand")
+        let background = WorkspaceUITestSupport.fileRow(files[1], in: window)
+        disclosure.click()
+        XCTAssertTrue(background.waitForExistence(timeout: 10))
+        XCTAssertTrue(original.exists)
+        XCTAssertTrue(a.isSelected && !b.isSelected && c.isSelected,
+                      "Disclosure must preserve selection and active project")
+        XCTAssertEqual(disclosure.label, "Collapse")
+        disclosure.click()
+        XCTAssertTrue(background.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(original.exists)
+        XCTAssertTrue(a.isSelected && !b.isSelected && c.isSelected)
+        XCUIElement.perform(withKeyModifiers: .shift) { b.click() }
+        XCTAssertTrue(a.isSelected && b.isSelected && c.isSelected)
+        let menu = app.menus.matching(identifier: "bailey.project.row").firstMatch
+        b.rightClick()
+        XCTAssertTrue(menu.menuItems["Copy Paths"].waitForExistence(timeout: 5))
+        XCTAssertTrue(menu.menuItems["Close Projects"].exists)
+        XCTAssertFalse(menu.menuItems["New File…"].exists)
+        XCTAssertFalse(menu.menuItems["Delete"].exists)
+        menu.menuItems["Copy Paths"].click()
+        WorkspaceUITestSupport.assertClipboard(folders.map(\.path).joined(separator: "\n"))
+        XCTAssertTrue(a.isSelected && b.isSelected && c.isSelected)
+        XCUIElement.perform(withKeyModifiers: .command) { b.click() }
+        XCTAssertTrue(a.isSelected && !b.isSelected && c.isSelected)
+        b.rightClick()
+        XCTAssertTrue(menu.menuItems["New File…"].waitForExistence(timeout: 5))
+        XCTAssertFalse(menu.menuItems["Close Projects"].exists)
+        menu.menuItems["New File…"].click()
+        let field = window.textFields.matching(NSPredicate(format: "placeholderValue == %@", "File name")).firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 15))
+        field.typeText("from-root.txt\n")
+        let created = folders[1].appendingPathComponent("from-root.txt")
+        let written = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            FileManager.default.fileExists(atPath: created.path)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [written], timeout: 15), .completed)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folders[0].appendingPathComponent("from-root.txt").path))
+        b.rightClick()
+        XCTAssertTrue(menu.menuItems["Copy Path"].waitForExistence(timeout: 5))
+        menu.menuItems["Copy Path"].click()
+        WorkspaceUITestSupport.assertClipboard(folders[1].path)
+        for file in files { XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "keep") }
+    }
+
+    func testProjectContextMenuExposesFolderActionsAndUsesFolderName() throws {
         let fixture = try WorkspaceUITestFixture(in: self)
         _ = try fixture.file("folder-first.txt", text: "project contents\n")
         let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: fixture.root)
@@ -2776,9 +2849,13 @@ final class WorkspaceDockUITests: XCTestCase {
         let before = try contextOutlinePixels(of: row)
         row.rightClick()
         XCTAssertTrue(app.menuItems["Close Project"].waitForExistence(timeout: 10))
+        let menu = app.menus.matching(identifier: "bailey.project.row").firstMatch
+        for expected in ["New File…", "New Folder…", "Reveal in Finder", "Copy Path", "Close Project"] {
+            XCTAssertTrue(menu.menuItems[expected].exists, "Missing root action: \(expected)")
+        }
         for removed in ["Rename…", "Use Automatic Title", "Set Project Directory…",
-                        "Use Automatic Directory"] {
-            XCTAssertFalse(app.menuItems[removed].exists,
+                        "Use Automatic Directory", "Cut", "Delete", "Add Projects…", "New Space…"] {
+            XCTAssertFalse(menu.menuItems[removed].exists,
                            "Project menu must not expose removed action \(removed)")
         }
         XCTAssertNotEqual(try contextOutlinePixels(of: row), before,

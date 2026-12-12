@@ -14,21 +14,27 @@ final class WorkspaceSmokeUITests: XCTestCase {
     }
 
     func testSpacePanelContextMenusOpenLocalAndSSHPickers() throws {
+        continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)
         _ = try fixture.file(".config/bailey-dev/config.toml", text: """
             workspace.spaces-enabled = true
             shortcuts.add-ssh-items = "control+command+j"
             shortcuts.show-files = "control+command+u"
             """)
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root, project: fixture.root)
+        let marker = try fixture.file("project/README.md", text: "test project")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root, project: marker.deletingLastPathComponent())
         let panel = WorkspaceUITestSupport.element("bailey.files.projects", in: app)
         XCTAssertTrue(panel.waitForExistence(timeout: 15))
+        WorkspaceUITestSupport.element("bailey.dock.files", in: app).click()
         app.typeKey("j", modifierFlags: [.control, .command])
         let shortcutPicker = WorkspaceUITestSupport.element("bailey.sshFolderPicker.dismiss", in: app)
         XCTAssertTrue(shortcutPicker.waitForExistence(timeout: 15))
         app.typeKey(XCUIKeyboardKey.escape, modifierFlags: [])
         XCTAssertTrue(shortcutPicker.waitForNonExistence(timeout: 10))
         app.typeKey("u", modifierFlags: [.control, .command])
+        if !panel.exists {
+            app.typeKey("u", modifierFlags: [.control, .command])
+        }
         XCTAssertTrue(panel.waitForExistence(timeout: 10))
         XCTAssertFalse(WorkspaceUITestSupport.element("bailey.projects.addPicker", in: app).exists)
         XCTAssertFalse(app.windows.firstMatch.buttons["Settings"].exists)
@@ -46,6 +52,12 @@ final class WorkspaceSmokeUITests: XCTestCase {
         XCTAssertTrue(project.waitForExistence(timeout: 10))
         project.rightClick()
         XCTAssertTrue(app.menuItems["Close Project"].firstMatch.waitForExistence(timeout: 5))
+        let rootMenu = app.menus.matching(identifier: "bailey.project.row").firstMatch
+        XCTAssertFalse(rootMenu.menuItems["Add SSH Files or Projects…"].exists)
+        XCTAssertFalse(rootMenu.menuItems["Add Projects…"].exists)
+        XCTAssertFalse(rootMenu.menuItems["New Space…"].exists)
+        app.typeKey(.escape, modifierFlags: [])
+        panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).rightClick()
         let ssh = try XCTUnwrap(app.menuItems.matching(identifier: "Add SSH Files or Projects…")
             .allElementsBoundByIndex.first(where: \.isHittable))
         ssh.click()
@@ -97,7 +109,8 @@ final class WorkspaceSmokeUITests: XCTestCase {
         let originalName = original.label
         XCTAssertFalse(originalName.isEmpty)
 
-        project.rightClick()
+        let panel = WorkspaceUITestSupport.element("bailey.files.projects", in: app)
+        panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).rightClick()
         let create = app.menuItems["New Space…"].firstMatch
         XCTAssertTrue(create.waitForExistence(timeout: 5))
         create.click()

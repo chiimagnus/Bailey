@@ -4852,6 +4852,25 @@ final class FileTreeTests: XCTestCase {
         XCTAssertEqual(try pigment("/fixture/no-file-extension"), 0x90a4ae)
     }
 
+    func testProjectFolderIconsDistinguishLocalAndSSHConnectionStates() {
+        let kinds = TreeRowStyle.FolderKind.allCases
+        for expanded in [false, true] {
+            XCTAssertEqual(TreeRowStyle.FolderKind.local.symbol(expanded: expanded), expanded ? "folder" : "folder.fill")
+            XCTAssertEqual(TreeRowStyle.FolderKind.remote.symbol(expanded: expanded), "network")
+            XCTAssertEqual(TreeRowStyle.FolderKind.disconnected.symbol(expanded: expanded), "network.slash")
+            let row = TreeDisplayModel.Row(name: "fixture", path: "/fixture",
+                isDirectory: true, isExpanded: expanded)
+            for kind in kinds {
+                XCTAssertNotNil(NSImage(systemSymbolName: kind.symbol(expanded: expanded), accessibilityDescription: nil))
+                for scale: CGFloat in [8.0 / 14, 1, 17.0 / 14, 32.0 / 14] {
+                    let host = NSHostingView(rootView: TreeRowIcon(row: row, scale: scale, folderKind: kind))
+                    XCTAssertEqual(host.fittingSize.width, TreeRowStyle.iconSize * scale, accuracy: 0.5)
+                    XCTAssertEqual(host.fittingSize.height, TreeRowStyle.iconSize * scale, accuracy: 0.5)
+                }
+            }
+        }
+    }
+
     func testSharedTreeIconGeometryFollowsFontScaleForFilesFoldersAndAliases() {
         for directory in [false, true] {
             for linked in [false, true] {

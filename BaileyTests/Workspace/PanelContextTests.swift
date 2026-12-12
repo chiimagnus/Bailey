@@ -201,6 +201,34 @@ final class PanelContextTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: other.path).isEmpty)
     }
 
+    func testRootMenuCreatesInsideCollapsedBackgroundProject() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let a = root.appendingPathComponent("a"), b = root.appendingPathComponent("b")
+        try FileManager.default.createDirectory(at: a, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: b, withIntermediateDirectories: true)
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders([a, b])
+        let first = try XCTUnwrap(manager.projects.first { $0.customDirectory == a.path })
+        let second = try XCTUnwrap(manager.projects.first { $0.customDirectory == b.path })
+        manager.selectProject(id: second.id)
+        first.filesRootExpanded = false
+        let action = manager.newItemAction(isDirectory: false, in: first, directory: a.path, activatesProject: true)
+        await action()
+        XCTAssertTrue(manager.selectedProject === first)
+        XCTAssertEqual(first.filesRootExpanded, true)
+        XCTAssertEqual(first.fileTree.draft?.parentDir, a.path)
+        let written = await first.fileTree.commitDraft(name: "created.txt")
+        XCTAssertEqual(written, a.appendingPathComponent("created.txt").path)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: b.appendingPathComponent("created.txt").path))
+        let stale = manager.newItemAction(isDirectory: true, in: second, directory: b.path, activatesProject: true)
+        manager.close(second)
+        await stale()
+        XCTAssertNil(second.fileTree.draft)
+        XCTAssertTrue(manager.selectedProject === first)
+    }
+
     func testRemountedFilesReusesTrustedTargetDuringPendingRefresh() async throws {
         let backend = DelayedWorkspaceFixture("same-channel")
         let identity = PanelContext.Identity(

@@ -161,7 +161,8 @@ final class WorkspaceGitUITests: XCTestCase {
         let window = app.windows.firstMatch
         let localProject = app.buttons.matching(identifier: "bailey.project.row").firstMatch
         XCTAssertTrue(localProject.waitForExistence(timeout: 15))
-        localProject.rightClick()
+        WorkspaceUITestSupport.element("bailey.files.projects", in: app)
+            .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).rightClick()
         let openSSH = app.menuItems["Add SSH Files or Projects…"].firstMatch
         XCTAssertTrue(openSSH.waitForExistence(timeout: 10))
         openSSH.click()

@@ -57,6 +57,30 @@ final class ProjectRowReorderTests: XCTestCase {
         }
     }
 
+    func testProjectRootSelectionUsesStableIDsAndIndependentContextTargets() {
+        let order = (0..<5).map { _ in UUID() }
+        let a = order[0], b = order[1], c = order[2], d = order[3], e = order[4]
+        var selection = ProjectRootSelection()
+        selection.select(a, in: order)
+        selection.select(e, in: order, toggling: true)
+        selection.select(c, in: order, extending: true)
+        XCTAssertEqual(selection.ids, [a, c, d, e])
+        selection.select(d, in: order, extending: true)
+        XCTAssertEqual(selection.ids, [a, d, e])
+        XCTAssertEqual(selection.contextIDs(for: d), [a, d, e])
+        XCTAssertEqual(selection.contextIDs(for: b), [b])
+        selection.select(a, in: order, toggling: true)
+        XCTAssertEqual(selection.ids, [d, e])
+        selection.extendKeyboard(from: d, to: e)
+        XCTAssertEqual(selection.ids, [e])
+        selection.retain([a, b, c, d])
+        XCTAssertTrue(selection.ids.isEmpty)
+        selection.selectAll(in: [a, b, c])
+        XCTAssertEqual(selection.ids, [a, b, c])
+        selection.clear()
+        XCTAssertTrue(selection.ids.isEmpty)
+    }
+
     func testExplorerNavigationIncludesRootsAndVisibleFilesWithoutSwitchingProjects() async throws {
         let manager = application.makeWindow()
         defer { manager.windowClosed() }

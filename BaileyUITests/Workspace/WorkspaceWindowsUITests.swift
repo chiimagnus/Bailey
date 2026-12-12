@@ -46,7 +46,8 @@ final class WorkspaceWindowsUITests: XCTestCase {
         projectWindow.click()
         let row = projectWindow.buttons.matching(identifier: "bailey.project.row").firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 12))
-        row.rightClick()
+        projectWindow.descendants(matching: .any).matching(identifier: "bailey.files.projects").firstMatch
+            .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)).rightClick()
         XCTAssertTrue(app.menuItems["Add Projects…"].firstMatch.waitForExistence(timeout: 8))
         app.typeKey("j", modifierFlags: [.control, .command])
         XCTAssertTrue(projectWindow.sheets.firstMatch.waitForExistence(timeout: 12))

@@ -105,6 +105,35 @@ final class WindowCloseIntegrationTests: XCTestCase {
         XCTAssertEqual(saved, "new draft")
     }
 
+    func testClosingMultipleProjectRootsPreservesAllWhenOneSaveFails() async throws {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let clean = Project(customDirectory: "/fixture/clean", layout: manager.dockLayout)
+        let dirty = Project(customDirectory: "/fixture/dirty", layout: manager.dockLayout)
+        let other = Project(customDirectory: "/fixture/other", layout: manager.dockLayout)
+        manager.projects = [clean, dirty, other]
+        manager.selectProject(id: other.id)
+        let backend = WindowSaveFixture("original")
+        let file = FileTab(path: "/fixture/dirty/draft.txt", backend: backend, workspaceIdentity: nil)
+        try await file.waitForText()
+        dirty.append(PaneTab(content: .file(file)))
+        file.replaceFixtureText("new draft")
+        file.refreshDirtyState()
+        XCTAssertTrue(file.isDirty)
+        manager.closeProjects([clean, dirty])
+        XCTAssertEqual(manager.projects.map(\.id), [clean.id, dirty.id, other.id])
+        try await wait { !file.autoSaveSuspendedForClose }
+        XCTAssertTrue(file.isDirty)
+        XCTAssertEqual(manager.projects.map(\.id), [clean.id, dirty.id, other.id])
+        XCTAssertTrue(manager.selectedProject === other)
+        await backend.permitWrites()
+        manager.closeProjects([clean, dirty])
+        try await wait { manager.projects.map(\.id) == [other.id] }
+        XCTAssertTrue(manager.selectedProject === other)
+        let saved = await backend.currentText()
+        XCTAssertEqual(saved, "new draft")
+    }
+
     func testClosingWindowStillProtectsDirtyEditorInInactiveSpace() async throws {
         let window = workspaceApplication.makeWindow()
         defer { window.windowClosed() }
