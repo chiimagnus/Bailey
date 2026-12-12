@@ -2482,7 +2482,7 @@ final class WorkspaceDockUITests: XCTestCase {
             last.exists && last.isHittable && last.frame.maxY < indicator.frame.minY
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 12), .completed,
-                       "The last project must fully clear the floating switcher")
+                       "The last project must fully clear the floating switcher: row=\(last.frame), switcher=\(indicator.frame)")
         app.typeKey(.return, modifierFlags: [])
         let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             last.exists && last.isSelected

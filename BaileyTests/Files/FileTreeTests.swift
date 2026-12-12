@@ -2407,6 +2407,116 @@ final class FileTreeTests: XCTestCase {
         XCTAssertTrue(tree.selectedPaths.isEmpty)
     }
 
+    func testNativeExplorerRevealsSwitchedProjectWithoutTakingKeyboardFocus() async throws {
+        let settings = AppSettings.shared
+        let previousAutoCollapse = settings.filesAutoCollapsePreviousProject
+        let previousSpaces = settings.spacesEnabled
+        defer {
+            settings.filesAutoCollapsePreviousProject = previousAutoCollapse
+            settings.spacesEnabled = previousSpaces
+        }
+        settings.filesAutoCollapsePreviousProject = true
+        settings.spacesEnabled = false
+        let roots = ["first", "second", "empty"].map { fixture.appendingPathComponent($0) }
+        for (index, root) in roots.enumerated() {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            if index < 2 {
+                for row in 0..<80 {
+                    try Data().write(to: root.appendingPathComponent(String(format: "%03d.txt", row)))
+                }
+            }
+        }
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let application = WorkspaceApplication()
+        let manager = application.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders(roots)
+        let projects = manager.displayedProjects
+        XCTAssertEqual(projects.count, 3)
+        let first = try XCTUnwrap(projects.first)
+        let second = projects[1]
+        let empty = projects[2]
+        manager.selectProject(id: first.id)
+        for project in projects {
+            let synced = await project.syncFiles(isCurrent: { true })
+            XCTAssertNotNil(synced)
+            project.filesRootExpanded = project === first
+            project.fileTree.focusRoot()
+        }
+        manager.showPanel(.git)
+        let host = NSHostingView(rootView: ProjectFilesPanel(manager: manager, git: manager.git))
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: .init(x: -1000, y: -1000, width: 380, height: 220),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderFront(nil)
+        defer { window.contentView = nil; window.close() }
+        try await waitForCondition("The shared Files viewport must mount") {
+            host.layoutSubtreeIfNeeded()
+            return descendants(host).contains { $0 is NSScrollView && $0.bounds.height > 80 }
+        }
+        let scroll = try XCTUnwrap(descendants(host).compactMap { $0 as? NSScrollView }
+            .first { $0.bounds.height > 80 })
+        let document = try XCTUnwrap(scroll.documentView)
+        let keyboard = try XCTUnwrap(descendants(host).compactMap { $0 as? TreeKeyboardView }.first)
+        let height = TreeRowStyle.rowHeight(CGFloat(PanelTypography.scale(for: settings.panelFontSize)))
+        func scrollAwayFromRoots() async throws {
+            scroll.contentView.scroll(to: CGPoint(x: 0, y: height * 45))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            try await waitForCondition("The old scroll position must be far from either project root") {
+                host.layoutSubtreeIfNeeded()
+                return scroll.documentVisibleRect.minY > height * 40
+            }
+        }
+        func assertVisibleRoot(_ project: Project, index: Int) async throws {
+            let top = 4 + CGFloat(index) * height
+            try await waitForCondition("Switching to \(project.name) must reveal its root without a scroll gesture") {
+                host.layoutSubtreeIfNeeded()
+                let visible = scroll.documentVisibleRect
+                return visible.minY <= top + 1 && visible.maxY >= top + height - 1
+                    && descendants(host).compactMap { $0 as? FileTreeNativeDragView }.contains {
+                        $0.directory == project.customDirectory && $0.beginDrag == nil
+                            && abs($0.convert($0.bounds, to: document).minY - top) < 1
+                    }
+            }
+            XCTAssertTrue(scroll.documentView === document)
+            XCTAssertTrue(descendants(host).contains { $0 === keyboard })
+            XCTAssertFalse(window.firstResponder === keyboard, "Project changes must not give Files keyboard focus")
+            XCTAssertNil(project.fileTree.selectedPath)
+            XCTAssertTrue(project.fileTree.selectedPaths.isEmpty)
+        }
+        try await scrollAwayFromRoots()
+        manager.selectProject(id: second.id)
+        XCTAssertFalse(first.filesRootExpanded == true)
+        XCTAssertTrue(second.filesRootExpanded == true)
+        try await assertVisibleRoot(second, index: 1)
+        try await scrollAwayFromRoots()
+        manager.selectProject(id: empty.id)
+        try await assertVisibleRoot(empty, index: 2)
+        manager.selectProject(id: first.id)
+        try await assertVisibleRoot(first, index: 0)
+        try await scrollAwayFromRoots()
+        manager.selectProject(id: second.id)
+        try await assertVisibleRoot(second, index: 1)
+
+        settings.filesAutoCollapsePreviousProject = false
+        first.filesRootExpanded = true
+        manager.selectProject(id: first.id)
+        try await assertVisibleRoot(first, index: 0)
+        manager.selectProject(id: second.id)
+        try await assertVisibleRoot(second, index: 81)
+        XCTAssertTrue(first.filesRootExpanded == true)
+        XCTAssertTrue(second.filesRootExpanded == true)
+        try await scrollAwayFromRoots()
+        manager.selectProject(id: second.id)
+        try await Task.sleep(for: .milliseconds(80))
+        host.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(scroll.documentVisibleRect.minY, height * 40,
+                             "Selecting the already active project must not reset manual scrolling")
+    }
+
     func testNativeExplorerRevealsExactRowsAcrossProjectCollapseAndFontChanges() async throws {
         let roots = [fixture.appendingPathComponent("first"), fixture.appendingPathComponent("second")]
         for root in roots {

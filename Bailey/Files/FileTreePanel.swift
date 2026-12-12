@@ -94,6 +94,7 @@ struct FileTreeViewport<Content: View>: View {
     let minimumContentHeight: CGFloat
     let rowHeight: CGFloat
     let topPadding: CGFloat
+    let bottomClearance: CGFloat
     @ViewBuilder let content: (FileTreeViewportContext) -> Content
     @State private var position = ScrollPosition()
     @State private var height: CGFloat = 0
@@ -165,13 +166,14 @@ struct FileTreeViewport<Content: View>: View {
 
     private func apply(_ request: Reveal) {
         let rect = measurement.geometry.visibleRect
+        let visibleHeight = max(min(rect.height, request.height), rect.height - bottomClearance)
         let destination: CGFloat
         if let anchor = request.anchor {
-            destination = request.top - (rect.height - request.height) * anchor.y
+            destination = request.top - (visibleHeight - request.height) * anchor.y
         } else if request.top < rect.minY {
             destination = request.top
-        } else if request.top + request.height > rect.maxY {
-            destination = request.top + request.height - rect.height
+        } else if request.top + request.height > rect.minY + visibleHeight {
+            destination = request.top + request.height - visibleHeight
         } else {
             return
         }
