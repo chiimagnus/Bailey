@@ -83,30 +83,100 @@ enum FileTreeDrag {
 }
 
 struct FileTreeViewportContext {
-    let proxy: ScrollViewProxy
     let height: CGFloat
+    let renderedRows: Range<Int>
+    let reveal: (CGFloat, CGFloat, UnitPoint?) -> Void
 }
 
-/// A single vertical viewport can host any number of project trees.
+/// Fixed row extents let the explorer scroll to a coordinate without asking
+/// SwiftUI to resolve the identities of every intervening offscreen row.
 struct FileTreeViewport<Content: View>: View {
+    let minimumContentHeight: CGFloat
+    let rowHeight: CGFloat
+    let topPadding: CGFloat
     @ViewBuilder let content: (FileTreeViewportContext) -> Content
+    @State private var position = ScrollPosition()
     @State private var height: CGFloat = 0
+    @State private var renderedRows = 0..<32
+    @State private var measurement = Measurement()
+
+    private struct Geometry: Equatable {
+        var visibleRect: CGRect = .zero
+        var contentHeight: CGFloat = 0
+        var renderedRows = 0..<32
+    }
+
+    private struct Reveal {
+        let top: CGFloat
+        let height: CGFloat
+        let anchor: UnitPoint?
+        let minimumContentHeight: CGFloat
+    }
+
+    private final class Measurement {
+        var geometry = Geometry()
+        var pending: Reveal?
+    }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical) {
-                content(FileTreeViewportContext(proxy: proxy, height: height))
-            }
-            .onScrollGeometryChange(for: CGFloat.self, of: { $0.containerSize.height }) { _, value in
-                height = value
+        ScrollView(.vertical) {
+            content(FileTreeViewportContext(height: height, renderedRows: renderedRows, reveal: reveal))
+        }
+        .scrollPosition($position)
+        .onScrollGeometryChange(for: Geometry.self, of: {
+            let rect = $0.visibleRect
+            let buffer = max(4, Int(ceil(rect.height / rowHeight / 2)))
+            let start = max(0, Int(floor((rect.minY - topPadding) / rowHeight)) - buffer)
+            let end = max(start, Int(ceil((rect.maxY - topPadding) / rowHeight)) + buffer)
+            return Geometry(visibleRect: rect, contentHeight: $0.contentSize.height, renderedRows: start..<end)
+        }) { _, geometry in
+            measurement.geometry = geometry
+            if height != geometry.visibleRect.height { height = geometry.visibleRect.height }
+            if renderedRows != geometry.renderedRows { renderedRows = geometry.renderedRows }
+            if let request = measurement.pending,
+               request.minimumContentHeight == minimumContentHeight,
+               isLaidOut(for: request) {
+                measurement.pending = nil
+                apply(request)
             }
         }
+        .onChange(of: minimumContentHeight) { _, minimum in
+            if measurement.pending?.minimumContentHeight != minimum { measurement.pending = nil }
+        }
     }
-}
 
-struct FileTreeRowID: Hashable {
-    let model: ObjectIdentifier
-    let path: String
+    private func isLaidOut(for request: Reveal) -> Bool {
+        let geometry = measurement.geometry
+        return geometry.visibleRect.height > 0 &&
+            abs(geometry.contentHeight - max(geometry.visibleRect.height, request.minimumContentHeight)) < 1
+    }
+
+    private func reveal(_ top: CGFloat, _ rowHeight: CGFloat, _ anchor: UnitPoint?) {
+        let request = Reveal(top: top, height: rowHeight, anchor: anchor, minimumContentHeight: minimumContentHeight)
+        // A font or outline change and its reveal may be published together.
+        // Do not clamp the new coordinate against the previous layout.
+        guard isLaidOut(for: request) else {
+            measurement.pending = request
+            return
+        }
+        measurement.pending = nil
+        apply(request)
+    }
+
+    private func apply(_ request: Reveal) {
+        let rect = measurement.geometry.visibleRect
+        let destination: CGFloat
+        if let anchor = request.anchor {
+            destination = request.top - (rect.height - request.height) * anchor.y
+        } else if request.top < rect.minY {
+            destination = request.top
+        } else if request.top + request.height > rect.maxY {
+            destination = request.top + request.height - rect.height
+        } else {
+            return
+        }
+        position.scrollTo(y: max(0, destination))
+    }
 }
 
 /// All descendant rows use the explorer's native keyboard owner and viewport.
@@ -132,17 +202,41 @@ struct FileTreePanel: View {
     let beginDrag: (FileTreeModel.Item) -> FileTreeDrag.Record?
     let endDrag: (UUID) -> Void
     let receiveInternalDrop: (FileTreeDrag.Record, String, Bool) -> Bool
-    let viewport: FileTreeViewportContext
     let activateTarget: () -> Bool
     let isAvailableTarget: () -> Bool
     let keyboardFocus: FileTreeKeyboardFocus
+    let renderedRows: Range<Int>
     @State private var dropTargetDirectory: String?
     @Environment(\.controlActiveState) private var controlActiveState
+    @Environment(\.panelFontScale) private var fontScale
+
+    private struct PositionedRow: Identifiable {
+        let index: Int
+        let item: FileTreeModel.Item
+        var id: FileTreeModel.Item.ID { item.id }
+    }
+
+    private func mountedRows(_ rows: [FileTreeModel.Item], current: Bool) -> [PositionedRow] {
+        var indices = Array(renderedRows.clamped(to: rows.indices))
+        // Editing owns its native field even when the user scrolls it out of view.
+        if current, let path = model.renamingPath ?? model.visibleDraftPath,
+           let index = model.displayRowIndex(of: path, includingDraft: true),
+           rows.indices.contains(index), !indices.contains(index) {
+            indices.append(index)
+            indices.sort()
+        }
+        return indices.map { PositionedRow(index: $0, item: rows[$0]) }
+    }
 
     var body: some View {
-        let proxy = viewport.proxy
-        LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(model.items) { item in
+        let current = isCurrentTarget()
+        let rows = model.displayRows(includingDraft: current)
+        let rowHeight = TreeRowStyle.rowHeight(fontScale)
+        // Explicit coordinates prevent lazy-stack anchor corrections from
+        // shifting another project's viewport after a long jump.
+        ZStack(alignment: .topLeading) {
+            ForEach(mountedRows(rows, current: current)) { row in
+                let item = row.item
                 FileTreeRow(
                     model: model, git: git, item: item,
                     dropTargetDirectory: $dropTargetDirectory,
@@ -162,9 +256,12 @@ struct FileTreePanel: View {
                     receiveInternalDrop: receiveInternalDrop,
                     activateTarget: activateTarget, isAvailableTarget: isAvailableTarget
                 )
-                .id(FileTreeRowID(model: ObjectIdentifier(model), path: item.path))
+                .frame(height: rowHeight, alignment: .topLeading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .offset(y: CGFloat(row.index) * rowHeight)
             }
         }
+        .frame(height: CGFloat(rows.count) * rowHeight, alignment: .topLeading)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .id(model.rootPath)
         .onChange(of: model.settings.filesExclude) { _, _ in
@@ -179,16 +276,7 @@ struct FileTreePanel: View {
                 if canFocusKeyboard(), isCurrentTarget() { keyboardFocus.focus() }
             } }
         }
-        .onChange(of: model.selectedPath) { _, path in
-            if isCurrentTarget(), !keyboardFocus.isFocused, let path {
-                proxy.scrollTo(FileTreeRowID(model: ObjectIdentifier(model), path: path))
-            }
-        }
-        .onChange(of: model.visibleDraftPath) { _, path in
-            if isCurrentTarget(), let path {
-                proxy.scrollTo(FileTreeRowID(model: ObjectIdentifier(model), path: path), anchor: .top)
-            }
-        }
+
     }
 }
 
@@ -255,9 +343,7 @@ struct FileTreeKeyboardActions {
             guard let row = model.selectedItem else { return false }
             if row.isDirectory, model.isExpanded(row) {
                 Task { await model.toggle(row) }
-            } else if let parent = model.items
-                .filter({ $0.isDirectory && row.path.hasPrefix($0.path + "/") })
-                .max(by: { $0.path.count < $1.path.count }) {
+            } else if let parent = model.visibleParent(of: row) {
                 model.focus(parent)
             } else { focusParentRoot() }
         case 36, 76, 49:
@@ -345,9 +431,7 @@ private struct FileTreeRow: View {
 
     var body: some View {
         let _ = themeChanges.revision
-        if item.isDraft && !isCurrentTarget() {
-            EmptyView()
-        } else if item.isDraft {
+        if item.isDraft {
             // Draft editing keeps its existing subtle fill independently of keyboard focus.
             TreeRowSurface(depth: item.depth + 1, scale: fontScale, hoverEnabled: false) { _, layout in
                 draftRow

@@ -7,6 +7,7 @@ nonisolated struct FilesExcludeGlob: Hashable, Sendable {
 
     let patterns: [String]
     private let exclusions: [Pattern]
+    private let excludedNames: (exact: Set<String>, folded: Set<String>)
     private let exceptions: [Pattern]
     private let skippedMetadata: (exact: Set<String>, folded: Set<String>)
     var hasExceptions: Bool { !exceptions.isEmpty }
@@ -43,7 +44,11 @@ nonisolated struct FilesExcludeGlob: Hashable, Sendable {
                 ])
             }
         }
-        self.exclusions = exclusions
+        // Recursive literal exclusions share one component lookup. Preserve
+        // the full matcher for wildcard and anchored patterns.
+        let simple = exclusions.compactMap(\.recursiveLiteral)
+        self.exclusions = exclusions.filter { $0.recursiveLiteral == nil }
+        excludedNames = (Set(simple), Set(simple.map { $0.lowercased() }))
         self.exceptions = exceptions
         let metadata = Set(Self.versionControl)
         skippedMetadata = (metadata.subtracting(named), metadata.subtracting(named.map { $0.lowercased() }))
@@ -57,10 +62,12 @@ nonisolated struct FilesExcludeGlob: Hashable, Sendable {
     }
 
     func isVisible(_ path: String, directory: Bool, ignoreCase: Bool) -> Bool {
-        guard !exclusions.isEmpty else { return true }
+        let names = ignoreCase ? excludedNames.folded : excludedNames.exact
+        guard !exclusions.isEmpty || !names.isEmpty else { return true }
         let parts = Self.components(path, ignoreCase: ignoreCase)
         guard !parts.isEmpty,
-              exclusions.contains(where: { $0.matches(parts, .ancestor, ignoreCase: ignoreCase) })
+              (!names.isEmpty && parts.contains(where: { names.contains(String($0)) }))
+                || exclusions.contains(where: { $0.matches(parts, .ancestor, ignoreCase: ignoreCase) })
         else { return true }
         return allowsException(parts, directory: directory, ignoreCase: ignoreCase)
     }
@@ -93,6 +100,11 @@ nonisolated struct FilesExcludeGlob: Hashable, Sendable {
         init(_ parts: [Substring]) throws {
             self.parts = try parts.map(Segment.init)
             folded = try parts.map { try Segment($0.lowercased()[...]) }
+        }
+
+        var recursiveLiteral: String? {
+            guard parts.count == 2, case .recursive = parts[0], case .literal(let name) = parts[1] else { return nil }
+            return name
         }
 
         func matches(_ path: [Substring], _ mode: Match, ignoreCase: Bool) -> Bool {

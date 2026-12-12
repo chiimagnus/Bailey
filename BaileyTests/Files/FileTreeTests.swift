@@ -1515,6 +1515,13 @@ final class FileTreeTests: XCTestCase {
         XCTAssertTrue(try excludes("notes/rapport.log", patterns: ["**/*.log"]))
         XCTAssertTrue(try excludes("notes/café.txt", patterns: ["notes/cafe\u{301}.txt"]))
         XCTAssertTrue(try excludes("folder/a b.swift", patterns: ["**/a b.swift"]))
+        XCTAssertTrue(try excludes("folder/CAFÉ.txt", patterns: ["**/cafe\u{301}.txt"]))
+        XCTAssertFalse(try excludes("folder/CAFÉ.txt", patterns: ["**/cafe\u{301}.txt"], ignoreCase: false))
+        let mixed = try FilesExcludeGlob(["**/{cache,build}", "src/**/*.log", "!cache/keep"])
+        XCTAssertTrue(mixed.excludes("cache/private/item.swift"))
+        XCTAssertFalse(mixed.excludes("cache/keep/item.swift"))
+        XCTAssertTrue(mixed.excludes("src/nested/debug.log"))
+        XCTAssertFalse(mixed.excludes("src/building/item.swift"))
         XCTAssertFalse(try excludes("folder/a b.swift", patterns: ["**/ a b.swift"]))
         XCTAssertTrue(try excludes("src/Build3.LOG", patterns: ["src/{build[1-9],output}.log"]))
         XCTAssertFalse(try excludes("src/Build3.LOG", patterns: ["src/{build[1-9],output}.log"], ignoreCase: false))
@@ -2226,9 +2233,12 @@ final class FileTreeTests: XCTestCase {
                 XCTAssertLessThan(viewport.contentSize.height, 300,
                                   "The fixed-height native Files panel must not expand to all rows")
                 let before = viewport.contentView.bounds.minY
+                var beforeUsage = rusage()
+                _ = getrusage(RUSAGE_SELF, &beforeUsage)
                 let focusStarted = Date()
                 tree.focus(last)
-                while Date() < deadline {
+                let focusDeadline = Date().addingTimeInterval(3)
+                while Date() < focusDeadline {
                     host.layoutSubtreeIfNeeded()
                     if viewport.contentView.bounds.minY > before + 100 { break }
                     try await Task.sleep(for: .milliseconds(30))
@@ -2253,6 +2263,47 @@ final class FileTreeTests: XCTestCase {
                       + "sync_s=\(syncSeconds) mount_s=\(mountSeconds) "
                       + "focus_scroll_s=\(scrollSeconds) peak_rss_mib=\(peakRSS) "
                       + "views=\(descendants(host).count)")
+                XCTAssertLessThan(scrollSeconds, 2, "A distant reveal must not walk offscreen SwiftUI identities")
+                XCTAssertLessThan(Double(usage.ru_maxrss - beforeUsage.ru_maxrss) / 1_048_576, 350,
+                                  "Revealing one row must not allocate a view graph for the entire directory")
+
+                if capacity == 100_000 {
+                    let document = try XCTUnwrap(viewport.documentView)
+                    let rowHeight = TreeRowStyle.rowHeight(CGFloat(PanelTypography.scale(for: AppSettings.shared.panelFontSize)))
+                    var worst: TimeInterval = 0
+                    for index in [0, capacity / 2, capacity - 1, capacity / 4, 1, capacity - 2, 0] {
+                        let target = tree.items[index]
+                        let top = 4 + CGFloat(index + 1) * rowHeight
+                        let started = Date()
+                        tree.focus(target)
+                        var hit: FileTreeNativeDragView?
+                        try await waitForCondition("The actual target row must mount at its indexed position") {
+                            host.layoutSubtreeIfNeeded()
+                            let visible = viewport.documentVisibleRect
+                            guard visible.minY <= top + 1, visible.maxY >= top + rowHeight - 1 else { return false }
+                            hit = descendants(host).compactMap { $0 as? FileTreeNativeDragView }.first {
+                                $0.beginDrag != nil && abs($0.convert($0.bounds, to: document).minY - top) < 1
+                            }
+                            return hit != nil
+                        }
+                        let row = try XCTUnwrap(hit)
+                        let record = try XCTUnwrap(row.beginDrag?())
+                        XCTAssertEqual(record.source.paths, [target.path], "The native row must route to the exact disk item")
+                        row.endDrag?(record.nonce)
+                        XCTAssertFalse(tree.hasActiveDrag)
+                        XCTAssertEqual(tree.selectedPath, target.path)
+                        XCTAssertTrue(tree.selectedPaths.isEmpty)
+                        XCTAssertTrue(project.tabs.isEmpty)
+                        XCTAssertEqual(document.frame.height, documentHeight, accuracy: 1)
+                        XCTAssertLessThan(descendants(host).count, 500)
+                        worst = max(worst, Date().timeIntervalSince(started))
+                    }
+                    var repeatedUsage = rusage()
+                    _ = getrusage(RUSAGE_SELF, &repeatedUsage)
+                    XCTAssertLessThan(worst, 2)
+                    XCTAssertLessThan(Double(repeatedUsage.ru_maxrss - beforeUsage.ru_maxrss) / 1_048_576, 350)
+                    print("P5_NATIVE_FILES_JUMPS count=\(capacity) max_s=\(worst) peak_rss_mib=\(Double(repeatedUsage.ru_maxrss) / 1_048_576)")
+                }
             }
         }
     }
@@ -2356,6 +2407,80 @@ final class FileTreeTests: XCTestCase {
         XCTAssertTrue(tree.selectedPaths.isEmpty)
     }
 
+    func testNativeExplorerRevealsExactRowsAcrossProjectCollapseAndFontChanges() async throws {
+        let roots = [fixture.appendingPathComponent("first"), fixture.appendingPathComponent("second")]
+        for root in roots {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            for index in 0..<80 {
+                try Data().write(to: root.appendingPathComponent(String(format: "%03d.txt", index)))
+            }
+        }
+        func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
+        let settings = AppSettings.shared
+        let original = settings.panelFontSize
+        defer { settings.panelFontSize = original }
+        let application = WorkspaceApplication()
+        let manager = application.makeWindow()
+        defer { manager.windowClosed() }
+        manager.addLocalFolders(roots)
+        let projects = manager.displayedProjects
+        XCTAssertEqual(projects.count, 2)
+        let first = try XCTUnwrap(projects.first)
+        let second = try XCTUnwrap(projects.last)
+        manager.selectProject(id: second.id)
+        manager.showPanel(.files)
+        for project in projects {
+            project.filesRootExpanded = true
+            let synced = await project.syncFiles(isCurrent: { true })
+            XCTAssertNotNil(synced)
+            XCTAssertEqual(project.fileTree.items.count, 80)
+        }
+        let host = NSHostingView(rootView: ProjectFilesPanel(manager: manager, git: manager.git))
+        host.sizingOptions = []
+        let window = NSWindow(contentRect: .init(x: -1000, y: -1000, width: 380, height: 260),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        manager.attach(to: window)
+        window.orderFront(nil)
+        defer { window.contentView = nil; window.close() }
+        try await waitForCondition("The multi-project explorer must mount its shared viewport") {
+            host.layoutSubtreeIfNeeded()
+            return descendants(host).contains { $0 is NSScrollView && $0.bounds.height > 80 }
+        }
+        let scroll = try XCTUnwrap(descendants(host).compactMap { $0 as? NSScrollView }
+            .first { $0.bounds.height > 80 })
+        let document = try XCTUnwrap(scroll.documentView)
+        let tree = second.fileTree
+        for font in [8.0, 17, 32] {
+            settings.panelFontSize = font
+            let height = TreeRowStyle.rowHeight(CGFloat(PanelTypography.scale(for: font)))
+            for (expanded, index) in [(true, 75), (false, 12)] {
+                first.filesRootExpanded = expanded
+                let target = tree.items[index]
+                let top = 4 + CGFloat((expanded ? 81 : 1) + 1 + index) * height
+                tree.focus(target)
+                var hit: FileTreeNativeDragView?
+                try await waitForCondition("Indexed offset: font=\(font), expanded=\(expanded), row=\(index), top=\(top)") {
+                    host.layoutSubtreeIfNeeded()
+                    let visible = scroll.documentVisibleRect
+                    guard visible.minY <= top + 1, visible.maxY >= top + height - 1 else { return false }
+                    hit = descendants(host).compactMap { $0 as? FileTreeNativeDragView }.first {
+                        $0.beginDrag != nil && abs($0.convert($0.bounds, to: document).minY - top) < 1
+                    }
+                    return hit != nil
+                }
+                let row = try XCTUnwrap(hit, "visible=\(scroll.documentVisibleRect), extent=\(document.frame), expectedTop=\(top), mounted=\(descendants(host).compactMap { $0 as? FileTreeNativeDragView }.map { $0.convert($0.bounds, to: document).minY })")
+                let record = try XCTUnwrap(row.beginDrag?())
+                XCTAssertEqual(record.source.paths, [target.path])
+                row.endDrag?(record.nonce)
+                XCTAssertEqual(manager.selectedProjectID, second.id)
+                XCTAssertTrue(tree.selectedPaths.isEmpty)
+                XCTAssertTrue(second.tabs.isEmpty)
+            }
+        }
+    }
+
     func testFocusedRowNavigationTracksVisibleItemsAndResetsOnRootChange() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let otherRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -2393,6 +2518,8 @@ final class FileTreeTests: XCTestCase {
         await tree.toggle(directory)
         let child = try XCTUnwrap(tree.items.first { $0.path == folder.appendingPathComponent("child.swift").path })
         XCTAssertEqual(tree.nextVisibleChild(of: directory)?.path, child.path)
+        XCTAssertEqual(tree.visibleParent(of: child)?.path, directory.path)
+        XCTAssertNil(tree.visibleParent(of: directory))
         tree.select(child)
         XCTAssertEqual(tree.selectedPath, child.path)
         await tree.toggle(directory)
@@ -4391,7 +4518,10 @@ final class FileTreeTests: XCTestCase {
         await tree.toggle(third)
         XCTAssertEqual(tree.selectedPath, c.path)
         XCTAssertEqual(tree.items.first(where: { $0.path == c.path })?.displayName, "A / B / C")
-        XCTAssertTrue(tree.items.contains { $0.path == c.appendingPathComponent("leaf.swift").path })
+        let leaf = try XCTUnwrap(tree.visibleItem(at: c.appendingPathComponent("leaf.swift").path))
+        XCTAssertEqual(tree.visibleParent(of: leaf)?.path, c.path)
+        XCTAssertNil(tree.visibleParent(of: try XCTUnwrap(tree.visibleItem(at: c.path))),
+                     "Compacted ancestors do not become separate keyboard targets")
         let afterC = await counting.requests
         XCTAssertEqual(afterC[c.path], 1)
         XCTAssertNil(afterC[sibling.path])

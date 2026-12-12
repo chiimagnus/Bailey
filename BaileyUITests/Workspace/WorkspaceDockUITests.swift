@@ -2264,8 +2264,12 @@ final class WorkspaceDockUITests: XCTestCase {
             added.fulfill()
         }
         XCTAssertEqual(XCTWaiter.wait(for: [added], timeout: 15), .completed)
-        XCTAssertTrue(projectRow("bravo").waitForExistence(timeout: 15))
-        XCTAssertTrue(projectRow("bravo").isSelected)
+        let bravo = projectRow("bravo")
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            bravo.exists && bravo.isSelected
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 15), .completed,
+                       "The asynchronously opened project must become selected")
         XCTAssertEqual(frames(), original)
         XCTAssertFalse(first.exists)
         XCTAssertFalse(second.exists)

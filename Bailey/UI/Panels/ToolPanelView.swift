@@ -242,7 +242,7 @@ struct ProjectFilesRows: View {
     let manager: WorkspaceWindowModel
     let project: Project
     let git: GitStatusModel
-    let viewport: FileTreeViewportContext
+    let renderedRows: Range<Int>
     let keyboardFocus: FileTreeKeyboardFocus
 
     @State private var applicationIsActive = NSApp.isActive
@@ -286,10 +286,10 @@ struct ProjectFilesRows: View {
                 return manager.receiveFileTreeDrop(record, into: directory, copy: copy,
                     in: project, target: target.context.identity, onChange: { git.refresh() })
             },
-            viewport: viewport,
             activateTarget: target.activate,
             isAvailableTarget: { target.isAvailable },
-            keyboardFocus: keyboardFocus
+            keyboardFocus: keyboardFocus,
+            renderedRows: renderedRows
         )
         .onChange(of: isPresented, initial: true) { _, visible in
             if visible { updateWatchers(); sync() }

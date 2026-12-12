@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 /// The cursor identifies a project and whether its root or a real file row owns
 /// the keyboard. The file model retains the actual path and its selection.
-struct ProjectFilesCursor: Hashable {
+struct ProjectFilesCursor: Equatable {
     let projectID: UUID
     let isRoot: Bool
 
@@ -107,8 +107,12 @@ struct ProjectFilesPanel: View {
     @State private var keyboardFocused = false
     @State private var cursor: ProjectFilesCursor?
     @State private var rootSelection = ProjectRootSelection()
-    @State private var rowsHeight: CGFloat = 0
     @Environment(\.controlActiveState) private var controlActiveState
+
+    private let contentTopPadding: CGFloat = 4
+    private var rowHeight: CGFloat {
+        TreeRowStyle.rowHeight(CGFloat(PanelTypography.scale(for: settings.panelFontSize)))
+    }
 
     private var isListActive: Bool {
         guard let project = manager.selectedProject,
@@ -137,10 +141,16 @@ struct ProjectFilesPanel: View {
         let listActive = isListActive
         let destinations = settings.spacesEnabled
             ? manager.spaces.filter { $0.id != manager.selectedSpaceID } : []
+        let sectionOffsets = displayedProjects.reduce(into: [0]) { offsets, project in
+            offsets.append(offsets.last! + displayedRowCount(in: project))
+        }
+        let rowsHeight = contentTopPadding + CGFloat(sectionOffsets.last ?? 0) * rowHeight
+        let endClearance = rowHeight + (settings.spacesEnabled ? SpaceSwitcher.clearance : 0)
         GeometryReader { geometry in
-            FileTreeViewport { viewport in
+            FileTreeViewport(minimumContentHeight: rowsHeight + endClearance, rowHeight: rowHeight, topPadding: contentTopPadding) { viewport in
                 VStack(spacing: 0) {
-                    LazyVStack(spacing: 0) {
+                    // Keep exact section extents; only the prepared viewport rows are mounted.
+                    VStack(spacing: 0) {
                         ForEach(Array(displayedProjects.enumerated()), id: \.element.id) { index, project in
                             VStack(spacing: 0) {
                                 SidebarProjectRow(
@@ -167,9 +177,14 @@ struct ProjectFilesPanel: View {
                                     ),
                                     fontSize: settings.panelFontSize
                                 )
-                                .id(ProjectFilesCursor.root(project))
                                 if project.filesRootExpanded == true {
-                                    ProjectFilesRows(manager: manager, project: project, git: git, viewport: viewport,
+                                    let slot = preview.firstIndex { $0.id == project.id } ?? index
+                                    let shift = Int((reorder.offset(project.id, to: slot) / rowHeight).rounded())
+                                    let start = sectionOffsets[index] + 1 + shift
+                                    let end = sectionOffsets[index + 1] + shift
+                                    let range = viewport.renderedRows.clamped(to: start..<end)
+                                    ProjectFilesRows(manager: manager, project: project, git: git,
+                                        renderedRows: (range.lowerBound - start)..<(range.upperBound - start),
                                         keyboardFocus: FileTreeKeyboardFocus(owner: keyboardOwner,
                                             isFocused: keyboardFocused && listActive && cursorProject === project && !cursorOnRoot,
                                             focus: { focusFile(project) }))
@@ -179,15 +194,10 @@ struct ProjectFilesPanel: View {
                         }
                     }
                     .padding(.horizontal, 4)
-                    .padding(.top, 4)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
-                        rowsHeight = $0
-                    }
+                    .padding(.top, contentTopPadding)
                     // A vertical ScrollView proposes unbounded content height.
                     // The blank surface owns the viewport remainder and the
                     // scrollable end clearance, rather than relying on Spacer.
-                    let endClearance = TreeRowStyle.rowHeight(CGFloat(PanelTypography.scale(for: settings.panelFontSize)))
-                        + (settings.spacesEnabled ? SpaceSwitcher.clearance : 0)
                     Color.clear
                         .frame(height: max(endClearance, geometry.size.height - rowsHeight))
                         .frame(maxWidth: .infinity)
@@ -203,12 +213,25 @@ struct ProjectFilesPanel: View {
                 .frame(maxWidth: .infinity, alignment: .top)
                 .background {
                     TreeKeyboardHost(owner: keyboardOwner,
-                        onKeyDown: { handleKey($0, page: max(1, Int(viewport.height / TreeRowStyle.rowHeight(CGFloat(PanelTypography.scale(for: settings.panelFontSize)))))) },
+                        onKeyDown: { handleKey($0, page: max(1, Int(viewport.height / rowHeight))) },
                         onFocusChanged: { keyboardFocused = $0 },
                         onAttachedToWindow: focusExplorer,
                         onEditCommand: performEdit, canEditCommand: canPerformEdit)
                     .focusedValue(\.baileyPathActions, focusedPathActions)
                     .focusedValue(\.baileyShortcutKeyboardOwner, keyboardFocused && listActive ? keyboardOwner : nil)
+                }
+                .onChange(of: manager.selectedProject?.fileTree.selectedPath) { _, path in
+                    if let project = manager.selectedProject, let path,
+                       ProjectFilesTarget(manager: manager, project: project, git: git).isCurrent,
+                       !(keyboardFocused && listActive && cursorProject === project && !cursorOnRoot) {
+                        reveal(project, path: path, in: viewport)
+                    }
+                }
+                .onChange(of: manager.selectedProject?.fileTree.visibleDraftPath) { _, path in
+                    if let project = manager.selectedProject, let path,
+                       ProjectFilesTarget(manager: manager, project: project, git: git).isCurrent {
+                        reveal(project, path: path, in: viewport, anchor: .top)
+                    }
                 }
                 .onChange(of: cursor) { _, _ in
                     if keyboardFocused { scrollToCursor(viewport, geometry: geometry) }
@@ -239,11 +262,11 @@ struct ProjectFilesPanel: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: manager.selectedProjectID) { _, id in
             contextProjectID = nil
-            if cursor?.projectID != id {
-                restoreCursor()
-                if let id { rootSelection.select(id, in: ids) }
-                else { rootSelection.clear() }
-            } else if !cursorOnRoot {
+            let needsRestore = cursor?.projectID != id
+            if needsRestore { restoreCursor() }
+            if let id, needsRestore || (cursorOnRoot && !rootSelection.ids.contains(id)) {
+                rootSelection.select(id, in: manager.displayedProjects.map(\.id))
+            } else if id == nil || !cursorOnRoot {
                 rootSelection.clear()
             }
             registerResponder()
@@ -260,15 +283,43 @@ struct ProjectFilesPanel: View {
         .onDisappear { reorder.cancel() }
     }
 
+    private func includesDraft(in project: Project) -> Bool {
+        project.fileTree.visibleDraftPath != nil
+            && ProjectFilesTarget(manager: manager, project: project, git: git).isCurrent
+    }
+
+    private func displayedRowCount(in project: Project) -> Int {
+        1 + (project.filesRootExpanded == true
+             ? project.fileTree.displayRowCount(includingDraft: includesDraft(in: project)) : 0)
+    }
+
+    private func reveal(_ project: Project, path: String?, in viewport: FileTreeViewportContext,
+                        anchor: UnitPoint? = nil) {
+        let height = rowHeight
+        var index = 0
+        for candidate in manager.displayedProjects {
+            if candidate === project {
+                if let path {
+                    guard candidate.filesRootExpanded == true,
+                          let row = candidate.fileTree.displayRowIndex(of: path, includingDraft: includesDraft(in: candidate)) else { return }
+                    index += row + 1
+                }
+                viewport.reveal(contentTopPadding + CGFloat(index) * height, height, anchor)
+                return
+            }
+            index += displayedRowCount(in: candidate)
+        }
+    }
+
     private func scrollToCursor(_ viewport: FileTreeViewportContext, geometry: GeometryProxy) {
         guard let project = cursorProject else { return }
         if !cursorOnRoot, let path = project.fileTree.selectedPath {
-            viewport.proxy.scrollTo(FileTreeRowID(model: ObjectIdentifier(project.fileTree), path: path))
+            reveal(project, path: path, in: viewport)
         } else {
             let lowerEdge = geometry.frame(in: .global).maxY - SpaceSwitcher.clearance
             let needsClearance = settings.spacesEnabled
-                && (reorder.frames[project.id].map { $0.top + TreeRowStyle.rowHeight(CGFloat(PanelTypography.scale(for: settings.panelFontSize))) } ?? .infinity) > lowerEdge
-            viewport.proxy.scrollTo(ProjectFilesCursor.root(project), anchor: needsClearance ? .center : nil)
+                && (reorder.frames[project.id].map { $0.top + rowHeight } ?? .infinity) > lowerEdge
+            reveal(project, path: nil, in: viewport, anchor: needsClearance ? .center : nil)
         }
     }
 
