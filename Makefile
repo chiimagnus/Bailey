@@ -126,6 +126,7 @@ test\:ui: SCHEME = Bailey-UI
 test\:ui: DERIVED_DATA = $(DEV_DERIVED_DATA)
 test\:ui:
 	@$(DEV_OPERATION_LOCK); \
+	export TEST_RUNNER_DEVELOPER_DIR="$$(xcode-select -p)"; \
 	$(SELECTED_TESTS_PREFLIGHT); \
 	$(XCODEBUILD) $(SIGNING_FLAGS) $(VERSION_FLAGS) $(DEV_FLAGS) $(TEST_SELECTION) test
 
