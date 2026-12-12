@@ -106,9 +106,9 @@ final class GitPanelVisibilityTests: XCTestCase {
             [view] + view.subviews.flatMap(views)
         }
         func settle() async throws {
+            try await Task.sleep(for: .milliseconds(25))
             host.layoutSubtreeIfNeeded()
             window.displayIfNeeded()
-            try await Task.sleep(for: .milliseconds(25))
         }
         let deadline = ContinuousClock.now.advanced(by: .seconds(15))
         while !model.canUseCurrentHistory || model.isRefreshing || model.changedEntries.count != 160 {
@@ -152,27 +152,6 @@ final class GitPanelVisibilityTests: XCTestCase {
             let location = viewport.convert(NSPoint(x: viewport.bounds.midX, y: viewport.bounds.midY), to: nil)
             return adapter.route(event, at: location)
         }
-        func verifyReadingRoute(_ viewport: NSScrollView, peer: NSScrollView) async throws {
-            let originalHeight = viewport.frame.height
-            let originalOffset = GitScrollWheelView.offset(in: viewport)
-            XCTAssertEqual(originalOffset, 0, accuracy: 1)
-            XCTAssertNotNil(try wheel(viewport, y: -10, x: 50), "Horizontal input belongs to AppKit")
-            XCTAssertNotNil(try wheel(viewport, y: -48, flags: .maskCommand))
-            XCTAssertNil(try wheel(viewport, y: -48), "A forward wheel must consume split distance")
-            for _ in 0..<5 { try await settle() }
-            XCTAssertEqual(viewport.frame.height, originalHeight + 48, accuracy: 2)
-            XCTAssertEqual(GitScrollWheelView.offset(in: viewport), originalOffset, accuracy: 1)
-            XCTAssertNil(try wheel(viewport, y: 24), "Reverse at the top must restore part of the split")
-            for _ in 0..<5 { try await settle() }
-            XCTAssertEqual(viewport.frame.height, originalHeight + 24, accuracy: 2)
-            XCTAssertNil(try wheel(viewport, y: 24))
-            for _ in 0..<5 { try await settle() }
-            XCTAssertEqual(viewport.frame.height, originalHeight, accuracy: 2)
-            XCTAssertTrue(views(host).contains { $0 === peer })
-        }
-        try await verifyReadingRoute(changes, peer: graph)
-        try await verifyReadingRoute(graph, peer: changes)
-        XCTAssertFalse(changes.convert(changes.bounds, to: nil).intersects(graph.convert(graph.bounds, to: nil)))
         let access = await Task.detached {
             var windows: CFTypeRef?
             return AXUIElementCopyAttributeValue(
@@ -198,6 +177,8 @@ final class GitPanelVisibilityTests: XCTestCase {
             }, "Missing rendered button: " + label)
         }
         func rowFrame(label: String) throws -> NSRect {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
             return window.convertFromScreen(try XCTUnwrap(
                 (attribute(try button(label: label), "accessibilityFrame") as? NSValue)?.rectValue
             ))
@@ -219,16 +200,63 @@ final class GitPanelVisibilityTests: XCTestCase {
             }
             XCTFail("Disclosure did not reach " + expected + ": " + label)
         }
-        func assertCenteredGraphHeader() throws {
+        func assertCenteredGraphHeader(_ phase: String, viewport: NSScrollView,
+                                       visibleChangesHeight: CGFloat? = nil) throws {
             let title = try rowFrame(label: String(localized: "GIT GRAPH", table: "Git"))
-            let above = changes.convert(changes.bounds, to: nil).minY - title.maxY
-            let below = title.minY - graph.convert(graph.bounds, to: nil).maxY
+            let changesFrame = changes.convert(changes.bounds, to: nil)
+            let graphFrame = viewport.convert(viewport.bounds, to: nil)
+            // While Graph expands, Changes retains its native document viewport
+            // behind the clipped visible region. Measure the visible boundary.
+            let changesBottom = changesFrame.maxY - (visibleChangesHeight ?? changesFrame.height)
+            let above = changesBottom - title.maxY
+            let below = title.minY - graphFrame.maxY
+            XCTAssertGreaterThanOrEqual(changesBottom, graphFrame.maxY, phase)
             XCTAssertEqual(above, below, accuracy: 1,
-                           "The fixed Graph heading must have balanced vertical spacing")
+                           "\(phase): The fixed Graph heading must have balanced vertical spacing")
             XCTAssertEqual(above + below + title.height, 22, accuracy: 1,
-                           "The fixed Graph heading must use a 16-point row and 3-point vertical padding")
+                           "\(phase): The fixed Graph heading must use a 16-point row and 3-point vertical padding")
+            if abs(above - below) > 1 || abs(above + below + title.height - 22) > 1,
+               let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) {
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                if let png = bitmap.representation(using: .png, properties: [:]) {
+                    let proof = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+                    proof.name = "Graph heading - \(phase)"
+                    add(proof)
+                }
+            }
         }
-        try assertCenteredGraphHeader()
+        func verifyReadingRoute(_ viewport: NSScrollView, peer: NSScrollView) async throws {
+            let originalHeight = viewport.frame.height
+            let originalOffset = GitScrollWheelView.offset(in: viewport)
+            let baselineChangesHeight = changes.frame.height
+            let readingChanges = viewport === changes
+            let graphViewport = readingChanges ? peer : viewport
+            let region = readingChanges ? "Changes" : "Graph"
+            func verifyHeading(_ distance: CGFloat) throws {
+                try assertCenteredGraphHeader("\(region) reading at \(distance) points", viewport: graphViewport,
+                    visibleChangesHeight: distance == 0 ? nil : baselineChangesHeight + (readingChanges ? distance : -distance))
+            }
+            XCTAssertEqual(originalOffset, 0, accuracy: 1)
+            XCTAssertNotNil(try wheel(viewport, y: -10, x: 50), "Horizontal input belongs to AppKit")
+            XCTAssertNotNil(try wheel(viewport, y: -48, flags: .maskCommand))
+            XCTAssertNil(try wheel(viewport, y: -48), "A forward wheel must consume split distance")
+            for _ in 0..<5 { try await settle() }
+            XCTAssertEqual(viewport.frame.height, originalHeight + 48, accuracy: 2)
+            XCTAssertEqual(GitScrollWheelView.offset(in: viewport), originalOffset, accuracy: 1)
+            try verifyHeading(48)
+            XCTAssertNil(try wheel(viewport, y: 24), "Reverse at the top must restore part of the split")
+            for _ in 0..<5 { try await settle() }
+            XCTAssertEqual(viewport.frame.height, originalHeight + 24, accuracy: 2)
+            try verifyHeading(24)
+            XCTAssertNil(try wheel(viewport, y: 24))
+            for _ in 0..<5 { try await settle() }
+            XCTAssertEqual(viewport.frame.height, originalHeight, accuracy: 2)
+            XCTAssertTrue(views(host).contains { $0 === peer })
+            try verifyHeading(0)
+        }
+        try assertCenteredGraphHeader("Initial layout", viewport: graph)
+        try await verifyReadingRoute(changes, peer: graph)
+        try await verifyReadingRoute(graph, peer: changes)
         let available = changes.frame.height + graph.frame.height
         XCTAssertEqual(changes.frame.height / available, 0.75, accuracy: 0.02,
                        "The default allocation must favor Changes")
@@ -252,8 +280,10 @@ final class GitPanelVisibilityTests: XCTestCase {
         let defaultChangesHeight = changes.frame.height
         try await adjustGraph("accessibilityPerformIncrement")
         XCTAssertLessThan(changes.frame.height, defaultChangesHeight - 20)
+        try assertCenteredGraphHeader("After manual enlargement", viewport: graph)
         try await adjustGraph("accessibilityPerformDecrement")
         XCTAssertEqual(changes.frame.height, defaultChangesHeight, accuracy: 1)
+        try assertCenteredGraphHeader("After manual shrink", viewport: graph)
         try await adjustGraph("accessibilityPerformIncrement")
         let reset = try XCTUnwrap(
             (attribute(try resizeHandle(), "accessibilityCustomActions") as? [NSAccessibilityCustomAction])?
@@ -288,7 +318,7 @@ final class GitPanelVisibilityTests: XCTestCase {
         let lastFrame = try rowFrame(label: lastChange.row.accessibilityLabel + ", " + lastChange.row.path)
         XCTAssertEqual(lastFrame.minY - changes.contentView.convert(changes.contentView.bounds, to: nil).minY,
                        16, accuracy: 1, "Changes must leave visible space after its last row")
-        try assertCenteredGraphHeader()
+        try assertCenteredGraphHeader("At the end of Changes", viewport: graph)
         let changesOffset = changes.contentView.bounds.minY
         try await scroll(graph, to: 300)
         XCTAssertGreaterThan(graph.contentView.bounds.minY, 200)
