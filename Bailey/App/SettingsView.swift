@@ -390,8 +390,17 @@ struct SettingsView: View {
     }
 
     private func sidebarRow(_ page: SettingsPage) -> some View {
-        Label(page.title, systemImage: page.icon)
-            .tag(page)
+        // Keep the glyph and title in one row content view. Sidebar Label's
+        // native icon slot may be populated after the text is already visible.
+        HStack(spacing: 7) {
+            Image(systemName: page.icon)
+                .symbolRenderingMode(.monochrome)
+                .imageScale(.medium)
+                .frame(width: 18)
+                .accessibilityHidden(true)
+            Text(page.title)
+        }
+        .tag(page)
     }
 
     private var portForwardingSettings: some View {
