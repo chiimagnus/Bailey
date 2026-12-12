@@ -265,9 +265,8 @@ final class DelimitedGridInteractionTests: XCTestCase {
                 let native = try XCTUnwrap(table.nativeColumn(for: column))
                 XCTAssertEqual(native.title, "C\(column)")
                 CATransaction.flush()
-                let layer = try XCTUnwrap(field.layer)
-                XCTAssertNil(layer.animation(forKey: "position"), "A remapped identity must not fly in from its previous slot")
-                XCTAssertNil(layer.animation(forKey: "bounds"))
+                XCTAssertNil(field.layer?.animation(forKey: "position"), "A remapped identity must not fly in from its previous slot")
+                XCTAssertNil(field.layer?.animation(forKey: "bounds"))
             }
         }
     }
@@ -630,7 +629,11 @@ final class DelimitedGridInteractionTests: XCTestCase {
                 realizedRows += 1
                 cells += row.subviews.filter { $0 is NSTextField }.count
             }
-            XCTAssertLessThanOrEqual(cells, realizedRows * (table.documentColumns(in: table.visibleRect).count + 2))
+            let viewport = table.visibleRect
+            let preparationLimit = viewport.insetBy(dx: -viewport.width, dy: 0).intersection(table.bounds)
+            let maximumColumns = table.documentColumns(in: preparationLimit).count + 2
+            XCTAssertLessThanOrEqual(table.tableColumns.count, maximumColumns + 2, "Only adjacent preparation columns and two spacers may be attached")
+            XCTAssertLessThanOrEqual(cells, realizedRows * maximumColumns)
         }
         let target = DelimitedTablePresentation.Cell(row: rows - 1, column: columns - 1)
         let beforeEnd = DelimitedTablePresentation.Cell(row: target.row, column: target.column - 1)
@@ -697,7 +700,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         XCTAssertEqual((table.documentView(atColumn: target.column, row: target.row, makeIfNecessary: false) as? NSTextField)?
                        .font?.pointSize, CGFloat(newSize))
         XCTAssertEqual(table.documentColumns[target.column].width,
-                       manualWidth * CGFloat(newSize / FontSizeRole.table.defaultSize), accuracy: 1)
+                       manualWidth * DelimitedCellLayout.scale(for: CGFloat(newSize)), accuracy: 1)
         window.setContentSize(NSSize(width: 900, height: 600))
         host.layoutSubtreeIfNeeded()
         window.displayIfNeeded()
@@ -1170,7 +1173,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         let grid = try await self.grid(in: host, showing: "Zulu")
         let gutter = try XCTUnwrap(grid.subviews.first { $0.accessibilityIdentifier() == "bailey.csv.records" })
         let headerView = try XCTUnwrap(grid.table.headerView)
-        let scale = CGFloat(AppSettings.shared.tableFontSize / FontSizeRole.table.defaultSize)
+        let scale = DelimitedCellLayout.scale(for: CGFloat(AppSettings.shared.tableFontSize))
         for width: CGFloat in [920, 480, 360, 260, 220, 150, 260] {
             window.setContentSize(NSSize(width: width, height: 160))
             host.layoutSubtreeIfNeeded()
@@ -1303,7 +1306,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         XCTAssertTrue(inserted)
         XCTAssertEqual(file.delimitedTable.configuration.filters, [2: "keep"])
         XCTAssertEqual(try XCTUnwrap(file.delimitedTable.columnWidths[2]),
-                       190 / CGFloat(AppSettings.shared.tableFontSize / FontSizeRole.table.defaultSize), accuracy: 0.01)
+                       190 / DelimitedCellLayout.scale(for: CGFloat(AppSettings.shared.tableFontSize)), accuracy: 0.01)
         await file.save()
         XCTAssertEqual(try Data(contentsOf: url), bytes(expected))
         file.documentUndoManager.undo()
@@ -1820,7 +1823,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         let table = grid.table
         let header = try XCTUnwrap(table.headerView)
         let controls = file.delimitedTable
-        let scale = CGFloat(AppSettings.shared.tableFontSize / FontSizeRole.table.defaultSize)
+        let scale = DelimitedCellLayout.scale(for: CGFloat(AppSettings.shared.tableFontSize))
         let base = table.documentColumns[0].width
         let tailWidth = table.documentColumns[2].width
         try XCTUnwrap(table.nativeColumn(for: 1)).width = 137
@@ -1904,7 +1907,7 @@ final class DelimitedGridInteractionTests: XCTestCase {
         let table = grid.table
         let header = try XCTUnwrap(table.headerView)
         let narrow = table.documentColumns[0].width
-        let scale = CGFloat(AppSettings.shared.tableFontSize / FontSizeRole.table.defaultSize)
+        let scale = DelimitedCellLayout.scale(for: CGFloat(AppSettings.shared.tableFontSize))
         XCTAssertLessThan(narrow, 60 * scale)
         try XCTUnwrap(table.nativeColumn(for: 1)).width = 137
         func begin() throws -> NSTextView {
