@@ -2106,7 +2106,9 @@ final class WorkspaceDockUITests: XCTestCase {
         let fixture = try WorkspaceUITestFixture(in: self)
         let file = try fixture.file("Alpha/first.txt", text: "alpha file\n")
         let other = try fixture.file("Beta/second.txt", text: "beta file\n")
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: file.deletingLastPathComponent())
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "files.auto-collapse-previous-project = false\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
+            project: file.deletingLastPathComponent())
         let window = app.windows.firstMatch
         let roots = window.buttons.matching(identifier: "bailey.project.row")
         let alpha = roots.matching(NSPredicate(format: "label BEGINSWITH %@", "Alpha")).firstMatch
@@ -2162,7 +2164,9 @@ final class WorkspaceDockUITests: XCTestCase {
         let a = try fixture.file("alpha/a.swift", text: "let a = 1\n")
         let b = try fixture.file("alpha/b.swift", text: "let b = 2\n")
         let c = try fixture.file("bravo/c.swift", text: "let c = 3\n")
-        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", project: a.deletingLastPathComponent())
+        _ = try fixture.file(".config/bailey-dev/config.toml", text: "files.auto-collapse-previous-project = false\n")
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root,
+            project: a.deletingLastPathComponent())
         let window = app.windows.firstMatch
         XCTAssertTrue(window.waitForExistence(timeout: 15))
         let dividers = window.otherElements.matching(identifier: "bailey.dock.divider")
@@ -2540,6 +2544,17 @@ final class WorkspaceDockUITests: XCTestCase {
         }
         XCTAssertTrue(row(0).waitForExistence(timeout: 12))
         XCTAssertTrue(row(1).waitForExistence(timeout: 12))
+        let firstFile = WorkspaceUITestSupport.fileRow(first, in: window)
+        let secondFile = WorkspaceUITestSupport.fileRow(second, in: window)
+        XCTAssertTrue(secondFile.waitForExistence(timeout: 10))
+        XCTAssertTrue(firstFile.waitForNonExistence(timeout: 5))
+
+        row(0).click()
+        XCTAssertTrue(firstFile.waitForExistence(timeout: 10))
+        XCTAssertTrue(secondFile.waitForNonExistence(timeout: 5))
+        row(1).click()
+        XCTAssertTrue(secondFile.waitForExistence(timeout: 10))
+        XCTAssertTrue(firstFile.waitForNonExistence(timeout: 5))
 
         app.menuBarItems["Workspace"].click()
         app.menuBarItems["Workspace"].menuItems["Project"].hover()
@@ -2556,6 +2571,8 @@ final class WorkspaceDockUITests: XCTestCase {
         XCTAssertTrue(firstEntry.isHittable)
         firstEntry.click()
         XCTAssertTrue(row(0).isSelected, "Project command must resolve the actual project ID")
+        XCTAssertTrue(firstFile.waitForExistence(timeout: 10))
+        XCTAssertTrue(secondFile.waitForNonExistence(timeout: 5))
         app.menuBarItems["Workspace"].click()
         app.menuBarItems["Workspace"].menuItems["Project"].hover()
         XCTAssertTrue(menu.menuItems[folders[0].lastPathComponent].exists)
@@ -2574,6 +2591,8 @@ final class WorkspaceDockUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [switched], timeout: 5), .completed,
                        "Option-Command-2 must select the second project")
+        XCTAssertTrue(secondFile.waitForExistence(timeout: 10))
+        XCTAssertTrue(firstFile.waitForNonExistence(timeout: 5))
         app.typeKey("[", modifierFlags: [.command, .option])
         XCTAssertTrue(row(0).isSelected, "The previous-project shortcut also works from the submenu")
         app.typeKey("]", modifierFlags: [.command, .option])

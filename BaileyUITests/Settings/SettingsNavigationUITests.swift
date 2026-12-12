@@ -837,6 +837,30 @@ final class SettingsNavigationUITests: XCTestCase {
         XCTAssertTrue(try String(contentsOf: config, encoding: .utf8).contains("**/final"))
     }
 
+    func testAutoCollapseProjectSettingDefaultsOnAndPersists() throws {
+        continueAfterFailure = false
+        let fixture = try WorkspaceUITestFixture(in: self)
+        let app = try WorkspaceUITestSupport.launch(in: self, language: "en", configurationHome: fixture.root)
+        app.typeKey(",", modifierFlags: .command)
+        let window = WorkspaceUITestSupport.settingsWindow(in: app)
+        XCTAssertTrue(window.waitForExistence(timeout: 10))
+        let page = window.outlines.staticTexts["File Manager"].firstMatch
+        XCTAssertTrue(page.waitForExistence(timeout: 5))
+        page.click()
+        let toggle = window.descendants(matching: .any)["bailey.settings.files.autoCollapsePreviousProject"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8), window.debugDescription)
+        XCTAssertEqual(String(describing: toggle.value ?? ""), "1")
+        toggle.click()
+        XCTAssertEqual(String(describing: toggle.value ?? ""), "0")
+        let config = fixture.root.appendingPathComponent(".config/bailey-dev/config.toml")
+        let disabled = try String(contentsOf: config, encoding: .utf8)
+        XCTAssertTrue(disabled.split(separator: "\n").contains("files.auto-collapse-previous-project = false"))
+        toggle.click()
+        XCTAssertEqual(String(describing: toggle.value ?? ""), "1")
+        let enabled = try String(contentsOf: config, encoding: .utf8)
+        XCTAssertFalse(enabled.split(separator: "\n").contains("files.auto-collapse-previous-project = false"))
+    }
+
     func testPortForwardingSwiftUIEditorValidatesAndSavesADisabledRule() throws {
         continueAfterFailure = false
         let fixture = try WorkspaceUITestFixture(in: self)

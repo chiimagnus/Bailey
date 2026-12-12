@@ -802,6 +802,26 @@
         }
       }
     },
+    "Collapse previous project when switching projects" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切换项目时自动折叠上一个项目"
+          }
+        }
+      }
+    },
+    "Keeps directory expansion inside each project. Switching spaces preserves their roots." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保留项目内部的目录展开状态。切换空间时保留各项目的展开状态。"
+          }
+        }
+      }
+    },
     "Excluded files" : {
       "localizations" : {
         "zh-Hans" : {

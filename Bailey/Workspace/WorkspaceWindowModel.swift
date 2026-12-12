@@ -152,12 +152,17 @@ final class WorkspaceWindowModel {
             guard selectedProjectID != oldValue else { return }
             if fileHistoryRequest != nil { fileHistoryRequest = nil }
             tabSwitcher.cancel()
-            if let oldValue {
-                let previous = projects.first { $0.id == oldValue }
-                previous?.dock.clearContextTarget()
-                previous?.tabs.forEach { $0.content.deactivate() }
+            let previous = oldValue.flatMap { id in projects.first { $0.id == id } }
+            let project = selectedProject
+            let settings = AppSettings.shared
+            if settings.filesAutoCollapsePreviousProject, let previous, let project,
+               !settings.spacesEnabled || spaceID(for: previous.id) == spaceID(for: project.id) {
+                previous.filesRootExpanded = false
+                project.filesRootExpanded = true
             }
-            if let project = selectedProject {
+            previous?.dock.clearContextTarget()
+            previous?.tabs.forEach { $0.content.deactivate() }
+            if let project {
                 if project.filesRootExpanded == nil { project.filesRootExpanded = true }
                 project.dock.clearContextTarget()
                 project.dock.reconcileLayout()

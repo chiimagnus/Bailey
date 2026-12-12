@@ -27,6 +27,7 @@ final class AppSettingsTests: XCTestCase {
         XCTAssertTrue(source.contains("# theme = \"system\""))
         XCTAssertTrue(source.contains("# workspace.show-tab-close-on-hover = false"))
         XCTAssertTrue(source.contains("# git.smart-scroll = true"))
+        XCTAssertTrue(source.contains("# files.auto-collapse-previous-project = true"))
         for kind in PreviewAppearanceKind.allCases {
             XCTAssertTrue(source.contains("# \(kind.configurationKey) = false"))
         }
@@ -226,6 +227,20 @@ final class AppSettingsTests: XCTestCase {
         for kind in removed { XCTAssertFalse(saved.contains("preview.\(kind).keep-light")) }
         XCTAssertEqual(TOML.parse(at: configURL)?["preview.table.keep-light"]?.bool, true)
         XCTAssertEqual(TOML.parse(at: configURL)?["preview.image.keep-light"]?.bool, true)
+    }
+
+    func testAutoCollapsePreviousProjectDefaultsOnAndPersists() throws {
+        let settings = AppSettings(configURL: configURL)
+        XCTAssertTrue(settings.filesAutoCollapsePreviousProject)
+        XCTAssertNil(TOML.parse(at: configURL)?["files.auto-collapse-previous-project"])
+        settings.filesAutoCollapsePreviousProject = false
+        XCTAssertFalse(AppSettings(configURL: configURL).filesAutoCollapsePreviousProject)
+        XCTAssertEqual(TOML.parse(at: configURL)?["files.auto-collapse-previous-project"]?.bool, false)
+        settings.filesAutoCollapsePreviousProject = true
+        XCTAssertTrue(AppSettings(configURL: configURL).filesAutoCollapsePreviousProject)
+        XCTAssertNil(TOML.parse(at: configURL)?["files.auto-collapse-previous-project"])
+        try "files.auto-collapse-previous-project = 1".write(to: configURL, atomically: true, encoding: .utf8)
+        XCTAssertTrue(AppSettings(configURL: configURL).filesAutoCollapsePreviousProject)
     }
 
     func testSmartScrollDefaultsOnAndPersists() throws {

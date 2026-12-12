@@ -9,6 +9,85 @@ import XCTest
 final class DockWorkspaceTests: XCTestCase {
     @MainActor private lazy var workspaceApplication = WorkspaceApplication()
 
+    func testProjectSwitchCollapsesOnlyPreviousRootAndExpandsDestination() {
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let projects = ["alpha", "beta", "gamma"].map {
+            Project(customDirectory: "/fixture/" + $0, layout: manager.dockLayout)
+        }
+        let first = projects[0], second = projects[1], third = projects[2]
+        manager.projects = projects
+        manager.selectProject(id: first.id)
+        second.filesRootExpanded = false
+        third.filesRootExpanded = true
+        manager.selectNextProject()
+        XCTAssertEqual(manager.selectedProjectID, second.id)
+        XCTAssertEqual(first.filesRootExpanded, false)
+        XCTAssertEqual(second.filesRootExpanded, true)
+        XCTAssertEqual(third.filesRootExpanded, true, "A manually expanded third project stays open")
+        manager.selectPreviousProject()
+        XCTAssertEqual(first.filesRootExpanded, true)
+        XCTAssertEqual(second.filesRootExpanded, false)
+        first.filesRootExpanded = false
+        manager.selectProject(id: first.id)
+        XCTAssertEqual(first.filesRootExpanded, false, "Selecting the same project must not reopen it")
+    }
+
+    func testProjectSwitchWithoutAutoCollapsePreservesManuallySetRoots() {
+        let settings = AppSettings.shared
+        let original = settings.filesAutoCollapsePreviousProject
+        defer { settings.filesAutoCollapsePreviousProject = original }
+        settings.filesAutoCollapsePreviousProject = false
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let first = Project(customDirectory: "/fixture/alpha", layout: manager.dockLayout)
+        let second = Project(customDirectory: "/fixture/beta", layout: manager.dockLayout)
+        manager.projects = [first, second]
+        manager.selectProject(id: first.id)
+        second.filesRootExpanded = false
+        manager.selectProject(id: second.id)
+        XCTAssertEqual(first.filesRootExpanded, true)
+        XCTAssertEqual(second.filesRootExpanded, false)
+        settings.filesAutoCollapsePreviousProject = true
+        XCTAssertEqual(first.filesRootExpanded, true, "Changing the setting does not immediately alter roots")
+        XCTAssertEqual(second.filesRootExpanded, false)
+        manager.selectProject(id: first.id)
+        XCTAssertEqual(first.filesRootExpanded, true)
+        XCTAssertEqual(second.filesRootExpanded, false)
+    }
+
+    func testAutoCollapsePreservesRootsAcrossSpacesAndAppliesInUngroupedList() throws {
+        let settings = AppSettings.shared
+        let original = settings.spacesEnabled
+        defer { settings.spacesEnabled = original }
+        settings.spacesEnabled = true
+        let manager = workspaceApplication.makeWindow()
+        defer { manager.windowClosed() }
+        let first = Project(customDirectory: "/fixture/alpha", layout: manager.dockLayout)
+        let second = Project(customDirectory: "/fixture/beta", layout: manager.dockLayout)
+        let third = Project(customDirectory: "/fixture/gamma", layout: manager.dockLayout)
+        manager.projects = [first, second, third]
+        manager.selectProject(id: first.id)
+        let initial = manager.selectedSpaceID
+        let target = try XCTUnwrap(manager.addSpaceForSettings())
+        manager.updateSpace(target.space, name: "Research")
+        manager.moveProject(second.id, toSpace: target.space)
+        second.filesRootExpanded = false
+        manager.selectSpace(target.space)
+        XCTAssertEqual(first.filesRootExpanded, true)
+        XCTAssertEqual(second.filesRootExpanded, false)
+        manager.selectSpace(initial)
+        XCTAssertEqual(first.filesRootExpanded, true)
+        XCTAssertEqual(second.filesRootExpanded, false)
+        manager.selectProject(id: third.id)
+        XCTAssertEqual(first.filesRootExpanded, false)
+        XCTAssertEqual(third.filesRootExpanded, true)
+        settings.spacesEnabled = false
+        manager.selectProject(id: second.id)
+        XCTAssertEqual(third.filesRootExpanded, false)
+        XCTAssertEqual(second.filesRootExpanded, true)
+    }
+
     func testProjectSwitchOnlyInvalidatesFileHistoryWhenPresented() {
         let manager = workspaceApplication.makeWindow()
         defer { manager.windowClosed() }

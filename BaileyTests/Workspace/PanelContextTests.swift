@@ -425,6 +425,8 @@ final class PanelContextTests: XCTestCase {
         for index in 0..<6 {
             let project = projects[index % 2]
             manager.selectedProjectID = project.id
+            XCTAssertEqual(project.filesRootExpanded, true)
+            XCTAssertEqual(projects[1 - index % 2].filesRootExpanded, false)
             _ = await project.syncFiles(isCurrent: { manager.selectedProject === project })
             XCTAssertEqual(project.fileTree.items.count, 3_001)
             XCTAssertTrue(project.fileTree.items.allSatisfy { $0.path.hasPrefix(roots[index % 2].path + "/") })
