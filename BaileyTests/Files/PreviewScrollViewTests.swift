@@ -34,16 +34,22 @@ final class PreviewScrollViewTests: XCTestCase {
         guard case .file(let file) = pane.content else { return XCTFail("Expected SVG tab") }
         try await file.waitForText()
         file.autoSaveSuspendedForClose = true
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 440, height: 340),
+        let window = NSWindow(contentRect: CGRect(x: -2000, y: -2000, width: 440, height: 340),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: .aqua)
-        window.orderBack(nil)
         defer { project.terminateAll(); window.close() }
         let host = NSHostingView(rootView: FileViewerView(file: file).environment(\.appearsActive, true))
         host.sizingOptions = []
         window.contentView = host
         window.setContentSize(CGSize(width: 440, height: 340))
+        window.orderFront(nil)
+        let access = await Task.detached {
+            var windows: CFTypeRef?
+            return AXUIElementCopyAttributeValue(AXUIElementCreateApplication(ProcessInfo.processInfo.processIdentifier),
+                kAXWindowsAttribute as CFString, &windows).rawValue
+        }.value
+        XCTAssertEqual(access, AXError.success.rawValue)
 
         func replace(_ text: String) {
             file.nativeTextStorage.replaceCharacters(
@@ -69,30 +75,45 @@ final class PreviewScrollViewTests: XCTestCase {
         }
         func red() -> Bool { paints { $0.redComponent > 0.8 && $0.redComponent - $0.greenComponent > 0.4 && $0.redComponent - $0.blueComponent > 0.4 } }
         func green() -> Bool { paints { $0.greenComponent > 0.8 && $0.greenComponent - $0.redComponent > 0.4 && $0.greenComponent - $0.blueComponent > 0.4 } }
-        // The invalid document draws a translucent material banner over a
-        // saturated red fixture. Check its actual composited pixels, rather
-        // than depending on whether the background window exposes an AX tree.
-        func hasStaleBanner() -> Bool {
-            autoreleasepool {
-                host.layoutSubtreeIfNeeded()
-                window.displayIfNeeded()
-                guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return false }
-                host.cacheDisplay(in: host.bounds, to: bitmap)
-                var matching = 0
-                for y in stride(from: 0, to: bitmap.pixelsHigh / 4, by: 8) {
-                    for x in stride(from: bitmap.pixelsWide / 10, to: bitmap.pixelsWide * 9 / 10, by: 8) {
-                        if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
-                           color.alphaComponent > 0.95,
-                           color.redComponent > 0.65, color.greenComponent > 0.4,
-                           color.blueComponent > 0.4, color.redComponent - color.greenComponent > 0.12 {
-                            matching += 1
-                        }
-                    }
-                }
-                return matching > 20
+        // The floating surface uses system material, whose composited color is
+        // not stable across window activation. Inspect the actual mounted text
+        // and source action; the canvas pixels are verified separately above.
+        func attribute(_ node: NSObject, _ key: String) -> Any? {
+            guard node.responds(to: NSSelectorFromString(key)) else { return nil }
+            return node.value(forKey: key)
+        }
+        func descendants(_ node: NSObject) -> [NSObject] {
+            let children = attribute(node, "accessibilityChildrenInNavigationOrder") as? [NSObject]
+                ?? attribute(node, "accessibilityChildren") as? [NSObject] ?? []
+            return [node] + children.flatMap(descendants)
+        }
+        func visibleBannerElements() -> [NSObject] {
+            host.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            let bounds = host.convert(host.bounds, to: nil)
+            return (host.accessibilityChildren() as? [NSObject] ?? []).flatMap(descendants).filter {
+                guard let frame = (attribute($0, "accessibilityFrame") as? NSValue)?.rectValue else { return false }
+                let local = window.convertFromScreen(frame)
+                return !local.isEmpty && bounds.contains(local)
             }
         }
-
+        func hasStaleBanner() -> Bool {
+            let title = String(localized: "SVG preview not updated.", table: "Editor")
+            return visibleBannerElements().contains {
+                attribute($0, "accessibilityLabel") as? String == title
+                    || attribute($0, "accessibilityValue") as? String == title
+            }
+        }
+        func hasStaleError() -> Bool {
+            guard let error = file.svgPreview?.error else { return false }
+            let nodes = visibleBannerElements()
+            return nodes.contains {
+                attribute($0, "accessibilityLabel") as? String == error
+                    || attribute($0, "accessibilityValue") as? String == error
+            } && nodes.contains {
+                attribute($0, "accessibilityIdentifier") as? String == "bailey.svg.showSource"
+            }
+        }
 
         try await waitFor("Mount the original SVG canvas") {
             host.layoutSubtreeIfNeeded()
@@ -115,6 +136,7 @@ final class PreviewScrollViewTests: XCTestCase {
         }
         XCTAssertTrue(previewScroll(in: host) === initial, "Invalid XML must not remove the last valid native canvas")
         XCTAssertTrue(red(), "The last valid pixels must stay visible, rather than an empty preview")
+        try await waitFor("Show the stale title, parse error and source action") { hasStaleBanner() && hasStaleError() }
         XCTAssertEqual(file.text, invalid)
         XCTAssertTrue(file.isDirty)
         XCTAssertEqual(try Data(contentsOf: path), original)
@@ -130,7 +152,9 @@ final class PreviewScrollViewTests: XCTestCase {
         XCTAssertEqual(remounted.contentView.bounds.midX, position.center.x, accuracy: 2)
         XCTAssertEqual(remounted.contentView.bounds.midY, position.center.y, accuracy: 2)
         XCTAssertNotNil(file.svgPreview?.error)
-        try await waitFor("The remounted canvas visibly labels its last valid drawing as stale") { hasStaleBanner() }
+        try await waitFor("The remounted canvas visibly labels its last valid drawing as stale") {
+            hasStaleBanner() && hasStaleError()
+        }
 
 
         for _ in 0..<100 { replace(invalid) }
